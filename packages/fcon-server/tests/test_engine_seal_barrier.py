@@ -105,12 +105,12 @@ def claimed_seal(store: Store, tenant: Context, flow_id: UUID, partition_id: UUI
 
 
 def ended_reads(
-    store: Store, tenant: Context, flow_id: UUID, run_id: UUID, force_task: ForceTask, *states: str
+    store: Store, tenant: Context, flow_id: UUID, run_id: UUID, partition_id: UUID, force_task: ForceTask, *states: str
 ) -> list[UUID]:
-    """Adds one read task of the run in each of `states`, and gives their ids."""
+    """Adds one read task of the run's slice in each of `states`, and gives their ids."""
     reads: list[UUID] = []
     for state in states:
-        read = task_of(store, tenant, new_task("read", flow_id, run_id))
+        read = task_of(store, tenant, new_task("read", flow_id, run_id, partition_id))
         force_task(tenant, read, state=state)
         reads.append(read)
     return reads
@@ -125,9 +125,10 @@ def test_a_seal_task_is_told_the_done_reads_of_its_run(
 ):
     flow_id, other_flow = new_flow(tenant), new_flow(tenant)
     run_id, other_run = a_run(store, tenant, flow_id), a_run(store, tenant, other_flow)
-    reads = ended_reads(store, tenant, flow_id, run_id, force_task, "done", "failed", "done", "cancelled")
-    ended_reads(store, tenant, other_flow, other_run, force_task, "done")
-    claimed = claimed_seal(store, tenant, flow_id, new_partition(tenant), run_id)
+    partition = new_partition(tenant)
+    reads = ended_reads(store, tenant, flow_id, run_id, partition, force_task, "done", "failed", "done", "cancelled")
+    ended_reads(store, tenant, other_flow, other_run, partition, force_task, "done")
+    claimed = claimed_seal(store, tenant, flow_id, partition, run_id)
 
     with store.transaction(tenant) as tx:
         told = reads_to_seal(tx, claimed)
@@ -150,10 +151,30 @@ def test_a_seal_task_is_told_whether_a_read_of_its_run_failed(
     is_any_failed: bool,
 ):
     run_id = a_run(store, tenant, flow_id)
-    ended_reads(store, tenant, flow_id, run_id, force_task, *states)
-    claimed = claimed_seal(store, tenant, flow_id, new_partition(tenant), run_id)
+    partition = new_partition(tenant)
+    ended_reads(store, tenant, flow_id, run_id, partition, force_task, *states)
+    claimed = claimed_seal(store, tenant, flow_id, partition, run_id)
 
     with store.transaction(tenant) as tx:
         told = reads_to_seal(tx, claimed)
 
     assert told.is_any_failed is is_any_failed
+
+
+def test_a_seal_task_is_told_only_the_reads_of_its_own_slice(
+    store: Store,
+    tenant: Context,
+    flow_id: UUID,
+    new_partition: Callable[[Context], UUID],
+    force_task: ForceTask,
+):
+    run_id = a_run(store, tenant, flow_id)
+    mine, other = new_partition(tenant), new_partition(tenant)
+    (read,) = ended_reads(store, tenant, flow_id, run_id, mine, force_task, "done")
+    ended_reads(store, tenant, flow_id, run_id, other, force_task, "failed")
+    claimed = claimed_seal(store, tenant, flow_id, mine, run_id)
+
+    with store.transaction(tenant) as tx:
+        told = reads_to_seal(tx, claimed)
+
+    assert (told.done, told.is_any_failed) == ((read,), False)
