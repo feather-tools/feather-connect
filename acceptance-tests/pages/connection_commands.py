@@ -463,7 +463,8 @@ class ConnectionCommands:
 
     def read_used(self, base_address, key):
         """Why the read's record does not say it used that base address and that key, if it does not."""
-        records = self.workers.engine_work("stored", {"package": cp.PACKAGE, "dataset": cp.DATASET})["records"]
+        records = self.workers.engine_work(
+            "stored", {"package": cp.PACKAGE, "dataset": cp.DATASET, "state": "sealed"})["records"]  # the run sealed its read
         used = [(r.get(cp.USED_BASE_ADDRESS), r.get(cp.KEY_DIGEST)) for r in records]
         if used == [(base_address, cp.digest(key))]:
             return None
