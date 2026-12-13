@@ -265,6 +265,17 @@ _COMPARE = """
     WHERE c.tenant_id = %(tenant_id)s AND c.outcome IS NULL
         AND s.tenant_id = %(tenant_id)s AND s.dataset_id = %(dataset_id)s AND s.key = c.key
 """
+# A dataset read from a table: a key another row's slice holds stays that row's, and this copy is
+# left out (slice-table, design decision 2; the read refuses it too, when it sees the state first).
+_HELD_ELSEWHERE = """
+    UPDATE pg_temp.seal_candidate SET outcome = 'superseded'
+    WHERE tenant_id = %(tenant_id)s AND outcome = 'changed' AND old_partition_id <> partition_id
+        AND EXISTS (
+            SELECT FROM fcon.record_state s
+            WHERE s.tenant_id = %(tenant_id)s AND s.dataset_id = %(dataset_id)s AND s.key = seal_candidate.key
+                AND s.is_present
+        )
+"""
 _NEW = "UPDATE pg_temp.seal_candidate SET outcome = 'added' WHERE outcome IS NULL"
 _WRITE_STATE = """
     INSERT INTO fcon.record_state AS s (tenant_id, id, dataset_id, key, partition_id, fingerprint, changed_version_id,
@@ -327,6 +338,8 @@ def _compare(tx: Transaction, sealing: _Sealing, blocks: Sequence[StoredBlock]) 
     tx.execute("ANALYZE pg_temp.seal_candidate")
     params = {"dataset_id": sealing.dataset.id}
     tx.execute(_COMPARE, params)
+    if sealing.dataset.row_field is not None:
+        tx.execute(_HELD_ELSEWHERE, params)
     tx.execute(_NEW)
     tx.execute(_WRITE_STATE, {**params, **tx.stamp()})
     tx.execute(_LEFT_OUT)

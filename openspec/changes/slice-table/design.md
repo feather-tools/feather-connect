@@ -57,6 +57,24 @@ before the record is checked and sliced. A record that carried another value get
   would land records in a slice no row reads, and a complete read of one store would delete
   another's records.
 
+Keys must be unique across the table (owner, 13-Dec-2026: no store prefix in keys; a duplicate key
+across stores is set aside). A record whose key another row's slice already holds is set aside
+with "key 1001 is already store-01's; make keys unique per store, e.g. a key field that includes
+the store", under the dataset's `on_invalid` (set aside, or the read fails); it never moves the
+other store's record or overwrites it. The read refuses it when record state already shows the
+other row's (the read looks every key up anyway); the seal refuses it again under the sealing
+lock, for two stores read at once before either sealed. The in-memory engine does the same, the
+first row read keeping a key two rows give in one run.
+
+The key is read before dataset transforms run, and a transform that changes it is refused, so a
+combined key is built by the source, from the slice it is asked to read: `sale_ref =
+f"{partition.values['store']}-{sale_id}"` (`store-01-1001`) with `key="sale_ref"`; a test runs
+this example. A child dataset (a sale's lines) links through the same combined key in its link
+field.
+
+- Rejected: prefixing every key with its row (`store-01:1001`). Lookups, destination keys, parent
+  links and `fcon data` would all show and need the prefixed key.
+
 ### 3. A run may be of one slice: `run.slice`, and the scheduled-run key with it
 
 The migration adds `fcon.run.slice jsonb` (optional: the slice's values, `{"store": "store-01"}`),

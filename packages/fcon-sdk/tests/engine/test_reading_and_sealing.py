@@ -245,3 +245,59 @@ def test_a_source_given_to_the_run_reads_every_row_of_a_table() -> None:
     result = MemoryEngine(ControlledClock()).run(flow, sources={"orders": NeverLast(_order(1001))})
 
     assert result.counts.read == 2
+
+
+def _two_stores_with(first: list[dict[str, object]], second: list[dict[str, object]]) -> fc.Flow:
+    a = MemorySource(first, key="order_id", cursor="updated_at")
+    b = MemorySource(second, key="order_id", cursor="updated_at")
+    table = fc.Slices("shop", [fc.Slice("shop-a", source=a), fc.Slice("shop-b", source=b)])
+    orders = fc.Dataset("orders", source=table, key="order_id", change=fc.Cursor("updated_at"))
+    return fc.Flow("orders-sync", orders, to=[MemoryDestination("dw")])
+
+
+def test_a_key_two_rows_read_in_one_run_stays_the_first_rows() -> None:
+    flow = _two_stores_with([_order(1001)], [_order(1001, updated_at=2)])
+
+    result = MemoryEngine(ControlledClock()).run(flow)
+
+    assert [(change.record or {}).get("shop") for change in result.received("dw")] == ["shop-a"]
+    assert result.by_route_set_aside["dw"] == [
+        SetAside(
+            "1001", "key 1001 is already shop-a's; make keys unique per shop, e.g. a key field that includes the shop"
+        )
+    ]
+
+
+def test_a_key_another_row_holds_from_an_earlier_run_is_set_aside() -> None:
+    engine = MemoryEngine(ControlledClock())
+    engine.run(_two_stores_with([_order(1001)], []))
+
+    result = engine.run(_two_stores_with([], [_order(1001, updated_at=2)]))
+
+    assert (_sent(result), [each.key for each in result.by_route_set_aside["dw"]]) == ([], ["1001"])
+
+
+class StoreSales(fc.Source):
+    """The `Slices` docstring's example: a store's sales, keyed by `sale_ref`, its store then its sale id."""
+
+    def __init__(self, *sale_ids: int) -> None:
+        self.sale_ids = sale_ids
+
+    def read(
+        self, ctx: fc.Context, pos: fc.Position | None, partition: fc.Partition | None = None
+    ) -> Iterator[fc.Block]:
+        assert partition is not None
+        store = partition.values["store"]
+        yield fc.Block([{"sale_ref": f"{store}-{each}", "sale_id": each} for each in self.sale_ids], last=True)
+
+
+def test_a_key_that_includes_the_store_keeps_two_stores_sales_of_one_id_apart() -> None:
+    table = fc.Slices(
+        "store", [fc.Slice("store-01", source=StoreSales(1001)), fc.Slice("store-02", source=StoreSales(1001))]
+    )
+    sales = fc.Dataset("sales", source=table, key="sale_ref", change=fc.Full())
+    dw = MemoryDestination("dw")
+
+    MemoryEngine(ControlledClock()).run(fc.Flow("store-sales", sales, to=[dw]))
+
+    assert sorted(dw.records) == ["store-01-1001#0", "store-02-1001#0"]

@@ -25,6 +25,7 @@ import pytest
 from server_kit import ScriptedHost, a_delivery
 
 from fcon_sdk.boundary.blocks import CrossingRecord, encode_block
+from fcon_sdk.core.partitions import Field, Scheme
 from fcon_sdk.core.shape import read_shape
 from fcon_sdk.values import Partition
 from fcon_server.data.blocks import decode_records
@@ -46,6 +47,7 @@ pytestmark = [pytest.mark.database, pytest.mark.usefixtures("empty_queue")]
 TOKEN = "tok-3f9a-secret"
 ENGINE = default_settings()
 CHECKS = DatasetChecks(read_shape({"order_id": int, "amount": int}))
+BY_STORE = Scheme((Field("store", "value", "store"),))
 
 SHOP = """
 import fcon_sdk as fc
@@ -543,6 +545,34 @@ class TestAHostThatBreaksTheRules:
             "the shape check failed the read: record 3: amount is a text, not a whole number",
         )
         assert host.told()[-1].header == {"type": "stop", "reason": ending.reason}
+
+    def test_a_key_another_store_holds_is_set_aside_or_fails_the_read_when_the_dataset_asks(
+        self, store: Store, tenant: Context, claimed: ClaimedTask, package: Package
+    ) -> None:
+        dataset = Dataset(id=new_id(), key_field="order_id", scheme=BY_STORE, row_field="store")
+        first = start_read(store, tenant, dataset, [{"store": "store-01"}])
+        first.add_block([{"order_id": 1, "store": "store-01", "amount": 10}])
+        first.seal()
+        record = CrossingRecord("1", {"order_id": 1, "store": "store-02", "amount": 20})
+        second = start_read(store, tenant, dataset)
+
+        set_aside = run_read(
+            ScriptedHost(block(record), END), claimed, ENGINE, second, package.request(), CHECKS, Customers()
+        )
+        second.clean_up()
+        failed = run_read(
+            ScriptedHost(block(record)),
+            claimed,
+            ENGINE,
+            start_read(store, tenant, dataset),
+            package.request(),
+            replace(CHECKS, fail_version=True),
+            Customers(),
+        )
+
+        held = "key 1 is already store-01's; make keys unique per store, e.g. a key field that includes the store"
+        assert [(each.key, each.reason) for each in set_aside.set_aside] == [("1", held)]
+        assert (failed.outcome, failed.reason) == ("lasting", f"the read failed: record 1: {held}")
 
     def test_deletes_a_source_reports_fail_the_read_until_they_can_be_stored(
         self, claimed: ClaimedTask, read: Read, package: Package

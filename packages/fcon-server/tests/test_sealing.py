@@ -602,3 +602,44 @@ def test_a_record_new_to_the_dataset_moved_from_nowhere(store: Store, tenant: Co
 
     [block] = blocks_of(store, tenant, result.version_id)
     assert [record.moved_from for record in decode_records(block.data)] == [None]
+
+
+# -- a dataset read from a table: a key stays its row's (#94, design decision 2) ------------------------
+
+BY_STORE = Scheme((Field("store", "value", "store"),))
+HELD = "key 1001 is already store-01's; make keys unique per store, e.g. a key field that includes the store"
+
+
+def stores() -> Dataset:
+    return Dataset(id=new_id(), key_field="order_id", scheme=BY_STORE, row_field="store")
+
+
+def a_sale(store: str, amount: str = "10.00", order_id: int = 1001) -> dict[str, object]:
+    return {"order_id": order_id, "store": store, "amount": Decimal(amount)}
+
+
+def test_a_key_another_row_holds_is_refused_at_read_time(store: Store, tenant: Context):
+    dataset = stores()
+    read_once(store, tenant, dataset, [a_sale("store-01")], [{"store": "store-01"}])
+    read = start_read(store, tenant, dataset, [{"store": "store-02"}])
+
+    refused = read.add_block([a_sale("store-02", "20.00"), a_sale("store-02", order_id=1002)])
+
+    assert [(each.key, each.reason) for each in refused] == [("1001", HELD)]
+    assert read.seal()[0].counts.added == 1  # 1002 only
+
+
+def test_a_key_another_rows_read_sealed_first_stays_that_rows(store: Store, tenant: Context):
+    dataset = stores()
+    first = start_read(store, tenant, dataset, [{"store": "store-01"}])
+    second = start_read(store, tenant, dataset, [{"store": "store-02"}])
+    first.add_block([a_sale("store-01")])
+    second.add_block([a_sale("store-02", "20.00")])  # neither is sealed yet: both read 1001 as new
+
+    (sealed_first,) = first.seal()
+    (result,) = second.seal()
+
+    assert (result.counts.added, result.counts.changed) == (0, 0)
+    assert [(state.key, state.partition_id) for state in record_states(store, tenant, dataset)] == [
+        ("1001", sealed_first.partition_id)
+    ]

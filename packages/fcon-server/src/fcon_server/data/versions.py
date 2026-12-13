@@ -38,7 +38,8 @@ class Dataset:
 
     `key_field` names the field that identifies a record; `shape`, when declared, the fields its
     fingerprint covers; `allows_empty`, whether a complete read may empty a slice (R3.9);
-    `package_version_id`, the package version whose code reads it, or None.
+    `package_version_id`, the package version whose code reads it, or None. `row_field`, for a
+    dataset read from a table of slices, is the table's field: a key stays the row's that holds it (#94).
     """
 
     id: UUID
@@ -47,6 +48,7 @@ class Dataset:
     shape: tuple[str, ...] | None = None
     allows_empty: bool = False
     package_version_id: UUID | None = None
+    row_field: str | None = None
 
 
 @dataclass(frozen=True)

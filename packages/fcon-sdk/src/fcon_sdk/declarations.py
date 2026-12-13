@@ -97,7 +97,23 @@ class Slice:
 
 @dataclass(frozen=True)
 class Slices:
-    """A table of slices in the package's code: the field a row's name is the value of (`store`), and its rows."""
+    """A table of slices in the package's code: the field a row's name is the value of (`store`), and its rows.
+
+    The hub sets the field on each record a row's source reads to the row's name, before the
+    dataset's transforms and checks. Keys must be unique across the table: a record whose key
+    another row already holds is set aside, never moved to this row or merged with that row's.
+    The key is read before any dataset transform runs, and a transform may not change it, so
+    when two stores can share an id the source builds a key that includes the store, from the
+    slice it is asked to read::
+
+        def read(self, ctx, pos, partition=None):
+            store = partition.values["store"]
+            sales = [{**sale, "sale_ref": f"{store}-{sale['sale_id']}"} for sale in self.sales_of(store)]
+            yield fc.Block(sales, last=True)  # sale_ref: store-01-1001
+
+    with the dataset's `key="sale_ref"`. A child dataset (a sale's lines) links through the same
+    combined key in its link field.
+    """
 
     field: str
     rows: Sequence[Slice]

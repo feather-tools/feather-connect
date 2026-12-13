@@ -6,10 +6,12 @@ row, when the dataset is read from a table (#94); each block's records, deletes 
 store's open read, so a read that crashes or fails resumes from its cursor on the next run (#31
 point 8). Then, over what was read: the last copy of a key counts, each dataset transform runs
 (a record it cannot take is set aside with the reason, design decision 7), the shape check runs
+— a dataset read from a table first sets aside a record whose key another row holds (#94) —
 (`fcon_sdk.core.shape`), and each record is routed to its slice (`fcon_sdk.core.partitions`).
 Comparing with record state and sealing are `sealing.py`'s.
 """
 
+import json
 import traceback
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
@@ -118,6 +120,36 @@ def _keyed(records: Iterable[Record], key_field: str) -> tuple[list[Record], lis
     return keyed, without
 
 
+def key_held_elsewhere(key: str, holder: object, field: str) -> str:
+    """Why a record of a table's row is set aside: its key is another row's (design decision 2)."""
+    return f"key {key} is already {holder}'s; make keys unique per {field}, e.g. a key field that includes the {field}"
+
+
+def _own_keys(store: Store, dataset: Dataset, records: Sequence[Record]) -> tuple[list[Record], list[SetAside]]:
+    """For a dataset read from a table, the records whose key no other row holds, and the rest set aside.
+
+    A key belongs to the row that holds it in record state, else to the first row this read met it
+    in; another row's record of it is never moved or merged (#94).
+    """
+    table = dataset.table
+    if table is None:
+        return list(records), []
+    state = store.dataset_state(dataset.name)
+    holders: dict[str, object] = {}
+    kept: list[Record] = []
+    set_aside: list[SetAside] = []
+    for record in records:
+        key = record_key(record, dataset.key_field)
+        old = state.get(key)
+        held = json.loads(old.partition_key)[table.field] if old is not None and old.present else None
+        holder = holders.setdefault(key, held if held is not None else record[table.field])
+        if holder == record[table.field]:
+            kept.append(record)
+        else:
+            set_aside.append(SetAside(key, key_held_elsewhere(key, holder, table.field)))
+    return kept, set_aside
+
+
 def transformed(change: SourceChange, transform: Callable[..., object], ctx: Context) -> SourceChange | str | None:
     """What one dataset transform makes of a change: a change, None for `Skip`, or why the record is set aside."""
     try:
@@ -184,7 +216,9 @@ def read_dataset(store: Store, dataset: Dataset, readers: Readers, ctx: Context)
         return ReadOutcome(failure=f"the read failed: {''.join(traceback.format_exception(err)).strip()}")
     del store.open_reads[dataset.name]
     keyed, set_aside = _keyed(open_read.records, dataset.key_field)
-    kept, transform_set_aside = _run_transforms(dataset, last_copies(keyed, dataset.key_field), ctx)
+    owned, held_elsewhere = _own_keys(store, dataset, keyed)
+    set_aside += held_elsewhere
+    kept, transform_set_aside = _run_transforms(dataset, last_copies(owned, dataset.key_field), ctx)
     set_aside += transform_set_aside
     shape = dataset.declared_shape
     if shape is not None:
