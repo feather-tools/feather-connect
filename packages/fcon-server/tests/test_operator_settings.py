@@ -444,3 +444,14 @@ def test_an_operators_schedule_is_in_force_for_every_row(clocked: Store, with_st
 
 def test_a_flow_without_a_table_shows_no_rows(clocked: Store, recorded: Context):
     assert effective_settings(clocked, viewer(recorded), ORDERS).slices == ()
+
+
+def test_clearing_an_operators_schedule_gives_each_row_its_codes_schedule_again(clocked: Store, with_stores: Context):
+    set_setting(clocked, operator(with_stores), SALES, "schedule", "every 15m", protected=False)
+
+    clear_setting(clocked, operator(with_stores), SALES, "schedule", protected=False)
+
+    assert effective_settings(clocked, viewer(with_stores), SALES).slices == (
+        InForce("schedule (store-01)", "5 * * * *", Layer.CODE),
+        InForce("schedule (store-02)", "0 6 * * *", Layer.CODE),
+    )
