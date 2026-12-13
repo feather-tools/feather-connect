@@ -18,6 +18,7 @@ from dataclasses import dataclass, field, replace
 from importlib.metadata import version
 from uuid import UUID
 
+from fcon_server.connections.sealing import EncryptionKey
 from fcon_server.engine.claims import ClaimedTask, claim
 from fcon_server.engine.settings import Settings, default_settings
 from fcon_server.store.context import Context
@@ -50,7 +51,11 @@ STOP_CHECK_S = 0.5
 
 @dataclass(frozen=True)
 class WorkerSettings:
-    """How a worker runs: tasks at once, each kind's time limit, its heartbeat's period, the engine's numbers (leases, tries)."""
+    """How a worker runs: tasks at once, each kind's time limit, its heartbeat's period, the engine's numbers (leases, tries).
+
+    `encryption_key` (FCON_ENCRYPTION_KEY) opens the secrets its read and deliver tasks' connections
+    hold; without it they are left out (connection-secrets decision 7).
+    """
 
     tasks_at_once: int = TASKS_AT_ONCE
     read_time_limit_s: float = READ_TIME_LIMIT_S
@@ -59,6 +64,7 @@ class WorkerSettings:
     deliver_time_limit_s: float = DELIVER_TIME_LIMIT_S
     beat_every_s: float = BEAT_EVERY_S
     engine: Settings = field(default_factory=default_settings)
+    encryption_key: EncryptionKey | None = field(default=None, repr=False)
 
 
 def _beat_until(store: Store, context: Context, worker_id: UUID, stop: threading.Event, beat_every_s: float) -> None:
@@ -151,7 +157,7 @@ def _run_hosted(
     host = hosts.take(claimed.tenant_id, hosted)  # gives its slot back itself when a host fails to start
     try:
         renewal = Renewal(store, context, claimed, settings.engine, lambda: host.stop("lease_lost"))
-        task = RunningTask(claimed, settings.engine, renewal.given_up)
+        task = RunningTask(claimed, settings.engine, renewal.given_up, settings.encryption_key)
         limit_s = None if kind.time_limit_s is None else kind.time_limit_s(settings)
         renewal.start()
         try:

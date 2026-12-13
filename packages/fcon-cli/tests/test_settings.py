@@ -14,9 +14,11 @@ from fcon_cli.settings import (
     Settings,
     SettingsError,
     load_database_settings,
+    load_encryption_key,
     load_settings,
     load_worker_settings,
 )
+from fcon_server.connections.sealing import EncryptionKey
 
 URL = "postgresql://feather:feather@127.0.0.1:5442/feather"
 KEY = "k" * 32
@@ -350,3 +352,30 @@ def test_a_read_time_limit_that_is_not_a_whole_number_of_seconds_from_1_is_a_set
         load_worker_settings({"FCON_WORKER_READ_TIME_LIMIT": text}, tmp_path)
 
     assert raised.value.problem == problems.read_time_limit_not_a_number(text)
+
+
+ENCRYPTION_KEY = "an-encryption-key-of-32-characters-or-more"
+
+
+def test_there_is_no_key_for_secrets_unless_one_is_set(tmp_path: Path):
+    assert load_encryption_key({}, tmp_path) is None
+
+
+def test_the_key_for_secrets_is_read_from_fcon_encryption_key(tmp_path: Path):
+    key = load_encryption_key({"FCON_ENCRYPTION_KEY": ENCRYPTION_KEY}, tmp_path)
+
+    assert key is not None and key.key_id == EncryptionKey.from_text(ENCRYPTION_KEY).key_id
+
+
+def test_a_key_for_secrets_under_32_characters_is_a_settings_mistake_that_never_repeats_it(tmp_path: Path):
+    with pytest.raises(SettingsError) as raised:
+        load_encryption_key({"FCON_ENCRYPTION_KEY": "short-key-of-the-trial"}, tmp_path)
+
+    assert raised.value.problem == problems.secret_key_too_short("FCON_ENCRYPTION_KEY")
+    assert "short-key-of-the-trial" not in raised.value.problem.text()
+
+
+def test_a_worker_gets_the_key_for_secrets(tmp_path: Path):
+    worker = load_worker_settings({"FCON_ENCRYPTION_KEY": ENCRYPTION_KEY}, tmp_path)
+
+    assert worker.encryption_key is not None
