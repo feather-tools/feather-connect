@@ -7,8 +7,8 @@
 - [x] 2.1 flow-library "The catalog lists a slice per store"
 - [x] 2.2 flow-library "Prices go to each store's own route"
 - [x] 2.3 flow-library "A store without a source is refused"
-- [ ] 2.4 running-work "Stores on two source systems read in one run"
-- [ ] 2.5 running-work "Three stores read at five, ten and fifteen past"
+- [x] 2.4 running-work "Stores on two source systems read in one run"
+- [x] 2.5 running-work "Three stores read at five, ten and fifteen past"
 - [x] 2.6 deliveries "Store 2's system is down"
 
 ## 3. What no scenario drives: each arrives with the inner test that needs it
