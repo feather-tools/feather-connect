@@ -98,8 +98,12 @@ def test_show_gives_who_changed_an_operators_value_and_when(database: str, capsy
 
 
 def test_show_gives_each_rows_schedule_of_a_flow_over_a_table(database: str, capsys: pytest.CaptureFixture[str]):
-    slices = [{"values": {"store": "store-01"}, "schedule": "5 * * * *"}]
-    record(shop("1.1", flows=[{"name": "shop-flows.sales", "settings": {}, "slices": slices}]))
+    flow: dict[str, object] = {
+        "name": "shop-flows.sales",
+        "settings": {"schedule": "none"},
+        "slices": [{"values": {"store": "store-01"}, "schedule": "5 * * * *"}],
+    }
+    record(shop("1.1", flows=[flow]))
 
     lines = run(capsys, "show", "shop-flows.sales")[1].splitlines()
 
