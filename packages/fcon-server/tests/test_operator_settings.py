@@ -403,3 +403,44 @@ def test_another_tenants_values_are_not_listed(clocked: Store, recorded: Context
     set_setting(clocked, operator(recorded), ORDERS, "look-back", "3d", protected=False)
 
     assert list_operator_values(clocked, viewer(new_tenant())) == []
+
+
+# -- a flow over a table of slices: each row's schedule in force (#94, design decision 5) -----------------
+
+SALES = "shop-flows.sales"
+
+
+@pytest.fixture
+def with_stores(clocked: Store, tenant: Context) -> Context:
+    """A tenant where a version with a flow over two stores is recorded: store-01 has a schedule, store-02 none."""
+    flow = {
+        "name": SALES,
+        "settings": {"schedule": "0 6 * * *"},
+        "slices": [
+            {"values": {"store": "store-01"}, "schedule": "5 * * * *"},
+            {"values": {"store": "store-02"}, "schedule": None},
+        ],
+    }
+    record(clocked, Caller(tenant, Role.DEVELOPER), shop(flows=[flow]))
+    return tenant
+
+
+def test_each_rows_schedule_in_force_comes_from_the_code(clocked: Store, with_stores: Context):
+    shown = effective_settings(clocked, viewer(with_stores), SALES)
+
+    assert shown.slices == (
+        InForce("schedule (store-01)", "5 * * * *", Layer.CODE),
+        InForce("schedule (store-02)", "0 6 * * *", Layer.CODE),
+    )
+
+
+def test_an_operators_schedule_is_in_force_for_every_row(clocked: Store, with_stores: Context):
+    set_setting(clocked, operator(with_stores), SALES, "schedule", "every 15m", protected=False)
+
+    shown = effective_settings(clocked, viewer(with_stores), SALES)
+
+    assert {(each.value, each.layer, each.changed_at) for each in shown.slices} == {("every 15m", Layer.OPERATOR, AT)}
+
+
+def test_a_flow_without_a_table_shows_no_rows(clocked: Store, recorded: Context):
+    assert effective_settings(clocked, viewer(recorded), ORDERS).slices == ()

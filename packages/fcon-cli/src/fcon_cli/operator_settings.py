@@ -69,11 +69,16 @@ def _changed(value: InForce) -> str:
 
 
 def show(settings: DatabaseSettings, name: str, out: TextIO) -> None:
-    """Print on `out` the entry `name` and every setting of its kind in force, who set it, and when."""
+    """Print on `out` the entry `name` and every setting of its kind in force, who set it, and when.
+
+    A flow over a table of slices also gives each row's schedule in force, as `schedule (<row>)`.
+    """
     with _refusals(name):
         shown = effective_settings(open_store(settings), cli_caller(), name)
     print(_title(shown), file=out)
-    rows = [(value.setting, value.value, value.layer.value, _changed(value)) for value in shown.settings]
+    rows = [
+        (value.setting, value.value, value.layer.value, _changed(value)) for value in (*shown.settings, *shown.slices)
+    ]
     print_table([SHOW_HEADINGS, *rows], out)
 
 

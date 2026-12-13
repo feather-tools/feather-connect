@@ -102,7 +102,11 @@ The catalog's flow item lists its table's rows (`"slices": [{"values": {...}, "s
 `scheduled_flows` gives one entry per row and one per unsliced flow. A row's schedule in force is,
 later winning: the code's flow schedule, the row's own, then an operator's flow schedule (the
 owner, 13-Dec-2026: the table gives each store's default schedule; an operator's overrides it, and
-removing the override goes back to the code's value). Where a timetable resumes and which runs are still going are read for the entry's slice; the
+removing the override goes back to the code's value). `fcon settings show` of such a flow gives each row's schedule in
+force, as `schedule (<row>)`, with its source (`code`, or `operator` with who and when). An
+operator's schedule per row is not built: the settings layer knows a fixed list of setting names
+per kind, so one per row needs a new kind of name, checked against the flow's rows, and the
+scheduler reading it; it waits for a need (M1.1 edits the table from the dashboard). Where a timetable resumes and which runs are still going are read for the entry's slice; the
 rest of the tick is unchanged. A row's schedule is checked like a flow's when the package is
 declared. The flow's `on`, pause, overlap and catch-up settings apply to every row.
 

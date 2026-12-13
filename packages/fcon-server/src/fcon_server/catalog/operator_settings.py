@@ -18,7 +18,7 @@ For `fcon settings` now, and the dashboard later.
 """
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
 from typing import Any, LiteralString
@@ -56,7 +56,8 @@ class InForce:
 class EntrySettings:
     """An entry, the package version it is from, and every setting of its kind in force, in the list's order.
 
-    For an entry no longer in the code, `version` is the last that declared it.
+    For an entry no longer in the code, `version` is the last that declared it. A flow over a
+    table of slices gives each row's schedule in force too, as `schedule (<row>)` (#94).
     """
 
     name: str
@@ -65,6 +66,7 @@ class EntrySettings:
     version: str
     is_in_code: bool
     settings: tuple[InForce, ...]
+    slices: tuple[InForce, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -132,6 +134,7 @@ class _Entry:
     version: str
     is_in_code: bool
     code: dict[str, Any]
+    slices: list[dict[str, Any]] | None
 
 
 @dataclass(frozen=True)
@@ -158,7 +161,7 @@ class _Listed:
 
 _ENTRY = """
     SELECT e.id, e.kind, e.name, e.package, v.version, e.is_in_code,
-        COALESCE(d.definition -> 'settings', '{}'::jsonb) AS code
+        COALESCE(d.definition -> 'settings', '{}'::jsonb) AS code, d.definition -> 'slices' AS slices
     FROM fcon.catalog_entry e
     JOIN fcon.package_version v ON v.tenant_id = e.tenant_id AND v.id = e.package_version_id
     JOIN fcon.catalog_definition d
@@ -224,7 +227,25 @@ def effective_settings(store: Store, caller: Caller, name: str) -> EntrySettings
         values = {value.setting: value for value in tx.fetch_all(_Value, _VALUES, {"entry_id": entry.id})}
     kind = Kind(entry.kind)
     settings = tuple(_in_force(entry, setting, values.get(setting.name)) for setting in settings_of(kind))
-    return EntrySettings(entry.name, kind, entry.package, entry.version, entry.is_in_code, settings)
+    schedule = next((each for each in settings if each.setting == "schedule"), None)
+    slices = () if schedule is None else _rows_in_force(entry, schedule)
+    return EntrySettings(entry.name, kind, entry.package, entry.version, entry.is_in_code, settings, slices)
+
+
+def _rows_in_force(entry: _Entry, flows: InForce) -> tuple[InForce, ...]:
+    """Each row's schedule in force, for a flow over a table: an operator's flow value, else the row's own, else the flow's.
+
+    The owner, 13-Dec-2026: the table gives each store's default; an operator's schedule overrides it.
+    """
+    rows: list[InForce] = []
+    for row in entry.slices or []:
+        name = f"schedule ({next(iter(row['values'].values()))})"
+        own = row.get("schedule")
+        if flows.layer is not Layer.OPERATOR and isinstance(own, str):
+            rows.append(InForce(name, own, Layer.CODE))
+        else:
+            rows.append(replace(flows, setting=name))
+    return tuple(rows)
 
 
 def _held_value(tx: Transaction, entry: _Entry, setting: str) -> _Value | None:
