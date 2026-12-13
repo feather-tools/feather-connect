@@ -135,6 +135,11 @@ def step_route_splits_without_deletes(context, route):
     context.flow_tests.route_splits_per_item_without_deletes(route)
 
 
+@given('the route "{route:Code}" splits each order into one line per item, and deletes cancelled orders')
+def step_route_splits_deletes_cancelled(context, route):
+    context.flow_tests.route_splits_per_item_deleting_cancelled(route)
+
+
 @given('the route "{route:Code}" splits every order into one line per item, deletes included')
 def step_route_splits_deletes_too(context, route):
     context.flow_tests.route_splits_per_item_deletes_too(route)
@@ -203,6 +208,18 @@ def step_total_changes(context, order):
 @when('the item "{item:Code}" is removed from order {order:d} and the test runs the flow again')
 def step_item_removed(context, item, order):
     context.flow_tests.removes_item(order, item)
+    context.flow_tests.runs()
+
+
+@when("order {order:d} is marked as a test order and the test runs the flow again")
+def step_marked_test(context, order):
+    context.flow_tests.changes_order(order, is_test=True)
+    context.flow_tests.runs()
+
+
+@when("order {order:d} is cancelled and the test runs the flow again")
+def step_cancelled(context, order):
+    context.flow_tests.changes_order(order, cancelled=True)
     context.flow_tests.runs()
 
 
@@ -281,6 +298,16 @@ def step_received_line_delete(context, destination, line):
 @then('"{destination:Code}" received a delete of the lines "{first:Code}" and "{second:Code}"')
 def step_received_lines_deletes(context, destination, first, second):
     _ok(context.flow_tests.received_line_deletes(destination, [first, second]))
+
+
+@then('"{destination:Code}" received no delete')
+def step_received_no_delete(context, destination):
+    _ok(context.flow_tests.received_no_delete(destination))
+
+
+@then('order {order:d} is still at "{destination:Code}"')
+def step_order_still_at(context, order, destination):
+    _ok(context.flow_tests.still_holds_order(destination, order))
 
 
 @then('the line "{line:Code}" is still at "{destination:Code}"')

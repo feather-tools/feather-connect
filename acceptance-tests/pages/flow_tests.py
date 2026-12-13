@@ -97,6 +97,17 @@ def one_line_per_item_keeping_history(change, ctx):
     order_id = change.record["order_id"]
     return [replace(change, record={"order_id": order_id, "item": item}) for item in change.record["items"]]
 '''
+_ONE_LINE_PER_ITEM_DELETING_CANCELLED = '''
+
+@flow.route("%(route)s").transform
+def one_line_per_item_deleting_cancelled(change, ctx):
+    if change.op == "delete":
+        return change
+    if change.record.get("cancelled"):
+        return fc.Delete()
+    order_id = change.record["order_id"]
+    return [replace(change, record={"order_id": order_id, "item": item}) for item in change.record["items"]]
+'''
 _ONE_LINE_PER_ITEM_DELETES_TOO = '''
 
 @flow.route("%(route)s").transform
@@ -313,6 +324,10 @@ class FlowTests:
         """The route's transform splits each order into one line per item and leaves out every delete."""
         self.transforms.append(_ONE_LINE_PER_ITEM_NO_DELETES % {"route": route})
 
+    def route_splits_per_item_deleting_cancelled(self, route):
+        """The route's transform splits each order into one line per item, and deletes a cancelled order with `Delete()`."""
+        self.transforms.append(_ONE_LINE_PER_ITEM_DELETING_CANCELLED % {"route": route})
+
     def route_splits_per_item_deletes_too(self, route):
         """The route's transform splits every order into one line per item, a delete as well (a mistake)."""
         self.transforms.append(_ONE_LINE_PER_ITEM_DELETES_TOO % {"route": route})
@@ -348,6 +363,12 @@ class FlowTests:
 
     def changes_total(self, order):
         self.steps.append('    source.put(order(%d, total="15.00", updated_at=2))\n' % order)
+
+    def changes_order(self, order, **fields):
+        """The source's order gets those fields, with a later change time so a cursor read finds it."""
+        given = next(each for each in self.orders if each.split(",")[0] == "%d" % order)
+        more = "".join(", %s=%r" % (name, value) for name, value in fields.items())
+        self.steps.append("    source.put(order(%s%s, updated_at=2))\n" % (given, more))
 
     def removes_item(self, order, item):
         """The source's order loses the item, with a later change time so a cursor read finds it."""
@@ -513,6 +534,16 @@ class FlowTests:
             return "expected %r to hold the line %r, it holds %r" % (route, line, held)
         deleted = [change_id for op, _, change_id, _ in self._received(route) if op == "delete"]
         return None if known[line] not in deleted else "the line %r was deleted: %r" % (line, deleted)
+
+    def received_no_delete(self, route):
+        """Why the route received a delete in the last run, if it did."""
+        got = [change_id for op, _, change_id, _ in self._received(route) if op == "delete"]
+        return None if not got else "expected no delete, got deletes of %r" % got
+
+    def still_holds_order(self, route, order):
+        """Why the route does not hold the order after the last run, if it does not."""
+        held = [record.get("order_id") for record in self._seen()["held"][route]]
+        return None if order in held else "expected %r to hold order %s, it holds %r" % (route, order, held)
 
     def received_delete_of_made_key(self, route, key):
         """Why the route's deletes in the last run were not one delete under that made key."""

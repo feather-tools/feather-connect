@@ -5,8 +5,9 @@ A route is one destination a dataset is sent to. Each route can shape what it se
 transform, a plain function the developer writes: it changes a record, leaves it out, or splits it
 into several pieces, such as one line per item of an order; or it changes a whole block (a batch of
 records sent together) at once, as a table. The stored record stays as it was; only what that route
-sends changes, and the ledger keeps what was sent. When a record is deleted or no longer makes a
-piece, the hub deletes the right pieces at the destination. A transform can look up another
+sends changes, and the ledger keeps what was sent. A record is deleted at the destination only when it
+is deleted at the source or the route's transform returns `Delete()` for it: a record or piece
+the transform no longer sends stays there as it was. A transform can look up another
 dataset, such as the customers behind the orders; one delivery uses one state of that dataset
 throughout, retries and replays included, and records which. Covers R4.1 and R4.3.
 
@@ -50,18 +51,45 @@ When the test runs the flow
 Then "ledger" received the lines "1001 pen" and "1001 ink", each with its own id
 ```
 
-### Requirement: A piece a record no longer makes is deleted
-The system SHALL delete at the destination a piece that a changed record no longer splits into, and leave the pieces it still makes as they were.
+### Requirement: A piece a record no longer makes is kept
+The system SHALL send no delete for a piece that a changed record no longer splits into: the destination keeps it as it was, and the pieces the record still makes are sent again. Only a deletion at the source or the transform's `Delete()` deletes a piece.
 
-#### Scenario: A removed item's line is deleted
+#### Scenario: A removed item's line stays at the ledger
 
 ```gherkin
 Given the developer's test gives the flow "orders-sync" the order 1001 with the items "pen" and "ink" from memory, sent to the destination "ledger"
 And the route "ledger" splits each order into one line per item
 And the test has run the flow once
 When the item "ink" is removed from order 1001 and the test runs the flow again
-Then "ledger" received a delete of the line "1001 ink"
-And the line "1001 pen" is still at "ledger"
+Then "ledger" received no delete
+And the line "1001 ink" is still at "ledger"
+```
+
+### Requirement: A record a route now leaves out stays at the destination
+The system SHALL send no delete for a record that a route's transform leaves out after it was sent: the destination keeps it as it was.
+
+#### Scenario: An order that became a test order stays at the CRM
+
+```gherkin
+Given the developer's test gives the flow "orders-sync" the order 1001 with a total of 12.50 from memory, sent to the destinations "dw" and "crm"
+And the route "crm" leaves out test orders
+And the test has run the flow once
+When order 1001 is marked as a test order and the test runs the flow again
+Then "crm" received nothing
+And order 1001 is still at "crm"
+```
+
+### Requirement: A route deletes a record when its transform says so
+The system SHALL delete at the destination every piece a record was sent as when the route's transform returns `Delete()` for it, and fail the delivery when a transform deletes one piece of a record while it keeps another.
+
+#### Scenario: A cancelled order's lines are deleted
+
+```gherkin
+Given the developer's test gives the flow "orders-sync" the order 1001 with the items "pen" and "ink" from memory, sent to the destination "ledger"
+And the route "ledger" splits each order into one line per item, and deletes cancelled orders
+And the test has run the flow once
+When order 1001 is cancelled and the test runs the flow again
+Then "ledger" received a delete of the lines "1001 pen" and "1001 ink"
 ```
 
 ### Requirement: A deleted record reaches each route through its transform
