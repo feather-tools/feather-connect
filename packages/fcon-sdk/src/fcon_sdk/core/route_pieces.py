@@ -67,8 +67,8 @@ def transformed(change: Change, transforms: Sequence[Transform], ctx: Context) -
     """The change the route works on and the pieces its transforms made of it, not yet numbered.
 
     Each transform runs on every piece the one before made. When a transform returns
-    `Delete()` for every piece, the change becomes a delete with no record (`_deleted`), its one
-    piece, and the transforms after it do not run. Raises `TypeError` when a transform splits a
+    `Delete()` for any piece and keeps none (a skipped piece is not kept), the change becomes a
+    delete with no record (`_deleted`), its one piece, and the transforms after it do not run. Raises `TypeError` when a transform splits a
     delete, returns `Delete()` for one piece while it keeps another, or returns something else.
     """
     pieces = [change]
@@ -89,7 +89,8 @@ def numbered_pieces(change: Change, pieces: Sequence[Change], block: str) -> lis
     `change.dest_ids` holds the key's stored pieces. An upsert's piece n gets the `change_id` of
     the source key and n, and its idempotency key from `block`; a stored piece it no longer makes
     gets nothing, so it stays at the destination. A delete the transforms kept (its first piece)
-    becomes one delete per stored piece, each with the transformed record.
+    becomes one delete per stored piece, each with that piece's record: the transformed one for a
+    source delete, none for a transform's `Delete()`.
     """
     if change.op == "delete":
         if not pieces:  # the transform skipped the delete: no stored piece gets one

@@ -106,9 +106,11 @@ def _changes(
     """The block's changes with their keys and the destination ids known; and the deletes the destination skips.
 
     Each entry, with its key's stored pieces, goes through the route's record and table transforms
-    (`fcon_sdk.core.route_pieces.block_pieces`), which may change it, leave it out or split an
-    upsert into pieces, and add the deletes of the pieces that went away. A delete reaches them with the key's
-    last stored content; a key the route never received has no pieces to delete.
+    (`fcon_sdk.core.route_pieces.block_pieces`), which may change it, leave it out, split an
+    upsert into pieces, or delete every stored piece with `Delete()`; a stored piece the record no
+    longer makes stays. A delete reaches them with the key's last stored content; a key the route
+    never received has no pieces to delete. A destination that skips deletes gets none, a
+    transform's `Delete()` included.
     """
     sources: list[Change] = []
     skipped: list[Entry] = []
@@ -119,7 +121,10 @@ def _changes(
         pieces = dict(sending.store.pieces(sending.route_id, entry.key))
         piece = change_id(entry.key)
         sources.append(Change(piece, entry.op, entry.key, entry.record, idem_key(key, piece), pieces, maybe_sent))
-    return block_pieces(sources, sending.shaping, sending.ctx, key), skipped
+    pieces = block_pieces(sources, sending.shaping, sending.ctx, key)
+    if sending.destination.deletes == "skip":
+        pieces = [piece for piece in pieces if piece.op != "delete"]
+    return pieces, skipped
 
 
 def _entry(sending: Sending, delivery: Delivery, block: ChangeBlock, change: Change) -> LedgerEntry:

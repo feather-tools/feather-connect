@@ -235,6 +235,28 @@ def _two_lines(change: fc.Change, ctx: fc.Context) -> list[fc.Change]:
     return [replace(change, record={"order_id": change.key, "line": line}) for line in (1, 2)]
 
 
+class _KeepsDeleted(MemoryDestination):
+    """A destination that takes no delete."""
+
+    deletes = "skip"
+
+
+def _delete_it(change: fc.Change, ctx: fc.Context) -> object:
+    return fc.Delete()
+
+
+def test_a_transforms_delete_is_not_sent_to_a_destination_that_skips_deletes() -> None:
+    source, crm = _source(), _KeepsDeleted("crm")
+    flow = _flow(source, crm)
+    flow.route("crm").transform(_two_lines)
+    engine = MemoryEngine(ControlledClock())
+    engine.run(flow, sources={"orders": source})
+    source.put(_order(1001, updated_at=2))
+    flow = _flow(source, crm)
+    flow.route("crm").transform(_delete_it)
+    assert engine.run(flow, sources={"orders": source}).received("crm") == []
+
+
 def test_a_routes_transform_shapes_what_that_route_takes_only() -> None:
     result = MemoryEngine(ControlledClock()).run(_routes_with(_in_cents))
     assert [each.record["total"] for each in result.received("crm") if each.record] == [1200, 1200]
