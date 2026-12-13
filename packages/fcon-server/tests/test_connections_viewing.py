@@ -99,7 +99,10 @@ def test_the_list_says_no_test_yet(clocked: Store, recorded: Context):
 def test_the_list_shows_the_last_test(clocked: Store, recorded: Context):
     record_test(clocked, operator(recorded), ERP, None)
 
-    assert list_connections(clocked, operator(recorded))[1].last_test == LastTest(True, None, "system:test", AT)
+    last = list_connections(clocked, operator(recorded))[1].last_test
+
+    assert last is not None
+    assert (last.is_ok, last.reason, last.tested_by, last.tested_at) == (True, None, "system:test", AT)
 
 
 def test_a_connection_no_longer_in_the_code_with_values_is_listed_flagged(clocked: Store, recorded: Context):

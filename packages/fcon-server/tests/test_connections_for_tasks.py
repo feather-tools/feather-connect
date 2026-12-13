@@ -1,0 +1,162 @@
+"""A task's connection values (connection-secrets decision 7).
+
+A read or deliver task's host gets, for its connector's connection, the operator's values of the
+plain fields that connector's schema has, as the environment's layer, and the secrets that schema
+names, opened; a secret that cannot be opened is left out with a warning on `fcon.worker`.
+"""
+
+import logging
+from collections.abc import Callable
+
+import pytest
+from connections_kit import (
+    API_KEY,
+    ERP,
+    KEY_TEXT,
+    OTHER_BASE_ADDRESS,
+    OTHER_KEY_TEXT,
+    SECRET_VALUE,
+    WRITE_KEY,
+    ErpSettings,
+    ErpWriteSettings,
+    developer,
+    operator,
+    shop,
+)
+
+from fcon_server.catalog.recording import record
+from fcon_server.connections.changing import Target, clear_setting, set_secret, set_setting
+from fcon_server.connections.for_tasks import TaskValues, task_values
+from fcon_server.connections.sealing import EncryptionKey
+from fcon_server.store.context import Context
+from fcon_server.store.transaction import Store
+
+pytestmark = pytest.mark.database
+
+KEY = EncryptionKey.from_text(KEY_TEXT)
+TEST_ADDRESS = "https://erp-test.example.test/api"
+
+
+@pytest.fixture
+def recorded(store: Store, tenant: Context) -> Context:
+    """A tenant where shop-flows 1.0 has been recorded, its source and destination both on `ERP`."""
+    record(store, developer(tenant), shop(destination=ERP))
+    return tenant
+
+
+def test_a_connection_with_nothing_set_gives_no_values(store: Store, recorded: Context):
+    assert task_values(store, recorded, ERP, ErpSettings.schema(), KEY) == TaskValues({"environment": {}}, {})
+
+
+def test_the_operators_values_are_the_environments_layer(store: Store, recorded: Context):
+    set_setting(store, operator(recorded), Target(ERP, "base_address"), TEST_ADDRESS)
+    set_setting(store, operator(recorded), Target(ERP, "batch_size"), "250")
+
+    values = task_values(store, recorded, ERP, ErpSettings.schema(), KEY)
+
+    assert values.settings == {"environment": {"base_address": TEST_ADDRESS, "batch_size": "250"}}
+
+
+def test_a_cleared_value_is_left_out(store: Store, recorded: Context):
+    set_setting(store, operator(recorded), Target(ERP, "base_address"), TEST_ADDRESS)
+    clear_setting(store, operator(recorded), Target(ERP, "base_address"))
+
+    assert task_values(store, recorded, ERP, ErpSettings.schema(), KEY).settings == {"environment": {}}
+
+
+def test_another_connectors_fields_are_left_out(store: Store, recorded: Context):
+    set_setting(store, operator(recorded), Target(ERP, "timeout_s"), "60")
+    set_setting(store, operator(recorded), Target(ERP, "client_id"), "trial-client")
+
+    assert task_values(store, recorded, ERP, ErpWriteSettings.schema(), KEY).settings == {
+        "environment": {"timeout_s": "60"}
+    }
+
+
+def test_the_secrets_the_schema_names_are_given_opened(store: Store, recorded: Context):
+    set_secret(store, operator(recorded), Target(ERP, API_KEY), SECRET_VALUE, key=KEY)
+
+    assert task_values(store, recorded, ERP, ErpSettings.schema(), KEY).secrets == {API_KEY: SECRET_VALUE}
+
+
+def test_another_connectors_secrets_are_left_out(store: Store, recorded: Context):
+    set_secret(store, operator(recorded), Target(ERP, API_KEY), SECRET_VALUE, key=KEY)
+    set_secret(store, operator(recorded), Target(ERP, WRITE_KEY), "wr1te-key-0f-the-trial", key=KEY)
+
+    assert task_values(store, recorded, ERP, ErpWriteSettings.schema(), KEY).secrets == {
+        WRITE_KEY: "wr1te-key-0f-the-trial"
+    }
+
+
+def test_another_connections_values_are_left_out(store: Store, recorded: Context):
+    set_setting(store, operator(recorded), Target(ERP, "base_address"), TEST_ADDRESS)
+    set_secret(store, operator(recorded), Target(ERP, API_KEY), SECRET_VALUE, key=KEY)
+
+    assert task_values(store, recorded, "erp-other", ErpSettings.schema(), KEY) == TaskValues({"environment": {}}, {})
+
+
+def test_another_tenants_values_are_left_out(store: Store, recorded: Context, new_tenant: Callable[[], Context]):
+    set_secret(store, operator(recorded), Target(ERP, API_KEY), SECRET_VALUE, key=KEY)
+    set_setting(store, operator(recorded), Target(ERP, "base_address"), TEST_ADDRESS)
+
+    assert task_values(store, new_tenant(), ERP, ErpSettings.schema(), KEY) == TaskValues({"environment": {}}, {})
+
+
+def test_a_connector_without_settings_gets_no_values(store: Store, recorded: Context):
+    set_setting(store, operator(recorded), Target(ERP, "base_address"), TEST_ADDRESS)
+
+    assert task_values(store, recorded, ERP, None, KEY) == TaskValues({"environment": {}}, {})
+
+
+def test_without_the_key_a_secret_is_left_out_with_a_warning(
+    store: Store, recorded: Context, caplog: pytest.LogCaptureFixture
+):
+    set_secret(store, operator(recorded), Target(ERP, API_KEY), SECRET_VALUE, key=KEY)
+
+    with caplog.at_level(logging.WARNING, logger="fcon.worker"):
+        values = task_values(store, recorded, ERP, ErpSettings.schema(), None)
+
+    [line] = [each.getMessage() for each in caplog.records if each.name == "fcon.worker"]
+    assert values.secrets == {}
+    assert all(word in line for word in (ERP, API_KEY, "FCON_ENCRYPTION_KEY"))
+
+
+def test_a_secret_sealed_under_another_key_is_left_out_with_a_warning(
+    store: Store, recorded: Context, caplog: pytest.LogCaptureFixture
+):
+    set_secret(
+        store, operator(recorded), Target(ERP, API_KEY), SECRET_VALUE, key=EncryptionKey.from_text(OTHER_KEY_TEXT)
+    )
+
+    with caplog.at_level(logging.WARNING, logger="fcon.worker"):
+        values = task_values(store, recorded, ERP, ErpSettings.schema(), KEY)
+
+    [line] = [each.getMessage() for each in caplog.records if each.name == "fcon.worker"]
+    assert values.secrets == {}
+    assert all(word in line for word in (ERP, API_KEY, "another key"))
+    assert SECRET_VALUE not in caplog.text
+
+
+def test_a_source_resolves_the_values_it_is_handed(store: Store, recorded: Context):
+    set_setting(store, operator(recorded), Target(ERP, "base_address"), TEST_ADDRESS)
+    set_setting(store, operator(recorded), Target(ERP, "client_id"), "trial-client")
+    set_secret(store, operator(recorded), Target(ERP, API_KEY), SECRET_VALUE, key=KEY)
+    handed = task_values(store, recorded, ERP, ErpSettings.schema(), KEY)
+
+    resolved = ErpSettings.resolve(environment=handed.settings["environment"], secrets=handed.secrets).values
+
+    assert (resolved.base_address, resolved.client_id, resolved.api_key.reveal()) == (
+        TEST_ADDRESS,
+        "trial-client",
+        SECRET_VALUE,
+    )
+
+
+def test_a_destination_resolves_the_values_it_is_handed(store: Store, recorded: Context):
+    set_setting(store, operator(recorded), Target(ERP, "client_id"), "trial-client")
+    set_secret(store, operator(recorded), Target(ERP, WRITE_KEY), "wr1te-key-0f-the-trial", key=KEY)
+    handed = task_values(store, recorded, ERP, ErpWriteSettings.schema(), KEY)
+
+    resolved = ErpWriteSettings.resolve(environment=handed.settings["environment"], secrets=handed.secrets).values
+
+    assert (resolved.base_address, resolved.write_key.reveal()) == (OTHER_BASE_ADDRESS, "wr1te-key-0f-the-trial")

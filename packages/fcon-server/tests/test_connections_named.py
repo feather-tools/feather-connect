@@ -8,25 +8,9 @@ when two describe the same field.
 from typing import Any
 
 import pytest
+from connections_kit import CODE_BASE_ADDRESS, ErpSettings, ErpWriteSettings
 
-from fcon_sdk.settings import Secret, Settings
 from fcon_server.connections.named import NamedConnection, as_text, connection_of, connector_of, merged
-
-
-class ErpSettings(Settings):
-    """The ERP's settings as a source names them."""
-
-    base_address: str = "https://erp.example.test/api"
-    client_id: str
-    api_key: Secret = Secret("erp-api-key")
-
-
-class ErpWriteSettings(Settings):
-    """The ERP's settings as a destination names them: one field shared, one of its own."""
-
-    base_address: str = "https://other.example.test/api"
-    timeout_s: int = 30
-    write_key: Secret = Secret("erp-write-key")
 
 
 def dataset(connection: str | None, schema: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -80,6 +64,7 @@ def test_a_connections_plain_fields_and_secrets_come_from_its_schema():
             settings={
                 "base_address": ErpSettings.schema()["properties"]["base_address"],
                 "client_id": ErpSettings.schema()["properties"]["client_id"],
+                "batch_size": ErpSettings.schema()["properties"]["batch_size"],
             },
             secrets={"erp-api-key": "api_key"},
         )
@@ -104,7 +89,7 @@ def test_the_fields_of_every_connector_naming_the_connection_are_merged():
         ]
     )
 
-    assert set(found["erp-prices"].settings) == {"base_address", "client_id", "timeout_s"}
+    assert set(found["erp-prices"].settings) == {"base_address", "client_id", "batch_size", "timeout_s"}
     assert set(found["erp-prices"].secrets) == {"erp-api-key", "erp-write-key"}
 
 
@@ -127,7 +112,7 @@ def test_the_first_entry_by_name_wins_a_field_two_describe():
         ]
     )
 
-    assert found["erp-prices"].settings["base_address"]["default"] == "https://erp.example.test/api"
+    assert found["erp-prices"].settings["base_address"]["default"] == CODE_BASE_ADDRESS
 
 
 def test_connections_of_other_names_are_kept_apart():

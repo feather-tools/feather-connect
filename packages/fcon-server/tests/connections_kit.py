@@ -22,6 +22,7 @@ PRICES_TO_ERP = "shop-flows.prices-to-erp"
 API_KEY = "erp-api-key"
 WRITE_KEY = "erp-write-key"
 CODE_BASE_ADDRESS = "https://erp.example.test/api"
+OTHER_BASE_ADDRESS = "https://other.example.test/api"
 KEY_TEXT = "a-test-encryption-key-of-32-characters-or-more"
 OTHER_KEY_TEXT = "another-test-encryption-key-of-32-characters"
 SECRET_VALUE = "k3y-0f-the-trial"
@@ -39,8 +40,9 @@ class ErpSettings(Settings):
 
 
 class ErpWriteSettings(Settings):
-    """The ERP's settings as the route's destination names them."""
+    """The ERP's settings as the route's destination names them: the base address too, with a default of its own."""
 
+    base_address: str = OTHER_BASE_ADDRESS
     timeout_s: int = 30
     write_key: Secret = Secret(WRITE_KEY)
 
