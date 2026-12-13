@@ -6,8 +6,9 @@ dataset's source, key, partition fields, change detection and shape; a route's d
 write mode and parent. A source's or destination's own settings are described by its
 `settings_schema` (JSON Schema, a secret by its name only), so the server checks an operator's
 values without importing the code. The code's values of operator settings go under `settings`:
-a flow's `schedule` and a cursor's overlap as the dataset's `look-back`. No secret's value and
-no connection is ever written. Each dataset transform has a fingerprint of its code, a hash of
+a flow's `schedule` and a cursor's overlap as the dataset's `look-back`. A connector's
+`connection` is written only when it names one, so the definitions (and their checksum) of code
+that names none are unchanged (connection-secrets decision 1). No secret's value is ever written. Each dataset transform has a fingerprint of its code, a hash of
 its parsed source, which `fcon check` compares with the last build's (design decision 6).
 """
 
@@ -29,7 +30,7 @@ from fcon_sdk.reading import Declarations
 
 type Item = dict[str, object]
 
-_PACKAGE = re.compile(r"[a-z][a-z0-9-]{0,63}")  # the catalog's rule for a package's name
+_PACKAGE = re.compile(r"[a-z][a-z0-9-]{0,63}")  # the catalog's rule for a package's name, and a connection's
 
 
 def _qualified(function: Callable[..., object] | type) -> str:
@@ -46,14 +47,32 @@ def _fingerprint(function: Callable[..., object]) -> str | None:
     return hashlib.sha256(ast.dump(tree).encode()).hexdigest()
 
 
+def _connection(connector: Source | Destination) -> Item:
+    """The connector's `connection` item, empty when it names none.
+
+    Raises `FlowCodeError` for a name the catalog cannot take.
+    """
+    name = connector.connection
+    if name is None:
+        return {}
+    if not _PACKAGE.fullmatch(name):
+        raise FlowCodeError(
+            "bad-connection-name",
+            _qualified(type(connector)),
+            f"{name!r} cannot name a connection",
+            "A connection name is a letter, then up to 63 of a-z, 0-9 and -, such as erp-prices.",
+        )
+    return {"connection": name}
+
+
 def _connector(connector: Source | Destination) -> Item:
-    """A source or destination as the catalog keeps it: its class, what it describes itself by, its settings."""
+    """A source or destination as the catalog keeps it: its class, what it describes itself by, its settings, its connection."""
     settings = type(connector).settings
     return {
         "class": _qualified(type(connector)),
         "described": connector.describe(),
         "settings_schema": None if settings is None else settings.schema(),
-    }
+    } | _connection(connector)
 
 
 def _source(source: Source) -> Item:
@@ -132,7 +151,7 @@ def _route(full: Callable[[str], str], flow: Flow, route: Route) -> Item:
 def catalog_definitions(declarations: Declarations, *, package: str, version: str) -> Item:
     """The package version's definitions, as the catalog's file holds them.
 
-    Raises `FlowCodeError` for a package name the catalog cannot take.
+    Raises `FlowCodeError` for a package or connection name the catalog cannot take.
     """
     if not _PACKAGE.fullmatch(package):
         raise FlowCodeError(
@@ -162,7 +181,7 @@ def catalog_definitions(declarations: Declarations, *, package: str, version: st
 def write_catalog(path: str | Path, declarations: Declarations, *, package: str, version: str) -> None:
     """Writes the package version's definitions file to `path`, as UTF-8 JSON.
 
-    Raises `FlowCodeError` for a package name the catalog cannot take.
+    Raises `FlowCodeError` for a package or connection name the catalog cannot take.
     """
     definitions = catalog_definitions(declarations, package=package, version=version)
     Path(path).write_text(json.dumps(definitions, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

@@ -246,3 +246,36 @@ def test_a_transform_whose_code_cannot_be_read_has_no_fingerprint(shop: fc.Sourc
     assert (
         item(catalog(fc.Flow("f", orders, to=[crm])), "datasets", "shop-flows.orders")["transform_fingerprints"] == {}
     )
+
+
+class PricesApi(fc.Source):
+    """A source that reads through a connection it names."""
+
+    connection = "erp-prices"
+
+
+def prices(connection: str | None = "erp-prices") -> fc.Dataset:
+    source = PricesApi()
+    source.connection = connection
+    return fc.Dataset("prices", source, key="sku", change=fc.Full())
+
+
+def test_a_connectors_connection_is_written_in_its_item(crm: fc.Destination):
+    written = catalog(fc.Flow("prices-sync", prices(), to=[crm]))
+
+    assert item(written, "datasets", "shop-flows.prices")["source"]["connection"] == "erp-prices"
+
+
+def test_a_connector_without_a_connection_writes_none_so_its_definitions_are_unchanged(crm: fc.Destination):
+    written = catalog(fc.Flow("prices-sync", prices(None), to=[crm]))
+
+    assert "connection" not in item(written, "datasets", "shop-flows.prices")["source"]
+    assert "connection" not in item(written, "routes", "shop-flows.crm")["destination"]
+
+
+@pytest.mark.parametrize("connection", ["ERP prices", "", "-erp", "e" * 65, "erp_prices"])
+def test_a_connection_name_the_catalog_cannot_take_is_refused(crm: fc.Destination, connection: str):
+    with pytest.raises(fc.FlowCodeError) as caught:
+        catalog(fc.Flow("prices-sync", prices(connection), to=[crm]))
+
+    assert caught.value.code == "bad-connection-name"

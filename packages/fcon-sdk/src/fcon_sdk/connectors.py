@@ -5,7 +5,9 @@ changes and answers with an outcome per change; one without bulk writes implemen
 `write_each`. Optional methods are left as they are here when a connector does not have them;
 `implements` tells the hub which ones a connector has. A connector is constructed with names
 (a connection's, a table's), never a password, and connects nowhere until the hub calls it. Its
-`settings` class says what an operator can set for it.
+`settings` class says what an operator can set for it; its `connection` names the outside system
+whose values an operator sets on the server, and its optional `test` signs in to it
+(connection-secrets decisions 1 and 6).
 """
 
 import re
@@ -69,20 +71,30 @@ class Context(Protocol):
 
 
 class _Connector:
-    """What sources and destinations share: their settings class, and the plain data they describe themselves by."""
+    """What sources and destinations share: their settings, their connection, a test, and how they describe themselves.
+
+    `connection` is set as a class attribute or by `__init__`: a name of lowercase letters,
+    digits and `-`, such as erp-prices, which the catalog checks.
+    """
 
     settings: ClassVar[type[Settings] | None] = None
+    connection: str | None = None
+
+    def test(self, ctx: Context) -> None:
+        """Signs in to the connection with `ctx.settings` and returns, or raises with the reason it could not (optional)."""
+        raise NotImplementedError
 
     def describe(self) -> dict[str, object]:
         """The connector's plain public attributes, for the catalog: texts, numbers, booleans, a secret's name.
 
         Anything else (a client, a callable) is left out, and so is a plain value whose name looks
         like a secret's (a password, a token) or an address with a user in it: a secret belongs in
-        a `Secret`. Override it to describe more or less.
+        a `Secret`. The connection is left out too: the catalog writes it apart. Override it to
+        describe more or less.
         """
         described: dict[str, object] = {}
         for name, value in vars(self).items():
-            if name.startswith("_"):
+            if name.startswith("_") or name == "connection":
                 continue
             if isinstance(value, Secret):
                 described[name] = {"secret": value.name}

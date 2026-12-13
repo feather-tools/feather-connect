@@ -11,6 +11,10 @@ dataset transforms and the shape check (an invalid record is marked with its rea
 #49 round 5), are masked of the task's secrets and sent beside their source keys (round 6); then
 the host waits for the supervisor's answer before reading on (decision 3). It ends the task with
 an `end` frame saying how (decision 7), or a `crash` frame when it runs out of memory.
+
+A `test` task runs a dataset's source's or a route's destination's `test` with the connection's
+values, and ends `ok`, `failed` with the reason masked, or `no_test` for a connector without one
+(connection-secrets decision 6).
 """
 
 import os
@@ -38,6 +42,7 @@ from fcon_sdk.changes import (
     Retry,
     SourceChange,
 )
+from fcon_sdk.connectors import Destination, Source, implements
 from fcon_sdk.contract import check_contract
 from fcon_sdk.core.route_pieces import RouteShaping, shaped_block, skipped_keys
 from fcon_sdk.core.sending import outcomes_of
@@ -136,6 +141,32 @@ class DeliverTask:
         )
 
 
+@dataclass(frozen=True)
+class TestTask:
+    """A `test` task as the command sends it: whose package, which dataset's or route's connector, its values."""
+
+    package: str
+    contract: int
+    modules: tuple[str, ...]
+    kind: str  # "dataset" for its source, "route" for its destination
+    name: str  # the entry's name in the package
+    settings: Mapping[str, Mapping[str, object]]  # by layer: "project", "environment"
+    secrets: Mapping[str, str]
+
+    @classmethod
+    def from_header(cls, header: Mapping[str, JsonValue]) -> TestTask:
+        """The task a `test` frame's header describes."""
+        return cls(
+            package=cast(str, header["package"]),
+            contract=cast(int, header["contract"]),
+            modules=tuple(cast(list[str], header["modules"])),
+            kind=cast(str, header["kind"]),
+            name=cast(str, header["name"]),
+            settings=cast(dict[str, dict[str, object]], header.get("settings") or {}),
+            secrets=cast(dict[str, str], header.get("secrets") or {}),
+        )
+
+
 def _crossing(dataset: Dataset, record: Record, ctx: HostContext) -> CrossingRecord | None:
     """A record read, after the dataset transforms and the shape check: None when a transform skips it.
 
@@ -222,7 +253,7 @@ def _dataset(task: ReadTask) -> Dataset:
     return found
 
 
-def _settings(task: ReadTask | DeliverTask, settings_class: type[Settings] | None) -> Settings | None:
+def _settings(task: ReadTask | DeliverTask | TestTask, settings_class: type[Settings] | None) -> Settings | None:
     """A connector's settings in force for this task: the claim's values and the handed-over secrets."""
     if settings_class is None:
         return None
@@ -284,6 +315,56 @@ def _route(task: DeliverTask) -> tuple[Route, RouteShaping]:
         )
     flow, route = found
     return route, RouteShaping(route.transforms, route.table_transforms, flow.dataset.key_field)
+
+
+def _tested_connector(task: TestTask) -> Source | Destination:
+    """The connector the test task names: a dataset's source or a route's destination.
+
+    Raises `ProtocolError` for a kind that is neither, and `FlowCodeError` for an entry the
+    package does not declare.
+    """
+    if task.kind not in ("dataset", "route"):
+        raise ProtocolError(f"a test of a {task.kind}, not of a dataset or a route")
+    check_contract(task.package, task.contract)
+    declared = import_declarations(*task.modules)
+    connectors: dict[str, Source | Destination] = (
+        {dataset.name: dataset.source for dataset in declared.datasets}
+        if task.kind == "dataset"
+        else {route.local_name: route.destination for flow in declared.flows for route in flow.routes}
+    )
+    found = connectors.get(task.name)
+    if found is None:
+        raise FlowCodeError(
+            f"{task.kind}-not-declared",
+            task.package,
+            f"the package declares no {task.kind} {task.name}",
+            "Install the package version that declares it.",
+        )
+    return found
+
+
+def _run_test(task: TestTask, wire: Wire) -> dict[str, object]:
+    """Runs the connector's test and gives how it ended, as the `end` frame's fields.
+
+    `ok` when it returns, `no_test` when the connector has none, else `failed` with the reason:
+    a `Fail`'s own, a flow code error's code and message, any other error's kind and text.
+    Raises `ProtocolError` and `MemoryError`, which end the host.
+    """
+    try:
+        connector = _tested_connector(task)
+        if not implements(connector, "test"):
+            return {"outcome": "no_test"}
+        with HostContext(_settings(task, connector.settings), task.name, wire) as ctx:
+            connector.test(ctx)
+    except ProtocolError, MemoryError:  # a broken wire, or no memory left, ends the host (never an `end` frame)
+        raise
+    except Fail as err:
+        return {"outcome": "failed", "reason": err.reason}
+    except FlowCodeError as err:
+        return {"outcome": "failed", "reason": f"{err.code}: {err}"}
+    except Exception as err:  # noqa: BLE001  # any error of the package's is the test's failure, said as it came
+        return {"outcome": "failed", "reason": f"{type(err).__name__}: {err}"}
+    return {"outcome": "ok"}
 
 
 def _masked_outcomes(redactor: Redactor, outcomes: Outcomes) -> Outcomes:
@@ -351,11 +432,15 @@ def _run(frame: Frame, wire: Wire) -> tuple[str, bytes, dict[str, object]] | Non
         task = DeliverTask.from_header(frame.header)
         wire.body_cap, wire.redactor = task.block_cap, Redactor(task.secrets.values())
         return _run_deliver(task, frame.body, wire)
+    if frame.type == "test":
+        task = TestTask.from_header(frame.header)
+        wire.redactor = Redactor(task.secrets.values())
+        return "end", b"", _run_test(task, wire)
     raise ProtocolError(f"the host was asked for {frame.type}, not a task")
 
 
 def serve(incoming: IO[bytes], outgoing: IO[bytes]) -> None:
-    """Serves `read` and `deliver` tasks one after another until the supervisor closes the wire.
+    """Serves `read`, `deliver` and `test` tasks one after another until the supervisor closes the wire.
 
     Raises `ProtocolError` for a frame that is not a task or an answer it expects, and
     `SystemExit` after reporting that it ran out of memory.
