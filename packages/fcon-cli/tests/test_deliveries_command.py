@@ -379,7 +379,7 @@ def test_each_piece_keeps_its_own_destination_id(fcon: Fcon, project: Path):
     assert rows == [("1001#0", "W-1001-1"), ("1001#1", "W-1001-2")]
 
 
-def test_a_piece_the_record_no_longer_makes_is_deleted(fcon: Fcon, project: Path):
+def test_a_piece_the_record_no_longer_makes_is_kept(fcon: Fcon, project: Path):
     (project / "split").touch()
     read(fcon, project, "orders", {"order_id": 1001, "customer": "c-7"})
     fcon("data", "deliver", WAREHOUSE)
@@ -388,10 +388,7 @@ def test_a_piece_the_record_no_longer_makes_is_deleted(fcon: Fcon, project: Path
 
     fcon("data", "deliver", WAREHOUSE)
 
-    assert sent(project)[2:] == [
-        {"route": "warehouse", "kind": "changes", "key": "1001-1"},
-        {"route": "warehouse", "kind": "changes", "key": "1001", "op": "delete"},
-    ]
+    assert sent(project)[2:] == [{"route": "warehouse", "kind": "changes", "key": "1001-1"}]
 
 
 def test_a_deleted_record_reaches_the_transform_with_its_last_content(fcon: Fcon, project: Path):
