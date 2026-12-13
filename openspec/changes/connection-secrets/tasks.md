@@ -22,7 +22,7 @@
 
 ## 3. What no scenario drives: each arrives with the inner test that needs it
 
-- [ ] 3.1 SDK (decisions 1, 6): a connector's `connection`, checked as a name; the catalog writes it only when given (an unchanged checksum for code without one); `test` optional; the host's `test` frame: ok, failed with a masked reason, no test, a setting or secret missing
+- [x] 3.1 SDK (decisions 1, 6): a connector's `connection`, checked as a name; the catalog writes it only when given (an unchanged checksum for code without one); `test` optional; the host's `test` frame: ok, failed with a masked reason, no test, a setting or secret missing
 - [x] 3.2 Sealing (decision 3, ADR 0036): seal and open; another key, another connection, tenant or name refuses to open; key id; no key; `cryptography` added with its ADR, deptry clean
 - [x] 3.3 The migration (decision 8): three tables, tenant-first keys and indexes, the secret column in `fcon_server.store.tables`
 - [x] 3.4 The service (decisions 2, 4, 5): connections the code names, their fields merged, values in force and sources, set/clear/set-secret, reasons, versions and the unique-constraint race, refusals audited, rights per action (a viewer refused), values of a connection no longer in the code flagged
