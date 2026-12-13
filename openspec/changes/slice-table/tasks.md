@@ -21,4 +21,4 @@
 - [x] 3.6 Plan (decision 3): a table's dataset planned per row, or the run's one slice; other sliced datasets still fail, saying why
 - [x] 3.7 Scheduler (decision 5): an entry per row; resume and overlap per slice; two stores at one minute; the log line names the slice
 - [x] 3.8 Docs: `docs/architecture.md`, `docs/requirements.md` § 7 rows R3.4 and R3.21 (convention 18)
-- [ ] 3.9 End-of-change checks (`outside-in-tdd` § Reconcile), review, videos to the Demos folder
+- [x] 3.9 End-of-change checks (`outside-in-tdd` § Reconcile), review, videos to the Demos folder
