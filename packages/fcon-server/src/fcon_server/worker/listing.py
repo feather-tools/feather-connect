@@ -4,7 +4,7 @@ Workers not stopped, each shown as gone once silent for `GONE_AFTER` by the data
 (ADR 0029); the work waiting to run, counted by kind (engine-tasks, decision 1); and the package
 versions that waiting reads and deliveries need and no live worker hosts, so an operator sees
 why that work waits. A task's package is its flow's, from the catalog: a deliver task's flow is
-its route's.
+its route's. And the server scheduling, if one holds the leader lock (scheduler design decision 1).
 """
 
 from collections.abc import Mapping
@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 from typing import cast
 from uuid import UUID
 
+from fcon_server.engine.leader import Scheduling, scheduling
 from fcon_server.store.transaction import Store
 from fcon_server.users.rights import Action, Caller, require
 from fcon_server.worker.heartbeats import Hosted
@@ -36,12 +37,14 @@ class ListedWorker:
 class WorkerListing:
     """The workers not stopped, the waiting work by kind, and the versions waiting work needs that no live worker hosts.
 
-    `waiting` counts the tasks queued or waiting of each of `KINDS`, every kind named.
+    `waiting` counts the tasks queued or waiting of each of `KINDS`, every kind named;
+    `scheduling` is the server scheduling, or None when none does.
     """
 
     workers: tuple[ListedWorker, ...]
     unhosted: tuple[Hosted, ...]
     waiting: Mapping[str, int]
+    scheduling: Scheduling | None
 
 
 @dataclass(frozen=True)
@@ -101,7 +104,7 @@ def _hosted(hosts: object) -> tuple[Hosted, ...]:
 
 
 def list_workers(store: Store, caller: Caller) -> WorkerListing:
-    """The workers not stopped, oldest first, the waiting work, and the versions no live worker hosts.
+    """The workers not stopped, oldest first, the waiting work, the versions no live worker hosts, and who schedules.
 
     For anyone who may see the overview.
     """
@@ -110,7 +113,9 @@ def list_workers(store: Store, caller: Caller) -> WorkerListing:
         rows = tx.fetch_all(_Worker, _WORKERS, {"gone_after": GONE_AFTER})
         unhosted = tx.fetch_all(Hosted, _UNHOSTED, {"gone_after": GONE_AFTER})
         counted = {row.kind: row.count for row in tx.fetch_all(_Waiting, _WAITING, {})}
+        scheduler = scheduling(tx)
     workers = (
         ListedWorker(row.id, row.code_version, _hosted(row.hosts), row.last_heard_at, row.is_gone) for row in rows
     )
-    return WorkerListing(tuple(workers), tuple(unhosted), {kind: counted.get(kind, 0) for kind in KINDS})
+    waiting = {kind: counted.get(kind, 0) for kind in KINDS}
+    return WorkerListing(tuple(workers), tuple(unhosted), waiting, scheduler)

@@ -693,6 +693,10 @@ class Workers:
             raise AssertionError("engine_work.py %s failed:\n%s%s" % (what, done.stdout, done.stderr))
         return json.loads(done.stdout)
 
+    def engine_work(self, what, asked):
+        """support/engine_work.py on the scenario's database, for another page object: what it answered."""
+        return self._engine_work(what, asked)
+
     def queue_read(self, dataset, version):
         """A read of the dataset, waiting to run on that version of its package: its task's id."""
         package = package_of(dataset)

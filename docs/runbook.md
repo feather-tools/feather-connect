@@ -81,6 +81,25 @@ deliver`; `--json` gives it under `"waiting"`). What piles up says where to look
   delivery of their route and slice, while a route is paused, or while another sender holds the
   delivery (a minute, the pause, a lease): `fcon data deliveries <route>` says which.
 
+### A flow doesn't run on its schedule
+
+`fcon workers` names the server scheduling (`scheduling: <host>:<pid> since <time>`). "no
+server schedules." means no `fcon server` holds the scheduler's lock: start one, or read the
+servers' `fcon.scheduler` log lines (a term taken or lost, the database out of reach). Every
+start is recorded: `fcon runs <flow>` shows a skipped run with its reason. "flow switched off"
+and "paused": the flow's `on` and `paused-until` (`fcon settings`). "previous run still going":
+the flow's `overlap` is `skip` and its last run hasn't ended. "caught up as one run" or "missed
+while down": the servers were down, as `catch-up` says. A flow with no run at all and no
+skipped one: look for "schedule cannot be read" in the leader's log (a time zone or schedule the
+product doesn't know).
+
+When the clocks go back, a local time that happens twice starts once, at its first occurrence
+(#42): a schedule every minute or every hour has no starts during the repeated hour.
+
+The scheduler's lock needs a session of its own: behind a connection pooler in transaction mode
+several servers each think they hold it, and their ticks keep failing on a passed term ("term N
+lost"). Point the servers at Postgres directly, or at a pooler in session mode.
+
 ### A deliver task failed
 
 A deliver task fails with its delivery: a lasting error from the destination, the route's last

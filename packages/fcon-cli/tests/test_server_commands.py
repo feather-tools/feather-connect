@@ -8,6 +8,7 @@ text, or `--json` in the project commands' form; 0 when fine, 2 for a problem a 
 import json
 import secrets
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -207,6 +208,37 @@ def test_the_runs_as_text_name_each_failed_task(
         [flow, "failed"],
         f"  failed read task {read}: fcon retry {read} --env staging",
     )
+
+
+def skipped_run(store: Store, database_url: str, flow: str) -> None:
+    """A start of the flow at noon on 8 December 2026, skipped as switched off."""
+    at = datetime(2026, 12, 8, 12, tzinfo=UTC)
+    with store.transaction(DEFAULT) as tx:
+        add_run(tx, NewRun(flow_id(database_url, flow), "schedule", scheduled_at=at, skip_reason="flow switched off"))
+
+
+def test_the_runs_as_text_say_why_a_run_was_skipped(
+    fcon: Fcon, staging: Callable[[Role], None], store: Store, database_url: str
+):
+    staging(Role.VIEWER)
+    flow = a_flow(store)
+    skipped_run(store, database_url, flow)
+
+    lines = fcon("runs", "--env", "staging", "--flow", flow)[1].splitlines()
+
+    assert (lines[1].split()[3:5], lines[2]) == ([flow, "skipped"], "  skipped: flow switched off")
+
+
+def test_the_runs_as_json_say_why_a_run_was_skipped(
+    fcon: Fcon, staging: Callable[[Role], None], store: Store, database_url: str
+):
+    staging(Role.VIEWER)
+    flow = a_flow(store)
+    skipped_run(store, database_url, flow)
+
+    [run] = as_json(fcon("runs", "--env", "staging", "--flow", flow, "--json")[1])["runs"]
+
+    assert (run["started_by"], run["skip_reason"]) == ("schedule", "flow switched off")
 
 
 def test_no_runs_says_so(fcon: Fcon, staging: Callable[[Role], None]):

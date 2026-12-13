@@ -150,7 +150,7 @@ The change that closes an issue updates the Issues and Status of its requirement
 | R2.6 | Every name a package brings carries the package's name, so two packages can't clash. | M1.1 | #34, #67 | Partial: catalog names are prefixed; not checked at install |
 | R2.7 | A package is promoted from one environment to the next by its checksum, so what was tested is what runs. Each environment shows which version of the code every flow runs. | M1.1 | #69 | Planned |
 | R2.8 | A package can be signed, and an environment can refuse unsigned ones. A version installed before signing was required is checked again when it is switched on. | M1.1 | #69 | Planned |
-| R2.9 | A flow's schedule can be changed, and the flow switched off, per environment without a new package version. | M1 | #34, #44, #68 | Partial: settings stored; nothing acts on them yet (#44, #68) |
+| R2.9 | A flow's schedule can be changed, and the flow switched off, per environment without a new package version. | M1 | #34, #44, #68 | Partial: the scheduler acts on a flow's schedule and switch (#44); switching versions without a restart is #68 |
 | R2.10 | A command shows how flows and settings differ between two environments before promoting. | M2 | — | None |
 | R2.11 | A package records the exact versions of everything it depends on, so an install runs what was tested. Each package runs in an environment of its own, so two packages can need different versions of a library. | M1.1 | #65, #67 | Planned |
 | R2.12 | A token can be limited to publishing: it can add a new version and nothing else. A published version is never replaced; it can be withdrawn. | M1.1 | #34, #65, #67 | Partial: a recorded version never changes; no publish token or withdraw |
@@ -218,18 +218,18 @@ The change that closes an issue updates the Issues and Status of its requirement
 
 | ID | Requirement | M | Issues | Status |
 |---|---|---|---|---|
-| R5.1 | A flow starts on a calendar schedule with a time zone, at a fixed interval down to seconds, or by hand from the dashboard, the command line or the API. | M1 | #44 | Planned |
+| R5.1 | A flow starts on a calendar schedule with a time zone, at a fixed interval down to seconds, or by hand from the dashboard, the command line or the API. | M1 | #44, #87, #98 | Partial: cron schedules in a time zone and intervals from one minute (#44); under a minute is #98; by hand is #87 |
 | R5.2 | A flow starts when a webhook arrives. | M1 | #58, #37 | Planned |
 | R5.3 | A flow starts when the data it needs is ready (R3.13). | M1 | #37, #44 | Planned |
 | R5.4 | A backfill over a range of partitions is previewed before it runs, and runs within limits on parallel work and call budgets. | M1.1 | — | None |
-| R5.5 | A flow or a single route can be paused and resumed. | M1 | #44, #36 | Partial: a route paused and switched off (#36); pausing a flow is #44 |
+| R5.5 | A flow or a single route can be paused and resumed. | M1 | #44, #36 | Done |
 | R5.6 | A connection can declare the hours it may be read or written. Work outside them waits, visibly, and runs when the hours open. | M1 | #44 | Planned |
 | R5.7 | A flow starts on database change events (R3.15). | M2 | — | None |
-| R5.8 | When a flow is due while its last run is still going, it queues, skips or cancels the earlier run, as the flow says. | M1 | #43, #44 | Partial: a run can wait for the earlier one; no scheduler |
-| R5.9 | After downtime, the missed starts are caught up as one run or one by one, as the flow says. | M1 | #44 | Planned |
-| R5.10 | A flow that polls every few seconds shows as one run a day, with each poll inside it, so the list of runs stays readable. | M1 | #43, #44 | Partial: day runs built; nothing starts polls |
-| R5.11 | With several servers running, exactly one schedules. | M1 | #44 | Planned |
-| R5.12 | A pause can be given an end, after which it lifts by itself. | M1 | #44 | Planned |
+| R5.8 | When a flow is due while its last run is still going, it queues, skips or cancels the earlier run, as the flow says. | M1 | #43, #44 | Done |
+| R5.9 | After downtime, the missed starts are caught up as one run or one by one, as the flow says. | M1 | #44 | Done |
+| R5.10 | A flow that polls every few seconds shows as one run a day, with each poll inside it, so the list of runs stays readable. | M1 | #43, #44, #98 | Partial: day runs built; polls inside them are #98 |
+| R5.11 | With several servers running, exactly one schedules. | M1 | #44 | Done |
+| R5.12 | A pause can be given an end, after which it lifts by itself. | M1 | #44 | Done |
 | R5.13 | Schedules and readiness can follow a business calendar: working days and public holidays, per environment. | M3 | — | None |
 
 ### Area 6 — Reliability
@@ -239,7 +239,7 @@ The change that closes an issue updates the Issues and Status of its requirement
 | R6.1 | Killing any process loses no work that was acknowledged. | M1 | #43, #82, #47 | Partial: leases and reclaim built; plan, seal and deliver tasks end with their effect in one fenced transaction (#82); fault tests missing (#47) |
 | R6.2 | Failed calls are retried with growing, randomised waits that honour what the other system asks for. Steps have time limits. | M1 | #43, #45, #82 | Done: reads, seals and deliveries retried with growing, randomised waits that honour a retry-after; a time limit per kind of task (#82) |
 | R6.3 | Each version takes effect on each route once, even if a process dies between writing and recording it. | M1 | #36, #82 | Done: blocks recorded once with idempotency keys (#36), on workers by deliver tasks (#82) |
-| R6.4 | Nothing fails silently. Every scheduled start and every delivery is recorded, skipped ones too, with the reason. | M1 | #43, #44, #36 | Partial: runs, tasks and every delivery recorded, skipped ones with the reason; skipped starts missing |
+| R6.4 | Nothing fails silently. Every scheduled start and every delivery is recorded, skipped ones too, with the reason. | M1 | #43, #44, #36 | Partial: runs, tasks and every delivery recorded, skipped ones with the reason; skipped starts with theirs (#44) |
 | R6.5 | Call budgets are named and shared across flows and routes, with several windows at once (per second up to per day) and a share reserved for high-priority work. Reaching a limit is a visible wait, not a failure. | M1.1 | #46 | Planned |
 | R6.6 | A route that performs business operations must be safe to repeat and able to reverse what it did. An operator can reverse a delivery. | M1 | #36 | Done |
 | R6.7 | A route can require approval always, per environment, or per record. Records that need it wait; the rest go on. | M1 | #36, #92 | Partial: approval always (#36), per environment by setting it in each environment; per record holds the whole delivery until #92 |
@@ -270,7 +270,7 @@ The change that closes an issue updates the Issues and Status of its requirement
 | R7.14 | The workers connected, the code version each runs, and when each was last heard from. | M1 | #45 | Partial: `fcon workers` lists them; no dashboard page |
 | R7.15 | A task's log and the dashboard's charts come from the product's own stored data; no separate logging or metrics system is needed. | M1 | #86 | Planned |
 | R7.16 | A partition is shown in business words ("Shop 12 · 18 Oct"), not as a key string. | M1 | #35 | Partial: business names built; no page shows them |
-| R7.17 | A run that delivered nothing says why: nothing had changed, or the flow was paused, or it was waiting. | M1 | #44, #36 | Partial: delivery reasons recorded (#36); a run's reason and its page missing |
+| R7.17 | A run that delivered nothing says why: nothing had changed, or the flow was paused, or it was waiting. | M1 | #44, #36, #86 | Partial: delivery reasons (#36) and a skipped run's reason (#44) recorded; a run's page is #86 |
 | R7.18 | Every page shows which environment it is, who is signed in with which role, and whether the server, the database and the workers are well, with the product's version. | M1 | #4, #12, #16 | Partial: environment, user and role shown; no health or version |
 | R7.19 | A delivery shows each attempt, and what the destination answered for each record, with secrets removed. | M1 | #36 | Partial: attempts and answers per record kept with secrets removed, shown by `fcon data follow` (#36); no page issue |
 | R7.20 | A flow found running on two versions of the code at once is flagged. | M1.1 | — | None |

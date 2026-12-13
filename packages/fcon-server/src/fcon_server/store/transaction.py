@@ -62,7 +62,7 @@ logger = logging.getLogger("fcon.store")
 SLOW_AFTER = 1.0  # seconds
 RETRIES = 2
 SECRET = "(secret changed)"  # noqa: S105 - what the audit log shows instead of a secret
-_WITHOUT_TENANT = frozenset({"migration"})
+_WITHOUT_TENANT = frozenset({"migration", "scheduler_leader"})  # the product's, no tenant's (ADR 0035)
 _FILLED = ("created_at", "created_by", "updated_at", "updated_by", "row_version")
 # A quoted name is kept; a literal or a comment is blanked, so text inside one
 # neither names a table nor scopes it.
@@ -203,7 +203,9 @@ class Transaction:
         """
         query = STATEMENTS.get(statement)
         if query is None:
-            raise UnscopedQueryError(f"only the engine's claim and the sweeper's scans run across tenants: {statement}")
+            raise UnscopedQueryError(
+                f"only the engine's claim and the sweeper's and scheduler's scans run across tenants: {statement}"
+            )
         cursor = self._connection.cursor(row_factory=class_row(row))
         self._run(cursor, query, {**(params or {})})
         return cursor.fetchall()

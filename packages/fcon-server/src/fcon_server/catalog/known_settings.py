@@ -15,6 +15,8 @@ from enum import StrEnum
 from functools import cache
 from zoneinfo import available_timezones
 
+from fcon_sdk.core.schedules import TOO_LONG, TOO_SHORT, WHAT_A_SCHEDULE_IS, ScheduleError, read_schedule
+
 NONE = "none"
 
 
@@ -43,6 +45,11 @@ class ValueType:
     def expected(self) -> str:
         """What a value of this type is, as a phrase: "a length of time, such as 3d or 12h"."""
         return self._expected() + (", or none" if self.optional else "")
+
+    def expected_for(self, text: str) -> str:
+        """What a value of this type is, said for the refused `text`: `expected`, unless the type says more."""
+        del text
+        return self.expected
 
     def _canonical(self, text: str) -> str | None:  # pragma: no cover - every type has its own
         """The canonical spelling of a value other than `none`, or None when it is not one."""
@@ -134,24 +141,31 @@ class TimeZone(ValueType):
         return "a time zone, such as UTC or Europe/Paris"
 
 
-_CRON_FIELD = re.compile(r"[0-9*,/-]+")
-_CRON_FIELDS = 5
-
-
 @dataclass(frozen=True, kw_only=True)
 class Schedule(ValueType):
-    """Five cron fields of digits, `*`, `,`, `-` and `/`; checked for shape, not for ranges."""
+    """Five cron fields, or an interval of a minute or more: the flow library's rule (`fcon_sdk.core.schedules`)."""
 
     def _canonical(self, text: str) -> str | None:
-        """The five fields, one space apart."""
-        fields = text.split()
-        if len(fields) != _CRON_FIELDS or not all(_CRON_FIELD.fullmatch(field) for field in fields):
+        """The five fields one space apart, or `every <n><unit>` without leading zeros."""
+        try:
+            return str(read_schedule(text))
+        except ScheduleError:
             return None
-        return " ".join(fields)
 
     def _expected(self) -> str:
         """What a schedule is."""
-        return "five cron fields, such as 0 6 * * *"
+        return WHAT_A_SCHEDULE_IS
+
+    def expected_for(self, text: str) -> str:
+        """What a schedule is; for an interval under a minute, that those come later (the owner, #44); over 366 days, not taken."""
+        try:
+            read_schedule(text)
+        except ScheduleError as err:
+            if err.too_short:
+                return f"an interval of a minute or more: {TOO_SHORT}"
+            if err.too_long:
+                return f"an interval of at most 366 days: {TOO_LONG}"
+        return self.expected
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -325,5 +339,5 @@ def check(kind: Kind, setting: str, value: str) -> str:
     known = setting_named(kind, setting)
     canonical = known.type.canonical(value)
     if canonical is None:
-        raise BadValueError(value, setting, f"{_article(setting)} {setting} is {known.type.expected}.")
+        raise BadValueError(value, setting, f"{_article(setting)} {setting} is {known.type.expected_for(value)}.")
     return canonical

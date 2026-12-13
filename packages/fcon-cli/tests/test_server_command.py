@@ -233,3 +233,21 @@ def test_it_makes_the_first_administrator_named_in_its_settings(
         server.stop()
 
     assert [line["level"] for line in server.lines() if expected in line["message"]] == ["warning"]
+
+
+@pytest.mark.database
+def test_it_takes_its_turn_at_scheduling_then_steps_down_when_it_stops(
+    tmp_path: Path, free_port: int, empty_database_url: str
+):
+    upgrade(empty_database_url, SystemClock())
+    server = start_server(tmp_path, free_port, empty_database_url)
+    try:
+        deadline = time.monotonic() + START_TIMEOUT_S
+        while time.monotonic() < deadline and not any("term 1 taken by" in line["message"] for line in server.lines()):
+            time.sleep(0.2)
+    finally:
+        server.stop()
+
+    messages = [line["message"] for line in server.lines()]
+    assert any(message.startswith("term 1 taken by") for message in messages)
+    assert any(message.startswith("term 1 lost by") and message.endswith("stepped down") for message in messages)

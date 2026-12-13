@@ -3,7 +3,8 @@
 It prints what the server's list of workers gives (`fcon_server.worker.listing`), the one the
 workers page will show: the workers not stopped, those gone, the work waiting to run by kind
 (plan, read, seal, deliver), and the package versions waiting reads and deliveries need that no
-live worker hosts. It acts as `system:cli` in the request's tenant.
+live worker hosts; and the server scheduling, since when (scheduler design decision 1). It acts as
+`system:cli` in the request's tenant.
 """
 
 import json
@@ -22,7 +23,10 @@ def _hosted_json(hosted: tuple[Hosted, ...]) -> list[dict[str, str]]:
 
 
 def listing_json(listing: WorkerListing) -> dict[str, object]:
-    """The list as `fcon workers --json` answers it: {"workers": [...], "unhosted": [...], "waiting": {kind: n}}."""
+    """The list as `fcon workers --json` answers it.
+
+    {"workers": [...], "unhosted": [...], "waiting": {kind: n}, "scheduler": {"server", "since", "term"} or null}.
+    """
     workers = [
         {
             "id": str(worker.id),
@@ -33,7 +37,15 @@ def listing_json(listing: WorkerListing) -> dict[str, object]:
         }
         for worker in listing.workers
     ]
-    return {"workers": workers, "unhosted": _hosted_json(listing.unhosted), "waiting": dict(listing.waiting)}
+    scheduler = listing.scheduling
+    return {
+        "workers": workers,
+        "unhosted": _hosted_json(listing.unhosted),
+        "waiting": dict(listing.waiting),
+        "scheduler": None
+        if scheduler is None
+        else {"server": scheduler.server, "since": scheduler.since.isoformat(), "term": scheduler.term},
+    }
 
 
 HEADINGS = ("WORKER", "CODE", "HOSTS", "LAST HEARD FROM", "STATE")
@@ -58,9 +70,14 @@ def _print_workers(listing: WorkerListing, out: TextIO) -> None:
 
 
 def _print_text(listing: WorkerListing, out: TextIO) -> None:
-    """Print on `out` the workers, the waiting work by kind, then each package version waiting work needs and no worker hosts."""
+    """Print on `out` the workers, the waiting work by kind, who schedules, then each version waiting work needs and no worker hosts."""
     _print_workers(listing, out)
     print("waiting: " + ", ".join(f"{count} {kind}" for kind, count in listing.waiting.items()), file=out)
+    scheduler = listing.scheduling
+    if scheduler is None:
+        print("no server schedules.", file=out)
+    else:
+        print(f"scheduling: {scheduler.server} since {scheduler.since.isoformat()}", file=out)
     for each in listing.unhosted:
         print(f"no worker hosts {each.package} {each.version}, which waiting work needs.", file=out)
 

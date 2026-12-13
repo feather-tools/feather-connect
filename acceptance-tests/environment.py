@@ -24,6 +24,7 @@ from pages.not_found_page import NotFoundPage
 from pages.overview_page import OverviewPage
 from pages.own_product import OwnProduct
 from pages.server_commands import ServerCommands
+from pages.scheduling import Scheduling
 from pages.server_log import ServerLog
 from pages.sign_in_page import SignInPage
 from pages.standard_setup import StandardSetup
@@ -101,6 +102,7 @@ def before_scenario(context, scenario):
     context.server_log = ServerLog(context.world)
     context.workers = Workers(context.world, context.catalog)
     context.server_commands = ServerCommands(context.world, context.catalog, context.project_commands, context.user_commands)
+    context.scheduling = Scheduling(context.world, context.catalog, context.workers, context.server_commands)
     context.delivery_project = DeliveryProject(context.world, context.catalog)
     context.deliveries = DeliveryCommands(context.world, context.delivery_project, context.data_commands,
                                           context.server_commands)  # fmt: skip
@@ -123,6 +125,9 @@ def after_scenario(context, scenario):
     flow_tests = getattr(context, "flow_tests", None)
     if flow_tests is not None:
         flow_tests.close()  # the scenario's project
+    scheduling = getattr(context, "scheduling", None)
+    if scheduling is not None:
+        scheduling.close()  # the scenario's second server
     workers = getattr(context, "workers", None)
     if workers is not None:
         workers.close()  # the scenario's workers, stopped, and its package folders

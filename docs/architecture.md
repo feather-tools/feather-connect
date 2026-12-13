@@ -93,8 +93,16 @@ caller's transaction, so a task's effect and its end commit together. Leases and
 are the database's clock (ADR 0029). The engine's own moves write no audit record; an operator's
 cancel or retry does (ADR 0030). A run ends in the transaction that ends its last plan, read or
 seal task, its row locked first. The sweeper reclaims expired leases (failing a task at three
-claims with no recorded end), catches missed wakes and closes ended days. The scheduler (#44)
-and the workers (#45) will run it.
+claims with no recorded end), catches missed wakes and closes ended days; the scheduler's leader
+runs it every 30 seconds.
+
+**The scheduler** (#44, ADR 0035) runs in every `fcon server`; one leads at a time. Each tries a
+Postgres session lock on a connection of its own every 5 seconds; the holder raises the term in
+`fcon.scheduler_leader` and every decision's transaction checks that term first, so a frozen old
+leader writes nothing. Every 5 seconds the leader reads the scheduled flows of every tenant and,
+for each start due since the flow's latest scheduled run, adds a run keyed by flow and time with
+its plan task, or records it skipped with the reason (switched off, paused, overlap, catch-up).
+A schedule is five cron fields in the flow's time zone or an interval of a minute or more.
 
 ## The host boundary: package code apart from the database
 
