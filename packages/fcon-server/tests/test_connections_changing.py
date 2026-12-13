@@ -256,7 +256,7 @@ def test_a_secret_without_a_reason_is_refused(clocked: Store, recorded: Context)
         (
             set_api_key,
             "connection_secret",
-            "erp-prices/erp-api-key",
+            "erp-prices/(an unknown secret)",  # refused before its name is checked, so never repeated
         ),
     ],
     ids=["set", "clear", "set-secret"],
@@ -432,11 +432,31 @@ def test_a_secret_the_connection_lacks_is_refused_naming_its_secrets(clocked: St
         set_secret(clocked, operator(recorded), Target(ERP, WRITE_KEY), SECRET_VALUE, key=KEY)
 
 
+def unreasoned(context: Context) -> Caller:
+    return operator(context, None)
+
+
+@pytest.mark.parametrize(
+    ("make_caller", "connection", "refusal"),
+    [
+        (operator, ERP, UnknownSecretError),
+        (unreasoned, ERP, NeedsAReasonError),
+        (operator, "erp-nope", NoSuchConnectionError),
+        (viewer, ERP, NotAllowedError),
+    ],
+    ids=["unknown secret", "no reason", "unknown connection", "not allowed"],
+)
 def test_a_value_typed_as_the_secrets_name_is_never_echoed(
-    clocked: Store, recorded: Context, database_url: str, caplog: pytest.LogCaptureFixture
+    clocked: Store,
+    recorded: Context,
+    database_url: str,
+    caplog: pytest.LogCaptureFixture,
+    make_caller: Callable[[Context], Caller],
+    connection: str,
+    refusal: type[Exception],
 ):
-    with caplog.at_level(logging.INFO, logger="fcon.connections"), pytest.raises(UnknownSecretError) as refused:
-        set_secret(clocked, operator(recorded), Target(ERP, SECRET_VALUE), SECRET_VALUE, key=KEY)
+    with caplog.at_level(logging.INFO, logger="fcon.connections"), pytest.raises(refusal) as refused:
+        set_secret(clocked, make_caller(recorded), Target(connection, SECRET_VALUE), SECRET_VALUE, key=KEY)
 
     assert SECRET_VALUE not in str(refused.value)
     assert SECRET_VALUE not in repr(audit(database_url, recorded, "fcon.connection_secret"))

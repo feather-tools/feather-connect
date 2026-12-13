@@ -106,6 +106,22 @@ _CLEARED = _Kind(CONNECTION_SETTING, "setting", _SETTING_HELD, "cleared the sett
 _SET_SECRET = _Kind(CONNECTION_SECRET, "secret", _SEALED_HELD, "set the secret")
 
 
+# The refusals of a secret that come after its name was found among the connection's secrets:
+# only they may repeat the name given.
+_AFTER_THE_NAME = (ChangedSinceReadError, SecretTooShortError, NoEncryptionKeyError)
+
+
+def _shown(kind: _Kind, target: Target, refused: Exception | None) -> Target:
+    """The target as a refusal's audit record and log line name it.
+
+    A secret's name is shown only once it is known to be one of the connection's secrets: before
+    that it may be the value typed in the name's place, so it shows as `UNKNOWN_SECRET`.
+    """
+    if kind is _SET_SECRET and not isinstance(refused, _AFTER_THE_NAME):
+        return replace(target, name=UNKNOWN_SECRET)
+    return target
+
+
 def _log_refusal(caller: Caller, target: Target, refused: Exception) -> None:
     """Writes the log line of a refused change: the tenant, who, the connection and name, and why."""
     context = caller.context
@@ -144,7 +160,7 @@ def _changing(
 
     A unique violation of a racing first value becomes `ChangedSinceReadError`.
     """
-    _require(store, caller, Action.CHANGE_CONNECTIONS, target)
+    _require(store, caller, Action.CHANGE_CONNECTIONS, _shown(kind, target, None))
     context = caller.context
     try:
         _check_reason(context)
@@ -154,7 +170,7 @@ def _changing(
             except AlreadyExistsError as raced:
                 raise ChangedSinceReadError(target.connection, target.name) from raced
     except ConnectionRefusedError as refused:
-        named = replace(target, name=UNKNOWN_SECRET) if isinstance(refused, UnknownSecretError) else target
+        named = _shown(kind, target, refused)
         with store.transaction(context) as tx:
             tx.refuse(kind.table, f"{named.connection}/{named.name}", f"{refused}.")
         _log_refusal(caller, named, refused)
