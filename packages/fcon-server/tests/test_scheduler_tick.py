@@ -779,8 +779,10 @@ def test_a_run_a_worker_starts_while_the_tick_decides_is_still_cancelled(
 # -- a flow over a table of slices (issue 94, design decision 5) -----------------------------------------
 
 
-def with_rows(store: Store, tenant: Context, flow_id: UUID, *rows: tuple[str, str | None]) -> None:
-    """Gives the flow's definition a row per (store, schedule)."""
+def with_rows(
+    store: Store, tenant: Context, flow_id: UUID, *rows: tuple[str, str | None], flow_schedule: str | None = None
+) -> None:
+    """Gives the flow's definition a row per (store, schedule), and the code's flow schedule when given."""
     with store.transaction(tenant) as tx:
         version = tx.fetch_one(
             VersionId,
@@ -795,7 +797,9 @@ def with_rows(store: Store, tenant: Context, flow_id: UUID, *rows: tuple[str, st
                 "package_version_id": version.package_version_id,
                 "entry_id": flow_id,
                 "name": "flows.sales",
-                "definition": Jsonb({"settings": {}, "slices": slices}),
+                "definition": Jsonb(
+                    {"settings": {} if flow_schedule is None else {"schedule": flow_schedule}, "slices": slices}
+                ),
             },
         )
 
@@ -817,11 +821,17 @@ def slice_runs_of(database_url: str, flow_id: UUID) -> list[SliceRun]:
     return [SliceRun(f"{when:%H:%M}", store, state) for when, store, state in rows]
 
 
-def test_a_flow_over_a_table_is_an_entry_per_row_on_its_rows_schedule_or_the_flows(
+def test_a_flow_over_a_table_is_an_entry_per_row_on_its_rows_schedule_or_the_codes(
     store: Store, timed_store: Store, scheduler: Context, tenant: Context, scheduled_flow: ScheduledFlow
 ):
-    flow_id = scheduled_flow("0 6 * * *")
-    with_rows(store, tenant, flow_id, ("store-01", "5 * * * *"), ("store-02", None))
+    flow_id = scheduled_flow("none")
+    with store.transaction(tenant) as tx:  # no operator's schedule: the code's, for the flow and each row
+        tx.execute(
+            "UPDATE fcon.operator_setting SET value = NULL"
+            " WHERE tenant_id = %(tenant_id)s AND entry_id = %(id)s AND setting = 'schedule'",
+            {"id": flow_id},
+        )
+    with_rows(store, tenant, flow_id, ("store-01", "5 * * * *"), ("store-02", None), flow_schedule="0 6 * * *")
 
     entries = entries_of(timed_store, scheduler, tenant)
 
@@ -917,3 +927,14 @@ def test_a_rows_start_is_logged_naming_its_slice(
         tick(timed_store, scheduler, term)
 
     assert f'flow {flow_id}: slice {{"store": "store-01"}}: start at 2026-12-08T12:00:00+00:00 queued' in caplog.text
+
+
+def test_an_operators_schedule_for_the_flow_overrides_each_rows_own(
+    store: Store, timed_store: Store, scheduler: Context, tenant: Context, scheduled_flow: ScheduledFlow
+):
+    flow_id = scheduled_flow("0 6 * * *")  # the operator's value
+    with_rows(store, tenant, flow_id, ("store-01", "5 * * * *"))
+
+    (entry,) = entries_of(timed_store, scheduler, tenant)
+
+    assert entry.setting("schedule") == "0 6 * * *"

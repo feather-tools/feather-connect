@@ -66,9 +66,10 @@ def test_a_seal_task_is_not_claimed_while_a_read_of_its_run_is_open(
     state: str,
 ):
     run_id = a_run(store, tenant, flow_id)
-    read = task_of(store, tenant, new_task("read", flow_id, run_id))
+    partition = new_partition(tenant)
+    read = task_of(store, tenant, new_task("read", flow_id, run_id, partition))
     force_task(tenant, read, **OPEN[state])
-    task_of(store, tenant, new_task("seal", flow_id, run_id, new_partition(tenant)))
+    task_of(store, tenant, new_task("seal", flow_id, run_id, partition))
 
     with store.transaction(tenant) as tx:
         assert claim(tx, SETTINGS) is None
@@ -84,13 +85,33 @@ def test_a_seal_task_is_claimed_once_every_read_of_its_run_has_ended(
     state: str,
 ):
     run_id = a_run(store, tenant, flow_id)
+    partition = new_partition(tenant)
     for ended in ("done", state):
-        read = task_of(store, tenant, new_task("read", flow_id, run_id))
+        read = task_of(store, tenant, new_task("read", flow_id, run_id, partition))
         force_task(tenant, read, state=ended)
-    seal = task_of(store, tenant, new_task("seal", flow_id, run_id, new_partition(tenant)))
+    seal = task_of(store, tenant, new_task("seal", flow_id, run_id, partition))
 
     with store.transaction(tenant) as tx:
         claimed = claim(tx, SETTINGS)
+
+    assert claimed is not None and claimed.id == seal
+
+
+def test_a_seal_task_is_claimed_while_a_read_of_another_slice_of_its_run_is_open(
+    store: Store,
+    tenant: Context,
+    flow_id: UUID,
+    new_partition: Callable[[Context], UUID],
+    force_task: ForceTask,
+):
+    run_id = a_run(store, tenant, flow_id)
+    mine, other = new_partition(tenant), new_partition(tenant)
+    force_task(tenant, task_of(store, tenant, new_task("read", flow_id, run_id, mine)), state="done")
+    task_of(store, tenant, new_task("read", flow_id, run_id, other))  # still queued
+    seal = task_of(store, tenant, new_task("seal", flow_id, run_id, mine))
+
+    with store.transaction(tenant) as tx:
+        claimed = claim(tx, SETTINGS, kinds=["seal"])
 
     assert claimed is not None and claimed.id == seal
 

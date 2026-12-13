@@ -438,3 +438,40 @@ def test_a_dataset_read_from_a_table_is_checked_by_its_first_rows_source(shop: f
     sales = fc.Dataset("sales", stores(other, crm, source=shop), key="sale_id", change=fc.Full())
 
     assert sales.first_source is other
+
+
+def test_a_route_over_the_table_its_flows_dataset_is_read_from_is_refused(shop: fc.Source, crm: fc.Destination):
+    table = stores(shop, crm)
+    sales = fc.Dataset("sales", table, key="sale_id", change=fc.Full())
+
+    error = refused("fan-out-over-own-table", fc.Flow, "store-sales", sales, to=[fc.Route(table, name="store-pos")])
+
+    assert "every store" in error.message
+
+
+def keep(change: object, ctx: object) -> object:
+    return change
+
+
+def test_a_transform_on_one_rows_route_is_refused(orders: fc.Dataset, shop: fc.Source, crm: fc.Destination):
+    flow = fc.Flow("prices", orders, to=[fc.Route(stores(shop, crm), name="store-pos")])
+
+    error = refused("transform-on-fanned-route", flow.route("store-pos-store-01").transform, keep)
+
+    assert "store-pos" in error.fix
+
+
+def test_a_table_transform_on_one_rows_route_is_refused(orders: fc.Dataset, shop: fc.Source, crm: fc.Destination):
+    flow = fc.Flow("prices", orders, to=[fc.Route(stores(shop, crm), name="store-pos")])
+
+    refused("transform-on-fanned-route", flow.route("store-pos-store-02").transform_table, keep)
+
+
+def test_a_route_over_a_table_renamed_from_another_is_refused(shop: fc.Source, crm: fc.Destination):
+    refused("fan-out-renamed", fc.Route, stores(shop, crm), name="store-pos", renamed_from="pos")
+
+
+def test_a_route_over_a_table_with_a_parent_is_refused(orders: fc.Dataset, shop: fc.Source, crm: fc.Destination):
+    parent = fc.ParentRoute(orders, "crm", "order_id")
+
+    refused("fan-out-with-parent", fc.Route, stores(shop, crm), name="store-pos", parent=parent)

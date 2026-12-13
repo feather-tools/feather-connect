@@ -367,6 +367,7 @@ class Route:
     renamed_from: str | None = None
     transforms: list[Transform] = field(default_factory=list[Transform], init=False)
     table_transforms: list[Transform] = field(default_factory=list[Transform], init=False)
+    fanned_from: str | None = field(default=None, init=False)
 
     def __post_init__(self) -> None:
         self.name = check_name("route", self._checked_name())
@@ -397,6 +398,20 @@ class Route:
                 "fan-out-without-name",
                 "a route over a table has no name",
                 'Give it one, such as Route(stores, name="store-pos").',
+            )
+        if self.renamed_from is not None:
+            raise _refuse(
+                f"route {self.name}",
+                "fan-out-renamed",
+                "a route over a table is renamed from another",
+                "Leave out renamed_from: each row's route is named after its row, so one old name cannot carry over.",
+            )
+        if self.parent is not None:
+            raise _refuse(
+                f"route {self.name}",
+                "fan-out-with-parent",
+                "a route over a table waits for a parent route",
+                "Leave out parent: one parent route cannot stand for every row's route.",
             )
         table.needing("destination", "to send to")
         for row in table.rows:
@@ -432,6 +447,7 @@ class Route:
             )
             route.transforms = self.transforms  # one list: a transform attached later reaches every row
             route.table_transforms = self.table_transforms
+            route.fanned_from = self.local_name
             routes.append(route)
         return tuple(routes)
 
@@ -446,6 +462,7 @@ class Route:
         `ctx.lookup`, which a retry answers as the first attempt saw it; `get_many` looks many keys
         up in one question, where `get` asks one each.
         """
+        self._refuse_on_one_row()
         self.transforms.append(function)
         return function
 
@@ -457,8 +474,19 @@ class Route:
         should not read the clock or random values: a retry must make the same pieces. Look the
         table's keys up at once, with `ctx.lookup(name).get_many(keys)`: one question, not one per row.
         """
+        self._refuse_on_one_row()
         self.table_transforms.append(function)
         return function
+
+    def _refuse_on_one_row(self) -> None:
+        """Refuses a transform attached to one row's route: it would reach every row's, which share one list."""
+        if self.fanned_from is not None:
+            raise _refuse(
+                f"route {self.name}",
+                "transform-on-fanned-route",
+                "a transform is attached to one row's route, and every row's route shares it",
+                f"Attach it to the table's route, {self.fanned_from}, and check the row there if it is for one row.",
+            )
 
 
 @dataclass(eq=False)
@@ -483,7 +511,15 @@ class Flow:
         dataset = cast(object, self.dataset)  # the code that made it is not type-checked
         if not isinstance(dataset, Dataset):
             raise _refuse(where, "not-a-dataset", f"the dataset is {self.dataset!r}", "Give a Dataset.")
-        given = (each if isinstance(each, Route) else Route(each) for each in self.to)
+        given = [each if isinstance(each, Route) else Route(each) for each in self.to]
+        if self.dataset.table is not None and any(each.destination is self.dataset.table for each in given):
+            raise _refuse(
+                where,
+                "fan-out-over-own-table",
+                f"a route fans out over the table its dataset is read from: every {self.dataset.table.field} "
+                f"would get every {self.dataset.table.field}'s records",
+                "Fan out a dataset read whole, such as prices, or send a table's dataset to one destination.",
+            )
         self.routes = tuple(route for each in given for route in each.fanned_out())
         if self.schedule is not None:
             _check_schedule(where, self.schedule)

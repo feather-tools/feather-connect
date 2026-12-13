@@ -1,6 +1,6 @@
 """The seal task's barrier (#42 round 3): what a claimed seal task is told about the reads of its run.
 
-The claim takes a seal task only once every read task of its run has ended (`across_tenants`'s
+The claim takes a seal task only once every read task of its run and slice has ended (`across_tenants`'s
 claim). The worker's supervisor (#45) then asks `reads_to_seal`, in the seal task's transaction,
 which of the reads of its slice are done and whether any failed (a run of every row of a table
 has a read and a seal per slice, each slice sealed apart, #94): sealing (#35) seals the done ones, and

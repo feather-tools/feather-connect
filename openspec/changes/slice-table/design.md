@@ -63,7 +63,9 @@ The migration adds `fcon.run.slice jsonb` (optional: the slice's values, `{"stor
 and replaces the unique index `run_scheduled (tenant_id, flow_id, scheduled_at)` by
 `(tenant_id, flow_id, (coalesce(slice, '{}')), scheduled_at)`, made first under a new name, so two
 stores scheduled at the same minute each get a run. The plan of a run with a slice plans that slice
-only; a run with none (by hand) plans every row's slice, each with its own read and seal.
+only; a run with none (by hand) plans every row's slice, each with its own read and seal. A seal task
+waits for, and seals, only the reads of its own slice, so one store's slow read holds back no other
+store's seal.
 
 The old index is dropped in the same migration. That is a removal, which convention 15 defers;
 this one is safe to take now because it removes no data and loosens nothing the previous version
@@ -84,14 +86,23 @@ transforms, write mode and priority. From there on each is an ordinary route: it
 per version, its own holds, failures and retries, and #55's `Skip` per route. Nothing in the server
 changes for fan-out.
 
+The rows' routes share the table route's transforms, so a transform is attached to the table route
+only: attaching one to a row's route (`store-pos-store-01`) is refused, because a `Skip` or
+`Delete()` meant for one store would reach them all; a transform for one row checks the row
+there. A route over the table its flow's dataset is read from is refused (every store would get
+every store's records), and so are `renamed_from` and `parent` on a route over a table: one old
+name, or one parent route, cannot stand for every row's route (adversarial review, round 1).
+
 - Rejected: one route with a delivery per row in the ledger. The ledger's key, order and holds are
   per route and slice; a row inside a route would touch all of them.
 
 ### 5. The scheduler's entries: one per flow, or one per row of a table's flow
 
 The catalog's flow item lists its table's rows (`"slices": [{"values": {...}, "schedule": ...}]`).
-`scheduled_flows` gives one entry per row (its schedule, else the flow's) and one per unsliced
-flow. Where a timetable resumes and which runs are still going are read for the entry's slice; the
+`scheduled_flows` gives one entry per row and one per unsliced flow. A row's schedule in force is,
+later winning: the code's flow schedule, the row's own, then an operator's flow schedule (the
+owner, 13-Dec-2026: the table gives each store's default schedule; an operator's overrides it, and
+removing the override goes back to the code's value). Where a timetable resumes and which runs are still going are read for the entry's slice; the
 rest of the tick is unchanged. A row's schedule is checked like a flow's when the package is
 declared. The flow's `on`, pause, overlap and catch-up settings apply to every row.
 
