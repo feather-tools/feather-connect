@@ -654,6 +654,23 @@ def needs_a_reason(reason: str) -> Problem:
     return Problem(Level.ERROR, f"{reason}.", ("Say why with --reason.",))
 
 
+# -- connections (fcon connections) ----------------------------------------------
+
+
+def connection_refused(reason: str) -> Problem:
+    """The problem when a change to, or a test of, a connection is refused; `reason` says why and what to do."""
+    return Problem(Level.ERROR, f"{reason}.")
+
+
+def no_secret_value() -> Problem:
+    """The problem when set-secret was given no value."""
+    return Problem(
+        Level.ERROR,
+        "no value of the secret was given.",
+        ('Type it when asked, or give it as one line on stdin: printf %s "$KEY" | fcon connections set-secret ...',),
+    )
+
+
 # -- workers (fcon worker) ---------------------------------------------------
 
 

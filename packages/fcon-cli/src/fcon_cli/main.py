@@ -1,7 +1,8 @@
 """The `fcon` command.
 
-The operator commands (`server`, `db`, `users`, `tokens`, `catalog`, `settings`, `data`, `worker`, `workers`) say every problem they stop for
-through the error helper (fcon_cli.problems) on stderr, with exit code 2. The project commands (`new`, `check`, `run`,
+The operator commands (`server`, `db`, `users`, `tokens`, `catalog`, `settings`, `connections`, `data`, `worker`,
+`workers`) say every problem they stop for through the error helper (fcon_cli.problems) on stderr, with exit code 2;
+a connection's test that failed ends with 1. The project commands (`new`, `check`, `run`,
 `test`, `build`, fcon_cli.project) and the server commands (`status`, `runs`, `retry`, fcon_cli.server_commands) print
 a report, as text or `--json`, and end with 0, 1 or 2.
 """
@@ -16,6 +17,7 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 from fcon_cli import catalog as catalog_commands
+from fcon_cli import connections as connection_commands
 from fcon_cli import data as data_commands
 from fcon_cli import deliveries as ledger_commands
 from fcon_cli import delivering, problems, server_commands
@@ -29,7 +31,14 @@ from fcon_cli.logs import configure_logging
 from fcon_cli.problems import ProblemError
 from fcon_cli.project import commands as project_commands
 from fcon_cli.server import run_server
-from fcon_cli.settings import DatabaseSettings, Settings, load_database_settings, load_settings, load_worker_settings
+from fcon_cli.settings import (
+    DatabaseSettings,
+    Settings,
+    load_database_settings,
+    load_encryption_key,
+    load_settings,
+    load_worker_settings,
+)
 from fcon_server.store.clock import Clock, SystemClock
 from fcon_server.users.accounts import NewUser
 from fcon_server.users.rights import Role
@@ -106,6 +115,7 @@ def _parser() -> argparse.ArgumentParser:
     record.add_argument("file", help="the definitions file: JSON in UTF-8, at most 1 MB")
     catalog_commands_parser.add_parser("list", help="list every flow, dataset and route the code declares now")
     _add_settings_parser(commands)
+    _add_connections_parser(commands)
     _add_data_commands(commands)
     _add_tokens_parser(commands)
     worker = commands.add_parser("worker", help="run a worker: it runs the work of the package versions it hosts")
@@ -141,6 +151,61 @@ def _add_settings_parser(commands: Any) -> None:
     for each in (change, clear):
         each.add_argument("--reason", help="why, for the audit log (needed when FCON_PROTECTED is on)")
     settings_parser.add_parser("list", help="list every value operators have set, flagged when no longer in the code")
+
+
+def _add_connections_parser(commands: Any) -> None:
+    """`fcon connections`: list, show, set, clear, set-secret and test the connections the code names."""
+    connections = commands.add_parser("connections", help="see, change and test the connections' settings and secrets")
+    parser = connections.add_subparsers(dest="connections_command", required=True, metavar="command")
+    parser.add_parser("list", help="list the connections: what uses each, what is set, the last test")
+    show = parser.add_parser("show", help="show a connection's settings and secrets, their sources and versions")
+    show.add_argument("name", help="the connection's name, such as erp-prices")
+    change = parser.add_parser("set", help="set the operator's value of a connection's setting")
+    change.add_argument("name", help="the connection's name")
+    change.add_argument("setting", help="the setting's name, such as base_address")
+    change.add_argument("value", help="the value")
+    clear = parser.add_parser("clear", help="clear the operator's value: the code's is in force")
+    clear.add_argument("name", help="the connection's name")
+    clear.add_argument("setting", help="the setting's name")
+    secret = parser.add_parser(
+        "set-secret", help="set or replace a secret: asked for on a terminal, else one line of stdin; never shown"
+    )
+    secret.add_argument("name", help="the connection's name")
+    secret.add_argument("secret", help="the secret's name, such as erp-api-key")
+    for each in (change, clear, secret):
+        each.add_argument("--reason", help="why, for the audit log (every change needs one)")
+        each.add_argument("--version", type=int, help="the version show gave: refused if changed since")
+    test = parser.add_parser("test", help="test a connection with a package's code; exit 1 when it fails")
+    test.add_argument("name", help="the connection's name")
+    test.add_argument("--package", type=Path, required=True, help="the folder of a package that uses it")
+
+
+def _connections_command(args: argparse.Namespace) -> int:
+    """Run the `fcon connections` command in `args` against the database the settings name; gives its exit code.
+
+    Each change, refusal and test logs one line on stderr, never a secret's value.
+    """
+    settings = load_database_settings(os.environ, Path.cwd())
+    configure_logging("", sys.stderr)
+    command = args.connections_command
+    if command == "list":
+        connection_commands.show_list(settings, sys.stdout)
+    elif command == "show":
+        connection_commands.show(settings, args.name, sys.stdout)
+    elif command == "test":
+        key = load_encryption_key(os.environ, Path.cwd())
+        return connection_commands.test(settings, args.name, args.package, key, sys.stdout)
+    else:
+        name = args.secret if command == "set-secret" else args.setting
+        change = connection_commands.Change(args.name, name, args.reason, args.version)
+        if command == "set":
+            connection_commands.set_value(settings, change, args.value, sys.stdout)
+        elif command == "clear":
+            connection_commands.clear(settings, change, sys.stdout)
+        else:
+            key = load_encryption_key(os.environ, Path.cwd())
+            connection_commands.set_secret_value(settings, change, key, sys.stdin, sys.stdout)
+    return 0
 
 
 def _add_tokens_parser(commands: Any) -> None:
@@ -364,9 +429,9 @@ def _database_command(command: str, clock: Clock) -> None:
 
 
 def _operator_command(args: argparse.Namespace, clock: Clock | None) -> int | None:
-    """Runs `fcon db`, `users`, `tokens`, `data`, `catalog`, `settings`, `worker` or `workers`; gives its exit code.
+    """Runs `fcon db`, `users`, `tokens`, `data`, `catalog`, `settings`, `connections`, `worker` or `workers`.
 
-    None for `fcon server`, which `main` starts.
+    Gives its exit code; None for `fcon server`, which `main` starts.
     """
     match args.command:
         case "db":
@@ -381,6 +446,8 @@ def _operator_command(args: argparse.Namespace, clock: Clock | None) -> int | No
             _catalog_command(args)
         case "settings":
             _settings_command(args)
+        case "connections":
+            return _connections_command(args)
         case "worker":
             stop = threading.Event()
             worker_command.stop_on_signals(stop)
