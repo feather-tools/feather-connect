@@ -8,6 +8,7 @@ import logging
 import time
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager
+from datetime import datetime
 from uuid import UUID
 
 import psycopg
@@ -254,3 +255,26 @@ def test_each_sweeper_job_runs_whatever_the_tick_and_the_other_jobs_did(
         f"the sweeper's job {job} failed; it runs again in 30 s"
         for job in ("reclaim_expired_leases", "catch_missed_wakes", "close_ended_day_runs")
     ]
+
+
+class BrokenClock:
+    """A clock with a bug: every reading fails."""
+
+    def now(self) -> datetime:
+        raise RuntimeError("a bug in the clock")
+
+
+def test_a_step_that_fails_unexpectedly_frees_the_lock_and_the_loop_goes_on(
+    store: Store, leaderships: Callable[[str], Leadership], database_url: str, caplog: pytest.LogCaptureFixture
+):
+    """Taking over reads the clock after getting the lock: the bug leaves the lock held, unless the loop steps down."""
+    loop = SchedulerLoop(store, Leadership(database_url, "host-a:1", BrokenClock()), LOOP, tick_every_s=0.05)
+
+    with caplog.at_level(logging.ERROR, logger="fcon.scheduler"):
+        loop.start()
+        failed_twice = wait_until(lambda: caplog.text.count("the scheduler's step failed") >= 2)
+        still_running = loop.running()
+        loop.stop()
+
+    assert (failed_twice, still_running) == (True, True)
+    assert leaderships("host-b:2").hold() is not None

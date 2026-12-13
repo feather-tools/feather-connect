@@ -156,10 +156,10 @@ class Leadership:
         self._close()
 
     def _close(self) -> None:
-        """Closes the lock connection, if open."""
-        if self._connection is not None:
-            self._connection.close()
-            self._connection = None
+        """Closes the lock connection, if open; it is dropped first, so it is gone even if closing fails."""
+        connection, self._connection = self._connection, None
+        if connection is not None:
+            connection.close()
 
     def _take_over(self) -> None:
         """Takes the lock if it is free, then raises the term and names this server."""

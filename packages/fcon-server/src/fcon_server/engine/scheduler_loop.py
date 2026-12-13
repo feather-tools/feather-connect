@@ -75,9 +75,17 @@ class SchedulerLoop:
                     logger.exception("the sweeper's job %s failed; it runs again in 30 s", job.__name__)
 
     def _run(self) -> None:
-        """Steps every `tick_every_s` until stopped, then steps down, which frees the lock."""
+        """Steps every `tick_every_s` until stopped, then steps down, which frees the lock.
+
+        A step that fails in a way no step expects (a bug while leading or following) is logged,
+        and the server steps down, so the lock is never held by a thread that has stopped.
+        """
         while not self._stopped.is_set():
-            self.step()
+            try:
+                self.step()
+            except Exception:
+                logger.exception("the scheduler's step failed; stepping down, and trying again next step")
+                self._leadership.step_down()
             self._stopped.wait(self._tick_every_s)
         self._leadership.step_down()
 
