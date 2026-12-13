@@ -9,18 +9,19 @@ pinned lookups, on the in-memory engine and on the real one alike.
 
 What people get: a developer writes a plain function per route that changes, leaves out or splits
 records, or a function over a whole block as a table; deletes go through the same function, and
-the pieces a split no longer makes are deleted at the destination; a transform looks up another
+a record or piece the function no longer sends stays at the destination, and only a deletion at
+the source or the function's `Delete()` deletes; a transform looks up another
 dataset and every attempt of one delivery sees the same state of it, which the delivery records;
 and `fcon check` warns when a transform's code changed but its version number did not.
 
 ## What Changes
 
-- **Route transforms** (`@route.transform`): one change in, a change, a list of changes, or `Skip`
-  out. Run by the in-memory engine and, on workers, in the package host before `write`.
+- **Route transforms** (`@route.transform`): one change in, a change, a list of changes, `Skip`
+  or `Delete()` out. `Skip` never deletes; `Delete()` deletes every piece the record was sent as. Run by the in-memory engine and, on workers, in the package host before `write`.
 - **Table transforms** (`@route.transform_table`): one block as an Arrow table in, a table out.
 - **Splitting**: each piece of a split record has its own change id (the source key and the
   piece's index), its own idempotency key, outcome and destination id; a piece that a later
-  version no longer makes is deleted at the destination with its stored id.
+  version no longer makes stays at the destination (owner, issue 55).
 - **Deletes through route transforms**: the transform sees a delete with the key's last stored
   content; it may map the key or `Skip`, never split. `Skip` on a delete skips every stored piece.
 - **`flow.route(name)`** returns a route so its transforms can be added; it exists already and
@@ -50,7 +51,7 @@ and `fcon check` warns when a transform's code changed but its version number di
 
 - **Logs** (with the tenant and the job id, never a record's content or key): a route transform's
   error with its route and the error's kind; each lookup pin made on a delivery or a version, with
-  the dataset and commit number; each piece delete generated, counted per block.
+  the dataset and commit number; each block's pieces deleted by `Delete()`, by count.
 - **Measures:** the delivery's existing counts include pieces (applied, refused, already current);
   nothing new to measure.
 - **Alerts:** none; a failing transform fails its delivery, which the existing failed-delivery
@@ -66,6 +67,6 @@ and `fcon check` warns when a transform's code changed but its version number di
   (`fcon check`'s warning).
 - Database: one expand-only migration: the lookup pins of a delivery and of a version.
 - Docs: `docs/requirements.md` § 7, `docs/architecture.md` if the lookup path changes its picture.
-- **Not in this change:** derived datasets (`Query`, R4.4). Their SQL runs in DuckDB, which issue
-  56 brings, and 56 is blocked by this issue; the proposal is that they move to 56 or after it,
-  asked of the owner on issue 55. SQL transforms stay in issue 56.
+- **Not in this change:** derived datasets (`Query`, R4.4), moved to issue 56 with SQL transforms,
+  since their SQL runs in DuckDB, which 56 brings (owner, issue 55). The mass-delete guard is
+  issue 103.

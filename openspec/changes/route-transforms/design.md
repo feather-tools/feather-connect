@@ -2,15 +2,14 @@
 
 Issue 55 is #49's build 6 for routes. The contract is #49 (round 3's interfaces as amended by
 rounds 4-6). Much of the plumbing exists already: `Route.transform` and `Flow.route(name)` are
-declared; `fcon_core` has `change_id(key, index)`, `idem_key(block key, change id)` and
-`piece_deletes(stored, current)`; the cross-reference stores a destination id per change id; the
+declared; `fcon_core` has `change_id(key, index)` and `idem_key(block key, change id)`; the cross-reference stores a destination id per change id; the
 host's `ctx.lookup` sends a `lookup` frame. What is missing: nothing runs route transforms, every
-change id has index 0, a disappeared piece is never deleted, a delete is never expanded to its
+change id has index 0, a delete is never expanded to its
 pieces on the server, the server answers every lookup with "not built yet", nothing pins a looked-up
 dataset, there is no `transform_table`, and `fcon check` has no `transform_version` warning.
 
-Derived datasets (`Query`, R4.4) are out: their SQL needs DuckDB (issue 56, blocked by this one).
-The owner is asked on issue 55 to move them.
+Derived datasets (`Query`, R4.4) are out: their SQL needs DuckDB, so they move to issue 56 (owner,
+issue 55, 13-Dec-2026).
 
 ```mermaid
 flowchart LR
@@ -57,16 +56,28 @@ block.
 write. It costs a round trip per block and gains nothing: a retry reruns the transform anyway, on
 the same sealed block and the same pinned lookups, so it makes the same pieces.
 
-### 2. Piece deletes and deletes are worked out in the host, by `fcon_core`
+### 2. Deletes are worked out in the host, by `fcon_core`, and only on an explicit signal
+
+The owner's rule (issue 55, 13-Dec-2026): a filter never deletes. A route sends a delete only for a
+deletion at the source or for a transform's `Delete()`. A record the transform skips, and a piece a
+split no longer makes, stay at the destination as they were; their cross-references stay too, so a
+later delete still reaches them. This matches #49 round 6 for a dataset transform's `Skip`, and
+replaces the earlier rule that deleted a piece a record no longer made.
 
 For each key the supervisor sends the stored pieces (the cross-reference's change id to destination
-id map, already in `Change.dest_ids`). After the transform, the host calls
-`piece_deletes(stored, current)` and adds a delete for each piece that disappeared, with its stored
-id; these bypass the transform (#49 round 6). A source delete is sent with the key's last stored
+id map, already in `Change.dest_ids`). `Delete()` from a transform turns the change into a delete of
+every stored piece, sent with no record; the transforms after it do not run. `Delete()` for one
+piece of a split while another piece is kept fails the delivery: it is ambiguous, and failing is
+the safe side. `Delete()` for a key never sent sends nothing. A source delete is sent with the key's last stored
 content (the snapshot as of the version before), runs through the record transform once; `Skip`
 skips every piece, a mapped delete is expanded to one delete per stored piece, and a list is an
 error of the transform. The in-memory engine calls the same functions, so the two cannot drift; the
-contract suite covers a piece that disappears.
+contract suite covers a piece that disappears (kept, then deleted with its key) and `Delete()`.
+
+*Rejected:* deleting a piece a split no longer makes (the first build). A change in the transform,
+or a filter, would delete at the destination with no one deciding it.
+
+*Rejected:* a mass-delete guard here; it is issue 103.
 
 *Rejected:* the supervisor working out piece deletes. It would need the transform's output first,
 which brings back the extra round trip of decision 1.
@@ -141,8 +152,10 @@ the built catalog already records what was shipped.
 ## Risks / Trade-offs
 
 - [A transform that reads the clock or random values makes different pieces on a retry] → the
-  stored ids still belong to the earlier pieces; `piece_deletes` deletes what disappeared, so the
-  destination converges. Documented on the decorator.
+  stored ids still belong to the earlier pieces; a piece that disappeared stays at the destination
+  until its key is deleted or a transform returns `Delete()`. Documented on the decorator.
+- [A piece a split no longer makes stays at the destination with its last content] → accepted by
+  the owner: a stale piece is safer than a wrong delete; `Delete()` removes a record on purpose.
 - [Snapshot pins of failed deliveries are kept until the delivery ends otherwise] → retention
   (issue 37) clears them with the delivery; the pins are few (one per looked-up dataset).
 - [A pin taken at a retry, not the first attempt, when the first never looked the dataset up] →
@@ -157,4 +170,5 @@ unused table.
 
 ## Open Questions
 
-- Derived datasets: moved to issue 56 or after it? Asked of the owner on issue 55.
+None. The owner answered both questions on issue 55 (13-Dec-2026): derived datasets move to issue
+56, and a route's `Skip` never deletes; a delete needs `Delete()` or a deletion at the source.

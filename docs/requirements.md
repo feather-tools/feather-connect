@@ -209,7 +209,7 @@ The change that closes an issue updates the Issues and Status of its requirement
 | R4.1 | Each route can change, leave out or split records one at a time, or change a batch at a time as a table. | M1 | #55 | Done |
 | R4.2 | A batch can be transformed with a SQL query. | M1.1 | #56 | Planned |
 | R4.3 | A transform can look up another dataset's latest state. One delivery uses one state of it throughout, and records which. | M1 | #53, #55 | Done |
-| R4.4 | A dataset can be a query over other datasets, recomputed on a schedule, so a change that takes effect on a date is delivered on that date. | M1 | #55 | Planned: not built by #55, whose route transforms and lookups are; it waits on the owner's decision on #55 to move it to #56 or after |
+| R4.4 | A dataset can be a query over other datasets, recomputed on a schedule, so a change that takes effect on a date is delivered on that date. | M1 | #56 | Planned |
 | R4.5 | Records are checked against a declared shape. Invalid ones are set aside with the reason while the rest go on; a flow can ask for the whole version to fail instead. | M1 | #50, #53, #36 | Partial: refused records set aside per route (#36); failing a whole version on an invalid record missing |
 | R4.6 | A dataset that is a query over others can itself be partitioned. | M3 | — | None |
 | R4.7 | A query can read only the batch and the datasets it names, never files or web addresses. | M1.1 | #56 | Planned |

@@ -130,8 +130,9 @@ not (stopped for a lost lease or a stopping worker).
 **Route transforms run in the host, inside the `deliver` frame** (route-transforms, issue 55).
 The supervisor sends a block's stored changes, one per source key, a delete with the key's last
 stored content and every change with its stored pieces. The host runs the route's record
-transforms, then its table transforms, numbers the pieces (`1001#0`, `1001#1`), adds a delete
-for each stored piece the record no longer makes, calls `find` and `write`, and answers with
+transforms, then its table transforms, numbers the pieces (`1001#0`, `1001#1`), turns a transform's `Delete()` into a
+delete of each stored piece (a piece the record no longer makes, or a record skipped, gets no
+delete and stays at the destination: a filter never deletes), calls `find` and `write`, and answers with
 the outcomes and the pieces it sent, masked, which the ledger keeps; a reverse sends those
 recorded pieces again and never reruns a transform. These rules are `fcon_sdk.core`'s, which the
 in-memory engine and `fcon data deliver` call too.
