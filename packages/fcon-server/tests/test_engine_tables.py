@@ -13,6 +13,7 @@ from uuid import UUID
 import psycopg
 import pytest
 from psycopg import sql
+from psycopg.types.json import Jsonb
 from server_kit import a_delivery
 
 from fcon_server.store.context import Context
@@ -307,3 +308,25 @@ def test_every_reference_has_an_index_led_by_the_tenant(connection: Connection):
             ("task_attempt", "task_id"),
         }
     )
+
+
+# -- runs of one slice (issue 94, design decision 3) ---------------------------------------------------
+
+
+def test_two_slices_scheduled_at_one_time_each_get_a_run(add_run: Insert):
+    add_run(slice=Jsonb({"store": "store-01"}))
+    add_run(slice=Jsonb({"store": "store-02"}))
+
+
+def test_one_slice_scheduled_twice_at_one_time_is_refused(add_run: Insert):
+    add_run(slice=Jsonb({"store": "store-01"}))
+
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        add_run(slice=Jsonb({"store": "store-01"}))
+
+
+def test_a_flow_scheduled_twice_at_one_time_without_a_slice_is_refused(add_run: Insert):
+    add_run()
+
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        add_run()

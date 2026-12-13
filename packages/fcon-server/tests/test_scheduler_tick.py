@@ -774,3 +774,146 @@ def test_a_run_a_worker_starts_while_the_tick_decides_is_still_cancelled(
         ("11:59", "cancelled"),
         ("12:00", "queued"),
     ]
+
+
+# -- a flow over a table of slices (issue 94, design decision 5) -----------------------------------------
+
+
+def with_rows(store: Store, tenant: Context, flow_id: UUID, *rows: tuple[str, str | None]) -> None:
+    """Gives the flow's definition a row per (store, schedule)."""
+    with store.transaction(tenant) as tx:
+        version = tx.fetch_one(
+            VersionId,
+            "SELECT package_version_id FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+            {"id": flow_id},
+        )
+        assert version is not None
+        slices = [{"values": {"store": name}, "schedule": schedule} for name, schedule in rows]
+        tx.insert(
+            CATALOG_DEFINITION,
+            {
+                "package_version_id": version.package_version_id,
+                "entry_id": flow_id,
+                "name": "flows.sales",
+                "definition": Jsonb({"settings": {}, "slices": slices}),
+            },
+        )
+
+
+@dataclass(frozen=True)
+class SliceRun:
+    at: str
+    store: str | None
+    state: str
+
+
+def slice_runs_of(database_url: str, flow_id: UUID) -> list[SliceRun]:
+    with psycopg.connect(database_url) as connection:
+        rows = connection.execute(
+            "SELECT scheduled_at, slice ->> 'store', state FROM fcon.run"
+            " WHERE flow_id = %s AND started_by = 'schedule' ORDER BY scheduled_at, slice ->> 'store'",
+            [flow_id],
+        ).fetchall()
+    return [SliceRun(f"{when:%H:%M}", store, state) for when, store, state in rows]
+
+
+def test_a_flow_over_a_table_is_an_entry_per_row_on_its_rows_schedule_or_the_flows(
+    store: Store, timed_store: Store, scheduler: Context, tenant: Context, scheduled_flow: ScheduledFlow
+):
+    flow_id = scheduled_flow("0 6 * * *")
+    with_rows(store, tenant, flow_id, ("store-01", "5 * * * *"), ("store-02", None))
+
+    entries = entries_of(timed_store, scheduler, tenant)
+
+    assert [(entry.slice, entry.setting("schedule")) for entry in entries] == [
+        ({"store": "store-01"}, "5 * * * *"),
+        ({"store": "store-02"}, "0 6 * * *"),
+    ]
+
+
+def test_two_rows_due_at_one_minute_each_get_a_run_of_their_slice(
+    store: Store,
+    timed_store: Store,
+    scheduler: Context,
+    tenant: Context,
+    term: int,
+    scheduled_flow: ScheduledFlow,
+    database_url: str,
+):
+    flow_id = scheduled_flow()
+    with_rows(store, tenant, flow_id, ("store-01", None), ("store-02", None))
+
+    tick(timed_store, scheduler, term)
+
+    assert slice_runs_of(database_url, flow_id) == [
+        SliceRun("12:00", "store-01", "queued"),
+        SliceRun("12:00", "store-02", "queued"),
+    ]
+
+
+def test_a_rows_timetable_resumes_after_its_own_latest_run(
+    store: Store,
+    timed_store: Store,
+    scheduler: Context,
+    tenant: Context,
+    term: int,
+    scheduled_flow: ScheduledFlow,
+    database_url: str,
+):
+    flow_id = scheduled_flow()
+    with_rows(store, tenant, flow_id, ("store-01", None), ("store-02", None))
+    with store.transaction(tenant) as tx:
+        add_run(
+            tx, NewRun(flow_id, "schedule", scheduled_at=at("11:58"), skip_reason="paused", slice={"store": "store-01"})
+        )
+
+    tick(timed_store, scheduler, term)
+
+    assert [run.at for run in slice_runs_of(database_url, flow_id) if run.store == "store-01"] == [
+        "11:58",
+        "11:59",
+        "12:00",
+    ]
+
+
+def test_a_rows_start_skips_only_for_its_own_slices_run_still_going(
+    store: Store,
+    timed_store: Store,
+    scheduler: Context,
+    tenant: Context,
+    term: int,
+    scheduled_flow: ScheduledFlow,
+    database_url: str,
+):
+    flow_id = scheduled_flow(overlap="skip")
+    with_rows(store, tenant, flow_id, ("store-01", None), ("store-02", None))
+    with store.transaction(tenant) as tx:
+        add_run(tx, NewRun(flow_id, "schedule", scheduled_at=at("11:59"), slice={"store": "store-01"}))
+        add_run(
+            tx, NewRun(flow_id, "schedule", scheduled_at=at("11:59"), slice={"store": "store-02"}, skip_reason="paused")
+        )
+
+    tick(timed_store, scheduler, term)
+
+    assert slice_runs_of(database_url, flow_id)[2:] == [
+        SliceRun("12:00", "store-01", "skipped"),
+        SliceRun("12:00", "store-02", "queued"),
+    ]
+
+
+def test_a_rows_start_is_logged_naming_its_slice(
+    store: Store,
+    timed_store: Store,
+    scheduler: Context,
+    tenant: Context,
+    term: int,
+    scheduled_flow: ScheduledFlow,
+    caplog: pytest.LogCaptureFixture,
+):
+    flow_id = scheduled_flow()
+    with_rows(store, tenant, flow_id, ("store-01", None))
+
+    with caplog.at_level(logging.INFO, logger="fcon.scheduler"):
+        tick(timed_store, scheduler, term)
+
+    assert f'flow {flow_id}: slice {{"store": "store-01"}}: start at 2026-12-08T12:00:00+00:00 queued' in caplog.text
