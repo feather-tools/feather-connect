@@ -26,6 +26,16 @@ logger = logging.getLogger("fcon.scheduler")
 LEADER_LOCK_CLASS = 44  # the advisory lock class of the scheduler's leader (issue 44); sealing's is 35
 APPLICATION_NAME = "fcon-scheduler"
 SCHEDULER = "system:scheduler"  # who the leader row's changes are by
+# A leader's host that vanishes without closing its connection must lose the lock in seconds, not
+# the two hours TCP takes by default; and its own check must not hang: both ends probe the line.
+_LIVENESS = "-c tcp_keepalives_idle=10 -c tcp_keepalives_interval=5 -c tcp_keepalives_count=3 -c tcp_user_timeout=15000"
+_CLIENT_LIVENESS: dict[str, Any] = {
+    "keepalives": 1,
+    "keepalives_idle": 10,
+    "keepalives_interval": 5,
+    "keepalives_count": 3,
+    "tcp_user_timeout": 15000,
+}
 CONNECT_TIMEOUT_S = 5  # well inside a tick, so a database out of reach never holds the loop up for long
 
 _TRY_LOCK = "SELECT pg_try_advisory_lock(%(lock_class)s, 0)"
@@ -78,6 +88,18 @@ def server_name() -> str:
     return f"{socket.gethostname()}:{os.getpid()}"
 
 
+def lock_connection(url: str) -> psycopg.Connection[Any]:
+    """A new connection for the leader lock: autocommit, with the product's limits, and both ends probing the line."""
+    return psycopg.connect(
+        url,
+        autocommit=True,
+        options=f"{OPTIONS} {_LIVENESS}",
+        application_name=APPLICATION_NAME,
+        connect_timeout=CONNECT_TIMEOUT_S,
+        **_CLIENT_LIVENESS,
+    )
+
+
 def check_term(tx: Transaction, term: int) -> None:
     """Raises `LostLeadershipError` unless `term` is still the leader's; first in every scheduler's transaction."""
     if tx.fetch_one(_Term, _TERM_IN_FORCE, {"term": term}) is None:
@@ -109,8 +131,8 @@ class Leadership:
         try:
             if self._term is not None:
                 self._session().execute("SELECT 1")
-                return self._term
-            return self._take_over()
+            else:
+                self._take_over()
         except psycopg.Error as err:
             if self._term is None:
                 if not self._said_unreachable:
@@ -123,6 +145,8 @@ class Leadership:
             self._term = None
             self._close()
             return None
+        self._said_unreachable = False  # a whole try went through: the next failure is news
+        return self._term
 
     def step_down(self) -> None:
         """Stops leading, if it leads, and closes the lock connection, which frees the lock."""
@@ -137,29 +161,21 @@ class Leadership:
             self._connection.close()
             self._connection = None
 
-    def _take_over(self) -> int | None:
-        """Takes the lock if it is free, then raises the term and names this server; gives the term, or None."""
+    def _take_over(self) -> None:
+        """Takes the lock if it is free, then raises the term and names this server."""
         session = self._session()
         locked = session.execute(_TRY_LOCK, {"lock_class": LEADER_LOCK_CLASS}).fetchone()
         if locked is None or not locked[0]:
-            return None
+            return
         params = {"server": self._server, "now": self._clock.now(), "by": SCHEDULER}
         raised = session.execute(_RAISE_TERM, params).fetchone()
         if raised is None:  # pragma: no cover - the migration made the one row, never deleted
             raise psycopg.DataError("the scheduler's leader row is missing")
         self._term = int(raised[0])
         logger.info("term %d taken by %s", self._term, self._server)
-        return self._term
 
     def _session(self) -> psycopg.Connection[Any]:
-        """The lock connection, opened when there is none: autocommit, with the product's limits."""
+        """The lock connection, opened when there is none (`lock_connection`)."""
         if self._connection is None:
-            self._connection = psycopg.connect(
-                self._url,
-                autocommit=True,
-                options=OPTIONS,
-                application_name=APPLICATION_NAME,
-                connect_timeout=CONNECT_TIMEOUT_S,
-            )
-            self._said_unreachable = False
+            self._connection = lock_connection(self._url)
         return self._connection

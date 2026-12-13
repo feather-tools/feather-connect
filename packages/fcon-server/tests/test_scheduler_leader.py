@@ -12,7 +12,14 @@ import psycopg
 import pytest
 from psycopg import conninfo
 
-from fcon_server.engine.leader import Leadership, LostLeadershipError, check_term, scheduling, server_name
+from fcon_server.engine.leader import (
+    Leadership,
+    LostLeadershipError,
+    check_term,
+    lock_connection,
+    scheduling,
+    server_name,
+)
 from fcon_server.store.clock import FixedClock
 from fcon_server.store.context import Context
 from fcon_server.store.migrate import upgrade
@@ -196,3 +203,52 @@ def test_a_server_is_named_by_its_host_and_process():
 
     assert host
     assert pid.isdigit()
+
+
+def test_the_lock_connection_asks_the_client_to_notice_a_silent_database_in_seconds(database_url: str):
+    with lock_connection(database_url) as connection:
+        given = connection.info.get_parameters()
+
+    assert {name: given.get(name) for name in KEEPALIVES} == KEEPALIVES
+
+
+KEEPALIVES = {
+    "keepalives": "1",
+    "keepalives_idle": "10",
+    "keepalives_interval": "5",
+    "keepalives_count": "3",
+    "tcp_user_timeout": "15000",
+}
+
+
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [
+        ("tcp_keepalives_idle", "10"),
+        ("tcp_keepalives_interval", "5"),
+        ("tcp_keepalives_count", "3"),
+        ("tcp_user_timeout", "15000"),
+    ],
+)
+def test_the_lock_connection_asks_the_database_to_notice_a_vanished_leader_in_seconds(
+    database_url: str, setting: str, value: str
+):
+    with lock_connection(database_url) as connection:
+        row = connection.execute("SELECT current_setting(%s)", [setting]).fetchone()
+
+    assert row == (value,)
+
+
+def test_a_database_that_lets_a_server_in_but_not_lead_is_said_once_while_it_lasts(
+    caplog: pytest.LogCaptureFixture, database_url: str
+):
+    """A decision under way holds the leader row for five seconds and more: each try to raise the term gives up."""
+    leadership = Leadership(database_url, "host-a:1", FixedClock(AT))
+
+    with psycopg.connect(database_url) as deciding, caplog.at_level(logging.WARNING, logger="fcon.scheduler"):
+        deciding.execute("SELECT term FROM fcon.scheduler_leader FOR SHARE")
+        leadership.hold()
+        leadership.hold()
+    leadership.step_down()
+
+    assert caplog.text.count("cannot try to schedule") == 1
