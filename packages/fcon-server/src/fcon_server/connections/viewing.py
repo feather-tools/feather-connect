@@ -1,0 +1,216 @@
+"""Seeing connections: the list, and one connection's values in force (connection-secrets decisions 2, 5 and 8).
+
+A setting's value in force is the operator's, else the code's (`default` in the schema), else
+not set; each comes with its row's version, 0 when it has none, which a change may name. A
+secret shows only as set or not, with who set it and when: no read path here touches its sealed
+bytes. A connection the code no longer names is still shown while it has stored values, flagged.
+For `fcon connections list|show` now, and the pages (#87) later; seeing needs `SEE_CONNECTIONS`.
+"""
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import StrEnum
+
+from fcon_server.connections.named import NamedConnection, Schema, as_text, named_connections
+from fcon_server.connections.refusals import NoSuchConnectionError
+from fcon_server.store.transaction import Store, Transaction
+from fcon_server.users.rights import Action, Caller, require
+
+
+class Source(StrEnum):
+    """Where a setting's value in force comes from."""
+
+    OPERATOR = "operator"
+    CODE = "code"
+    NOT_SET = "not set"
+
+
+@dataclass(frozen=True)
+class ShownSetting:
+    """One setting's value in force (None when not set), its source, for an operator's who and when, and its version."""
+
+    setting: str
+    value: str | None
+    source: Source
+    changed_by: str | None
+    changed_at: datetime | None
+    version: int
+
+
+@dataclass(frozen=True)
+class ShownSecret:
+    """One secret: whether it is set, who set it last and when, and its version; never its value."""
+
+    secret: str
+    is_set: bool
+    changed_by: str | None
+    changed_at: datetime | None
+    version: int
+
+
+@dataclass(frozen=True)
+class LastTest:
+    """A connection's last test: OK, or the reason it failed; who ran it and when."""
+
+    is_ok: bool
+    reason: str | None
+    tested_by: str
+    tested_at: datetime
+
+
+@dataclass(frozen=True)
+class ShownConnection:
+    """A connection: what uses it, whether the code still names it, its settings and secrets by name, its last test."""
+
+    name: str
+    users: tuple[str, ...]
+    is_in_code: bool
+    settings: tuple[ShownSetting, ...]
+    secrets: tuple[ShownSecret, ...]
+    last_test: LastTest | None
+
+    @property
+    def settings_set(self) -> int:
+        """How many of its settings have a value in force."""
+        return sum(each.value is not None for each in self.settings)
+
+    @property
+    def secrets_set(self) -> int:
+        """How many of its secrets are set."""
+        return sum(each.is_set for each in self.secrets)
+
+
+@dataclass(frozen=True)
+class _SettingRow:
+    """An operator's value of one setting, null once cleared, as the query reads it."""
+
+    connection: str
+    setting: str
+    value: str | None
+    updated_by: str
+    updated_at: datetime
+    row_version: int
+
+
+@dataclass(frozen=True)
+class _SecretRow:
+    """A secret's row without its sealed bytes."""
+
+    connection: str
+    secret: str
+    updated_by: str
+    updated_at: datetime
+    row_version: int
+
+
+@dataclass(frozen=True)
+class _TestRow:
+    """A connection's last test as the query reads it."""
+
+    connection: str
+    is_ok: bool
+    reason: str | None
+    created_by: str
+    created_at: datetime
+
+
+@dataclass
+class _Stored:
+    """What is stored for one connection: its setting and secret rows by name, and its last test."""
+
+    settings: dict[str, _SettingRow] = field(default_factory=dict[str, _SettingRow])
+    secrets: dict[str, _SecretRow] = field(default_factory=dict[str, _SecretRow])
+    last_test: _TestRow | None = None
+
+    @property
+    def has_values(self) -> bool:
+        """Whether it holds any value: a setting not cleared, or a secret."""
+        return bool(self.secrets) or any(row.value is not None for row in self.settings.values())
+
+
+# Each query reads one connection's rows, or, given None, every connection's.
+_SETTINGS = """
+    SELECT connection, setting, value, updated_by, updated_at, row_version FROM fcon.connection_setting
+    WHERE tenant_id = %(tenant_id)s AND (%(connection)s::text IS NULL OR connection = %(connection)s)
+"""
+
+_SECRETS = """
+    SELECT connection, secret, updated_by, updated_at, row_version FROM fcon.connection_secret
+    WHERE tenant_id = %(tenant_id)s AND (%(connection)s::text IS NULL OR connection = %(connection)s)
+"""
+
+_LAST_TESTS = """
+    SELECT DISTINCT ON (connection) connection, is_ok, reason, created_by, created_at FROM fcon.connection_test
+    WHERE tenant_id = %(tenant_id)s AND (%(connection)s::text IS NULL OR connection = %(connection)s)
+    ORDER BY connection, created_at DESC, id DESC
+"""
+
+
+def _stored(tx: Transaction, connection: str | None) -> dict[str, _Stored]:
+    """What is stored for the connection named, or for every connection given None, by connection."""
+    found: dict[str, _Stored] = {}
+    params = {"connection": connection}
+    for row in tx.fetch_all(_SettingRow, _SETTINGS, params):
+        found.setdefault(row.connection, _Stored()).settings[row.setting] = row
+    for row in tx.fetch_all(_SecretRow, _SECRETS, params):
+        found.setdefault(row.connection, _Stored()).secrets[row.secret] = row
+    for row in tx.fetch_all(_TestRow, _LAST_TESTS, params):
+        found.setdefault(row.connection, _Stored()).last_test = row
+    return found
+
+
+def _setting(name: str, schema: Schema | None, row: _SettingRow | None) -> ShownSetting:
+    """One setting in force, given its schema property (None when the code no longer has it) and its row."""
+    version = 0 if row is None else row.row_version
+    if row is not None and row.value is not None:
+        return ShownSetting(name, row.value, Source.OPERATOR, row.updated_by, row.updated_at, version)
+    if schema is not None and "default" in schema:
+        return ShownSetting(name, as_text(schema["default"]), Source.CODE, None, None, version)
+    return ShownSetting(name, None, Source.NOT_SET, None, None, version)
+
+
+def _secret(name: str, row: _SecretRow | None) -> ShownSecret:
+    """One secret, set when it has a row."""
+    if row is None:
+        return ShownSecret(name, False, None, None, 0)
+    return ShownSecret(name, True, row.updated_by, row.updated_at, row.row_version)
+
+
+def _shown(name: str, named: NamedConnection | None, stored: _Stored) -> ShownConnection:
+    """The connection `name` as shown: from the code's fields when it names it, else from what is stored."""
+    test = stored.last_test
+    last_test = None if test is None else LastTest(test.is_ok, test.reason, test.created_by, test.created_at)
+    if named is None:
+        kept = sorted(setting for setting, row in stored.settings.items() if row.value is not None)
+        settings = tuple(_setting(each, None, stored.settings[each]) for each in kept)
+        secrets = tuple(_secret(each, stored.secrets[each]) for each in sorted(stored.secrets))
+        return ShownConnection(name, (), False, settings, secrets, last_test)
+    fields: Mapping[str, Schema] = named.settings
+    settings = tuple(_setting(each, fields[each], stored.settings.get(each)) for each in sorted(fields))
+    secrets = tuple(_secret(each, stored.secrets.get(each)) for each in sorted(named.secrets))
+    return ShownConnection(name, named.users, True, settings, secrets, last_test)
+
+
+def list_connections(store: Store, caller: Caller) -> list[ShownConnection]:
+    """Every connection the code names, and every one it no longer names that holds values, by name."""
+    require(store, caller, Action.SEE_CONNECTIONS)
+    with store.transaction(caller.context) as tx:
+        named = named_connections(tx)
+        stored = _stored(tx, None)
+    names = set(named) | {name for name, values in stored.items() if values.has_values}
+    return [_shown(name, named.get(name), stored.get(name, _Stored())) for name in sorted(names)]
+
+
+def show_connection(store: Store, caller: Caller, name: str) -> ShownConnection:
+    """The connection `name`, each value in force with its source and version.
+
+    Raises `NoSuchConnectionError` when the code does not name it and it holds no values.
+    """
+    require(store, caller, Action.SEE_CONNECTIONS)
+    with store.transaction(caller.context) as tx:
+        named = named_connections(tx).get(name)
+        stored = _stored(tx, name).get(name, _Stored())
+    if named is None and not stored.has_values:
+        raise NoSuchConnectionError(name)
+    return _shown(name, named, stored)

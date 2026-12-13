@@ -1,0 +1,227 @@
+"""Seeing connections (connection-secrets decisions 1, 2, 5 and 8; spec: connections).
+
+The list shows every connection the code names, what uses it, how many of its settings and
+secrets have a value, and its last test; one connection shows each setting's value in force with
+its source and version, and each secret only as set or not.
+"""
+
+from collections.abc import Callable
+
+import pytest
+from connections_kit import (
+    API_KEY,
+    AT,
+    CODE_BASE_ADDRESS,
+    ERP,
+    ERP_ORDERS,
+    KEY_TEXT,
+    PRICES,
+    PRICES_TO_ERP,
+    SECRET_VALUE,
+    developer,
+    operator,
+    shop,
+    viewer,
+)
+
+from fcon_server.catalog.recording import record
+from fcon_server.connections.changing import Target, clear_setting, record_test, set_secret, set_setting
+from fcon_server.connections.refusals import NoSuchConnectionError
+from fcon_server.connections.sealing import EncryptionKey
+from fcon_server.connections.viewing import (
+    LastTest,
+    ShownConnection,
+    ShownSecret,
+    ShownSetting,
+    Source,
+    list_connections,
+    show_connection,
+)
+from fcon_server.store.clock import FixedClock
+from fcon_server.store.context import Context
+from fcon_server.store.ids import new_id
+from fcon_server.store.transaction import ConnectionSource, Store
+from fcon_server.users.rights import NotAllowedError
+
+pytestmark = pytest.mark.database
+
+KEY = EncryptionKey.from_text(KEY_TEXT)
+
+
+@pytest.fixture
+def clocked(store_source: ConnectionSource) -> Store:
+    """The store on the session's database, its clock fixed at AT."""
+    return Store(store_source, FixedClock(AT), new_id)
+
+
+@pytest.fixture
+def recorded(clocked: Store, tenant: Context) -> Context:
+    """A tenant where shop-flows 1.0 has been recorded."""
+    record(clocked, developer(tenant), shop())
+    return tenant
+
+
+def setting(shown: ShownConnection, name: str) -> ShownSetting:
+    return next(each for each in shown.settings if each.setting == name)
+
+
+# -- the list ---------------------------------------------------------------
+
+
+def test_the_list_has_every_connection_the_code_names_in_name_order(clocked: Store, recorded: Context):
+    assert [each.name for each in list_connections(clocked, operator(recorded))] == [ERP_ORDERS, ERP]
+
+
+def test_the_list_says_what_uses_a_connection(clocked: Store, recorded: Context):
+    listed = list_connections(clocked, operator(recorded))
+
+    assert [each.users for each in listed] == [(PRICES_TO_ERP,), (PRICES,)]
+
+
+def test_the_list_counts_the_settings_with_a_value_in_force(clocked: Store, recorded: Context):
+    erp = list_connections(clocked, operator(recorded))[1]
+
+    assert (erp.settings_set, len(erp.settings)) == (2, 3)
+
+
+def test_the_list_counts_the_secrets_set(clocked: Store, recorded: Context):
+    set_secret(clocked, operator(recorded), Target(ERP, API_KEY), SECRET_VALUE, key=KEY)
+
+    erp = list_connections(clocked, operator(recorded))[1]
+
+    assert (erp.secrets_set, len(erp.secrets)) == (1, 1)
+
+
+def test_the_list_says_no_test_yet(clocked: Store, recorded: Context):
+    assert list_connections(clocked, operator(recorded))[1].last_test is None
+
+
+def test_the_list_shows_the_last_test(clocked: Store, recorded: Context):
+    record_test(clocked, operator(recorded), ERP, None)
+
+    assert list_connections(clocked, operator(recorded))[1].last_test == LastTest(True, None, "system:test", AT)
+
+
+def test_a_connection_no_longer_in_the_code_with_values_is_listed_flagged(clocked: Store, recorded: Context):
+    set_setting(clocked, operator(recorded), Target(ERP, "client_id"), "trial-client")
+    record(clocked, developer(recorded), shop("1.1", source=None))
+
+    listed = {each.name: each for each in list_connections(clocked, operator(recorded))}
+
+    assert (listed[ERP].is_in_code, listed[ERP].users) == (False, ())
+
+
+def test_a_connection_no_longer_in_the_code_without_values_is_not_listed(clocked: Store, recorded: Context):
+    record(clocked, developer(recorded), shop("1.1", source=None))
+
+    assert [each.name for each in list_connections(clocked, operator(recorded))] == [ERP_ORDERS]
+
+
+def test_another_tenants_connections_are_not_listed(
+    clocked: Store, recorded: Context, new_tenant: Callable[[], Context]
+):
+    other = new_tenant()
+
+    assert list_connections(clocked, operator(other)) == []
+
+
+def test_a_viewer_may_not_see_the_list(clocked: Store, recorded: Context):
+    with pytest.raises(NotAllowedError):
+        list_connections(clocked, viewer(recorded))
+
+
+# -- one connection ---------------------------------------------------------------
+
+
+def test_the_codes_value_is_in_force_without_an_operators(clocked: Store, recorded: Context):
+    shown = show_connection(clocked, operator(recorded), ERP)
+
+    assert setting(shown, "base_address") == ShownSetting("base_address", CODE_BASE_ADDRESS, Source.CODE, None, None, 0)
+
+
+def test_a_setting_neither_gives_is_not_set(clocked: Store, recorded: Context):
+    shown = show_connection(clocked, operator(recorded), ERP)
+
+    assert setting(shown, "client_id") == ShownSetting("client_id", None, Source.NOT_SET, None, None, 0)
+
+
+def test_a_code_value_of_a_whole_number_is_shown_as_text(clocked: Store, recorded: Context):
+    assert setting(show_connection(clocked, operator(recorded), ERP), "batch_size").value == "500"
+
+
+def test_the_operators_value_is_in_force_with_who_set_it_when_and_its_version(clocked: Store, recorded: Context):
+    set_setting(clocked, operator(recorded), Target(ERP, "base_address"), "https://erp-test.example.test/api")
+
+    shown = show_connection(clocked, operator(recorded), ERP)
+
+    assert setting(shown, "base_address") == ShownSetting(
+        "base_address", "https://erp-test.example.test/api", Source.OPERATOR, "system:test", AT, 1
+    )
+
+
+def test_clearing_the_operators_value_brings_back_the_codes_at_the_next_version(clocked: Store, recorded: Context):
+    set_setting(clocked, operator(recorded), Target(ERP, "base_address"), "https://erp-test.example.test/api")
+    clear_setting(clocked, operator(recorded), Target(ERP, "base_address"))
+
+    shown = show_connection(clocked, operator(recorded), ERP)
+
+    assert setting(shown, "base_address") == ShownSetting("base_address", CODE_BASE_ADDRESS, Source.CODE, None, None, 2)
+
+
+def test_the_settings_are_shown_in_name_order(clocked: Store, recorded: Context):
+    shown = show_connection(clocked, operator(recorded), ERP)
+
+    assert [each.setting for each in shown.settings] == ["base_address", "batch_size", "client_id"]
+
+
+def test_a_secret_not_set_is_shown_so(clocked: Store, recorded: Context):
+    shown = show_connection(clocked, operator(recorded), ERP)
+
+    assert shown.secrets == (ShownSecret(API_KEY, False, None, None, 0),)
+
+
+def test_a_secret_set_is_shown_with_who_set_it_and_when_never_its_value(clocked: Store, recorded: Context):
+    set_secret(clocked, operator(recorded), Target(ERP, API_KEY), SECRET_VALUE, key=KEY)
+
+    shown = show_connection(clocked, operator(recorded), ERP)
+
+    assert shown.secrets == (ShownSecret(API_KEY, True, "system:test", AT, 1),)
+    assert SECRET_VALUE not in repr(shown)
+
+
+def test_the_connection_shows_what_uses_it(clocked: Store, recorded: Context):
+    assert show_connection(clocked, operator(recorded), ERP).users == (PRICES,)
+
+
+def test_the_last_of_several_tests_is_shown(clocked: Store, recorded: Context, store_source: ConnectionSource):
+    record_test(clocked, operator(recorded), ERP, None)
+    later = Store(store_source, FixedClock(AT.replace(minute=5)), new_id)
+    record_test(later, operator(recorded), ERP, "the ERP refused the key")
+
+    shown = show_connection(clocked, operator(recorded), ERP)
+
+    assert shown.last_test == LastTest(False, "the ERP refused the key", "system:test", AT.replace(minute=5))
+
+
+def test_a_connection_no_longer_in_the_code_shows_its_stored_values(clocked: Store, recorded: Context):
+    set_setting(clocked, operator(recorded), Target(ERP, "client_id"), "trial-client")
+    set_secret(clocked, operator(recorded), Target(ERP, API_KEY), SECRET_VALUE, key=KEY)
+    record(clocked, developer(recorded), shop("1.1", source=None))
+
+    shown = show_connection(clocked, operator(recorded), ERP)
+
+    assert (shown.is_in_code, shown.settings, [each.secret for each in shown.secrets]) == (
+        False,
+        (ShownSetting("client_id", "trial-client", Source.OPERATOR, "system:test", AT, 1),),
+        [API_KEY],
+    )
+
+
+def test_an_unknown_connection_is_refused(clocked: Store, recorded: Context):
+    with pytest.raises(NoSuchConnectionError, match="erp-nope"):
+        show_connection(clocked, operator(recorded), "erp-nope")
+
+
+def test_a_viewer_may_not_see_a_connection(clocked: Store, recorded: Context):
+    with pytest.raises(NotAllowedError):
+        show_connection(clocked, viewer(recorded), ERP)

@@ -1,0 +1,92 @@
+"""Why a change to a connection is refused (connection-secrets decisions 2 to 5 and 9).
+
+Each refusal says what is wrong and what to do, naming the connection and the setting or secret,
+never a secret's value. `ConnectionRefusedError` is their common base: the changes audit and log
+each one, and the command line prints it through the error helper.
+"""
+
+from collections.abc import Iterable
+
+from fcon_server.api.environment import LONGEST_REASON
+from fcon_server.connections.sealing import SHORTEST_KEY
+
+
+class ConnectionRefusedError(Exception):
+    """A change to a connection that is refused for a rule: nothing is written but its audit record."""
+
+
+class NeedsAReasonError(ConnectionRefusedError):
+    """The change gave no reason, or one longer than `LONGEST_REASON` characters (decision 4)."""
+
+    def __init__(self, *, too_long: bool = False) -> None:
+        super().__init__(
+            f"a reason is at most {LONGEST_REASON} characters: give a shorter one"
+            if too_long
+            else "every change to a connection needs a reason: give one"
+        )
+
+
+class NoSuchConnectionError(ConnectionRefusedError):
+    """No connector in the code names the connection, and nothing is stored for it."""
+
+    def __init__(self, connection: str) -> None:
+        super().__init__(f"no connector in the code names the connection {connection}: see the list of connections")
+
+
+def _names(names: Iterable[str]) -> str:
+    """The names in order, joined by commas, or "none"."""
+    return ", ".join(sorted(names)) or "none"
+
+
+class UnknownSettingError(ConnectionRefusedError):
+    """The connection has no setting by that name."""
+
+    def __init__(self, connection: str, setting: str, known: Iterable[str]) -> None:
+        super().__init__(f"{connection} has no setting {setting}; its settings are {_names(known)}")
+
+
+class IsASecretError(ConnectionRefusedError):
+    """A secret was named as a setting: its value is set only through set-secret, never shown."""
+
+    def __init__(self, connection: str, secret: str) -> None:
+        super().__init__(f"{secret} is a secret of {connection}: set it with set-secret, which never shows it")
+
+
+class BadValueError(ConnectionRefusedError):
+    """The value is not of the setting's kind; `why` is the SDK's words, saying what is expected."""
+
+    def __init__(self, connection: str, why: str) -> None:
+        super().__init__(f"{connection}: {why}")
+
+
+class UnknownSecretError(ConnectionRefusedError):
+    """The connection has no secret by that name."""
+
+    def __init__(self, connection: str, secret: str, known: Iterable[str]) -> None:
+        super().__init__(f"{connection} has no secret {secret}; its secrets are {_names(known)}")
+
+
+class SecretTooShortError(ConnectionRefusedError):
+    """A secret shorter than the masker's shortest would show in logs (decision 9)."""
+
+    def __init__(self, shortest: int) -> None:
+        super().__init__(f"a secret is at least {shortest} characters, or a log could show it: give the whole value")
+
+
+class NoEncryptionKeyError(ConnectionRefusedError):
+    """The server has no key to seal secrets with (decision 3)."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "the server has no key for secrets:"
+            f" give the server FCON_ENCRYPTION_KEY, at least {SHORTEST_KEY} characters, first"
+        )
+
+
+class ChangedSinceReadError(ConnectionRefusedError):
+    """The value is no longer at the version the change read (decision 5, convention 13)."""
+
+    def __init__(self, connection: str, name: str) -> None:
+        super().__init__(
+            f"the {name} of {connection} was changed by someone else since it was read: show it again, then retry"
+        )
