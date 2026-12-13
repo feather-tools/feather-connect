@@ -19,7 +19,7 @@ import pytest
 from psycopg.types.json import Jsonb
 
 from fcon_server.engine.leader import Leadership, LostLeadershipError
-from fcon_server.engine.runs import NewRun, add_run
+from fcon_server.engine.runs import NewRun, add_run, start_run
 from fcon_server.engine.scheduler import ScheduleEntry, scheduled_entries, tick
 from fcon_server.engine.tasks import NewTask, add_task
 from fcon_server.store.clock import FixedClock
@@ -733,3 +733,44 @@ def test_a_tick_asked_to_stop_starts_no_more_flows(
     tick(timed_store, scheduler, term, should_stop=lambda: True)
 
     assert runs_of(database_url, flow_id) == []
+
+
+def wait_until_the_tick_waits_for_a_run(database_url: str) -> None:
+    """Returns once another connection waits for a lock on a run; fails after 10 s."""
+    deadline = time.monotonic() + 10
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        while time.monotonic() < deadline:
+            row = connection.execute(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()"
+                " AND wait_event_type = 'Lock' AND query LIKE '%FROM fcon.run%FOR UPDATE%'"
+            ).fetchone()
+            if row is not None and row[0] > 0:
+                return
+            time.sleep(0.01)
+    pytest.fail("the tick never waited for a run")
+
+
+def test_a_run_a_worker_starts_while_the_tick_decides_is_still_cancelled(
+    store: Store,
+    timed_store: Store,
+    scheduler: Context,
+    tenant: Context,
+    term: int,
+    scheduled_flow: ScheduledFlow,
+    database_url: str,
+):
+    """The worker's start moves the earlier run's row version just as the tick reads it to cancel it."""
+    flow_id = scheduled_flow(overlap="cancel")
+    earlier = made_before(store, tenant, flow_id, "11:59")
+    ticking = threading.Thread(target=tick, args=(timed_store, scheduler, term))
+
+    with store.transaction(tenant) as tx:
+        start_run(tx, earlier)
+        ticking.start()
+        wait_until_the_tick_waits_for_a_run(database_url)
+    ticking.join(timeout=10)
+
+    assert [(run.at, run.state) for run in runs_of(database_url, flow_id)] == [
+        ("11:59", "cancelled"),
+        ("12:00", "queued"),
+    ]

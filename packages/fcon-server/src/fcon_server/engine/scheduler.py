@@ -82,11 +82,14 @@ _LATEST = """
     WHERE tenant_id = %(tenant_id)s AND flow_id = %(flow_id)s AND started_by = 'schedule'
 """
 
-# The flow's runs still queued or running, oldest first; a day's run waits for its close, so never counts.
+# The flow's runs still queued or running, in id order as rows are locked (convention 13); a day's run waits for its close, so never counts.
+# Locked, run before task (engine design decision 5), so a worker's start can't move a row version
+# between this read and the cancel that names it: the read waits for the start and sees its version.
 _GOING = """
     SELECT id, row_version FROM fcon.run
     WHERE tenant_id = %(tenant_id)s AND flow_id = %(flow_id)s AND state IN ('queued', 'running') AND started_by <> 'day'
-    ORDER BY created_at, id
+    ORDER BY id
+    FOR UPDATE
 """
 
 
