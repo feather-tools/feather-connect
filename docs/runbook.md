@@ -62,6 +62,26 @@ not build the feature. A change that adds an alert adds its entry here (`change-
 - **What to do:** if the name was renamed, set the value again on the new name; then, or if the
   name is gone for good, `fcon settings clear <name> <setting> --reason "..."`.
 
+### A connection test fails
+
+- **What it means:** `fcon connections test <name> --package <folder>` signed in with the
+  connection's stored values, and the outside system refused, or gave no answer within 60 s.
+  The reason is kept with the connection, secrets masked.
+- **First checks:** `fcon connections show <name>`: each setting's value in force and where it
+  comes from, and whether each secret is set, by whom and when.
+- **What to do:** correct the setting with `fcon connections set`, or replace the secret with
+  `fcon connections set-secret <name> <secret> --reason "..."` (the value is read from the
+  terminal or standard input), then test again.
+
+### A task fails because a secret has no value
+
+- **What it means:** the task's connector needs a secret its connection has no value for on
+  the server, or the worker could not open it: the worker's log has a `fcon.worker` warning
+  naming the connection and the secret ("no FCON_ENCRYPTION_KEY", or sealed under another key).
+- **What to do:** set the secret with `fcon connections set-secret`; give the worker the same
+  `FCON_ENCRYPTION_KEY` as the server; after the key was changed or lost, set every secret
+  again (re-sealing under a new key comes with R10.14). Then retry the task.
+
 ### Work waits, and no worker runs it
 
 Run `fcon workers` (with `docker compose -f deploy/compose.yaml exec worker` before it on one

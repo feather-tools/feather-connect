@@ -7,8 +7,8 @@ The ports come from the issue number: development 18000 + n, acceptance
 19000 + n. The database lives in the shared development container of
 compose.yaml (start it once: docker compose up -d). An existing .env keeps
 every other line; the three keys are replaced in place, and each value that
-changes is reported. A random FCON_SECRET_KEY is added when the file has none;
-one already there is kept. Each run then upgrades the database, as `fcon db upgrade`
+changes is reported. A random FCON_SECRET_KEY and FCON_ENCRYPTION_KEY are added
+when the file has none; one already there is kept. Each run then upgrades the database, as `fcon db upgrade`
 does. Works the same on Windows and Linux.
 """
 
@@ -29,12 +29,17 @@ SERVER_URL = "postgresql://feather:feather@127.0.0.1:5442/feather"
 DATABASE_URL = "postgresql://feather:feather@127.0.0.1:5442/{name}"
 START_IT = "start the database: docker compose up -d"
 LAST = 65535 - 19000
-KEY_VARIABLE = "FCON_SECRET_KEY"
+KEY_VARIABLES = ("FCON_SECRET_KEY", "FCON_ENCRYPTION_KEY")  # signs sign-in forms; seals connection secrets
 
 
 def new_secret_key() -> str:
     """A random secret key, as .env.example says to make one."""
     return secrets.token_urlsafe(32)
+
+
+def new_keys() -> dict[str, str]:
+    """A random value for each key a worktree's .env needs, each its own."""
+    return {name: new_secret_key() for name in KEY_VARIABLES}
 
 
 def database_name(number: int) -> str:
@@ -152,7 +157,7 @@ def main(argv: Sequence[str], root: Path = ROOT, server_url: str = SERVER_URL) -
             done = drop_database(server_url, name)
             print(f"dropped database {name}" if done else f"database {name} did not exist")
             return 0
-        print(write_env(root, values, {KEY_VARIABLE: new_secret_key()}))
+        print(write_env(root, values, new_keys()))
         done = create_database(server_url, name)
         print(f"created database {name}" if done else f"database {name} already exists")
         upgraded = upgrade_database(server_url, name)

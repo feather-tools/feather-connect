@@ -71,6 +71,13 @@ def test_a_new_secret_key_is_random_and_long_enough():
     assert len(first) >= 32
 
 
+def test_new_keys_give_each_key_its_own_random_value():
+    keys = worktree_env.new_keys()
+
+    assert set(keys) == {"FCON_SECRET_KEY", "FCON_ENCRYPTION_KEY"}
+    assert keys["FCON_SECRET_KEY"] != keys["FCON_ENCRYPTION_KEY"]
+
+
 def test_a_new_env_file_is_written(tmp_path: Path):
     message = worktree_env.write_env(tmp_path, {"FCON_PORT": "18004"})
 

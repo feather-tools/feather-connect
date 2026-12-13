@@ -201,6 +201,15 @@ in force is the operator's, else the code's, else the product's default
 package version from a file of its definitions, the file the flow library writes from the code
 (`fcon_sdk.write_catalog`), with each connector's settings described as JSON Schema.
 
+A connector can name its **connection**, such as `erp-prices` (`fcon_server.connections`).
+The connections are the names the catalog's entries in the code use; a connection's settings
+are its connectors' settings. An operator's value per connection and setting overrides the
+code's default until cleared; a connection's secrets are stored only sealed with AES-256-GCM
+under `FCON_ENCRYPTION_KEY`, which is kept outside the database (ADR 0036), and are never read
+back, only handed by a worker to the host of a task whose connector names them. Every change
+has a reason and is audited, a secret only as changed. `fcon connections test` runs a
+connector's test in a package host with the stored values, and keeps each test's outcome.
+
 ## Deliveries: the ledger
 
 Sealing a version makes one delivery per route that takes its dataset, for the version's slice

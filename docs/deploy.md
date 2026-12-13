@@ -217,6 +217,8 @@ The same image runs twice per deploy: once for the upgrade, then as the product.
 - **The secret key.** Set `FCON_SECRET_KEY` to at least 32 random characters
   (`openssl rand -hex 32`), as a secret variable of the host. The product does not start
   without it.
+- **The encryption key.** Set `FCON_ENCRYPTION_KEY` to another 32 random characters, for the
+  product and for its workers, before an operator sets the first connection secret.
 - **The visitor's address.** Set `FCON_TRUSTED_PROXIES` to the addresses or ranges the host's
   proxy connects from, if the host says. If it does not, and only the host's proxy can reach the
   container (no public port of its own), set `*`: then the server believes whoever connects, but
@@ -241,6 +243,7 @@ The same image runs twice per deploy: once for the upgrade, then as the product.
 | `FCON_HOST` | Either | The address to listen on. The image sets `0.0.0.0`; `::` for IPv6. |
 | `FCON_LOG_FORMAT` | Either | `text` or `json`. Unset: text on a terminal, one JSON object per line elsewhere. |
 | `FCON_SECRET_KEY` | Both | At least 32 random characters, signing the sign-in form. Required. Make one with `openssl rand -hex 32`. |
+| `FCON_ENCRYPTION_KEY` | Both, server and worker | At least 32 random characters, another than `FCON_SECRET_KEY`, encrypting connection secrets in the database (ADR 0036). Unset: secrets can't be set, and tasks get none. Keep a copy apart from the database's backups; changing or losing it means setting every secret again. |
 | `FCON_SECRET_KEY_PREVIOUS` | Both, while changing the key | The old key, so sign-in forms already open still work. Remove it a day later. |
 | `FCON_FIRST_ADMIN` | Either | A user name: on a start with no users, made an administrator with a one-time password, written in the log once. |
 | `FCON_TRUSTED_PROXIES` | Both | The proxies whose `X-Forwarded-For` is believed: addresses or ranges, comma-separated, or `*` where only the proxy can reach the server. Unset: none. The setup on one machine sets Docker's private ranges. |

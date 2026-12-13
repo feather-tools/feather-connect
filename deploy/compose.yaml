@@ -44,6 +44,7 @@ services:
       FCON_DATABASE_URL: ${FCON_DATABASE_URL:?set FCON_DATABASE_URL in deploy/.env, the app user's database address (see deploy/.env.example)}
       FCON_SECRET_KEY: ${FCON_SECRET_KEY:?set FCON_SECRET_KEY in deploy/.env, at least 32 random characters (see deploy/.env.example)}
       FCON_SECRET_KEY_PREVIOUS: ${FCON_SECRET_KEY_PREVIOUS:-}
+      FCON_ENCRYPTION_KEY: ${FCON_ENCRYPTION_KEY:-}
       FCON_FIRST_ADMIN: ${FCON_FIRST_ADMIN:-}
       FCON_ENVIRONMENT: ${FCON_ENVIRONMENT:-}
       FCON_PROTECTED: ${FCON_PROTECTED:-}
@@ -68,8 +69,9 @@ services:
       - "host.docker.internal:host-gateway"
 
   # A worker, from the same image. Until packages are installed for it (D-06) it hosts none: it
-  # sends heartbeats, so `fcon workers` shows it live, and claims nothing. It needs only the
-  # database: no secret key, which package code it runs must never reach.
+  # sends heartbeats, so `fcon workers` shows it live, and claims nothing. It needs the database
+  # and the encryption key that opens connection secrets (ADR 0036), never the secret key that
+  # signs sign-in forms; package code it runs gets neither.
   worker:
     build:
       context: ..
@@ -77,6 +79,7 @@ services:
     command: ["worker"]
     environment:
       FCON_DATABASE_URL: ${FCON_DATABASE_URL:?set FCON_DATABASE_URL in deploy/.env, the app user's database address (see deploy/.env.example)}
+      FCON_ENCRYPTION_KEY: ${FCON_ENCRYPTION_KEY:-}
     healthcheck:
       disable: true  # the image's check asks the server's page; a worker serves none
     depends_on:
