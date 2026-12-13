@@ -12,15 +12,17 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
 
 import pytest
 from psycopg.types.json import Jsonb
 
+from fcon_server.engine.leader import Leadership
 from fcon_server.engine.runs import NewRun, add_run
 from fcon_server.engine.tasks import NewTask, add_task
-from fcon_server.store.clock import SystemClock
+from fcon_server.store.clock import FixedClock, SystemClock
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
 from fcon_server.store.migrate import upgrade
@@ -105,7 +107,7 @@ def test_the_list_of_workers_is_a_table_for_people(database: str, fcon: Fcon):
 
     code, output = fcon("workers")
 
-    [heading, row, _] = output.splitlines()
+    [heading, row, _, _] = output.splitlines()
     assert code == 0
     assert heading.split() == ["WORKER", "CODE", "HOSTS", "LAST", "HEARD", "FROM", "STATE"]
     assert row.split()[:4] == [str(worker_id), "0.0.0", "orders", "1.0"]
@@ -149,7 +151,40 @@ def test_the_list_as_json_counts_the_waiting_work_by_kind(database: str, fcon: F
 
 
 def test_the_list_says_when_there_are_no_workers(database: str, fcon: Fcon):
-    assert fcon("workers") == (0, "no worker is running.\nwaiting: 0 plan, 0 read, 0 seal, 0 deliver\n")
+    assert fcon("workers") == (
+        0,
+        "no worker is running.\nwaiting: 0 plan, 0 read, 0 seal, 0 deliver\nno server schedules.\n",
+    )
+
+
+@pytest.fixture
+def leading(database: str) -> Iterator[Leadership]:
+    """The server host-a:1 scheduling on the test's database, since noon on 8 December 2026, until the test ends."""
+    leadership = Leadership(database, "host-a:1", FixedClock(datetime(2026, 12, 8, 12, tzinfo=UTC)))
+    leadership.hold()
+    yield leadership
+    leadership.step_down()
+
+
+@pytest.mark.usefixtures("leading")
+def test_the_list_names_the_server_scheduling_and_since_when(fcon: Fcon):
+    code, output = fcon("workers")
+
+    assert (code, output.splitlines()[2]) == (0, "scheduling: host-a:1 since 2026-12-08T12:00:00+00:00")
+
+
+@pytest.mark.usefixtures("leading")
+def test_the_list_as_json_names_the_server_scheduling_with_its_term(fcon: Fcon):
+    code, output = fcon("workers", "--json")
+
+    assert (code, json.loads(output)["scheduler"]) == (
+        0,
+        {"server": "host-a:1", "since": "2026-12-08T12:00:00+00:00", "term": 1},
+    )
+
+
+def test_the_list_as_json_says_no_server_schedules(database: str, fcon: Fcon):
+    assert json.loads(fcon("workers", "--json")[1])["scheduler"] is None
 
 
 def test_a_worker_for_code_other_than_the_recorded_versions_does_not_start(database: str, fcon: Fcon, tmp_path: Path):

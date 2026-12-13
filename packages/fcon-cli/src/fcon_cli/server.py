@@ -1,4 +1,4 @@
-"""The `fcon server` command: it binds the port itself, starts the database watch, then runs Uvicorn.
+"""The `fcon server` command: it binds the port itself, starts the database watch, then runs Uvicorn with the scheduler.
 
 Uvicorn runs on that socket in the same process, one process per container.
 """
@@ -117,7 +117,7 @@ def run_server(settings: Settings) -> None:
     """Serve the app until a stop signal: bind the port, start the background work, then run Uvicorn on the socket.
 
     The background work is the database watch, and the first administrator when FCON_FIRST_ADMIN names one; it is
-    stopped when the server ends. Raises ProblemError when the host or port cannot be used.
+    stopped when the server ends. The app runs the scheduler's loop while it serves. Raises ProblemError when the host or port cannot be used.
     """
     sock = bind(settings.host, settings.port)
     host, port = sock.getsockname()[:2]
@@ -135,6 +135,7 @@ def run_server(settings: Settings) -> None:
             prepare=settings.prepare,
             trusted_proxies=settings.trusted_proxies,
             on_untrusted_forwarding=lambda: log_problem(log, problems.untrusted_forwarding()),
+            scheduler=True,  # every server takes its turn at scheduling: the leader lock picks one (#44)
         ),
         log_config=None,  # its lines go through the one logger
         proxy_headers=False,  # the app believes them from FCON_TRUSTED_PROXIES alone (fcon_server.proxies)

@@ -14,8 +14,10 @@ from uuid import UUID
 import pytest
 from server_kit import Ledger, a_catalog, an_order
 
+from fcon_server.engine.leader import Leadership, Scheduling
 from fcon_server.engine.runs import NewRun, add_run
 from fcon_server.engine.tasks import NewTask, add_task
+from fcon_server.store.clock import FixedClock
 from fcon_server.store.context import Context
 from fcon_server.store.tables import CATALOG_ENTRY, PACKAGE_VERSION
 from fcon_server.store.transaction import Store
@@ -122,3 +124,18 @@ def test_a_version_waiting_deliveries_need_and_no_worker_hosts_is_pointed_out(st
 
     assert listing.waiting["deliver"] == 1
     assert [each.version for each in listing.unhosted] == ["1.0"]
+
+
+def test_the_list_says_no_server_schedules_while_none_leads(store: Store, tenant: Context):
+    assert list_workers(store, viewer(tenant)).scheduling is None
+
+
+def test_the_list_names_the_server_scheduling_with_its_term(store: Store, tenant: Context, database_url: str):
+    leadership = Leadership(database_url, "host-a:1", FixedClock(datetime(2026, 12, 8, 12, tzinfo=UTC)))
+    term = leadership.hold()
+    try:
+        shown = list_workers(store, viewer(tenant)).scheduling
+    finally:
+        leadership.step_down()
+
+    assert shown == Scheduling("host-a:1", datetime(2026, 12, 8, 12, tzinfo=UTC), term or 0)

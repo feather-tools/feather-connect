@@ -1,6 +1,7 @@
 """The only statements that run across tenants (engine-core design decision 2, ADR 0030), by name.
 
-The engine's claim and the sweeper's scans serve every tenant, so they can't be scoped to one.
+The engine's claim, the sweeper's scans and the scheduler's scan of scheduled flows (ADR 0035)
+serve every tenant, so they can't be scoped to one.
 `Transaction.fetch_across_tenants` runs a statement named here and refuses anything else; each
 row it gives carries its tenant, and every later statement runs in a context built from it.
 Their callers are in `fcon_server.engine`.
@@ -9,7 +10,9 @@ Their callers are in `fcon_server.engine`.
 from collections.abc import Mapping
 from typing import Literal, LiteralString
 
-type AcrossTenants = Literal["claim", "expired_leases", "missed_task_wakes", "missed_run_wakes", "ended_day_runs"]
+type AcrossTenants = Literal[
+    "claim", "expired_leases", "missed_task_wakes", "missed_run_wakes", "ended_day_runs", "scheduled_flows"
+]
 
 # The engine's claim (`fcon_server.engine.claims`, design decision 6). Each (tenant, flow)'s
 # claimable tasks (queued, "not before" passed, the task each waits for done, and for a seal task
@@ -139,10 +142,37 @@ _ENDED_DAY_RUNS = """
     WHERE started_by = 'day' AND state = 'running' AND day < (%(now)s::timestamptz AT TIME ZONE time_zone)::date
 """
 
+# The scheduler's scan (scheduler design decision 4, ADR 0035): each tenant's flows in the code,
+# with their package version and their chosen settings, the code's (its current definition's
+# `settings`) with the operator's over them, whose schedule in force is set: neither `none` nor
+# missing. A flow switched off is kept, so each of its starts is recorded as skipped. Params: none.
+_SCHEDULED_FLOWS = """
+    SELECT tenant_id, flow_id, package_version, chosen
+    FROM (
+        SELECT flow.tenant_id, flow.id AS flow_id, version.version AS package_version,
+            coalesce(code.definition -> 'settings', '{}'::jsonb) || coalesce(operator.chosen, '{}'::jsonb) AS chosen
+        FROM fcon.catalog_entry AS flow
+        JOIN fcon.package_version AS version
+            ON version.tenant_id = flow.tenant_id AND version.id = flow.package_version_id
+        LEFT JOIN fcon.catalog_definition AS code
+            ON code.tenant_id = flow.tenant_id AND code.package_version_id = flow.package_version_id
+                AND code.entry_id = flow.id
+        LEFT JOIN LATERAL (
+            SELECT jsonb_object_agg(setting.setting, setting.value) AS chosen
+            FROM fcon.operator_setting AS setting
+            WHERE setting.tenant_id = flow.tenant_id AND setting.entry_id = flow.id AND setting.value IS NOT NULL
+        ) AS operator ON true
+        WHERE flow.kind = 'flow' AND flow.is_in_code
+    ) AS flows
+    WHERE coalesce(chosen ->> 'schedule', 'none') <> 'none'
+    ORDER BY tenant_id, flow_id
+"""
+
 STATEMENTS: Mapping[AcrossTenants, LiteralString] = {
     "claim": _CLAIM,
     "expired_leases": _EXPIRED_LEASES,
     "missed_task_wakes": _MISSED_TASK_WAKES,
     "missed_run_wakes": _MISSED_RUN_WAKES,
     "ended_day_runs": _ENDED_DAY_RUNS,
+    "scheduled_flows": _SCHEDULED_FLOWS,
 }

@@ -33,7 +33,10 @@ class FailedTask:
 
 @dataclass(frozen=True)
 class ListedRun:
-    """A run as the list shows it: its flow, state, how and when it started, and its failed tasks."""
+    """A run as the list shows it: its flow, state, how and when it started, and its failed tasks.
+
+    A scheduled run gives the start it is for (`scheduled_at`); a skipped one why (`skip_reason`, #44).
+    """
 
     id: UUID
     flow: str
@@ -41,6 +44,8 @@ class ListedRun:
     started_by: str
     created_at: datetime
     failed_tasks: tuple[FailedTask, ...]
+    scheduled_at: datetime | None
+    skip_reason: str | None
 
 
 @dataclass(frozen=True)
@@ -63,6 +68,8 @@ class _Run:
     state: str
     started_by: str
     created_at: datetime
+    scheduled_at: datetime | None
+    skip_reason: str | None
 
 
 @dataclass(frozen=True)
@@ -76,7 +83,7 @@ class _Failed:
 
 
 _RUNS = """
-    SELECT r.id, e.name AS flow, r.state, r.started_by, r.created_at
+    SELECT r.id, e.name AS flow, r.state, r.started_by, r.created_at, r.scheduled_at, r.skip_reason
     FROM fcon.run r
     JOIN fcon.catalog_entry e ON e.tenant_id = r.tenant_id AND e.id = r.flow_id
     WHERE r.tenant_id = %(tenant_id)s AND e.tenant_id = %(tenant_id)s
@@ -113,6 +120,8 @@ def latest_runs(store: Store, caller: Caller, *, flow: str | None = None, limit:
             run.started_by,
             run.created_at,
             tuple(FailedTask(task.id, task.kind, task.row_version) for task in failed if task.run_id == run.id),
+            run.scheduled_at,
+            run.skip_reason,
         )
         for run in runs
     ]

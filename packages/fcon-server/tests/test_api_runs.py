@@ -9,6 +9,7 @@ work in the tenant `default`, which the session's tests share: each test makes f
 import secrets
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 import psycopg
@@ -145,6 +146,32 @@ def test_a_run_shows_its_failed_tasks(
     answer = api.get("/api/v1/runs", params={"flow": flow.name}, headers=as_(make_token(Role.VIEWER))).json()
 
     assert answer["runs"][0]["failed_tasks"] == [{"id": str(read), "kind": "read", "row_version": 1}]
+
+
+def test_a_skipped_run_shows_why_with_its_scheduled_time(
+    api: TestClient, make_token: MakeToken, store: Store, flow: Flow
+):
+    with store.transaction(DEFAULT) as tx:
+        at = datetime(2026, 12, 8, 12, tzinfo=UTC)
+        add_run(tx, NewRun(flow.id, "schedule", scheduled_at=at, skip_reason="flow switched off"))
+
+    answer = api.get("/api/v1/runs", params={"flow": flow.name}, headers=as_(make_token(Role.VIEWER))).json()
+
+    [run] = answer["runs"]
+    assert (run["started_by"], run["scheduled_at"], run["state"], run["skip_reason"]) == (
+        "schedule",
+        "2026-12-08T12:00:00Z",
+        "skipped",
+        "flow switched off",
+    )
+
+
+def test_a_run_not_skipped_shows_no_reason(api: TestClient, make_token: MakeToken, store: Store, flow: Flow):
+    a_run(store, flow)
+
+    answer = api.get("/api/v1/runs", params={"flow": flow.name}, headers=as_(make_token(Role.VIEWER))).json()
+
+    assert (answer["runs"][0]["skip_reason"], answer["runs"][0]["scheduled_at"]) == (None, None)
 
 
 def test_the_runs_are_of_the_flow_asked_for(

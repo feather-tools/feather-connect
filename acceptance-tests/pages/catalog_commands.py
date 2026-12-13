@@ -36,7 +36,8 @@ PROTECTED_ON = "on"
 REFUSED_EXIT = 2
 
 # The setting a scenario's words name, as the commands name it.
-SETTING_NAMES = {"look-back": "look-back", "batch size": "batch-size", "number of tries": "tries", "key": "key"}
+SETTING_NAMES = {"look-back": "look-back", "batch size": "batch-size", "number of tries": "tries", "key": "key",
+                 "schedule": "schedule", "switch": "on", "pause's end": "paused-until"}
 # Who a scenario says set a value, as the SET BY column says it.
 SET_BY = {"the operator": "operator", "the code": "code", "the product's default": "default"}
 OPERATOR = "operator"
@@ -62,9 +63,11 @@ NOT_A_LOOK_BACK = 'error: "%s" is not a look-back.'
 LOOK_BACK_IS = "  A look-back is a length of time, such as 3d or 12h."
 NEEDS_A_REASON = "%s was not changed: a protected environment needs a reason for every change."
 SAY_WHY = "  Say why with --reason."
+SHORT_INTERVAL = "intervals under a minute come later"  # in the refusal of a schedule every 30s
 
 # The package every scenario declares, and what its version 1.0 holds.
 FLOW = "daily"
+ORDERS_FLOW = "orders-flow"  # a second flow, the one whose schedule the scheduler's scenario sets
 DATASET = "orders"
 ROUTE = "orders-to-crm"
 SOURCE = "shop-api.orders"
@@ -127,15 +130,15 @@ class CatalogCommands:
 
     def definitions(self, package_version, dataset_settings=None, dataset=DATASET, renamed_from=None,
                     differently=False, with_dataset=True):  # fmt: skip
-        """What a package version declares: the flow, the dataset (its local
+        """What a package version declares: two flows, the dataset (its local
         name, settings, the name it replaces, and another key when declared
-        differently) and its route; with with_dataset False, the flow alone."""
+        differently) and its route; with with_dataset False, the flows alone."""
         package, version = split_version(package_version)
         full = lambda local: "%s.%s" % (package, local)  # noqa: E731 - a name inside the package
         declared = {
             "package": package,
             "version": version,
-            "flows": [{"name": full(FLOW)}],
+            "flows": [{"name": full(FLOW)}, {"name": full(ORDERS_FLOW)}],
             "datasets": [],
             "routes": [],
         }
@@ -302,6 +305,14 @@ class CatalogCommands:
 
     def refused_as_not_a_look_back(self, value):
         return self._said(self.result, [NOT_A_LOOK_BACK % value, LOOK_BACK_IS], REFUSED_EXIT)
+
+    def refused_as_short_interval(self):
+        """Why the latest change was not refused, saying intervals under a minute come later, if it was not."""
+        why = self._said(self.result, [], REFUSED_EXIT)
+        if why:
+            return why
+        said = [line for line in self.result.lines() if SHORT_INTERVAL in line]
+        return None if said else "expected a line saying %r; %r" % (SHORT_INTERVAL, self.result)
 
     def refused_for_no_reason(self, name):
         return self._said(self.result, ["error: " + NEEDS_A_REASON % name, SAY_WHY], REFUSED_EXIT)

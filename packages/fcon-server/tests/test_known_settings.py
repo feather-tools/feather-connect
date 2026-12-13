@@ -220,8 +220,32 @@ def test_a_schedule_is_five_cron_fields_spelled_canonically(typed: str, canonica
     assert check(Kind.FLOW, "schedule", typed) == canonical
 
 
-@pytest.mark.parametrize("typed", ["0 6 * *", "0 6 * * * *", "daily", "0 6 * * MON", ""])
-def test_anything_but_five_cron_fields_is_refused_for_a_schedule(typed: str):
+@pytest.mark.parametrize(("typed", "canonical"), [("every 1m", "every 1m"), ("every  02h", "every 2h")])
+def test_a_schedule_is_an_interval_of_a_minute_or_more_spelled_canonically(typed: str, canonical: str):
+    assert check(Kind.FLOW, "schedule", typed) == canonical
+
+
+def test_an_interval_under_a_minute_is_refused_saying_it_comes_later():
+    with pytest.raises(BadValueError) as refused:
+        check(Kind.FLOW, "schedule", "every 30s")
+
+    assert (
+        refused.value.expected == "A schedule is an interval of a minute or more: intervals under a minute come later."
+    )
+
+
+def test_an_interval_over_366_days_is_refused_saying_so():
+    with pytest.raises(BadValueError) as refused:
+        check(Kind.FLOW, "schedule", "every 9999999d")
+
+    assert (
+        refused.value.expected
+        == "A schedule is an interval of at most 366 days: intervals over 366 days are not taken."
+    )
+
+
+@pytest.mark.parametrize("typed", ["0 6 * *", "0 6 * * * *", "daily", "0 6 * * MON", "", "60 * * * *", "every 15"])
+def test_anything_but_five_cron_fields_or_an_interval_is_refused_for_a_schedule(typed: str):
     with pytest.raises(BadValueError):
         check(Kind.FLOW, "schedule", typed)
 
@@ -239,7 +263,10 @@ def test_a_setting_that_may_have_no_value_says_so():
     with pytest.raises(BadValueError) as refused:
         check(Kind.FLOW, "schedule", "daily")
 
-    assert refused.value.expected == "A schedule is five cron fields, such as 0 6 * * *, or none."
+    assert refused.value.expected == (
+        "A schedule is five cron fields, such as 0 6 * * *, or an interval of a minute or more, such as every 15m,"
+        " or none."
+    )
 
 
 @pytest.mark.parametrize(

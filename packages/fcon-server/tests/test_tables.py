@@ -12,7 +12,8 @@ pytestmark = pytest.mark.database
 
 WHO_AND_WHEN = {"tenant_id", "created_at", "created_by"}
 CHANGES = {"updated_at", "updated_by", "row_version"}
-NOT_DESCRIBED = {"fcon.migration", "fcon.audit"}  # written by the runner and by the store itself
+# Written by the runner, by the store itself, and by the scheduler's leader (no tenant: ADR 0035).
+NOT_DESCRIBED = {"fcon.migration", "fcon.audit", "fcon.scheduler_leader"}
 NOT_LED_BY_TENANT = {"task_claim"}  # the claim's index, across tenants (ADR 0030)
 
 

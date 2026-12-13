@@ -257,6 +257,22 @@ def test_a_flow_wraps_each_destination_in_a_route(orders: fc.Dataset, crm: fc.De
     assert flow.route("crm").destination is crm
 
 
+def test_a_flow_with_an_interval_schedule_is_taken(orders: fc.Dataset, crm: fc.Destination):
+    assert fc.Flow("orders-sync", orders, to=[crm], schedule="every 15m").schedule == "every 15m"
+
+
+def test_a_flow_whose_schedule_is_not_one_is_refused(orders: fc.Dataset, crm: fc.Destination):
+    error = refused("bad-schedule", fc.Flow, "orders-sync", orders, to=[crm], schedule="daily")
+
+    assert "every 15m" in error.fix
+
+
+def test_a_flow_on_an_interval_under_a_minute_is_refused_as_coming_later(orders: fc.Dataset, crm: fc.Destination):
+    error = refused("schedule-too-short", fc.Flow, "orders-sync", orders, to=[crm], schedule="every 30s")
+
+    assert "intervals under a minute come later" in error.message
+
+
 def test_a_flow_without_routes_is_refused(orders: fc.Dataset):
     refused("flow-without-routes", fc.Flow, "orders-sync", orders, to=[])
 
@@ -277,3 +293,9 @@ def test_asking_a_flow_for_a_route_it_has_not_says_which_it_has(orders: fc.Datas
     error = refused("no-such-route", flow.route, "erp")
 
     assert error.fix == "Use one of: crm."
+
+
+def test_a_flow_on_an_interval_over_366_days_is_refused(orders: fc.Dataset, crm: fc.Destination):
+    error = refused("schedule-too-long", fc.Flow, "orders-sync", orders, to=[crm], schedule="every 400d")
+
+    assert "intervals over 366 days are not taken" in error.message

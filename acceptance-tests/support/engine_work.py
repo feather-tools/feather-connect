@@ -1,5 +1,5 @@
 """Test support run with the workspace's Python, never imported by the suite:
-the engine's work a scenario needs before the scheduler (#44) exists, and the
+the engine's work a scenario needs that no command makes, and the
 records a read stored, which only the product's block format can decode.
 
     uv run --project <repo> python acceptance-tests/support/engine_work.py <what>
@@ -10,8 +10,10 @@ dataset's whole partition on a package version, through the engine's own
 functions (`add_run`, `start_run`, `add_task`, `ensure_partition`), in the
 default tenant, as the scheduler will. `queue-run` adds a run of a flow,
 started by hand and waiting, with its plan task on a package version
-(`add_run`, `add_task`): the worker takes it from there. `stored` gives the records in the
-dataset's open versions: read, not yet sealed.
+(`add_run`, `add_task`): the worker takes it from there. `past-start` adds a start of a flow
+on its schedule, hours before the top of this hour, recorded skipped as an earlier leader would
+have written it (`add_run`): the scheduler's timetable resumes after it. `stored` gives the
+records in the dataset's open versions: read, not yet sealed.
 
 For the server commands: `ended-read` adds a run of a flow with a read task,
 claimed and ended done or failed, as a worker would (`claim`, `finish`,
@@ -26,6 +28,7 @@ import faulthandler
 import json
 import sys
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from psycopg.types.json import Jsonb
@@ -109,6 +112,18 @@ def queue_run(store, context, asked):
         run_id = add_run(tx, NewRun(flow_id=flow_id, started_by="hand", start_key=str(uuid4())))
         task_id = add_task(tx, NewTask(kind="plan", flow_id=flow_id, package_version=asked["version"], run_id=run_id))
     return {"run_id": str(run_id), "task_id": str(task_id)}
+
+
+def past_start(store, context, asked):
+    """A start of the flow on its schedule at the top of the hour `hours_ago` hours back, recorded skipped saying
+    `reason`, as an earlier leader would have written it."""
+    hour = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+    scheduled_at = hour - timedelta(hours=asked["hours_ago"])
+    with store.transaction(context) as tx:
+        flow_id = _entry_id(tx, asked["package"], asked["flow"], "flow")
+        run_id = add_run(tx, NewRun(flow_id=flow_id, started_by="schedule", scheduled_at=scheduled_at,
+                                    skip_reason=asked["reason"]))  # fmt: skip
+    return {"run_id": str(run_id), "scheduled_at": scheduled_at.isoformat()}
 
 
 def _named_id(tx, name):
@@ -203,6 +218,7 @@ def _others(database_url):
 WORK = {
     "queue-read": queue_read,
     "queue-run": queue_run,
+    "past-start": past_start,
     "stored": stored,
     "ended-read": ended_read,
     "failed-delivery": failed_delivery,

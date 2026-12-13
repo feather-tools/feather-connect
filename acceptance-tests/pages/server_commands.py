@@ -380,9 +380,9 @@ class ServerCommands:
             self._ready_to_call(environment)
         return self._run(STATUS, ENV_FLAG, environment, as_json=as_json)
 
-    def runs(self, environment, flow):
+    def runs(self, environment, flow, as_json=False):
         self._ready_to_call(environment)
-        return self._run(RUNS, ENV_FLAG, environment, FLOW_FLAG, flow)
+        return self._run(RUNS, ENV_FLAG, environment, FLOW_FLAG, flow, as_json=as_json)
 
     def retry_failed_delivery(self, reason=None):
         arguments = [RETRY, self.failed_delivery, ENV_FLAG, self.environment]

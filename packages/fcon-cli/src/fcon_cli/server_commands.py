@@ -84,7 +84,7 @@ def status(env: Environment, report: Report) -> None:
 
 
 def runs(env: Environment, report: Report, flow: str | None, limit: int) -> None:
-    """`fcon runs`: the latest runs, newest first, each followed by its failed tasks and how to retry them."""
+    """`fcon runs`: the latest runs, newest first, each followed by why it was skipped, or its failed tasks and how to retry them."""
     query = urlencode({"limit": limit} | ({"flow": flow} if flow else {}))
     listed = cast(list[Json], call(env, "GET", f"/api/v1/runs?{query}").get("runs", []))
     report.data = {"runs": listed}
@@ -97,6 +97,8 @@ def runs(env: Environment, report: Report, flow: str | None, limit: int) -> None
     report.lines.append(heading)
     for line, run in zip(lines, listed, strict=True):
         report.lines.append(line)
+        if run.get("skip_reason"):
+            report.lines.append(f"  skipped: {run['skip_reason']}")
         for task in cast(list[Json], run["failed_tasks"]):
             report.lines.append(f"  failed {task['kind']} task {task['id']}: fcon retry {task['id']} --env {env.name}")
 

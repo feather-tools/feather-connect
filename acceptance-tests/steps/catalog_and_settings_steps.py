@@ -236,6 +236,12 @@ def step_refused_not_a_look_back(context, first, second):
     assert why is None, why
 
 
+@then("the change is refused, saying intervals under a minute come later")
+def step_refused_short_interval(context):
+    why = context.catalog.refused_as_short_interval()
+    assert why is None, why
+
+
 @then("the change is refused, saying a protected environment needs a reason for every change")
 def step_refused_no_reason(context):
     why = context.catalog.refused_for_no_reason(context.catalog.last_set[0])
