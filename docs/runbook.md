@@ -96,6 +96,10 @@ product doesn't know).
 When the clocks go back, a local time that happens twice starts once, at its first occurrence
 (#42): a schedule every minute or every hour has no starts during the repeated hour.
 
+The scheduler's lock needs a session of its own: behind a connection pooler in transaction mode
+several servers each think they hold it, and their ticks keep failing on a passed term ("term N
+lost"). Point the servers at Postgres directly, or at a pooler in session mode.
+
 ### A deliver task failed
 
 A deliver task fails with its delivery: a lasting error from the destination, the route's last
