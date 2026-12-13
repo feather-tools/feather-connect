@@ -26,9 +26,9 @@
 - [x] 3.2 Sealing (decision 3, ADR 0036): seal and open; another key, another connection, tenant or name refuses to open; key id; no key; `cryptography` added with its ADR, deptry clean
 - [x] 3.3 The migration (decision 8): three tables, tenant-first keys and indexes, the secret column in `fcon_server.store.tables`
 - [x] 3.4 The service (decisions 2, 4, 5): connections the code names, their fields merged, values in force and sources, set/clear/set-secret, reasons, versions and the unique-constraint race, refusals audited, rights per action (a viewer refused), values of a connection no longer in the code flagged
-- [ ] 3.5 The test (decision 6): the entry picked, code checked, the host stopped past 60 s, the row added, the last one shown
-- [ ] 3.6 The worker (decision 7): read and deliver requests carry only their connector's connection's values and secrets; no key or another key leaves the secret out with a warning
-- [ ] 3.7 The command line (decision 9): `fcon connections` commands, `FCON_ENCRYPTION_KEY` read for commands and workers, `set-secret` from a terminal or standard input, never an argument; problems through the error helper
-- [ ] 3.8 Logs, tested: one `fcon.connections` line per change, refusal and test, never a secret's value
+- [x] 3.5 The test (decision 6): the entry picked, code checked, the host stopped past 60 s, the row added, the last one shown
+- [x] 3.6 The worker (decision 7): read and deliver requests carry only their connector's connection's values and secrets; no key or another key leaves the secret out with a warning
+- [x] 3.7 The command line (decision 9): `fcon connections` commands, `FCON_ENCRYPTION_KEY` read for commands and workers, `set-secret` from a terminal or standard input, never an argument; problems through the error helper
+- [x] 3.8 Logs, tested: one `fcon.connections` line per change, refusal and test, never a secret's value
 - [ ] 3.9 Deployment and docs: `deploy/compose.yaml`, `deploy/.env.example`, `docs/deploy.md`, `scripts/worktree_env.py`, `docs/architecture.md`, `docs/runbook.md`, `docs/requirements.md` § 7 rows of #105 (convention 18)
 - [ ] 3.10 `openspec validate connection-secrets --type change --strict` before archive
