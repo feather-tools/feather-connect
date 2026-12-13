@@ -1,0 +1,120 @@
+## Context
+
+Issue 94's agreed design (owner, 7-Dec-2026): a table in the flow package lists the stores; slices
+come from it; each slice reads through its row's connection and runs on its row's schedule; a
+route can fan out over it, each store its own ledger entry. Already built: slices stored per
+dataset (`fcon.partition`), plan, read, seal and deliver tasks on workers with one slice per
+unsliced dataset (#82), the scheduler's timetable per *schedule entry* (#44, ADR 0035), the ledger
+per route and slice (#36), and `Skip` that never deletes (#55).
+
+A connector is built in code with names (a connection's), never a password, and no connector
+settings reach a worker yet (`worker/reads.py`), so a row's connection is its connector instance.
+
+```mermaid
+flowchart LR
+    table["Slices('store')<br/>store-01: PosA · PosAPrices · :05<br/>store-02: PosB · PosBPrices · :10"]
+    table -- "a slice per row" --> sales["Dataset sales<br/>source=stores"]
+    table -- "a route per row" --> fan["Route(stores, 'store-pos')<br/>→ store-pos-store-01, -02"]
+    sched["scheduler (#44)<br/>an entry per flow and row"] -- "run of one slice" --> plan["plan task"]
+    plan -- "read + seal of that slice" --> host["host: the row's source"]
+    prices["Dataset prices"] --> fan
+    fan --> ledger[("ledger (#36)<br/>a delivery per route")]
+```
+
+## Goals / Non-Goals
+
+**Goals:** the acceptance case of #94: three stores, two source systems, schedules at :05, :10
+and :15; each store's sales read, sealed and delivered per store; one price version to every
+store, with one store's outage holding back only its own delivery.
+
+**Non-Goals:** the dashboard's row per store (#86, #87); editing the table from the dashboard
+(M1.1); settings and secrets per row (none reach a worker yet); listing slices of a dataset split by
+day or value (its plan still fails); the mass-delete guard (#103).
+
+## Decisions
+
+### 1. The table is plain data in code: `Slices(field, rows)`, each `Slice(name, source, destination, schedule)`
+
+`fc.Slices("store", [fc.Slice("store-01", source=..., destination=..., schedule=...), ...])`. A
+dataset whose `source` is the table is split by `ByValue(field)`; giving it a `partition` too is
+refused. A route whose destination is the table is fanned out (decision 4). A row's `source`,
+`destination` and `schedule` are each optional; the use that needs one refuses a row without it,
+naming the row. Row names follow the catalog's name rule.
+
+- Rejected: a file (CSV, TOML) beside the code. Connectors are Python objects; a file would need a
+  registry of connector classes by name, more to build and to explain, for no gain before the table
+  is edited from the dashboard (M1.1).
+- Rejected: a table of free columns (`{"pos_connection": ...}`) with the dataset picking a column.
+  More flexible, but the trial needs one source and one destination per store; a column is added
+  when a second is needed.
+
+### 2. A record read through a row's source is that row's: the hub writes the field
+
+The host sets the table's field (`store`) on each record a row's source yields, to the row's name,
+before the record is checked and sliced. A record that carried another value gets the row's.
+
+- Rejected: trusting the record's own field. A source that leaves it out, or spells it otherwise,
+  would land records in a slice no row reads, and a complete read of one store would delete
+  another's records.
+
+### 3. A run may be of one slice: `run.slice`, and the scheduled-run key with it
+
+The migration adds `fcon.run.slice jsonb` (optional: the slice's values, `{"store": "store-01"}`),
+and replaces the unique index `run_scheduled (tenant_id, flow_id, scheduled_at)` by
+`(tenant_id, flow_id, (coalesce(slice, '{}')), scheduled_at)`, made first under a new name, so two
+stores scheduled at the same minute each get a run. The plan of a run with a slice plans that slice
+only; a run with none (by hand) plans every row's slice, each with its own read and seal.
+
+The old index is dropped in the same migration. That is a removal, which convention 15 defers;
+this one is safe to take now because it removes no data and loosens nothing the previous version
+relies on: its starts have no slice, so the new index keeps them unique per flow and time, and its
+`ON CONFLICT DO NOTHING` names no index. Checked in the code review.
+
+- Rejected: one flow per row in the catalog (`store-sales-store-01`). The scheduler would need
+  nothing new, but the routes, which belong to one flow, would be repeated per store, and the
+  owner's "one flow with a row per store" would be lost.
+- Rejected: a second, slice-only unique index beside the old one. Two stores at one minute would
+  still collide on the old index.
+
+### 4. Fan-out is expanded in the code: a route per row
+
+`Flow` turns `Route(stores, name="store-pos")` into one `Route` per row, named
+`<route>-<row>` (checked against the name rule), to the row's destination, sharing the route's
+transforms, write mode and priority. From there on each is an ordinary route: its own ledger entry
+per version, its own holds, failures and retries, and #55's `Skip` per route. Nothing in the server
+changes for fan-out.
+
+- Rejected: one route with a delivery per row in the ledger. The ledger's key, order and holds are
+  per route and slice; a row inside a route would touch all of them.
+
+### 5. The scheduler's entries: one per flow, or one per row of a table's flow
+
+The catalog's flow item lists its table's rows (`"slices": [{"values": {...}, "schedule": ...}]`).
+`scheduled_flows` gives one entry per row (its schedule, else the flow's) and one per unsliced
+flow. Where a timetable resumes and which runs are still going are read for the entry's slice; the
+rest of the tick is unchanged. A row's schedule is checked like a flow's when the package is
+declared. The flow's `on`, pause, overlap and catch-up settings apply to every row.
+
+### 6. The host reads through the row's source
+
+The read request already carries the slice's values; the host picks the row whose name is the
+value and reads through its source. The in-memory engine (`fcon test`) does the same for each row.
+
+## Risks / Trade-offs
+
+- A run by hand reads every store at once: many reads for a long table. Each is its own task and
+  workers take them in turn. → Accepted for the trial's few stores.
+- A row removed from the table: its slice's stored versions stay; it is no longer planned or
+  scheduled. Its fanned-out route leaves the code like any removed route. → As today for removed
+  code.
+
+## Migration Plan
+
+One migration (decision 3). Undo: the previous version runs on the new data; a flow with a table
+fails to plan there, as before this change.
+
+## Threats
+
+A row's connector is code, reviewed with the package; no secret is added or shown. The hub writes
+the slice field (decision 2), so a source can't place records in another store's slice. Tenancy is
+unchanged: runs, tasks and deliveries carry the tenant as before.
