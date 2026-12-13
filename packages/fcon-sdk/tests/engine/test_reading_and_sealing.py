@@ -301,3 +301,14 @@ def test_a_key_that_includes_the_store_keeps_two_stores_sales_of_one_id_apart() 
     MemoryEngine(ControlledClock()).run(fc.Flow("store-sales", sales, to=[dw]))
 
     assert sorted(dw.records) == ["store-01-1001#0", "store-02-1001#0"]
+
+
+def test_a_key_held_by_a_row_no_longer_in_the_table_moves_to_the_row_that_reads_it() -> None:
+    engine = MemoryEngine(ControlledClock())
+    engine.run(_two_stores_with([_order(1001)], []))
+    only_b = fc.Slices("shop", [fc.Slice("shop-b", source=MemorySource([_order(1001, updated_at=2)], key="order_id"))])
+    orders = fc.Dataset("orders", source=only_b, key="order_id", change=fc.Full())
+
+    result = engine.run(fc.Flow("orders-sync", orders, to=[MemoryDestination("dw")]))
+
+    assert (_sent(result), result.by_route_set_aside["dw"]) == ([("upsert", "1001")], [])

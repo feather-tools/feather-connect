@@ -132,6 +132,16 @@ _OPEN_FOR_SEALING = (
 _LOCK = "SELECT pg_advisory_xact_lock(%(lock_class)s, hashtext(%(tenant_id)s || ':' || %(partition_id)s::text))"
 
 
+def lock_dataset(tx: Transaction, dataset_id: UUID) -> None:
+    """Takes the dataset's sealing lock until the transaction ends: a table's dataset seals one read at a time.
+
+    Without it, two stores sealing one new key at once would both find it new, and the later
+    write would move it to its store (slice-table, design decision 2). Taken before any slice's
+    lock, so it never waits while holding one.
+    """
+    tx.execute(_LOCK, {"lock_class": SEALING_LOCK_CLASS, "partition_id": dataset_id})
+
+
 def lock_partitions(tx: Transaction, partition_ids: Sequence[UUID]) -> None:
     """Takes the sealing lock of each partition, in partition id order, until the transaction ends.
 
@@ -205,6 +215,8 @@ def _seal(tx: Transaction, dataset: Dataset, read_id: UUID, position: object) ->
     found = {partition.id: partition for partition in partitions(tx, [v.partition_id for v in versions])}
     sealing = _Sealing(dataset, versions, found, position)
     _refuse_empty(sealing)
+    if dataset.row_field is not None:
+        lock_dataset(tx, dataset.id)
     lock_partitions(tx, [version.partition_id for version in versions])
     blocks = stored_blocks(tx, [version.id for version in versions])
     _compare(tx, sealing, blocks)
@@ -229,12 +241,16 @@ def _stored(sealing: _Sealing, results: Sequence[SliceResult]) -> list[Sealed]:
 
 
 def _refuse_empty(sealing: _Sealing) -> None:
-    """Refuses a complete read that returned nothing for a slice, unless the dataset allows it (R3.9)."""
+    """Refuses a complete read that kept nothing for a slice, unless the dataset allows it (R3.9).
+
+    A complete read writes a keys block for whatever it keeps; one with none kept nothing, either
+    because it read nothing or because other stores hold every key it read (#94).
+    """
     if sealing.dataset.allows_empty:
         return
     for version in sealing.versions:
-        if version.kind == "complete" and version.records_read == 0:
-            raise EmptySliceError(sealing.name(version))
+        if version.kind == "complete" and version.block_count == 0:
+            raise EmptySliceError(sealing.name(version), held_elsewhere=version.records_read > 0)
 
 
 _CANDIDATES = """
@@ -265,15 +281,17 @@ _COMPARE = """
     WHERE c.tenant_id = %(tenant_id)s AND c.outcome IS NULL
         AND s.tenant_id = %(tenant_id)s AND s.dataset_id = %(dataset_id)s AND s.key = c.key
 """
-# A dataset read from a table: a key another row's slice holds stays that row's, and this copy is
-# left out (slice-table, design decision 2; the read refuses it too, when it sees the state first).
+# A dataset read from a table: a key another row's slice holds stays that row's while that row is
+# still in the table, and this copy is left out (slice-table, design decision 2; the read refuses it too, when it sees the state first).
 _HELD_ELSEWHERE = """
     UPDATE pg_temp.seal_candidate SET outcome = 'superseded'
     WHERE tenant_id = %(tenant_id)s AND outcome = 'changed' AND old_partition_id <> partition_id
         AND EXISTS (
             SELECT FROM fcon.record_state s
-            WHERE s.tenant_id = %(tenant_id)s AND s.dataset_id = %(dataset_id)s AND s.key = seal_candidate.key
-                AND s.is_present
+            JOIN fcon.partition p ON p.tenant_id = s.tenant_id AND p.id = s.partition_id
+            WHERE s.tenant_id = %(tenant_id)s AND p.tenant_id = %(tenant_id)s AND s.dataset_id = %(dataset_id)s
+                AND s.key = seal_candidate.key AND s.is_present
+                AND p."values" ->> %(row_field)s = ANY(%(row_names)s::text[])
         )
 """
 _NEW = "UPDATE pg_temp.seal_candidate SET outcome = 'added' WHERE outcome IS NULL"
@@ -339,7 +357,8 @@ def _compare(tx: Transaction, sealing: _Sealing, blocks: Sequence[StoredBlock]) 
     params = {"dataset_id": sealing.dataset.id}
     tx.execute(_COMPARE, params)
     if sealing.dataset.row_field is not None:
-        tx.execute(_HELD_ELSEWHERE, params)
+        rows = {"row_field": sealing.dataset.row_field, "row_names": list(sealing.dataset.row_names)}
+        tx.execute(_HELD_ELSEWHERE, params | rows)
     tx.execute(_NEW)
     tx.execute(_WRITE_STATE, {**params, **tx.stamp()})
     tx.execute(_LEFT_OUT)

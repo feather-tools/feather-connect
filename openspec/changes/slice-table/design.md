@@ -63,7 +63,12 @@ with "key 1001 is already store-01's; make keys unique per store, e.g. a key fie
 the store", under the dataset's `on_invalid` (set aside, or the read fails); it never moves the
 other store's record or overwrites it. The read refuses it when record state already shows the
 other row's (the read looks every key up anyway); the seal refuses it again under the sealing
-lock, for two stores read at once before either sealed. The in-memory engine does the same, the
+lock, for two stores read at once before either sealed; seals of a table's dataset take one more
+lock, on the dataset, before their slices', so they run one at a time and two stores sealing one
+new key can't both find it new. A key counts as another store's only while that store's row is
+still in the table: a key of a removed or renamed row moves to the store that reads it, as before.
+A complete read that kept nothing because other stores hold every key it read is refused as empty,
+saying so. The in-memory engine does the same, the
 first row read keeping a key two rows give in one run.
 
 The key is read before dataset transforms run, and a transform that changes it is refused, so a
@@ -107,8 +112,9 @@ changes for fan-out.
 The rows' routes share the table route's transforms, so a transform is attached to the table route
 only: attaching one to a row's route (`store-pos-store-01`) is refused, because a `Skip` or
 `Delete()` meant for one store would reach them all; a transform for one row checks the row
-there. A route over the table its flow's dataset is read from is refused (every store would get
-every store's records), and so are `renamed_from` and `parent` on a route over a table: one old
+there. A route fanned out over any table, in a flow whose dataset is read from a table, is refused
+(every store would get every store's records; comparing the tables themselves would let a second
+copy of the same rows slip past), and so are `renamed_from` and `parent` on a route over a table: one old
 name, or one parent route, cannot stand for every row's route (adversarial review, round 1).
 
 - Rejected: one route with a delivery per row in the ledger. The ledger's key, order and holds are

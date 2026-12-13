@@ -528,11 +528,11 @@ class Flow:
         if not isinstance(dataset, Dataset):
             raise _refuse(where, "not-a-dataset", f"the dataset is {self.dataset!r}", "Give a Dataset.")
         given = [each if isinstance(each, Route) else Route(each) for each in self.to]
-        if self.dataset.table is not None and any(each.destination is self.dataset.table for each in given):
+        if self.dataset.table is not None and any(isinstance(each.destination, Slices) for each in given):
             raise _refuse(
                 where,
-                "fan-out-over-own-table",
-                f"a route fans out over the table its dataset is read from: every {self.dataset.table.field} "
+                "fan-out-of-a-table-dataset",
+                f"a route fans out over a table, and the dataset is read from a table: every {self.dataset.table.field} "
                 f"would get every {self.dataset.table.field}'s records",
                 "Fan out a dataset read whole, such as prices, or send a table's dataset to one destination.",
             )

@@ -39,7 +39,8 @@ class Dataset:
     `key_field` names the field that identifies a record; `shape`, when declared, the fields its
     fingerprint covers; `allows_empty`, whether a complete read may empty a slice (R3.9);
     `package_version_id`, the package version whose code reads it, or None. `row_field`, for a
-    dataset read from a table of slices, is the table's field: a key stays the row's that holds it (#94).
+    dataset read from a table of slices, is the table's field, and `row_names` its rows: a key stays
+    the row's that holds it while that row is in the table (#94).
     """
 
     id: UUID
@@ -49,6 +50,7 @@ class Dataset:
     allows_empty: bool = False
     package_version_id: UUID | None = None
     row_field: str | None = None
+    row_names: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -115,10 +117,19 @@ class ReadInProgressError(Exception):
 
 
 class EmptySliceError(Exception):
-    """A complete read returned nothing for a slice of a dataset that does not allow an empty one (R3.9)."""
+    """A complete read returned nothing for a slice of a dataset that does not allow an empty one (R3.9).
 
-    def __init__(self, slice_name: str) -> None:
-        super().__init__(f'the read returned no records for the slice "{slice_name}" and would empty it')
+    `held_elsewhere`: it read records, and other stores of the dataset's table hold every key (#94).
+    """
+
+    def __init__(self, slice_name: str, *, held_elsewhere: bool = False) -> None:
+        message = (
+            f'the read of the slice "{slice_name}" kept no records: every key it read is another store\'s,'
+            " and it would empty the slice"
+            if held_elsewhere
+            else f'the read returned no records for the slice "{slice_name}" and would empty it'
+        )
+        super().__init__(message)
         self.slice_name = slice_name
 
 

@@ -128,13 +128,14 @@ def key_held_elsewhere(key: str, holder: object, field: str) -> str:
 def _own_keys(store: Store, dataset: Dataset, records: Sequence[Record]) -> tuple[list[Record], list[SetAside]]:
     """For a dataset read from a table, the records whose key no other row holds, and the rest set aside.
 
-    A key belongs to the row that holds it in record state, else to the first row this read met it
-    in; another row's record of it is never moved or merged (#94).
+    A key belongs to the row that holds it in record state, while that row is still in the table,
+    else to the first row this read met it in; another row's record of it is never moved or merged (#94).
     """
     table = dataset.table
     if table is None:
         return list(records), []
     state = store.dataset_state(dataset.name)
+    rows = {row.name for row in table.rows}
     holders: dict[str, object] = {}
     kept: list[Record] = []
     set_aside: list[SetAside] = []
@@ -142,6 +143,7 @@ def _own_keys(store: Store, dataset: Dataset, records: Sequence[Record]) -> tupl
         key = record_key(record, dataset.key_field)
         old = state.get(key)
         held = json.loads(old.partition_key)[table.field] if old is not None and old.present else None
+        held = held if held in rows else None  # a row no longer in the table holds nothing
         holder = holders.setdefault(key, held if held is not None else record[table.field])
         if holder == record[table.field]:
             kept.append(record)

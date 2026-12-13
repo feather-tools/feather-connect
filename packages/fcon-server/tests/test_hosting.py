@@ -549,7 +549,9 @@ class TestAHostThatBreaksTheRules:
     def test_a_key_another_store_holds_is_set_aside_or_fails_the_read_when_the_dataset_asks(
         self, store: Store, tenant: Context, claimed: ClaimedTask, package: Package
     ) -> None:
-        dataset = Dataset(id=new_id(), key_field="order_id", scheme=BY_STORE, row_field="store")
+        dataset = Dataset(
+            id=new_id(), key_field="order_id", scheme=BY_STORE, row_field="store", row_names=("store-01", "store-02")
+        )
         first = start_read(store, tenant, dataset, [{"store": "store-01"}])
         first.add_block([{"order_id": 1, "store": "store-01", "amount": 10}])
         first.seal()

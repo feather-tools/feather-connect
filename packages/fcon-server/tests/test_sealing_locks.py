@@ -18,7 +18,7 @@ from fcon_sdk.core.partitions import Field, Scheme
 from fcon_server.data import sealing
 from fcon_server.data.partitions import ensure_partition
 from fcon_server.data.reading import Read, start_read
-from fcon_server.data.sealing import SEALING_LOCK_CLASS, SliceResult, lock_partitions
+from fcon_server.data.sealing import SEALING_LOCK_CLASS, SliceResult, lock_dataset, lock_partitions
 from fcon_server.data.versions import Dataset
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
@@ -269,3 +269,56 @@ def test_a_seal_that_fails_leaves_record_state_untouched(
 def crash(*_: object) -> None:
     """Stands for a worker dying inside the seal, after record state is written and before the commit number."""
     raise RuntimeError("the worker died")
+
+
+# -- a dataset read from a table: its seals run one at a time (#94, design decision 2) -----------------
+
+BY_STORE = Scheme((Field("store", "value", "store"),))
+
+
+@dataclass(frozen=True)
+class Held:
+    partition_id: UUID
+
+
+def test_two_stores_sealing_one_new_key_at_once_leave_it_the_first_stores(store: Store, tenant: Context):
+    dataset = Dataset(
+        id=new_id(), key_field="order_id", scheme=BY_STORE, row_field="store", row_names=("store-01", "store-02")
+    )
+    earlier = start_read(store, tenant, dataset)  # the dataset's progress row exists: nothing else orders the seals
+    earlier.add_block([{"order_id": 999, "store": "store-01", "amount": Decimal("1.00")}])
+    earlier.seal()
+    first = start_read(store, tenant, dataset, [{"store": "store-01"}])
+    second = start_read(store, tenant, dataset, [{"store": "store-02"}])
+    first.add_block([{"order_id": 1001, "store": "store-01", "amount": Decimal("10.00")}])
+    second.add_block([{"order_id": 1001, "store": "store-02", "amount": Decimal("20.00")}])
+
+    def seal_first(tx: Transaction) -> None:
+        sealing.seal_in(tx, dataset, first.read_id)
+
+    with held(store, tenant, seal_first):
+        later = Background(second)
+        assert later.is_waiting()
+    later.finish()
+
+    with store.transaction(tenant) as tx:
+        found = tx.fetch_all(
+            Held,
+            "SELECT partition_id FROM fcon.record_state WHERE tenant_id = %(tenant_id)s AND dataset_id = %(id)s"
+            " AND key = '1001'",
+            {"id": dataset.id},
+        )
+        first_store = ensure_partition(tx, dataset.id, BY_STORE, {"store": "store-01"}).id
+    assert found == [Held(first_store)]
+
+
+def test_a_seal_of_a_table_dataset_waits_while_another_seal_holds_the_dataset(store: Store, tenant: Context):
+    dataset = Dataset(id=new_id(), key_field="order_id", scheme=BY_STORE, row_field="store", row_names=("store-01",))
+    read = start_read(store, tenant, dataset, [{"store": "store-01"}])
+    read.add_block([{"order_id": 1001, "store": "store-01", "amount": Decimal("10.00")}])
+
+    with held(store, tenant, lambda tx: lock_dataset(tx, dataset.id)):
+        seal = Background(read)
+        assert seal.is_waiting()
+
+    assert [result.number for result in seal.finish()] == [1]

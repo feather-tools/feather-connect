@@ -13,6 +13,7 @@ itself every `seal_every` candidates. `resume_read` claims a read whose worker d
 to clean up.
 """
 
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -213,7 +214,10 @@ class Read:
             slices = {partition_id: _SliceOfBlock(version) for partition_id, version in versions.items()}
             partition_ids = [self._version_for(tx, row.values, slices).version.partition_id for row in rows]
             states = self._look_up(tx, rows)
+            every_slice = list(partition_ids)
             rows, partition_ids, refused = self._own_keys(tx, rows, partition_ids, states)
+            for partition_id in (Counter(every_slice) - Counter(partition_ids)).elements():
+                slices[partition_id].records_read += 1  # read, and refused: counted, never kept
             new_candidates = self._sort(rows, partition_ids, slices, states)
             for part in slices.values():
                 part.blocks = self._new_blocks(part)
@@ -230,19 +234,22 @@ class Read:
     def _own_keys(
         self, tx: Transaction, rows: list[_Record], partition_ids: list[UUID], states: Mapping[str, _State]
     ) -> tuple[list[_Record], list[UUID], list[Refused]]:
-        """The rows whose key no other row of the dataset's table holds, with their slices; and the rest refused."""
+        """The rows whose key no other row still in the dataset's table holds, with their slices; and the rest refused."""
         field = self._dataset.row_field
-        held = {
+        moved = {
             row.key: states[row.key].partition_id
             for row, partition_id in zip(rows, partition_ids, strict=True)
             if field is not None and _moved_from(states.get(row.key), partition_id) is not None
         }
-        if not held:
+        if not moved:
             return rows, partition_ids, []
-        holders = {each.id: each.values[cast(str, field)] for each in partitions(tx, list(set(held.values())))}
+        holders = {each.id: each.values[cast(str, field)] for each in partitions(tx, list(set(moved.values())))}
+        held = {
+            key: holders[partition] for key, partition in moved.items() if holders[partition] in self._dataset.row_names
+        }
         kept = [(row, each) for row, each in zip(rows, partition_ids, strict=True) if row.key not in held]
         refused = [
-            Refused(row.key, key_held_elsewhere(row.key, holders[held[row.key]], cast(str, field)))
+            Refused(row.key, key_held_elsewhere(row.key, held[row.key], cast(str, field)))
             for row in rows
             if row.key in held
         ]

@@ -69,6 +69,7 @@ def dataset_of(dataset_id: UUID, definition: dict[str, object], package_version_
         allows_empty=bool(definition["allow_empty"]),
         package_version_id=package_version_id,
         row_field=None if table is None else str(table["field"]),
+        row_names=() if table is None else tuple(str(row["name"]) for row in table["rows"]),
     )
 
 

@@ -441,10 +441,12 @@ def test_a_dataset_read_from_a_table_is_checked_by_its_first_rows_source(shop: f
 
 
 def test_a_route_over_the_table_its_flows_dataset_is_read_from_is_refused(shop: fc.Source, crm: fc.Destination):
-    table = stores(shop, crm)
-    sales = fc.Dataset("sales", table, key="sale_id", change=fc.Full())
+    sales = fc.Dataset("sales", stores(shop, crm), key="sale_id", change=fc.Full())
+    another = stores(shop, crm)  # the same rows, written out a second time
 
-    error = refused("fan-out-over-own-table", fc.Flow, "store-sales", sales, to=[fc.Route(table, name="store-pos")])
+    error = refused(
+        "fan-out-of-a-table-dataset", fc.Flow, "store-sales", sales, to=[fc.Route(another, name="store-pos")]
+    )
 
     assert "every store" in error.message
 
