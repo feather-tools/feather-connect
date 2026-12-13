@@ -6,7 +6,8 @@ copy of its output for the frames and points file descriptor 1 at standard error
 the package prints cannot corrupt them (host-boundary decision 2).
 
 For a `read` task it imports the package, refuses a contract it does not support, resolves the
-source's settings with the secrets handed over, and reads. Each block's records go through the
+source's settings with the secrets handed over, and reads: a slice of a dataset read from a table
+through its row's source, the table's field set on each record to the row's name (#94). Each block's records go through the
 dataset transforms and the shape check (an invalid record is marked with its reason, not dropped,
 #49 round 5), are masked of the task's secrets and sent beside their source keys (round 6); then
 the host waits for the supervisor's answer before reading on (decision 3). It ends the task with
@@ -159,12 +160,19 @@ def _crossing(dataset: Dataset, record: Record, ctx: HostContext) -> CrossingRec
     return CrossingRecord(change.key, change.record, "; ".join(reasons) or None)
 
 
-def _block_body(dataset: Dataset, block: Block, ctx: HostContext, redactor: Redactor) -> bytes:
-    """The block's records as they cross: transformed, checked, masked of the task's secrets.
+def _owned(dataset: Dataset, partition: Partition | None, records: Sequence[Record]) -> Sequence[Record]:
+    """The records, each set to the slice's row when the dataset is read from a table: what a row reads is its own."""
+    table = dataset.table
+    if table is None or partition is None:
+        return records
+    row = partition.values[table.field]
+    return [{**record, table.field: row} for record in records]
 
-    Raises `Fail` for a body over the cap, naming the fix.
-    """
-    crossing = [each for record in block.records if (each := _crossing(dataset, record, ctx)) is not None]
+
+def _block_body(task: ReadTask, dataset: Dataset, block: Block, ctx: HostContext, redactor: Redactor) -> bytes:
+    """The block's records as they cross: their row's, transformed, checked, masked of the task's secrets."""
+    records = _owned(dataset, task.partition, block.records)
+    crossing = [each for record in records if (each := _crossing(dataset, record, ctx)) is not None]
     return encode_block([masked_record(redactor, each) for each in crossing])
 
 
@@ -174,10 +182,10 @@ def _read(task: ReadTask, dataset: Dataset, ctx: HostContext, wire: Wire) -> dic
     Gives the `end` frame's fields, or None when the supervisor said `stop`. Raises what the
     source or the transforms raise, and `ProtocolError` for an answer that is neither.
     """
-    blocks: Iterator[Block] = dataset.source.read(ctx, task.position, task.partition)
+    blocks: Iterator[Block] = dataset.source_of(task.partition).read(ctx, task.position, task.partition)
     try:
         for block in blocks:
-            body = _block_body(dataset, block, ctx, wire.redactor)
+            body = _block_body(task, dataset, block, ctx, wire.redactor)
             if len(body) > task.block_cap:
                 raise Fail(f"a block of {len(body)} bytes is over the cap of {task.block_cap}: yield smaller blocks")
             calls = ctx.http.take_calls()
@@ -240,7 +248,7 @@ def _run_read(task: ReadTask, wire: Wire) -> dict[str, object] | None:
     """
     try:
         dataset = _dataset(task)
-        with HostContext(_settings(task, dataset.source.settings), dataset.name, wire) as ctx:
+        with HostContext(_settings(task, dataset.source_of(task.partition).settings), dataset.name, wire) as ctx:
             ending = _read(task, dataset, ctx, wire)
             return None if ending is None else ending | {"calls": ctx.http.take_calls()}
     except ProtocolError, MemoryError:  # a broken wire, or no memory left, ends the host (never an `end` frame)
@@ -325,9 +333,9 @@ def _run_deliver(task: DeliverTask, body: bytes, wire: Wire) -> tuple[str, bytes
     block = ChangeBlock(task.delivery_id, task.block_no, task.partition, task.kind, task.block_key, changes)
     try:
         route, shaping = _route(task)
-        with HostContext(_settings(task, route.destination.settings), route.local_name, wire) as ctx:
+        with HostContext(_settings(task, route.connector.settings), route.local_name, wire) as ctx:
             sent = block if task.reverse else shaped_block(block, shaping, ctx)
-            outcomes = outcomes_of(route.destination, ctx, sent, reversing=task.reverse)
+            outcomes = outcomes_of(route.connector, ctx, sent, reversing=task.reverse)
     except ProtocolError, MemoryError:  # a broken wire, or no memory left, ends the host (never an `end` frame)
         raise
     except Exception as err:  # noqa: BLE001  # every error of the package's classed, as `_ended` says

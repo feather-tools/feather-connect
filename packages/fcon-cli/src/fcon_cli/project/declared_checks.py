@@ -15,9 +15,12 @@ from fcon_sdk import Cursor, Dataset, Declarations, Destination, FlowCodeError, 
 
 
 def connectors(declared: Declarations) -> dict[str, Source | Destination]:
-    """Each dataset's source and each route's destination, by the dataset's or route's name."""
-    found: dict[str, Source | Destination] = {dataset.name: dataset.source for dataset in declared.datasets}
-    found |= {route.local_name: route.destination for route in declared.routes}
+    """Each dataset's source and each route's destination, by the dataset's or route's name.
+
+    A dataset read from a table gives its first row's source: no settings per row reach a worker yet (#94).
+    """
+    found: dict[str, Source | Destination] = {dataset.name: dataset.first_source for dataset in declared.datasets}
+    found |= {route.local_name: route.connector for route in declared.routes}
     return found
 
 
@@ -211,11 +214,11 @@ def delete_findings(declared: Declarations) -> list[Finding]:
             Level.INFO,
             "deletes-not-applied",
             f"route {route.local_name}",
-            f"the destination {route.local_name} {'skips deletes' if route.destination.deletes == 'skip' else 'keeps deleted records, marked as deleted'}",
+            f"the destination {route.local_name} {'skips deletes' if route.connector.deletes == 'skip' else 'keeps deleted records, marked as deleted'}",
             "Nothing to do, if that is what the destination should do.",
         )
         for route in declared.routes
-        if route.destination.deletes != "apply"
+        if route.connector.deletes != "apply"
     ]
 
 

@@ -223,3 +223,25 @@ def test_a_dataset_transform_looks_up_a_dataset_given_to_the_run() -> None:
     customers: dict[str, dict[str, Mapping[str, object]]] = {"customers": {"1": {"name": "Ada"}}}
     result = MemoryEngine(ControlledClock()).run(flow, lookups=customers)
     assert [(each.record or {}).get("customer_name") for each in result.received("dw")] == ["Ada"]
+
+
+def test_each_slice_of_a_table_is_read_through_its_rows_source() -> None:
+    first = MemorySource([_order(1001)], key="order_id", cursor="updated_at")
+    second = MemorySource([_order(1002), _order(1003)], key="order_id", cursor="updated_at")
+    table = fc.Slices("shop", [fc.Slice("shop-a", source=first), fc.Slice("shop-b", source=second)])
+    orders = fc.Dataset("orders", source=table, key="order_id", change=fc.Cursor("updated_at"))
+    dw = MemoryDestination("dw")
+
+    MemoryEngine(ControlledClock()).run(fc.Flow("orders-sync", orders, to=[dw]))
+
+    assert sorted(str(record["shop"]) for record in dw.records.values()) == ["shop-a", "shop-b", "shop-b"]
+
+
+def test_a_source_given_to_the_run_reads_every_row_of_a_table() -> None:
+    table = fc.Slices("shop", [fc.Slice("shop-a", source=NeverLast()), fc.Slice("shop-b", source=NeverLast())])
+    orders = fc.Dataset("orders", source=table, key="order_id", change=fc.Full())
+    flow = fc.Flow("orders-sync", orders, to=[MemoryDestination("dw")])
+
+    result = MemoryEngine(ControlledClock()).run(flow, sources={"orders": NeverLast(_order(1001))})
+
+    assert result.counts.read == 2

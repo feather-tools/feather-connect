@@ -3,7 +3,8 @@
 The file is JSON: `package`, `version`, and the lists `flows`, `datasets` and `routes`, each item
 named `<package>.<local name>`. What the code decides is kept in the item as plain data: a
 dataset's source, key, partition fields, change detection and shape; a route's destination,
-write mode and parent. A source's or destination's own settings are described by its
+write mode and parent. A dataset read from a table of slices lists its rows with their sources
+(`slices`), and its flow lists the rows' slices with their schedules, which the scheduler reads. A source's or destination's own settings are described by its
 `settings_schema` (JSON Schema, a secret by its name only), so the server checks an operator's
 values without importing the code. The code's values of operator settings go under `settings`:
 a flow's `schedule` and a cursor's overlap as the dataset's `look-back`. No secret's value and
@@ -19,11 +20,12 @@ import re
 import textwrap
 from collections.abc import Callable
 from pathlib import Path
+from typing import cast
 
 from fcon_sdk.change_detection import Cursor, Events, length_setting
 from fcon_sdk.connectors import Destination, Source, implements
 from fcon_sdk.core.shape import shape_json
-from fcon_sdk.declarations import Dataset, Flow, Route
+from fcon_sdk.declarations import Dataset, Flow, Route, Slices
 from fcon_sdk.errors import FlowCodeError
 from fcon_sdk.reading import Declarations
 
@@ -74,22 +76,32 @@ def _destination(destination: Destination) -> Item:
     }
 
 
+def _table(table: Slices) -> Item:
+    """A dataset's table of slices: its field, and each row's name and source."""
+    # every row of a dataset's table has a source (`Slices.needing`)
+    rows = [{"name": row.name, "source": _source(cast(Source, row.source))} for row in table.rows]
+    return {"field": table.field, "rows": rows}
+
+
 def _dataset(full: Callable[[str], str], dataset: Dataset) -> Item:
-    """A dataset's catalog item."""
+    """A dataset's catalog item; one read from a table has no source of its own, and lists its rows instead."""
     change = dataset.change
+    source = dataset.source
     settings = {"look-back": length_setting(change.overlap)} if isinstance(change, Cursor) and change.overlap else {}
     shape = dataset.declared_shape
     item: Item = {"name": full(dataset.name)}
     if dataset.renamed_from:
         item["renamed_from"] = full(dataset.renamed_from)
+    if isinstance(source, Slices):
+        item["slices"] = _table(source)
     return item | {
-        "source": _source(dataset.source),
+        "source": _source(source) if isinstance(source, Source) else None,
         "key": dataset.key_field,
         "partition": [vars(field) for field in dataset.scheme.fields],
         "time_zone": dataset.scheme.time_zone,
         "change": None if change is None else change.as_json(),
-        "event_kind": ("trigger" if implements(dataset.source, "fetch") else "full")
-        if isinstance(change, Events)
+        "event_kind": ("trigger" if implements(source, "fetch") else "full")
+        if isinstance(change, Events) and isinstance(source, Source)
         else None,
         "shape": None if shape is None else shape_json(shape),
         "on_invalid": dataset.on_invalid,
@@ -117,7 +129,7 @@ def _route(full: Callable[[str], str], flow: Flow, route: Route) -> Item:
     return item | {
         "flow": full(flow.name),
         "dataset": full(flow.dataset.name),
-        "destination": _destination(route.destination),
+        "destination": _destination(route.connector),
         "write_mode": route.write_mode,
         "dedupe_key": route.dedupe_key,
         "parent": None
@@ -127,6 +139,20 @@ def _route(full: Callable[[str], str], flow: Flow, route: Route) -> Item:
         "transforms": [_qualified(each) for each in route.transforms],
         "table_transforms": [_qualified(each) for each in route.table_transforms],
     }
+
+
+def _flow(full: Callable[[str], str], flow: Flow) -> Item:
+    """A flow's catalog item; one over a table lists its rows' slices, each with its own schedule or None."""
+    item: Item = {
+        "name": full(flow.name),
+        "dataset": full(flow.dataset.name),
+        "routes": [full(route.local_name) for route in flow.routes],
+        "settings": {} if flow.schedule is None else {"schedule": flow.schedule},
+    }
+    if flow.table is not None:
+        field = flow.table.field
+        item["slices"] = [{"values": {field: row.name}, "schedule": row.schedule} for row in flow.table.rows]
+    return item
 
 
 def catalog_definitions(declarations: Declarations, *, package: str, version: str) -> Item:
@@ -145,15 +171,7 @@ def catalog_definitions(declarations: Declarations, *, package: str, version: st
     def full(local: str) -> str:
         return f"{package}.{local}"
 
-    flows: list[Item] = [
-        {
-            "name": full(flow.name),
-            "dataset": full(flow.dataset.name),
-            "routes": [full(route.local_name) for route in flow.routes],
-            "settings": {} if flow.schedule is None else {"schedule": flow.schedule},
-        }
-        for flow in declarations.flows
-    ]
+    flows = [_flow(full, flow) for flow in declarations.flows]
     routes = [_route(full, flow, route) for flow in declarations.flows for route in flow.routes]
     datasets = [_dataset(full, dataset) for dataset in declarations.datasets]
     return {"package": package, "version": version, "flows": flows, "datasets": datasets, "routes": routes}

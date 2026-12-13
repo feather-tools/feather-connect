@@ -1,5 +1,6 @@
 """Declarations: `Dataset`, `Route`, `ParentRoute` and `Flow`, and every mistake they refuse (spec: flow-library; design decisions 3 and 5)."""
 
+import copy
 from typing import Any
 
 import pytest
@@ -309,3 +310,131 @@ def test_a_flow_on_an_interval_over_366_days_is_refused(orders: fc.Dataset, crm:
     error = refused("schedule-too-long", fc.Flow, "orders-sync", orders, to=[crm], schedule="every 400d")
 
     assert "intervals over 366 days are not taken" in error.message
+
+
+# -- slice tables (issue 94, design decisions 1 and 4) ------------------------------------------------
+
+
+def stores(shop: fc.Source, crm: fc.Destination, **row: Any) -> fc.Slices:
+    second: dict[str, Any] = {"source": shop, "destination": crm} | row
+    return fc.Slices(
+        "store",
+        [fc.Slice("store-01", source=shop, destination=crm, schedule="5 * * * *"), fc.Slice("store-02", **second)],
+    )
+
+
+def test_a_dataset_read_from_a_table_is_split_by_its_field(shop: fc.Source, crm: fc.Destination):
+    sales = fc.Dataset("sales", stores(shop, crm), key="sale_id", change=fc.Full())
+
+    assert sales.scheme.fields == (Field("store", "value", "store"),)
+
+
+def test_a_dataset_read_from_a_table_reads_each_row_through_its_source(shop: fc.Source, crm: fc.Destination):
+    other = copy.copy(shop)
+    sales = fc.Dataset("sales", stores(shop, crm, source=other), key="sale_id", change=fc.Full())
+
+    assert sales.source_of(fc.Partition({"store": "store-02"})) is other
+    assert sales.source_of(fc.Partition({"store": "store-01"})) is shop
+
+
+def test_an_unsliced_dataset_reads_through_its_one_source(shop: fc.Source):
+    assert fc.Dataset("orders", shop, key="order_id", change=fc.Full()).source_of(None) is shop
+
+
+def test_a_dataset_read_from_a_table_takes_no_partition(shop: fc.Source, crm: fc.Destination):
+    refused(
+        "table-with-partition",
+        fc.Dataset,
+        "sales",
+        stores(shop, crm),
+        key="sale_id",
+        change=fc.Full(),
+        partition=fc.ByDay("sold_at"),
+    )
+
+
+def test_a_row_without_a_source_is_refused_naming_the_row(shop: fc.Source, crm: fc.Destination):
+    error = refused(
+        "slice-without-source", fc.Dataset, "sales", stores(shop, crm, source=None), key="k", change=fc.Full()
+    )
+
+    assert error.message == "the store store-02 has no source to read through"
+
+
+def test_two_rows_of_one_name_are_refused():
+    refused("slice-named-twice", fc.Slices, "store", [fc.Slice("store-01"), fc.Slice("store-01")])
+
+
+def test_a_table_without_rows_is_refused():
+    refused("table-without-rows", fc.Slices, "store", [])
+
+
+def test_a_row_name_the_catalog_cannot_take_is_refused():
+    refused("bad-name", fc.Slice, "Store 1")
+
+
+def test_a_field_that_cannot_name_a_slice_is_refused():
+    refused("bad-name", fc.Slices, "", [fc.Slice("store-01")])
+
+
+def test_a_row_whose_schedule_is_not_one_is_refused():
+    refused("bad-schedule", fc.Slice, "store-01", schedule="soon")
+
+
+# -- fan-out -------------------------------------------------------------------------------------------
+
+
+def test_a_route_over_a_table_becomes_a_route_per_row(orders: fc.Dataset, shop: fc.Source, crm: fc.Destination):
+    flow = fc.Flow("prices", orders, to=[fc.Route(stores(shop, crm), name="store-pos")])
+
+    assert [route.name for route in flow.routes] == ["store-pos-store-01", "store-pos-store-02"]
+    assert all(route.destination is crm for route in flow.routes)
+
+
+def test_the_routes_of_a_table_share_its_route_transforms(orders: fc.Dataset, shop: fc.Source, crm: fc.Destination):
+    fanned = fc.Route(stores(shop, crm), name="store-pos", write_mode="replace_slice", priority=2)
+    flow = fc.Flow("prices", orders, to=[fanned])
+
+    @fanned.transform
+    def clean(change: fc.Change, ctx: fc.Context) -> fc.Change:
+        return change
+
+    assert all(route.transforms == [clean] for route in flow.routes)
+    assert {(route.write_mode, route.priority) for route in flow.routes} == {("replace_slice", 2)}
+
+
+def test_a_route_over_a_table_needs_a_name(shop: fc.Source, crm: fc.Destination):
+    refused("fan-out-without-name", fc.Route, stores(shop, crm))
+
+
+def test_a_route_over_a_table_whose_row_has_no_destination_is_refused(shop: fc.Source, crm: fc.Destination):
+    error = refused("slice-without-destination", fc.Route, stores(shop, crm, destination=None), name="store-pos")
+
+    assert error.message == "the store store-02 has no destination to send to"
+
+
+def test_a_fanned_out_name_the_catalog_cannot_take_is_refused(shop: fc.Source, crm: fc.Destination):
+    refused("bad-name", fc.Route, stores(shop, crm), name="p" * 60)
+
+
+def test_a_flow_over_a_table_lists_its_rows(shop: fc.Source, crm: fc.Destination):
+    sales = fc.Dataset("sales", stores(shop, crm), key="sale_id", change=fc.Full())
+
+    assert fc.Flow("store-sales", sales, to=[crm]).table is sales.source
+
+
+def test_reading_a_slice_the_table_has_not_is_refused(shop: fc.Source, crm: fc.Destination):
+    sales = fc.Dataset("sales", stores(shop, crm), key="sale_id", change=fc.Full())
+
+    refused("no-such-slice", sales.source_of, fc.Partition({"store": "store-09"}))
+
+
+def test_a_routes_connector_is_its_destination(crm: fc.Destination):
+    assert fc.Route(crm).connector is crm
+
+
+def test_a_dataset_read_from_a_table_is_checked_by_its_first_rows_source(shop: fc.Source, crm: fc.Destination):
+    other = copy.copy(shop)
+    sales = fc.Dataset("sales", stores(other, crm, source=shop), key="sale_id", change=fc.Full())
+
+    assert sales.first_source is other
