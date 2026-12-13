@@ -39,6 +39,12 @@ BOOT_TIMEOUT_S = 240
 SECRET_KEY_SETTING = "FCON_SECRET_KEY"
 SECRET_KEY = secrets.token_urlsafe(32)
 
+# The key secrets are sealed with (FCON_ENCRYPTION_KEY, at least 32 characters):
+# a random one per run, given to every server, worker and command of the run that
+# handles a connection's secrets. Kept apart from the database, as an install keeps it.
+ENCRYPTION_KEY_SETTING = "FCON_ENCRYPTION_KEY"
+ENCRYPTION_KEY = secrets.token_urlsafe(32)
+
 # PROJECT: the command that starts the app on this port and on its own,
 # freshly reset database, and a URL that answers 2xx once it is up.
 # A server-rendered app is one service: the server renders the pages itself.
@@ -48,7 +54,7 @@ SERVICES = [
     {
         "name": "server",
         "command": ["uv", "run", "fcon", "server", "--host", "127.0.0.1", "--port", str(PORT)],
-        "env": {SECRET_KEY_SETTING: SECRET_KEY},  # FCON_DATABASE_URL: the run's own database, set by prepare()
+        "env": {SECRET_KEY_SETTING: SECRET_KEY, ENCRYPTION_KEY_SETTING: ENCRYPTION_KEY},  # FCON_DATABASE_URL: the run's own database, set by prepare()
         "ready_url": BASE_URL + "/readyz",
         "port": (PORT, "ACCEPTANCE_PORT"),
     },
@@ -288,7 +294,8 @@ def start_server(name, database_url, ready_path="/healthz", settings=None, port=
     service = {
         "name": name,
         "command": ["uv", "run", "fcon", "server", "--host", "127.0.0.1", "--port", str(port)],
-        "env": {"FCON_DATABASE_URL": database_url, SECRET_KEY_SETTING: SECRET_KEY, **(settings or {})},
+        "env": {"FCON_DATABASE_URL": database_url, SECRET_KEY_SETTING: SECRET_KEY, ENCRYPTION_KEY_SETTING: ENCRYPTION_KEY,
+                **(settings or {})},
         "ready_url": base_url + ready_path,
     }
     process, log_path = _start(service)
