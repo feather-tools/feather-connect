@@ -99,6 +99,12 @@ def test_a_broken_value_does_not_open(key: EncryptionKey):
         key.open(bytes(sealed), key.key_id, PLACE)
 
 
+@pytest.mark.parametrize("sealed", [b"", b"short"])
+def test_a_value_too_short_to_hold_a_nonce_does_not_open(key: EncryptionKey, sealed: bytes):
+    with pytest.raises(CannotOpenError):
+        key.open(sealed, key.key_id, PLACE)
+
+
 def test_the_cannot_open_error_names_the_connection_and_secret_never_the_value(key: EncryptionKey):
     sealed = key.seal(VALUE, PLACE)
 

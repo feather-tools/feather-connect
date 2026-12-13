@@ -428,8 +428,19 @@ def test_a_secret_of_4_characters_is_taken(clocked: Store, recorded: Context):
 
 
 def test_a_secret_the_connection_lacks_is_refused_naming_its_secrets(clocked: Store, recorded: Context):
-    with pytest.raises(UnknownSecretError, match=API_KEY):
+    with pytest.raises(UnknownSecretError, match=f"has no secret by that name; its secrets are {API_KEY}"):
         set_secret(clocked, operator(recorded), Target(ERP, WRITE_KEY), SECRET_VALUE, key=KEY)
+
+
+def test_a_value_typed_as_the_secrets_name_is_never_echoed(
+    clocked: Store, recorded: Context, database_url: str, caplog: pytest.LogCaptureFixture
+):
+    with caplog.at_level(logging.INFO, logger="fcon.connections"), pytest.raises(UnknownSecretError) as refused:
+        set_secret(clocked, operator(recorded), Target(ERP, SECRET_VALUE), SECRET_VALUE, key=KEY)
+
+    assert SECRET_VALUE not in str(refused.value)
+    assert SECRET_VALUE not in repr(audit(database_url, recorded, "fcon.connection_secret"))
+    assert all(SECRET_VALUE not in line for line in connection_lines(caplog))
 
 
 def test_a_secret_of_an_unknown_connection_is_refused(clocked: Store, recorded: Context):

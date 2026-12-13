@@ -16,7 +16,7 @@
 
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import LiteralString
 from uuid import UUID
 
@@ -45,6 +45,10 @@ from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Action, Caller, NotAllowedError, require
 
 logger = logging.getLogger("fcon.connections")
+
+# What a refused unknown secret's audit record and log line say instead of the name given, which
+# may be the value typed in the name's place.
+UNKNOWN_SECRET = "(an unknown secret)"  # noqa: S105 - a placeholder name, not a secret
 
 
 @dataclass(frozen=True)
@@ -150,9 +154,10 @@ def _changing(
             except AlreadyExistsError as raced:
                 raise ChangedSinceReadError(target.connection, target.name) from raced
     except ConnectionRefusedError as refused:
+        named = replace(target, name=UNKNOWN_SECRET) if isinstance(refused, UnknownSecretError) else target
         with store.transaction(context) as tx:
-            tx.refuse(kind.table, f"{target.connection}/{target.name}", f"{refused}.")
-        _log_refusal(caller, target, refused)
+            tx.refuse(kind.table, f"{named.connection}/{named.name}", f"{refused}.")
+        _log_refusal(caller, named, refused)
         raise
     logger.info(
         "tenant %s: %s %s %s of %s, now at version %d",
@@ -247,7 +252,7 @@ def _set_secret(tx: Transaction, context: Context, target: Target, value: str, k
     """Seals and stores the secret in `tx`; raises a refusal when it cannot be taken."""
     connection = _named(tx, target.connection)
     if target.name not in connection.secrets:
-        raise UnknownSecretError(target.connection, target.name, connection.secrets)
+        raise UnknownSecretError(target.connection, connection.secrets)
     if len(value) < SHORTEST:
         raise SecretTooShortError(SHORTEST)
     if key is None:

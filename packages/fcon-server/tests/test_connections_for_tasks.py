@@ -160,3 +160,9 @@ def test_a_destination_resolves_the_values_it_is_handed(store: Store, recorded: 
     resolved = ErpWriteSettings.resolve(environment=handed.settings["environment"], secrets=handed.secrets).values
 
     assert (resolved.base_address, resolved.write_key.reveal()) == (OTHER_BASE_ADDRESS, "wr1te-key-0f-the-trial")
+
+
+def test_task_values_never_show_a_secret_in_their_repr():
+    values = TaskValues({"environment": {}}, {API_KEY: SECRET_VALUE})
+
+    assert SECRET_VALUE not in repr(values)

@@ -61,10 +61,10 @@ class BadValueError(ConnectionRefusedError):
 
 
 class UnknownSecretError(ConnectionRefusedError):
-    """The connection has no secret by that name."""
+    """The connection has no secret by the name given; the name is not repeated, as it may be a mistyped value."""
 
-    def __init__(self, connection: str, secret: str, known: Iterable[str]) -> None:
-        super().__init__(f"{connection} has no secret {secret}; its secrets are {_names(known)}")
+    def __init__(self, connection: str, known: Iterable[str]) -> None:
+        super().__init__(f"{connection} has no secret by that name; its secrets are {_names(known)}")
 
 
 class SecretTooShortError(ConnectionRefusedError):

@@ -93,5 +93,5 @@ class EncryptionKey:
         nonce, ciphertext = sealed[:NONCE_BYTES], sealed[NONCE_BYTES:]
         try:
             return self._aes.decrypt(nonce, ciphertext, place.associated_data()).decode()
-        except InvalidTag as broken:
+        except (InvalidTag, ValueError) as broken:  # a wrong tag, or too few bytes to hold a nonce
             raise CannotOpenError(place) from broken

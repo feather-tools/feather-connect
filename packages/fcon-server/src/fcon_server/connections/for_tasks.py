@@ -11,7 +11,7 @@ the host then ends the task saying the secret has no value. Never logs a value.
 
 import logging
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, cast
 
 from fcon_sdk.boundary.secrets import secrets_for_task
@@ -27,7 +27,7 @@ class TaskValues:
     """What a task's host is handed: `settings` as the request's `settings` (`{"environment": {...}}`), and `secrets`."""
 
     settings: dict[str, dict[str, str]]
-    secrets: dict[str, str]
+    secrets: dict[str, str] = field(repr=False)  # never printed, as the requests' secrets
 
 
 @dataclass(frozen=True)
