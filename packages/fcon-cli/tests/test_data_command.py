@@ -12,6 +12,7 @@ from uuid import UUID
 
 import psycopg
 import pytest
+from psycopg.types.json import Jsonb
 
 from fcon_cli.data import printable
 from fcon_cli.main import main
@@ -125,6 +126,45 @@ def test_versions_with_records_lists_what_each_version_changed(
         "    1002 added",
         "    1002 changed",
     ]
+
+
+def test_versions_with_records_says_what_each_versions_read_looked_up_before_its_records(
+    database: str, capsys: pytest.CaptureFixture[str], tmp_path: Path
+):
+    read(capsys, tmp_path, an_order(1001))
+    read(capsys, tmp_path, an_order(1001, amount="11.00"))
+    with psycopg.connect(database) as connection:  # the second read's transforms looked up the orders at commit 1
+        connection.execute(
+            "INSERT INTO fcon.lookup_pin (tenant_id, id, read_id, dataset_id, commit_number, created_at, created_by,"
+            " updated_at, updated_by, row_version)"
+            " SELECT tenant_id, gen_random_uuid(), read_id, dataset_id, 1, now(), 'system:test', now(), 'system:test', 1"
+            " FROM fcon.version WHERE number = 2"
+        )
+
+    _, out, _ = fcon(capsys, "data", "versions", DATASET, "--records")
+
+    assert [line for line in out.splitlines() if line.startswith("    ")] == [
+        "    1001 added",
+        f"    looked up {DATASET} as of version 1 (commit 1)",
+        "    1001 changed",
+    ]
+
+
+def test_a_dataset_looked_up_before_its_first_version_is_said_to_have_none(
+    database: str, capsys: pytest.CaptureFixture[str], tmp_path: Path
+):
+    read(capsys, tmp_path, an_order(1001))
+    with psycopg.connect(database) as connection:  # the read's transforms looked up the orders before any commit
+        connection.execute(
+            "INSERT INTO fcon.lookup_pin (tenant_id, id, read_id, dataset_id, commit_number, created_at, created_by,"
+            " updated_at, updated_by, row_version)"
+            " SELECT tenant_id, gen_random_uuid(), read_id, dataset_id, 0, now(), 'system:test', now(), 'system:test', 1"
+            " FROM fcon.version WHERE number = 1"
+        )
+
+    _, out, _ = fcon(capsys, "data", "versions", DATASET, "--records")
+
+    assert f"    looked up {DATASET} as of no version (commit 0)" in out.splitlines()
 
 
 def test_a_slice_whose_only_read_was_refused_has_no_versions(
@@ -397,6 +437,26 @@ def test_a_read_refused_after_its_first_block_leaves_none_of_its_own_open(
     out = read(capsys, tmp_path, other_day)
 
     assert out.startswith('sealed version 1 of "Shop 12 · 19 Oct 2026"')
+
+
+def test_versions_of_a_dataset_a_worker_read_are_listed_by_its_catalog_definition(
+    database: str, capsys: pytest.CaptureFixture[str]
+):
+    by_shop_and_day = parse_scheme("shop,day:ordered_at")
+    definition = {"key": "order_id", "partition": [vars(field) for field in by_shop_and_day.fields], "time_zone": "UTC"}
+    with psycopg.connect(database) as connection:  # as the SDK writes it: one key and the scheme
+        connection.execute("UPDATE fcon.catalog_definition SET definition = definition || %s", (Jsonb(definition),))
+        found = connection.execute("SELECT id FROM fcon.catalog_entry WHERE name = %s", (DATASET,)).fetchone()
+    assert found is not None
+    store = Store(OneConnectionEach(database, "test"), SystemClock(), new_id)
+    context = Context(tenant_id="default", actor="system:test", request_id="test")
+    read_by_a_worker = start_read(store, context, Dataset(found[0], "order_id", by_shop_and_day))
+    read_by_a_worker.add([json.loads(an_order(1001))])
+    read_by_a_worker.seal()
+
+    code, out, _ = fcon(capsys, "data", "versions", DATASET)
+
+    assert (code, out.splitlines()[:1]) == (0, [SHOP_12_ON_18_OCT])
 
 
 @pytest.mark.usefixtures("open_read")

@@ -25,7 +25,7 @@ from psycopg.types.json import Jsonb
 from fcon_sdk.core.fingerprints import record_fingerprint
 from fcon_sdk.core.keys import record_key
 from fcon_sdk.core.partitions import Values, business_name, slice_values, values_key
-from fcon_server.data import sealing
+from fcon_server.data import lookups, sealing
 from fcon_server.data.blocks import BlockRecord, decode_fingerprints, encode_keys, encode_records
 from fcon_server.data.partitions import Partition, ensure_partition
 from fcon_server.data.versions import (
@@ -388,11 +388,16 @@ def clean_up_read(store: Store, context: Context, read_id: UUID) -> None:
 
 
 def clean_up_in(tx: Transaction, read_id: UUID) -> None:
-    """Cleans up the read `read_id`'s open versions and removes their blocks, in the caller's transaction."""
+    """Cleans up the read `read_id`'s open versions and removes their blocks, in the caller's transaction.
+
+    Its lookups' snapshot pins are let go, so a read that never seals keeps no state from
+    compaction; a retry of it pins its lookups' commits again (route-transforms, decision 4).
+    """
     versions = open_versions(tx, read_id)
     remove_blocks(tx, [version.id for version in versions])
     for version in versions:
         move_state(tx, version, "cleaned_up", {"lease_expires_at": None})
+    lookups.release(tx, lookups.of_read(read_id))
 
 
 def start_read(  # noqa: PLR0913  # a read task gives its own id beside the read's settings

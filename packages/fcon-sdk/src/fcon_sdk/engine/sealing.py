@@ -96,8 +96,9 @@ def _held(dataset: Dataset, missing: Sequence[str], present: int) -> list[Hold]:
 
 
 def _add_deletes(store: Store, dataset: Dataset, keys: Sequence[str], draft: _Draft) -> int:
-    """Adds a delete for each key the source still had, in its stored slice; gives how many."""
+    """Adds a delete for each key the source still had, in its stored slice, with its last stored content; gives how many."""
     state = store.dataset_state(dataset.name)
+    snapshot = store.snapshot.get(dataset.name, {})
     deleted = 0
     for key in dict.fromkeys(keys):
         old = state.get(key)
@@ -105,7 +106,7 @@ def _add_deletes(store: Store, dataset: Dataset, keys: Sequence[str], draft: _Dr
             continue
         partition = store.partitions[(dataset.name, old.partition_key)]
         gone = KeyState(old.fingerprint, old.partition_key, present=False, version_id="")
-        draft.add(Entry("delete", key, None), partition, old.partition_key, gone)
+        draft.add(Entry("delete", key, snapshot.get(key)), partition, old.partition_key, gone)
         deleted += 1
     return deleted
 
@@ -132,10 +133,10 @@ def _write_versions(store: Store, dataset: Dataset, draft: _Draft, block_size: i
             state = draft.states[entry.key]
             state.version_id = version.id
             store.dataset_state(dataset.name)[entry.key] = state
-            if entry.record is None:
-                snapshot.pop(entry.key, None)
-            else:
+            if entry.op == "upsert" and entry.record is not None:
                 snapshot[entry.key] = entry.record
+            else:  # a delete carries the content it takes away
+                snapshot.pop(entry.key, None)
         stored.append(version)
         versions.append(version)
     return versions

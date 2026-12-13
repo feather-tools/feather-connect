@@ -9,7 +9,8 @@ live beside it. With every move, as the design's reviews (rounds 2 to 4) say:
   delivery gets its deliver task unless it has one open (engine-tasks, decision 5);
 - from applying to applied: the delivery says when it was applied, which decides what may be reversed;
 - out of held other than by a decision: its waiting hold is withdrawn (a decision closes it first);
-- to a final state: a state delivery's own snapshot pin is let go;
+- to a final state: a state delivery's own snapshot pin is let go, and those of its lookups
+  (route-transforms, decision 4);
 - a released delivery ending unapplied: its records are given back (`set_aside.give_back`, round 9).
 """
 
@@ -18,6 +19,7 @@ from dataclasses import dataclass
 from typing import Literal
 from uuid import UUID
 
+from fcon_server.data import lookups
 from fcon_server.data.snapshot import unpin
 from fcon_server.delivery.deliver_tasks import add_deliver_task
 from fcon_server.delivery.set_aside import give_back
@@ -122,6 +124,8 @@ def move(tx: Transaction, delivery: Delivery, to: DeliveryState, values: Mapping
         add_deliver_task(tx, delivery.route_id, delivery.id)
     if pin_id is not None:
         unpin(tx, delivery.dataset_id, pin_id)
+    if to in FINAL:
+        lookups.release(tx, lookups.of_delivery(delivery.id))
     if delivery.kind == "released" and to in _UNAPPLIED:
         give_back(tx, delivery.dataset_id, delivery.id)
     return row_version

@@ -367,6 +367,17 @@ def test_a_slice_read_from_its_base_applies_the_versions_above_it(store: Store, 
     assert amounts(content)["1002"] == Decimal("12.00")
 
 
+def test_a_slices_records_as_of_a_commit_hold_only_the_keys_asked(store: Store, tenant: Context):
+    dataset = orders()
+    slice_id, _ = two_commits(store, tenant, dataset)
+    snapshot.compact(store, tenant, dataset, slice_id, commit_number=1)
+
+    with store.transaction(tenant) as tx:
+        content = snapshot.slice_records_as_of(tx, dataset, slice_id, ["1002", "9999"], 2)
+
+    assert amounts(content) == {"1002": Decimal("12.00")}
+
+
 def test_a_slice_read_below_its_first_base_starts_empty(store: Store, tenant: Context):
     dataset = orders()
     slice_id, _ = two_commits(store, tenant, dataset)

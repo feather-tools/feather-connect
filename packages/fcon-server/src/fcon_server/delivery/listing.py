@@ -6,7 +6,8 @@ slice is shown by its business name (`fcon_sdk.core.partitions`); a version by i
 slice. What a waiting delivery waits behind is computed here, never stored (adversarial review):
 the version of the first earlier delivery of its slice not done for ordering, or one applying. A
 record is followed to its latest answered delivery on the route; what was received and sent is
-shown only to a caller allowed personal data.
+shown only to a caller allowed personal data. A delivery shows what its route's transforms looked
+up: each dataset's version and commit, pinned at its first lookup (route-transforms, decision 4).
 """
 
 import json
@@ -17,7 +18,9 @@ from uuid import UUID
 
 from fcon_sdk.core.order import DONE_FOR_ORDERING
 from fcon_sdk.core.partitions import business_name
+from fcon_server.data import lookups
 from fcon_server.data.blocks import decode_records
+from fcon_server.data.lookups import LookedUp
 from fcon_server.data.snapshot import SnapshotError, content_as_of
 from fcon_server.data.versions import Dataset
 from fcon_server.delivery import routes
@@ -120,6 +123,7 @@ class DeliveryShown:
     records: int | None
     counts: Counts
     attempts: list[AttemptShown] = field(default_factory=list[AttemptShown])
+    lookups: list[LookedUp] = field(default_factory=list[LookedUp])  # its transforms' lookup pins
 
 
 @dataclass(frozen=True)
@@ -215,6 +219,7 @@ def deliveries(tx: Transaction, name: str) -> RouteDeliveries:
         shown = AttemptShown(attempt.number, attempt.state, attempt.error_kind, attempt.error_message)
         attempts.setdefault(attempt.delivery_id, []).append(shown)
     versions = {row.id: row.version for row in rows}
+    pins = lookups.looked_up(tx, "delivery_id", [row.id for row in rows])
     needs_approval = routes.route(tx, route.id).needs_approval
     shown = [
         DeliveryShown(
@@ -240,6 +245,7 @@ def deliveries(tx: Transaction, name: str) -> RouteDeliveries:
                 row.replaced,
             ),
             attempts=attempts.get(row.id, []),
+            lookups=pins.get(row.id, []),
         )
         for index, row in enumerate(rows)
     ]

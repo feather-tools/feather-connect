@@ -15,7 +15,6 @@ from uuid import UUID
 
 import pytest
 
-from fcon_sdk.boundary.frames import ProtocolError
 from fcon_server.data.blocks import decode_records
 from fcon_server.data.partitions import ensure_partition, parse_scheme
 from fcon_server.data.reading import start_read
@@ -30,7 +29,7 @@ from fcon_server.store.errors import StoreError
 from fcon_server.store.ids import new_id
 from fcon_server.store.transaction import Store
 from fcon_server.worker.hosts import Host, HostedCode, start_host
-from fcon_server.worker.reads import INCOMPLETE, NoLookups, RunningTask, run_read
+from fcon_server.worker.reads import INCOMPLETE, RunningTask, run_read
 
 pytestmark = [pytest.mark.database, pytest.mark.usefixtures("empty_queue")]
 
@@ -112,6 +111,16 @@ changes = fc.Dataset(
     "changes", source=MemorySource([{"id": 1, "at": 1}, {"id": 2, "at": 2}], key="id"), key="id", change=fc.Cursor("at")
 )
 changes_flow = fc.Flow("changes-copy", changes, to=[MemoryDestination("changes-copy-destination")])
+notes = fc.Dataset("notes", source=MemorySource([], key="id"), key="id", change=fc.Full())  # no route: sealing it adds no task
+named = fc.Dataset("named", source=MemorySource([{"id": 1}], key="id"), key="id", change=fc.Full())
+named_flow = fc.Flow("named-copy", named, to=[MemoryDestination("named-copy-destination")])
+
+
+@named.transform
+def with_its_orders_note(change, ctx):
+    # Each record gets its note, looked up in the package's dataset "notes".
+    note = ctx.lookup("notes").get(change.key)
+    return fc.SourceChange(change.key, {**change.record, "note": note["note"]})
 """
 
 
@@ -501,9 +510,25 @@ def test_a_read_whose_cancel_is_asked_for_ends_cancelled_after_its_current_block
     assert stored_ids(store, tenant, recorded.hosted.package, "moving") == []
 
 
-def test_a_lookup_is_refused_until_lookups_are_built():
-    with pytest.raises(ProtocolError, match="looking up customers is not built yet"):
-        NoLookups().records("customers", ["c1"])
+def test_a_reads_transform_looks_up_the_packages_other_dataset_as_it_was_stored(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host
+):
+    package = recorded.hosted.package
+    with store.transaction(tenant) as tx:
+        notes = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.notes"})
+    assert notes is not None
+    stored = start_read(store, tenant, Dataset(notes.id, "id"), [{}])
+    stored.add([{"id": 1, "note": "gift"}])
+    stored.seal()
+    claimed = claimed_read(store, tenant, package, "named")
+
+    run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
+
+    with store.transaction(tenant) as tx:
+        named = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.named"})
+        assert named is not None
+        blocks = tx.fetch_all(Data, _OPEN_RECORDS, {"dataset_id": named.id})
+    assert [record.fields["note"] for block in blocks for record in decode_records(block.data)] == ["gift"]
 
 
 def test_a_read_whose_write_raises_stops_its_host_and_cleans_up(

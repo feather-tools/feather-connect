@@ -7,11 +7,16 @@ write mode and parent. A source's or destination's own settings are described by
 `settings_schema` (JSON Schema, a secret by its name only), so the server checks an operator's
 values without importing the code. The code's values of operator settings go under `settings`:
 a flow's `schedule` and a cursor's overlap as the dataset's `look-back`. No secret's value and
-no connection is ever written.
+no connection is ever written. Each dataset transform has a fingerprint of its code, a hash of
+its parsed source, which `fcon check` compares with the last build's (design decision 6).
 """
 
+import ast
+import hashlib
+import inspect
 import json
 import re
+import textwrap
 from collections.abc import Callable
 from pathlib import Path
 
@@ -30,6 +35,15 @@ _PACKAGE = re.compile(r"[a-z][a-z0-9-]{0,63}")  # the catalog's rule for a packa
 def _qualified(function: Callable[..., object] | type) -> str:
     """A function's or class's importable name: `shop_flows.flows.clean`."""
     return f"{function.__module__}.{function.__qualname__}"
+
+
+def _fingerprint(function: Callable[..., object]) -> str | None:
+    """A hash of the function's parsed source, so comments and layout do not count; None when it cannot be read."""
+    try:
+        tree = ast.parse(textwrap.dedent(inspect.getsource(function)))
+    except OSError, TypeError, SyntaxError:  # a builtin, code with no file, or a lambda's partial line
+        return None
+    return hashlib.sha256(ast.dump(tree).encode()).hexdigest()
 
 
 def _connector(connector: Source | Destination) -> Item:
@@ -84,6 +98,9 @@ def _dataset(full: Callable[[str], str], dataset: Dataset) -> Item:
         "budget": dataset.budget,
         "transform_version": dataset.transform_version,
         "transforms": [_qualified(each) for each in dataset.transforms],
+        "transform_fingerprints": {
+            _qualified(each): found for each in dataset.transforms if (found := _fingerprint(each)) is not None
+        },
         "fingerprint_exclude": list(dataset.fingerprint_exclude),
         "allow_empty": dataset.allow_empty,
         "partition_labels": None if dataset.partition_labels is None else _qualified(dataset.partition_labels),
@@ -108,6 +125,7 @@ def _route(full: Callable[[str], str], flow: Flow, route: Route) -> Item:
         else {"dataset": full(parent.dataset.name), "route": full(parent.route), "link_field": parent.link_field},
         "priority": route.priority,
         "transforms": [_qualified(each) for each in route.transforms],
+        "table_transforms": [_qualified(each) for each in route.table_transforms],
     }
 
 

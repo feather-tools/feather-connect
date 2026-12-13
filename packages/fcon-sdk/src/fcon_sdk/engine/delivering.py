@@ -3,9 +3,10 @@
 Each new version gets a delivery per route. A route's deliveries go strictly in order within a
 slice: one waits while an earlier one of its slice is not done (`fcon_sdk.core.order.may_start`).
 A delivery sends its version's sealed blocks one to one (a `replace_slice` route gets the slice's
-complete records instead, pinned when the delivery is made), each change with the idempotency
-key of its delivery, block and `change_id` (`fcon_sdk.core.keys`). `maybe_sent`, the `find()`
-calls and a missing outcome follow `fcon_sdk.core.sending`. `Retry` and other errors are passing:
+complete records instead, pinned when the delivery is made); each upsert and delete goes through
+the route's record and table transforms with its key's stored pieces (`fcon_sdk.core.route_pieces`), and each piece
+gets the idempotency key of its delivery, block and `change_id` (`fcon_sdk.core.keys`).
+`maybe_sent`, the `find()` calls and a missing outcome follow `fcon_sdk.core.sending`. `Retry` and other errors are passing:
 the engine waits on its clock and tries again, up to the policy's tries; `Fail` and a programming
 error fail the delivery at once; a crash (`Killed`) spends no try, and three fail the delivery.
 """
@@ -19,7 +20,7 @@ from fcon_sdk.changes import Change, ChangeBlock, Fail, Outcome, Outcomes, Retry
 from fcon_sdk.connectors import Context, Destination
 from fcon_sdk.core.keys import block_key, change_id, idem_key
 from fcon_sdk.core.order import may_start
-from fcon_sdk.core.pieces import piece_deletes
+from fcon_sdk.core.route_pieces import RouteShaping, block_pieces
 from fcon_sdk.core.sending import find_before_write, is_maybe_sent, outcomes_or_retry
 from fcon_sdk.declarations import Route
 from fcon_sdk.engine.clock import ControlledClock
@@ -60,10 +61,11 @@ class RouteReport:
 
 @dataclass(frozen=True)
 class Sending:
-    """Everything one route's sending needs in one run: the store, the route, its destination and `ctx`, the clock."""
+    """Everything one route's sending needs in one run: the store, the route, how it shapes, its destination and `ctx`, the clock."""
 
     store: Store
     route_id: RouteId
+    shaping: RouteShaping
     destination: Destination
     ctx: Context
     clock: ControlledClock
@@ -103,24 +105,26 @@ def _changes(
 ) -> tuple[list[Change], list[Entry]]:
     """The block's changes with their keys and the destination ids known; and the deletes the destination skips.
 
-    A delete becomes one delete per stored piece of its key (`fcon_sdk.core.pieces`); a key the
-    route never received has none.
+    Each entry, with its key's stored pieces, goes through the route's record and table transforms
+    (`fcon_sdk.core.route_pieces.block_pieces`), which may change it, leave it out, split an
+    upsert into pieces, or delete every stored piece with `Delete()`; a stored piece the record no
+    longer makes stays. A delete reaches them with the key's last stored content; a key the route
+    never received has no pieces to delete. A destination that skips deletes gets none, a
+    transform's `Delete()` included.
     """
-    changes: list[Change] = []
+    sources: list[Change] = []
     skipped: list[Entry] = []
     for entry in entries:
-        pieces = dict(sending.store.pieces(sending.route_id, entry.key))
-        if entry.op == "upsert":
-            piece = change_id(entry.key)
-            changes.append(Change(piece, "upsert", entry.key, entry.record, idem_key(key, piece), pieces, maybe_sent))
-        elif sending.destination.deletes == "skip":
+        if entry.op == "delete" and sending.destination.deletes == "skip":
             skipped.append(entry)
-        else:
-            changes += [
-                Change(piece, "delete", entry.key, None, idem_key(key, piece), pieces, maybe_sent)
-                for piece in piece_deletes(pieces, None)
-            ]
-    return changes, skipped
+            continue
+        pieces = dict(sending.store.pieces(sending.route_id, entry.key))
+        piece = change_id(entry.key)
+        sources.append(Change(piece, entry.op, entry.key, entry.record, idem_key(key, piece), pieces, maybe_sent))
+    pieces = block_pieces(sources, sending.shaping, sending.ctx, key)
+    if sending.destination.deletes == "skip":
+        pieces = [piece for piece in pieces if piece.op != "delete"]
+    return pieces, skipped
 
 
 def _entry(sending: Sending, delivery: Delivery, block: ChangeBlock, change: Change) -> LedgerEntry:
@@ -185,6 +189,11 @@ def _passing(sending: Sending, delivery: Delivery, block: ChangeBlock, reason: s
         sending.clock.wait(sending.policy.wait(delivery.tries, asked))
 
 
+def _programming_error(err: Exception) -> str:
+    """A programming error as a delivery's reason: its traceback, so the developer sees where it came from."""
+    return "".join(traceback.format_exception(err)).strip()
+
+
 def _attempt(sending: Sending, delivery: Delivery, block: ChangeBlock) -> bool:
     """Sends one block once; true when its outcomes are recorded, false when it must be tried again or failed."""
     delivery.attempts += 1
@@ -207,7 +216,7 @@ def _attempt(sending: Sending, delivery: Delivery, block: ChangeBlock) -> bool:
         _passing(sending, delivery, block, err.reason or "the destination asked to try again", err.after)
         return False
     except PROGRAMMING_ERRORS as err:
-        _end_attempt(sending, delivery, block, "".join(traceback.format_exception(err)).strip(), failed=True)
+        _end_attempt(sending, delivery, block, _programming_error(err), failed=True)
         return False
     except Exception as err:  # noqa: BLE001  # an unclassified error is passing (#49 round 2, fix 1)
         _passing(sending, delivery, block, f"{type(err).__name__}: {err}", None)
@@ -224,7 +233,11 @@ def _send(sending: Sending, delivery: Delivery) -> None:
         while delivery.state == "applying":
             # A block's outcomes end its attempts, so an earlier attempt that started never completed them.
             maybe_sent = is_maybe_sent(block_no in delivery.started, previous_outcomes_complete=False)
-            changes, skipped = _changes(sending, entries, key, maybe_sent)
+            try:
+                changes, skipped = _changes(sending, entries, key, maybe_sent)
+            except PROGRAMMING_ERRORS as err:  # a route transform's error, before anything is sent
+                delivery.state, delivery.reason = "failed", _programming_error(err)
+                return
             block = ChangeBlock(delivery.id, block_no, delivery.version.partition, delivery.kind, key, tuple(changes))
             if _attempt(sending, delivery, block):
                 for entry in skipped:

@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 from logging import Logger
 from typing import ClassVar, Literal, Protocol
 
-from fcon_sdk.changes import Block, Change, ChangeBlock, Outcome, Outcomes
+from fcon_sdk.changes import Block, Change, ChangeBlock, Outcome, Outcomes, Record
 from fcon_sdk.settings import Secret, Settings
 from fcon_sdk.values import Partition, Position
 
@@ -34,6 +34,23 @@ _DESCRIBED = (str, int, float, bool, type(None))
 # a mistake (a password in an attribute) never reaches the catalog.
 _SECRET_LOOKING = re.compile(r"password|passwd|secret|token|api_?key|credential|dsn", re.IGNORECASE)
 _URL_WITH_USER = re.compile(r"://[^/\s]*@")
+
+
+class Lookup(Protocol):
+    """Another dataset's records by key, as a transform reads them through `ctx.lookup(name)` (#49 point 5).
+
+    The host's lookup asks the supervisor; the in-memory engine's reads the records the test gave the run.
+    `get_many` asks for many keys in one question, where `get` asks one each: a transform that
+    looks up a block's keys should gather them and call `get_many` once.
+    """
+
+    def get(self, key: str) -> Record | None:
+        """The record of `key`, or None when the dataset has none."""
+        ...
+
+    def get_many(self, keys: Sequence[str]) -> dict[str, Record | None]:
+        """The records of `keys`, None for each the dataset has none of."""
+        ...
 
 
 class Context(Protocol):
@@ -129,7 +146,9 @@ class Destination(_Connector):
         """The outcome of a change an earlier attempt may have sent, found at the destination by its `change_id`.
 
         Required when `repeat_safe` is "search_first". None when it was not sent; for a delete,
-        `already_current` when the record is gone.
+        `already_current` when the record is gone. Search by `change_id`, never by `key`: the
+        pieces of a record a route transform split share its key (`1001#0`, `1001#1`), so a search
+        by key would answer for a piece never sent. The connector kit's checks catch it.
         """
         raise NotImplementedError
 

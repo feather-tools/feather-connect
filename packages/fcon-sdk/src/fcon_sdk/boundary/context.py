@@ -79,12 +79,16 @@ class Lookup:
     def get_many(self, keys: Sequence[str]) -> dict[str, Record | None]:
         """The records of `keys`, None for each the dataset has none of: one question to the supervisor for those not seen yet.
 
-        Raises `ProtocolError` when the supervisor answers with anything but the lookup's records.
+        Raises `KeyError`, a programming error of the transform, when the supervisor cannot answer
+        (a dataset the package has none of), with its reason, as the in-memory engine does; and
+        `ProtocolError` when it answers with anything but the lookup's records or that refusal.
         """
         missing = [key for key in dict.fromkeys(keys) if (self._name, key) not in self._cache]
         if missing:
             self._wire.send("lookup", dataset=self._name, keys=missing)
             answer = self._wire.receive()
+            if answer.type == "lookup_failed":
+                raise KeyError(str(answer.header.get("reason")))
             if answer.type != "lookup_result":
                 raise ProtocolError(f"a lookup was answered with {answer.type}")
             found: dict[str, CrossingRecord] = {each.source_key: each for each in decode_block(answer.body)}

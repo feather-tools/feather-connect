@@ -7,10 +7,12 @@ It loads the project's declarations as `fcon run` does, takes the route's destin
 every delivery of the route that may start, oldest first (one another sender holds is waited for until
 its lease passes: a sender killed part-way leaves it so), after releasing the route's children
 whose parent arrived and setting aside those past the route's `parent-wait-limit`. For each block
-not done: it records the block as started, asks a "search_first" destination's `find()` about the
-changes an earlier attempt may have sent, writes the rest (or reverses them, for a delivery being
-reversed) while a timer on a connection of its own renews the attempt's lease, then records the
-answers. A passing error (a `Retry`, a connection's, the database busy or unreachable, or a row changed
+not done: it records the block as started, runs the route's transforms on its source changes as
+the package host does (`fcon_sdk.core.route_pieces`), their lookups answered as the delivery
+pinned them (route-transforms, decision 4), asks a "search_first" destination's `find()`
+about the pieces an earlier attempt may have sent, writes the rest (or reverses them, for a
+delivery being reversed) while a timer on a connection of its own renews the attempt's lease,
+then records each piece's answer and the piece sent. A passing error (a `Retry`, a connection's, the database busy or unreachable, or a row changed
 meanwhile) counts as a try and leaves the delivery applying for the next run;
 `fc.Fail` or any other error fails it. Every stored text is cleaned of the project's secret values.
 
@@ -24,7 +26,7 @@ from collections.abc import Mapping, MutableMapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TextIO
+from typing import Self, TextIO
 from uuid import UUID
 
 import psycopg
@@ -38,10 +40,16 @@ from fcon_cli.project.layout import Project, importing, load, require_root, run_
 from fcon_cli.services import open_store
 from fcon_cli.settings import DatabaseSettings
 from fcon_sdk import Destination, FlowCodeError, import_declarations
+from fcon_sdk.boundary.context import masked
+from fcon_sdk.boundary.delivering import SentPiece
 from fcon_sdk.boundary.secrets import Redactor
-from fcon_sdk.changes import Fail, Outcomes, Retry
+from fcon_sdk.changes import Change, Fail, Outcomes, Retry
+from fcon_sdk.connectors import Lookup
+from fcon_sdk.core.route_pieces import RouteShaping, shaped_block
 from fcon_sdk.core.sending import outcomes_of
 from fcon_sdk.settings import Settings
+from fcon_server.data import lookups
+from fcon_server.data.lookups import DatasetLookup, PinnedLookups
 from fcon_server.data.snapshot import SnapshotError
 from fcon_server.delivery import ledger, listing, operating, order, outgoing, parents, recording, sending
 from fcon_server.delivery.ledger import Delivery, DeliveryState, StateMoveError
@@ -55,28 +63,46 @@ from fcon_server.users.tenant import request_tenant
 
 DATABASE_SETTINGS = "FCON_DATABASE"  # the settings that leave the environment before package code is imported
 SOME_FAILED = 1  # the exit code when a delivery failed
+UNSHAPED = RouteShaping((), (), "")  # a route without transforms: it sends each change as it is
 
 
 class DestinationContext:
-    """The `ctx` a destination's call gets: its settings in force, a logger by the route's name, the clock."""
+    """The `ctx` a route's transforms and destination get: settings in force, a logger by the route's name, the clock, lookups."""
 
     def __init__(self, settings: Settings | None, name: str) -> None:
         self.settings = settings
         self.log = logging.getLogger(f"fcon.flow.{name}")
         self.cancelled = False
+        self._lookups: PinnedLookups | None = None
 
     def clock(self) -> datetime:
         """The time now, in UTC."""
         return datetime.now(UTC)
 
+    def looking_up(self, lookups: PinnedLookups) -> Self:
+        """This context, set to answer lookups as the delivery being sent pinned them."""
+        self._lookups = lookups
+        return self
+
+    def lookup(self, name: str) -> Lookup:
+        """The dataset `name`'s records by key, as the delivery being sent pinned it (route-transforms, decision 4).
+
+        Raises `KeyError`, a programming error of the transform, outside a delivery.
+        """
+        if self._lookups is None:
+            raise KeyError(f"no dataset {name} to look up outside a delivery")
+        return DatasetLookup(self._lookups, name)
+
 
 @dataclass(frozen=True)
 class Sender:
-    """What sends the route's blocks: its destination, the destination's context, and the masker of secrets."""
+    """What sends the route's blocks: its destination, the destination's context, the masker of secrets, how it shapes."""
 
     destination: Destination
     ctx: DestinationContext
     mask: Redactor
+    shaping: RouteShaping = UNSHAPED
+    package: str = ""  # the project's package, whose datasets its transforms look up
 
 
 @dataclass(frozen=True)
@@ -117,20 +143,38 @@ def load_sender(folder: Path, name: str, environ: Mapping[str, str]) -> Sender:
             declared = import_declarations(project.module)
     except FlowCodeError as err:
         raise ProblemError(problems.project_not_loaded(str(folder), err.message)) from None
-    found = next((each for each in declared.routes if f"{project.package}.{each.local_name}" == name), None)
+    found = next(
+        (
+            (flow, route)
+            for flow in declared.flows
+            for route in flow.routes
+            if f"{project.package}.{route.local_name}" == name
+        ),
+        None,
+    )
     if found is None:
         raise ProblemError(problems.route_not_in_project(name, str(folder)))
-    return _sender(project, found.local_name, found.destination, environ)
+    flow, route = found
+    shaping = RouteShaping(route.transforms, route.table_transforms, flow.dataset.key_field)
+    return _sender(project, route.local_name, route.destination, environ, shaping)
 
 
-def _sender(project: Project, local: str, destination: Destination, environ: Mapping[str, str]) -> Sender:
-    """The sender of the destination, its settings resolved as `fcon run` resolves them."""
+def _sender(
+    project: Project,
+    local: str,
+    destination: Destination,
+    environ: Mapping[str, str],
+    shaping: RouteShaping = UNSHAPED,
+) -> Sender:
+    """The sender of the destination, its settings resolved as `fcon run` resolves them, shaping as the route does."""
     secrets = secret_values(secret_names(destination), project, environ)
     settings = None
     if destination.settings is not None:
         resolved = destination.settings.resolve(project=run_values(project).get(local, {}), secrets=secrets)
         settings = resolved.values
-    return Sender(destination, DestinationContext(settings, local), Redactor(secrets.values()))
+    return Sender(
+        destination, DestinationContext(settings, local), Redactor(secrets.values()), shaping, project.package
+    )
 
 
 def deliver(settings: DatabaseSettings, name: str, folder: Path, out: TextIO) -> int:
@@ -193,8 +237,9 @@ def work(session: Session, attempt: Started) -> tuple[Delivery, DeliveryState]:
     try:
         with store.transaction(context) as tx:
             blocks = sending.blocks_to_send(tx, attempt)
+        pinned = PinnedLookups(store, context, session.sender.package, lookups.of_delivery(attempt.delivery_id))
         for block in blocks:
-            send_block(session, attempt, block)
+            send_block(session, attempt, block, pinned)
         with store.transaction(context) as tx:
             if delivery.state == "reversing":
                 operating.end_reverse(tx, attempt)
@@ -233,8 +278,18 @@ def _fail(session: Session, attempt: Started, kind: ErrorKind, reason: str) -> D
         return "applying"
 
 
-def send_block(session: Session, attempt: Started, block: sending.BlockToSend) -> None:
-    """Sends one block: started, its children split out, found or written (or reversed), then recorded done."""
+def _masked_piece(mask: Redactor, piece: Change) -> SentPiece:
+    """A piece sent, as the ledger keeps it: its key and record cleaned of the project's secret values."""
+    record = None if piece.record is None else masked(mask, piece.record)
+    return SentPiece(piece.change_id, piece.op, mask.text(piece.key), record)
+
+
+def send_block(session: Session, attempt: Started, block: sending.BlockToSend, pinned: PinnedLookups) -> None:
+    """Sends one block: started, children split out, shaped by the route's transforms, sent, each piece's answer kept.
+
+    The destination finds or writes the pieces, or reverses them for a delivery being reversed.
+    The transforms look up through `pinned`, the attempt's lookups, which read each dataset once.
+    """
     store, context, sender = session.store, session.context, session.sender
     with store.transaction(context) as tx:
         delivery = ledger.read(tx, attempt.delivery_id)
@@ -246,9 +301,12 @@ def send_block(session: Session, attempt: Started, block: sending.BlockToSend) -
     outcomes = Outcomes()
     if to_send.changes:
         with sending.KeptAlive(store, context, attempt, every=LEASE / 3):
+            if not reversing:  # a reverse sends the pieces the ledger recorded, never transformed again
+                to_send = shaped_block(to_send, sender.shaping, sender.ctx.looking_up(pinned))
             outcomes = outcomes_of(sender.destination, sender.ctx, to_send, reversing=reversing)
     if reversing:  # a reverse records no block: it is sent whole again when cut short
         return
-    answers = [outgoing.answer(change, outcomes) for change in changes]
+    pieces = [_masked_piece(sender.mask, piece) for piece in to_send.changes]
+    answers = outgoing.answers(changes, pieces, outcomes)
     with store.transaction(context) as tx:
         recording.block_done(tx, attempt, block.number, answers, replaced_before=of.replaced, mask=sender.mask.text)

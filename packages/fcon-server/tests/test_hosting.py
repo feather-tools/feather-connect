@@ -28,6 +28,7 @@ from fcon_sdk.boundary.blocks import CrossingRecord, encode_block
 from fcon_sdk.core.shape import read_shape
 from fcon_sdk.values import Partition
 from fcon_server.data.blocks import decode_records
+from fcon_server.data.lookups import LookupFailedError
 from fcon_server.data.reading import Read, start_read
 from fcon_server.data.versions import Dataset
 from fcon_server.engine.claims import ClaimedTask, claim
@@ -128,6 +129,13 @@ def claimed(store: Store, tenant: Context, flow_id: UUID) -> ClaimedTask:
 @pytest.fixture
 def read(store: Store, tenant: Context) -> Read:
     return start_read(store, tenant, Dataset(id=new_id(), key_field="order_id"))
+
+
+class NoCustomers:
+    """The lookups of a package that has no dataset "customers"."""
+
+    def records(self, dataset: str, keys: Sequence[str]) -> Mapping[str, Mapping[str, object]]:
+        raise LookupFailedError(f"no dataset {dataset} to look up")
 
 
 class Customers:
@@ -704,6 +712,16 @@ class TestAHostThatBreaksTheRules:
             "lasting",
             "the answer to a lookup of customers is over the block cap of 100 bytes",
         )
+
+    def test_a_lookup_that_cannot_be_answered_is_refused_naming_why(
+        self, claimed: ClaimedTask, read: Read, package: Package
+    ) -> None:
+        host = ScriptedHost(({"type": "lookup", "dataset": "customers", "keys": ["c1"]}, b""), END)
+
+        run_read(host, claimed, ENGINE, read, package.request(), CHECKS, NoCustomers())
+
+        refused = [frame for frame in host.told() if frame.type == "lookup_failed"]
+        assert [frame.header.get("reason") for frame in refused] == ["no dataset customers to look up"]
 
     def test_a_forged_lookup_breaks_the_protocol(self, claimed: ClaimedTask, read: Read, package: Package) -> None:
         host = ScriptedHost(({"type": "lookup", "dataset": "customers", "keys": [1]}, b""))

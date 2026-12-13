@@ -8,11 +8,15 @@
   no record after that cursor may be lost.
 
 The resend follows the hub's own rules (`fcon_sdk.core`): the same block and idempotency keys,
-`find()` first for a "search_first" destination, by `change_id`. A failed check raises
-`KitFailure` saying which key and why. `read_back` gives the key of every copy of a record at the
-destination (its value or its text), one entry per copy, so a check can count them.
+`find()` first for a "search_first" destination, by `change_id`. Records that share a key are
+sent as that key's pieces, as a route transform's split sends them (`1001#0`, `1001#1`), so a
+`find()` that searches by the shared key rather than the `change_id` is caught (#49 round 6). A
+failed check raises `KitFailure` saying which key and why. `read_back` gives the key of every copy
+of a record at the destination (its value or its text), one entry per copy, so a check can count
+them: a key must be there once per piece.
 """
 
+from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import replace
 
@@ -37,12 +41,15 @@ def _context(connector: Source | Destination, ctx: Context | None) -> Context:
 
 
 def _block(records: Sequence[Record], key: str) -> ChangeBlock:
-    """The kit's block of upserts of the records, with the keys the hub gives them."""
+    """The kit's block of upserts of the records, with the keys the hub gives them; records sharing a key are its pieces."""
     key_of_block = block_key(KIT_DELIVERY, 0)
     changes: list[Change] = []
+    pieces_so_far: Counter[str] = Counter()
     for record in records:
-        piece = change_id(record_key(record, key))
-        changes.append(Change(piece, "upsert", record_key(record, key), record, idem_key(key_of_block, piece)))
+        source_key = record_key(record, key)
+        piece = change_id(source_key, pieces_so_far[source_key])
+        pieces_so_far[source_key] += 1
+        changes.append(Change(piece, "upsert", source_key, record, idem_key(key_of_block, piece)))
     return ChangeBlock(KIT_DELIVERY, 0, Partition({}), "changes", key_of_block, tuple(changes))
 
 
@@ -55,11 +62,12 @@ def _resend(
     found, rest = find_before_write(destination, context, again)
     written = destination.write(context, rest) if rest.changes else Outcomes()
     outcomes_or_retry(again, Outcomes({**written, **found}))
-    copies = [str(each) for each in read_back()]
-    for change in again.changes:
-        count = copies.count(change.key)
-        if count != 1:
-            raise KitFailure(f"{change.key} is at {destination.name} {count} times after {what}, sent again")
+    copies = Counter(str(each) for each in read_back())
+    pieces = Counter(change.key for change in again.changes)
+    for source_key, expected in pieces.items():
+        if copies[source_key] != expected:
+            count = copies[source_key]
+            raise KitFailure(f"{source_key} is at {destination.name} {count} times after {what}, sent again")
 
 
 def check_resend_after_crash(
@@ -70,9 +78,9 @@ def check_resend_after_crash(
     key: str,
     ctx: Context | None = None,
 ) -> None:
-    """Crashes the destination halfway through writing `records` and sends them again; each must be there once.
+    """Crashes the destination halfway through writing `records` and sends them again; each must be there once (records sharing a key are its pieces).
 
-    Raises `KitFailure` naming the first key at the destination more or less than once.
+    Raises `KitFailure` naming the first key at the destination more or fewer times than it has pieces.
     """
     _resend(destination, _context(destination, ctx), _block(records, key), read_back, "a crash halfway through a write")
 
@@ -87,7 +95,7 @@ def check_resend_after_retry(
 ) -> None:
     """Has the destination write the first half of `records` and ask to try again, then sends them all again.
 
-    Raises `KitFailure` naming the first key at the destination more or less than once.
+    Raises `KitFailure` naming the first key at the destination more or fewer times than it has pieces.
     """
     what = "asking to try again halfway through a write"
     _resend(destination, _context(destination, ctx), _block(records, key), read_back, what)

@@ -1,5 +1,6 @@
 """Writing a package version's catalog: the definitions file, with each connector's settings schema (spec: flow-library; design decision 2)."""
 
+import importlib.util
 import json
 from collections.abc import Mapping, Sequence
 from datetime import timedelta
@@ -83,6 +84,19 @@ def test_a_route_item_holds_its_destination_with_its_settings_schema(orders: fc.
     )
     assert (route["parent"], route["priority"], route["dedupe_key"], route["transforms"]) == (None, None, None, [])
     assert "renamed_from" not in route
+
+
+def whole_totals(table: object, ctx: fc.Context) -> object:
+    return table
+
+
+def test_a_route_item_names_its_table_transforms(orders: fc.Dataset, crm: fc.Destination):
+    flow = fc.Flow("orders-sync", orders, to=[crm])
+    flow.route("crm").transform_table(whole_totals)
+
+    route = item(catalog(flow), "routes", "shop-flows.crm")
+
+    assert route["table_transforms"] == [f"{__name__}.whole_totals"]
 
 
 class Remembering(fc.Destination):
@@ -178,3 +192,57 @@ def test_a_destination_item_says_whether_it_can_reverse(orders: fc.Dataset, crm:
 
     assert item(catalog(flow), "routes", "shop-flows.crm")["destination"]["can_reverse"] is False
     assert item(catalog(flow), "routes", "shop-flows.dw")["destination"]["can_reverse"] is True
+
+
+# A dataset transform written three ways: as first built, with only comments and layout changed, doing something else.
+_CLEAN = '''
+def clean(change, ctx):
+    """Each name without the spaces around it."""
+    return change.record["name"].strip()
+'''
+_CLEAN_RELAID = '''
+def clean(change, ctx):
+    """Each name without the spaces around it."""
+    # the spaces are the source's, never meant
+    return change.record[ "name" ].strip(  )
+'''
+_CLEAN_CHANGED = '''
+def clean(change, ctx):
+    """Each name without the spaces around it."""
+    return change.record["name"].strip().title()
+'''
+
+
+def fingerprints(tmp_path: Path, shop: fc.Source, crm: fc.Destination, text: str) -> Any:
+    """The catalog's transform fingerprints of a dataset whose transform is the function `clean` in `text`."""
+    module = tmp_path / "shop_transforms.py"
+    module.write_text(text, encoding="utf-8")
+    spec = importlib.util.spec_from_file_location("shop_transforms", module)
+    assert spec is not None and spec.loader is not None
+    loaded = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(loaded)
+    orders = fc.Dataset("orders", shop, key="order_id", change=fc.Full())
+    orders.transform(loaded.clean)
+    return item(catalog(fc.Flow("f", orders, to=[crm])), "datasets", "shop-flows.orders")["transform_fingerprints"]
+
+
+def test_a_dataset_transform_has_a_fingerprint_of_its_code(tmp_path: Path, shop: fc.Source, crm: fc.Destination):
+    written = fingerprints(tmp_path, shop, crm, _CLEAN)
+
+    assert list(written) == ["shop_transforms.clean"]
+    assert (
+        written["shop_transforms.clean"] != fingerprints(tmp_path, shop, crm, _CLEAN_CHANGED)["shop_transforms.clean"]
+    )
+
+
+def test_comments_and_layout_leave_the_fingerprint_alone(tmp_path: Path, shop: fc.Source, crm: fc.Destination):
+    assert fingerprints(tmp_path, shop, crm, _CLEAN) == fingerprints(tmp_path, shop, crm, _CLEAN_RELAID)
+
+
+def test_a_transform_whose_code_cannot_be_read_has_no_fingerprint(shop: fc.Source, crm: fc.Destination):
+    orders = fc.Dataset("orders", shop, key="order_id", change=fc.Full())
+    orders.transform(print)  # a builtin: no Python source to read
+
+    assert (
+        item(catalog(fc.Flow("f", orders, to=[crm])), "datasets", "shop-flows.orders")["transform_fingerprints"] == {}
+    )

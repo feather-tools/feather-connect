@@ -129,6 +129,22 @@ only there (other routes and slices go on).
 - **When to escalate:** a delivery that fails again after a retry, with an error that names the
   product rather than the destination, goes to the developers with its attempts' output.
 
+### A delivery fails because a looked-up state is gone
+
+A route transform that looks up another dataset reads it as of the commit its delivery pinned
+at its first lookup, so every retry sees the same state. A delivery keeps that state from
+compaction until it ends; a replay copies the commit of the delivery it replays, whose state may
+have been compacted away since. Its lookup then fails the delivery, never reading newer state.
+
+- **First checks:** `fcon data deliveries <route>` shows the failed attempt, whose message says
+  the base of the looked-up dataset as of a commit is expired and cannot be read as of the
+  pinned commit.
+- **What to do:** the state cannot come back, so retrying fails again. If a newer version of
+  the slice carries what it should send, `fcon data supersede <delivery id> --by <newer id>`;
+  otherwise `fcon data skip <delivery id> --reason "..."`.
+- **When to escalate:** the same failure on a delivery that is not a replay: its pin should
+  have kept the state, so it goes to the developers with the attempt's output.
+
 ## Alerts
 
 None yet. Each alert a change adds gets an entry here: what it means, who is affected, first

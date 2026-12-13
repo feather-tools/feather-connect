@@ -2,8 +2,9 @@
 
 Reads the project's files, imports its package's declarations (running no flow, connecting
 nowhere, reading no secret) and lists every finding: the files' own (`file_checks`) and the
-declarations' (`declared_checks`). An import that fails is one finding; the file checks still
-run. `fcon build` runs the same check first.
+declarations' (`declared_checks`), and a dataset transform changed since the last build without
+a new transform version (`transform_versions`). An import that fails is one finding; the file
+checks still run. `fcon build` runs the same check first.
 
 With `--env <name>` (server-commands, design decision 6) it then sends the environment the
 package's catalog and the names of the settings `fcon.toml` gives values, and adds the server's
@@ -17,7 +18,7 @@ from typing import cast
 from fcon_cli.api_client import call
 from fcon_cli.environments import Environment
 from fcon_cli.problems import Level
-from fcon_cli.project import declared_checks, file_checks
+from fcon_cli.project import declared_checks, file_checks, transform_versions
 from fcon_cli.project.findings import Finding, Report, UsedWronglyError, plural
 from fcon_cli.project.layout import Project, declarations, load, require_root, settings_tables
 from fcon_sdk import Declarations, FlowCodeError, catalog_definitions
@@ -34,12 +35,14 @@ def _named(kind: str, names: list[str]) -> str:
     return f"the {kind}s {', '.join(names[:-1])} and {names[-1]}"
 
 
-def _package_name_findings(project: Project, report: Report) -> None:
-    """Adds a finding when the package's name is one the catalog cannot take."""
+def _package_name_findings(project: Project, report: Report) -> bool:
+    """Whether the catalog can take the package's name; adds a finding when it cannot."""
     try:
         catalog_definitions(Declarations((), (), ()), package=project.package, version=project.version)
     except FlowCodeError as err:
         report.add_error(err)
+        return False
+    return True
 
 
 def _declared(project: Project, report: Report) -> Declarations | None:
@@ -66,11 +69,14 @@ def check_into(report: Report, start: Path) -> tuple[Project, Declarations | Non
             report.add(finding)
     if not project.package:
         return project, None
-    _package_name_findings(project, report)
+    named = _package_name_findings(project, report)
     declared = _declared(project, report)
     if declared is not None:
         for finding in declared_checks.declared_findings(declared, settings_tables(project.project_file)):
             report.add(finding)
+        if named:  # else there is no catalog to compare the transforms in
+            for finding in transform_versions.transform_findings(project, declared):
+                report.add(finding)
     return project, declared
 
 

@@ -12,7 +12,7 @@ route-and-slice lock before it reads, then the delivery's row (the lock order of
   complete version, or a state already); a changes-only one is refused, naming its version. One
   with no attempt yet is switched to send the slice's state.
 - `replay`: a new delivery of a kept version, refused while a newer delivery of the slice is
-  waiting, applying or applied, and for a version lost or expired.
+  waiting, applying or applied, and for a version lost or expired; it gets the replayed one's lookup pins.
 - `reverse`: applied → reversing, for the delivery of its slice applied last, when no later one
   is applying or has a block done, and its destination can reverse; `reverse_again` and
   `give_up_reverse` move a stuck reverse, never while a sender holds its lease. The sender ends a
@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
+from fcon_server.data import lookups
 from fcon_server.data.snapshot import pin
 from fcon_server.delivery import ledger
 from fcon_server.delivery.ledger import FINAL, Delivery
@@ -226,6 +227,7 @@ def replay(tx: Transaction, delivery_id: UUID, reason: str) -> UUID:
     made = add_delivery(tx, delivery.dataset_id, found, new)
     if made is None:  # pragma: no cover - a replay has no unique rule
         raise OperationRefusedError("the replay was not made")
+    lookups.copy_pins(tx, delivery.id, made)
     return made
 
 

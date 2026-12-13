@@ -10,6 +10,7 @@ put into that database's catalog directly (support/catalog.py): the one thing
 the product cannot yet be made to do from outside.
 """
 
+import json
 import os
 import re
 import tempfile
@@ -53,6 +54,9 @@ NOTHING_CHANGED = re.compile(r'^nothing changed in "(.+)": (\d+) read, (\d+) unc
 VERSION_LINE = re.compile(r"^  version (\d+)\s+commit (\d+)\s+(.+?)\s+" + _COUNTS + "$")
 NO_VERSIONS = "  no versions"
 RECORD_LINE = re.compile(r"^    (\S+) (added|changed|deleted)$")
+# Under a version, before its records: the state of each dataset its read's transforms looked up
+# (route-transforms decision 4), "    looked up shop-orders.customers as of version 1 (commit 3)".
+LOOKED_UP_LINE = re.compile(r"^    looked up (\S+) as of version (\d+) \(commit (\d+)\)$")
 COMPLETE = "complete"
 RECORD_HEADER = re.compile(r"^record (\S+)$")
 SLICE_LINE = re.compile(r"^slice: (.+)$")
@@ -112,6 +116,7 @@ class Version:
         self.kind = kind
         self.counts = counts  # (read, added, changed, deleted, unchanged)
         self.records = []  # (key, how), with --records
+        self.lookups = []  # (dataset, version, commit) its read's transforms looked up
 
     def record_keys(self):
         return [key for key, _ in self.records]
@@ -245,6 +250,22 @@ class DataCommands:
             os.remove(path)
         return self._as_setup(result) if setup else result
 
+    def read_unsplit(self, dataset, key, records, setup=False):
+        """`fcon data read` of those records, given as dicts, into a dataset kept in one slice."""
+        handle, path = tempfile.mkstemp(prefix="fcon-records-", suffix=".jsonl")
+        try:
+            with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as file:
+                file.writelines(json.dumps(record) + "\n" for record in records)
+            result = self._run([READ, dataset, path, KEY_FLAG, key])
+        finally:
+            os.remove(path)
+        return self._as_setup(result) if setup else result
+
+    @staticmethod
+    def sealed_numbers(result):
+        """The numbers of the versions a read said it sealed."""
+        return [int(found.group(1)) for found in map(SEALED.match, result.output.splitlines()) if found]
+
     def read_twice_in_one_read(self, order_id, shop, day, first, second):
         """One read holding the same order twice, with two amounts."""
         self.read_slice = (shop, day)
@@ -289,7 +310,11 @@ class DataCommands:
                 continue
             version = VERSION_LINE.match(line)
             record = RECORD_LINE.match(line)
-            if version and current is not None:
+            looked_up = LOOKED_UP_LINE.match(line)
+            if looked_up and current is not None and slices[current]:
+                dataset, number, commit = looked_up.groups()
+                slices[current][-1].lookups.append((dataset, int(number), int(commit)))
+            elif version and current is not None:
                 number, commit, kind, *counts = version.groups()
                 slices[current].append(Version(int(number), int(commit), kind, tuple(int(n) for n in counts)))
             elif record and current is not None and slices[current]:

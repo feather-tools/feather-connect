@@ -5,9 +5,9 @@ Each scenario is a function taking an `EngineFactory` (a clock in, an engine out
 `pytest.mark.parametrize`: the flow library's tests run them against `MemoryEngine`, and issue 54
 runs the same list against the Postgres engine's adapter, which has the same `run` and gives the
 same `RunResult`; a difference fails the build. They use the kit's memory connectors, two orders
-(1001 and 1002) and one warehouse route, "dw" (design decision 3). Budgets, leases and route
-transforms' pieces are not here: the in-memory engine has no budgets or leases (#49 round 3), and
-route transforms come with build 6.
+(1001 and 1002) and one warehouse route, "dw" (design decision 3); the route transform scenarios
+split each order into one line per `lines` (route-transforms, design decision 2). Budgets and
+leases are not here: the in-memory engine has none (#49 round 3).
 
 What an adapter of another engine must also do: wait on the `ControlledClock` it is given (the
 scenarios read `clock.waited`); finish a delivery's retries and crashes inside one `run`; count
@@ -15,12 +15,13 @@ the ledger's `attempt` per delivery; and list a route's deliveries oldest first,
 """
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
 from typing import Protocol
 
 from fcon_sdk.change_detection import ChangeDetection, Cursor, Full
-from fcon_sdk.changes import Block, ChangeBlock, Outcomes, Record
+from fcon_sdk.changes import Block, Change, ChangeBlock, Outcomes, Record
 from fcon_sdk.connectors import Context, Destination, Source
 from fcon_sdk.declarations import Dataset, Flow, Route
 from fcon_sdk.engine.clock import ControlledClock
@@ -34,7 +35,7 @@ from fcon_sdk.testing.memory import (
     RecordingDestination,
     SearchFirstDestination,
 )
-from fcon_sdk.values import Partition, Position
+from fcon_sdk.values import Delete, Partition, Position, Skip, SkipType
 
 
 class Engine(Protocol):
@@ -105,7 +106,7 @@ def new_records_are_sent(make: EngineFactory) -> None:
     result = make(ControlledClock()).run(_flow(source), destinations={"dw": dw})
     _expect("what dw took", _sent(result), [("upsert", "1001"), ("upsert", "1002")])
     _expect("orders added", result.counts.added, 2)
-    _expect("orders at dw", sorted(dw.records), ["1001", "1002"])
+    _expect("orders at dw", sorted(dw.records), ["1001#0", "1002#0"])
 
 
 def only_changes_are_sent_again(make: EngineFactory) -> None:
@@ -127,7 +128,7 @@ def a_source_delete_is_sent(make: EngineFactory) -> None:
     source.delete("1002")
     result = engine.run(flow, destinations={"dw": dw})
     _expect("what dw took", _sent(result), [("delete", "1002")])
-    _expect("orders at dw", sorted(dw.records), ["1001"])
+    _expect("orders at dw", sorted(dw.records), ["1001#0"])
 
 
 def a_full_read_deletes_what_it_no_longer_finds(make: EngineFactory) -> None:
@@ -311,7 +312,7 @@ def a_retry_after_a_partial_write_leaves_no_duplicate(make: EngineFactory) -> No
     result = make(ControlledClock()).run(_flow(_source()), destinations={"dw": dw})
     second = [(each.key, each.status) for each in result.ledger("dw") if each.attempt == 2]
     _expect("the second attempt", second, [("1001", "already_current"), ("1002", "applied")])
-    _expect("orders at dw", sorted(dw.records), ["1001", "1002"])
+    _expect("orders at dw", sorted(dw.records), ["1001#0", "1002#0"])
 
 
 def three_crashes_fail_the_delivery(make: EngineFactory) -> None:
@@ -352,6 +353,104 @@ def the_read_resumes_after_a_crash(make: EngineFactory) -> None:
     _expect("the second run sent", _sent(second), [("upsert", "1001"), ("upsert", "1002")])
 
 
+def _lines(order_id: int, lines: int, *, updated_at: int = 1) -> Record:
+    """An order of that many lines, for the route transform scenarios."""
+    return {**_order(order_id, updated_at=updated_at), "lines": lines}
+
+
+def _per_line(change: Change, ctx: Context) -> list[Change] | Change:
+    """A route transform: one piece per line of an order (its `lines` count, one if it has none); a delete as it came."""
+    if change.op == "delete":
+        return change
+    record = change.record or {}
+    lines = record.get("lines", 1)
+    return [replace(change, record={**record, "line": line}) for line in range(1, int(str(lines)) + 1)]
+
+
+def _per_line_keeping_deletes(change: Change, ctx: Context) -> list[Change] | Change | SkipType:
+    """`_per_line`, for a route that keeps history: a delete is skipped."""
+    return Skip if change.op == "delete" else _per_line(change, ctx)
+
+
+def _split_flow(source: Source, transform: Callable[[Change, Context], object] = _per_line) -> Flow:
+    """`_flow` with the transform on its route "dw"."""
+    flow = _flow(source)
+    flow.route("dw").transform(transform)
+    return flow
+
+
+def _pieces_sent(result: RunResult) -> list[tuple[str, str]]:
+    """What "dw" took in the run, as (operation, change id) pairs in the order sent."""
+    return [(change.op, change.change_id) for change in result.received("dw")]
+
+
+def a_route_transform_splits_a_record(make: EngineFactory) -> None:
+    """A route transform that returns a list sends each piece under its own change id, applied on its own."""
+    dw = MemoryDestination("dw")
+    result = make(ControlledClock()).run(_split_flow(_source(_lines(1001, 2))), destinations={"dw": dw})
+    _expect("what dw took", _pieces_sent(result), [("upsert", "1001#0"), ("upsert", "1001#1")])
+    _expect(
+        "the ledger",
+        [(each.change_id, each.status) for each in result.ledger("dw")],
+        [
+            ("1001#0", "applied"),
+            ("1001#1", "applied"),
+        ],
+    )
+
+
+def a_piece_that_disappears_is_kept(make: EngineFactory) -> None:
+    """A piece the record no longer makes gets no delete and stays; a later source delete still deletes it."""
+    source, dw = _source(_lines(1001, 2)), MemoryDestination("dw")
+    flow, engine = _split_flow(source), make(ControlledClock())
+    engine.run(flow, destinations={"dw": dw})
+    source.put(_lines(1001, 1, updated_at=2))
+    result = engine.run(flow, destinations={"dw": dw})
+    _expect("what dw took the second time", _pieces_sent(result), [("upsert", "1001#0")])
+    _expect("orders at dw", sorted(dw.records), ["1001#0", "1001#1"])
+    source.delete("1001")
+    result = engine.run(flow, destinations={"dw": dw})
+    _expect("what dw took after the delete", _pieces_sent(result), [("delete", "1001#0"), ("delete", "1001#1")])
+
+
+def _per_line_deleting_cancelled(change: Change, ctx: Context) -> object:
+    """`_per_line`, deleting a cancelled order at the destination with `Delete()`."""
+    return Delete() if (change.record or {}).get("cancelled") else _per_line(change, ctx)
+
+
+def a_transforms_delete_deletes_every_piece(make: EngineFactory) -> None:
+    """A route transform's `Delete()` for a record sent in pieces is one delete per stored piece."""
+    source, dw = _source(_lines(1001, 2)), MemoryDestination("dw")
+    flow, engine = _split_flow(source, _per_line_deleting_cancelled), make(ControlledClock())
+    engine.run(flow, destinations={"dw": dw})
+    source.put({**_lines(1001, 2, updated_at=2), "cancelled": True})
+    result = engine.run(flow, destinations={"dw": dw})
+    _expect("what dw took", _pieces_sent(result), [("delete", "1001#0"), ("delete", "1001#1")])
+    _expect("orders at dw", sorted(dw.records), [])
+
+
+def a_delete_of_a_split_key_deletes_every_piece(make: EngineFactory) -> None:
+    """A source delete of a key sent in pieces is one delete per stored piece."""
+    source, dw = _source(_lines(1001, 2), _order(1002)), MemoryDestination("dw")
+    flow, engine = _split_flow(source), make(ControlledClock())
+    engine.run(flow, destinations={"dw": dw})
+    source.delete("1001")
+    result = engine.run(flow, destinations={"dw": dw})
+    _expect("what dw took", _pieces_sent(result), [("delete", "1001#0"), ("delete", "1001#1")])
+    _expect("orders at dw", sorted(dw.records), ["1002#0"])
+
+
+def a_skipped_delete_sends_nothing(make: EngineFactory) -> None:
+    """A delete the route transform skips sends none of the key's pieces, which stay at the destination."""
+    source, dw = _source(_lines(1001, 2)), MemoryDestination("dw")
+    flow, engine = _split_flow(source, _per_line_keeping_deletes), make(ControlledClock())
+    engine.run(flow, destinations={"dw": dw})
+    source.delete("1001")
+    result = engine.run(flow, destinations={"dw": dw})
+    _expect("what dw took", _pieces_sent(result), [])
+    _expect("orders at dw", sorted(dw.records), ["1001#0", "1001#1"])
+
+
 CONTRACT_SCENARIOS: tuple[Callable[[EngineFactory], None], ...] = (
     new_records_are_sent,
     only_changes_are_sent_again,
@@ -372,5 +471,10 @@ CONTRACT_SCENARIOS: tuple[Callable[[EngineFactory], None], ...] = (
     a_retry_after_a_partial_write_leaves_no_duplicate,
     three_crashes_fail_the_delivery,
     the_read_resumes_after_a_crash,
+    a_route_transform_splits_a_record,
+    a_piece_that_disappears_is_kept,
+    a_transforms_delete_deletes_every_piece,
+    a_delete_of_a_split_key_deletes_every_piece,
+    a_skipped_delete_sends_nothing,
 )
 """Every contract scenario, in the order a person meets them."""

@@ -1,10 +1,11 @@
 """The in-memory engine's read and seal (engine/reading.py, engine/sealing.py): slices, incomplete reads, transforms, failures, deletes."""
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from decimal import Decimal
 
 import fcon_sdk as fc
 from fcon_sdk.engine import ControlledClock, Killed, MemoryEngine, RunResult, SetAside
+from fcon_sdk.engine.context import RunContext
 from fcon_sdk.testing import MemoryDestination, MemorySource
 
 
@@ -209,3 +210,16 @@ def test_a_block_without_a_cursor_keeps_the_position_the_read_reached() -> None:
     engine.run(flow)
     engine.run(flow)
     assert source.asked == [None, 5]
+
+
+def test_a_dataset_transform_looks_up_a_dataset_given_to_the_run() -> None:
+    flow = _flow(MemorySource([_order(1001)], key="order_id"), fc.Full(delete_cap=1))
+
+    @flow.dataset.transform
+    def with_customer_name(change: fc.SourceChange, ctx: RunContext) -> fc.SourceChange:
+        customer = ctx.lookup("customers").get(str(change.record["shop"])) or {}
+        return fc.SourceChange(change.key, {**change.record, "customer_name": customer.get("name")})
+
+    customers: dict[str, dict[str, Mapping[str, object]]] = {"customers": {"1": {"name": "Ada"}}}
+    result = MemoryEngine(ControlledClock()).run(flow, lookups=customers)
+    assert [(each.record or {}).get("customer_name") for each in result.received("dw")] == ["Ada"]

@@ -30,7 +30,7 @@ class KeyState:
 
 @dataclass(frozen=True)
 class Entry:
-    """One change of a sealed block: an upsert with the record, or a delete of the key."""
+    """One change of a sealed block: an upsert with the record, or a delete of the key with its last stored content."""
 
     op: Op
     key: str

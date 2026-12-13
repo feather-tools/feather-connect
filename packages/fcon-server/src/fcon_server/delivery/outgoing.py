@@ -3,14 +3,17 @@
 The deliver task on a worker and `fcon data deliver` both send a delivery's blocks. `change_block`
 makes the SDK's `ChangeBlock` of a block's changes: its key, its slice, its kind, and each change
 with its idempotency key and the destination's ids of the key's pieces the route holds.
-`answer` turns the destination's outcome for a change into the ledger's `Answer`.
+`answers` turns the destination's outcome for each piece the route's transforms made into the
+ledger's `Answer`, with the piece's key and record as sent.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
+from fcon_sdk.boundary.delivering import SentPiece
 from fcon_sdk.changes import BlockKind, Change, ChangeBlock, Outcomes
-from fcon_sdk.core.keys import block_key, idem_key
+from fcon_sdk.core.keys import block_key, idem_key, key_of
 from fcon_sdk.values import Partition
 from fcon_server.delivery import sending
 from fcon_server.delivery.ledger import Delivery
@@ -47,18 +50,25 @@ def _partition_of(tx: Transaction, delivery: Delivery) -> Partition:
     return Partition(found.values, found.starts_at, found.ends_at)  # type: ignore[arg-type]
 
 
+def _record_of(change: sending.Change) -> dict[str, object] | None:
+    """What a change carries: an upsert its fields, a delete the key's last stored content, a piece's delete none."""
+    if change.op == "delete" and not change.fields:
+        return None
+    return change.fields
+
+
 def change_block(
     tx: Transaction, delivery: Delivery, number: int, maybe_sent: bool, changes: list[sending.Change]
 ) -> ChangeBlock:
-    """The block as the destination gets it: its key, its slice, and each change with its keys and known ids."""
+    """The block of source changes as the route's transforms get it: its key, its slice, each change with its keys and known ids."""
     key = block_key(str(delivery.id), number)
     known = {each: sending.stored_pieces(tx, delivery.route_id, each) for each in {change.key for change in changes}}
     sent = tuple(
         Change(
             change.change_id,
             change.op,
-            change.key,
-            None if change.op == "delete" else change.fields,
+            change.sent_key or change.key,
+            _record_of(change),
             idem_key(key, change.change_id),
             known[change.key],
             maybe_sent,
@@ -68,7 +78,28 @@ def change_block(
     return ChangeBlock(str(delivery.id), number, _partition_of(tx, delivery), block_kind(delivery), key, sent)
 
 
-def answer(change: sending.Change, outcomes: Outcomes) -> Answer:
-    """The answer to the change, as the destination gave it."""
-    outcome = outcomes[change.change_id]
-    return Answer.to(change, outcome.status, dest_id=outcome.dest_id, reason=outcome.reason)
+def answers(changes: Sequence[sending.Change], pieces: Sequence[SentPiece], outcomes: Outcomes) -> list[Answer]:
+    """The answer to each piece sent, as the destination gave it, where its source change's record is.
+
+    A piece's source change is the one of its change id's key (the supervisor checked the block
+    holds it); the answer keeps that key, for the cross-reference, and the key and record sent.
+    """
+    by_key = {change.key: change for change in changes}
+    found: list[Answer] = []
+    for piece in pieces:
+        source, outcome = by_key[key_of(piece.change_id)], outcomes[piece.change_id]
+        where = (source.block_number, source.row_index, source.commit_number, source.origin)
+        found.append(
+            Answer(
+                piece.change_id,
+                source.key,
+                piece.op,
+                piece.record,
+                outcome.status,
+                outcome.dest_id,
+                outcome.reason,
+                *where,
+                sent_key=piece.key,
+            )
+        )
+    return found

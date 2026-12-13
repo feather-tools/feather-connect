@@ -75,7 +75,7 @@ scenario, `TRACE=1` keeps traces of failed scenarios (always on in CI).
 | `pages/` | Page objects: every route, label, selector and expected text (`monitor.py`: `/healthz`, `/readyz`) |
 | `pages/sign_in_page.py` | `/`, `/sign-in`, its labels, button, refusal text, and the appearance check |
 | `pages/not_found_page.py` | `/runs/42`, the "Page not found" heading and the link on to sign-in |
-| `pages/delivery_project.py` | The deliveries scenarios' project (orders, order lines, their routes), built with `fcon build` and recorded; its test warehouse, posting to files and misbehaving by marker files |
+| `pages/delivery_project.py` | The deliveries scenarios' project (orders, order lines, their routes), built with `fcon build` and recorded; its test warehouse, posting to files and misbehaving by marker files; for the pinned-lookup scenarios, the route "crm" and the dataset "customers" its transforms look up |
 | `pages/delivery_commands.py` | `fcon data deliver` and the ledger's commands beside it, a route's settings, and `fcon holds` |
 | `pages/accessibility.py` | axe-core (WCAG 2.1 A and AA), put into the page by Playwright, never by loosening the app's content policy |
 | `support/stack.py` | Starts and stops the servers and the run's database |

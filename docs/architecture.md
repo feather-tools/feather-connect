@@ -135,6 +135,28 @@ A host that breaks the protocol ends its task with a lasting error and is stoppe
 ended without saying is classed as the task's doing (out of memory, a signal, the time limit) or
 not (stopped for a lost lease or a stopping worker).
 
+**Route transforms run in the host, inside the `deliver` frame** (route-transforms, issue 55).
+The supervisor sends a block's stored changes, one per source key, a delete with the key's last
+stored content and every change with its stored pieces. The host runs the route's record
+transforms, then its table transforms, numbers the pieces (`1001#0`, `1001#1`), turns a transform's `Delete()` into a
+delete of each stored piece (a piece the record no longer makes, or a record skipped, gets no
+delete and stays at the destination: a filter never deletes), calls `find` and `write`, and answers with
+the outcomes and the pieces it sent, masked, which the ledger keeps; a reverse sends those
+recorded pieces again and never reruns a transform. These rules are `fcon_sdk.core`'s, which the
+in-memory engine and `fcon data deliver` call too.
+
+**Lookups are answered by the supervisor at the pinned commit.** A transform's `ctx.lookup`
+sends a `lookup` frame; the supervisor resolves the dataset's name inside the task's tenant
+only, and answers with its records as of a commit pinned at the delivery's (or the read's) first
+lookup of that dataset: one `fcon.lookup_pin` row, written once, with a snapshot pin that keeps
+that state from compaction. A retry finds the pin and sees the same state; a replay copies the
+pins of the delivery it replays. The snapshot pin is let go when the delivery ends or the read is
+sealed or cleaned up (a retried read pins the same commit again); the row stays, saying what was
+looked up, and an owner that has ended looks nothing up. An attempt reads each key it looks up
+once, only that key's record, and answers it again from what it read. The host answers a block with each piece's outcome and the source keys
+its transforms skipped; a key with neither breaks the protocol. The in-memory engine answers
+lookups from the state the other datasets had when the run started.
+
 ## Workers
 
 `fcon worker [--package <dir> ...]` runs a worker: it checks each package folder's code is the

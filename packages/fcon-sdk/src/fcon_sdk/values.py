@@ -89,4 +89,13 @@ class SkipType(Enum):
 
 
 Skip = SkipType.SKIP
-"""What a transform returns to leave a record out."""
+"""What a transform returns to leave a record out; at a route, a record sent before stays at the destination."""
+
+
+@dataclass(frozen=True)
+class Delete:
+    """What a route transform returns to delete the record at the destination: every piece it was sent as.
+
+    A route's `Skip` never deletes; `Delete()` is the explicit signal, for example
+    `if record["discontinued"]: return fc.Delete()`.
+    """

@@ -62,6 +62,10 @@ LIVE, STARTING = "live", "starting"  # a delivery's kind: of a version, or a rou
 WAITING_STATE, APPLIED, FAILED, SKIPPED, SUPERSEDED, REVERSED = (
     "waiting", "applied", "failed", "skipped", "superseded", "reversed")  # fmt: skip
 ADDED, RESTARTED = "added", "restarted"  # why a route started from the current state
+# A delivery's lookup pins (route-transforms decision 4): the state of each dataset its transforms
+# looked up, fixed at its first attempt; a list of {"dataset": <full name>, "version": n, "commit": n}.
+LOOKUPS = "lookups"
+LOOKUP_DATASET, LOOKUP_VERSION = "dataset", "version"
 COUNTS = ("applied", "already_current", "refused", "set_aside", "waiting_approval", "waiting_parent", "replaced")
 
 # Set-aside and waiting records.
@@ -81,6 +85,7 @@ CHECKER = "hold-checker"
 OPERATOR = "operator"
 APPROVALS_ENVIRONMENT = "staging"
 APPROVER = "approver"  # the approver of the deliveries scenarios
+REPLAY_REASON = "the CRM was restored from a backup"  # a replay the words give no reason for
 
 
 class DeliveryCommands:
@@ -213,8 +218,8 @@ class DeliveryCommands:
 
     # -- the operator's moves ------------------------------------------------------------
 
-    def retry(self, version):
-        return self._data(RETRY, self.delivery_id(version))
+    def retry(self, version, route=WAREHOUSE):
+        return self._data(RETRY, self.delivery_id(version, route=route))
 
     def skip(self, version, reason):
         return self._data(SKIP, self.delivery_id(version), REASON_FLAG, reason)
@@ -222,8 +227,18 @@ class DeliveryCommands:
     def supersede(self, version, by):
         return self._data(SUPERSEDE, self.delivery_id(version), BY_FLAG, self.delivery_id(by))
 
-    def replay(self, version, reason):
-        return self._data(REPLAY, self.delivery_id(version), REASON_FLAG, reason)
+    def replay(self, version, reason, route=WAREHOUSE):
+        return self._data(REPLAY, self.delivery_id(version, route=route), REASON_FLAG, reason)
+
+    def replays(self, version, route):
+        """The replays of that version on the route, as the ledger lists them."""
+        return [each for each in self.deliveries(route) if each.get("replay_of") and each.get("version") == version]
+
+    def looked_up(self, version, route, dataset):
+        """(the versions of `dataset` the delivery of that version says it looked up, the ledger shown)."""
+        delivery, shown = self.delivery(version, route=route)
+        pins = delivery.get(LOOKUPS) or []
+        return [pin.get(LOOKUP_VERSION) for pin in pins if pin.get(LOOKUP_DATASET) == dataset], shown
 
     def reverse(self, version, reason):
         return self._data(REVERSE, self.delivery_id(version), REASON_FLAG, reason)

@@ -145,7 +145,10 @@ class Faults:
 
 
 class MemoryDestination(Destination):
-    """A destination that keeps each key's latest record, by key, so a change sent twice leaves one copy; `faults` interrupt it."""
+    """A destination that keeps each piece's latest record, by `change_id`, so a change sent twice leaves one copy; `faults` interrupt it.
+
+    Its id for a piece is the piece's `change_id`, so the pieces of a split record each get their own.
+    """
 
     repeat_safe: ClassVar[RepeatSafe | None] = "update_by_key"
 
@@ -171,12 +174,12 @@ class MemoryDestination(Destination):
         return outcomes
 
     def apply(self, change: Change) -> Outcome:
-        """Puts the record under its key, or takes the key out."""
+        """Puts the record under its `change_id`, or takes that piece out."""
         if change.op == "delete":
-            self.records.pop(change.key, None)
+            self.records.pop(change.change_id, None)
         else:
-            self.records[change.key] = dict(change.record or {})
-        return Outcome("applied", dest_id=change.key)
+            self.records[change.change_id] = dict(change.record or {})
+        return Outcome("applied", dest_id=change.change_id)
 
 
 class RecordingDestination(MemoryDestination):
@@ -197,7 +200,7 @@ class RecordingDestination(MemoryDestination):
     def apply(self, change: Change) -> Outcome:
         """Writes the change once per idempotency key."""
         if change.idem_key in self._applied:
-            return Outcome("already_current", dest_id=change.key)
+            return Outcome("already_current", dest_id=change.change_id)
         self._applied.add(change.idem_key)
         return super().apply(change)
 
@@ -218,8 +221,8 @@ class SearchFirstDestination(MemoryDestination):
         return super().apply(change)
 
     def find(self, ctx: Context, change: Change) -> Outcome | None:
-        """`applied` when the change was sent before, for a delete `already_current` when the key is gone; else None."""
+        """`applied` when the change was sent before, for a delete `already_current` when the piece is gone; else None."""
         self.found.append(change.change_id)
         if change.op == "delete":
-            return Outcome("already_current") if change.key not in self.records else None
-        return Outcome("applied", dest_id=change.key) if change.change_id in self._sent else None
+            return Outcome("already_current") if change.change_id not in self.records else None
+        return Outcome("applied", dest_id=change.change_id) if change.change_id in self._sent else None

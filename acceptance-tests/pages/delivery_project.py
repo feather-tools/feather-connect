@@ -20,7 +20,14 @@ there by this page object, make it misbehave: down (every block fails, the
 warehouse could not be reached), refuse a key with a reason, fail every block
 of a slice, already hold a key (answered as already current), and kill its own
 process after writing a first block, or before writing a second. It can
-reverse: a reversed posting is removed.
+reverse: a reversed posting is removed. One more marker makes the next block
+it is given ask to be tried again (a `Retry`), once.
+
+For the pinned-lookup scenarios (route-transforms) the project can instead
+keep its orders in one slice ("All"), read by a worker from a JSON-lines file
+of the scenario's folder, and declare the dataset "customers" (key
+`customer_id`), which a transform looks up to add each order's customer name:
+the route "crm"'s transform, or the orders' own dataset transform.
 
 The posting files, the marker names and every text the steps rely on live here.
 """
@@ -46,6 +53,12 @@ PARENT_LINK = "order_id"  # an order line names its order by this field
 WAREHOUSE = "warehouse"
 LEDGER = "ledger"
 WAREHOUSE_LINES = "warehouse-lines"
+CRM = "crm"  # the route whose transform adds the customer's name (route-transforms)
+CUSTOMERS = "customers"  # the dataset the transforms look up, by its name in the package
+CUSTOMER_KEY = "customer_id"
+CUSTOMER_NAME_FIELD = "customer_name"  # where the looked-up name travels in a record
+ORDERS_FLOW = "orders-out"
+UNSPLIT_SLICE = "All"  # the one slice of orders kept unsplit
 KILLED_EXIT = 86  # how the warehouse ends its own process
 
 # What the warehouse says when it is down, when it fails a slice.
@@ -59,6 +72,10 @@ FAIL_SLICE = "fail-slice-%s"  # by the slice's shop and day: fail-slice-12-2026-
 CURRENT = "current-%s"
 KILL_AFTER_WRITING = "kill-after-writing"
 KILL_BEFORE_SECOND_BLOCK = "kill-before-second-block"
+TRY_AGAIN_ONCE = "try-again-once"
+ASKS_TO_TRY_AGAIN = "the warehouse asks to be tried again"
+
+SOURCE_FILE = "source-orders.jsonl"  # the orders a worker's read of the orders returns
 
 IDS_GIVEN = "ids-given.jsonl"  # one line per id the warehouse gave: route, key, id
 
@@ -89,6 +106,7 @@ before writing a second.
 import json
 import os
 import uuid
+from dataclasses import replace
 from pathlib import Path
 
 import fcon_sdk as fc
@@ -107,6 +125,17 @@ def _marker(name):
 def _slice_of(record):
     """A record's shop and day, as the fail-slice marker names them: 12-2026-10-18."""
     return "%%s-%%s" %% (record.get("shop"), str(record.get("ordered_at"))[:10])
+
+
+class FileSource(MemorySource):
+    """The orders the scenario wrote to its folder's %(source_file)s, read afresh at each read."""
+
+    def read(self, ctx, pos, partition=None):
+        """Every record of the file, as the memory source reads its own."""
+        path = FOLDER / "%(source_file)s"
+        lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+        self.put(*(json.loads(line) for line in lines if line.strip()))
+        yield from super().read(ctx, pos, partition)
 
 
 def _plain(value):
@@ -188,7 +217,10 @@ class Warehouse(fc.Destination):
         return self._post(change, block)
 
     def write(self, ctx, block):
-        """Posts the block's changes, unless a marker says to fail, to refuse, or to end the process."""
+        """Posts the block's changes, unless a marker says to try again, to fail, to refuse, or to end the process."""
+        if _marker("%(try_again)s").exists():
+            _marker("%(try_again)s").unlink()
+            raise fc.Retry(reason="%(asks_again)s")
         if self._blocks_written and _marker("%(kill_before)s").exists():
             _marker("%(kill_before)s").unlink()
             os._exit(KILLED_EXIT)
@@ -215,12 +247,11 @@ class Warehouse(fc.Destination):
 
 orders = fc.Dataset(
     "%(orders)s",
-    source=MemorySource(key="order_id"),
-    key="order_id",
-    partition=[fc.ByValue("shop"), fc.ByDay("ordered_at")],
+    source=FileSource(key="order_id"),
+    key="order_id",%(partition)s
     change=fc.Full(),
 )
-orders_flow = fc.Flow("orders-out", orders, to=[%(routes)s])
+orders_flow = fc.Flow("%(orders_flow)s", orders, to=[%(routes)s])
 '''
 
 _ROUTE = 'fc.Route(Warehouse("%(name)s"%(replaces)s), name="%(name)s"%(write_mode)s)'
@@ -234,6 +265,40 @@ lines_flow = fc.Flow(
                  parent=fc.ParentRoute(orders, "%(warehouse)s", "%(link)s"))],
 )
 '''
+
+
+# The dataset the transforms look up, and the transforms that add the customer's name.
+_CUSTOMERS = '''
+customers = fc.Dataset("%(customers)s", source=MemorySource(key="%(customer_key)s"), key="%(customer_key)s",
+                       change=fc.Full())
+
+
+def _with_customer_name(change, ctx):
+    """The change, its record carrying its customer's name as the dataset "%(customers)s" holds it."""
+    if change.op == "delete":
+        return change
+    customer = ctx.lookup("%(customers)s").get(str(change.record["%(customer_key)s"]))
+    return replace(change, record={**change.record, "%(name_field)s": customer["name"]})
+'''
+
+_ROUTE_ADDS_NAME = '''
+
+@orders_flow.route("%(crm)s").transform
+def crm_with_customer_name(change, ctx):
+    """The CRM gets each order with its customer's name."""
+    return _with_customer_name(change, ctx)
+'''
+
+_READ_ADDS_NAME = '''
+
+@orders.transform
+def order_with_customer_name(change, ctx):
+    """Each order is kept with its customer's name."""
+    return _with_customer_name(change, ctx)
+'''
+
+_SPLIT = '''
+    partition=[fc.ByValue("shop"), fc.ByDay("ordered_at")],'''
 
 
 def shop_and_day(name):
@@ -282,6 +347,10 @@ class DeliveryProject:
         self.replaces_slices = False
         self.with_lines = False
         self.failed_slice = None  # (shop, day) the warehouse fails every delivery of
+        self.split = True  # the orders split by shop and by day; else one slice, "All"
+        self.with_customers = False  # the dataset "customers" declared
+        self.route_adds_name = False  # the route "crm"'s transform adds the customer's name
+        self.read_adds_name = False  # the orders' dataset transform adds the customer's name
 
     # -- the folders -----------------------------------------------------------
 
@@ -333,8 +402,11 @@ class DeliveryProject:
             "current": CURRENT, "kill_before": KILL_BEFORE_SECOND_BLOCK, "kill_after": KILL_AFTER_WRITING,
             "down": DOWN, "could_not": COULD_NOT_BE_REACHED, "fail_slice": FAIL_SLICE, "slice_failed": SLICE_FAILED,
             "routes": ", ".join(_route_code(name, self.replaces_slices and name == WAREHOUSE) for name in self.routes),
+            "try_again": TRY_AGAIN_ONCE, "asks_again": ASKS_TO_TRY_AGAIN, "source_file": SOURCE_FILE,
+            "partition": _SPLIT if self.split else "", "orders_flow": ORDERS_FLOW,
         }  # fmt: skip
         module = _MODULE % names
+        module += self._lookup_code()
         if self.with_lines:
             module += _LINES % {"order_lines": ORDER_LINES, "line_key": ORDER_LINE_KEY, "lines_route": WAREHOUSE_LINES,
                                 "warehouse": WAREHOUSE, "link": PARENT_LINK}  # fmt: skip
@@ -345,6 +417,18 @@ class DeliveryProject:
         (self.folder / ".gitignore").write_text(_GITIGNORE, encoding="utf-8")
         (code / "__init__.py").write_text(_INIT, encoding="utf-8")
         (code / "flows.py").write_text(module, encoding="utf-8")
+
+    def _lookup_code(self):
+        """The dataset "customers" and the transforms that look it up, as the scenario declared them."""
+        if not self.with_customers:
+            return ""
+        names = {"customers": CUSTOMERS, "customer_key": CUSTOMER_KEY, "name_field": CUSTOMER_NAME_FIELD, "crm": CRM}
+        code = _CUSTOMERS % names
+        if self.route_adds_name:
+            code += _ROUTE_ADDS_NAME % names
+        if self.read_adds_name:
+            code += _READ_ADDS_NAME % names
+        return code
 
     def _build(self):
         """`fcon build` in the project's folder, as a developer runs it: the catalog file it wrote."""
@@ -373,6 +457,35 @@ class DeliveryProject:
         self.with_lines = with_lines
         self._record()
         self.world.screen.note("%s %s recorded: %s" % (PACKAGE, self.version_text(), ", ".join(self.routes)))
+
+    def give_route_adding_names(self):
+        """As setup: the orders, in one slice, going to the route "crm", whose transform adds each order's
+        customer name, looked up in the dataset "customers"; recorded."""
+        self.routes = [CRM]
+        self.split = False
+        self.with_customers = self.route_adds_name = True
+        self._record()
+        self.world.screen.note("%s %s recorded: the route %s adds the customer's name" % (
+            PACKAGE, self.version_text(), CRM))  # fmt: skip
+
+    def give_read_adding_names(self):
+        """As setup: the orders, in one slice, whose dataset transform adds each order's customer name, looked
+        up in the dataset "customers"; recorded."""
+        self.split = False
+        self.with_customers = self.read_adds_name = True
+        self._record()
+        self.world.screen.note("%s %s recorded: reading the orders adds the customer's name" % (
+            PACKAGE, self.version_text()))  # fmt: skip
+
+    @property
+    def customers_dataset(self):
+        return self.full_name(CUSTOMERS)
+
+    def source_holds(self, records):
+        """The orders a worker's next read of the orders returns."""
+        path = self.warehouse / SOURCE_FILE
+        path.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+        self.world.screen.note("the orders' source holds %r" % (records,))
 
     def add_lines(self):
         """The order-lines dataset and its route, whose parent is the order on the warehouse, recorded."""
@@ -436,6 +549,15 @@ class DeliveryProject:
         self._put(CURRENT % key)
         self.world.screen.note("the warehouse holds %s already, as it is" % key)
 
+    def asks_to_try_again_once(self):
+        """The next block the warehouse is given asks to be tried again (a `Retry`), once."""
+        self._put(TRY_AGAIN_ONCE)
+        self.world.screen.note("the warehouse asks to be tried again, once")
+
+    def asked_to_try_again(self):
+        """Whether the warehouse has asked to be tried again since it was told to."""
+        return not self._marker(TRY_AGAIN_ONCE).exists()
+
     def kill_after_writing(self):
         self._put(KILL_AFTER_WRITING)
 
@@ -467,3 +589,19 @@ class DeliveryProject:
         lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
         given = [json.loads(line) for line in lines if line.strip()]
         return next((each["dest_id"] for each in given if each["route"] == route and each["key"] == str(key)), None)
+
+    def customer_names_sent(self, key, route=CRM):
+        """The customer name of each posting of that key on that route, None where it has none."""
+        return [posting.record.get(CUSTOMER_NAME_FIELD) for posting in self.postings_of(key, route)]
+
+    def received_customer_name(self, route, key, name):
+        """Why the route does not hold the order once, with that customer name, if it does not."""
+        names = self.customer_names_sent(key, route)
+        if names == [name]:
+            return None
+        return "expected %s to hold order %s once, with the customer name %r; it holds %r" % (
+            route, key, name, self.postings_of(key, route))  # fmt: skip
+
+    def is_recorded(self):
+        """Whether the scenario's project has been recorded: its steps run on the real engine."""
+        return self.version is not None

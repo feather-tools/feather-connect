@@ -1,10 +1,14 @@
 """Tests of `fcon check`: every finding about the project's files and declarations, offline (design decision 5)."""
 
 import json
+import os
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+
+from fcon_cli.project.layout import Project, declarations
+from fcon_sdk import write_catalog
 
 type Fcon = Callable[..., tuple[int, str]]  # the `fcon` fixture (conftest.py)
 
@@ -238,3 +242,75 @@ def test_a_destination_that_does_not_apply_deletes_is_a_note(
     code, output = fcon("check")
     assert code == 0 and words in output
     assert _codes(fcon) == [("info", "deletes-not-applied")]
+
+
+# A dataset transform for the generated flow, what a later change makes it do, and the dataset's raised version.
+_TRANSFORM = '''
+
+@records.transform
+def clean_name(change, ctx):
+    """Each name without the spaces around it."""
+    return change
+'''
+_TRANSFORM_DOES_NOW = "return change if ctx else None"
+_RAISED = "change=fc.Full(), transform_version=2"
+
+
+def _built(project: Path, name: str = "shop-flows-0.1.0.catalog.json") -> Path:
+    """Gives the generated flow a transform and writes the catalog `fcon build` would, without building a wheel."""
+    with (project / FLOW_MODULE).open("a", encoding="utf-8") as file:
+        file.write(_TRANSFORM)
+    found = Project(project, "shop-flows", "0.1.0")
+    path = project / "dist" / name
+    path.parent.mkdir(exist_ok=True)
+    write_catalog(path, declarations(found), package="shop-flows", version="0.1.0")
+    return path
+
+
+def _edit(project: Path, old: str, new: str) -> None:
+    """Replaces `old` with `new` in the generated flow."""
+    module = project / FLOW_MODULE
+    module.write_text(module.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
+
+
+def test_a_transform_changed_without_a_new_version_is_a_warning(project: Path, fcon: Fcon) -> None:
+    _built(project)
+    _edit(project, "return change\n", _TRANSFORM_DOES_NOW + "\n")
+
+    code, output = fcon("check", "--json")
+
+    assert code == 0
+    assert json.loads(output)["findings"] == [
+        {
+            "level": "warning",
+            "code": "transform-changed-same-version",
+            "where": "dataset orders-sync-records",
+            "message": "the transform changed but its transform_version did not, so stored records are not made again",
+            "fix": "If the change should remake stored records, raise the dataset's transform_version.",
+        }
+    ]
+
+
+def test_a_changed_transform_with_a_raised_version_is_no_warning(project: Path, fcon: Fcon) -> None:
+    _built(project)
+    _edit(project, "return change\n", _TRANSFORM_DOES_NOW + "\n")
+    _edit(project, "change=fc.Full()", _RAISED)
+
+    assert _codes(fcon) == []
+
+
+def test_a_catalog_that_cannot_be_read_is_no_warning(project: Path, fcon: Fcon) -> None:
+    _built(project).write_text('{"datasets": "none"}', encoding="utf-8")
+    _edit(project, "return change\n", _TRANSFORM_DOES_NOW + "\n")
+
+    assert _codes(fcon) == []
+
+
+def test_the_transforms_are_compared_with_the_newest_build(project: Path, fcon: Fcon) -> None:
+    older = _built(project, "shop-flows-0.0.9.catalog.json")
+    _edit(project, "return change\n", _TRANSFORM_DOES_NOW + "\n")
+    newer = project / "dist" / "shop-flows-0.1.0.catalog.json"
+    write_catalog(newer, declarations(Project(project, "shop-flows", "0.1.0")), package="shop-flows", version="0.1.0")
+    os.utime(older, (0, 0))
+
+    assert _codes(fcon) == []

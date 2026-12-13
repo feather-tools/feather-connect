@@ -24,6 +24,7 @@ from uuid import UUID
 from psycopg.types.json import Jsonb
 
 from fcon_sdk.core.partitions import business_name
+from fcon_server.data import lookups
 from fcon_server.data.blocks import BlockRecord, decode_fingerprints, decode_keys, encode_records
 from fcon_server.data.partitions import Partition
 from fcon_server.data.versions import (
@@ -156,11 +157,15 @@ def seal(store: Store, context: Context, dataset: Dataset, read_id: UUID, positi
 def seal_in(tx: Transaction, dataset: Dataset, read_id: UUID, position: object = None) -> list[SliceResult]:
     """Seals every open version of the read in the caller's transaction, logs each slice's seal, and gives its result.
 
+    The read's lookups' snapshot pins are let go; its lookup pins stay, naming what its versions
+    looked up (route-transforms, decision 4).
+
     As `seal`, but what it writes commits or rolls back with the caller's transaction: a seal
     task's, which ends the task in it (engine-tasks, decision 4). Raises `EmptySliceError` as `seal` does.
     """
     started = _timer()
     results = _seal(tx, dataset, read_id, position)
+    lookups.release(tx, lookups.of_read(read_id))  # its versions keep the pins' commits
     seconds = _timer() - started
     for result in results:
         _log(dataset, result, seconds)

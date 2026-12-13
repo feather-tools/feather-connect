@@ -395,6 +395,17 @@ class TestLookups:
         assert [each.record["name"] for each in decode_block(frames[1].body)] == ["Ada", "Ada"]
         assert decode_block(frames[1].body)[0].record["c2"] is None
 
+    def test_a_lookup_the_supervisor_cannot_answer_fails_the_transform_naming_why(self, package: WritePackage) -> None:
+        refused: tuple[dict[str, object], bytes] = (
+            {"type": "lookup_failed", "reason": "no dataset customers to look up"},
+            b"",
+        )
+
+        frames = host(read_task(package(LOOKING_UP)), refused, refused, ACK, refused, ACK)
+
+        [first, *_] = decode_block(next(frame for frame in frames if frame.type == "block").body)
+        assert "KeyError: 'no dataset customers to look up'" in str(first.invalid)
+
     def test_a_lookup_answered_with_anything_else_breaks_the_protocol(self, package: WritePackage) -> None:
         with pytest.raises(ProtocolError, match="a lookup was answered with ack"):
             host(read_task(package(LOOKING_UP)), ACK)
@@ -553,10 +564,47 @@ def failing_destination(raised: str) -> str:
 
 
 CHANGES = [
-    Change("1", "upsert", "1", {"order_id": 1}, "d-1:0:1", maybe_sent=True),
-    Change("2", "upsert", "2", {"order_id": 2}, "d-1:0:2", maybe_sent=True),
-    Change("3", "delete", "3", None, "d-1:0:3"),
+    Change("1#0", "upsert", "1", {"order_id": 1}, "d-1:0:1", maybe_sent=True),
+    Change("2#0", "upsert", "2", {"order_id": 2}, "d-1:0:2", maybe_sent=True),
+    Change("3#0", "delete", "3", {"order_id": 3}, "d-1:0:3", {"3#0": "W-3"}),
 ]
+
+SPLIT_PER_LINE = """
+route = flow.route("warehouse")
+
+@route.transform
+def per_line(change, ctx):
+    if change.op == "delete":
+        return change
+    note = "for " + ctx.settings.token.reveal()
+    return [fc.Change(change.change_id, "upsert", f"{change.key}-{n}", {**change.record, "line": n, "note": note},
+                      change.idem_key, change.dest_ids, change.maybe_sent) for n in (1, 2)]
+"""
+
+ROUNDED = """
+import pyarrow as pa
+route = flow.route("warehouse")
+
+@route.transform_table
+def rounded(table, ctx):
+    return table.append_column("rounded", pa.array([True] * table.num_rows))
+"""
+
+SKIPS_TWO = """
+route = flow.route("warehouse")
+
+@route.transform
+def without_two(change, ctx):
+    return fc.Skip if change.key == "2" else change
+"""
+
+FAILING_TRANSFORM = """
+route = flow.route("warehouse")
+
+@route.transform
+def broken(change, ctx):
+    raise TypeError("order " + change.key + " cannot be shaped")
+"""
 
 
 def deliver_task(module: str, changes: list[Change] = CHANGES, **changed: object) -> tuple[dict[str, object], bytes]:
@@ -580,7 +628,12 @@ def deliver_task(module: str, changes: list[Change] = CHANGES, **changed: object
 
 def answered(frames: list[Frame]) -> list[CrossingOutcome]:
     (outcomes,) = [frame for frame in frames if frame.type == "outcomes"]
-    return decode_outcomes(outcomes.body)
+    return decode_outcomes(outcomes.body).outcomes
+
+
+def skipped(frames: list[Frame]) -> list[str]:
+    (outcomes,) = [frame for frame in frames if frame.type == "outcomes"]
+    return decode_outcomes(outcomes.body).skipped
 
 
 class TestADelivery:
@@ -588,9 +641,9 @@ class TestADelivery:
         outcomes = answered(host(deliver_task(package(WAREHOUSE))))
 
         assert [(each.change_id, each.status) for each in outcomes] == [
-            ("1", "already_current"),
-            ("2", "applied"),
-            ("3", "refused"),
+            ("1#0", "already_current"),
+            ("2#0", "applied"),
+            ("3#0", "refused"),
         ]
 
     def test_the_destination_gets_the_block_its_slice_and_its_settings(self, package: WritePackage) -> None:
@@ -610,6 +663,53 @@ class TestADelivery:
         outcomes = answered(host(deliver_task(package(WAREHOUSE), reverse=True)))
 
         assert {(each.status, each.dest_id) for each in outcomes} == {("applied", "undone")}
+
+    def test_a_route_transform_shapes_the_pieces_answered(self, package: WritePackage) -> None:
+        outcomes = answered(host(deliver_task(package(WAREHOUSE + SPLIT_PER_LINE))))
+
+        assert [(each.change_id, each.op, each.key, each.status) for each in outcomes] == [
+            ("1#0", "upsert", "1-1", "applied"),
+            ("1#1", "upsert", "1-2", "applied"),
+            ("2#0", "upsert", "2-1", "applied"),
+            ("2#1", "upsert", "2-2", "applied"),
+            ("3#0", "delete", "3", "refused"),
+        ]
+
+    def test_each_piece_crosses_with_the_record_sent(self, package: WritePackage) -> None:
+        outcomes = answered(host(deliver_task(package(WAREHOUSE + SPLIT_PER_LINE))))
+
+        assert outcomes[1].record == {"order_id": 1, "line": 2, "note": "for ****"}
+
+    def test_a_source_key_the_route_transforms_skipped_is_answered_as_skipped(self, package: WritePackage) -> None:
+        assert skipped(host(deliver_task(package(WAREHOUSE + SKIPS_TWO)))) == ["2"]
+
+    def test_a_route_table_transform_shapes_the_upserts_by_the_datasets_key(self, package: WritePackage) -> None:
+        outcomes = answered(host(deliver_task(package(WAREHOUSE + ROUNDED))))
+
+        assert [each.record for each in outcomes] == [
+            {"order_id": 1, "rounded": True},
+            {"order_id": 2, "rounded": True},
+            {"order_id": 3},
+        ]
+
+    def test_a_reverse_sends_the_pieces_as_given_never_transformed(self, package: WritePackage) -> None:
+        outcomes = answered(host(deliver_task(package(WAREHOUSE + SPLIT_PER_LINE), reverse=True)))
+
+        assert [(each.change_id, each.key) for each in outcomes] == [("1#0", "1"), ("2#0", "2"), ("3#0", "3")]
+
+    def test_a_route_transforms_error_is_lasting(self, package: WritePackage) -> None:
+        end = ending(host(deliver_task(package(WAREHOUSE + FAILING_TRANSFORM))))
+
+        assert end["outcome"] == "lasting"
+        assert "TypeError: order 1 cannot be shaped" in str(end["reason"])
+
+    def test_a_route_transforms_error_is_logged_by_its_kind_never_its_key(self, package: WritePackage) -> None:
+        (log,) = [frame for frame in host(deliver_task(package(WAREHOUSE + FAILING_TRANSFORM))) if frame.type == "log"]
+
+        assert (log.header["logger"], log.header["message"]) == (
+            "fcon.flow.warehouse",
+            "a route transform failed with TypeError",
+        )
 
     def test_the_host_delivers_blocks_one_after_another(self, package: WritePackage) -> None:
         module = package(WAREHOUSE)
@@ -656,7 +756,7 @@ class TestHowADeliveryEnds:
 
         assert (end["outcome"], end["reason"]) == (
             "passing",
-            "the destination gave no outcome for 3 change(s), the first 1",
+            "the destination gave no outcome for 3 change(s), the first 1#0",
         )
 
     def test_fail_is_lasting(self, package: WritePackage) -> None:

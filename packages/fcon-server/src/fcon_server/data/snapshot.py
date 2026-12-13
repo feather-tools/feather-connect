@@ -12,6 +12,7 @@ read, never the audit log. Sealing writes the versions this reads; the `fcon dat
 --as-of` command calls `record_as_of`.
 """
 
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 from uuid import UUID
@@ -56,7 +57,7 @@ _LAST_COMMIT = """
 """
 
 
-def _last_commit(tx: Transaction, dataset: Dataset) -> int:
+def last_commit(tx: Transaction, dataset: Dataset) -> int:
     """The dataset's last commit number; 0 before its first seal."""
     found = tx.fetch_one(_LastCommit, _LAST_COMMIT, {"dataset_id": dataset.id})
     return 0 if found is None else found.last_commit_number
@@ -66,7 +67,7 @@ def _check_commit(tx: Transaction, dataset: Dataset, commit_number: int) -> None
     """Refuses a commit number the dataset has not reached, or one below 0."""
     if commit_number < 0:
         raise SnapshotError(f"commit {commit_number} is below 0, the dataset's state before its first commit")
-    last = _last_commit(tx, dataset)
+    last = last_commit(tx, dataset)
     if commit_number > last:
         raise SnapshotError(f"commit {commit_number} is above the dataset's last commit, {last}")
 
@@ -105,10 +106,13 @@ _BASE_BLOCKS = """
 """
 
 
-def _base_content(tx: Transaction, dataset: Dataset, name: str, partition_id: UUID, up_to: int) -> tuple[int, Content]:
+def _base_content(  # noqa: PLR0913  # the slice and commit to read, and the keys to keep of it
+    tx: Transaction, dataset: Dataset, name: str, partition_id: UUID, up_to: int, wanted: Collection[str] | None
+) -> tuple[int, Content]:
     """The commit and content of the slice's newest base at or below `up_to`; (0, empty) when none.
 
-    Raises `SnapshotError` when that base has expired, or is missing blocks.
+    Only the `wanted` keys are kept, every key when None. Raises `SnapshotError` when that base
+    has expired, or is missing blocks.
     """
     base = tx.fetch_one(_Base, _BASE, {"partition_id": partition_id, "up_to": up_to})
     if base is None:
@@ -124,7 +128,9 @@ def _base_content(tx: Transaction, dataset: Dataset, name: str, partition_id: UU
     content: Content = {}
     for block in blocks:
         for record in decode_records(block.data):
-            content[record_key(record.fields, dataset.key_field)] = _fields(record)
+            key = record_key(record.fields, dataset.key_field)
+            if wanted is None or key in wanted:
+                content[key] = _fields(record)
     return base.commit_number, content
 
 
@@ -165,8 +171,15 @@ def _check_tail(dataset: Dataset, tail: list[_TailVersion], blocks: list[StoredB
             raise SnapshotError(f"{name} (commit {version.commit_number}) is missing blocks")
 
 
-def _apply(dataset: Dataset, partition_id: UUID, version: _TailVersion, block: StoredBlock, content: Content) -> None:
-    """Applies one records block of a tail version to the slice's content.
+def _apply(  # noqa: PLR0913  # the version's block, the content it changes, and the keys kept of it
+    dataset: Dataset,
+    partition_id: UUID,
+    version: _TailVersion,
+    block: StoredBlock,
+    content: Content,
+    wanted: Collection[str] | None,
+) -> None:
+    """Applies one records block of a tail version to the slice's content, for the `wanted` keys (every key when None).
 
     A block of the slice's own version puts each record's content, or removes a deleted record; one
     of another slice's version removes the records that moved from this slice. Left-out rows are
@@ -178,16 +191,20 @@ def _apply(dataset: Dataset, partition_id: UUID, version: _TailVersion, block: S
         if index in left_out:
             continue
         key = record_key(record.fields, dataset.key_field)
+        if wanted is not None and key not in wanted:
+            continue
         if is_own and not record.is_deleted:
             content[key] = _fields(record)
         elif is_own or record.moved_from == partition_id:
             content.pop(key, None)
 
 
-def _as_of(tx: Transaction, dataset: Dataset, partition: Partition, up_to: int) -> Content:
-    """The slice's content as of commit `up_to`, once that commit is checked: base, then tail."""
+def _as_of(
+    tx: Transaction, dataset: Dataset, partition: Partition, up_to: int, wanted: Collection[str] | None = None
+) -> Content:
+    """The slice's content as of commit `up_to`, once that commit is checked: base, then tail; only `wanted` keys when given."""
     name = business_name(dataset.scheme, partition.values, partition.labels)
-    after, content = _base_content(tx, dataset, name, partition.id, up_to)
+    after, content = _base_content(tx, dataset, name, partition.id, up_to, wanted)
     params = {"dataset_id": dataset.id, "partition_id": partition.id, "after": after, "up_to": up_to}
     tail = tx.fetch_all(_TailVersion, _TAIL, params)
     blocks = stored_blocks(tx, [version.id for version in tail])
@@ -195,7 +212,7 @@ def _as_of(tx: Transaction, dataset: Dataset, partition: Partition, up_to: int) 
     for version in tail:
         for block in blocks:
             if block.version_id == version.id and block.kind == "records":
-                _apply(dataset, partition.id, version, block, content)
+                _apply(dataset, partition.id, version, block, content, wanted)
     return content
 
 
@@ -235,6 +252,18 @@ def content_as_of(tx: Transaction, dataset: Dataset, partition_id: UUID, commit_
     return _as_of(tx, dataset, _partition(tx, dataset, partition_id), commit_number)
 
 
+def slice_records_as_of(
+    tx: Transaction, dataset: Dataset, partition_id: UUID, keys: Collection[str], commit_number: int
+) -> Content:
+    """The records of `keys` the slice held at the dataset's commit `commit_number`, by key; a key it had none of is left out.
+
+    Only those keys are kept while the slice is read, so a few keys of a large slice cost little
+    memory. Raises as `content_as_of` does.
+    """
+    _check_commit(tx, dataset, commit_number)
+    return _as_of(tx, dataset, _partition(tx, dataset, partition_id), commit_number, set(keys))
+
+
 def record_as_of(store: Store, context: Context, dataset: Dataset, key: str, commit_number: int) -> RecordAsOf | None:
     """The record of this key as it was at the dataset's commit `commit_number`; None when not in it then.
 
@@ -250,6 +279,21 @@ def record_as_of(store: Store, context: Context, dataset: Dataset, key: str, com
                 name = business_name(dataset.scheme, partition.values, partition.labels)
                 return RecordAsOf(key, name, content[key])
     return None
+
+
+def records_as_of(tx: Transaction, dataset: Dataset, keys: Sequence[str], commit_number: int) -> Content:
+    """The records of `keys` the dataset held at its commit `commit_number`, by key; a key it had none of is left out.
+
+    For a transform's lookups, the keys an attempt has not looked up yet: only those keys are
+    kept while each slice is read, so memory goes with the keys, not the dataset. Raises
+    `SnapshotError` as `slice_as_of` does, for any slice it reads.
+    """
+    _check_commit(tx, dataset, commit_number)
+    wanted = set(keys)
+    found: Content = {}
+    for partition in _partitions(tx, dataset):
+        found |= _as_of(tx, dataset, partition, commit_number, wanted)
+    return found
 
 
 # -- compaction: a new base, built aside and swapped in whole --------------------------------------
@@ -290,7 +334,7 @@ def _start_base(
     The commit is the dataset's last when None. Raises `SnapshotError` for a commit the dataset has
     not reached, or one no newer than the slice's current base.
     """
-    up_to = _last_commit(tx, dataset) if commit_number is None else commit_number
+    up_to = last_commit(tx, dataset) if commit_number is None else commit_number
     _check_commit(tx, dataset, up_to)
     partition = _partition(tx, dataset, partition_id)
     current = tx.fetch_one(_CurrentBase, _CURRENT_BASE, {"partition_id": partition_id})

@@ -45,6 +45,7 @@ ENGINE = default_settings()
 
 DATASETS = """
 import json, os, time
+from dataclasses import replace
 from pathlib import Path
 
 import fcon_sdk as fc
@@ -61,7 +62,8 @@ def _switched(name):
 def _received(block, op):
     with (FOLDER / "received.jsonl").open("a", encoding="utf-8") as out:
         for change in block.changes:
-            out.write(json.dumps({"key": change.key, "op": op or change.op, "kind": block.kind}) + "\\n")
+            note = {"note": change.record["note"]} if change.record and "note" in change.record else {}
+            out.write(json.dumps({"key": change.key, "op": op or change.op, "kind": block.kind, **note}) + "\\n")
     return fc.Outcomes.all_applied(block)
 
 
@@ -90,6 +92,16 @@ class Warehouse(fc.Destination):
 
 orders = fc.Dataset("orders", source=MemorySource([], key="id"), key="id", change=fc.Full())
 orders_flow = fc.Flow("orders-copy", orders, to=[Warehouse("warehouse")])
+notes = fc.Dataset("notes", source=MemorySource([], key="id"), key="id", change=fc.Full())
+
+
+@orders_flow.route("warehouse").transform
+def with_its_note(change, ctx):
+    # An order that asks for its note gets it, looked up in the package's dataset "notes".
+    if change.op == "delete" or not change.record.get("noted"):
+        return change
+    note = ctx.lookup("notes").get(change.key)
+    return replace(change, record={**change.record, "note": note["note"]})
 """
 
 
@@ -238,6 +250,20 @@ class TestTheLedgerSaysApplied:
 
         assert [each["key"] for each in warehouse.received()] == ["1", "2"]
         assert (warehouse.state(delivery_id), warehouse.task(claimed.id).state) == ("applied", "done")
+
+    def test_a_route_transforms_lookup_reads_the_packages_other_dataset_as_stored(
+        self, warehouse: Warehouse, host: Host
+    ):
+        notes = start_read(warehouse.store, warehouse.tenant, Dataset(warehouse.entry("notes"), "id"))
+        notes.add([{"id": 1, "note": "gift"}])
+        notes.seal()
+        orders = start_read(warehouse.store, warehouse.tenant, Dataset(warehouse.entry("orders"), "id"))
+        orders.add([{"id": 1, "noted": True}])
+        orders.seal()
+
+        deliver(warehouse, warehouse.claimed(), host)
+
+        assert [each.get("note") for each in warehouse.received()] == ["gift"]
 
     def test_a_reverse_is_sent_and_its_task_done(self, warehouse: Warehouse, host: Host):
         delivery_id = warehouse.seal(1)

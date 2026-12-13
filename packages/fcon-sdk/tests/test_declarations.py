@@ -241,6 +241,16 @@ def test_route_transforms_are_kept_in_order(crm: fc.Destination):
     assert route.transforms == [to_crm]
 
 
+def test_route_table_transforms_are_kept_in_order(crm: fc.Destination):
+    route = fc.Route(crm)
+
+    @route.transform_table
+    def whole_totals(table: object, ctx: fc.Context) -> object:
+        return table
+
+    assert route.table_transforms == [whole_totals]
+
+
 def test_a_parent_route_names_the_parent_dataset_route_and_link(orders: fc.Dataset, crm: fc.Destination):
     route = fc.Route(crm, name="lines-to-crm", parent=fc.ParentRoute(orders, "crm", "order_id"))
 

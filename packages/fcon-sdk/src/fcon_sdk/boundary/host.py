@@ -16,18 +16,30 @@ an `end` frame saying how (decision 7), or a `crash` frame when it runs out of m
 import os
 import sys
 import traceback
-from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import IO, cast
 
 from fcon_sdk.boundary.blocks import CrossingRecord, encode_block
-from fcon_sdk.boundary.context import HostContext, Wire, cut, masked_record
+from fcon_sdk.boundary.context import HostContext, Wire, cut, masked, masked_record
 from fcon_sdk.boundary.delivering import decode_changes, encode_outcomes
 from fcon_sdk.boundary.frames import BLOCK_CAP, Frame, ProtocolError, read_frame
 from fcon_sdk.boundary.secrets import Redactor
-from fcon_sdk.changes import Block, BlockKind, ChangeBlock, Fail, Outcome, Outcomes, Record, Retry, SourceChange
+from fcon_sdk.changes import (
+    Block,
+    BlockKind,
+    Change,
+    ChangeBlock,
+    Fail,
+    Outcome,
+    Outcomes,
+    Record,
+    Retry,
+    SourceChange,
+)
 from fcon_sdk.contract import check_contract
+from fcon_sdk.core.route_pieces import RouteShaping, shaped_block, skipped_keys
 from fcon_sdk.core.sending import outcomes_of
 from fcon_sdk.core.shape import invalid_reasons
 from fcon_sdk.declarations import Dataset, Route
@@ -255,10 +267,14 @@ def _ended(err: Exception, asked: str) -> dict[str, object]:
     return {"outcome": "lasting" if isinstance(err, PROGRAMMING_ERRORS) else "passing", "reason": traceback_text}
 
 
-def _route(task: DeliverTask) -> Route:
-    """The task's route, from the package's declarations; raises `FlowCodeError` when it is not declared."""
+def _route(task: DeliverTask) -> tuple[Route, RouteShaping]:
+    """The task's route, from the package's declarations, and how it shapes what it sends.
+
+    Raises `FlowCodeError` when the route is not declared.
+    """
     check_contract(task.package, task.contract)
-    found = next((each for each in import_declarations(*task.modules).routes if each.local_name == task.route), None)
+    flows = import_declarations(*task.modules).flows
+    found = next(((flow, route) for flow in flows for route in flow.routes if route.local_name == task.route), None)
     if found is None:
         raise FlowCodeError(
             "route-not-declared",
@@ -266,7 +282,8 @@ def _route(task: DeliverTask) -> Route:
             f"the package declares no route {task.route}",
             "Install the package version that declares it.",
         )
-    return found
+    flow, route = found
+    return route, RouteShaping(route.transforms, route.table_transforms, flow.dataset.key_field)
 
 
 def _masked_outcomes(redactor: Redactor, outcomes: Outcomes) -> Outcomes:
@@ -283,22 +300,41 @@ def _masked_outcomes(redactor: Redactor, outcomes: Outcomes) -> Outcomes:
     )
 
 
+def _masked_pieces(redactor: Redactor, pieces: Sequence[Change]) -> list[Change]:
+    """The pieces sent with every secret masked in their keys and records, as the ledger will keep them."""
+    return [
+        replace(
+            piece,
+            key=redactor.text(piece.key),
+            record=None if piece.record is None else masked(redactor, piece.record),
+        )
+        for piece in pieces
+    ]
+
+
 def _run_deliver(task: DeliverTask, body: bytes, wire: Wire) -> tuple[str, bytes, dict[str, object]]:
     """Sends the block to the route's destination and gives the frame that answers: `outcomes`, or `end`.
 
-    Raises `ProtocolError` for a body the hub never sends, and `MemoryError`.
+    The block's source changes go through the route's transforms first (`shaped_block`); a
+    reverse sends the pieces the ledger recorded as they come, never transformed again. The
+    outcomes answer each piece sent, beside the piece itself, then name the source keys the
+    transforms skipped (`skipped_keys`). Raises `ProtocolError` for a body
+    the hub never sends, and `MemoryError`.
     """
     changes = tuple(decode_changes(body))
     block = ChangeBlock(task.delivery_id, task.block_no, task.partition, task.kind, task.block_key, changes)
     try:
-        route = _route(task)
+        route, shaping = _route(task)
         with HostContext(_settings(task, route.destination.settings), route.local_name, wire) as ctx:
-            outcomes = outcomes_of(route.destination, ctx, block, reversing=task.reverse)
+            sent = block if task.reverse else shaped_block(block, shaping, ctx)
+            outcomes = outcomes_of(route.destination, ctx, sent, reversing=task.reverse)
     except ProtocolError, MemoryError:  # a broken wire, or no memory left, ends the host (never an `end` frame)
         raise
     except Exception as err:  # noqa: BLE001  # every error of the package's classed, as `_ended` says
         return "end", b"", _ended(err, "the destination asked to try again")
-    return "outcomes", encode_outcomes(_masked_outcomes(wire.redactor, outcomes)), {}
+    pieces = _masked_pieces(wire.redactor, sent.changes)
+    skipped = skipped_keys(block, sent)  # keys the supervisor sent: echoed as they came, to be matched
+    return "outcomes", encode_outcomes(pieces, _masked_outcomes(wire.redactor, outcomes), skipped), {}
 
 
 def _run(frame: Frame, wire: Wire) -> tuple[str, bytes, dict[str, object]] | None:

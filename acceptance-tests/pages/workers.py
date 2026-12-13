@@ -839,6 +839,17 @@ class Workers:
                                % (dataset + FLOW_SUFFIX, package, version, run_id))  # fmt: skip
         return run_id
 
+    def run_project_flow(self, folder, package, flow, version):
+        """A run of a flow of a project written and recorded elsewhere (pages/delivery_project.py), queued with
+        its plan task on that version, and a worker for the project's folder started: the run's id."""
+        self.folders[(package, version)] = folder
+        self.latest[package] = version
+        run_id = self._engine_work("queue-run", {"package": package, "flow": flow, "version": version})["run_id"]
+        self.runs.append((flow, run_id))
+        self.world.screen.note("a run of %s waiting on %s %s (run %s)" % (flow, package, version, run_id))
+        self.start_versions((package, version))
+        return run_id
+
     def last_run(self):
         """The id of the latest run queued."""
         return self.runs[-1][1]

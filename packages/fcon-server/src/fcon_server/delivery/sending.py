@@ -8,10 +8,14 @@ maybe sent (`fcon_sdk.core.sending`). `blocks_to_send` gives the blocks no `deli
 marks done. `block_changes` gives a block's changes:
 
 - `changes`: the version's records blocks, one to one, without the rows sealing left out; a
-  deleted record is a delete of its key.
+  deleted record is a delete of its key, carrying the key's last stored content (the slice as of
+  the commit before), for the route's transforms in the host (route-transforms decision 2).
 - `state`: the slice's present records as of the delivery's commit (the snapshot, pinned since
   the delivery was made), in key order, in blocks of the size fixed at the first attempt.
 - `records`: the records released into the delivery, each read from its version's block and row.
+
+A delivery being reversed sends instead the pieces the ledger recorded the destination took,
+never running the route's transforms again.
 
 A key the route already holds at a higher commit (its cross-reference's `applied_commit`) is
 left out and counted replaced, so a late delivery never overwrites newer data; each record is
@@ -20,6 +24,7 @@ judged by its own commit, and a state sent to a route replacing whole slices is 
 route's time limit.
 """
 
+import json
 import logging
 import threading
 from collections.abc import Sequence
@@ -33,7 +38,7 @@ import psycopg
 from fcon_sdk.core.keys import change_id, record_key
 from fcon_sdk.core.sending import is_maybe_sent
 from fcon_server.data.blocks import BlockRecord, decode_records
-from fcon_server.data.snapshot import SnapshotError
+from fcon_server.data.snapshot import SnapshotError, slice_records_as_of
 from fcon_server.delivery import ledger
 from fcon_server.delivery.ledger import Delivery
 from fcon_server.delivery.order import LEASE, Started
@@ -210,7 +215,8 @@ class Change:
     version's changes or released records, the delivery's block and row for a slice's state.
     `commit_number` is the record's own: its version's, or the state's. A released record also says
     where it came from (`origin`): its version and the delivery it was taken out of, so one refused
-    again is set aside pointing there.
+    again is set aside pointing there. A piece a reverse sends back is one the ledger recorded:
+    its source key, its own `change_id`, and the key and record it was sent with.
     """
 
     change_id: str
@@ -221,6 +227,7 @@ class Change:
     row_index: int
     commit_number: int
     origin: Origin | None = None
+    sent_key: str | None = None  # a piece's key as the destination got it, when a route transform changed it
 
 
 @dataclass(frozen=True)
@@ -267,17 +274,90 @@ def blocks_to_send(tx: Transaction, attempt: Started) -> list[BlockToSend]:
 def block_changes(tx: Transaction, attempt: Started, block: int) -> BlockOfChanges:
     """The changes of the delivery's block `block`, without those the route holds newer."""
     delivery = running_delivery(tx, attempt)
-    if delivery.content == "changes":
+    if delivery.state == "reversing":
+        changes = _recorded_pieces(tx, delivery, block)
+    elif delivery.content == "changes":
         changes = _version_changes(tx, delivery, block, attempt)
     elif delivery.content == "state":
         changes = _state_changes(tx, delivery, block, attempt)
     else:
         changes = _released_changes(tx, delivery, block, attempt.block_size)
+    changes = _with_last_content(tx, delivery, changes)
     if not is_guarded(tx, delivery):
         return BlockOfChanges(block, changes, 0)
     newer = held_newer(tx, delivery.route_id, [(change.change_id, change.commit_number) for change in changes])
     kept = [change for change in changes if change.change_id not in newer]
     return BlockOfChanges(block, kept, len(changes) - len(kept))
+
+
+@dataclass(frozen=True)
+class _AnswerBlock:
+    """A block's recorded answers, as one block of `fcon.delivery_answer` holds them."""
+
+    data: bytes
+
+
+_ANSWERS = """
+    SELECT data FROM fcon.delivery_answer
+    WHERE tenant_id = %(tenant_id)s AND delivery_id = %(delivery_id)s AND block_number = %(block)s
+"""
+_TAKEN = frozenset({"applied", "already_current"})  # the destination holds the piece: a reverse undoes it
+
+
+def _recorded_pieces(tx: Transaction, delivery: Delivery, block: int) -> list[Change]:
+    """The pieces the destination took in the delivery's block `block`, as the ledger recorded them, for a reverse.
+
+    The route's transforms never run again (route-transforms task 3.3): each piece goes back with
+    the key and record it was sent with.
+    """
+    pieces: list[Change] = []
+    for stored in tx.fetch_all(_AnswerBlock, _ANSWERS, {"delivery_id": delivery.id, "block": block}):
+        for row, answer in enumerate(record.fields for record in decode_records(stored.data)):
+            if answer["outcome"] not in _TAKEN:
+                continue
+            payload: dict[str, Any] = json.loads(str(answer["payload"])) or {}
+            key = str(answer["key"])
+            pieces.append(
+                Change(
+                    str(answer["change_id"]),
+                    key,
+                    answer["op"],
+                    payload,
+                    block,
+                    row,
+                    delivery.commit_number,
+                    sent_key=str(answer.get("sent_key") or key),
+                )
+            )
+    return pieces
+
+
+def _with_last_content(tx: Transaction, delivery: Delivery, changes: list[Change]) -> list[Change]:
+    """The changes with each delete carrying its key's last stored content, for the route's transforms (decision 2).
+
+    The content is the delivery's slice as of the commit before the delete's own, read once per
+    commit of the block and only for its deletes' keys, and kept no longer than the block; a key
+    the slice did not hold then keeps only its key. A reversing delivery's pieces go as the
+    ledger recorded them, so they are never given it. Raises `SnapshotError` when that state can
+    no longer be read.
+    """
+    deletes = [change for change in changes if change.op == "delete"]
+    if not deletes or delivery.state == "reversing":
+        return changes
+    dataset = dataset_of(tx, delivery.dataset_id)
+    keys_by_commit: dict[int, set[str]] = {}
+    for change in deletes:
+        keys_by_commit.setdefault(change.commit_number - 1, set()).add(change.key)
+    contents = {
+        before: slice_records_as_of(tx, dataset, delivery.partition_id, keys, before)
+        for before, keys in keys_by_commit.items()
+    }
+    return [
+        replace(change, fields=contents[change.commit_number - 1].get(change.key, change.fields))
+        if change.op == "delete"
+        else change
+        for change in changes
+    ]
 
 
 def is_guarded(tx: Transaction, delivery: Delivery) -> bool:
@@ -492,12 +572,13 @@ class _Piece:
 
 _PIECES = """
     SELECT change_id, destination_id FROM fcon.cross_reference
-    WHERE tenant_id = %(tenant_id)s AND route_id = %(route_id)s AND key = %(key)s ORDER BY change_id
+    WHERE tenant_id = %(tenant_id)s AND route_id = %(route_id)s AND key = %(key)s AND NOT is_deleted
+    ORDER BY change_id
 """
 
 
 def stored_pieces(tx: Transaction, route_id: UUID, key: str) -> dict[str, str | None]:
-    """The pieces of the key the route holds, each `change_id` with its destination id (`fcon_sdk.core.pieces`)."""
+    """The pieces of the key the route holds, not deleted, each `change_id` with its destination id (`fcon_sdk.core.route_pieces`)."""
     return {
         piece.change_id: piece.destination_id
         for piece in tx.fetch_all(_Piece, _PIECES, {"route_id": route_id, "key": key})

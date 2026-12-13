@@ -12,9 +12,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from fcon_sdk.connectors import Destination, Source
+from fcon_sdk.core.route_pieces import RouteShaping
 from fcon_sdk.declarations import Flow, Route
 from fcon_sdk.engine.clock import ControlledClock
-from fcon_sdk.engine.context import RunContext, context_for
+from fcon_sdk.engine.context import Datasets, RunContext, context_for, pinned
 from fcon_sdk.engine.delivering import RetryPolicy, RouteReport, Sending, add_deliveries, deliver_route
 from fcon_sdk.engine.reading import read_dataset
 from fcon_sdk.engine.results import Counts, DeliveryView, RunResult
@@ -73,23 +74,26 @@ class MemoryEngine:
         *,
         sources: Mapping[str, Source] | None = None,
         destinations: Mapping[str, Destination] | None = None,
+        lookups: Datasets | None = None,
     ) -> RunResult:
         """Runs the flow once: reads, seals what changed, and delivers to each route.
 
         `sources` replaces the dataset's source and `destinations` routes' destinations, by
-        name, for this run. Raises `FlowCodeError` for a name the flow does not have, or a
+        name, for this run. `lookups` gives other datasets' records (dataset name -> key ->
+        record) that transforms read through `ctx.lookup`, as they are when the run starts. Raises `FlowCodeError` for a name the flow does not have, or a
         connector's setting that has no value or the wrong type.
         """
         sources = sources or {}
         destinations = destinations or {}
         _checked_names(flow, sources, destinations)
         dataset = flow.dataset
+        datasets = pinned(lookups or {})
         source = sources.get(dataset.name, dataset.source)
-        source_ctx = self._context(source, dataset.name)
+        source_ctx = self._context(source, dataset.name, datasets)
         # Every connector's settings are resolved before anything is read, so a missing value
         # stops the run before it seals a version some routes would never get.
         writers = {
-            route.local_name: self._writer(route, destinations.get(route.local_name, route.destination))
+            route.local_name: self._writer(route, destinations.get(route.local_name, route.destination), datasets)
             for route in flow.routes
         }
         read = read_dataset(self.store, dataset, source, source_ctx)
@@ -120,13 +124,14 @@ class MemoryEngine:
             by_route_deliveries={name: self._views((flow.name, name)) for name in reports},
         )
 
-    def _context(self, connector: Source | Destination, name: str) -> RunContext:
-        """The context of one connector for this run."""
-        return context_for(connector, name, self.clock, self.settings.values, self.settings.secrets)
+    def _context(self, connector: Source | Destination, name: str, datasets: Datasets) -> RunContext:
+        """The context of one connector for this run, its lookups answered from the run's copy of `datasets`."""
+        ctx = context_for(connector, name, self.clock, self.settings.values, self.settings.secrets)
+        return ctx.looking_up(datasets)
 
-    def _writer(self, route: Route, destination: Destination) -> tuple[Destination, RunContext]:
+    def _writer(self, route: Route, destination: Destination, datasets: Datasets) -> tuple[Destination, RunContext]:
         """The destination a route writes to in this run, with its context."""
-        return destination, self._context(destination, route.local_name)
+        return destination, self._context(destination, route.local_name, datasets)
 
     def _deliver(
         self, flow: Flow, route: Route, writer: tuple[Destination, RunContext], sealed: SealOutcome
@@ -138,7 +143,8 @@ class MemoryEngine:
         add_deliveries(self.store, route_id, route, sealed.versions, self.settings.block_size)
         report = RouteReport()
         destination, ctx = writer
-        deliver_route(Sending(self.store, route_id, destination, ctx, self.clock, self.settings.retry, report))
+        shaping = RouteShaping(route.transforms, route.table_transforms, flow.dataset.key_field)
+        deliver_route(Sending(self.store, route_id, shaping, destination, ctx, self.clock, self.settings.retry, report))
         return report
 
     def _views(self, route_id: RouteId) -> list[DeliveryView]:

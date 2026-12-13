@@ -13,7 +13,8 @@ that records the delivery's (decision 6's table):
 
 A failed delivery whose task an operator retried (`fcon retry`) is moved to waiting first, with
 fresh tries. Each block not done is marked started, its changes read (children split out, unless
-reversing), sent in one `deliver` frame (`session.run_deliver`) while a timer keeps the attempt's
+reversing), sent in one `deliver` frame (`session.run_deliver`), the route's transforms' lookups
+answered as the delivery pinned them (route-transforms, decision 4), while a timer keeps the attempt's
 lease alive, and its answers recorded. A host crash ends the attempt with a passing error and is
 counted on the task, the third failing both; a host over its time limit is a passing error; a
 slice or records that can no longer be read fail both as lasting. A lost task lease writes
@@ -29,8 +30,11 @@ from dataclasses import dataclass, replace
 from datetime import timedelta
 from uuid import UUID
 
+from fcon_sdk.boundary.delivering import SentPiece
 from fcon_sdk.boundary.secrets import Redactor
 from fcon_sdk.changes import Outcomes
+from fcon_server.data import lookups
+from fcon_server.data.lookups import PinnedLookups
 from fcon_server.data.snapshot import SnapshotError
 from fcon_server.delivery import ledger, operating, order, outgoing, parents, recording, sending
 from fcon_server.delivery.ledger import StateMoveError
@@ -87,7 +91,7 @@ class _Timing:
 
 @dataclass(frozen=True)
 class _Sending:
-    """A deliver task under way: where it runs, its claim, its host, what the host is handed, its started attempt."""
+    """A deliver task under way: where it runs, its claim, its host, what the host is handed, its started attempt and its lookups."""
 
     store: Store
     context: Context
@@ -97,6 +101,7 @@ class _Sending:
     attempt: Started
     timing: _Timing
     package_log: PackageLog  # one per task, so the cap on its package's lines counts across its blocks
+    lookups: PinnedLookups  # one per attempt, so each looked-up dataset is read once
 
     @property
     def claimed(self) -> ClaimedTask:
@@ -232,7 +237,8 @@ def _delivered(  # noqa: PLR0913  # the task, where it runs, its host, what the 
     if isinstance(answer, Started):
         package_log = PackageLog(task.claimed, Redactor(request.secrets.values()))
         request = replace(request, reverse=started_state == "reversing")  # as it started, not as first read
-        return _send(_Sending(store, context, task, host, request, answer, timing, package_log))
+        pinned = PinnedLookups(store, context, request.package, lookups.of_delivery(answer.delivery_id))
+        return _send(_Sending(store, context, task, host, request, answer, timing, package_log, pinned))
     return _wait(store, context, task, answer, timing.jitter)
 
 
@@ -343,9 +349,9 @@ def _database_failed(err: StoreError) -> str:
 
 
 def _send_block(sending_: _Sending, block: sending.BlockToSend) -> DeliverEnding | None:
-    """Sends one block: started, its children split out, found or written (or reversed), then recorded done.
+    """Sends one block: started, children split out, shaped and sent by the host, each piece's answer recorded.
 
-    Gives the host's ending when the block was not answered, else None.
+    The host runs the route's transforms, then finds or writes the pieces (or reverses them). Gives the host's ending when the block was not answered, else None.
     """
     store, context, attempt, reversing = sending_.store, sending_.context, sending_.attempt, sending_.request.reverse
     with store.transaction(context) as tx:
@@ -354,21 +360,22 @@ def _send_block(sending_: _Sending, block: sending.BlockToSend) -> DeliverEnding
         of = sending.block_changes(tx, attempt, block.number)
         changes = of.changes if reversing else parents.split_children(tx, attempt, of.changes)
         to_send = outgoing.change_block(tx, delivery, block.number, block.maybe_sent, changes)
-    outcomes = Outcomes()
+    outcomes: Outcomes = Outcomes()
+    pieces: tuple[SentPiece, ...] = ()
     if to_send.changes:
         host = sending_.host
         with stopped_past(host, sending_.timing.block_time_limit_s), sending.KeptAlive(store, context, attempt):
             ending = session.run_deliver(
-                host.process, sending_.claimed, sending_.request, to_send, sending_.package_log
+                host.process, sending_.claimed, sending_.request, to_send, sending_.package_log, sending_.lookups
             )
         if ending.crash is not None or sending_.host.process.stopped_for is not None:
             sending_.host.is_spent = True  # it ended, or the session stopped it
         if ending.outcome != "done":
             return ending
-        outcomes = ending.outcomes
+        outcomes, pieces = ending.outcomes, ending.pieces
     if reversing:  # a reverse records no block: it is sent whole again when cut short
         return None
-    answers = [outgoing.answer(change, outcomes) for change in changes]
+    answers = outgoing.answers(changes, pieces, outcomes)
     with store.transaction(context) as tx:
         recording.block_done(tx, attempt, block.number, answers, replaced_before=of.replaced, mask=sending_.mask)
     return None

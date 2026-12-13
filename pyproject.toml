@@ -102,8 +102,9 @@ extraPaths = ["scripts", "packages/fcon-server/tests"]
 [tool.vulture]
 paths = ["packages", "scripts"]
 min_confidence = 60
-# Called by the framework, not by our code: routes and fixtures.
-ignore_decorators = ["@routes.get", "@routes.post", "@pytest.fixture"]
+# Called by the framework, not by our code: routes, fixtures, and the transforms a flow's
+# dataset or route registers, which its engine calls.
+ignore_decorators = ["@routes.get", "@routes.post", "@pytest.fixture", "@*.transform", "@*.transform_table"]
 # The short reviewed list of names only something outside our code reads.
 ignore_names = [
     "format",  # logging.Formatter.format, called by the logging module

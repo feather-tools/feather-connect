@@ -9,8 +9,9 @@ import psycopg
 import pytest
 from server_kit import Ledger, a_catalog, an_order
 
+from fcon_sdk.changes import ChangeBlock
 from fcon_server.data.versions import check_version_blocks
-from fcon_server.delivery import ledger, operating, order, recording, starting
+from fcon_server.delivery import ledger, operating, order, outgoing, recording, sending, starting
 from fcon_server.delivery.ledger import StateMoveError
 from fcon_server.delivery.making import NewDelivery, add_delivery
 from fcon_server.delivery.operating import OperationRefusedError
@@ -247,6 +248,75 @@ def test_an_applied_delivery_is_reversed_saying_why(reversible: Ledger):
     reversible.run(lambda tx: operating.reverse(tx, delivery_id, "posted twice"))
 
     assert (one(reversible, delivery_id).state, one(reversible, delivery_id).reason) == ("reversing", "posted twice")
+
+
+def split_into_lines(reversible: Ledger, delivery_id: UUID) -> None:
+    """Sends the delivery as a route transform splitting 1001 into two lines would, one refused, and finishes it."""
+    attempt = reversible.started(delivery_id)
+
+    def send(tx: Transaction) -> None:
+        (change,) = sending.block_changes(tx, attempt, 0).changes
+        line_1 = recording.Answer.to(change, "applied", dest_id="W-1", payload={"line": 1})
+        line_2 = recording.Answer.to(change, "applied", payload={"line": 2})
+        line_3 = recording.Answer.to(change, "refused", reason="no stock", payload={"line": 3})
+        gone = recording.Answer.to(change, "applied")
+        answers = [
+            replace(line_1, sent_key="1001-1"),
+            replace(line_2, change_id="1001#1", sent_key="1001-2"),
+            replace(line_3, change_id="1001#2", sent_key="1001-3"),
+            replace(gone, change_id="1001#3", op="delete", payload=None),
+        ]
+        recording.block_done(tx, attempt, 0, answers)
+        recording.finish(tx, attempt)
+
+    reversible.run(send)
+
+
+def test_a_reverse_sends_the_pieces_the_ledger_recorded_never_the_record_again(reversible: Ledger):
+    delivery_id = reversible.seal(an_order(1001))
+    split_into_lines(reversible, delivery_id)
+    reversible.run(lambda tx: operating.reverse(tx, delivery_id, "posted twice"))
+    attempt = reversible.started(delivery_id)
+
+    changes = reversible.run(lambda tx: sending.block_changes(tx, attempt, 0)).changes
+
+    assert [(each.change_id, each.key, each.sent_key, each.op, each.fields) for each in changes] == [
+        ("1001#0", "1001", "1001-1", "upsert", {"line": 1}),
+        ("1001#1", "1001", "1001-2", "upsert", {"line": 2}),
+        ("1001#3", "1001", "1001", "delete", {}),
+    ]
+
+
+def test_a_reverse_sends_a_pieces_delete_as_recorded_never_with_the_keys_last_content(reversible: Ledger):
+    reversible.seal(an_order(1001, amount="10.00"))
+    reversible.move(reversible.deliveries()[0], "skipped")
+    delivery_id = reversible.seal(an_order(1001, amount="12.00"))
+    split_into_lines(reversible, delivery_id)
+    reversible.run(lambda tx: operating.reverse(tx, delivery_id, "posted twice"))
+    attempt = reversible.started(delivery_id)
+
+    changes = reversible.run(lambda tx: sending.block_changes(tx, attempt, 0)).changes
+
+    assert [each.fields for each in changes if each.op == "delete"] == [{}]
+
+
+def test_a_reverse_sends_a_pieces_delete_without_a_record(reversible: Ledger):
+    delivery_id = reversible.seal(an_order(1001))
+    split_into_lines(reversible, delivery_id)
+    reversible.run(lambda tx: operating.reverse(tx, delivery_id, "posted twice"))
+    attempt = reversible.started(delivery_id)
+
+    def block(tx: Transaction) -> ChangeBlock:
+        changes = sending.block_changes(tx, attempt, 0).changes
+        return outgoing.change_block(tx, ledger.read(tx, delivery_id), 0, False, changes)
+
+    sent = reversible.run(block).changes
+
+    assert [(each.key, each.record) for each in sent] == [
+        ("1001-1", {"line": 1}),
+        ("1001-2", {"line": 2}),
+        ("1001", None),
+    ]
 
 
 def test_a_destination_that_cannot_reverse_is_refused(warehouse: Ledger):

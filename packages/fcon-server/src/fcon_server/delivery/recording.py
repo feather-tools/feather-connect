@@ -72,6 +72,7 @@ class Answer:
     row_index: int = 0
     commit_number: int | None = None
     origin: Origin | None = None
+    sent_key: str | None = None  # the key the destination got, when a route transform changed it
 
     @classmethod
     def to(
@@ -192,6 +193,7 @@ def _write_answers(tx: Transaction, delivery: Delivery, attempt_id: UUID, block:
             {
                 "change_id": answer.change_id,
                 "key": answer.key,
+                "sent_key": answer.sent_key or answer.key,
                 "op": answer.op,
                 "payload": json.dumps(answer.payload, default=str, sort_keys=True),
                 "outcome": answer.outcome,

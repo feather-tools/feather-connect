@@ -85,6 +85,10 @@ DELIVERY_LEDGER = (
     WAITING_RECORD,
 )
 
+# A lookup pin (route-transforms, design decision 4): the commit of a dataset a delivery's or a read's
+# transforms looked up, fixed at the first lookup; its snapshot pin is let go when its owner ends.
+LOOKUP_PIN = Table("fcon.lookup_pin", key=("tenant_id", "id"), changes=True)
+
 TABLES = (
     TENANT,
     USER,
@@ -99,4 +103,5 @@ TABLES = (
     WORKER,
     API_TOKEN,
     *DELIVERY_LEDGER,
+    LOOKUP_PIN,
 )

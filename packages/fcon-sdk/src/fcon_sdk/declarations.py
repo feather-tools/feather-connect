@@ -3,8 +3,8 @@
 Declarations are plain data, checked when they are made, so a mistake stops the import with
 what is wrong and how to fix it (R1.10); making one connects nowhere and reads no secret.
 Behaviour beyond the defaults is a function the developer attaches: `@dataset.transform`
-(change -> change or `Skip`) and `@route.transform` (change -> change, a list of changes, or
-`Skip`). They are kept in order here; the in-memory engine (#51) and the host run them.
+(change -> change or `Skip`), `@route.transform` (change -> change, a list of changes,
+`Skip` or `Delete()`) and `@route.transform_table` (a block's upserts as an Arrow table -> a table). They are kept in order here; the in-memory engine (#51) and the host run them.
 Names are the local half of a catalog name (`shop-flows.orders`): a letter, then up to 63 of
 a-z, 0-9, `-` and `_`.
 """
@@ -248,6 +248,7 @@ class Route:
     dedupe_key: str | None = None
     renamed_from: str | None = None
     transforms: list[Transform] = field(default_factory=list[Transform], init=False)
+    table_transforms: list[Transform] = field(default_factory=list[Transform], init=False)
 
     def __post_init__(self) -> None:
         _check_destination("route", self.destination)
@@ -273,8 +274,28 @@ class Route:
         return self.name or ""
 
     def transform(self, function: Transform) -> Transform:
-        """Attaches a route transform: `fn(change, ctx)` returns a change, a list of changes (not for a delete), or `Skip`."""
+        """Attaches a route transform: `fn(change, ctx)` returns a change, a list of changes (not for a delete), `Skip` or `Delete()`.
+
+        `Skip` never deletes: a record sent before, and a piece the record no longer makes, stay at
+        the destination as they were. Only a deletion at the source or `Delete()` deletes, for
+        example `if change.record["discontinued"]: return fc.Delete()`.
+        It should not read the clock or random values: a retry runs it again on the same block
+        and must make the same pieces. Data it needs from another dataset comes through
+        `ctx.lookup`, which a retry answers as the first attempt saw it; `get_many` looks many keys
+        up in one question, where `get` asks one each.
+        """
         self.transforms.append(function)
+        return function
+
+    def transform_table(self, function: Transform) -> Transform:
+        """Attaches a route table transform: `fn(table, ctx)` gets a block's upserts as an Arrow table and returns one.
+
+        It runs after the route's record transforms; the n-th row of a key is that key's piece n,
+        and deletes never reach it (`fcon_sdk.core.table_transforms`). Like a record transform, it
+        should not read the clock or random values: a retry must make the same pieces. Look the
+        table's keys up at once, with `ctx.lookup(name).get_many(keys)`: one question, not one per row.
+        """
+        self.table_transforms.append(function)
         return function
 
 

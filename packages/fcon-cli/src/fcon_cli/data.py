@@ -31,6 +31,7 @@ from fcon_server.data.reading import Read, start_read
 from fcon_server.data.sealing import SliceResult
 from fcon_server.data.snapshot import SnapshotError, record_as_of
 from fcon_server.data.versions import Counts, Dataset, EmptySliceError, ReadInProgressError
+from fcon_server.delivery.routes import dataset_of
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
 from fcon_server.store.transaction import Store, Transaction
@@ -269,14 +270,44 @@ def _dataset_from(name: str, dataset_id: UUID, labels: dict[str, str]) -> Datase
     return Dataset(dataset_id, labels[KEY_LABEL], scheme)
 
 
+@dataclass(frozen=True)
+class _Definition:
+    """A dataset's current definition in the catalog."""
+
+    definition: dict[str, Any]
+
+
+_DEFINITION = """
+    SELECT d.definition FROM fcon.catalog_entry e
+    JOIN fcon.catalog_definition d
+        ON d.tenant_id = e.tenant_id AND d.package_version_id = e.package_version_id AND d.entry_id = e.id
+    WHERE e.tenant_id = %(tenant_id)s AND d.tenant_id = %(tenant_id)s AND e.id = %(id)s
+"""
+
+
+def _defined_dataset(store: Store, context: Context, dataset_id: UUID) -> Dataset | None:
+    """The dataset as its catalog definition gives it, as a worker reads it; None when it names no single key."""
+    with store.transaction(context) as tx:
+        found = tx.fetch_one(_Definition, _DEFINITION, {"id": dataset_id})
+        if found is None or not isinstance(found.definition.get("key"), str):
+            return None
+        return dataset_of(tx, dataset_id)
+
+
 def _kept_dataset(store: Store, context: Context, name: str) -> Dataset | None:
     """The dataset with the key and scheme its last read kept; None when nothing has been read into it.
 
-    Raises ProblemError when its slices keep no key and scheme, or one that cannot be read.
+    A dataset only workers read keeps none: its catalog definition gives them (route-transforms,
+    whose versions read on workers are shown). Raises ProblemError when neither gives a key and
+    scheme, or when the one kept cannot be read.
     """
     dataset_id = _dataset_id(store, context, name)
     labels = _kept_labels(store, context, dataset_id)
-    return None if labels is None else _dataset_from(name, dataset_id, labels)
+    if labels is None:
+        return None
+    if KEY_LABEL not in labels and (defined := _defined_dataset(store, context, dataset_id)) is not None:
+        return defined
+    return _dataset_from(name, dataset_id, labels)
 
 
 def _options_text(key: str, by: str, time_zone: str) -> str:
@@ -299,8 +330,16 @@ def _check_kept(store: Store, context: Context, options: ReadOptions, given: Dat
 # -- fcon data versions -------------------------------------------------------
 
 
+def _version_text(number: int | None) -> str:
+    """A looked-up dataset's version as a line names it: its number, or none before its first."""
+    return "no version" if number is None else f"version {number}"
+
+
 def versions(settings: DatabaseSettings, name: str, out: TextIO, *, with_records: bool = False) -> None:
     """Print on `out` each slice of the dataset by name, then a line per stored version, its records under it.
+
+    With the records, each dataset the version's read looked up comes first, as of the version and
+    commit it was pinned at (route-transforms, decision 4).
 
     Raises ProblemError when the catalog has no dataset of that name.
     """
@@ -320,6 +359,11 @@ def versions(settings: DatabaseSettings, name: str, out: TextIO, *, with_records
                 file=out,
             )
             if with_records:
+                for pin in version.lookups:
+                    print(
+                        f"    looked up {pin.dataset} as of {_version_text(pin.version)} (commit {pin.commit})",
+                        file=out,
+                    )
                 for record in version_records(store, context, dataset, version.id):
                     print(f"    {record.key} {record.change}", file=out)
 

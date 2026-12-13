@@ -41,6 +41,26 @@ class Appends(fc.Destination):
         return fc.Outcome("applied")
 
 
+class FindsByKey(fc.Destination):
+    """A search-first destination whose `find()` looks a change up by its key, not its `change_id`."""
+
+    repeat_safe = "search_first"
+
+    def __init__(self, name: str) -> None:
+        super().__init__(name)
+        self.rows: list[str] = []
+
+    def write_each(self, ctx: fc.Context, change: fc.Change) -> fc.Outcome:
+        self.rows.append(change.key)
+        return fc.Outcome("applied")
+
+    def find(self, ctx: fc.Context, change: fc.Change) -> fc.Outcome | None:
+        return fc.Outcome("applied") if change.key in self.rows else None
+
+
+LINES = [{"order_id": 1001, "line": 1}, {"order_id": 1001, "line": 2}]
+
+
 class SkipsOnResume(MemorySource):
     """A memory source that skips one record when it resumes."""
 
@@ -102,22 +122,30 @@ def test_a_memory_source_without_a_cursor_resumes_from_its_offset() -> None:
     assert [len(each.records) for each in source.read(_ctx(), {"offset": "x"})] == [1, 1]
 
 
+def test_a_memory_destination_keeps_each_piece_of_a_key_under_its_own_id() -> None:
+    ledger = MemoryDestination("ledger")
+    pieces = [fc.Change(f"1001#{n}", "upsert", "1001", {"item": item}, "k") for n, item in enumerate(["pen", "ink"])]
+    outcomes = [ledger.apply(piece) for piece in pieces]
+    assert [each.dest_id for each in outcomes] == ["1001#0", "1001#1"]
+    assert ledger.records == {"1001#0": {"item": "pen"}, "1001#1": {"item": "ink"}}
+
+
 def test_a_search_first_destination_finds_a_delete_already_done() -> None:
     dw = SearchFirstDestination("dw")
     gone = fc.Change("1001#0", "delete", "1001", None, "k", maybe_sent=True)
     assert dw.find(_ctx(), gone) == fc.Outcome("already_current")
-    dw.records["1001"] = ORDERS[0]
+    dw.records["1001#0"] = ORDERS[0]
     assert dw.find(_ctx(), gone) is None
 
 
 def test_the_crash_check_passes_a_destination_that_updates_by_key() -> None:
     dw = MemoryDestination("crm")
-    check_resend_after_crash(dw, ORDERS, lambda: list(dw.records), key="order_id")
+    check_resend_after_crash(dw, ORDERS, lambda: [each["order_id"] for each in dw.records.values()], key="order_id")
 
 
 def test_the_checks_count_keys_read_back_as_their_values() -> None:
     dw = MemoryDestination("crm")
-    check_resend_after_crash(dw, ORDERS, lambda: [int(key) for key in dw.records], key="order_id")
+    check_resend_after_crash(dw, ORDERS, lambda: [each["order_id"] for each in dw.records.values()], key="order_id")
 
 
 def test_the_crash_check_catches_a_second_copy() -> None:
@@ -134,8 +162,20 @@ def test_the_retry_check_catches_a_second_copy() -> None:
 
 def test_the_checks_ask_find_first_for_a_search_first_destination() -> None:
     dw = SearchFirstDestination("crm")
-    check_resend_after_retry(dw, ORDERS[:1], lambda: list(dw.records), key="order_id")
+    check_resend_after_retry(dw, ORDERS[:1], lambda: [each["order_id"] for each in dw.records.values()], key="order_id")
     assert dw.found == ["1001#0"]
+
+
+def test_the_checks_send_records_of_one_key_as_its_pieces() -> None:
+    dw = SearchFirstDestination("crm")
+    check_resend_after_crash(dw, LINES, lambda: [each["order_id"] for each in dw.records.values()], key="order_id")
+    assert dw.found == ["1001#0", "1001#1"]
+
+
+def test_the_crash_check_catches_find_searching_a_split_piece_by_its_key() -> None:
+    crm = FindsByKey("crm")
+    with pytest.raises(KitFailure, match="1001 is at crm 1 times after a crash halfway through a write, sent again"):
+        check_resend_after_crash(crm, LINES, lambda: crm.rows, key="order_id")
 
 
 def test_the_resume_check_passes_a_source_that_resumes_where_it_stopped() -> None:

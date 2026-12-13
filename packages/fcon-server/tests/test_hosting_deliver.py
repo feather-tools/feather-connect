@@ -10,10 +10,11 @@ breaks the rules is a scripted stand-in (`ScriptedHost`), since the real host ke
 # pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false, reportUnknownVariableType=false
 # pyright: reportUnknownArgumentType=false
 
+import json
 import logging
 import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from pathlib import Path
@@ -24,10 +25,11 @@ import pytest
 from server_kit import ScriptedHost, a_delivery
 
 from fcon_sdk.boundary.blocks import arrow_stream
-from fcon_sdk.boundary.delivering import CrossingOutcome, decode_changes
+from fcon_sdk.boundary.delivering import CrossingOutcome, SentPiece, decode_changes
 from fcon_sdk.boundary.secrets import Redactor
 from fcon_sdk.changes import Change, ChangeBlock, Outcome, Outcomes
 from fcon_sdk.values import Partition
+from fcon_server.data.lookups import LookupFailedError
 from fcon_server.engine.claims import ClaimedTask, claim
 from fcon_server.engine.settings import default_settings
 from fcon_server.engine.tasks import NewTask, add_task
@@ -69,7 +71,10 @@ BLOCK = ChangeBlock(
     Partition({}),
     "changes",
     "d-1:0",
-    (Change("1", "upsert", "1", {"order_id": 1}, "d-1:0:1"), Change("2", "delete", "2", None, "d-1:0:2")),
+    (
+        Change("1#0", "upsert", "1", {"order_id": 1}, "d-1:0:1"),
+        Change("2#0", "delete", "2", None, "d-1:0:2", {"2#0": "W-2"}),
+    ),
 )
 
 
@@ -80,9 +85,10 @@ class Package:
     folder: Path
     module: str = ""
 
-    def write(self, body: str = "") -> None:
+    def write(self, body: str = "", adding: str = "") -> None:
+        """The module: the warehouse with `body` in its `write`, and `adding` after its flow."""
         self.module = f"shop_flows_{uuid.uuid4().hex}"
-        code = WAREHOUSE.replace("        # BODY", "\n".join(" " * 8 + line for line in body.splitlines()))
+        code = WAREHOUSE.replace("        # BODY", "\n".join(" " * 8 + line for line in body.splitlines())) + adding
         (self.folder / f"{self.module}.py").write_text(code, encoding="utf-8")
 
     def request(self, **changes: object) -> DeliverRequest:
@@ -120,8 +126,20 @@ class TestARealHost:
 
         ending = run_deliver(host, claimed, package.request(), BLOCK)
 
-        assert ending == DeliverEnding(
-            "done", Outcomes({"1": Outcome("applied", dest_id="W-1"), "2": Outcome("applied", dest_id="W-2")})
+        assert ending.outcomes == Outcomes(
+            {"1#0": Outcome("applied", dest_id="W-1"), "2#0": Outcome("applied", dest_id="W-2")}
+        )
+
+    def test_the_pieces_sent_come_back_beside_their_outcomes(
+        self, host: HostProcess, package: Package, claimed: ClaimedTask
+    ) -> None:
+        package.write()
+
+        ending = run_deliver(host, claimed, package.request(), BLOCK)
+
+        assert ending.pieces == (
+            SentPiece("1#0", "upsert", "1", {"order_id": 1}),
+            SentPiece("2#0", "delete", "2", None),
         )
 
     def test_the_host_delivers_one_block_after_another(
@@ -176,14 +194,25 @@ class TestARealHost:
         assert (ending.outcome, ending.crash.kind, ending.crash.caused_by_task) == ("crashed", "time_limit", True)
 
 
-def outcomes(*answers: CrossingOutcome) -> tuple[dict[str, object], bytes]:
-    """An `outcomes` frame of these answers, written as a host would, whatever they say, the same change twice too."""
-    columns = {name: [getattr(each, name) for each in answers] for name in ("change_id", "status", "dest_id", "reason")}
+def outcomes(*answers: CrossingOutcome, skipped: tuple[str, ...] = ()) -> tuple[dict[str, object], bytes]:
+    """An `outcomes` frame of these answers and skipped source keys, written as a host would, whatever they say."""
+    names = ("change_id", "status", "dest_id", "reason", "op", "key")
+    columns: dict[str, list[str | None]] = {name: [getattr(each, name) for each in answers] for name in names}
+    columns["record"] = [None if each.record is None else json.dumps(each.record) for each in answers]
+    columns = {name: values + [None] * len(skipped) for name, values in columns.items()}
+    columns["skipped_key"] = [None] * len(answers) + list(skipped)
     fields = [pa.field(name, pa.string()) for name in columns]
     return {"type": "outcomes"}, arrow_stream(fields, [pa.array(values, pa.string()) for values in columns.values()])
 
 
-BOTH = (CrossingOutcome("1", "applied"), CrossingOutcome("2", "already_current"))
+BOTH = (
+    CrossingOutcome("1#0", "applied", key="1", record={"order_id": 1}),
+    CrossingOutcome("2#0", "already_current", op="delete", key="2"),
+)
+
+
+SKIPPED_NINE = "9"  # a source key, listed as skipped, of a change the block does not have
+SKIPPED_ONE = "1"
 
 
 class TestAHostThatBreaksTheRules:
@@ -212,17 +241,23 @@ class TestAHostThatBreaksTheRules:
     @pytest.mark.parametrize(
         ("answers", "reason"),
         [
-            ((CrossingOutcome("1", "applied"),), "1 change(s) of the block were not answered, the first 2"),
-            ((*BOTH, CrossingOutcome("9", "applied")), "an outcome answers 9, a change the block does not have"),
-            ((*BOTH, CrossingOutcome("1", "refused")), "the change 1 was answered twice"),
-            ((CrossingOutcome("1", "applied"), CrossingOutcome("2", "lost")), "a change cannot be lost"),
+            ((*BOTH, CrossingOutcome("9#0", "applied", key="9")), "the piece 9#0 is of a key the block does not have"),
+            ((*BOTH, CrossingOutcome("1#0", "refused", key="1")), "the piece 1#0 was answered twice"),
+            (
+                (CrossingOutcome("1#0", "applied", key="1"), CrossingOutcome("2#0", "lost", key="2")),
+                "a piece cannot be lost",
+            ),
+            ((BOTH[0],), "the source key 2 was neither answered nor skipped"),
+            ((*BOTH, SKIPPED_NINE), "the skipped key 9 is not one the block has"),
+            ((*BOTH, SKIPPED_ONE), "the source key 1 was answered and skipped"),
         ],
-        ids=["missing", "unknown", "twice", "status"],
+        ids=["unknown-key", "twice", "status", "unanswered", "skipped-unknown", "answered-and-skipped"],
     )
     def test_outcomes_that_do_not_answer_the_block_break_the_protocol(
-        self, claimed: ClaimedTask, package: Package, answers: tuple[CrossingOutcome, ...], reason: str
+        self, claimed: ClaimedTask, package: Package, answers: tuple[CrossingOutcome | str, ...], reason: str
     ) -> None:
-        host = ScriptedHost(outcomes(*answers))
+        pieces = tuple(each for each in answers if isinstance(each, CrossingOutcome))
+        host = ScriptedHost(outcomes(*pieces, skipped=tuple(each for each in answers if isinstance(each, str))))
 
         ending = run_deliver(host, claimed, package.request(), BLOCK)
 
@@ -251,13 +286,30 @@ class TestAHostThatBreaksTheRules:
 
     def test_dest_ids_and_reasons_are_masked_and_cut(self, claimed: ClaimedTask, package: Package) -> None:
         host = ScriptedHost(
-            outcomes(CrossingOutcome("1", "applied", f"id {TOKEN}"), CrossingOutcome("2", "refused", None, "x" * 5000))
+            outcomes(
+                CrossingOutcome("1#0", "applied", f"id {TOKEN}", key="1"),
+                CrossingOutcome("2#0", "refused", None, "x" * 5000, key="2"),
+            )
         )
 
         ending = run_deliver(host, claimed, package.request(), BLOCK)
 
-        assert ending.outcomes["1"].dest_id == "id ****"
-        assert len(ending.outcomes["2"].reason or "") == 2_000
+        assert ending.outcomes["1#0"].dest_id == "id ****"
+        assert len(ending.outcomes["2#0"].reason or "") == 2_000
+
+    def test_a_pieces_key_and_record_are_masked_again(self, claimed: ClaimedTask, package: Package) -> None:
+        sent = CrossingOutcome("1#0", "applied", key=f"1 {TOKEN}", record={"note": f"for {TOKEN}"})
+
+        ending = run_deliver(ScriptedHost(outcomes(sent, skipped=("2",))), claimed, package.request(), BLOCK)
+
+        assert ending.pieces == (SentPiece("1#0", "upsert", "1 ****", {"note": "for ****"}),)
+
+    def test_a_source_change_the_route_skipped_needs_no_outcome(self, claimed: ClaimedTask, package: Package) -> None:
+        host = ScriptedHost(outcomes(BOTH[0], skipped=("2",)))
+
+        ending = run_deliver(host, claimed, package.request(), BLOCK)
+
+        assert (ending.outcome, list(ending.outcomes)) == ("done", ["1#0"])
 
     def test_a_lasting_end_keeps_its_reason_masked(self, claimed: ClaimedTask, package: Package) -> None:
         host = ScriptedHost(({"type": "end", "outcome": "lasting", "reason": f"refused {TOKEN}"}, b""))
@@ -292,3 +344,71 @@ def test_the_cap_on_a_packages_log_lines_counts_across_a_tasks_blocks(
 
     assert f"task {claimed.id} logged more than 2 lines; the rest are dropped" in caplog.text
     assert caplog.text.count("fcon.flow.warehouse: writing") == 2
+
+
+# -- lookups (route-transforms, decision 4) ----------------------------------------------------------
+
+ADDS_NAME = """
+from dataclasses import replace
+
+@flow.route("warehouse").transform
+def add_name(change, ctx):
+    if change.op == "delete":
+        return change
+    customer = ctx.lookup("customers").get("c1")
+    return replace(change, record={**change.record, "customer": customer["name"]})
+"""
+LOOKUP: tuple[dict[str, object], bytes] = ({"type": "lookup", "dataset": "customers", "keys": ["c1"]}, b"")
+
+
+class Customers:
+    """The lookups a test's supervisor serves: one customer, of that name."""
+
+    def __init__(self, name: str = "Ada") -> None:
+        self.name = name
+
+    def records(self, dataset: str, keys: Sequence[str]) -> Mapping[str, Mapping[str, object]]:
+        return {"c1": {"id": "c1", "name": self.name}} if "c1" in keys else {}
+
+
+class NoCustomers:
+    """The lookups of a package that has no dataset "customers"."""
+
+    def records(self, dataset: str, keys: Sequence[str]) -> Mapping[str, Mapping[str, object]]:
+        raise LookupFailedError(f"no dataset {dataset} to look up")
+
+
+class TestLookups:
+    def test_a_route_transforms_lookup_is_answered_by_the_supervisor(
+        self, host: HostProcess, package: Package, claimed: ClaimedTask
+    ) -> None:
+        package.write(adding=ADDS_NAME)
+
+        ending = run_deliver(host, claimed, package.request(), BLOCK, lookups=Customers())
+
+        assert [piece.record for piece in ending.pieces if piece.op == "upsert"] == [{"order_id": 1, "customer": "Ada"}]
+
+    def test_a_lookup_that_cannot_be_answered_is_refused_naming_why(
+        self, claimed: ClaimedTask, package: Package
+    ) -> None:
+        host = ScriptedHost(LOOKUP, outcomes(*BOTH))
+
+        run_deliver(host, claimed, package.request(), BLOCK, lookups=NoCustomers())
+
+        refused = [frame for frame in host.told() if frame.type == "lookup_failed"]
+        assert [frame.header.get("reason") for frame in refused] == ["no dataset customers to look up"]
+
+    def test_a_lookups_answer_over_the_block_cap_ends_the_block_lasting(
+        self, claimed: ClaimedTask, package: Package
+    ) -> None:
+        host = ScriptedHost(LOOKUP)
+
+        long_named = Customers("A" * 10_000)
+
+        ending = run_deliver(host, claimed, package.request(block_cap=8_000), BLOCK, lookups=long_named)
+
+        assert (ending.outcome, ending.reason, host.stopped_for) == (
+            "lasting",
+            "the answer to a lookup of customers is over the block cap of 8000 bytes",
+            "protocol",
+        )

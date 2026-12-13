@@ -11,7 +11,9 @@ from uuid import UUID
 
 from fcon_sdk.core.keys import record_key
 from fcon_sdk.core.partitions import business_name
+from fcon_server.data import lookups
 from fcon_server.data.blocks import BlockRecord, decode_records
+from fcon_server.data.lookups import LookedUp
 from fcon_server.data.partitions import Partition
 from fcon_server.data.versions import Counts, Dataset, VersionKind, VersionState
 from fcon_server.store.context import Context
@@ -22,7 +24,7 @@ type Change = Literal["added", "changed", "deleted"]
 
 @dataclass(frozen=True)
 class VersionShown:
-    """One stored version of a slice: its number, commit, kind, state and counts."""
+    """One stored version of a slice: its number, commit, kind, state and counts, and what its read looked up."""
 
     id: UUID
     number: int
@@ -30,6 +32,7 @@ class VersionShown:
     kind: VersionKind
     state: VersionState
     counts: Counts
+    lookups: list[LookedUp] = field(default_factory=list[LookedUp])
 
 
 @dataclass(frozen=True)
@@ -67,6 +70,7 @@ class _VersionRow:
 
     id: UUID
     partition_id: UUID
+    read_id: UUID
     number: int
     commit_number: int
     kind: VersionKind
@@ -84,7 +88,8 @@ _PARTITIONS = """
     ORDER BY starts_at NULLS FIRST, values_key
 """
 _VERSIONS = """
-    SELECT id, partition_id, number, commit_number, kind, state, records_read, added, changed, deleted, unchanged
+    SELECT id, partition_id, read_id, number, commit_number, kind, state, records_read, added, changed, deleted,
+        unchanged
     FROM fcon.version
     WHERE tenant_id = %(tenant_id)s AND dataset_id = %(dataset_id)s AND state IN ('sealed', 'lost', 'expired')
     ORDER BY number
@@ -97,14 +102,20 @@ def _name(dataset: Dataset, partition: Partition) -> str:
 
 
 def slices_with_versions(store: Store, context: Context, dataset: Dataset) -> list[SliceShown]:
-    """Every slice of the dataset, in time order, each with its stored versions; an open read is none."""
+    """Every slice of the dataset, in time order, each with its stored versions; an open read is none.
+
+    A version shows what its read's transforms looked up, pinned at the read's first lookup of each
+    dataset (route-transforms, decision 4).
+    """
     with store.transaction(context) as tx:
         found = tx.fetch_all(Partition, _PARTITIONS, {"dataset_id": dataset.id})
         rows = tx.fetch_all(_VersionRow, _VERSIONS, {"dataset_id": dataset.id})
+        pins = lookups.looked_up(tx, "read_id", list({row.read_id for row in rows}))
     slices = {partition.id: SliceShown(_name(dataset, partition), partition.id) for partition in found}
     for row in rows:
         counts = Counts(row.records_read, row.added, row.changed, row.deleted, row.unchanged)
-        shown = VersionShown(row.id, row.number, row.commit_number, row.kind, row.state, counts)
+        looked_up = pins.get(row.read_id, [])
+        shown = VersionShown(row.id, row.number, row.commit_number, row.kind, row.state, counts, looked_up)
         slices[row.partition_id].versions.append(shown)
     return list(slices.values())
 

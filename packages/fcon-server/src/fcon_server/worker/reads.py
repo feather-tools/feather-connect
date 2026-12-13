@@ -5,21 +5,22 @@ From it come the dataset's definition at the task's package version and the slic
 `Full()` read is a complete read of the slice; any other a changes-only read from the slice's
 position. #53's session (`fcon_server.hosting.session.run_read`) hands the read to the host,
 checks each block again and writes it fenced by the task's token, so a worker that lost its
-claim writes nothing. Here its ending becomes the engine's: done with the read's counts on the
+claim writes nothing; its transforms' lookups are pinned per read, under the task's id, which
+every attempt shares (route-transforms, decision 4). Here its ending becomes the engine's: done with the read's counts on the
 task; else the read cleaned up, then the task tried again, failed, cancelled, its crash counted,
 or, when its lease was lost or the worker stopped it, left for the sweeper.
 """
 
 import logging
 import threading
-from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import cast
 from uuid import UUID
 
-from fcon_sdk.boundary.frames import ProtocolError
 from fcon_sdk.core.partitions import Values
 from fcon_sdk.values import Partition
+from fcon_server.data import lookups
+from fcon_server.data.lookups import PinnedLookups
 from fcon_server.data.reading import Read, clean_up_in, start_read
 from fcon_server.data.versions import Dataset, ReadInProgressError
 from fcon_server.engine.attempts import (
@@ -48,14 +49,6 @@ log = logging.getLogger("fcon.worker")
 OVER_TIME = "over its time limit"
 CRASHED = "its package crashed"
 INCOMPLETE = "its package said a complete read was done before its last block"
-
-
-class NoLookups:
-    """Lookups as this build answers them: not at all. Pinned, snapshot-backed lookups are build 6's."""
-
-    def records(self, dataset: str, keys: Sequence[str]) -> Mapping[str, Mapping[str, object]]:
-        """Refuses the lookup, which ends the read with a lasting error (the host broke no rule, but nothing can answer)."""
-        raise ProtocolError(f"looking up {dataset} is not built yet")
 
 
 @dataclass(frozen=True)
@@ -253,7 +246,7 @@ def run_read(store: Store, context: Context, task: RunningTask, host: Host, code
             read,
             _request(code, partition, complete),
             DatasetChecks(),
-            NoLookups(),
+            PinnedLookups(store, context, partition.package, lookups.of_read(task.claimed.id)),
         )
     except BaseException:
         host.stop("protocol")  # it waits for an answer to a block that was not written
