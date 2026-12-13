@@ -2,7 +2,8 @@
 
 Each refusal says what is wrong and what to do, naming the connection and the setting or secret,
 never a secret's value. `ConnectionRefusedError` is their common base: the changes audit and log
-each one, and the command line prints it through the error helper.
+each one, and the command line prints it through the error helper. A test that cannot run
+(`NotUsedByPackageError`, `NoTestError`) changes nothing, so it is not audited.
 """
 
 from collections.abc import Iterable
@@ -89,4 +90,22 @@ class ChangedSinceReadError(ConnectionRefusedError):
     def __init__(self, connection: str, name: str) -> None:
         super().__init__(
             f"the {name} of {connection} was changed by someone else since it was read: show it again, then retry"
+        )
+
+
+class NotUsedByPackageError(ConnectionRefusedError):
+    """No dataset or route of the package version tested uses the connection (decision 6)."""
+
+    def __init__(self, connection: str, package: str, version: str) -> None:
+        super().__init__(
+            f"no dataset or route of {package} {version} uses {connection}: give the folder of a package that does"
+        )
+
+
+class NoTestError(ConnectionRefusedError):
+    """No connector of the package that uses the connection has a `test` (decision 6)."""
+
+    def __init__(self, connection: str) -> None:
+        super().__init__(
+            f"no connector of the package that uses {connection} has a test: give its source or destination a test method"
         )
