@@ -1,24 +1,24 @@
 ## 1. First-time setup: only what this change adds to `acceptance-tests/`
 
-- [ ] 1.1 A fixture package whose dataset `shop-flows.prices` reads through the connection `erp-prices` (settings: a base address with a code default, a client id without one, a batch size, the secret `erp-api-key`), whose connector's `test` accepts one key and refuses others ("the ERP refused the key"), and whose read logs the key and records whether it got the accepted key and which base address; the stack gives the server and worker `FCON_ENCRYPTION_KEY`; a page object for `fcon connections` (list, show, set, clear, set-secret through standard input, test) and for the audit log and the database scan
+- [x] 1.1 A fixture package whose dataset `shop-flows.prices` reads through the connection `erp-prices` (settings: a base address with a code default, a client id without one, a batch size, the secret `erp-api-key`), whose connector's `test` accepts one key and refuses others ("the ERP refused the key"), and whose read logs the key and records whether it got the accepted key and which base address; the stack gives the server and worker `FCON_ENCRYPTION_KEY`; a page object for `fcon connections` (list, show, set, clear, set-secret through standard input, test) and for the audit log and the database scan
 
 ## 2. Step definitions: one task per scenario; each fails for the right reason, then passes, then commit
 
-- [ ] 2.1 connections "The list shows a connection with a secret not set yet"
-- [ ] 2.2 connections "The code's base address is in force and the client id is not set"
-- [ ] 2.3 connections "The operator's base address is in force"
-- [ ] 2.4 connections "Clearing the operator's base address brings back the code's"
-- [ ] 2.5 connections "A batch size in words is refused"
-- [ ] 2.6 connections "The API key shows as set, never its value"
-- [ ] 2.7 connections "Replacing the API key shows the new change"
-- [ ] 2.8 connections "The database never holds the API key in plain"
-- [ ] 2.9 connections "Without the key a secret is refused"
-- [ ] 2.10 connections "The audit log has the change with its reason"
-- [ ] 2.11 connections "A change without a reason is refused"
-- [ ] 2.12 connections "The second of two operators is refused"
-- [ ] 2.13 connections "A test with the right key works"
-- [ ] 2.14 connections "A test with a wrong key says why it failed"
-- [ ] 2.15 connections "A read uses the operator's base address and the API key, masked in its log"
+- [x] 2.1 connections "The list shows a connection with a secret not set yet"
+- [x] 2.2 connections "The code's base address is in force and the client id is not set"
+- [x] 2.3 connections "The operator's base address is in force"
+- [x] 2.4 connections "Clearing the operator's base address brings back the code's"
+- [x] 2.5 connections "A batch size in words is refused"
+- [x] 2.6 connections "The API key shows as set, never its value"
+- [x] 2.7 connections "Replacing the API key shows the new change"
+- [x] 2.8 connections "The database never holds the API key in plain"
+- [x] 2.9 connections "Without the key a secret is refused"
+- [x] 2.10 connections "The audit log has the change with its reason"
+- [x] 2.11 connections "A change without a reason is refused"
+- [x] 2.12 connections "The second of two operators is refused"
+- [x] 2.13 connections "A test with the right key works"
+- [x] 2.14 connections "A test with a wrong key says why it failed"
+- [x] 2.15 connections "A read uses the operator's base address and the API key, masked in its log"
 
 ## 3. What no scenario drives: each arrives with the inner test that needs it
 
@@ -30,5 +30,5 @@
 - [x] 3.6 The worker (decision 7): read and deliver requests carry only their connector's connection's values and secrets; no key or another key leaves the secret out with a warning
 - [x] 3.7 The command line (decision 9): `fcon connections` commands, `FCON_ENCRYPTION_KEY` read for commands and workers, `set-secret` from a terminal or standard input, never an argument; problems through the error helper
 - [x] 3.8 Logs, tested: one `fcon.connections` line per change, refusal and test, never a secret's value
-- [ ] 3.9 Deployment and docs: `deploy/compose.yaml`, `deploy/.env.example`, `docs/deploy.md`, `scripts/worktree_env.py`, `docs/architecture.md`, `docs/runbook.md`, `docs/requirements.md` § 7 rows of #105 (convention 18)
+- [x] 3.9 Deployment and docs: `deploy/compose.yaml`, `deploy/.env.example`, `docs/deploy.md`, `scripts/worktree_env.py`, `docs/architecture.md`, `docs/runbook.md`, `docs/requirements.md` § 7 rows of #105 (convention 18)
 - [ ] 3.10 `openspec validate connection-secrets --type change --strict` before archive
