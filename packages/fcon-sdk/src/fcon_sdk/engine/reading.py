@@ -142,8 +142,8 @@ def _own_keys(store: Store, dataset: Dataset, records: Sequence[Record]) -> tupl
     for record in records:
         key = record_key(record, dataset.key_field)
         old = state.get(key)
-        held = json.loads(old.partition_key)[table.field] if old is not None and old.present else None
-        held = held if held in rows else None  # a row no longer in the table holds nothing
+        held = json.loads(old.partition_key).get(table.field) if old is not None and old.present else None
+        held = held if held in rows else None  # a row no longer in the table, or a slice before it, holds nothing
         holder = holders.setdefault(key, held if held is not None else record[table.field])
         if holder == record[table.field]:
             kept.append(record)

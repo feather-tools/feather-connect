@@ -66,7 +66,8 @@ other row's (the read looks every key up anyway); the seal refuses it again unde
 lock, for two stores read at once before either sealed; seals of a table's dataset take one more
 lock, on the dataset, before their slices', so they run one at a time and two stores sealing one
 new key can't both find it new. A key counts as another store's only while that store's row is
-still in the table: a key of a removed or renamed row moves to the store that reads it, as before.
+still in the table: a key of a removed or renamed row moves to the store that reads it, as before. So
+does a key stored before the dataset was read from a table, in a slice with no row (`{}`, a day).
 A refused record is not counted as read (a version's records read stay added, changed and
 unchanged); the version counts it apart (`records_refused`, one new column with a default), so a
 complete read that kept nothing because other stores hold every key it read is refused as empty,

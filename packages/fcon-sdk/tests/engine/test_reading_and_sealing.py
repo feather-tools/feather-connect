@@ -312,3 +312,13 @@ def test_a_key_held_by_a_row_no_longer_in_the_table_moves_to_the_row_that_reads_
     result = engine.run(fc.Flow("orders-sync", orders, to=[MemoryDestination("dw")]))
 
     assert (_sent(result), result.by_route_set_aside["dw"]) == ([("upsert", "1001")], [])
+
+
+def test_a_key_stored_before_the_dataset_was_read_from_a_table_moves_to_the_row_that_reads_it() -> None:
+    engine = MemoryEngine(ControlledClock())
+    whole = fc.Dataset("orders", source=MemorySource([_order(1001)], key="order_id"), key="order_id", change=fc.Full())
+    engine.run(fc.Flow("orders-sync", whole, to=[MemoryDestination("dw")]))  # stored in the slice {}
+
+    result = engine.run(_two_stores_with([_order(1001, updated_at=2)], []))
+
+    assert (_sent(result), result.by_route_set_aside["dw"]) == ([("upsert", "1001")], [])

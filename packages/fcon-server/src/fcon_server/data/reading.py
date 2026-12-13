@@ -244,7 +244,8 @@ class Read:
         }
         if not moved:
             return rows, partition_ids, []
-        holders = {each.id: each.values[cast(str, field)] for each in partitions(tx, list(set(moved.values())))}
+        # a slice stored before the dataset was read from a table has no row, so holds nothing
+        holders = {each.id: each.values.get(cast(str, field)) for each in partitions(tx, list(set(moved.values())))}
         held = {
             key: holders[partition] for key, partition in moved.items() if holders[partition] in self._dataset.row_names
         }

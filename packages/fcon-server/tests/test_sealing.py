@@ -697,3 +697,15 @@ def test_a_record_refused_as_another_stores_is_not_counted_as_read(store: Store,
     (result,) = read.seal()
 
     assert (result.counts.records_read, result.counts.added) == (1, 1)
+
+
+def test_a_key_stored_before_the_dataset_was_read_from_a_table_moves_to_the_store_that_reads_it(
+    store: Store, tenant: Context
+):
+    dataset = stores()
+    read_once(store, tenant, replace(dataset, scheme=Scheme(()), row_field=None), [a_sale("store-01")], [{}])
+    read = start_read(store, tenant, dataset, [{"store": "store-02"}])
+
+    refused = read.add_block([a_sale("store-02", "20.00")])
+
+    assert (refused, read.seal()[0].counts.changed) == ([], 1)
