@@ -1,8 +1,8 @@
 # 0035. The scheduler's leader: a session lock, a term row that belongs to no tenant, and a scan of scheduled flows
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-08
-- Decision-makers: the project owner
+- Decision-makers: the project owner (accepted 13-Dec-2026)
 - Decided in: issue #44, design decisions 1, 2 and 4
 
 ## Context and Problem Statement
