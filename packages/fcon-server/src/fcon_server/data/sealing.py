@@ -243,14 +243,13 @@ def _stored(sealing: _Sealing, results: Sequence[SliceResult]) -> list[Sealed]:
 def _refuse_empty(sealing: _Sealing) -> None:
     """Refuses a complete read that kept nothing for a slice, unless the dataset allows it (R3.9).
 
-    A complete read writes a keys block for whatever it keeps; one with none kept nothing, either
-    because it read nothing or because other stores hold every key it read (#94).
+    It says so when the read refused records, other stores of the dataset's table holding every key it read (#94).
     """
     if sealing.dataset.allows_empty:
         return
     for version in sealing.versions:
-        if version.kind == "complete" and version.block_count == 0:
-            raise EmptySliceError(sealing.name(version), held_elsewhere=version.records_read > 0)
+        if version.kind == "complete" and version.records_read == 0:
+            raise EmptySliceError(sealing.name(version), held_elsewhere=version.records_refused > 0)
 
 
 _CANDIDATES = """

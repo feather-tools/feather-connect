@@ -682,7 +682,18 @@ def test_a_complete_read_whose_every_record_another_store_holds_says_so_when_ref
         read.seal()
 
     assert str(refused.value) == (
-        'the read of the slice "Store store-02" kept no records: every key it read is another '
+        'the read kept no records for the slice "Store store-02": every key it read is another '
         "store's,"
         " and it would empty the slice"
     )
+
+
+def test_a_record_refused_as_another_stores_is_not_counted_as_read(store: Store, tenant: Context):
+    dataset = stores()
+    read_once(store, tenant, dataset, [a_sale("store-01")], [{"store": "store-01"}])
+    read = start_read(store, tenant, dataset, [{"store": "store-02"}])
+    read.add_block([a_sale("store-02", "20.00"), a_sale("store-02", order_id=1002)])
+
+    (result,) = read.seal()
+
+    assert (result.counts.records_read, result.counts.added) == (1, 1)

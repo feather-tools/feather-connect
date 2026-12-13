@@ -20,6 +20,7 @@ import pytest
 from fcon_server.data.partitions import ensure_partition, parse_scheme
 from fcon_server.data.reading import start_read
 from fcon_server.data.sealing import lock_partitions
+from fcon_server.data.versions import EmptySliceError
 from fcon_server.engine.attempts import finish
 from fcon_server.engine.claims import ClaimedTask, claim
 from fcon_server.engine.errors import LeaseLostError
@@ -29,6 +30,7 @@ from fcon_server.engine.tasks import NewTask, add_task
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
 from fcon_server.store.transaction import Store
+from fcon_server.worker import seals
 from fcon_server.worker.definitions import dataset_of, partition_of
 from fcon_server.worker.hosts import HostedCode
 from fcon_server.worker.reads import RunningTask
@@ -164,6 +166,26 @@ def test_an_empty_read_is_cleaned_up_and_fails_the_seal_and_its_run(store: Store
         Attempt("failed", f'the read of {package}.orders returned no records for the slice "All" and would empty it')
     ]
     assert state(store, tenant, _RUN, work.seal.run_id) == ["failed"]
+
+
+def test_a_read_whose_keys_other_stores_hold_fails_the_seal_saying_so(
+    store: Store, tenant: Context, package: str, monkeypatch: pytest.MonkeyPatch
+):
+    work = sealing(store, tenant, package)
+
+    def all_held_elsewhere(*_: object) -> None:
+        raise EmptySliceError("Store store-02", held_elsewhere=True)
+
+    monkeypatch.setattr(seals, "_seal", all_held_elsewhere)  # a table's read, as the seal finds it
+    sealed(store, tenant, work.seal)
+
+    assert attempts_of(store, tenant, work.seal) == [
+        Attempt(
+            "failed",
+            f'the read of {package}.orders kept no records for the slice "Store store-02": every key it read is'
+            " another store's, and it would empty the slice",
+        )
+    ]
 
 
 @contextmanager

@@ -98,6 +98,7 @@ class _SliceOfBlock:
     version: VersionRow
     records_read: int = 0
     unchanged: int = 0
+    refused: int = 0
     candidates: list[BlockRecord] = field(default_factory=list[BlockRecord])
     keys: list[tuple[str, bytes]] = field(default_factory=list[tuple[str, bytes]])
     blocks: list[NewBlock] = field(default_factory=list[NewBlock])
@@ -217,7 +218,7 @@ class Read:
             every_slice = list(partition_ids)
             rows, partition_ids, refused = self._own_keys(tx, rows, partition_ids, states)
             for partition_id in (Counter(every_slice) - Counter(partition_ids)).elements():
-                slices[partition_id].records_read += 1  # read, and refused: counted, never kept
+                slices[partition_id].refused += 1  # read, and refused: never kept, nor counted as read
             new_candidates = self._sort(rows, partition_ids, slices, states)
             for part in slices.values():
                 part.blocks = self._new_blocks(part)
@@ -407,6 +408,7 @@ class Read:
             values: dict[str, object] = {
                 "records_read": version.records_read + part.records_read,
                 "unchanged": version.unchanged + part.unchanged,
+                "records_refused": version.records_refused + part.refused,
                 "block_count": version.block_count + len(part.blocks),
                 "lease_expires_at": lease,
             }

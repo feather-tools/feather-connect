@@ -544,8 +544,18 @@ def slice_read_already(slice_name: str, version_id: object) -> Problem:
     )
 
 
-def slice_would_be_emptied(slice_name: str) -> Problem:
-    """The problem when a complete read returned nothing for a slice that may not be emptied (R3.9)."""
+def slice_would_be_emptied(slice_name: str, *, held_elsewhere: bool = False) -> Problem:
+    """The problem when a complete read kept nothing for a slice that may not be emptied (R3.9).
+
+    `held_elsewhere`: it read records, and other stores of the dataset's table hold every key (#94).
+    """
+    if held_elsewhere:
+        return Problem(
+            Level.ERROR,
+            f'the read kept no records for the slice "{slice_name}": every key it read is another store\'s,'
+            " which would empty it; nothing was stored.",
+            ("Make keys unique per store, e.g. a key field that includes the store.",),
+        )
     return Problem(
         Level.ERROR,
         f'the read returned no records for the slice "{slice_name}", which would empty it; nothing was stored.',

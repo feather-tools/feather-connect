@@ -83,12 +83,13 @@ class VersionRow:
     read_cursor: object
     position: object
     block_count: int
+    records_refused: int
     row_version: int
 
 
 VERSION_COLUMNS = """
     id, partition_id, read_id, kind, state, number, commit_number, records_read, added, changed, deleted,
-    unchanged, read_cursor, position, block_count, row_version
+    unchanged, read_cursor, position, block_count, records_refused, row_version
 """
 
 
@@ -120,17 +121,19 @@ class EmptySliceError(Exception):
     """A complete read returned nothing for a slice of a dataset that does not allow an empty one (R3.9).
 
     `held_elsewhere`: it read records, and other stores of the dataset's table hold every key (#94).
+    `reason` is the message without its subject, "the read", for a caller naming the dataset.
     """
 
     def __init__(self, slice_name: str, *, held_elsewhere: bool = False) -> None:
-        message = (
-            f'the read of the slice "{slice_name}" kept no records: every key it read is another store\'s,'
+        self.reason = (
+            f'kept no records for the slice "{slice_name}": every key it read is another store\'s,'
             " and it would empty the slice"
             if held_elsewhere
-            else f'the read returned no records for the slice "{slice_name}" and would empty it'
+            else f'returned no records for the slice "{slice_name}" and would empty it'
         )
-        super().__init__(message)
+        super().__init__(f"the read {self.reason}")
         self.slice_name = slice_name
+        self.held_elsewhere = held_elsewhere
 
 
 def move_state(tx: Transaction, version: VersionRow, to: VersionState, values: Mapping[str, object]) -> int:
