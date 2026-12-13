@@ -10,7 +10,6 @@ from fcon_sdk.core.fingerprints import canonical_json, record_fingerprint
 from fcon_sdk.core.keys import block_key, change_id, idem_key, key_of, record_key
 from fcon_sdk.core.order import last_copies, may_start
 from fcon_sdk.core.partitions import Field, Scheme, partition_of
-from fcon_sdk.core.pieces import piece_deletes
 from fcon_sdk.core.sending import find_before_write, is_maybe_sent, outcomes_or_retry
 
 
@@ -115,23 +114,6 @@ def test_a_version_starts_only_when_every_earlier_one_is_done_on_its_route():
     assert may_start([])
     assert not may_start(["applied", "failed"])
     assert not may_start(["held"])
-
-
-# -- split pieces ----------------------------------------------------------------------------------
-
-
-def test_a_piece_that_disappeared_gets_a_delete():
-    stored = {"1001#0": "crm-1", "1001#1": "crm-2", "1001#2": "crm-3"}
-
-    assert piece_deletes(stored, ["1001#0", "1001#2"]) == ["1001#1"]
-
-
-def test_a_deleted_key_gets_one_delete_per_stored_piece():
-    assert piece_deletes({"1001#0": "crm-1", "1001#1": None}, None) == ["1001#0", "1001#1"]
-
-
-def test_a_key_never_sent_gets_no_delete():
-    assert piece_deletes({}, None) == []
 
 
 # -- maybe sent and find() -------------------------------------------------------------------------

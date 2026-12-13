@@ -578,7 +578,7 @@ _PIECES = """
 
 
 def stored_pieces(tx: Transaction, route_id: UUID, key: str) -> dict[str, str | None]:
-    """The pieces of the key the route holds, not deleted, each `change_id` with its destination id (`fcon_sdk.core.pieces`)."""
+    """The pieces of the key the route holds, not deleted, each `change_id` with its destination id (`fcon_sdk.core.route_pieces`)."""
     return {
         piece.change_id: piece.destination_id
         for piece in tx.fetch_all(_Piece, _PIECES, {"route_id": route_id, "key": key})

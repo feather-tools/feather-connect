@@ -17,7 +17,7 @@ from fcon_sdk.errors import FlowCodeError
 from fcon_sdk.partitioning import ByDay, ByKeyHash, ByMonth, ByValue
 from fcon_sdk.reading import Declarations, import_declarations, read_declarations
 from fcon_sdk.settings import Layer, Resolved, Secret, Settings
-from fcon_sdk.values import Deleted, Partition, Position, Skip, SkipType
+from fcon_sdk.values import Delete, Deleted, Partition, Position, Skip, SkipType
 
 __all__ = [
     "CONTRACT",
@@ -33,6 +33,7 @@ __all__ = [
     "Cursor",
     "Dataset",
     "Declarations",
+    "Delete",
     "Deleted",
     "Destination",
     "Events",

@@ -277,16 +277,13 @@ def _run_then_delete_1001(transform: Transform) -> RunResult:
     return engine.run(flow, sources={"orders": source})
 
 
-def test_a_piece_the_record_no_longer_makes_is_deleted() -> None:
+def test_a_piece_the_record_no_longer_makes_is_kept() -> None:
     source = _source()
     engine = MemoryEngine(ControlledClock())
     engine.run(_routes_with(_two_lines), sources={"orders": source})
     source.put(_order(1001, updated_at=2))
     result = engine.run(_routes_with(_in_cents), sources={"orders": source})
-    assert [(each.op, each.change_id) for each in result.received("crm")] == [
-        ("upsert", "1001#0"),
-        ("delete", "1001#1"),
-    ]
+    assert [(each.op, each.change_id) for each in result.received("crm")] == [("upsert", "1001#0")]
 
 
 def test_a_delete_reaches_a_routes_transform_with_the_keys_last_content() -> None:
@@ -331,7 +328,7 @@ def _first_lines_only(table: Any, ctx: fc.Context) -> Any:
     return table.filter(pc.equal(table["line"], 1))
 
 
-def test_a_piece_a_table_transform_no_longer_makes_is_deleted() -> None:
+def test_a_piece_a_table_transform_no_longer_makes_is_kept() -> None:
     source = _source()
     engine = MemoryEngine(ControlledClock())
     engine.run(_routes_with(_two_lines), sources={"orders": source})
@@ -339,10 +336,7 @@ def test_a_piece_a_table_transform_no_longer_makes_is_deleted() -> None:
     flow = _routes_with(_two_lines)
     flow.route("crm").transform_table(_first_lines_only)
     result = engine.run(flow, sources={"orders": source})
-    assert [(each.op, each.change_id) for each in result.received("crm")] == [
-        ("upsert", "1001#0"),
-        ("delete", "1001#1"),
-    ]
+    assert [(each.op, each.change_id) for each in result.received("crm")] == [("upsert", "1001#0")]
 
 
 # -- lookups (spec route-transforms, design decision 5) ---------------------------------------------

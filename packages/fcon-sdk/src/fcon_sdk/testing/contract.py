@@ -35,7 +35,7 @@ from fcon_sdk.testing.memory import (
     RecordingDestination,
     SearchFirstDestination,
 )
-from fcon_sdk.values import Partition, Position, Skip, SkipType
+from fcon_sdk.values import Delete, Partition, Position, Skip, SkipType
 
 
 class Engine(Protocol):
@@ -399,15 +399,34 @@ def a_route_transform_splits_a_record(make: EngineFactory) -> None:
     )
 
 
-def a_piece_that_disappears_is_deleted(make: EngineFactory) -> None:
-    """A piece the record no longer makes is deleted, under its stored change id."""
+def a_piece_that_disappears_is_kept(make: EngineFactory) -> None:
+    """A piece the record no longer makes gets no delete and stays; a later source delete still deletes it."""
     source, dw = _source(_lines(1001, 2)), MemoryDestination("dw")
     flow, engine = _split_flow(source), make(ControlledClock())
     engine.run(flow, destinations={"dw": dw})
     source.put(_lines(1001, 1, updated_at=2))
     result = engine.run(flow, destinations={"dw": dw})
-    _expect("what dw took the second time", _pieces_sent(result), [("upsert", "1001#0"), ("delete", "1001#1")])
-    _expect("orders at dw", sorted(dw.records), ["1001#0"])
+    _expect("what dw took the second time", _pieces_sent(result), [("upsert", "1001#0")])
+    _expect("orders at dw", sorted(dw.records), ["1001#0", "1001#1"])
+    source.delete("1001")
+    result = engine.run(flow, destinations={"dw": dw})
+    _expect("what dw took after the delete", _pieces_sent(result), [("delete", "1001#0"), ("delete", "1001#1")])
+
+
+def _per_line_deleting_cancelled(change: Change, ctx: Context) -> object:
+    """`_per_line`, deleting a cancelled order at the destination with `Delete()`."""
+    return Delete() if (change.record or {}).get("cancelled") else _per_line(change, ctx)
+
+
+def a_transforms_delete_deletes_every_piece(make: EngineFactory) -> None:
+    """A route transform's `Delete()` for a record sent in pieces is one delete per stored piece."""
+    source, dw = _source(_lines(1001, 2)), MemoryDestination("dw")
+    flow, engine = _split_flow(source, _per_line_deleting_cancelled), make(ControlledClock())
+    engine.run(flow, destinations={"dw": dw})
+    source.put({**_lines(1001, 2, updated_at=2), "cancelled": True})
+    result = engine.run(flow, destinations={"dw": dw})
+    _expect("what dw took", _pieces_sent(result), [("delete", "1001#0"), ("delete", "1001#1")])
+    _expect("orders at dw", sorted(dw.records), [])
 
 
 def a_delete_of_a_split_key_deletes_every_piece(make: EngineFactory) -> None:
@@ -453,7 +472,8 @@ CONTRACT_SCENARIOS: tuple[Callable[[EngineFactory], None], ...] = (
     three_crashes_fail_the_delivery,
     the_read_resumes_after_a_crash,
     a_route_transform_splits_a_record,
-    a_piece_that_disappears_is_deleted,
+    a_piece_that_disappears_is_kept,
+    a_transforms_delete_deletes_every_piece,
     a_delete_of_a_split_key_deletes_every_piece,
     a_skipped_delete_sends_nothing,
 )

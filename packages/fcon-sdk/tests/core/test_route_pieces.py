@@ -50,6 +50,14 @@ def oops(change: fc.Change, ctx: fc.Context) -> object:
     return "oops"
 
 
+def delete_it(change: fc.Change, ctx: fc.Context) -> object:
+    return fc.Delete()
+
+
+def delete_the_ink_line(change: fc.Change, ctx: fc.Context) -> object:
+    return fc.Delete() if (change.record or {}).get("item") == "ink" else change
+
+
 def test_a_route_without_transforms_sends_the_change_itself(ctx: fc.Context):
     assert route_pieces(order(), [], ctx, BLOCK) == [order()]
 
@@ -82,22 +90,47 @@ def test_a_list_for_a_delete_is_refused(ctx: fc.Context):
 
 def test_a_value_that_is_not_a_change_is_refused(ctx: fc.Context):
     with pytest.raises(
-        TypeError, match="1001: a route transform returned 'oops', not a change, a list of changes or Skip"
+        TypeError, match="1001: a route transform returned 'oops', not a change, a list of changes, Skip or Delete()"
     ):
         route_pieces(order(), [oops], ctx, BLOCK)
 
 
-def test_a_piece_the_record_no_longer_makes_gets_a_delete(ctx: fc.Context):
+def test_a_piece_the_record_no_longer_makes_is_kept(ctx: fc.Context):
     pieces = route_pieces(order(stored=STORED), [], ctx, BLOCK)
-    assert sent(pieces) == [
-        ("upsert", "1001#0", idem_key(BLOCK, "1001#0")),
-        ("delete", "1001#1", idem_key(BLOCK, "1001#1")),
-    ]
+    assert sent(pieces) == [("upsert", "1001#0", idem_key(BLOCK, "1001#0"))]
 
 
-def test_a_piece_delete_bypasses_the_transform(ctx: fc.Context):
-    pieces = route_pieces(order(stored=STORED), [to_cents], ctx, BLOCK)
-    assert [piece.record for piece in pieces if piece.op == "delete"] == [None]
+def test_a_record_sent_before_that_the_transform_skips_is_kept(ctx: fc.Context):
+    assert route_pieces(order(stored=STORED), [leave_out], ctx, BLOCK) == []
+
+
+def test_delete_deletes_every_stored_piece_with_no_record(ctx: fc.Context):
+    pieces = route_pieces(order(stored=STORED), [delete_it], ctx, BLOCK)
+    assert sent(pieces) == [("delete", piece, idem_key(BLOCK, piece)) for piece in STORED]
+    assert [piece.record for piece in pieces] == [None, None]
+
+
+def test_delete_of_a_record_never_sent_sends_nothing(ctx: fc.Context):
+    assert route_pieces(order(), [delete_it], ctx, BLOCK) == []
+
+
+def test_delete_for_a_delete_deletes_every_stored_piece(ctx: fc.Context):
+    pieces = route_pieces(order("delete", STORED), [delete_it], ctx, BLOCK)
+    assert sent(pieces) == [("delete", piece, idem_key(BLOCK, piece)) for piece in STORED]
+
+
+def test_the_transforms_after_a_delete_do_not_run(ctx: fc.Context):
+    assert len(route_pieces(order(stored=STORED), [delete_it, oops], ctx, BLOCK)) == len(STORED)
+
+
+def test_deleting_one_piece_while_keeping_another_is_refused(ctx: fc.Context):
+    with pytest.raises(TypeError, match="1001: a route transform returned Delete\\(\\) for one piece and kept another"):
+        route_pieces(order(stored=STORED), [one_line_per_item, delete_the_ink_line], ctx, BLOCK)
+
+
+def test_a_deleted_record_never_reaches_the_table_transforms(ctx: fc.Context):
+    shaping = RouteShaping([delete_it], [oops], "order_id")  # oops would fail if it ran
+    assert len(block_pieces([order(stored=STORED)], shaping, ctx, BLOCK)) == len(STORED)
 
 
 def test_a_delete_reaches_the_transform_with_the_keys_last_content(ctx: fc.Context):
@@ -121,18 +154,20 @@ def test_a_delete_the_transform_skips_skips_every_piece(ctx: fc.Context):
 # -- what is logged ---------------------------------------------------------------------------------
 
 
-def test_the_piece_deletes_of_a_block_are_counted_in_one_line(ctx: fc.Context, caplog: pytest.LogCaptureFixture):
-    other = replace(order(stored=STORED), key="1002", change_id="1002#0", dest_ids={"1002#0": "a", "1002#2": "b"})
+def test_the_pieces_a_blocks_transforms_delete_are_counted_in_one_line(
+    ctx: fc.Context, caplog: pytest.LogCaptureFixture
+):
+    other = replace(order(stored=STORED), key="1002", change_id="1002#0", dest_ids={"1002#0": "a"})
     caplog.set_level(logging.INFO, logger="fcon.test")
 
-    block_pieces([order(stored=STORED), other], RouteShaping([], [], "order_id"), ctx, BLOCK)
+    block_pieces([order(stored=STORED), other], RouteShaping([delete_it], [], "order_id"), ctx, BLOCK)
 
-    assert [record.getMessage() for record in caplog.records] == [f"block {BLOCK}: 2 pieces no longer made, deleted"]
+    assert [record.getMessage() for record in caplog.records] == [f"block {BLOCK}: 3 pieces deleted by Delete()"]
 
 
-def test_a_block_without_piece_deletes_logs_nothing(ctx: fc.Context, caplog: pytest.LogCaptureFixture):
+def test_a_block_without_a_transforms_delete_logs_nothing(ctx: fc.Context, caplog: pytest.LogCaptureFixture):
     caplog.set_level(logging.INFO, logger="fcon.test")
 
-    block_pieces([order("delete", STORED)], RouteShaping([], [], "order_id"), ctx, BLOCK)
+    block_pieces([order("delete", STORED), order(stored=STORED)], RouteShaping([], [], "order_id"), ctx, BLOCK)
 
     assert caplog.records == []
