@@ -6,6 +6,7 @@ still going. Cancel cancels a run at the row version the page read. Each needs a
 reason in a protected environment; each is audited. Every test has a tenant of its own.
 """
 
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from uuid import UUID
@@ -177,6 +178,28 @@ def test_run_now_while_a_run_of_the_flow_is_going_queues_behind_it(store: Store,
     [run_id] = run_now(store, operator(tenant), OPEN, flow.name)
 
     assert plans(store, tenant)[1] == Plan(run_id, "waiting", "predecessor", flow.version)
+
+
+def test_a_second_run_now_of_a_flow_waits_for_the_first_then_queues_behind_it(
+    store: Store, tenant: Context, flow: Flow
+):
+    """Two presses at once: the second decides only once the first committed, so it sees the first's run."""
+    started: list[UUID] = []
+    with store.transaction(tenant) as first:  # the first press, holding its lock on the flow until it commits
+        first.execute(
+            "SELECT id FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND id = %(id)s FOR UPDATE",
+            {"id": flow.id},
+        )
+        second = threading.Thread(target=lambda: started.extend(run_now(store, operator(tenant), OPEN, flow.name)))
+        second.start()
+        second.join(1.5)
+        assert second.is_alive(), "the second press decided while the first held the flow"
+        going = add_run(first, NewRun(flow.id, "hand", start_key="first"))
+        assert going is not None
+        add_task(first, NewTask("plan", flow.id, flow.version, run_id=going))
+    second.join(10)
+
+    assert plans(store, tenant)[1] == Plan(started[0], "waiting", "predecessor", flow.version)
 
 
 def test_run_now_of_a_flow_not_in_the_code_is_refused(store: Store, tenant: Context):

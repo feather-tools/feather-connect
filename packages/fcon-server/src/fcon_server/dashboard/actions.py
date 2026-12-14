@@ -5,7 +5,8 @@ engine's run by hand (`add_run`, `started_by = hand`, a start key of its own, au
 plan task at the flow's package version in the catalog, as the scheduler adds one. A flow over a
 table of slices (#94) gets a run per row, as a scheduled start does. A run of the flow (and
 slice) still queued or running is never cancelled or skipped for it: the new run's plan waits
-behind it, in the overlap queue. Cancel cancels a run at the row version the page read
+behind it, in the overlap queue. The flow's catalog row is locked first, for the transaction, so
+two presses at once decide one after the other and the second sees the first's run. Cancel cancels a run at the row version the page read
 (`cancel_run`). Each needs the operator's right, and a reason in a protected environment
 (`require_a_reason`), which its audit record keeps. Retry is `fcon_server.api.runs.retry`, the
 service `fcon retry` calls.
@@ -59,6 +60,10 @@ _FLOW = """
 """
 
 
+# Held until the transaction ends: two Run nows of one flow decide in turn (convention 13).
+_LOCK_FLOW = "SELECT id FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND id = %(id)s FOR UPDATE"
+
+
 @dataclass(frozen=True)
 class _Found:
     """A row a query found."""
@@ -99,6 +104,7 @@ def run_now(store: Store, caller: Caller, environment: Environment, flow: str) -
         raise NoSuchFlowError(flow)
     require_a_reason(store, caller, environment, (CATALOG_ENTRY, str(found.id)))
     with store.transaction(caller.context) as tx:
+        tx.execute(_LOCK_FLOW, {"id": found.id})
         return tuple(_start(tx, found, slice_) for slice_ in found.slices or [None])
 
 
