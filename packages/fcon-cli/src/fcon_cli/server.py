@@ -136,6 +136,7 @@ def run_server(settings: Settings) -> None:
             trusted_proxies=settings.trusted_proxies,
             on_untrusted_forwarding=lambda: log_problem(log, problems.untrusted_forwarding()),
             scheduler=True,  # every server takes its turn at scheduling: the leader lock picks one (#44)
+            encryption_key=settings.encryption_key,
         ),
         log_config=None,  # its lines go through the one logger
         proxy_headers=False,  # the app believes them from FCON_TRUSTED_PROXIES alone (fcon_server.proxies)

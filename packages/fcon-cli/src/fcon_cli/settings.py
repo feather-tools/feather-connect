@@ -51,6 +51,7 @@ class Settings:
     protected: bool = False
     first_admin: str | None = None
     trusted_proxies: TrustedProxies | None = None
+    encryption_key: EncryptionKey | None = field(default=None, repr=False)  # seals the secrets the pages set
 
 
 @dataclass(frozen=True)
@@ -211,6 +212,7 @@ def load_settings(
         protected=_protected(variables),
         first_admin=_first_admin(variables),
         trusted_proxies=_trusted_proxies(variables),
+        encryption_key=_encryption_key(variables),
     )
 
 

@@ -403,3 +403,11 @@ def test_a_worker_gets_the_key_for_secrets(tmp_path: Path):
     worker = load_worker_settings({"FCON_ENCRYPTION_KEY": ENCRYPTION_KEY}, tmp_path)
 
     assert worker.encryption_key is not None
+
+
+def test_the_server_gets_the_key_for_secrets(tmp_path: Path):
+    settings = load_settings({**BASE, "FCON_ENCRYPTION_KEY": ENCRYPTION_KEY}, tmp_path)
+
+    assert (
+        settings.encryption_key is not None and settings.encryption_key.key_id == EncryptionKey(ENCRYPTION_KEY).key_id
+    )
