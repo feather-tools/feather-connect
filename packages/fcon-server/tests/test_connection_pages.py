@@ -268,3 +268,12 @@ def test_no_field_hides_a_form_s_own_address(operator: TestClient) -> None:
 
     names = {str(field["name"]) for form in (shown, cleared) for field in form.select("form input")}
     assert "action" not in names  # a field named so hides `form.action` from a page's script
+
+
+def test_a_change_without_the_version_read_is_refused_and_changes_nothing(operator: TestClient) -> None:
+    post(operator, BASE_ADDRESS, change="set", value=TEST_ADDRESS, reason="first", version=0)
+
+    answer = post(operator, BASE_ADDRESS, change="set", value="https://other.example.test", reason="second")
+
+    assert answer.status_code == 422
+    assert row(page(operator, PAGE), "Settings", "base_address")[1] == TEST_ADDRESS

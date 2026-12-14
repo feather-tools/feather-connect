@@ -112,10 +112,10 @@ def router() -> APIRouter:
         request: Request,
         name: str,
         setting: str,
+        version: Annotated[int, Form()],
         change: Annotated[str, Form()] = views.SET_CHANGE,
         value: Annotated[str, Form()] = "",
         reason: Annotated[str, Form()] = "",
-        version: Annotated[int | None, Form()] = None,
     ) -> Response:
         """Sets the setting to the value typed, or clears the operator's value, at the version the page read."""
         target = Target(name, setting, version)
@@ -140,9 +140,9 @@ def router() -> APIRouter:
         request: Request,
         name: str,
         secret: str,
+        version: Annotated[int, Form()],
         value: Annotated[str, Form()] = "",
         reason: Annotated[str, Form()] = "",
-        version: Annotated[int | None, Form()] = None,
     ) -> Response:
         """Sets or replaces the secret, sealed under the server's key, at the version the page read."""
         target = Target(name, secret, version)
