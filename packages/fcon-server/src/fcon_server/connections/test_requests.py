@@ -6,12 +6,17 @@ live worker hosts (heard from within the workers list's `GONE_AFTER`, by the dat
 That worker claims it and runs the test (`fcon_server.worker.connection_tests`). With no such
 worker the request is refused at once and nothing is queued. A connection has at most one open
 request: the unique index on open requests, written `ON CONFLICT DO NOTHING`, makes a second
-press queue none. A request refused here changes nothing, so, as a test that cannot run, it is
-not audited.
+press queue none, while a live worker hosts the version it names. An open request whose version
+no live worker hosts any more (its last worker stopped, the others host another version) would
+never run and would block every later test: a new request closes it (done, audited, with a line
+on `fcon.connections` saying why) and is queued for a live host. A request refused here changes
+nothing, so, as a test that cannot run, it is not audited.
 """
 
+import logging
 from dataclasses import dataclass
 from typing import Any
+from uuid import UUID
 
 from fcon_server.connections.named import connection_of, named_connections, uses
 from fcon_server.connections.refusals import ConnectionRefusedError, NoSuchConnectionError
@@ -20,6 +25,8 @@ from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Action, Caller, require
 from fcon_server.worker.heartbeats import Hosted
 from fcon_server.worker.listing import GONE_AFTER
+
+logger = logging.getLogger("fcon.connections")
 
 
 class NoLiveWorkerError(ConnectionRefusedError):
@@ -69,15 +76,32 @@ _OPEN = """
 
 
 @dataclass(frozen=True)
+class _OpenRequest:
+    """The connection's open request: the package version it names, and its row version."""
+
+    id: UUID
+    package: str
+    version: str
+    row_version: int
+
+
+# Locked, so a worker's claim of it and its closing here happen one after the other.
+_OPEN_REQUEST = """
+    SELECT id, package, version, row_version FROM fcon.connection_test_request
+    WHERE tenant_id = %(tenant_id)s AND connection = %(connection)s AND state <> 'done'
+    FOR UPDATE
+"""
+
+
+@dataclass(frozen=True)
 class _Found:
     """A row a query found."""
 
     found: int
 
 
-def _hosted_using(tx: Transaction, connection: str) -> Hosted | None:
-    """The first package version, by name, that a live worker hosts and whose datasets or routes use `connection`."""
-    hosted = tx.fetch_all(Hosted, _LIVE_HOSTS, {"gone_after": GONE_AFTER})
+def _hosted_using(tx: Transaction, connection: str, hosted: list[Hosted]) -> Hosted | None:
+    """The first package version, by name, of those live workers host (`hosted`), whose datasets or routes use `connection`."""
     params = {"packages": [each.package for each in hosted], "versions": [each.version for each in hosted]}
     using = {
         Hosted(row.package, row.version)
@@ -98,11 +122,31 @@ def request_test(store: Store, caller: Caller, connection: str) -> bool:
     with store.transaction(caller.context) as tx:
         if connection not in named_connections(tx):
             raise NoSuchConnectionError(connection)
-        hosted = _hosted_using(tx, connection)
+        live = tx.fetch_all(Hosted, _LIVE_HOSTS, {"gone_after": GONE_AFTER})
+        hosted = _hosted_using(tx, connection, live)
         if hosted is None:
             raise NoLiveWorkerError(connection)
+        open_request = tx.fetch_one(_OpenRequest, _OPEN_REQUEST, {"connection": connection})
+        if open_request is not None:
+            if Hosted(open_request.package, open_request.version) in live:
+                return False
+            _close(tx, caller, connection, open_request)
         values = {"connection": connection, "package": hosted.package, "version": hosted.version, "state": "queued"}
         return tx.insert_if_absent(CONNECTION_TEST_REQUEST, values) is not None
+
+
+def _close(tx: Transaction, caller: Caller, connection: str, stale: _OpenRequest) -> None:
+    """Closes an open request no live worker can run, so a new one takes its place; says why in the log."""
+    done = {"state": "done", "claim_token": None, "lease_ends_at": None}
+    tx.update(CONNECTION_TEST_REQUEST, {"id": stale.id}, done, stale.row_version)
+    logger.info(
+        "tenant %s: %s closed the open test of %s: no live worker hosts %s %s",
+        caller.context.tenant_id,
+        caller.context.actor,
+        connection,
+        stale.package,
+        stale.version,
+    )
 
 
 def is_testing(tx: Transaction, connection: str) -> bool:

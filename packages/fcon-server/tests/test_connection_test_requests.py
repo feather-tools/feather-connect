@@ -120,3 +120,27 @@ def test_a_connection_is_shown_as_being_tested_while_its_request_is_open(store: 
     request_test(store, operator(recorded), ERP)
 
     assert show_connection(store, operator(recorded), ERP).is_testing is True
+
+
+def test_a_request_no_live_worker_can_run_is_closed_for_a_new_one_a_live_worker_can(store: Store, recorded: Context):
+    """Version 1.0's last worker stopped while its test was open; a worker hosting 2.0, which also uses it, runs."""
+    record(store, developer(recorded), shop("2.0"))
+    old = start_worker(store, recorded, "1.0", (SHOP_FLOWS,))
+    request_test(store, operator(recorded), ERP)
+    stop_worker(store, recorded, old)
+    start_worker(store, recorded, "1.0", (Hosted("shop-flows", "2.0"),))
+
+    assert request_test(store, operator(recorded), ERP) is True
+
+    assert [(each.version, each.state) for each in requests(store, recorded)] == [("1.0", "done"), ("2.0", "queued")]
+
+
+def test_a_request_a_live_worker_can_still_run_is_kept(store: Store, recorded: Context):
+    record(store, developer(recorded), shop("2.0"))
+    start_worker(store, recorded, "1.0", (SHOP_FLOWS,))
+    request_test(store, operator(recorded), ERP)
+    start_worker(store, recorded, "1.0", (Hosted("shop-flows", "2.0"),))
+
+    assert request_test(store, operator(recorded), ERP) is False
+
+    assert [(each.version, each.state) for each in requests(store, recorded)] == [("1.0", "queued")]
