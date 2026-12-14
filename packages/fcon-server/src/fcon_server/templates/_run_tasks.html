@@ -1,0 +1,30 @@
+{#- A run's changing part: its tasks, grouped plan, read, seal, deliver. -#}
+<div id="run-tasks" class="part">
+{% for group in view.groups %}
+<section class="task-group" aria-labelledby="group-{{ group.kind }}">
+<h2 id="group-{{ group.kind }}">{{ group.heading }}</h2>
+{% set rows = group.tasks | rejectattr("one_line") | list %}
+{% for task in group.tasks if task.one_line %}
+<p class="one-line"><a href="{{ task.href }}">{{ task.one_line }}</a></p>
+{% endfor %}
+{% if rows %}
+<table class="compact">
+<thead><tr><th scope="col">Task</th><th scope="col">State</th><th scope="col">Tries</th><th scope="col">Records</th><th scope="col">Last error</th></tr></thead>
+<tbody>
+{% for task in rows %}
+<tr>
+<td><a href="{{ task.href }}">{{ task.name }}</a></td>
+<td><span class="badge state-{{ task.state }}">{{ task.state }}</span></td>
+<td>{{ task.tries }}</td>
+<td>{{ task.records }}</td>
+<td>{{ task.error }}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% endif %}
+</section>
+{% else %}
+<p>{{ view.empty }}</p>
+{% endfor %}
+</div>

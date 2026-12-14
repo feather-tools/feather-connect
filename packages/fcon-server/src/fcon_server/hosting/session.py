@@ -26,7 +26,7 @@ import logging
 import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import IO, Literal, Protocol, cast, get_args
 
 from fcon_sdk import changes as sdk
@@ -59,6 +59,8 @@ _OUTCOMES = frozenset({"done", "cancelled", "passing", "lasting"})
 _LONGEST_WAIT_S = 366 * 24 * 3600  # a wait a host may ask for: a year; the engine caps it far lower anyway
 KEPT_SET_ASIDE = 1_000  # set-aside records a read's ending keeps; the rest are counted (#76)
 LOGGED_LINES = 10_000  # lines a task's package may log; the rest are dropped, saying so once (#76)
+KEPT_PER_BATCH = 100  # log lines a keeper is handed at once (basic-dashboard, decision 1)
+_KEPT_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
 
 
 def _count(value: JsonValue) -> int:
@@ -206,13 +208,42 @@ def _checked(
     return passing, set_aside
 
 
-class PackageLog:
-    """The lines one task's package logged, logged by the supervisor masked again, up to `LOGGED_LINES`."""
+@dataclass(frozen=True)
+class LogLine:
+    """One line a task's package logged, masked: when it came, its level's name, its logger and its text."""
 
-    def __init__(self, claimed: ClaimedTask, redactor: Redactor) -> None:
+    logged_at: datetime
+    level: str
+    logger: str
+    message: str
+
+
+class LineKeeper(Protocol):
+    """Where a task's log lines are kept: `fcon_server.worker.log_lines.TaskLogLines` on a worker."""
+
+    def now(self) -> datetime:
+        """The time a line comes, by the keeper's clock."""
+        ...
+
+    def keep(self, lines: Sequence[LogLine]) -> None:
+        """Keeps the lines, in the order given; raises what writing them raises."""
+        ...
+
+
+class PackageLog:
+    """The lines one task's package logged, logged by the supervisor masked again, up to `LOGGED_LINES`.
+
+    With a `keeper`, the same lines are kept too, in batches of `KEPT_PER_BATCH` (basic-dashboard,
+    decision 1); `flush` hands it what is left when the task ends.
+    """
+
+    def __init__(self, claimed: ClaimedTask, redactor: Redactor, keeper: LineKeeper | None = None) -> None:
         self.claimed = claimed
         self.redactor = redactor
         self.logged = 0
+        self.keeper = keeper
+        self.batch: list[LogLine] = []
+        self.keeping_failed = False
 
     def log(self, frame: Frame) -> None:
         """Logs a line the package logged, masked again: package code can bypass the host's own masking.
@@ -224,21 +255,48 @@ class PackageLog:
         if self.logged > LOGGED_LINES:
             if self.logged == LOGGED_LINES + 1:
                 _log.warning("task %s logged more than %d lines; the rest are dropped", self.claimed.id, LOGGED_LINES)
+                self._keep("WARNING", _log.name, f"more than {LOGGED_LINES} lines logged; the rest are dropped")
             return
         level = logging.getLevelNamesMapping().get(str(frame.header.get("level")), logging.WARNING)
-        _log.log(
-            level,
-            "task %s, %s: %s",
-            self.claimed.id,
-            self.redactor.text(str(frame.header.get("logger"))),
-            self.redactor.text(str(frame.header.get("message"))),
-        )
+        logger = self.redactor.text(str(frame.header.get("logger")))
+        message = self.redactor.text(str(frame.header.get("message")))
+        _log.log(level, "task %s, %s: %s", self.claimed.id, logger, message)
+        name = logging.getLevelName(level)
+        self._keep(name if name in _KEPT_LEVELS else "WARNING", logger, message)
+
+    def _keep(self, level: str, logger: str, message: str) -> None:
+        """Adds a line to the batch, handing the batch to the keeper once it is full."""
+        if self.keeper is None:
+            return
+        self.batch.append(LogLine(self.keeper.now(), level, logger, message))
+        if len(self.batch) >= KEPT_PER_BATCH:
+            self.flush()
+
+    def flush(self) -> None:
+        """Hands the keeper the lines not kept yet; a failure is logged once per task, and the task goes on."""
+        if self.keeper is None or not self.batch:
+            return
+        lines, self.batch = self.batch, []
+        try:
+            self.keeper.keep(lines)
+        except Exception as err:  # noqa: BLE001  # a log must never fail the work it describes
+            if not self.keeping_failed:
+                _log.warning("task %s: its log lines could not be kept (%s)", self.claimed.id, type(err).__name__)
+            self.keeping_failed = True
 
 
 class _Session:
     """The supervisor's half of one read task: its host, its read, its claim, and what it has done so far."""
 
-    def __init__(self, host: Host, read: Read, claimed: ClaimedTask, engine: Settings, request: ReadRequest) -> None:
+    def __init__(  # noqa: PLR0913  # the read's host, claim and request, and where its log lines are kept
+        self,
+        host: Host,
+        read: Read,
+        claimed: ClaimedTask,
+        engine: Settings,
+        request: ReadRequest,
+        keeper: LineKeeper | None = None,
+    ) -> None:
         self.host = host
         self.block_cap = request.block_cap
         self.read = read
@@ -246,7 +304,7 @@ class _Session:
         self.engine = engine
         self.done = ReadEnding("done")
         self.redactor = Redactor(request.secrets.values())
-        self.package_log = PackageLog(claimed, self.redactor)
+        self.package_log = PackageLog(claimed, self.redactor, keeper)
 
     def send(self, kind: str, body: bytes = b"", /, **fields: object) -> None:
         """Sends the host one frame."""
@@ -381,38 +439,42 @@ def run_read(  # noqa: PLR0913  # what one read task needs: the host, the claim,
     request: ReadRequest,
     checks: DatasetChecks,
     lookups: Lookups,
+    keeper: LineKeeper | None = None,
 ) -> ReadEnding:
-    """Runs one read task through `host` into `read`, and gives how it ended.
+    """Runs one read task through `host` into `read`, and gives how it ended; its package's log lines go to `keeper`.
 
     A lost lease is told to the host (`stop`) and nothing more is written; a block the dataset
     asks to fail the read, or a host that breaks the protocol, ends it lasting, and a host that
     broke the protocol is stopped. Raises what writing a block raises otherwise (such as another
     read holding a slice); the host is then waiting for an answer, so the caller stops it.
     """
-    session = _Session(host, read, claimed, engine, request)
+    session = _Session(host, read, claimed, engine, request, keeper)
     host.redactor = host.redactor.joined(request.secrets.values())
-    try:
-        session.send("read", **_task(request))
-        ending = _converse(session, request, read.dataset, checks, lookups)
-    except LeaseLostError:
-        ending = _stopped(session, replace(session.done, outcome="lease_lost", reason="the task's lease was lost"))
-    except ReadInProgressError as err:  # a passing error: the other read ends, then this one can go on
-        ending = _stopped(
-            session,
-            replace(
-                session.done,
-                outcome="passing",
-                reason=f"another read holds a slice of the dataset: {err}",
-                spends_try=False,
-            ),
-        )
-    except _Lasting as err:
-        ending = _stopped(session, replace(session.done, outcome="lasting", reason=str(err)))
-    except ProtocolError as err:
-        host.stop("protocol")
-        ending = replace(session.done, outcome="lasting", reason=f"the package host broke the protocol: {err}")
-    except OSError:  # the host went while the supervisor was talking to it (a broken pipe; on Windows, errno 22)
-        ending = replace(session.done, outcome="crashed", crash=host.ended())
+    try:  # the package's log lines are kept however the read ends, even when an error goes on up
+        try:
+            session.send("read", **_task(request))
+            ending = _converse(session, request, read.dataset, checks, lookups)
+        except LeaseLostError:
+            ending = _stopped(session, replace(session.done, outcome="lease_lost", reason="the task's lease was lost"))
+        except ReadInProgressError as err:  # a passing error: the other read ends, then this one can go on
+            ending = _stopped(
+                session,
+                replace(
+                    session.done,
+                    outcome="passing",
+                    reason=f"another read holds a slice of the dataset: {err}",
+                    spends_try=False,
+                ),
+            )
+        except _Lasting as err:
+            ending = _stopped(session, replace(session.done, outcome="lasting", reason=str(err)))
+        except ProtocolError as err:
+            host.stop("protocol")
+            ending = replace(session.done, outcome="lasting", reason=f"the package host broke the protocol: {err}")
+        except OSError:  # the host went while the supervisor was talking to it (a broken pipe; on Windows, errno 22)
+            ending = replace(session.done, outcome="crashed", crash=host.ended())
+    finally:
+        session.package_log.flush()
     if ending.reason is not None:  # a reason can quote what the host sent, which may hold a secret
         ending = replace(ending, reason=session.redactor.text(ending.reason))
     _log_ending(claimed, request, ending)

@@ -254,10 +254,10 @@ The change that closes an issue updates the Issues and Status of its requirement
 
 | ID | Requirement | M | Issues | Status |
 |---|---|---|---|---|
-| R7.1 | An overview shows failures, stale datasets, budget use, workers, waiting holds and alerts. | M1 | #86 | Planned |
+| R7.1 | An overview shows failures, stale datasets, budget use, workers, waiting holds and alerts. | M1 | #86 | Partial: failed runs, workers, waiting work and holds (#86); stale datasets, budget use and alerts in M1.1 |
 | R7.2 | A list of flows and a page per flow: a picture from sources through routes to destinations, the settings in force and where each came from, and the code version. | M1.1 | — | None |
 | R7.3 | A grid shows every dataset, partition and route over time, and opens into detail. | M1.1 | — | None |
-| R7.4 | Runs and their tasks: timeline, inputs, logs, attempts, and the records each task read or wrote. A planning task that succeeded at its first try is shown as one line; one that failed or was retried keeps its row, with why. | M1 | #86 | Planned |
+| R7.4 | Runs and their tasks: timeline, inputs, logs, attempts, and the records each task read or wrote. A planning task that succeeded at its first try is shown as one line; one that failed or was retried keeps its row, with why. | M1 | #86 | Done |
 | R7.5 | The delivery ledger, and failures grouped by error. | M1 | #36 | Partial: ledger data and `fcon data deliveries` (#36); no page issue |
 | R7.6 | One record followed by its business key across versions and routes; two versions compared; sample values masked. | M1 | #35, #36 | Partial: follow a record by key across versions and routes on the command line (#35, #36); no page, comparison or masking |
 | R7.7 | Pages for records set aside, holds, budgets, readiness, connections, secrets (never shown once set), packages and registries, users, and search. | M1.1 | — | None |
@@ -268,13 +268,13 @@ The change that closes an issue updates the Issues and Status of its requirement
 | R7.12 | Views of freshness against a target and of unusual volumes. | M3 | — | None |
 | R7.13 | One page summarising several environments, each opening its own dashboard. | M3 | — | None |
 | R7.14 | The workers connected, the code version each runs, and when each was last heard from. | M1 | #45 | Partial: `fcon workers` lists them; no dashboard page |
-| R7.15 | A task's log and the dashboard's charts come from the product's own stored data; no separate logging or metrics system is needed. | M1 | #86 | Planned |
+| R7.15 | A task's log and the dashboard's charts come from the product's own stored data; no separate logging or metrics system is needed. | M1 | #86 | Done |
 | R7.16 | A partition is shown in business words ("Shop 12 · 18 Oct"), not as a key string. | M1 | #35 | Partial: business names built; no page shows them |
-| R7.17 | A run that delivered nothing says why: nothing had changed, or the flow was paused, or it was waiting. | M1 | #44, #36, #86 | Partial: delivery reasons (#36) and a skipped run's reason (#44) recorded; a run's page is #86 |
+| R7.17 | A run that delivered nothing says why: nothing had changed, or the flow was paused, or it was waiting. | M1 | #44, #36, #86 | Partial: delivery reasons (#36) and a skipped run's reason (#44) recorded; a run's page shows its tasks' states and errors (#86), not yet the reason in words |
 | R7.18 | Every page shows which environment it is, who is signed in with which role, and whether the server, the database and the workers are well, with the product's version. | M1 | #4, #12, #16 | Partial: environment, user and role shown; no health or version |
 | R7.19 | A delivery shows each attempt, and what the destination answered for each record, with secrets removed. | M1 | #36 | Partial: attempts and answers per record kept with secrets removed, shown by `fcon data follow` (#36); no page issue |
 | R7.20 | A flow found running on two versions of the code at once is flagged. | M1.1 | — | None |
-| R7.21 | A run's whole log on one page: every task's lines in the order they were written, each naming its task, partition and route and linking to that task's own log. It can be narrowed to warnings and errors, and is paged. | M1 | #86 | Planned |
+| R7.21 | A run's whole log on one page: every task's lines in the order they were written, each naming its task, partition and route and linking to that task's own log. It can be narrowed to warnings and errors, and is paged. | M1 | #86 | Done |
 | R7.22 | Pages that work on a narrow screen, such as a phone's. Operators use the dashboard on laptops and desktops, so it is built for those first (owner, 21-Nov-2026). | M3 | — | None |
 | R7.23 | Record counts for each flow, dataset and route over a chosen period (today, the last 24 hours, a given day): records received, of which new, changed, deleted and unchanged (not sent again); and per route, delivered, already current at the destination, set aside, waiting for approval or a parent, and failed. The overview shows the totals and the flow page splits them by route, from the product's own records. | M1 | #35, #36 | Partial: read counts and per-delivery outcome counts stored (#35, #36); no counts over a period or overview |
 

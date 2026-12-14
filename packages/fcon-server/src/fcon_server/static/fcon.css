@@ -18,6 +18,17 @@
   --focus: #1f5fbf;
   --tint: #e6effb;
   --tint-text: #1a4f9e;
+  --sidebar: #ffffff;
+  --row-line: #e4e7eb;
+  --current: #e6effb;
+  --ok-bg: #e3f4e8;
+  --ok-text: #1d5e30;
+  --bad-bg: #fdecec;
+  --bad-text: #8a1c1c;
+  --busy-bg: #fff4d6;
+  --busy-text: #6b4a00;
+  --idle-bg: #eceff3;
+  --idle-text: #3d4550;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -36,6 +47,17 @@
     --focus: #8ab8ff;
     --tint: #1e2c44;
     --tint-text: #b9d3ff;
+    --sidebar: #1b1f24;
+    --row-line: #2c3239;
+    --current: #1e2c44;
+    --ok-bg: #173323;
+    --ok-text: #a8e6bb;
+    --bad-bg: #3a1717;
+    --bad-text: #ffc9c9;
+    --busy-bg: #3a2f12;
+    --busy-text: #ffe3a3;
+    --idle-bg: #2a3037;
+    --idle-text: #d0d6dd;
   }
 }
 
@@ -211,4 +233,251 @@ body.app {
 .page {
   padding-top: 2rem;
   padding-bottom: 2rem;
+}
+
+/* The dashboard's shell (basic-dashboard): a sidebar beside the page, breadcrumbs, the heading
+   with Reload. Every colour is a variable above, so #108's themes drop in without the templates. */
+
+.shell {
+  display: flex;
+  align-items: flex-start;
+  min-height: calc(100vh - 3.5rem);
+}
+
+.sidebar {
+  flex: 0 0 12rem;
+  align-self: stretch;
+  background: var(--sidebar);
+  border-right: 1px solid var(--border);
+  padding: 1rem 0.5rem;
+}
+
+.sidebar ul,
+.crumbs ol,
+.narrowing ul,
+.tiles,
+.failed-lately,
+.keys {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sidebar a {
+  display: block;
+  padding: 0.375rem 0.75rem;
+  border-radius: 0.375rem;
+  color: var(--text);
+  text-decoration: none;
+}
+
+.sidebar a[aria-current="page"],
+.narrowing a[aria-current="page"] {
+  background: var(--current);
+  color: var(--tint-text);
+  font-weight: 600;
+}
+
+.shell .page {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 75rem;
+  margin: 0;
+}
+
+.crumbs ol,
+.narrowing ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+  margin-bottom: 0.5rem;
+  font-size: 0.875rem;
+}
+
+.crumbs li + li::before {
+  content: "/";
+  margin-right: 0.5rem;
+  color: var(--muted);
+}
+
+.heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  margin-bottom: 1rem;
+}
+
+.heading form,
+.filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+button.quiet,
+.heading button,
+.filter button {
+  margin: 0;
+  padding: 0.375rem 0.75rem;
+}
+
+button[aria-disabled="true"],
+button:disabled {
+  cursor: progress;
+  opacity: 0.75;
+}
+
+select {
+  padding: 0.375rem 0.5rem;
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--field-border);
+  border-radius: 0.375rem;
+}
+
+.filter {
+  margin-bottom: 1rem;
+}
+
+.filter label {
+  font-weight: 600;
+}
+
+h2 {
+  margin: 1.5rem 0 0.5rem;
+  font-size: 1.125rem;
+}
+
+.tiles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+
+.tile {
+  min-width: 12rem;
+  padding: 1rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+.tile-value {
+  display: block;
+  font-size: 1.75rem;
+  font-weight: 700;
+}
+
+.tile-label {
+  color: var(--muted);
+}
+
+table.compact {
+  width: 100%;
+  border-collapse: collapse;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 0.9375rem;
+}
+
+.compact th,
+.compact td {
+  padding: 0.375rem 0.75rem;
+  text-align: left;
+  border-bottom: 1px solid var(--row-line);
+  vertical-align: top;
+}
+
+.compact thead th {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.badge {
+  display: inline-block;
+  padding: 0 0.5rem;
+  border-radius: 999px;
+  background: var(--idle-bg);
+  color: var(--idle-text);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.state-succeeded,
+.state-done,
+.level-info {
+  background: var(--ok-bg);
+  color: var(--ok-text);
+}
+
+.state-failed,
+.level-error,
+.level-critical {
+  background: var(--bad-bg);
+  color: var(--bad-text);
+}
+
+.state-running,
+.state-claimed,
+.state-retried,
+.level-warning {
+  background: var(--busy-bg);
+  color: var(--busy-text);
+}
+
+.facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 2rem;
+  margin: 0 0 1rem;
+}
+
+.facts dt {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.facts dd {
+  margin: 0;
+}
+
+.keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+}
+
+.log {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.875rem;
+}
+
+.log-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  padding: 0.25rem 0.5rem;
+  border-bottom: 1px solid var(--row-line);
+}
+
+.log-time,
+.log-attempt {
+  color: var(--muted);
+}
+
+.log-message {
+  flex-basis: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.paging {
+  display: flex;
+  gap: 1rem;
+  margin-top: 0.75rem;
 }

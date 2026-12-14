@@ -47,6 +47,7 @@ from fcon_server.store.transaction import Store
 from fcon_server.worker.definitions import PartitionDefinition, change_kind, dataset_of, partition_of
 from fcon_server.worker.handing import connection_values
 from fcon_server.worker.hosts import Host, HostedCode
+from fcon_server.worker.log_lines import TaskLogLines
 
 log = logging.getLogger("fcon.worker")
 
@@ -260,6 +261,7 @@ def run_read(store: Store, context: Context, task: RunningTask, host: Host, code
             _request(code, partition, complete, values),
             DatasetChecks(),
             PinnedLookups(store, context, partition.package, lookups.of_read(task.claimed.id)),
+            TaskLogLines(store, context, task.claimed),
         )
     except BaseException:
         host.stop("protocol")  # it waits for an answer to a block that was not written

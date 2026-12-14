@@ -27,6 +27,18 @@ lasting error, naming a starting delivery of a package of its own (a task's
 delivery must exist, #36); `operator-value` gives a catalog entry an operator's value of a
 connector's setting through the store's helper, with its audit record, as no
 command takes a connector's setting yet.
+
+For the run-monitoring scenarios (basic-dashboard), in the default tenant unless said:
+`clean-engine` removes the tenant's log lines, attempts, tasks, runs and workers, so a scenario's
+numbers are exactly what it made; `flow-run` adds a run of a flow named exactly as asked (an entry of
+the package "monitoring"), in a state, started and last moved minutes ago (times forced by SQL,
+as the engine stamps them with its own clock); `run-state` moves a run to another state;
+`task` adds a task of a run and plays its attempts through the engine (`claim`, `retry`,
+`finish`, `fail`), each attempt optionally logging lines through the product's own `PackageLog`
+with a `TaskLogLines` keeper and a `Redactor` holding the task's secret; `records` stores a
+read's records as the product's block format, in a version the read wrote; `live-worker`
+starts a worker and beats; `waiting-reads` adds a run with queued reads; `other-tenant-run`
+adds a tenant of its own and a run there.
 """
 
 import faulthandler
@@ -38,9 +50,12 @@ from uuid import UUID, uuid4
 
 from psycopg.types.json import Jsonb
 
-from fcon_server.data.blocks import decode_records
+from fcon_sdk.boundary.frames import Frame
+from fcon_sdk.boundary.secrets import Redactor
+
+from fcon_server.data.blocks import BlockRecord, decode_records, encode_records
 from fcon_server.data.partitions import ensure_partition, parse_scheme
-from fcon_server.engine.attempts import LastingError, fail, finish
+from fcon_server.engine.attempts import LastingError, PassingError, fail, finish, retry
 from fcon_server.engine.claims import claim
 from fcon_server.engine.runs import NewRun, add_run, start_run
 from fcon_server.engine.settings import default_settings
@@ -49,7 +64,19 @@ from fcon_server.store.clock import SystemClock
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
 from fcon_server.store.pool import OneConnectionEach
-from fcon_server.store.tables import CATALOG_ENTRY, DELIVERY, OPERATOR_SETTING, PACKAGE_VERSION, PARTITION
+from fcon_server.hosting.session import PackageLog
+from fcon_server.store.tables import (
+    CATALOG_DEFINITION,
+    CATALOG_ENTRY,
+    DELIVERY,
+    OPERATOR_SETTING,
+    PACKAGE_VERSION,
+    PARTITION,
+    TENANT,
+    VERSION,
+)
+from fcon_server.worker.heartbeats import Hosted, beat, start_worker
+from fcon_server.worker.log_lines import TaskLogLines
 from fcon_server.store.transaction import Store
 from fcon_server.users.tenant import DEFAULT_TENANT
 
@@ -261,6 +288,197 @@ def _others(database_url):
         ).fetchall()
 
 
+# -- run monitoring (basic-dashboard) ------------------------------------------------
+
+MONITORING = "monitoring"  # the package the monitoring scenarios' flows, datasets and routes are entries of
+MONITORING_VERSION = "1.0"
+
+
+def _sql(asked, query, params=None):
+    """A plain statement on the database, outside the store: times and states the engine stamps itself."""
+    import psycopg
+
+    with psycopg.connect(asked["database_url"], autocommit=True) as connection:
+        connection.execute(query, params or {})
+
+
+def clean_engine(store, context, asked):
+    """The tenant's log lines, attempts, tasks, runs and workers removed: the scenario starts from none."""
+    for table in ("task_log_line", "task_attempt", "task", "run", "worker"):
+        _sql(asked, "DELETE FROM fcon.%s WHERE tenant_id = %%(tenant)s" % table, {"tenant": context.tenant_id})
+    return {}
+
+
+def _package_version(tx):
+    """The monitoring package's version, added once."""
+    found = tx.fetch_all(_Id, "SELECT id FROM fcon.package_version WHERE tenant_id = %(tenant_id)s"
+                         " AND package = %(package)s AND version = %(version)s",
+                         {"package": MONITORING, "version": MONITORING_VERSION})  # fmt: skip
+    if found:
+        return found[0].id
+    return tx.insert(PACKAGE_VERSION, {"package": MONITORING, "version": MONITORING_VERSION, "checksum": "0" * 64})["id"]
+
+
+def _entry(tx, kind, name):
+    """The catalog entry of that kind named exactly `name`, added to the monitoring package once."""
+    found = tx.fetch_all(_Id, _ENTRY, {"name": name, "kind": kind})
+    if found:
+        return found[0].id
+    return tx.insert(CATALOG_ENTRY, {"kind": kind, "name": name, "package": MONITORING,
+                                     "package_version_id": _package_version(tx), "is_in_code": True})["id"]  # fmt: skip
+
+
+def _set_times(asked, run_id, state, created_ago, updated_ago):
+    """The run's state, and its start and last move that many minutes ago."""
+    _sql(asked, "UPDATE fcon.run SET state = %(state)s,"
+                " created_at = statement_timestamp() - make_interval(mins => %(created)s),"
+                " updated_at = statement_timestamp() - make_interval(mins => %(updated)s)"
+                " WHERE id = %(id)s",
+         {"state": state, "created": created_ago, "updated": updated_ago, "id": run_id})  # fmt: skip
+
+
+def flow_run(store, context, asked):
+    """A run of the flow named exactly `flow`, in `state`, started `started_minutes_ago` and last moved
+    `ended_minutes_ago` minutes ago (by default as it started)."""
+    with store.transaction(context) as tx:
+        flow_id = _entry(tx, "flow", asked["flow"])
+        run_id = add_run(tx, NewRun(flow_id=flow_id, started_by="backfill"))
+        start_run(tx, run_id)
+    started = asked.get("started_minutes_ago", 0)
+    _set_times(asked, run_id, asked.get("state", "running"), started, asked.get("ended_minutes_ago", started))
+    return {"run_id": str(run_id), "flow_id": str(flow_id)}
+
+
+def run_state(store, context, asked):
+    """The run moved to `state` now."""
+    _sql(asked, "UPDATE fcon.run SET state = %(state)s, updated_at = statement_timestamp(),"
+                " row_version = row_version + 1 WHERE id = %(id)s", {"state": asked["state"], "id": asked["run_id"]})
+    return {}
+
+
+def _a_route_delivery(tx, flow_id, route):
+    """A delivery of a dataset of the flow's package to the route named exactly `route`."""
+    dataset = _entry(tx, "dataset", "%s-records" % route)
+    route_id = _entry(tx, "route", route)
+    partition = tx.insert(PARTITION, {"dataset_id": dataset, "values": Jsonb({}), "values_key": ""})["id"]
+    return tx.insert(DELIVERY, {"route_id": route_id, "dataset_id": dataset, "partition_id": partition,
+                                "commit_number": 1, "kind": "starting", "content": "state",
+                                "state": "waiting"})["id"]  # fmt: skip
+
+
+def _log(store, context, claimed, attempt):
+    """The attempt's lines logged as the host's `log` frames, through the product's own `PackageLog`."""
+    lines = [tuple(line) for line in attempt.get("logs", [])]
+    if "numbered" in attempt:
+        lines += [("INFO", "line %05d" % number) for number in range(1, attempt["numbered"] + 1)]
+    if not lines:
+        return
+    log = PackageLog(claimed, Redactor([attempt["secret"]] if "secret" in attempt else []),
+                     TaskLogLines(store, context, claimed))  # fmt: skip
+    for level, message in lines:
+        log.log(Frame({"type": "log", "level": level, "logger": "%s.read" % MONITORING, "message": message}))
+    log.flush()
+
+
+def _ready_again(asked, task_id):
+    """A retried task ready to be claimed at once, its wait over."""
+    _sql(asked, "UPDATE fcon.task SET not_before = statement_timestamp() - interval '1 second' WHERE id = %(id)s", {"id": task_id})
+
+
+def _attempt(store, context, task_id, kind, attempt):
+    """One attempt of the task: claimed, its lines logged, and ended as `end` says (`claimed` leaves it claimed)."""
+    with store.transaction(context) as tx:
+        claimed = claim(tx, default_settings(), kinds=[kind])
+    if claimed is None or claimed.id != task_id:
+        raise SystemExit("expected to claim the %s task %s, claimed %r" % (kind, task_id, claimed))
+    _log(store, context, claimed, attempt)
+    end = attempt.get("end", "done")
+    with store.transaction(context) as tx:
+        if end == "done":
+            finish(tx, claimed)
+        elif end.startswith("retried: "):
+            retry(tx, claimed, default_settings(), PassingError(message=end.removeprefix("retried: ")), lambda: 0.0)
+        elif end.startswith("failed: "):
+            fail(tx, claimed, LastingError(message=end.removeprefix("failed: ")))
+
+
+def task(store, context, asked):
+    """A task of the run, of `kind` (a deliver's to the route `route`), and its `attempts` played in order."""
+    with store.transaction(context) as tx:
+        run = tx.fetch_all(_Id, "SELECT flow_id AS id FROM fcon.run WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+                           {"id": asked["run_id"]})[0]  # fmt: skip
+        delivery = _a_route_delivery(tx, run.id, asked["route"]) if asked["kind"] == "deliver" else None
+        task_id = add_task(tx, NewTask(kind=asked["kind"], flow_id=run.id, package_version=MONITORING_VERSION,
+                                       run_id=UUID(asked["run_id"]), delivery_id=delivery))  # fmt: skip
+    for attempt in asked.get("attempts", []):
+        _ready_again(asked, task_id)
+        _attempt(store, context, task_id, asked["kind"], attempt)
+    return {"task_id": str(task_id)}
+
+
+def attempts(store, context, asked):
+    """The `attempts` of the task `task_id`, of `kind`, played in order, as `task` plays them."""
+    task_id = UUID(asked["task_id"])
+    for attempt in asked["attempts"]:
+        _ready_again(asked, task_id)
+        _attempt(store, context, task_id, asked["kind"], attempt)
+    return {}
+
+
+_RECORD_BLOCK = """
+    INSERT INTO fcon.record_block (tenant_id, id, created_at, created_by, version_id, number, kind, row_count, data)
+    VALUES (%(tenant_id)s, %(id)s, statement_timestamp(), %(by)s, %(version_id)s, %(number)s, 'records',
+        %(row_count)s, %(data)s)
+"""
+
+
+def records(store, context, asked):
+    """The read's records, one per key, stored in an open version the read wrote, in blocks of `per_block`."""
+    keys = asked["keys"]
+    per_block = asked.get("per_block", 25)
+    with store.transaction(context) as tx:
+        dataset = _entry(tx, "dataset", asked["dataset"])
+        version_id = _package_version(tx)
+        tx.insert_if_absent(CATALOG_DEFINITION, {"package_version_id": version_id, "entry_id": dataset,
+                                                 "name": asked["dataset"], "definition": Jsonb({"key": "id"})})  # fmt: skip
+        partition = tx.insert(PARTITION, {"dataset_id": dataset, "values": Jsonb({}), "values_key": "{}"})["id"]
+        version = tx.insert(VERSION, {"dataset_id": dataset, "partition_id": partition, "read_id": UUID(asked["task_id"]),
+                                      "kind": "complete", "state": "open", "read_started_at": tx.now(),
+                                      "package_version_id": version_id})["id"]  # fmt: skip
+    for number, start in enumerate(range(0, len(keys), per_block)):  # bulk rows, as the read writes them
+        block = [BlockRecord({"id": key, "secret_value": "value of %s" % key}) for key in keys[start:start + per_block]]
+        _sql(asked, _RECORD_BLOCK, {"tenant_id": context.tenant_id, "by": context.actor, "id": new_id(),
+                                    "version_id": version, "number": number, "row_count": len(block),
+                                    "data": encode_records(block)})  # fmt: skip
+    return {"version_id": str(version)}
+
+
+def live_worker(store, context, asked):
+    """A worker started and heard from now."""
+    worker_id = start_worker(store, context, "1.0", (Hosted(MONITORING, MONITORING_VERSION),))
+    beat(store, context, worker_id)
+    return {"worker_id": str(worker_id)}
+
+
+def waiting_reads(store, context, asked):
+    """A run of the flow with `count` reads queued."""
+    with store.transaction(context) as tx:
+        flow_id = _entry(tx, "flow", asked["flow"])
+        run_id = add_run(tx, NewRun(flow_id=flow_id, started_by="backfill"))
+        start_run(tx, run_id)
+        for _ in range(asked["count"]):
+            add_task(tx, NewTask(kind="read", flow_id=flow_id, package_version=MONITORING_VERSION, run_id=run_id))
+    return {"run_id": str(run_id)}
+
+
+def other_tenant_run(store, context, asked):
+    """A tenant of its own, `tenant`, and a run of its flow `flow`."""
+    other = Context(tenant_id=asked["tenant"], actor=context.actor, request_id=context.request_id)
+    with store.transaction(other) as tx:
+        tx.insert_if_absent(TENANT, {"kind": "production"})
+    return flow_run(store, other, asked)
+
+
 WORK = {
     "queue-read": queue_read,
     "queue-run": queue_run,
@@ -271,6 +489,15 @@ WORK = {
     "ended-read": ended_read,
     "failed-delivery": failed_delivery,
     "operator-value": operator_value,
+    "clean-engine": clean_engine,
+    "flow-run": flow_run,
+    "run-state": run_state,
+    "task": task,
+    "attempts": attempts,
+    "records": records,
+    "live-worker": live_worker,
+    "waiting-reads": waiting_reads,
+    "other-tenant-run": other_tenant_run,
 }
 
 

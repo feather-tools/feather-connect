@@ -1,0 +1,45 @@
+{#- The shell of every page behind sign-in: the header, one plain sidebar, the breadcrumbs, the heading and Reload. -#}
+{% extends "base.html" %}
+{% block body_attributes %} class="app"{% endblock %}
+{% block body %}
+{% set shell = view.shell %}
+<header class="top">
+<div class="bar">
+<p class="brand">{{ shell.product }}</p>
+<p class="environment">{{ shell.environment }}</p>
+<p class="who">{{ shell.who }}</p>
+<form method="post" action="{{ shell.sign_out_path }}">
+{{ csrf_field() }}
+<button type="submit">Sign out</button>
+</form>
+</div>
+</header>
+<div class="shell">
+<nav class="sidebar" aria-label="Main">
+<ul>
+{% for item in shell.menu %}
+<li><a href="{{ item.href }}"{% if item.is_current %} aria-current="page"{% endif %}>{{ item.text }}</a></li>
+{% endfor %}
+</ul>
+</nav>
+<main class="page">
+{% if shell.crumbs %}
+<nav class="crumbs" aria-label="Breadcrumb">
+<ol>
+{% for crumb in shell.crumbs %}
+<li><a href="{{ crumb.href }}"{% if loop.last %} aria-current="page"{% endif %}>{{ crumb.text }}</a></li>
+{% endfor %}
+</ol>
+</nav>
+{% endif %}
+<div class="heading">
+<h1>{{ shell.heading }}</h1>
+<form class="reload" method="get" action="{{ shell.reload_path }}">
+{% for name, value in shell.reload_fields %}{% if value %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endif %}{% endfor %}
+<button type="submit" class="quiet">Reload</button>
+</form>
+</div>
+{% block content %}{% endblock %}
+</main>
+</div>
+{% endblock %}

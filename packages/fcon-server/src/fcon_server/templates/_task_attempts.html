@@ -1,0 +1,16 @@
+{#- A task's changing part: its attempts, in the order they ran. -#}
+<section id="task-attempts" class="part" aria-labelledby="attempts">
+<h2 id="attempts">Attempts</h2>
+{% if view.attempts %}
+<table class="compact">
+<thead><tr><th scope="col">Try</th><th scope="col">Started</th><th scope="col">Took</th><th scope="col">Outcome</th><th scope="col">Error</th></tr></thead>
+<tbody>
+{% for attempt in view.attempts %}
+<tr><td>{{ attempt.number }}</td><td>{{ attempt.started_at }}</td><td>{{ attempt.took }}</td><td><span class="badge state-{{ attempt.outcome }}">{{ attempt.outcome }}</span></td><td>{{ attempt.error }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}
+<p>No attempt has ended yet.</p>
+{% endif %}
+</section>

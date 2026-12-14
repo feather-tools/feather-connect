@@ -1,0 +1,14 @@
+{% extends "app.html" %}
+{% block content %}
+<nav class="narrowing" aria-label="Lines shown">
+<ul>
+{% for item in view.narrowing %}<li><a href="{{ item.href }}"{% if item.is_current %} aria-current="page"{% endif %}>{{ item.text }}</a></li>{% endfor %}
+</ul>
+</nav>
+{% if view.lines %}
+{% include "_log_lines.html" %}
+{% else %}
+<p>{{ view.empty }}</p>
+{% endif %}
+{% if view.more_lines %}<p class="paging"><a href="{{ view.more_lines.href }}" rel="next">{{ view.more_lines.text }}</a></p>{% endif %}
+{% endblock %}

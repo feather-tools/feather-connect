@@ -25,6 +25,7 @@ from pages.monitor import Monitor
 from pages.not_found_page import NotFoundPage
 from pages.overview_page import OverviewPage
 from pages.own_product import OwnProduct
+from pages.run_monitoring import RunMonitoring
 from pages.server_commands import ServerCommands
 from pages.scheduling import Scheduling
 from pages.server_log import ServerLog
@@ -105,6 +106,7 @@ def before_scenario(context, scenario):
     context.project_commands = ProjectCommands(context.world)
     context.server_log = ServerLog(context.world)
     context.workers = Workers(context.world, context.catalog)
+    context.run_monitoring = RunMonitoring(context.world, context.user_commands)
     context.server_commands = ServerCommands(context.world, context.catalog, context.project_commands, context.user_commands)
     context.scheduling = Scheduling(context.world, context.catalog, context.workers, context.server_commands)
     context.store_table = StoreTable(context.world, context.catalog, context.workers, context.scheduling)

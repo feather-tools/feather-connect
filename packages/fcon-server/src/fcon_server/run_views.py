@@ -1,0 +1,541 @@
+"""What the dashboard's run pages print: the shell around every page, and each page's view (basic-dashboard).
+
+The overview, the runs, a run, a task and a run's log. Each view function takes what
+`fcon_server.dashboard` read and gives a frozen dataclass of texts and addresses, so the
+templates only print. Times are shown in UTC, to the second; durations in hours, minutes and
+seconds.
+"""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from urllib.parse import urlencode
+from uuid import UUID
+
+from fcon_server.dashboard.logs import LogLineRow, LogPage, RunLog
+from fcon_server.dashboard.overview import Overview
+from fcon_server.dashboard.runs import STATES, RunDetail, RunRow, RunsFilter, RunsPage, TaskRow
+from fcon_server.dashboard.tasks import KeysPage, TaskDetail
+
+PRODUCT = "Feather Connect"
+OVERVIEW_PATH = "/"
+RUNS_PATH = "/runs"
+STYLESHEET_PATH = "/static/fcon.css"
+SIGN_OUT_PATH = "/sign-out"
+WHO_SEPARATOR = " · "
+NOTHING_YET = "Nothing to watch yet. Flows appear here once they exist."
+KIND_NAMES = {"plan": "Plan", "read": "Read", "seal": "Seal", "deliver": "Deliver"}
+STARTED_BY = {
+    "schedule": "the schedule",
+    "hand": "hand",
+    "readiness": "data ready",
+    "backfill": "a backfill",
+    "day": "the day's run",
+}
+# Query fields of the pages: the runs' filter and paging, a task's keys and log, the log's narrowing.
+FLOW_FIELD, STATE_FIELD, BEFORE_FIELD = "flow", "state", "before"
+KEYS_FIELD, AFTER_FIELD, PROBLEMS_FIELD = "keys", "after", "problems"
+
+type Fields = tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True)
+class Link:
+    """A link: its text and its address."""
+
+    text: str
+    href: str
+
+
+@dataclass(frozen=True)
+class MenuItem:
+    """An item of the sidebar, and whether it is the page shown."""
+
+    text: str
+    href: str
+    is_current: bool
+
+
+@dataclass(frozen=True)
+class Shell:
+    """What every dashboard page shows around its content (design decision 4, the scope cut of 14-Dec-2026).
+
+    The header (product, environment, who is signed in, Sign out), one plain sidebar, the
+    breadcrumbs, the heading, and Reload: a `GET` form to the page's own address, its query
+    kept as hidden fields.
+    """
+
+    title: str
+    heading: str
+    environment: str
+    who: str
+    menu: tuple[MenuItem, ...]
+    crumbs: tuple[Link, ...]
+    reload_path: str
+    reload_fields: Fields
+    product: str = PRODUCT
+    stylesheet: str = STYLESHEET_PATH
+    sign_out_path: str = SIGN_OUT_PATH
+
+
+@dataclass(frozen=True)
+class Who:
+    """Who is signed in, and the environment's name, as the header shows them."""
+
+    environment: str
+    name: str
+    role: str
+
+    def text(self) -> str:
+        """The header's "who": the name and the role."""
+        return f"{self.name}{WHO_SEPARATOR}{self.role}"
+
+
+def page_title(name: str) -> str:
+    """The browser's title for the page called `name`, followed by the product's name."""
+    return f"{name} – {PRODUCT}"
+
+
+def shell(  # noqa: PLR0913  # the page's place: who, where in the menu, its heading, crumbs and own address
+    who: Who,
+    *,
+    current: str,
+    heading: str,
+    path: str,
+    crumbs: Sequence[Link] = (),
+    fields: Fields = (),
+) -> Shell:
+    """The shell of a page at `path` (with `fields` as its query), under the menu item whose address is `current`."""
+    menu = tuple(
+        MenuItem(text, href, href == current) for text, href in (("Overview", OVERVIEW_PATH), ("Runs", RUNS_PATH))
+    )
+    return Shell(
+        title=page_title(heading),
+        heading=heading,
+        environment=who.environment,
+        who=who.text(),
+        menu=menu,
+        crumbs=tuple(crumbs),
+        reload_path=path,
+        reload_fields=fields,
+    )
+
+
+def when(moment: datetime) -> str:
+    """A time as the pages show it: in UTC, to the second, as `2026-12-14 09:00:12 UTC`."""
+    return moment.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+def lasted(span: timedelta) -> str:
+    """A duration as the pages show it: `1 h 2 min`, `2 min 5 s` or `45 s`."""
+    seconds = max(0, int(span.total_seconds()))
+    hours, rest = divmod(seconds, 3600)
+    minutes, seconds = divmod(rest, 60)
+    if hours:
+        return f"{hours} h {minutes} min"
+    if minutes:
+        return f"{minutes} min {seconds} s"
+    return f"{seconds} s"
+
+
+def address(path: str, fields: Fields) -> str:
+    """`path` with `fields` as its query, leaving out empty ones."""
+    kept = [(name, value) for name, value in fields if value]
+    return f"{path}?{urlencode(kept)}" if kept else path
+
+
+def run_path(run_id: UUID) -> str:
+    """A run's page."""
+    return f"{RUNS_PATH}/{run_id}"
+
+
+def task_path(run_id: UUID, task_id: UUID) -> str:
+    """A task's page."""
+    return f"{run_path(run_id)}/tasks/{task_id}"
+
+
+def log_path(run_id: UUID) -> str:
+    """A run's whole log."""
+    return f"{run_path(run_id)}/log"
+
+
+def task_name(kind: str, partition: str | None, route: str | None) -> str:
+    """What a task is called: its kind, and the route it delivers to or the slice it works on."""
+    if route is not None:
+        return f"Deliver to {route}" + (f", {partition}" if partition else "")
+    name = KIND_NAMES.get(kind, kind)
+    return f"{name} {partition}" if partition else name
+
+
+# -- the overview ---------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Tile:
+    """One of the overview's numbers: what it counts, its value, and its name for tests and styles."""
+
+    name: str
+    value: str
+    label: str
+
+
+@dataclass(frozen=True)
+class FailedLine:
+    """A run that failed lately, as the overview lists it."""
+
+    flow: str
+    failed_at: str
+    href: str
+
+
+@dataclass(frozen=True)
+class WaitingLine:
+    """A line of the waiting work: what waits, and how many."""
+
+    what: str
+    count: int
+
+
+@dataclass(frozen=True)
+class OverviewView:
+    """The overview: its numbers, the runs that failed lately, and the waiting work by kind."""
+
+    shell: Shell
+    tiles: tuple[Tile, ...]
+    failed: tuple[FailedLine, ...]
+    waiting: tuple[WaitingLine, ...]
+    nothing_yet: str | None
+
+
+def overview_view(who: Who, overview: Overview) -> OverviewView:
+    """The overview for `who`; it says nothing is there yet while no worker, run or waiting work is."""
+    tiles = (
+        Tile("failed-runs", str(overview.failed_runs), "runs failed in the last 24 hours"),
+        Tile("workers", f"{overview.workers_alive} of {overview.workers_all}", "workers alive"),
+        Tile("waiting", str(overview.waiting_total), "tasks waiting"),
+    )
+    waiting = [WaitingLine(f"{KIND_NAMES[kind]} tasks", count) for kind, count in overview.waiting.items()]
+    waiting.append(WaitingLine("Deliveries on hold", overview.on_hold))
+    empty = not (overview.workers_all or overview.waiting_total or overview.failed_runs or overview.on_hold)
+    return OverviewView(
+        shell=shell(who, current=OVERVIEW_PATH, heading="Overview", path=OVERVIEW_PATH),
+        tiles=tiles,
+        failed=tuple(FailedLine(run.flow, when(run.failed_at), run_path(run.id)) for run in overview.failed_lately),
+        waiting=tuple(waiting),
+        nothing_yet=NOTHING_YET if empty else None,
+    )
+
+
+# -- the runs ---------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class RunLine:
+    """A run as a table row shows it."""
+
+    flow: str
+    href: str
+    started_at: str
+    started_by: str
+    state: str
+    took: str
+    tasks_done: int
+    tasks_failed: int
+
+
+@dataclass(frozen=True)
+class Choice:
+    """An option of a filter's list, and whether it is the one chosen."""
+
+    value: str
+    text: str
+    is_chosen: bool
+
+
+@dataclass(frozen=True)
+class RunsView:
+    """The runs: the filter, a page of runs, and the links to older runs and back to the newest."""
+
+    shell: Shell
+    flows: tuple[Choice, ...]
+    states: tuple[Choice, ...]
+    runs: tuple[RunLine, ...]
+    older: Link | None
+    newest: Link | None
+    empty: str = "No run matches."
+
+
+def run_line(run: RunRow, now: datetime) -> RunLine:
+    """A run's row."""
+    return RunLine(
+        flow=run.flow,
+        href=run_path(run.id),
+        started_at=when(run.started_at),
+        started_by=STARTED_BY.get(run.started_by, run.started_by),
+        state=run.state,
+        took=lasted(run.took(now)) if run.has_ended else f"{lasted(run.took(now))} so far",
+        tasks_done=run.tasks_done,
+        tasks_failed=run.tasks_failed,
+    )
+
+
+def runs_view(  # noqa: PLR0913  # who, the page read, when, and how it was asked for
+    who: Who, page: RunsPage, now: datetime, *, flows: Sequence[str], narrowed: RunsFilter, before: str
+) -> RunsView:
+    """The runs page for `who`, narrowed as asked, at the page that started `before` (empty for the newest)."""
+    filter_fields: Fields = ((FLOW_FIELD, narrowed.flow or ""), (STATE_FIELD, narrowed.state or ""))
+    older = (
+        None
+        if page.older is None
+        else Link("Older runs", address(RUNS_PATH, (*filter_fields, (BEFORE_FIELD, page.older.text()))))
+    )
+    any_flow = Choice("", "Any flow", narrowed.flow is None)
+    any_state = Choice("", "Any state", narrowed.state is None)
+    return RunsView(
+        shell=shell(
+            who, current=RUNS_PATH, heading="Runs", path=RUNS_PATH, fields=(*filter_fields, (BEFORE_FIELD, before))
+        ),
+        flows=(any_flow, *(Choice(name, name, name == narrowed.flow) for name in flows)),
+        states=(any_state, *(Choice(state, state, state == narrowed.state) for state in STATES)),
+        runs=tuple(run_line(run, now) for run in page.runs),
+        older=older,
+        newest=Link("Newest runs", address(RUNS_PATH, filter_fields)) if before else None,
+    )
+
+
+# -- a run --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class TaskLine:
+    """A task as its run's page shows it; `one_line` is the text of a plan done at its first try."""
+
+    name: str
+    href: str
+    state: str
+    tries: int
+    records: str
+    error: str
+    one_line: str | None
+
+
+@dataclass(frozen=True)
+class GroupView:
+    """A run's tasks of one kind."""
+
+    kind: str
+    heading: str
+    tasks: tuple[TaskLine, ...]
+
+
+@dataclass(frozen=True)
+class Fact:
+    """A fact of a header: its name and its value."""
+
+    name: str
+    value: str
+
+
+@dataclass(frozen=True)
+class RunView:
+    """A run: its facts, its state, the link to its whole log, and its tasks grouped by kind."""
+
+    shell: Shell
+    state: str
+    facts: tuple[Fact, ...]
+    log: Link
+    groups: tuple[GroupView, ...]
+    empty: str = "This run has no task yet."
+
+
+def _run_crumbs(run: RunRow) -> tuple[Link, ...]:
+    """The breadcrumbs to a run: the runs, then the run."""
+    return (Link("Runs", RUNS_PATH), Link(f"{run.flow} {when(run.started_at)}", run_path(run.id)))
+
+
+def run_facts(run: RunRow, now: datetime) -> tuple[Fact, ...]:
+    """What a run's header says besides its state."""
+    return (
+        Fact("Started", when(run.started_at)),
+        Fact("Started by", STARTED_BY.get(run.started_by, run.started_by)),
+        Fact("Took" if run.has_ended else "Running for", lasted(run.took(now))),
+        Fact("Code version", run.code_version or "–"),
+    )
+
+
+def task_line(task: TaskRow, run_id: UUID) -> TaskLine:
+    """A task's row on its run's page."""
+    return TaskLine(
+        name=task_name(task.kind, task.partition, task.route),
+        href=task_path(run_id, task.id),
+        state=task.state,
+        tries=task.tries,
+        records="–" if task.records is None else str(task.records),
+        error=task.error or "",
+        one_line="Planned the run at its first try" if task.is_one_line else None,
+    )
+
+
+def run_view(who: Who, detail: RunDetail, now: datetime) -> RunView:
+    """A run's page for `who`."""
+    run = detail.run
+    groups = tuple(
+        GroupView(group.kind, KIND_NAMES[group.kind], tuple(task_line(task, run.id) for task in group.tasks))
+        for group in detail.groups
+    )
+    return RunView(
+        shell=shell(
+            who,
+            current=RUNS_PATH,
+            heading=f"{run.flow}, run of {when(run.started_at)}",
+            path=run_path(run.id),
+            crumbs=_run_crumbs(run),
+        ),
+        state=run.state,
+        facts=run_facts(run, now),
+        log=Link("Whole log", log_path(run.id)),
+        groups=groups,
+    )
+
+
+# -- a task and the logs ---------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class AttemptLine:
+    """An attempt of a task, as its page shows it."""
+
+    number: int
+    started_at: str
+    took: str
+    outcome: str
+    error: str
+
+
+@dataclass(frozen=True)
+class LineView:
+    """A log line as a page shows it: when, its level, the task that logged it and where, and its text."""
+
+    logged_at: str
+    level: str
+    is_problem: bool
+    task: Link
+    attempt: int
+    message: str
+
+
+@dataclass(frozen=True)
+class TaskView:
+    """A task: its facts, its attempts, a page of its record keys and a page of its own log."""
+
+    shell: Shell
+    state: str
+    facts: tuple[Fact, ...]
+    attempts: tuple[AttemptLine, ...]
+    keys: tuple[str, ...]
+    more_keys: Link | None
+    lines: tuple[LineView, ...]
+    more_lines: Link | None
+    keys_note: str = "Record keys only; the records' values are not shown."
+    no_keys: str = "This task read or sent no record."
+    no_lines: str = "This task's code logged nothing."
+
+
+def line_view(line: LogLineRow, run_id: UUID) -> LineView:
+    """A log line, leading to the task that logged it."""
+    return LineView(
+        logged_at=when(line.logged_at),
+        level=line.level,
+        is_problem=line.is_problem,
+        task=Link(task_name(line.task_kind, line.partition, line.route), task_path(run_id, line.task_id)),
+        attempt=line.attempt,
+        message=line.message,
+    )
+
+
+@dataclass(frozen=True)
+class TaskPages:
+    """What a task's page was asked for: where its keys and its log start, as given in the address."""
+
+    keys: str = ""
+    after: str = ""
+
+
+def task_view(who: Who, detail: TaskDetail, keys: KeysPage, log: LogPage, asked: TaskPages) -> TaskView:
+    """A task's page for `who`."""
+    run, task = detail.run, detail.task
+    path = task_path(run.id, task.id)
+    more_keys = (
+        None
+        if keys.next is None
+        else Link("More keys", address(path, ((KEYS_FIELD, keys.next.text()), (AFTER_FIELD, asked.after))))
+    )
+    more_lines = (
+        None
+        if log.following is None
+        else Link("More lines", address(path, ((KEYS_FIELD, asked.keys), (AFTER_FIELD, log.following.text()))))
+    )
+    name = task_name(task.kind, task.partition, task.route)
+    return TaskView(
+        shell=shell(
+            who,
+            current=RUNS_PATH,
+            heading=name,
+            path=path,
+            crumbs=(*_run_crumbs(run), Link(name, path)),
+            fields=((KEYS_FIELD, asked.keys), (AFTER_FIELD, asked.after)),
+        ),
+        state=task.state,
+        facts=(Fact("Tries", str(task.tries)), Fact("Records", "–" if task.records is None else str(task.records))),
+        attempts=tuple(
+            AttemptLine(
+                each.attempt,
+                when(each.started_at),
+                lasted(each.took),
+                each.outcome,
+                ": ".join(part for part in (each.error_class, each.error_message) if part),
+            )
+            for each in detail.attempts
+        ),
+        keys=keys.keys,
+        more_keys=more_keys,
+        lines=tuple(line_view(line, run.id) for line in log.lines),
+        more_lines=more_lines,
+    )
+
+
+@dataclass(frozen=True)
+class LogView:
+    """A run's whole log: the narrowing links, a page of lines and the link to the next."""
+
+    shell: Shell
+    narrowing: tuple[MenuItem, ...]
+    lines: tuple[LineView, ...]
+    more_lines: Link | None
+    empty: str = "No line to show."
+
+
+def log_view(who: Who, log: RunLog, *, problems_only: bool, after: str) -> LogView:
+    """A run's whole log for `who`, narrowed to warnings and errors when asked."""
+    run = log.run
+    path = log_path(run.id)
+    narrowed: Fields = ((PROBLEMS_FIELD, "1" if problems_only else ""),)
+    following = log.page.following
+    return LogView(
+        shell=shell(
+            who,
+            current=RUNS_PATH,
+            heading=f"Log of {run.flow}, run of {when(run.started_at)}",
+            path=path,
+            crumbs=(*_run_crumbs(run), Link("Whole log", path)),
+            fields=(*narrowed, (AFTER_FIELD, after)),
+        ),
+        narrowing=(
+            MenuItem("All lines", path, not problems_only),
+            MenuItem("Warnings and errors only", address(path, ((PROBLEMS_FIELD, "1"),)), problems_only),
+        ),
+        lines=tuple(line_view(line, run.id) for line in log.page.lines),
+        more_lines=None
+        if following is None
+        else Link("More lines", address(path, (*narrowed, (AFTER_FIELD, following.text())))),
+    )

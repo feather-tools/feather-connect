@@ -1,0 +1,15 @@
+{% extends "app.html" %}
+{% block content %}
+<form class="filter" method="get" action="/runs">
+<label for="flow-filter">Flow</label>
+<select id="flow-filter" name="flow">
+{% for choice in view.flows %}<option value="{{ choice.value }}"{% if choice.is_chosen %} selected{% endif %}>{{ choice.text }}</option>{% endfor %}
+</select>
+<label for="state-filter">State</label>
+<select id="state-filter" name="state">
+{% for choice in view.states %}<option value="{{ choice.value }}"{% if choice.is_chosen %} selected{% endif %}>{{ choice.text }}</option>{% endfor %}
+</select>
+<button type="submit">Show</button>
+</form>
+{% include "_runs_table.html" %}
+{% endblock %}

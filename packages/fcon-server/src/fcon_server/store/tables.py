@@ -56,6 +56,10 @@ TASK = Table("fcon.task", key=("tenant_id", "id"), changes=True, secret=frozense
 TASK_ATTEMPT = Table("fcon.task_attempt", key=("tenant_id", "id"), changes=False, secret=frozenset({"claim_token"}))
 ENGINE = (RUN, TASK, TASK_ATTEMPT)
 
+# A task's log lines (basic-dashboard, design decision 1): written set-based by the worker, not
+# audited per row (ADR 0037).
+TASK_LOG_LINE = Table("fcon.task_log_line", key=("tenant_id", "id"), changes=False)
+
 # A worker's heartbeat (engine-workers, design decision 6): only fcon_server.worker writes it.
 WORKER = Table("fcon.worker", key=("tenant_id", "id"), changes=True)
 
@@ -107,6 +111,7 @@ TABLES = (
     OPERATOR_SETTING,
     *STORED_DATA,
     *ENGINE,
+    TASK_LOG_LINE,
     WORKER,
     API_TOKEN,
     *DELIVERY_LEDGER,
