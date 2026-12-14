@@ -20,6 +20,9 @@ from fcon_server.dashboard.tasks import KeysPage, TaskDetail
 PRODUCT = "Feather Connect"
 OVERVIEW_PATH = "/"
 RUNS_PATH = "/runs"
+CONNECTIONS_PATH = "/connections"
+# The sidebar's items, in order: the one plain menu every role sees until #108 narrows it by role.
+MENU = (("Overview", OVERVIEW_PATH), ("Runs", RUNS_PATH), ("Connections", CONNECTIONS_PATH))
 STYLESHEET_PATH = "/static/fcon.css"
 SIGN_OUT_PATH = "/sign-out"
 WHO_SEPARATOR = " · "
@@ -106,9 +109,7 @@ def shell(  # noqa: PLR0913  # the page's place: who, where in the menu, its hea
     fields: Fields = (),
 ) -> Shell:
     """The shell of a page at `path` (with `fields` as its query), under the menu item whose address is `current`."""
-    menu = tuple(
-        MenuItem(text, href, href == current) for text, href in (("Overview", OVERVIEW_PATH), ("Runs", RUNS_PATH))
-    )
+    menu = tuple(MenuItem(text, href, href == current) for text, href in MENU)
     return Shell(
         title=page_title(heading),
         heading=heading,
