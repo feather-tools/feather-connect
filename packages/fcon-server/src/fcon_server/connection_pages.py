@@ -107,7 +107,7 @@ def router() -> APIRouter:
         )
         return _connection_page(request, name, asked)
 
-    @routes.post(CONNECTION_PATH + "/settings/{setting}")
+    @routes.post(CONNECTION_PATH + "/settings/{setting:path}")
     def setting_form(  # noqa: PLR0913  # the address's two names and the form's four fields
         request: Request,
         name: str,
@@ -135,7 +135,7 @@ def router() -> APIRouter:
             lambda caller: changing.set_setting(store_of(request), caller, target, value),
         )
 
-    @routes.post(CONNECTION_PATH + "/secrets/{secret}")
+    @routes.post(CONNECTION_PATH + "/secrets/{secret:path}")
     def secret_form(  # noqa: PLR0913  # the address's two names and the form's three fields
         request: Request,
         name: str,

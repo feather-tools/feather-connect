@@ -277,3 +277,9 @@ def test_a_change_without_the_version_read_is_refused_and_changes_nothing(operat
 
     assert answer.status_code == 422
     assert row(page(operator, PAGE), "Settings", "base_address")[1] == TEST_ADDRESS
+
+
+def test_a_name_with_a_slash_reaches_its_form(operator: TestClient) -> None:
+    answer = post(operator, f"{PAGE}/secrets/erp%2Fapi-key", value=SECRET_VALUE, reason="the trial's key", version=0)
+
+    assert answer.status_code == 400  # the service's refusal of an unknown secret, not the router's 404
