@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from starlette.types import ASGIApp
 
-from fcon_server import health, pages
+from fcon_server import health, pages, run_pages
 from fcon_server.api import routes as api
 from fcon_server.api.environment import Environment
 from fcon_server.engine.leader import SCHEDULER, Leadership, server_name
@@ -131,6 +131,7 @@ def build_app(  # noqa: PLR0913  # keyword-only settings with defaults: each cal
     app.state.site = pages.Site(keys=keys, environment=environment, secure_cookies=secure_cookies)
     app.include_router(health.router(database_url))
     app.include_router(pages.router())
+    app.include_router(run_pages.router())
     app.include_router(api.router(Environment(environment, protected)))
     app.mount(pages.STATIC_PATH, StaticFiles(directory=pages.STATIC_DIRECTORY))
     pages.install_error_pages(app)
@@ -145,4 +146,4 @@ def _scheduler_loop(database_url: str, store: Store, clock: Clock) -> SchedulerL
 
 def with_middleware(app: ASGIApp) -> ASGIApp:
     """What holds for every answer, errors included: HEAD, the safety headers."""
-    return SafetyHeaders(HeadAsGet(app), cacheable_paths=frozenset({pages.STYLESHEET_PATH}))
+    return SafetyHeaders(HeadAsGet(app), cacheable_paths=frozenset({pages.STYLESHEET_PATH, pages.SCRIPT_PATH}))

@@ -1,0 +1,31 @@
+{#- The overview's changing part: its numbers, the runs that failed lately, the waiting work. -#}
+<div id="overview-numbers" class="part">
+<ul class="tiles">
+{% for tile in view.tiles %}
+<li class="tile" data-tile="{{ tile.name }}"><span class="tile-value">{{ tile.value }}</span> <span class="tile-label">{{ tile.label }}</span></li>
+{% endfor %}
+</ul>
+<section aria-labelledby="failed-lately">
+<h2 id="failed-lately">Failed lately</h2>
+{% if view.failed %}
+<ul class="failed-lately">
+{% for run in view.failed %}
+<li><a href="{{ run.href }}">{{ run.flow }}</a> failed at {{ run.failed_at }}</li>
+{% endfor %}
+</ul>
+{% else %}
+<p>No run failed in the last 24 hours.</p>
+{% endif %}
+</section>
+<section aria-labelledby="waiting-work">
+<h2 id="waiting-work">Waiting work</h2>
+<table class="compact">
+<thead><tr><th scope="col">What</th><th scope="col">Waiting</th></tr></thead>
+<tbody>
+{% for line in view.waiting %}
+<tr><th scope="row">{{ line.what }}</th><td>{{ line.count }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+</section>
+</div>

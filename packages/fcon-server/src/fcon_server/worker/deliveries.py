@@ -59,6 +59,7 @@ from fcon_server.store.errors import StoreError
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.worker.handing import connection_values
 from fcon_server.worker.hosts import Host, HostedCode, stopped_past
+from fcon_server.worker.log_lines import TaskLogLines
 from fcon_server.worker.reads import CRASHED, OVER_TIME, RunningTask
 
 log = logging.getLogger("fcon.worker")
@@ -250,10 +251,15 @@ def _delivered(  # noqa: PLR0913  # the task, where it runs, its host, what the 
             return _requeued(store, context, task, timing.jitter, str(err))
         return "failed"
     if isinstance(answer, Started):
-        package_log = PackageLog(task.claimed, Redactor(request.secrets.values()))
+        package_log = PackageLog(
+            task.claimed, Redactor(request.secrets.values()), TaskLogLines(store, context, task.claimed)
+        )
         request = replace(request, reverse=started_state == "reversing")  # as it started, not as first read
         pinned = PinnedLookups(store, context, request.package, lookups.of_delivery(answer.delivery_id))
-        return _send(_Sending(store, context, task, host, request, answer, timing, package_log, pinned))
+        try:
+            return _send(_Sending(store, context, task, host, request, answer, timing, package_log, pinned))
+        finally:  # the package's log lines are kept however the task ends
+            package_log.flush()
     return _wait(store, context, task, answer, timing.jitter)
 
 

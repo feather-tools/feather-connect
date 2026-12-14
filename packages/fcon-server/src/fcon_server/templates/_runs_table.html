@@ -1,0 +1,27 @@
+{#- The runs page's changing part: a page of runs and the links to older and newest. -#}
+<div id="runs" class="part">
+{% if view.runs %}
+<table class="compact">
+<thead><tr><th scope="col">Flow</th><th scope="col">Started</th><th scope="col">Started by</th><th scope="col">State</th><th scope="col">Took</th><th scope="col">Tasks done</th><th scope="col">Tasks failed</th></tr></thead>
+<tbody>
+{% for run in view.runs %}
+<tr>
+<td><a href="{{ run.href }}">{{ run.flow }}</a></td>
+<td>{{ run.started_at }}</td>
+<td>{{ run.started_by }}</td>
+<td><span class="badge state-{{ run.state }}">{{ run.state }}</span></td>
+<td>{{ run.took }}</td>
+<td>{{ run.tasks_done }}</td>
+<td>{{ run.tasks_failed }}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}
+<p>{{ view.empty }}</p>
+{% endif %}
+<p class="paging">
+{% if view.newest %}<a href="{{ view.newest.href }}">{{ view.newest.text }}</a>{% endif %}
+{% if view.older %}<a href="{{ view.older.href }}" rel="next">{{ view.older.text }}</a>{% endif %}
+</p>
+</div>

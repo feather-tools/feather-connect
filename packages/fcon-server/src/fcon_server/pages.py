@@ -28,7 +28,6 @@ from fcon_server.store.clock import Clock
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store
 from fcon_server.users.choosing import ChoiceProblem, choose_password
-from fcon_server.users.rights import Action, require
 from fcon_server.users.rules import LONGEST, SHORTEST, PasswordProblem
 from fcon_server.users.sessions import LONGEST_SESSION, Attempt, SignedIn, sign_in, sign_out
 
@@ -42,6 +41,7 @@ WHILE_CHOOSING = frozenset({CHOOSE_PASSWORD_PATH, SIGN_OUT_PATH})
 STATIC_PATH = "/static"
 STATIC_DIRECTORY = Path(__file__).parent / "static"
 STYLESHEET_PATH = f"{STATIC_PATH}/fcon.css"
+SCRIPT_PATH = f"{STATIC_PATH}/fcon.js"  # the one script: busy buttons (basic-dashboard, decision 6)
 # Open to anyone (decision 1); everything else needs a signed-in user.
 OPEN_PATHS = frozenset({SIGN_IN_PATH})
 OPEN_PREFIXES = (f"{STATIC_PATH}/",)
@@ -53,8 +53,6 @@ NEXT_FIELD = "next"  # the page to go on to after signing in, as the gate names 
 
 REFUSAL = "The user name or password is wrong."
 REFUSAL_ID = "sign-in-refused"
-NOTHING_YET = "Nothing to watch yet. Flows appear here once they exist."
-WHO_SEPARATOR = " · "
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +60,7 @@ templates = Environment(
     loader=PackageLoader("fcon_server"),
     autoescape=select_autoescape(default=True, default_for_string=True),
 )
+cast(dict[str, Any], templates.globals)["script_path"] = SCRIPT_PATH
 
 type Attributes = dict[str, str | None]
 
@@ -164,29 +163,6 @@ def sign_in_view(user_name: str = "", *, refused: bool = False, token: str = "",
         token_field={"type": "hidden", "name": SIGN_IN_TOKEN_FIELD, "value": token},
         next_field={"type": "hidden", "name": NEXT_FIELD, "value": page_on_this_site(next_page)},
         alerts=alerts,
-    )
-
-
-@dataclass(frozen=True)
-class OverviewView:
-    """The dashboard's first frame: the product, the environment, who is signed in, and a way to sign out."""
-
-    title: str
-    environment: str
-    who: str
-    heading: str = "Overview"
-    text: str = NOTHING_YET
-    sign_out_path: str = SIGN_OUT_PATH
-    product: str = PRODUCT
-    stylesheet: str = STYLESHEET_PATH
-
-
-def overview_view(signed_in: SignedIn, environment: str) -> OverviewView:
-    """The overview for `signed_in`: their display name (else their user name) and their role."""
-    return OverviewView(
-        title=page_title("Overview"),
-        environment=environment,
-        who=f"{signed_in.display_name or signed_in.name}{WHO_SEPARATOR}{signed_in.role}",
     )
 
 
@@ -383,15 +359,8 @@ def _sign_in_form(request: Request, view: SignInView) -> HTMLResponse:
 
 
 def router() -> APIRouter:  # noqa: C901  # ruff counts each nested route; each one is short
-    """The dashboard's routes: the overview, signing in and out, and choosing a password."""
+    """The dashboard's routes for signing in and out and choosing a password; the run pages are `fcon_server.run_pages`."""
     routes = APIRouter()
-
-    @routes.get(OVERVIEW_PATH)
-    def overview(request: Request) -> HTMLResponse:
-        """Show the overview to a signed-in user whose role may see it."""
-        signed_in = _signed_in(request)
-        require(_store(request), signed_in.caller, Action.SEE_OVERVIEW)
-        return render("overview.html", overview_view(signed_in, _site(request).environment), request=request)
 
     @routes.get(SIGN_IN_PATH)
     def sign_in_page(request: Request) -> HTMLResponse:

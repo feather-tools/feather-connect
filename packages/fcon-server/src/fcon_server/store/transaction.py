@@ -418,6 +418,11 @@ class Store:
         self._new_id = new_id
         self._slow = _SlowStatements(slow_after, timer)
 
+    @property
+    def clock(self) -> Clock:
+        """The store's clock, for a time taken outside a transaction, such as when a log line came."""
+        return self._clock
+
     @contextmanager
     def transaction(self, context: Context) -> Generator[Transaction]:
         """Opens a transaction for `context`: commits when the block ends, rolls back when it raises.

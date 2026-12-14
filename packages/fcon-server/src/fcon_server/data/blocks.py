@@ -140,6 +140,16 @@ def decode_fingerprints(data: bytes, key_field: str) -> list[tuple[Any, bytes | 
     ]
 
 
+def decode_column(data: bytes, name: str) -> list[Any]:
+    """The values of the column `name` of a block, as they went in, reading only that column.
+
+    Raises `BlockFormatError` for a block it cannot read.
+    """
+    table = _read(data, [name])
+    field = table.schema.field(name)
+    return [value_of(field, value) for value in table.column(name).to_pylist()]
+
+
 def encode_keys(keys: Sequence[tuple[str, bytes]]) -> bytes:
     """A complete read's key list as one block: each key with its 32-byte fingerprint."""
     fields = [pa.field("key", pa.string()), pa.field("fingerprint", pa.binary(32))]

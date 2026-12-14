@@ -1,0 +1,29 @@
+{% extends "app.html" %}
+{% block content %}
+<p class="run-state"><span class="badge state-{{ view.state }}">{{ view.state }}</span></p>
+<dl class="facts">
+{% for fact in view.facts %}<div><dt>{{ fact.name }}</dt><dd>{{ fact.value }}</dd></div>{% endfor %}
+</dl>
+{% include "_task_attempts.html" %}
+<section aria-labelledby="record-keys">
+<h2 id="record-keys">Record keys</h2>
+<p class="hint">{{ view.keys_note }}</p>
+{% if view.keys %}
+<ul class="keys">
+{% for key in view.keys %}<li><code>{{ key }}</code></li>{% endfor %}
+</ul>
+{% else %}
+<p>{{ view.no_keys }}</p>
+{% endif %}
+{% if view.more_keys %}<p class="paging"><a href="{{ view.more_keys.href }}" rel="next">{{ view.more_keys.text }}</a></p>{% endif %}
+</section>
+<section aria-labelledby="task-log">
+<h2 id="task-log">Log</h2>
+{% if view.lines %}
+{% include "_log_lines.html" %}
+{% else %}
+<p>{{ view.no_lines }}</p>
+{% endif %}
+{% if view.more_lines %}<p class="paging"><a href="{{ view.more_lines.href }}" rel="next">{{ view.more_lines.text }}</a></p>{% endif %}
+</section>
+{% endblock %}

@@ -1,0 +1,12 @@
+{#- A page of log lines, each naming the task that logged it and leading to it. -#}
+<ol class="log part" id="log-lines">
+{% for line in view.lines %}
+<li class="log-line{% if line.is_problem %} problem{% endif %}">
+<span class="log-time">{{ line.logged_at }}</span>
+<span class="badge level-{{ line.level | lower }}">{{ line.level }}</span>
+<a class="log-task" href="{{ line.task.href }}">{{ line.task.text }}</a>
+<span class="log-attempt">try {{ line.attempt }}</span>
+<span class="log-message">{{ line.message }}</span>
+</li>
+{% endfor %}
+</ol>

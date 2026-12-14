@@ -1,0 +1,9 @@
+{% extends "app.html" %}
+{% block content %}
+<p class="run-state"><span class="badge state-{{ view.state }}">{{ view.state }}</span></p>
+<dl class="facts">
+{% for fact in view.facts %}<div><dt>{{ fact.name }}</dt><dd>{{ fact.value }}</dd></div>{% endfor %}
+</dl>
+<p><a href="{{ view.log.href }}">{{ view.log.text }}</a></p>
+{% include "_run_tasks.html" %}
+{% endblock %}
