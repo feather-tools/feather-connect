@@ -18,6 +18,7 @@ from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Action, Caller, require
 
 KEYS_PAGE = 50  # record keys a page shows
+MOST_DIGITS = 20  # a position longer than this is not one the pages wrote
 
 
 @dataclass(frozen=True)
@@ -61,7 +62,7 @@ class Position:
 def parse_position(text: str | None) -> Position:
     """The position written as `text` by `Position.text`; the first one for none or one that does not read back."""
     block, _, row = (text or "").partition(".")
-    if not (block.isdigit() and row.isdigit()):
+    if not (block.isascii() and row.isascii() and block.isdigit() and row.isdigit() and len(text or "") <= MOST_DIGITS):
         return Position(0, 0)
     return Position(int(block), int(row))
 
@@ -110,6 +111,7 @@ _READ_BLOCKS = """
     SELECT b.id, d.definition ->> 'key' AS key_field
     FROM fcon.version v
     JOIN fcon.record_block b ON b.tenant_id = %(tenant_id)s AND b.version_id = v.id AND b.kind = 'records'
+        AND b.row_count > 0
     JOIN fcon.catalog_entry e ON e.tenant_id = %(tenant_id)s AND e.id = v.dataset_id
     JOIN fcon.package_version pv ON pv.tenant_id = %(tenant_id)s AND pv.package = e.package
         AND pv.version = %(package_version)s
@@ -122,7 +124,7 @@ _READ_BLOCKS = """
 _ANSWER_BLOCKS = """
     SELECT DISTINCT ON (a.block_number) a.id, 'key' AS key_field
     FROM fcon.delivery_answer a
-    WHERE a.tenant_id = %(tenant_id)s AND a.delivery_id = %(delivery_id)s
+    WHERE a.tenant_id = %(tenant_id)s AND a.delivery_id = %(delivery_id)s AND a.row_count > 0
     ORDER BY a.block_number, a.created_at DESC, a.id DESC
 """
 

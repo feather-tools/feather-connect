@@ -16,6 +16,7 @@ from server_kit import Ledger, a_delivery, an_order
 
 from fcon_server.dashboard import logs, overview, runs, tasks
 from fcon_server.dashboard.paging import Key, parse_key
+from fcon_server.data.blocks import encode_records
 from fcon_server.data.reading import ReadSettings, start_read
 from fcon_server.engine.claims import ClaimedTask
 from fcon_server.engine.runs import NewRun, add_run
@@ -325,6 +326,7 @@ def test_a_delivery_shows_the_keys_it_sent(
     new_flow: Callable[[Context], UUID],
     force_run: Force,
     force_task: Force,
+    database_url: str,
 ) -> None:
     delivery_id = warehouse.seal(an_order(1), an_order(2), an_order(3))
     warehouse.apply(delivery_id)
@@ -338,6 +340,13 @@ def test_a_delivery_shows_the_keys_it_sent(
     assert found is not None
     deliver = found.id
     force_task(tenant, deliver, run_id=run_id)
+    with psycopg.connect(database_url) as connection:  # a block whose changes were all held back: no answer
+        connection.execute(
+            "INSERT INTO fcon.delivery_answer (tenant_id, id, created_at, created_by, attempt_id, delivery_id,"
+            " block_number, row_count, data) SELECT tenant_id, %s, %s, 'system:test', attempt_id, delivery_id, 99, 0, %s"
+            " FROM fcon.delivery_answer WHERE tenant_id = %s AND delivery_id = %s LIMIT 1",
+            (new_id(), NOW, encode_records([]), tenant.tenant_id, delivery_id),
+        )
 
     shown = tasks.record_keys(store, viewer(tenant), run_id, deliver, tasks.Position(0, 0))
     assert sorted(shown.keys) == ["1", "2", "3"]
@@ -355,6 +364,8 @@ def test_a_position_reads_back_or_starts_at_the_first_key() -> None:
     assert tasks.parse_position(tasks.Position(3, 14).text()) == tasks.Position(3, 14)
     assert tasks.parse_position("x.1") == tasks.Position(0, 0)
     assert tasks.parse_position(None) == tasks.Position(0, 0)
+    assert tasks.parse_position("\u00b2.0") == tasks.Position(0, 0)
+    assert tasks.parse_position("9" * 30 + ".0") == tasks.Position(0, 0)
 
 
 # -- logs ----------------------------------------------------------------------------------

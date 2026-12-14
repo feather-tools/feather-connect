@@ -447,29 +447,31 @@ def run_read(  # noqa: PLR0913  # what one read task needs: the host, the claim,
     """
     session = _Session(host, read, claimed, engine, request, keeper)
     host.redactor = host.redactor.joined(request.secrets.values())
-    try:
-        session.send("read", **_task(request))
-        ending = _converse(session, request, read.dataset, checks, lookups)
-    except LeaseLostError:
-        ending = _stopped(session, replace(session.done, outcome="lease_lost", reason="the task's lease was lost"))
-    except ReadInProgressError as err:  # a passing error: the other read ends, then this one can go on
-        ending = _stopped(
-            session,
-            replace(
-                session.done,
-                outcome="passing",
-                reason=f"another read holds a slice of the dataset: {err}",
-                spends_try=False,
-            ),
-        )
-    except _Lasting as err:
-        ending = _stopped(session, replace(session.done, outcome="lasting", reason=str(err)))
-    except ProtocolError as err:
-        host.stop("protocol")
-        ending = replace(session.done, outcome="lasting", reason=f"the package host broke the protocol: {err}")
-    except OSError:  # the host went while the supervisor was talking to it (a broken pipe; on Windows, errno 22)
-        ending = replace(session.done, outcome="crashed", crash=host.ended())
-    session.package_log.flush()
+    try:  # the package's log lines are kept however the read ends, even when an error goes on up
+        try:
+            session.send("read", **_task(request))
+            ending = _converse(session, request, read.dataset, checks, lookups)
+        except LeaseLostError:
+            ending = _stopped(session, replace(session.done, outcome="lease_lost", reason="the task's lease was lost"))
+        except ReadInProgressError as err:  # a passing error: the other read ends, then this one can go on
+            ending = _stopped(
+                session,
+                replace(
+                    session.done,
+                    outcome="passing",
+                    reason=f"another read holds a slice of the dataset: {err}",
+                    spends_try=False,
+                ),
+            )
+        except _Lasting as err:
+            ending = _stopped(session, replace(session.done, outcome="lasting", reason=str(err)))
+        except ProtocolError as err:
+            host.stop("protocol")
+            ending = replace(session.done, outcome="lasting", reason=f"the package host broke the protocol: {err}")
+        except OSError:  # the host went while the supervisor was talking to it (a broken pipe; on Windows, errno 22)
+            ending = replace(session.done, outcome="crashed", crash=host.ended())
+    finally:
+        session.package_log.flush()
     if ending.reason is not None:  # a reason can quote what the host sent, which may hold a secret
         ending = replace(ending, reason=session.redactor.text(ending.reason))
     _log_ending(claimed, request, ending)
