@@ -189,6 +189,13 @@ The lines a read's or deliver task's package logs are masked with the task's sec
 the worker, and kept in `fcon.task_log_line`, up to 10,000 per task, written in batches of 100,
 set-based, without an audit record (ADR 0037). Each names its task, run and attempt.
 
+A worker hosting packages also runs the connection tests asked for on the pages: before a task,
+it claims the oldest request in `fcon.connection_test_request` (across tenants) for a version it
+hosts, queued or with its lease run out, `FOR UPDATE SKIP LOCKED` with a lease of two minutes by
+the database's clock. It runs the connector's test in a host of its own, as the person who asked,
+with its `FCON_ENCRYPTION_KEY`; the outcome, or why the test could not run, becomes the
+connection's last test, logged under `fcon.connections`; the request is then marked done.
+
 ## The dashboard's run pages
 
 The overview (`/`), the runs (`/runs`), a run, a task and a run's whole log are rendered by
@@ -197,6 +204,16 @@ only. Lists are paged by key; each page's changing part is a template partial of
 for HTMX. A task's record keys are read from its stored record blocks (a read) or its delivery's
 answers (a deliver task), the key column only, never the values. One script of the site's own,
 `static/fcon.js`, keeps a form from being sent twice.
+
+The run actions are forms on these pages, shown to an operator only (a viewer sees none, and a
+post is answered 403): Run now on the runs of one flow, Cancel run on a queued or running run's
+page (never a day's run), Retry on a failed task a retry can requeue. Run now and Cancel run go
+through `fcon_server.dashboard.actions`, Retry through `fcon retry`'s service; each posts the
+version or flow its page read, with a Reason field in a protected environment (`FCON_PROTECTED`),
+and is audited. Run now is the engine's run by hand with its plan task, one run per row of a
+table of slices, queued behind a run of its flow still going. A press that works is answered
+with a redirect to the page of what it changed; a refusal with that page and its text (400 for a
+reason needed, 409 for changed since read or a move the engine refuses).
 
 ## The dashboard's Connections pages
 
@@ -211,6 +228,13 @@ posting a reason and the version the page read; a change is answered with a redi
 refusal with the page and the refusal's text (400, or 409 when the value changed since it was
 read). The server seals a secret set on the page under its own `FCON_ENCRYPTION_KEY`; no answer
 holds a secret's value.
+
+The server has no package code, so Test connection on the page queues a request in
+`fcon.connection_test_request`, naming a package version that uses the connection and that a
+live worker hosts (heard from within 30 s); with none it answers 409 and queues nothing. One
+request per connection is open at most (a unique index on open requests), so a second press
+sends no second test. While it is open the page shows "Testing…" and refreshes itself every 2 s
+by a `<meta http-equiv="refresh">`, no script; a worker runs it (see Workers).
 
 ## Code: the three packages
 
