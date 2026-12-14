@@ -22,9 +22,9 @@
 
 ## 3. What no scenario drives: each arrives with the inner test that needs it
 
-- [ ] 3.1 The migration (decisions 1, 2): `fcon.task_log_line`, tenant-first key and indexes, and the runs' paging index; ADR 0037
-- [ ] 3.2 Keeping log lines (decision 1): `PackageLog` keeps masked lines within the cap, batches of 100 written set-based, flushed at the end; a failed write logged once and the task goes on; reads and deliveries pass their store
-- [ ] 3.3 The views (decisions 2, 3, 4, 5, 7): overview numbers, runs paged and filtered, a run's tasks grouped, a task's attempts, keys from blocks and answers, a task's and a run's log paged and filtered, the tenant filter and not-found answers
-- [ ] 3.4 The shell and pages: sidebar, partials, Reload, the busy script, `script-src 'self'`, CSS variables
-- [ ] 3.5 Docs: `docs/architecture.md`, `docs/runbook.md` (the batch warning), `docs/requirements.md` § 7 rows of #86 (convention 18), AGENTS.md convention 14's exception
-- [ ] 3.6 `openspec validate basic-dashboard --type change --strict` before archive
+- [x] 3.1 The migration (decisions 1, 2): `fcon.task_log_line`, tenant-first key and indexes, and the runs' paging index; ADR 0037
+- [x] 3.2 Keeping log lines (decision 1): `PackageLog` keeps masked lines within the cap, batches of 100 written set-based, flushed at the end; a failed write logged once and the task goes on; reads and deliveries pass their store
+- [x] 3.3 The views (decisions 2, 3, 4, 5, 7): overview numbers, runs paged and filtered, a run's tasks grouped, a task's attempts, keys from blocks and answers, a task's and a run's log paged and filtered, the tenant filter and not-found answers
+- [x] 3.4 The shell and pages: sidebar, partials, Reload, the busy script, `script-src 'self'`, CSS variables
+- [x] 3.5 Docs: `docs/architecture.md`, `docs/runbook.md` (the batch warning), `docs/requirements.md` § 7 rows of #86 (convention 18), AGENTS.md convention 14's exception
+- [x] 3.6 `openspec validate basic-dashboard --type change --strict` before archive (valid; strict mode warns only that fenced Gherkin scenarios lack the bold WHEN/THEN lines, as every spec here does)
