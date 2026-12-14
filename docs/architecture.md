@@ -198,6 +198,20 @@ for HTMX. A task's record keys are read from its stored record blocks (a read) o
 answers (a deliver task), the key column only, never the values. One script of the site's own,
 `static/fcon.js`, keeps a form from being sent twice.
 
+## The dashboard's Connections pages
+
+The Connections list (`/connections`) and a connection's page (`/connections/<name>`) are
+rendered by `fcon_server.connection_pages` through the same service as `fcon connections`
+(`fcon_server.connections.viewing` and `.changing`), so the page and the command show and change
+the same values under the same rights: an operator's, refused to a viewer (403). The page shows
+each setting's value in force and its source (`code`, `operator: <who>, <when>` or `not set`),
+and each secret only as Set or Not set, with who changed it and when. Edit, Clear and Set or
+Replace a secret are plain forms, opened in their row by address (`?edit=`, `?secret=`), each
+posting a reason and the version the page read; a change is answered with a redirect back, a
+refusal with the page and the refusal's text (400, or 409 when the value changed since it was
+read). The server seals a secret set on the page under its own `FCON_ENCRYPTION_KEY`; no answer
+holds a secret's value.
+
 ## Code: the three packages
 
 | Package | Holds | Never |
