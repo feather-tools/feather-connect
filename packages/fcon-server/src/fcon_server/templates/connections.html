@@ -1,0 +1,23 @@
+{#- The Connections page: every connection the code names, what uses it, what is set, its last test. -#}
+{% extends "app.html" %}
+{% block content %}
+{% if view.lines %}
+<table class="compact">
+<caption class="visually-hidden">Connections</caption>
+<thead><tr><th scope="col">Connection</th><th scope="col">Used by</th><th scope="col">Settings</th><th scope="col">Secrets</th><th scope="col">Last test</th></tr></thead>
+<tbody>
+{% for line in view.lines %}
+<tr>
+<th scope="row"><a href="{{ line.href }}">{{ line.name }}</a></th>
+<td>{{ line.used_by }}</td>
+<td>{{ line.settings }}</td>
+<td>{{ line.secrets }}</td>
+<td>{{ line.last_test }}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}
+<p>{{ view.empty }}</p>
+{% endif %}
+{% endblock %}

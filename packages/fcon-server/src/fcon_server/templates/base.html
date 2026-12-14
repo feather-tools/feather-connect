@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="{{ page.stylesheet }}">
 {# Not deferred: the script holds back a second press, so it runs before any button can be pressed. #}
 <script src="{{ script_path }}"></script>
+{% block head %}{% endblock %}
 </head>
 <body{% block body_attributes %}{% endblock %}>
 {% block body %}

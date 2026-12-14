@@ -73,6 +73,20 @@ not build the feature. A change that adds an alert adds its entry here (`change-
   `fcon connections set-secret <name> <secret> --reason "..."` (the value is read from the
   terminal or standard input), then test again.
 
+### A connection's page says "Testing…" and never ends
+
+- **What it means:** Test connection on the page queued a request, and no worker has run it: a
+  worker hosting the package version the request names claims it when it has room, and runs it
+  within about a minute. A worker that died mid-test leaves it claimed until its lease of two
+  minutes runs out; another worker then claims it again.
+- **First checks:** `fcon workers`: is a live worker hosting that package version, and is it
+  busy with `FCON_WORKER_TASKS` tasks at once? The request itself:
+  `SELECT connection, package, version, state, lease_ends_at, created_by FROM
+  fcon.connection_test_request WHERE state <> 'done';`
+- **What to do:** start a worker with that package's folder, or give a busy one room; look at
+  the worker's log for `fcon.worker` warnings ("a test's claim failed", "given up"). Each test
+  run leaves one line under `fcon.connections` with its outcome.
+
 ### A task fails because a secret has no value
 
 - **What it means:** the task's connector needs a secret its connection has no value for on

@@ -7,7 +7,8 @@ tasks run no package code, so any worker claims them and runs them here, against
 (`plans.py`, `seals.py`; engine-tasks, decision 1). A read or deliver task, only of a package
 version the worker hosts, runs in a host of its version taken from the worker's pool (`pool.py`),
 its read written by `reads.py`, its delivery sent by `deliveries.py`. Each kind is run by its entry in `_SUPERVISED` or `_HOSTED`, and the
-worker claims the kinds those name. Once stopped, it lets the tasks it is running end, stops its
+worker claims the kinds those name. Before a task, it claims a connection's test asked for on a
+page, for a version it hosts, and runs it on a thread of its own (`connection_tests.py`). Once stopped, it lets the tasks it is running end, stops its
 hosts, and marks its row stopped.
 """
 
@@ -24,6 +25,7 @@ from fcon_server.engine.settings import Settings, default_settings
 from fcon_server.store.context import Context
 from fcon_server.store.errors import StoreError
 from fcon_server.store.transaction import Store
+from fcon_server.worker.connection_tests import claim_test, run_test_request
 from fcon_server.worker.deliveries import run_deliver
 from fcon_server.worker.heartbeats import Hosted, beat, start_worker, stop_worker
 from fcon_server.worker.hosts import Host, HostedCode, stopped_past
@@ -188,6 +190,25 @@ def _claimed(
         return None
 
 
+def _next_work(
+    store: Store, context: Context, code_of: Mapping[Hosted, HostedCode], hosts: HostPool, settings: WorkerSettings
+) -> threading.Thread | None:
+    """The thread of the worker's next work, not started: a connection's test, else a task; None when there is none."""
+    test = claim_test(store, context, tuple(code_of))
+    if test is not None:
+        return threading.Thread(
+            target=run_test_request,
+            args=(store, context, test, code_of[test.hosted], settings.encryption_key),
+            name=f"fcon-test-{test.id}",
+        )
+    claimed = _claimed(store, context, code_of, settings.engine)
+    if claimed is None:
+        return None
+    return threading.Thread(
+        target=_run_task, args=(store, context, claimed, hosts, settings), name=f"fcon-task-{claimed.id}"
+    )
+
+
 def run_worker(
     store: Store,
     context: Context,
@@ -214,15 +235,12 @@ def run_worker(
     while not stop.is_set():
         running = [each for each in running if each.is_alive()]
         is_full = len(running) >= settings.tasks_at_once
-        claimed = None if is_full else _claimed(store, context, code_of, settings.engine)
-        if claimed is None:
+        work = None if is_full else _next_work(store, context, code_of, hosts, settings)
+        if work is None:
             stop.wait(STOP_CHECK_S)
             continue
-        task = threading.Thread(
-            target=_run_task, args=(store, context, claimed, hosts, settings), name=f"fcon-task-{claimed.id}"
-        )
-        task.start()
-        running.append(task)
+        work.start()
+        running.append(work)
     for each in running:
         each.join()
     beating.set()

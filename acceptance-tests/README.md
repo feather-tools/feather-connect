@@ -79,6 +79,8 @@ scenario, `TRACE=1` keeps traces of failed scenarios (always on in CI).
 | `pages/delivery_commands.py` | `fcon data deliver` and the ledger's commands beside it, a route's settings, and `fcon holds` |
 | `pages/connection_project.py` | The connections scenarios' package "shop-flows" 1.0: the dataset "prices" read through the connection "erp-prices" (a base address with a default, a client id without one, a batch size on demand, the secret "erp-api-key"), whose test accepts one key and whose read logs the key and notes the base address and the key's digest |
 | `pages/connection_commands.py` | `fcon connections list`, `show`, `set`, `clear`, `set-secret` (the value on standard input) and `test`, with the run's `FCON_ENCRYPTION_KEY` unless a scenario's server has none; their audit records, and a scan of every table of the scenario's database for a secret's value |
+| `pages/connection_pages.py` | The dashboard's Connections list and a connection's page, on a server of the scenario's own started on its database (so the page and `fcon connections` read the same values): their captions, columns, labels and buttons, the Edit, Clear and Set or Replace forms, the refusals' alerts and statuses, the viewer and operators signed in to it, and a slowed server for the double click |
+| `support/presses.py` | A hurried person's double press of a button, shared by Reload and Save |
 | `pages/accessibility.py` | axe-core (WCAG 2.1 A and AA), put into the page by Playwright, never by loosening the app's content policy |
 | `support/stack.py` | Starts and stops the servers and the run's database |
 | `support/world.py` | The scenario's state: its pages, its HTTP client, a server started for it alone |

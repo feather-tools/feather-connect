@@ -1,0 +1,10 @@
+{#- A run action's form (run-actions, design decision 2): the version or flow it names, a Reason field in a
+    protected environment, and its button. The page sets `form` to the view's ActionForm. -#}
+<form class="action" method="post" action="{{ form.action }}">
+{{ csrf_field() }}
+{% if form.version is not none %}<input type="hidden" name="version" value="{{ form.version }}">{% endif %}
+{% if form.flow %}<input type="hidden" name="flow" value="{{ form.flow }}">{% endif %}
+{% if form.asks_reason %}<label for="action-reason">Reason</label>
+<input id="action-reason" name="reason" type="text">{% endif %}
+<button type="submit">{{ form.button }}</button>
+</form>

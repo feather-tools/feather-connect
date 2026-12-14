@@ -98,7 +98,12 @@ LOOKUP_PIN = Table("fcon.lookup_pin", key=("tenant_id", "id"), changes=True)
 CONNECTION_SETTING = Table("fcon.connection_setting", key=("tenant_id", "id"), changes=True)
 CONNECTION_SECRET = Table("fcon.connection_secret", key=("tenant_id", "id"), changes=True, secret=frozenset({"sealed"}))
 CONNECTION_TEST = Table("fcon.connection_test", key=("tenant_id", "id"), changes=False)
-CONNECTIONS = (CONNECTION_SETTING, CONNECTION_SECRET, CONNECTION_TEST)
+# A test asked for on a connection's page, run by a worker hosting a package that uses it (run-actions,
+# design decision 3). A claim token is never shown.
+CONNECTION_TEST_REQUEST = Table(
+    "fcon.connection_test_request", key=("tenant_id", "id"), changes=True, secret=frozenset({"claim_token"})
+)
+CONNECTIONS = (CONNECTION_SETTING, CONNECTION_SECRET, CONNECTION_TEST, CONNECTION_TEST_REQUEST)
 
 TABLES = (
     TENANT,

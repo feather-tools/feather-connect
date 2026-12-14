@@ -2,7 +2,9 @@
 
 They are a person's or an agent's actions, so unlike the engine's own moves they go through the
 store's helpers, with their audit record, and apply only at the row version the operator read
-(convention 13). Called by the service layer behind the pages and the API.
+(convention 13): a task changed since is refused as changed by someone else before its state is
+looked at, so two operators' presses on one page read give the second that answer (#87). Called
+by the service layer behind the pages and the API.
 """
 
 from dataclasses import dataclass
@@ -10,22 +12,25 @@ from uuid import UUID
 
 from fcon_server.engine.errors import StateMoveError
 from fcon_server.engine.runs import finish_run, lock_run, run_held_open
-from fcon_server.store.errors import NotFoundError
+from fcon_server.store.errors import ChangedBySomeoneElseError, NotFoundError
 from fcon_server.store.tables import TASK
 from fcon_server.store.transaction import Transaction
 
 
 @dataclass(frozen=True)
 class _Task:
-    """A task's state, kind, run and delivery, as an operator's action reads it."""
+    """A task's state, kind, run, delivery and row version, as an operator's action reads it."""
 
     state: str
     kind: str
     run_id: UUID | None
     delivery_id: UUID | None
+    row_version: int
 
 
-_TASK = "SELECT state, kind, run_id, delivery_id FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
+_TASK = """
+    SELECT state, kind, run_id, delivery_id, row_version FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s
+"""
 _OPEN_OF_DELIVERY = """
     SELECT 1 AS found FROM fcon.task
     WHERE tenant_id = %(tenant_id)s AND delivery_id = %(delivery_id)s AND state IN ('queued', 'claimed', 'waiting')
@@ -61,7 +66,7 @@ def cancel_task(tx: Transaction, task_id: UUID, row_version: int) -> None:
     (`finish_cancelled`). Cancelling a run's last open plan, read or seal task finishes the run. Raises `StateMoveError` for a task that has ended, `NotFoundError` for
     none, and `ChangedBySomeoneElseError` when it is no longer at `row_version`.
     """
-    task = _read_task(tx, task_id)
+    task = _read_task(tx, task_id, row_version)
     if task.state == "claimed":
         tx.update(TASK, {"id": task_id}, {"is_cancel_requested": True}, row_version)
         return
@@ -86,7 +91,7 @@ def retry_task(tx: Transaction, task_id: UUID, row_version: int) -> None:
     delivery has an open task already (one per delivery), `NotFoundError` for none, and
     `ChangedBySomeoneElseError` when it is no longer at `row_version`.
     """
-    task = _read_task(tx, task_id)
+    task = _read_task(tx, task_id, row_version)
     if task.state != "failed" or not _is_retried_by_hand(tx, task):
         raise StateMoveError(
             f"only a failed deliver task, or a failed seal task of a day's run still open, is retried: "
@@ -102,11 +107,17 @@ def retry_task(tx: Transaction, task_id: UUID, row_version: int) -> None:
     )
 
 
-def _read_task(tx: Transaction, task_id: UUID) -> _Task:
-    """The task `task_id`'s state, kind and run; raises `NotFoundError` when there is none."""
+def _read_task(tx: Transaction, task_id: UUID, row_version: int) -> _Task:
+    """The task `task_id`'s state, kind and run, as read at `row_version`.
+
+    Raises `NotFoundError` when there is none, and `ChangedBySomeoneElseError` when it is at
+    another version, whatever its state.
+    """
     task = tx.fetch_one(_Task, _TASK, {"id": task_id})
     if task is None:
         raise NotFoundError
+    if task.row_version != row_version:
+        raise ChangedBySomeoneElseError
     return task
 
 

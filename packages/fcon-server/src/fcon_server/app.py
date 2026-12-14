@@ -7,9 +7,10 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from starlette.types import ASGIApp
 
-from fcon_server import health, pages, run_pages
+from fcon_server import connection_pages, health, pages, run_pages
 from fcon_server.api import routes as api
 from fcon_server.api.environment import Environment
+from fcon_server.connections.sealing import EncryptionKey
 from fcon_server.engine.leader import SCHEDULER, Leadership, server_name
 from fcon_server.engine.scheduler_loop import SchedulerLoop
 from fcon_server.gate import Gate
@@ -40,6 +41,7 @@ def create_app(  # noqa: PLR0913  # keyword-only settings with defaults: each ca
     trusted_proxies: TrustedProxies | None = None,
     on_untrusted_forwarding: Callable[[], None] = lambda: None,
     scheduler: bool = False,
+    encryption_key: EncryptionKey | None = None,
 ) -> ASGIApp:
     """The server's whole app, talking to the database at `database_url` (a libpq address).
 
@@ -48,7 +50,8 @@ def create_app(  # noqa: PLR0913  # keyword-only settings with defaults: each ca
     through the API needs a reason (FCON_PROTECTED). Forwarded headers are believed only from
     `trusted_proxies`; with none, `on_untrusted_forwarding` is called on the
     first request that carries one. With `scheduler`, the server takes its turn at scheduling
-    (`fcon server`).
+    (`fcon server`). `encryption_key` (FCON_ENCRYPTION_KEY) seals the secrets set on the pages;
+    without one, setting a secret is refused.
     """
     app = build_app(
         database_url,
@@ -60,6 +63,7 @@ def create_app(  # noqa: PLR0913  # keyword-only settings with defaults: each ca
         prepare=prepare,
         clock=clock,
         scheduler=scheduler,
+        encryption_key=encryption_key,
     )
     gate = Gate(
         app,
@@ -107,13 +111,16 @@ def build_app(  # noqa: PLR0913  # keyword-only settings with defaults: each cal
     prepare: bool = True,
     clock: Clock = _SYSTEM_CLOCK,
     scheduler: bool = False,
+    encryption_key: EncryptionKey | None = None,
 ) -> FastAPI:
     """The routes and their error pages, without the middleware around them.
 
     `app.state.store` is the store, on a pool open while the server runs;
     readiness keeps a connection of its own (design decision 3). With `scheduler`,
     `app.state.scheduler` is the scheduler's loop, running while the server runs; else None,
-    so the app's tests start no thread (scheduler design decision 1).
+    so the app's tests start no thread (scheduler design decision 1). `app.state.encryption_key` is
+    the key for connections' secrets, or None; `app.state.environment` the environment the pages'
+    actions need a reason in.
     """
     pool = make_pool(database_url, pool_size, prepare=prepare)
     store = Store(pool, clock, new_id)
@@ -128,11 +135,15 @@ def build_app(  # noqa: PLR0913  # keyword-only settings with defaults: each cal
     app.state.clock = clock
     app.state.store = store
     app.state.scheduler = loop
+    app.state.encryption_key = encryption_key
+    app.state.environment = Environment(environment, protected)
     app.state.site = pages.Site(keys=keys, environment=environment, secure_cookies=secure_cookies)
     app.include_router(health.router(database_url))
     app.include_router(pages.router())
     app.include_router(run_pages.router())
-    app.include_router(api.router(Environment(environment, protected)))
+    app.include_router(run_pages.actions_router())
+    app.include_router(connection_pages.router())
+    app.include_router(api.router(app.state.environment))
     app.mount(pages.STATIC_PATH, StaticFiles(directory=pages.STATIC_DIRECTORY))
     pages.install_error_pages(app)
     return app

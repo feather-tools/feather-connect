@@ -18,7 +18,7 @@ from psycopg.types.json import Jsonb
 
 from fcon_server.engine import ENGINE
 from fcon_server.engine.errors import StateMoveError
-from fcon_server.store.errors import NotFoundError
+from fcon_server.store.errors import ChangedBySomeoneElseError, NotFoundError
 from fcon_server.store.tables import RUN, TASK
 from fcon_server.store.transaction import Transaction
 
@@ -75,7 +75,9 @@ _NEVER_CANCELLED_BY_OVERLAP = frozenset({"readiness", "hand"})  # #42 rounds 1 t
 
 # The run, locked first (design decision 5), as cancelling reads it.
 _LOCKED_RUN = """
-    SELECT started_by, state, flow_id, slice FROM fcon.run WHERE tenant_id = %(tenant_id)s AND id = %(id)s FOR UPDATE
+    SELECT started_by, state, flow_id, slice, row_version FROM fcon.run
+    WHERE tenant_id = %(tenant_id)s AND id = %(id)s
+    FOR UPDATE
 """
 
 # A run's plan, read and seal tasks still open, locked after the run, in id order.
@@ -184,12 +186,13 @@ class _Ended(_Finished):
 
 @dataclass(frozen=True)
 class _LockedRun:
-    """A run as cancelling reads it: how it started, its state and its flow."""
+    """A run as cancelling reads it: how it started, its state, its flow and slice, and its row version."""
 
     started_by: str
     state: str
     flow_id: UUID
     slice: dict[str, str] | None
+    row_version: int
 
 
 @dataclass(frozen=True)
@@ -272,11 +275,14 @@ def cancel_run(tx: Transaction, run_id: UUID, row_version: int, *, by_overlap: b
     Raises `StateMoveError` for a run that has ended, for a day's run (never cancelled: switching
     its flow off ends its stream; the owner's answer 4 on #43), or, by overlap, for a readiness or
     hand-started run (#42 round 3); `NotFoundError` for none; and
-    `ChangedBySomeoneElseError` when the run is no longer at `row_version`.
+    `ChangedBySomeoneElseError` when the run is no longer at `row_version`, before its state is
+    looked at (#87).
     """
     run = tx.fetch_one(_LockedRun, _LOCKED_RUN, {"id": run_id})
     if run is None:
         raise NotFoundError
+    if run.row_version != row_version:
+        raise ChangedBySomeoneElseError
     if run.state not in ("queued", "running"):
         raise StateMoveError(f"a {run.state} run cannot be cancelled")
     if run.started_by == "day":

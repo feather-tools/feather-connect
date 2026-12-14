@@ -1,9 +1,11 @@
 {% extends "app.html" %}
 {% block content %}
+{% include "_alert.html" %}
 <p class="run-state"><span class="badge state-{{ view.state }}">{{ view.state }}</span></p>
 <dl class="facts">
 {% for fact in view.facts %}<div><dt>{{ fact.name }}</dt><dd>{{ fact.value }}</dd></div>{% endfor %}
 </dl>
+{% if view.retry %}{% set form = view.retry %}{% include "_action_form.html" %}{% endif %}
 {% include "_task_attempts.html" %}
 <section aria-labelledby="record-keys">
 <h2 id="record-keys">Record keys</h2>

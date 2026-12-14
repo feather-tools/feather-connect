@@ -21,6 +21,7 @@ from playwright.sync_api import Page
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from support import stack, world
+from support.presses import press_twice
 
 ENGINE_WORK = stack.ACCEPTANCE / "support" / "engine_work.py"
 
@@ -374,15 +375,8 @@ class RunMonitoring:
         self.answered = _words(self.page.locator(RELOAD).inner_text())
 
     def _press_twice(self, timeout=None):
-        """Presses Reload twice, a tenth of a second apart, as a hurried person does. The mouse presses
-        where the button is: a locator's click would wait for the first press's page to answer."""
-        box = self.page.locator(RELOAD).bounding_box(timeout=timeout)
-        if box is None:
-            raise AssertionError("no Reload button to press at %s" % self.page.url)
-        x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
-        self.page.mouse.click(x, y)
-        time.sleep(0.1)
-        self.page.mouse.click(x, y)
+        """Presses Reload twice, as a hurried person does (support/presses.py)."""
+        press_twice(self.page, self.page.locator(RELOAD), timeout=timeout)
 
     @staticmethod
     def _let_through(held):

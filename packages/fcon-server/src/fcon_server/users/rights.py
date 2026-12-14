@@ -40,6 +40,8 @@ class Action(StrEnum):
     # The server commands (server-commands, design decisions 1, 5 and 6).
     SEE_RUNS = "see runs"
     RETRY_TASKS = "retry tasks"
+    # The run actions of the dashboard's pages (run-actions, design decision 1).
+    RUN_FLOWS = "start and cancel runs"
     CHECK_PROJECT = "check a project"
     MANAGE_TOKENS = "manage API tokens"
     # The delivery ledger (delivery-ledger, design decision 9), with the approver grant besides.
@@ -58,6 +60,7 @@ RIGHTS = {
     Action.RECORD_CATALOG: Role.DEVELOPER,
     Action.SEE_RUNS: Role.VIEWER,
     Action.RETRY_TASKS: Role.OPERATOR,
+    Action.RUN_FLOWS: Role.OPERATOR,
     Action.CHECK_PROJECT: Role.DEVELOPER,
     Action.MANAGE_TOKENS: Role.ADMINISTRATOR,
     Action.DECIDE_HOLDS: Role.OPERATOR,

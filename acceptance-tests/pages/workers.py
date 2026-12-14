@@ -583,11 +583,11 @@ class Workers:
             self.listing = None
         return self.listing, result
 
-    def _hosts(self, worker):
+    def hosts(self, worker):
         """The (package, version) pairs a listed worker hosts."""
         return [(host[HOST_PACKAGE], host[HOST_VERSION]) for host in worker[HOSTS]]
 
-    def _live(self, listing):
+    def live(self, listing):
         """The listed workers not shown as gone."""
         return [worker for worker in listing[WORKERS_KEY] if not worker[GONE]]
 
@@ -610,12 +610,12 @@ class Workers:
         """Why the list does not come to show one live worker hosting that version, if it does not."""
 
         def found(listing):
-            live = self._live(listing)
-            return len(live) == 1 and (package, version) in self._hosts(live[0])
+            live = self.live(listing)
+            return len(live) == 1 and (package, version) in self.hosts(live[0])
 
         why = self._wait_for(found, START_TIMEOUT_S, "one worker hosting %s %s" % (package, version))
         if why is None:
-            self.worker_id = self._live(self.listing)[0][WORKER_ID]
+            self.worker_id = self.live(self.listing)[0][WORKER_ID]
         return why
 
     def running(self, *package_versions):
@@ -623,12 +623,12 @@ class Workers:
         self.start_versions(*package_versions)
 
         def found(listing):
-            live = self._live(listing)
-            return len(live) == 1 and set(package_versions) <= set(self._hosts(live[0]))
+            live = self.live(listing)
+            return len(live) == 1 and set(package_versions) <= set(self.hosts(live[0]))
 
         why = self._wait_for(found, START_TIMEOUT_S, "one worker hosting %r" % (package_versions,))
         if why is None:
-            self.worker_id = self._live(self.listing)[0][WORKER_ID]
+            self.worker_id = self.live(self.listing)[0][WORKER_ID]
         return why
 
     def heard_from_within(self, seconds):
@@ -640,10 +640,10 @@ class Workers:
 
     def shows_one_heard_from_within(self, seconds):
         """Why the list does not come to show one live worker, last heard from within `seconds`, if it does not."""
-        why = self._wait_for(lambda listing: len(self._live(listing)) == 1, START_TIMEOUT_S, "one worker listed")
+        why = self._wait_for(lambda listing: len(self.live(listing)) == 1, START_TIMEOUT_S, "one worker listed")
         if why is not None:
             return why
-        self.worker_id = self._live(self.listing)[0][WORKER_ID]
+        self.worker_id = self.live(self.listing)[0][WORKER_ID]
         return self.heard_from_within(seconds)
 
     def hosts_no_package(self):
@@ -966,7 +966,7 @@ class Workers:
         listing, result = self.list_workers()
         if listing is None:
             return "the workers could not be listed: %r" % result
-        live = self._live(listing)
+        live = self.live(listing)
         return "a worker is running: %r" % live if live else None
 
     def waiting_by_kind(self):
