@@ -30,6 +30,7 @@ from fcon_server.store.transaction import Store
 from fcon_server.users.accounts import NewUser, add_user
 from fcon_server.users.rights import Caller, Role
 from fcon_server.users.tenant import request_tenant
+from fcon_server.worker.heartbeats import Hosted, start_worker
 
 pytestmark = pytest.mark.database
 
@@ -283,3 +284,55 @@ def test_a_name_with_a_slash_reaches_its_form(operator: TestClient) -> None:
     answer = post(operator, f"{PAGE}/secrets/erp%2Fapi-key", value=SECRET_VALUE, reason="the trial's key", version=0)
 
     assert answer.status_code == 400  # the service's refusal of an unknown secret, not the router's 404
+
+
+# -- testing the connection (run-actions, design decisions 3 and 4) ------------------------------------
+
+
+TEST = f"{PAGE}/test"
+
+
+def a_worker_hosting_shop_flows(site: Site) -> None:
+    store = Store(OneConnectionEach(site.url, "fcon-test"), SystemClock(), new_id)
+    context = Context(tenant_id=request_tenant(), actor="system:worker", request_id="test-worker")
+    start_worker(store, context, "1.0", (Hosted("shop-flows", "1.0"),))
+
+
+def test_the_page_shows_the_last_test_and_test_connection(operator: TestClient) -> None:
+    shown = page(operator, PAGE)
+
+    assert words(shown, ".last-test") == ["Last test: No test yet"]
+    assert words(shown, "form.test button") == ["Test connection"]
+    assert shown.select("meta[http-equiv=refresh]") == []
+
+
+def test_a_test_with_a_live_worker_leads_back_to_the_page_testing(operator: TestClient, site: Site) -> None:
+    a_worker_hosting_shop_flows(site)
+
+    answer = post(operator, TEST)
+
+    assert (answer.status_code, answer.headers["location"]) == (303, PAGE)
+    shown = page(operator, PAGE)
+    assert words(shown, ".testing-now") == ["Testing…"]
+    assert shown.select("form.test") == []
+    assert [meta["content"] for meta in shown.select("meta[http-equiv=refresh]")] == ["2"]
+
+
+def test_a_test_with_no_live_worker_is_refused_on_the_page(operator: TestClient) -> None:
+    answer = post(operator, TEST)
+
+    assert answer.status_code == 409
+    assert words(soup(answer.text), "[role=alert]") == [
+        f"No running worker hosts a package that uses {ERP}: start a worker with such a package, then test."
+    ]
+
+
+def test_a_viewer_is_refused_a_test(viewer: TestClient) -> None:
+    token = BeautifulSoup(viewer.get("/").text, "html.parser").select_one(f"input[name={FORM_TOKEN_FIELD}]")
+    assert token is not None
+
+    assert viewer.post(TEST, data={FORM_TOKEN_FIELD: str(token["value"])}).status_code == 403
+
+
+def test_a_test_of_an_unknown_connection_is_not_found(operator: TestClient) -> None:
+    assert post(operator, "/connections/nobody/test").status_code == 404

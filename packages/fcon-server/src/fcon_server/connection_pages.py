@@ -7,7 +7,9 @@ with a redirect back to the connection's page, saying what changed; a refused on
 itself and the refusal's text: 409 when the value was changed since it was read, 400 for any
 other refusal, 403 for a role that may not, 404 for a connection the code does not name
 (decision 1). The reason typed goes on the change's context, for its audit record. A secret's
-value is passed to the service only: no answer holds it.
+value is passed to the service only: no answer holds it. Test connection queues a test for a
+worker (run-actions, design decisions 3 and 4) and is answered with a redirect back to the page,
+which shows "Testing…"; with no live worker to run it, with the page and the refusal (409).
 """
 
 from collections.abc import Callable
@@ -18,7 +20,7 @@ from fastapi.responses import RedirectResponse, Response
 from starlette.exceptions import HTTPException
 
 from fcon_server import connection_views as views
-from fcon_server.connections import changing, viewing
+from fcon_server.connections import changing, test_requests, viewing
 from fcon_server.connections.changing import Changed, Target
 from fcon_server.connections.refusals import ChangedSinceReadError, ConnectionRefusedError, NoSuchConnectionError
 from fcon_server.connections.sealing import EncryptionKey
@@ -69,6 +71,19 @@ def _change(
         return _connection_page(request, target.connection, reopened, as_sentence(refused), 400)
     changed = address(views.connection_path(target.connection), ((views.CHANGED_FIELD, target.name),))
     return RedirectResponse(changed, status_code=303)
+
+
+def _test(request: Request, name: str) -> Response:
+    """Queues a test of the connection; answers a redirect to its page, or the page with the refusal."""
+    try:
+        test_requests.request_test(store_of(request), caller_of(request), name)
+    except NotAllowedError:
+        return not_allowed_page()
+    except NoSuchConnectionError:
+        raise HTTPException(404) from None
+    except test_requests.NoLiveWorkerError as refused:
+        return _connection_page(request, name, views.Asked(), as_sentence(refused), 409)
+    return RedirectResponse(views.connection_path(name), status_code=303)
 
 
 def router() -> APIRouter:
@@ -122,6 +137,11 @@ def router() -> APIRouter:
             views.Asked(edit=setting, typed=value, version=version),
             lambda caller: changing.set_setting(store_of(request), caller, target, value),
         )
+
+    @routes.post(CONNECTION_PATH + "/test")
+    def test_form(request: Request, name: str) -> Response:
+        """Asks a worker hosting a package that uses the connection to test it; a second press while one is open asks none."""
+        return _test(request, name)
 
     @routes.post(CONNECTION_PATH + "/secrets/{secret:path}")
     def secret_form(  # noqa: PLR0913  # the address's two names and the form's three fields

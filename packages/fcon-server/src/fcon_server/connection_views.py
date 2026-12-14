@@ -5,7 +5,8 @@ of texts, addresses and form fields, so the templates only print. A setting's so
 `operator: <who>, <when>` or `not set`; a secret shows only as Set or Not set, with who changed
 it and when (design decision 4). A form opens in its row by address, `?edit=<setting>` or
 `?secret=<name>`, and posts the version the page read (decisions 1 and 2). No view holds a
-secret's value: the secret's form has no value to put back.
+secret's value: the secret's form has no value to put back. The page's last test and its Test
+connection, or "Testing…" while a test asked for is not done (run-actions, design decision 4).
 """
 
 from dataclasses import dataclass
@@ -31,6 +32,11 @@ def connection_path(name: str) -> str:
 def setting_path(connection: str, setting: str) -> str:
     """Where a setting's forms post."""
     return f"{connection_path(connection)}/settings/{quote(setting, safe='')}"
+
+
+def test_path(connection: str) -> str:
+    """Where a connection's Test connection posts."""
+    return f"{connection_path(connection)}/test"
 
 
 def secret_path(connection: str, secret: str) -> str:
@@ -166,7 +172,11 @@ class SecretLine:
 
 @dataclass(frozen=True)
 class ConnectionView:
-    """A connection's page: what uses it, its settings and secrets, and the notice or refusal of the last change."""
+    """A connection's page: what uses it, its settings and secrets, the notice or refusal of the last change, its last test.
+
+    `test_action` is where Test connection posts, None for a connection the code no longer names;
+    `is_testing` says a test asked for is not done, so the page shows "Testing…" and refreshes itself.
+    """
 
     shell: Shell
     used_by: str
@@ -174,6 +184,9 @@ class ConnectionView:
     secrets: tuple[SecretLine, ...]
     notice: str | None
     alert: str | None
+    last_test: str
+    test_action: str | None
+    is_testing: bool
 
 
 def source_text(setting: ShownSetting) -> str:
@@ -247,4 +260,7 @@ def connection_view(who: Who, connection: ShownConnection, asked: Asked, refused
         secrets=tuple(_secret_line(name, each, asked) for each in connection.secrets),
         notice=_notice(connection, asked.changed),
         alert=refused,
+        last_test=last_test_text(connection.last_test),
+        test_action=test_path(name) if connection.is_in_code else None,
+        is_testing=connection.is_testing,
     )

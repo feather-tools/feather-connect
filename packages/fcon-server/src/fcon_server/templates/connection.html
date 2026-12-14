@@ -1,10 +1,20 @@
 {#- A connection's page: each setting's value in force and its source, each secret as Set or Not set,
     and the forms the address opens in their rows (connection-pages, design decisions 1 and 2). -#}
 {% extends "app.html" %}
+{#- No script: the content policy allows a refresh by meta, while a test asked for is not done (run-actions, decision 4). -#}
+{% block head %}{% if view.is_testing %}<meta http-equiv="refresh" content="2">{% endif %}{% endblock %}
 {% block content %}
 {% if view.notice %}<p class="notice" role="status">{{ view.notice }}</p>{% endif %}
 {% if view.alert %}<p class="alert" role="alert">{{ view.alert }}</p>{% endif %}
 <p class="used-by">Used by {{ view.used_by }}</p>
+<div class="test">
+<p class="last-test">Last test: {{ view.last_test }}</p>
+{% if view.is_testing %}<p class="testing-now" role="status">Testing…</p>
+{% elif view.test_action %}<form class="test" method="post" action="{{ view.test_action }}">
+{{ csrf_field() }}
+<button type="submit">Test connection</button>
+</form>{% endif %}
+</div>
 <table class="compact values">
 <caption>Settings</caption>
 <thead><tr><th scope="col">Setting</th><th scope="col">Value</th><th scope="col">Source</th><th scope="col"><span class="visually-hidden">Change</span></th></tr></thead>
