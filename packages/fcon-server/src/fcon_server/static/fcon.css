@@ -271,7 +271,8 @@ body.app {
   text-decoration: none;
 }
 
-.sidebar a[aria-current="page"] {
+.sidebar a[aria-current="page"],
+.narrowing a[aria-current="page"] {
   background: var(--current);
   color: var(--tint-text);
   font-weight: 600;

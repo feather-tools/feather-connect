@@ -273,7 +273,7 @@ def run_line(run: RunRow, now: datetime) -> RunLine:
         started_at=when(run.started_at),
         started_by=STARTED_BY.get(run.started_by, run.started_by),
         state=run.state,
-        took=lasted(run.took(now)),
+        took=lasted(run.took(now)) if run.has_ended else f"{lasted(run.took(now))} so far",
         tasks_done=run.tasks_done,
         tasks_failed=run.tasks_failed,
     )

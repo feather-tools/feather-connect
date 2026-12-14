@@ -1,8 +1,10 @@
 """How the run pages say times, durations and task names (basic-dashboard)."""
 
 from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
-from fcon_server.run_views import address, lasted, task_name, when
+from fcon_server.dashboard.runs import RunRow
+from fcon_server.run_views import address, lasted, run_line, task_name, when
 
 
 def test_a_duration_is_said_in_hours_minutes_or_seconds() -> None:
@@ -26,3 +28,14 @@ def test_a_task_is_named_by_its_kind_slice_and_route() -> None:
 def test_an_address_leaves_out_empty_fields() -> None:
     assert address("/runs", (("flow", ""), ("state", "failed"))) == "/runs?state=failed"
     assert address("/runs", (("flow", ""),)) == "/runs"
+
+
+def test_a_running_run_s_duration_says_it_is_not_over() -> None:
+    started = datetime(2026, 12, 14, 9, 0, tzinfo=UTC)
+
+    def row(state: str) -> RunRow:
+        return RunRow(uuid4(), "orders", started, started + timedelta(minutes=1), "schedule", state, None, 0, 0)
+
+    now = started + timedelta(minutes=3)
+    assert run_line(row("running"), now).took == "3 min 0 s so far"
+    assert run_line(row("succeeded"), now).took == "1 min 0 s"
