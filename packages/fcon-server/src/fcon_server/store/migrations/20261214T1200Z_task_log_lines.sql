@@ -5,7 +5,7 @@
 -- Rows only added: one per line a task's package logged, already masked,
 -- written set-based by the worker without an audit record (ADR 0037). run_id
 -- is the task's run, none for a deliver task outside a run; attempt is the
--- task's claim count when it logged. Ordered by logged_at, then id (UUIDv7).
+-- number of the attempt that logged it. Ordered by logged_at, then id (UUIDv7).
 CREATE TABLE fcon.task_log_line (
     tenant_id text COLLATE pg_c_utf8 NOT NULL REFERENCES fcon.tenant (tenant_id),
     id uuid NOT NULL,

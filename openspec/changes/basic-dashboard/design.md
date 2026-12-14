@@ -31,7 +31,7 @@ by key; the package's log lines kept and shown; Reload by hand; no double submit
 ### 1. Log lines in one table, written set-based by the worker, without an audit record
 
 `fcon.task_log_line` holds one row per line a task's package logged: the task, its run (none for
-a deliver task outside a run), the attempt (the task's claim count when it logged), when it was
+a deliver task outside a run), the attempt (its number, as the engine numbers it), when it was
 logged, the level, the logger and the text, already masked, with the tenant and convention 12's
 created stamps. Rows are only added. `PackageLog` keeps the lines it logs, masked as today and
 within the same cap, and the worker writes them in batches of up to 100 lines through

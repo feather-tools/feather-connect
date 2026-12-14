@@ -406,11 +406,20 @@ def test_a_run_log_lists_every_task_s_lines_in_order_and_narrows_to_problems(
         ("page 2 was slow", read),
         ("planned late", plan),
     ]
-    assert whole.page.lines[0].attempt == 1
+    assert whole.page.lines[0].attempt == 3  # the read ended two attempts before
     problems = logs.run_log(store, viewer(tenant), run_id, problems_only=True)
     assert [line.message for line in problems.page.lines] == ["page 2 was slow", "planned late"]
     assert all(line.is_problem for line in problems.page.lines)
     assert [line.message for line in logs.task_log(store, viewer(tenant), run_id, plan).lines] == ["planned late"]
+
+
+def test_a_retry_s_lines_name_its_attempt(
+    store: Store, tenant: Context, run_of_orders: tuple[UUID, UUID, UUID]
+) -> None:
+    run_id, plan, _ = run_of_orders  # the plan has one ended attempt: the next is its second
+    keep(store, tenant, claimed(tenant, plan, run_id, "plan"), ("INFO", "planning again"))
+    [line] = logs.task_log(store, viewer(tenant), run_id, plan).lines
+    assert line.attempt == 2
 
 
 def test_a_long_log_comes_a_page_at_a_time(
