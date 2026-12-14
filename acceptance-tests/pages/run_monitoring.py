@@ -16,7 +16,9 @@ import tempfile
 import time
 from urllib.parse import urlparse
 
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from support import stack, world
 
@@ -65,6 +67,7 @@ PROBLEMS_ONLY = "Warnings and errors only"
 RELOAD = "form.reload button"
 RELOAD_TEXT = "Reload"
 BUSY_TEXT = "Loading…"
+SCRIPT = "**/static/fcon.js"  # the page's one script, which holds back a second press
 
 
 def run_path(run_id):
@@ -324,14 +327,22 @@ class RunMonitoring:
     # Reload, pressed twice.
 
     def double_click_reload(self):
-        """Double-clicks Reload with the server's answer slowed by a second: records the requests for the
-        page's address, the button's state as the first press left it, and the button once the answer came.
+        """Opens the page afresh and double-clicks Reload as soon as it shows, with the page's script held
+        back and the server's answer slowed by a second: records the requests for the page's address,
+        the button's state as the first press left it, and the button once the answer came.
+
+        Pressing as soon as the button shows is the hard case: a press that lands before the page's
+        script has run is not held back by it. The script is held until the button has had half a
+        second to show; a page that shows no button without its script is pressed once it has run.
 
         A page's state can't be read while its navigation is pending, so a listener the page runs after
         the product's own (on the window, which a submit reaches after the document) writes the button's
         state to the tab's session storage, which the answered page still has.
         """
-        path = self._path()
+        address, path = self.page.url, self._path()
+        held = []
+        self.page.route(SCRIPT, lambda route: held.append(route))
+        self.page.goto(address, wait_until="commit")
         self.requests = []
         self.page.on("request", lambda request: self.requests.append(request.url)
                      if urlparse(request.url).path == path else None)  # fmt: skip
@@ -348,13 +359,39 @@ class RunMonitoring:
             " sessionStorage.setItem('fcon-busy', JSON.stringify([b.textContent.trim(),"
             " b.getAttribute('aria-disabled')])); })", RELOAD)  # fmt: skip
         self.page.route(at_page, slowly)
-        with self.page.expect_navigation():
-            self.page.locator(RELOAD).dblclick()
+        with self.page.expect_response(lambda response: at_page(response.url)):  # a press's answer
+            try:
+                self._press_twice(timeout=500)
+            except PlaywrightTimeoutError:  # no button before the script: let it run, then press
+                self._let_through(held)
+                self._press_twice()
+            self.page.unroute(SCRIPT)  # the answered page loads its script at once
+            self._let_through(held)
         self.page.wait_for_load_state()
         self.page.unroute(at_page)
         recorded = self.page.evaluate("() => sessionStorage.getItem('fcon-busy')")
         self.busy = tuple(json.loads(recorded)) if recorded else (None, None)
         self.answered = _words(self.page.locator(RELOAD).inner_text())
+
+    def _press_twice(self, timeout=None):
+        """Presses Reload twice, a tenth of a second apart, as a hurried person does. The mouse presses
+        where the button is: a locator's click would wait for the first press's page to answer."""
+        box = self.page.locator(RELOAD).bounding_box(timeout=timeout)
+        if box is None:
+            raise AssertionError("no Reload button to press at %s" % self.page.url)
+        x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        self.page.mouse.click(x, y)
+        time.sleep(0.1)
+        self.page.mouse.click(x, y)
+
+    @staticmethod
+    def _let_through(held):
+        """Sends on the requests held back so far; one the page no longer wants is dropped."""
+        while held:
+            try:
+                held.pop().continue_()
+            except PlaywrightError:  # the page that asked for it has gone
+                pass
 
     def busy_problems(self):
         """Why the button did not show it was busy before the answer, then come back after it."""

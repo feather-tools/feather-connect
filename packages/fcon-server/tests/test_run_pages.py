@@ -203,6 +203,7 @@ def test_an_id_that_is_not_one_or_not_the_tenant_s_is_not_found(client: TestClie
 
 def test_every_page_loads_the_busy_script_and_the_policy_allows_it(client: TestClient, site: Site) -> None:
     answer = client.get("/runs")
-    assert '<script src="/static/fcon.js" defer></script>' in answer.text
+    head = answer.text.split("</head>")[0]
+    assert '<script src="/static/fcon.js"></script>' in head  # not deferred: it runs before any button shows
     assert "script-src 'self'" in answer.headers["content-security-policy"]
     assert client.get("/static/fcon.js").status_code == 200

@@ -6,7 +6,8 @@
 {% set page = view.shell if view.shell is defined else view %}
 <title>{{ page.title }}</title>
 <link rel="stylesheet" href="{{ page.stylesheet }}">
-<script src="{{ script_path }}" defer></script>
+{# Not deferred: the script holds back a second press, so it runs before any button can be pressed. #}
+<script src="{{ script_path }}"></script>
 </head>
 <body{% block body_attributes %}{% endblock %}>
 {% block body %}

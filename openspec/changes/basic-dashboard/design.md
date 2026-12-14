@@ -86,7 +86,8 @@ version is its plan task's package version. An attempt shows its own `started_at
 
 ### 6. The busy button is one static script; the content policy allows the site's own scripts
 
-`static/fcon.js`, loaded with `defer`, disables a button whose form is sent and sets its text to
+`static/fcon.js`, loaded in the page's head without `defer` (so a press on a page that has only
+just arrived is held back too: the button does not exist before the script has run), disables a button whose form is sent and sets its text to
 "Loading…" until the page answers; with scripts off the Reload button is a plain link-like `GET`
 form. The content policy gains `script-src 'self'`, which still refuses inline scripts
 (convention 4) and which HTMX will need.
