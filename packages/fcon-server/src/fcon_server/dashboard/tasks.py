@@ -1,8 +1,8 @@
 """A task: its attempts and the keys of the records it read or wrote (R7.4, Q3 A; basic-dashboard, decision 3).
 
-A read task's keys are those of the record blocks of the versions it read (their `read_id` is
-the task's id); a deliver task's, those of its delivery's answer blocks, the latest answer of
-each block. Only the key column is decoded, one block at a time, never a record's values. A page
+A read task's keys are those of the versions it read (their `read_id` is the task's id): a
+complete read's key lists, which hold every key read, else the records it stored; a deliver
+task's, the source keys of its delivery's answer blocks, the latest answer of each block. Only the key column is decoded, one block at a time, never a record's values. A page
 of keys ends at a `Position`: the block and the row the next page starts from.
 """
 
@@ -107,11 +107,15 @@ class _Block:
     key_field: str
 
 
+# A complete read's key-list blocks hold every key it read, changed or not; a read of changes only
+# keeps the records that changed. So a version with key-list blocks gives those, else its records.
 _READ_BLOCKS = """
-    SELECT b.id, d.definition ->> 'key' AS key_field
+    SELECT b.id, CASE b.kind WHEN 'keys' THEN 'key' ELSE d.definition ->> 'key' END AS key_field
     FROM fcon.version v
-    JOIN fcon.record_block b ON b.tenant_id = %(tenant_id)s AND b.version_id = v.id AND b.kind = 'records'
-        AND b.row_count > 0
+    JOIN fcon.record_block b ON b.tenant_id = %(tenant_id)s AND b.version_id = v.id AND b.row_count > 0
+        AND b.kind = CASE WHEN EXISTS (
+            SELECT FROM fcon.record_block k WHERE k.tenant_id = %(tenant_id)s AND k.version_id = v.id AND k.kind = 'keys'
+        ) THEN 'keys' ELSE 'records' END
     JOIN fcon.catalog_entry e ON e.tenant_id = %(tenant_id)s AND e.id = v.dataset_id
     JOIN fcon.package_version pv ON pv.tenant_id = %(tenant_id)s AND pv.package = e.package
         AND pv.version = %(package_version)s

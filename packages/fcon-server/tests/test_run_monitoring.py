@@ -319,6 +319,22 @@ def test_a_read_shows_the_keys_it_read_a_page_at_a_time(
     assert second.next is None
 
 
+def test_a_complete_read_shows_every_key_it_read_unchanged_ones_too(
+    store: Store, tenant: Context, warehouse: Ledger, new_flow: Callable[[Context], UUID], force_run: Force
+) -> None:
+    day = [{"day": "2026-10-18"}]
+    warehouse.read_in(an_order(1), an_order(2), slices=day)  # order 2 comes again unchanged
+    run_id = a_run(store, tenant, new_flow(tenant), force_run, "running", NOW)
+    read = a_task(store, tenant, NewTask("read", new_flow(tenant), "1.0", run_id=run_id))
+    reading = start_read(store, tenant, warehouse.dataset, day, ReadSettings(), read_id=read)
+    reading.add([an_order(1, amount="11.00"), an_order(2)])
+    reading.seal()
+
+    shown = tasks.record_keys(store, viewer(tenant), run_id, read, tasks.Position(0, 0))
+
+    assert sorted(shown.keys) == ["1", "2"]
+
+
 def test_a_delivery_shows_the_keys_it_sent(
     store: Store,
     tenant: Context,
