@@ -10,6 +10,7 @@ from pages.audit_log import AuditLog
 from pages.catalog_commands import CatalogCommands
 from pages.choose_password_page import ChoosePasswordPage
 from pages.connection_commands import ConnectionCommands
+from pages.connection_pages import ConnectionPage, ConnectionsListPage, Dashboard
 from pages.connection_project import ConnectionProject
 from pages.container_host import ContainerHost
 from pages.data_commands import DataCommands
@@ -116,6 +117,9 @@ def before_scenario(context, scenario):
     context.connection_project = ConnectionProject(context.world, context.catalog)
     context.connections = ConnectionCommands(context.world, context.connection_project, context.audit_log,
                                              context.workers, scenario.feature.name)  # fmt: skip
+    context.dashboard = Dashboard(context.world, context.user_commands)
+    context.connections_list = ConnectionsListPage(context.world)
+    context.connection_page = ConnectionPage(context.world)
     context.container_host = ContainerHost(context.world)
     context.standard_setup = StandardSetup(context.world, context.container_host)
     if scenario.feature.name in SCREEN_FEATURES:

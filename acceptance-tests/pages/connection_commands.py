@@ -133,6 +133,7 @@ class ConnectionCommands:
         self.with_key = True
         self.result = None
         self.results = []  # every command of the scenario, in order
+        self.began = _now()  # no change the scenario makes, by command or on a page, is older
         self.started = []  # when each began, in UTC
         self.last_change = None  # (connection, setting, value) of the latest change asked for
         self.last_change_at = None  # when the latest change began, in UTC
@@ -320,7 +321,7 @@ class ConnectionCommands:
         row, shown = self.row(name, cp.SETTING_FIELDS[setting])
         if row is None or row.value != value:
             return "expected the %s %r, got %r\n%s" % (setting, value, row, shown)
-        return self._changed_by_operator(row, shown, self.started[0])
+        return self._changed_by_operator(row, shown, self.began)
 
     def shows_secret_set(self, name, secret, version=None):
         """Why the secret does not show as set, by the operator, with who and when (and at that version)."""
@@ -329,7 +330,7 @@ class ConnectionCommands:
             return "expected the secret %s shown as %r, got %r\n%s" % (secret, SECRET_SET, row, shown)
         if version is not None and row.version != str(version):
             return "expected the secret %s at version %d, got %r\n%s" % (secret, version, row, shown)
-        return self._changed_by_operator(row, shown, self.last_change_at if version else self.started[0])
+        return self._changed_by_operator(row, shown, self.last_change_at if version else self.began)
 
     def shows_secret_set_at_second_change(self, name, secret):
         """The secret's second change: version 2, its time from the latest change's start to now."""
