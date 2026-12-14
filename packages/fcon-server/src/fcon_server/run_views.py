@@ -42,9 +42,7 @@ STARTED_BY = {
 # Query fields of the pages: the runs' filter and paging, a task's keys and log, the log's narrowing.
 FLOW_FIELD, STATE_FIELD, BEFORE_FIELD = "flow", "state", "before"
 KEYS_FIELD, AFTER_FIELD, PROBLEMS_FIELD = "keys", "after", "problems"
-# The run actions' forms: where Run now posts, and the fields every action posts besides its form token.
-RUN_NOW_PATH = f"{RUNS_PATH}/run-now"
-VERSION_FIELD, REASON_FIELD = "version", "reason"
+RUN_NOW_PATH = f"{RUNS_PATH}/run-now"  # where Run now posts
 
 type Fields = tuple[tuple[str, str], ...]
 
