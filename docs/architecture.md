@@ -181,6 +181,19 @@ A worker writes a heartbeat row (`fcon.worker`) every 10 s; `fcon workers` lists
 workers, those silent for 30 s as gone, the waiting work by kind, and the versions waiting reads
 and deliveries need that no live worker hosts.
 
+The lines a read's or deliver task's package logs are masked with the task's secrets, logged by
+the worker, and kept in `fcon.task_log_line`, up to 10,000 per task, written in batches of 100,
+set-based, without an audit record (ADR 0037). Each names its task, run and attempt.
+
+## The dashboard's run pages
+
+The overview (`/`), the runs (`/runs`), a run, a task and a run's whole log are rendered by
+`fcon_server.run_pages` from what `fcon_server.dashboard` reads, in the signed-in user's tenant
+only. Lists are paged by key; each page's changing part is a template partial of its own, ready
+for HTMX. A task's record keys are read from its stored record blocks (a read) or its delivery's
+answers (a deliver task), the key column only, never the values. One script of the site's own,
+`static/fcon.js`, keeps a form from being sent twice.
+
 ## Code: the three packages
 
 | Package | Holds | Never |

@@ -102,6 +102,14 @@ deliver`; `--json` gives it under `"waiting"`). What piles up says where to look
   delivery of their route and slice, while a route is paused, or while another sender holds the
   delivery (a minute, the pause, a lease): `fcon data deliveries <route>` says which.
 
+### A task's log is missing lines on the dashboard
+
+A task's page and its run's log show the lines its package logged, kept by the worker. A worker
+that could not write them logs one `fcon.hosting` warning per task, "its log lines could not be
+kept", and the task goes on: the lines are still in the worker's own log. Look at the database's
+health (`fcon db status`). Past 10,000 lines a task's further lines are dropped, with one line
+saying so.
+
 ### A flow doesn't run on its schedule
 
 `fcon workers` names the server scheduling (`scheduling: <host>:<pid> since <time>`). "no
