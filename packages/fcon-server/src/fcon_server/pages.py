@@ -263,6 +263,17 @@ def form_expired_view() -> MessageView:
     )
 
 
+def not_allowed_view() -> MessageView:
+    """The page for a page or a change the signed-in user's role does not allow; it names nothing behind it."""
+    return MessageView(
+        title=page_title("Not allowed"),
+        heading="Not allowed",
+        text="Your role does not allow this page. Ask an administrator if you need it.",
+        link_text="Go to the overview",
+        link_href=OVERVIEW_PATH,
+    )
+
+
 def render(name: str, view: object, status_code: int = 200, request: Request | None = None) -> HTMLResponse:
     """The template `name` filled with `view` (and `request`, for the form token), as an HTML answer."""
     html = templates.get_template(name).render(view=view, request=request)
@@ -277,6 +288,11 @@ def error_page() -> HTMLResponse:
 def form_expired_page() -> HTMLResponse:
     """The form-expired page, answered with status 403."""
     return render("message.html", form_expired_view(), status_code=403)
+
+
+def not_allowed_page() -> HTMLResponse:
+    """The not-allowed page, answered with status 403."""
+    return render("message.html", not_allowed_view(), status_code=403)
 
 
 async def http_error(request: Request, exc: Exception) -> Response:

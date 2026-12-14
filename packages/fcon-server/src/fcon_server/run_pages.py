@@ -3,6 +3,8 @@
 Each route reads through `fcon_server.dashboard` in the signed-in user's tenant, builds its view
 (`fcon_server.run_views`) and renders its template. An id that is not one, or a run or task the
 tenant has not, answers the not-found page (design decision 7). Every route sits behind the gate.
+`store_of`, `caller_of` and `who_of` are what every dashboard route reads from its request; the
+Connections pages (`fcon_server.connection_pages`) read them too.
 """
 
 from typing import cast
@@ -28,12 +30,12 @@ def _signed_in(request: Request) -> SignedIn:
     return cast(SignedIn, request.state.signed_in)
 
 
-def _caller(request: Request) -> Caller:
+def caller_of(request: Request) -> Caller:
     """The signed-in user as a caller of the services."""
     return _signed_in(request).caller
 
 
-def _store(request: Request) -> Store:
+def store_of(request: Request) -> Store:
     """The app's store."""
     return cast(Store, request.app.state.store)
 
@@ -43,7 +45,7 @@ def _clock(request: Request) -> Clock:
     return cast(Clock, request.app.state.clock)
 
 
-def _who(request: Request) -> views.Who:
+def who_of(request: Request) -> views.Who:
     """Who is signed in, and where, as the header shows it."""
     signed_in = _signed_in(request)
     environment = cast(str, request.app.state.site.environment)
@@ -75,13 +77,13 @@ def router() -> APIRouter:
     @routes.get(views.OVERVIEW_PATH)
     def overview_page(request: Request) -> HTMLResponse:
         """The overview: failed runs, workers, waiting work."""
-        shown = overview.overview(_store(request), _caller(request), _clock(request).now())
-        return render("overview.html", views.overview_view(_who(request), shown), request=request)
+        shown = overview.overview(store_of(request), caller_of(request), _clock(request).now())
+        return render("overview.html", views.overview_view(who_of(request), shown), request=request)
 
     @routes.get(views.RUNS_PATH)
     def runs_page(request: Request) -> HTMLResponse:
         """The runs, newest first, narrowed and paged as the address asks."""
-        store, caller = _store(request), _caller(request)
+        store, caller = store_of(request), caller_of(request)
         flows = runs.flow_names(store, caller)
         narrowed = runs.RunsFilter(
             _one_of(_query(request, views.FLOW_FIELD), flows), _one_of(_query(request, views.STATE_FIELD), runs.STATES)
@@ -89,7 +91,7 @@ def router() -> APIRouter:
         before = parse_key(_query(request, views.BEFORE_FIELD))
         page = runs.runs_page(store, caller, narrowed, before)
         view = views.runs_view(
-            _who(request),
+            who_of(request),
             page,
             _clock(request).now(),
             flows=flows,
@@ -103,16 +105,16 @@ def router() -> APIRouter:
         """A run and its tasks."""
         run = _id(run_id)
         try:
-            detail = runs.run_detail(_store(request), _caller(request), run)
+            detail = runs.run_detail(store_of(request), caller_of(request), run)
         except NotFoundError:
             raise HTTPException(404) from None
-        return render("run.html", views.run_view(_who(request), detail, _clock(request).now()), request=request)
+        return render("run.html", views.run_view(who_of(request), detail, _clock(request).now()), request=request)
 
     @routes.get(views.RUNS_PATH + "/{run_id}/tasks/{task_id}")
     def task_page(request: Request, run_id: str, task_id: str) -> HTMLResponse:
         """A task: its attempts, a page of its record keys and a page of its log."""
         run, task = _id(run_id), _id(task_id)
-        store, caller = _store(request), _caller(request)
+        store, caller = store_of(request), caller_of(request)
         asked = views.TaskPages(_query(request, views.KEYS_FIELD), _query(request, views.AFTER_FIELD))
         try:
             detail = tasks.task_detail(store, caller, run, task)
@@ -120,7 +122,7 @@ def router() -> APIRouter:
             log = logs.task_log(store, caller, run, task, parse_key(asked.after))
         except NotFoundError:
             raise HTTPException(404) from None
-        return render("task.html", views.task_view(_who(request), detail, keys, log, asked), request=request)
+        return render("task.html", views.task_view(who_of(request), detail, keys, log, asked), request=request)
 
     @routes.get(views.RUNS_PATH + "/{run_id}/log")
     def log_page(request: Request, run_id: str) -> HTMLResponse:
@@ -129,11 +131,11 @@ def router() -> APIRouter:
         problems_only = _query(request, views.PROBLEMS_FIELD) == "1"
         after = parse_key(_query(request, views.AFTER_FIELD))
         try:
-            log = logs.run_log(_store(request), _caller(request), run, after, problems_only=problems_only)
+            log = logs.run_log(store_of(request), caller_of(request), run, after, problems_only=problems_only)
         except NotFoundError:
             raise HTTPException(404) from None
         view = views.log_view(
-            _who(request), log, problems_only=problems_only, after="" if after is None else after.text()
+            who_of(request), log, problems_only=problems_only, after="" if after is None else after.text()
         )
         return render("run_log.html", view, request=request)
 

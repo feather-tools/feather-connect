@@ -481,3 +481,67 @@ table.compact {
   gap: 1rem;
   margin-top: 0.75rem;
 }
+
+/* The Connections pages: a table's caption as a small heading, the notice after a change, and a
+   row's forms, which open in the row's last column. */
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.values {
+  margin-bottom: 1.5rem;
+}
+
+.values caption {
+  padding: 0.5rem 0;
+  text-align: left;
+  font-size: 1.125rem;
+  font-weight: 600;
+}
+
+.values .value {
+  overflow-wrap: anywhere;
+}
+
+.used-by {
+  color: var(--muted);
+}
+
+.notice {
+  padding: 0.75rem 1rem;
+  background: var(--ok-bg);
+  border-radius: 0.375rem;
+  color: var(--ok-text);
+}
+
+.changes form {
+  min-width: 16rem;
+  margin-top: 0.5rem;
+}
+
+.changes input {
+  margin-bottom: 0.25rem;
+}
+
+.form-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 0;
+}
+
+.form-actions button {
+  margin: 0;
+  padding: 0.375rem 0.75rem;
+}
+
+.secret-set {
+  background: var(--ok-bg);
+  color: var(--ok-text);
+}

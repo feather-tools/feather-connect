@@ -1,0 +1,75 @@
+{#- A connection's page: each setting's value in force and its source, each secret as Set or Not set,
+    and the forms the address opens in their rows (connection-pages, design decisions 1 and 2). -#}
+{% extends "app.html" %}
+{% block content %}
+{% if view.notice %}<p class="notice" role="status">{{ view.notice }}</p>{% endif %}
+{% if view.alert %}<p class="alert" role="alert">{{ view.alert }}</p>{% endif %}
+<p class="used-by">Used by {{ view.used_by }}</p>
+<table class="compact values">
+<caption>Settings</caption>
+<thead><tr><th scope="col">Setting</th><th scope="col">Value</th><th scope="col">Source</th><th scope="col"><span class="visually-hidden">Change</span></th></tr></thead>
+<tbody>
+{% for line in view.settings %}
+<tr>
+<th scope="row">{{ line.setting }}</th>
+<td class="value">{{ line.value }}</td>
+<td>{{ line.source }}</td>
+<td class="changes">
+{% if line.editing %}
+<form class="change" method="post" action="{{ line.editing.action }}">
+{{ csrf_field() }}
+<input type="hidden" name="change" value="set">
+<input type="hidden" name="version" value="{{ line.editing.version }}">
+<label for="edit-value">Value</label>
+<input id="edit-value" name="value" type="text" value="{{ line.editing.value }}">
+<label for="edit-reason">Reason</label>
+<input id="edit-reason" name="reason" type="text">
+<p class="form-actions"><button type="submit">Save</button> <a href="{{ line.editing.cancel_href }}">Cancel</a></p>
+</form>
+{% else %}
+<a href="{{ line.edit_href }}">Edit</a>
+{% endif %}
+{% if line.clear %}
+<form class="change" method="post" action="{{ line.clear.action }}">
+{{ csrf_field() }}
+<input type="hidden" name="change" value="clear">
+<input type="hidden" name="version" value="{{ line.clear.version }}">
+<label for="{{ line.clear.reason_id }}">Reason</label>
+<input id="{{ line.clear.reason_id }}" name="reason" type="text">
+<p class="form-actions"><button type="submit" class="quiet">Clear</button></p>
+</form>
+{% endif %}
+</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+<table class="compact values">
+<caption>Secrets</caption>
+<thead><tr><th scope="col">Secret</th><th scope="col">State</th><th scope="col">Changed</th><th scope="col"><span class="visually-hidden">Change</span></th></tr></thead>
+<tbody>
+{% for line in view.secrets %}
+<tr>
+<th scope="row">{{ line.secret }}</th>
+<td><span class="badge {{ line.badge }}">{{ line.state }}</span></td>
+<td>{{ line.changed }}</td>
+<td class="changes">
+{% if line.editing %}
+<form class="change" method="post" action="{{ line.editing.action }}">
+{{ csrf_field() }}
+<input type="hidden" name="version" value="{{ line.editing.version }}">
+<label for="secret-value">New value</label>
+<input id="secret-value" name="value" type="password" autocomplete="new-password">
+<label for="secret-reason">Reason</label>
+<input id="secret-reason" name="reason" type="text">
+<p class="form-actions"><button type="submit">Save</button> <a href="{{ line.editing.cancel_href }}">Cancel</a></p>
+</form>
+{% else %}
+<a href="{{ line.open.href }}">{{ line.open.text }}</a>
+{% endif %}
+</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% endblock %}
