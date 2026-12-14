@@ -10,7 +10,9 @@ press queue none, while a live worker hosts the version it names. An open reques
 no live worker hosts any more (its last worker stopped, the others host another version) would
 never run and would block every later test: a new request closes it (done, audited, with a line
 on `fcon.connections` saying why) and is queued for a live host. A request refused here changes
-nothing, so, as a test that cannot run, it is not audited.
+nothing, so, as a test that cannot run, it is not audited. A connection is shown as being tested
+only while its open request's version has a live host (`is_testing`, by the same rule,
+`_live_hosts`), so a page whose request no worker can run offers Test connection again.
 """
 
 import logging
@@ -69,11 +71,6 @@ _DEFINITIONS = """
         AND (version.package, version.version) IN (SELECT * FROM unnest(%(packages)s::text[], %(versions)s::text[]))
 """
 
-_OPEN = """
-    SELECT 1 AS found FROM fcon.connection_test_request
-    WHERE tenant_id = %(tenant_id)s AND connection = %(connection)s AND state <> 'done'
-"""
-
 
 @dataclass(frozen=True)
 class _OpenRequest:
@@ -92,12 +89,16 @@ _OPEN_REQUEST = """
     FOR UPDATE
 """
 
+# The same, read only, for the page.
+_OPEN_REQUEST_SEEN = """
+    SELECT id, package, version, row_version FROM fcon.connection_test_request
+    WHERE tenant_id = %(tenant_id)s AND connection = %(connection)s AND state <> 'done'
+"""
 
-@dataclass(frozen=True)
-class _Found:
-    """A row a query found."""
 
-    found: int
+def _live_hosts(tx: Transaction) -> list[Hosted]:
+    """The package versions the tenant's live workers host: not stopped, heard from within `GONE_AFTER`."""
+    return tx.fetch_all(Hosted, _LIVE_HOSTS, {"gone_after": GONE_AFTER})
 
 
 def _hosted_using(tx: Transaction, connection: str, hosted: list[Hosted]) -> Hosted | None:
@@ -122,7 +123,7 @@ def request_test(store: Store, caller: Caller, connection: str) -> bool:
     with store.transaction(caller.context) as tx:
         if connection not in named_connections(tx):
             raise NoSuchConnectionError(connection)
-        live = tx.fetch_all(Hosted, _LIVE_HOSTS, {"gone_after": GONE_AFTER})
+        live = _live_hosts(tx)
         hosted = _hosted_using(tx, connection, live)
         if hosted is None:
             raise NoLiveWorkerError(connection)
@@ -150,5 +151,10 @@ def _close(tx: Transaction, caller: Caller, connection: str, stale: _OpenRequest
 
 
 def is_testing(tx: Transaction, connection: str) -> bool:
-    """Whether a test of `connection` is asked for and not done yet, in the transaction's tenant."""
-    return tx.fetch_one(_Found, _OPEN, {"connection": connection}) is not None
+    """Whether a test of `connection` is asked for, not done yet, and a live worker hosts the version it names.
+
+    An open request no live worker can run is not shown as a test under way: the page offers Test
+    connection again, and a press replaces it (`request_test`).
+    """
+    found = tx.fetch_one(_OpenRequest, _OPEN_REQUEST_SEEN, {"connection": connection})
+    return found is not None and Hosted(found.package, found.version) in _live_hosts(tx)

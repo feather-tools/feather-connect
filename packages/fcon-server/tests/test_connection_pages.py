@@ -6,7 +6,7 @@ changed since read); not found for an unknown connection. "shop-flows 1.0" is re
 pages' own tenant of a database of the test's own.
 """
 
-from collections.abc import Generator, Iterator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 
@@ -30,7 +30,7 @@ from fcon_server.store.transaction import Store
 from fcon_server.users.accounts import NewUser, add_user
 from fcon_server.users.rights import Caller, Role
 from fcon_server.users.tenant import request_tenant
-from fcon_server.worker.heartbeats import Hosted, start_worker
+from fcon_server.worker.heartbeats import Hosted, start_worker, stop_worker
 
 pytestmark = pytest.mark.database
 
@@ -292,10 +292,12 @@ def test_a_name_with_a_slash_reaches_its_form(operator: TestClient) -> None:
 TEST = f"{PAGE}/test"
 
 
-def a_worker_hosting_shop_flows(site: Site) -> None:
+def a_worker_hosting_shop_flows(site: Site) -> Callable[[], None]:
+    """Starts a worker's row hosting shop-flows 1.0; gives what stops it."""
     store = Store(OneConnectionEach(site.url, "fcon-test"), SystemClock(), new_id)
     context = Context(tenant_id=request_tenant(), actor="system:worker", request_id="test-worker")
-    start_worker(store, context, "1.0", (Hosted("shop-flows", "1.0"),))
+    worker_id = start_worker(store, context, "1.0", (Hosted("shop-flows", "1.0"),))
+    return lambda: stop_worker(store, context, worker_id)
 
 
 def test_the_page_shows_the_last_test_and_test_connection(operator: TestClient) -> None:
@@ -336,3 +338,14 @@ def test_a_viewer_is_refused_a_test(viewer: TestClient) -> None:
 
 def test_a_test_of_an_unknown_connection_is_not_found(operator: TestClient) -> None:
     assert post(operator, "/connections/nobody/test").status_code == 404
+
+
+def test_a_test_no_live_worker_can_run_any_more_shows_test_connection_again(operator: TestClient, site: Site) -> None:
+    stop = a_worker_hosting_shop_flows(site)
+    post(operator, TEST)
+    stop()
+
+    shown = page(operator, PAGE)
+
+    assert words(shown, "form.test button") == ["Test connection"]
+    assert shown.select("meta[http-equiv=refresh]") == []

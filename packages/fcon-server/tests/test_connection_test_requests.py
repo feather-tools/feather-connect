@@ -144,3 +144,14 @@ def test_a_request_a_live_worker_can_still_run_is_kept(store: Store, recorded: C
     assert request_test(store, operator(recorded), ERP) is False
 
     assert [(each.version, each.state) for each in requests(store, recorded)] == [("1.0", "queued")]
+
+
+def test_a_connection_is_not_shown_as_being_tested_once_no_live_worker_hosts_its_request_s_version(
+    store: Store, recorded: Context
+):
+    worker_id = start_worker(store, recorded, "1.0", (SHOP_FLOWS,))
+    request_test(store, operator(recorded), ERP)
+
+    stop_worker(store, recorded, worker_id)
+
+    assert show_connection(store, operator(recorded), ERP).is_testing is False
