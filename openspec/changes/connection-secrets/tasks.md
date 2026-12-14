@@ -31,4 +31,4 @@
 - [x] 3.7 The command line (decision 9): `fcon connections` commands, `FCON_ENCRYPTION_KEY` read for commands and workers, `set-secret` from a terminal or standard input, never an argument; problems through the error helper
 - [x] 3.8 Logs, tested: one `fcon.connections` line per change, refusal and test, never a secret's value
 - [x] 3.9 Deployment and docs: `deploy/compose.yaml`, `deploy/.env.example`, `docs/deploy.md`, `scripts/worktree_env.py`, `docs/architecture.md`, `docs/runbook.md`, `docs/requirements.md` § 7 rows of #105 (convention 18)
-- [x] 3.10 `openspec validate connection-secrets --type change --strict` before archive
+- [ ] 3.10 `openspec validate connection-secrets --type change --strict` before archive
