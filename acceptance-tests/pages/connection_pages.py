@@ -388,7 +388,8 @@ class ConnectionPage(DashboardScreen):
         button = self._test_button()
         if button.count() != 1:
             raise AssertionError("%d %r buttons (expected 1) at %s" % (button.count(), TEST, self.where()))
-        action = urlparse(self.page.locator("form").filter(has=button).evaluate("form => form.action")).path
+        in_form = self.page.get_by_role("button", name=TEST, exact=True)  # relative to each form
+        action = urlparse(self.page.locator("form").filter(has=in_form).evaluate("form => form.action")).path
         self.posts = []
         self.page.on("request", lambda request: self.posts.append(request.url)
                      if request.method == "POST" and urlparse(request.url).path == action else None)  # fmt: skip
@@ -408,7 +409,9 @@ class ConnectionPage(DashboardScreen):
         """The last test's text once the page, refreshing itself, shows an outcome; None if it never does."""
         shown = self.page.locator(LAST_TEST)
         try:
-            expect(shown).to_contain_text(LAST_TEST_SHOWN, timeout=TEST_ENDS_WITHIN_S * 1000)
+            # The browser reads the pattern as JavaScript, which has no Python named group (?P<name>...): plain groups.
+            in_browser = re.compile(re.sub(r"\(\?P<\w+>", "(", LAST_TEST_SHOWN.pattern))
+            expect(shown).to_contain_text(in_browser, timeout=TEST_ENDS_WITHIN_S * 1000)
             return _words(shown.inner_text())
         except (AssertionError, PlaywrightError):
             return None

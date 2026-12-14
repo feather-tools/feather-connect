@@ -151,7 +151,7 @@ class RunActions(DashboardScreen):
         if button.count() != 1:
             raise AssertionError("%d %r buttons (expected 1) at %s" % (button.count(), name, self.where()))
         if reason is not None:
-            form = self.page.locator("form").filter(has=button)
+            form = self.page.locator("form").filter(has=self.page.get_by_role("button", name=name, exact=True))
             form.get_by_label(REASON_FIELD, exact=True).fill(reason)
         self._follow(button, "%r buttons" % name)
 
@@ -168,7 +168,8 @@ class RunActions(DashboardScreen):
         button = self._button(RUN_NOW)
         if button.count() != 1:
             raise AssertionError("%d %r buttons (expected 1) at %s" % (button.count(), RUN_NOW, self.where()))
-        action = urlparse(self.page.locator("form").filter(has=button).evaluate("form => form.action")).path
+        in_form = self.page.get_by_role("button", name=RUN_NOW, exact=True)  # relative to each form
+        action = urlparse(self.page.locator("form").filter(has=in_form).evaluate("form => form.action")).path
         self.posts = []
         self.page.on("request", lambda request: self.posts.append(request.url)
                      if request.method == "POST" and urlparse(request.url).path == action else None)  # fmt: skip
