@@ -26,7 +26,7 @@ from fcon_server.engine.settings import default_settings
 from fcon_server.engine.tasks import NewTask, TaskKind, add_task
 from fcon_server.store.clock import FixedClock
 from fcon_server.store.context import Context
-from fcon_server.store.errors import NotFoundError
+from fcon_server.store.errors import ChangedBySomeoneElseError, NotFoundError
 from fcon_server.store.ids import new_id
 from fcon_server.store.transaction import ConnectionSource, Store
 
@@ -674,6 +674,23 @@ def test_cancelling_a_queued_run_wakes_no_run_behind_it(
     cancel_the_run(store, tenant, row.run_id)
 
     assert task_state(store, tenant, later_plan).state == "waiting"
+
+
+def test_a_run_s_cancel_at_a_version_since_changed_is_refused_as_changed_whatever_the_state_now(
+    store: Store, tenant: Context, flow_id: UUID, force_run: ForceTask
+):
+    run_id = running_run(store, tenant, flow_id, force_run)
+    with store.transaction(tenant) as tx:
+        row = tx.fetch_one(
+            RunVersion,
+            "SELECT row_version FROM fcon.run WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+            {"id": run_id},
+        )
+    assert row is not None
+    cancel_the_run(store, tenant, run_id)  # someone else's cancel, after the page read the run
+
+    with pytest.raises(ChangedBySomeoneElseError), store.transaction(tenant) as tx:
+        cancel_run(tx, run_id, row.row_version)
 
 
 def test_cancelling_a_run_that_is_not_there_is_refused(store: Store, tenant: Context):

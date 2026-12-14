@@ -22,7 +22,7 @@ from fcon_server.engine.runs import NewRun, StartedBy, add_run
 from fcon_server.engine.settings import default_settings
 from fcon_server.engine.tasks import NewTask, add_task
 from fcon_server.store.context import Context
-from fcon_server.store.errors import NotFoundError
+from fcon_server.store.errors import ChangedBySomeoneElseError, NotFoundError
 from fcon_server.store.ids import new_id
 from fcon_server.store.transaction import Store
 
@@ -164,6 +164,17 @@ def test_an_ended_task_is_not_cancelled(
         cancel(store, tenant, task_id)
 
     assert read(store, tenant, task_id) == before
+
+
+def test_a_cancel_at_a_version_since_changed_is_refused_as_changed_whatever_the_state_now(
+    store: Store, tenant: Context, flow_id: UUID
+):
+    task_id = deliver_task(store, tenant, flow_id)
+    read_at = read(store, tenant, task_id).row_version
+    cancel(store, tenant, task_id)  # someone else's cancel, after the page read the task
+
+    with pytest.raises(ChangedBySomeoneElseError), store.transaction(tenant) as tx:
+        cancel_task(tx, task_id, read_at)
 
 
 def test_cancelling_a_task_that_is_not_there_is_refused(store: Store, tenant: Context):
@@ -385,3 +396,16 @@ def test_a_failed_seal_task_of_a_run_other_than_an_open_days_run_is_not_retried(
         retry_by_hand(store, tenant, task_id)
 
     assert read(store, tenant, task_id).state == "failed"
+
+
+def test_a_retry_at_a_version_since_changed_is_refused_as_changed_whatever_the_state_now(
+    store: Store, tenant: Context, flow_id: UUID, force_task: ForceTask
+):
+    task_id = failed_deliver_task(store, tenant, flow_id, force_task)
+    read_at = read(store, tenant, task_id).row_version
+    retry_by_hand(store, tenant, task_id)  # someone else's retry, after the page read the task
+
+    with pytest.raises(ChangedBySomeoneElseError), store.transaction(tenant) as tx:
+        retry_task(tx, task_id, read_at)
+
+    assert read(store, tenant, task_id).state == "queued"
