@@ -25,6 +25,10 @@ class NotFoundPage:
     def page(self) -> Page:
         return self.world.signed_out()
 
+    def open(self, path):
+        """Types an address the user was not meant to have, such as another tenant's run."""
+        self.response = self.page.goto(path)
+
     def open_missing_run(self):
         self.response = self.page.goto(MISSING_RUN_PATH)
 

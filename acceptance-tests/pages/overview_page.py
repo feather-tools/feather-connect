@@ -1,6 +1,6 @@
 """The overview, the dashboard's first page behind sign-in, as a signed-in
 user sees it in the browser: the product's name, who is signed in with which
-role, and a body that says nothing is there yet. Every route and text the
+role, and its numbers (failed runs, workers, waiting work). Every route and text the
 steps rely on lives here (the agreed mockup, issue 16); the steps only ask
 questions.
 
@@ -19,7 +19,8 @@ PATH = "/"
 SIGN_OUT = "Sign out"
 PRODUCT_NAME = "Feather Connect"
 HEADING = "Overview"
-NOTHING_YET = "Nothing to watch yet. Flows appear here once they exist."
+# The overview's numbers (run-monitoring): "Nothing to watch yet" shows only while nothing is.
+NUMBERS = "#overview-numbers"
 # Who is signed in, on the right of the header: "<name> · <role>".
 WHO_SEPARATOR = " · "
 # A page that leads on to the overview (not found, a form expired) has a link
@@ -50,7 +51,7 @@ class OverviewPage:
 
     def problems(self):
         """Why this is not the overview: not at its address, no heading
-        "Overview", no word that nothing is there yet, or no header naming the product."""
+        "Overview", no numbers, or no header naming the product."""
         problems = []
         at = urlparse(self.page.url)
         if at.netloc != urlparse(self.world.base_url).netloc:
@@ -60,8 +61,8 @@ class OverviewPage:
         heading = self.page.get_by_role("heading", name=HEADING, exact=True)
         if heading.count() != 1 or not heading.is_visible():
             problems.append("no visible heading %r" % HEADING)
-        if NOTHING_YET not in _words(self.page.locator("body").inner_text()):
-            problems.append("the page does not say %r" % NOTHING_YET)
+        if self.page.locator(NUMBERS).count() != 1:
+            problems.append("no overview numbers (%s)" % NUMBERS)
         banner = self._banner_text()
         if banner is None or PRODUCT_NAME not in banner:
             problems.append("no page header naming %r (header: %r)" % (PRODUCT_NAME, banner))

@@ -1,24 +1,24 @@
 ## 1. First-time setup: only what this change adds to `acceptance-tests/`
 
-- [ ] 1.1 Engine work for the scenarios (`support/engine_work.py`): runs of a flow in a state at a time, tasks with attempts, a read's stored records, log lines through the product's `PackageLog` (masked with a given secret), a live worker, waiting tasks, a run in another tenant; page objects for the overview, the runs, a run, a task and a run's log
+- [x] 1.1 Engine work for the scenarios (`support/engine_work.py`): runs of a flow in a state at a time, tasks with attempts, a read's stored records, log lines through the product's `PackageLog` (masked with a given secret), a live worker, waiting tasks, a run in another tenant; page objects for the overview, the runs, a run, a task and a run's log
 
 ## 2. Step definitions: one task per scenario; each fails for the right reason, then passes, then commit
 
-- [ ] 2.1 run-monitoring "The overview counts one failed run, one worker and the waiting work"
-- [ ] 2.2 run-monitoring "A run that failed lately opens from the overview"
-- [ ] 2.3 run-monitoring "Older runs come a page at a time"
-- [ ] 2.4 run-monitoring "The runs narrow to one flow's failed runs"
-- [ ] 2.5 run-monitoring "A retried read keeps its row with why"
-- [ ] 2.6 run-monitoring "A task shows both attempts and its error"
-- [ ] 2.7 run-monitoring "A task's record keys come a page at a time"
-- [ ] 2.8 run-monitoring "A task shows the lines its code logged"
-- [ ] 2.9 run-monitoring "The whole log names each line's task"
-- [ ] 2.10 run-monitoring "Only warnings and errors"
-- [ ] 2.11 run-monitoring "A long log opens quickly"
-- [ ] 2.12 run-monitoring "An API key in a log line is masked"
-- [ ] 2.13 run-monitoring "Another tenant's run is not found"
-- [ ] 2.14 run-monitoring "Reload shows a run's new state"
-- [ ] 2.15 run-monitoring "A double click sends one request"
+- [x] 2.1 run-monitoring "The overview counts one failed run, one worker and the waiting work"
+- [x] 2.2 run-monitoring "A run that failed lately opens from the overview"
+- [x] 2.3 run-monitoring "Older runs come a page at a time"
+- [x] 2.4 run-monitoring "The runs narrow to one flow's failed runs"
+- [x] 2.5 run-monitoring "A retried read keeps its row with why"
+- [x] 2.6 run-monitoring "A task shows both attempts and its error"
+- [x] 2.7 run-monitoring "A task's record keys come a page at a time"
+- [x] 2.8 run-monitoring "A task shows the lines its code logged"
+- [x] 2.9 run-monitoring "The whole log names each line's task"
+- [x] 2.10 run-monitoring "Only warnings and errors"
+- [x] 2.11 run-monitoring "A long log opens quickly"
+- [x] 2.12 run-monitoring "An API key in a log line is masked"
+- [x] 2.13 run-monitoring "Another tenant's run is not found"
+- [x] 2.14 run-monitoring "Reload shows a run's new state"
+- [x] 2.15 run-monitoring "A double click sends one request"
 
 ## 3. What no scenario drives: each arrives with the inner test that needs it
 
