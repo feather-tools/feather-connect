@@ -5,6 +5,7 @@ from typing import Any, Literal
 import pytest
 
 import fcon_sdk as fc
+from fcon_sdk.settings import environment_value
 
 
 class Every(fc.Settings):
@@ -268,3 +269,41 @@ def test_a_field_without_a_default_shows_a_typical_example():
     assert Counted.resolve(environment={"tries": "1"}).values.ratio is None
     error = refused("setting-wrong-type", Counted.resolve, environment={"tries": "1", "ratio": "x"})
     assert error.fix == "Give a number, such as 1.5."
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("name", " shop "),
+        ("batch_size", "200"),
+        ("share", "2"),
+        ("strict", "yes"),
+        ("region", "eu"),
+        ("level", "3"),
+        ("note", ""),
+        ("limit", "none"),
+        ("limit", "7"),
+    ],
+)
+def test_a_text_checked_against_its_schema_property_is_the_value_the_environment_would_give(name: str, text: str):
+    property_schema = Every.schema()["properties"][name]
+
+    assert environment_value(name, property_schema, text) == getattr(
+        Every.resolve(environment={name: text}, secrets=SECRETS).values, name
+    )
+
+
+def test_a_text_not_of_its_schema_propertys_kind_is_refused_saying_what_is_expected():
+    property_schema = Every.schema()["properties"]["batch_size"]
+
+    error = refused("setting-wrong-type", environment_value, "batch_size", property_schema, "many")
+
+    assert error.message == "batch_size set for the environment is 'many', not a whole number"
+
+
+def test_a_text_for_a_secrets_schema_property_is_refused():
+    property_schema = Every.schema()["properties"]["token"]
+
+    error = refused("secret-set-as-setting", environment_value, "token", property_schema, "abcd")
+
+    assert "crm_token" in error.message

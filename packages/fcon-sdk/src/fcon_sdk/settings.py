@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from types import NoneType, UnionType
-from typing import Any, ClassVar, Literal, Self, Union, get_args, get_origin, get_type_hints
+from typing import Any, ClassVar, Literal, Self, Union, cast, get_args, get_origin, get_type_hints
 
 from fcon_sdk.errors import FlowCodeError
 
@@ -353,6 +353,31 @@ def _secret_value(
             f"Set the value of {secret.name} for the environment, or in fcon.local.toml.",
         )
     return secret.with_value(secrets[secret.name])
+
+
+def _field_of_schema(name: str, property_schema: Mapping[str, Any]) -> SettingField:
+    """The field one property of `Settings.schema()` describes: the inverse of `_schema_of`."""
+    default = property_schema.get("default", _NO_DEFAULT)
+    if "x-fcon-secret" in property_schema:
+        return SettingField(name, "secret", default=Secret(str(property_schema["x-fcon-secret"])))
+    if "enum" in property_schema:
+        options = cast(list[str | int | None], property_schema["enum"])
+        chosen = tuple(option for option in options if option is not None)
+        return SettingField(name, "choice", chosen, None in options, default)
+    spelled = property_schema["type"]
+    types = cast(list[str], spelled) if isinstance(spelled, list) else [cast(str, spelled)]
+    kind = next(kind for kind, schema_type in _SCHEMA_TYPES.items() if schema_type in types)
+    return SettingField(name, cast(Kind, kind), (), "null" in types, default)
+
+
+def environment_value(name: str, property_schema: Mapping[str, Any], text: str) -> object:
+    """The value `text` gives the setting `name` its schema property describes, as the environment's layer would.
+
+    The server checks an operator's value with it, so what the server takes the host takes too
+    (connection-secrets decision 2). Raises `FlowCodeError` for a text not of the setting's kind,
+    and for a secret's property, whose value is never a setting.
+    """
+    return _checked(name, _field_of_schema(name, property_schema), text, Layer.ENVIRONMENT)
 
 
 def _unknown(cls: type[Settings], layer: Layer, name: str) -> FlowCodeError:

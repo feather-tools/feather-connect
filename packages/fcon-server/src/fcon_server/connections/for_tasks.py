@@ -1,0 +1,95 @@
+"""A task's connection values, for the worker to hand its host (connection-secrets decision 7).
+
+Given the connection a read's or delivery's connector names and that connector's settings schema
+(the catalog's, never the host's say-so), gives the operator's values of the schema's plain
+fields as the environment's layer, and the secrets the schema names, opened with the worker's
+key (`fcon_sdk.boundary.secrets.secrets_for_task`). Another connector's fields would be refused by
+the host as unknown, so they are left out. A secret that cannot be opened (no key, another key,
+a broken value) is left out with a warning on `fcon.worker` naming the connection and secret;
+the host then ends the task saying the secret has no value. Never logs a value.
+"""
+
+import logging
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Any, cast
+
+from fcon_sdk.boundary.secrets import secrets_for_task
+from fcon_server.connections.sealing import CannotOpenError, EncryptionKey, Place
+from fcon_server.store.context import Context
+from fcon_server.store.transaction import Store
+
+log = logging.getLogger("fcon.worker")
+
+
+@dataclass(frozen=True)
+class TaskValues:
+    """What a task's host is handed: `settings` as the request's `settings` (`{"environment": {...}}`), and `secrets`."""
+
+    settings: dict[str, dict[str, str]]
+    secrets: dict[str, str] = field(repr=False)  # never printed, as the requests' secrets
+
+
+@dataclass(frozen=True)
+class _Value:
+    """An operator's value of one setting, not cleared."""
+
+    setting: str
+    value: str
+
+
+@dataclass(frozen=True)
+class _Sealed:
+    """One secret's sealed bytes and the key id they were sealed under."""
+
+    secret: str
+    sealed: bytes
+    key_id: str
+
+
+_VALUES = """
+    SELECT setting, value FROM fcon.connection_setting
+    WHERE tenant_id = %(tenant_id)s AND connection = %(connection)s AND value IS NOT NULL
+"""
+
+_SEALED = """
+    SELECT secret, sealed, key_id FROM fcon.connection_secret
+    WHERE tenant_id = %(tenant_id)s AND connection = %(connection)s
+"""
+
+
+def _opened(context: Context, connection: str, sealed: list[_Sealed], key: EncryptionKey | None) -> dict[str, str]:
+    """The secrets that open with `key`, by name; each that does not is left out with a warning."""
+    opened: dict[str, str] = {}
+    for row in sealed:
+        place = Place(context.tenant_id, connection, row.secret)
+        if key is None:
+            log.warning(
+                "the secret %s of %s is left out: the worker has no FCON_ENCRYPTION_KEY", row.secret, connection
+            )
+            continue
+        try:
+            opened[row.secret] = key.open(bytes(row.sealed), row.key_id, place)
+        except CannotOpenError as refused:
+            log.warning("the secret %s of %s is left out: %s", row.secret, connection, refused)
+    return opened
+
+
+def task_values(
+    store: Store,
+    context: Context,
+    connection: str,
+    settings_schema: Mapping[str, Any] | None,
+    key: EncryptionKey | None,
+) -> TaskValues:
+    """The values of `connection` a task whose connector has `settings_schema` gets, in the context's tenant."""
+    properties = cast(Mapping[str, Mapping[str, Any]], (settings_schema or {}).get("properties", {}))
+    plain = {name for name, schema in properties.items() if "x-fcon-secret" not in schema}
+    named = {str(schema["x-fcon-secret"]) for schema in properties.values() if "x-fcon-secret" in schema}
+    with store.transaction(context) as tx:
+        values = tx.fetch_all(_Value, _VALUES, {"connection": connection})
+        sealed = tx.fetch_all(_Sealed, _SEALED, {"connection": connection})
+    environment = {row.setting: row.value for row in values if row.setting in plain}
+    # Only the schema's secrets are opened, so no other connector's secret is warned about.
+    opened = _opened(context, connection, [row for row in sealed if row.secret in named], key)
+    return TaskValues({"environment": environment}, secrets_for_task(settings_schema, opened))

@@ -89,6 +89,13 @@ DELIVERY_LEDGER = (
 # transforms looked up, fixed at the first lookup; its snapshot pin is let go when its owner ends.
 LOOKUP_PIN = Table("fcon.lookup_pin", key=("tenant_id", "id"), changes=True)
 
+# A connection's values (connection-secrets, design decision 8): an operator's settings, its
+# secrets sealed under FCON_ENCRYPTION_KEY (ADR 0036), never shown, and its tests' outcomes.
+CONNECTION_SETTING = Table("fcon.connection_setting", key=("tenant_id", "id"), changes=True)
+CONNECTION_SECRET = Table("fcon.connection_secret", key=("tenant_id", "id"), changes=True, secret=frozenset({"sealed"}))
+CONNECTION_TEST = Table("fcon.connection_test", key=("tenant_id", "id"), changes=False)
+CONNECTIONS = (CONNECTION_SETTING, CONNECTION_SECRET, CONNECTION_TEST)
+
 TABLES = (
     TENANT,
     USER,
@@ -104,4 +111,5 @@ TABLES = (
     API_TOKEN,
     *DELIVERY_LEDGER,
     LOOKUP_PIN,
+    *CONNECTIONS,
 )

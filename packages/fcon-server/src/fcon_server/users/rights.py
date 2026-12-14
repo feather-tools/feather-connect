@@ -44,6 +44,10 @@ class Action(StrEnum):
     MANAGE_TOKENS = "manage API tokens"
     # The delivery ledger (delivery-ledger, design decision 9), with the approver grant besides.
     DECIDE_HOLDS = "decide holds"
+    # A connection's values (connection-secrets, design § Threats).
+    SEE_CONNECTIONS = "see connections"
+    CHANGE_CONNECTIONS = "change connections"
+    TEST_CONNECTIONS = "test connections"
 
 
 RIGHTS = {
@@ -57,6 +61,9 @@ RIGHTS = {
     Action.CHECK_PROJECT: Role.DEVELOPER,
     Action.MANAGE_TOKENS: Role.ADMINISTRATOR,
     Action.DECIDE_HOLDS: Role.OPERATOR,
+    Action.SEE_CONNECTIONS: Role.OPERATOR,
+    Action.CHANGE_CONNECTIONS: Role.OPERATOR,
+    Action.TEST_CONNECTIONS: Role.OPERATOR,
 }
 
 

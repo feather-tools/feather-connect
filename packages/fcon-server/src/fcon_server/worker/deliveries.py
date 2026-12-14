@@ -57,6 +57,7 @@ from fcon_server.hosting.session import DeliverEnding, DeliverRequest, PackageLo
 from fcon_server.store.context import Context
 from fcon_server.store.errors import StoreError
 from fcon_server.store.transaction import Store, Transaction
+from fcon_server.worker.handing import connection_values
 from fcon_server.worker.hosts import Host, HostedCode, stopped_past
 from fcon_server.worker.reads import CRASHED, OVER_TIME, RunningTask
 
@@ -72,13 +73,24 @@ BLOCK_TIME_LIMIT_S = 900.0  # a block's, past which its host is stopped: the wor
 
 @dataclass(frozen=True)
 class _Route:
-    """A route's full name and its package."""
+    """A route's full name, its package, and its definition at the task's package version."""
 
     name: str
     package: str
+    definition: dict[str, object]
 
 
-_ROUTE = "SELECT name, package FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
+_ROUTE = """
+    SELECT route.name, route.package, definition.definition
+    FROM fcon.catalog_entry AS route
+    JOIN fcon.package_version AS version
+        ON version.tenant_id = route.tenant_id AND version.package = route.package AND version.version = %(version)s
+    JOIN fcon.catalog_definition AS definition
+        ON definition.tenant_id = version.tenant_id AND definition.package_version_id = version.id
+            AND definition.entry_id = route.id
+    WHERE route.tenant_id = %(tenant_id)s AND version.tenant_id = %(tenant_id)s
+        AND definition.tenant_id = %(tenant_id)s AND route.id = %(id)s
+"""
 
 
 @dataclass(frozen=True)
@@ -124,17 +136,21 @@ def _delivery_of(claimed: ClaimedTask) -> UUID:
     return claimed.delivery_id
 
 
-def _request(tx: Transaction, code: HostedCode, route_id: UUID) -> DeliverRequest:
-    """What the host is handed for each block: the package and the route by its name in the package.
+def _request(store: Store, context: Context, task: RunningTask, code: HostedCode) -> DeliverRequest:
+    """What the host is handed for each block: the package, the route by its name in the package, and its values.
 
+    The values are its destination's connection's settings and secrets (`handing.connection_values`).
     Whether to reverse is set once the delivery has started, from the state it started in.
-
-    Settings values and secrets are an environment's (area 2): none are handed yet, as for reads.
     """
-    found = tx.fetch_one(_Route, _ROUTE, {"id": route_id})
-    assert found is not None  # noqa: S101 - a delivery's route is in its tenant's catalog (a foreign key)
+    with store.transaction(context) as tx:
+        route_id = ledger.read(tx, _delivery_of(task.claimed)).route_id
+        found = tx.fetch_one(_Route, _ROUTE, {"id": route_id, "version": task.claimed.package_version})
+    assert found is not None  # noqa: S101 - a delivery's route is in its tenant's catalog at the task's version
     local = found.name.removeprefix(f"{found.package}.")
-    return DeliverRequest(code.hosted.package, code.contract, (code.module,), local)
+    values = connection_values(store, context, found.definition, task.key)
+    return DeliverRequest(
+        code.hosted.package, code.contract, (code.module,), local, settings=values.settings, secrets=values.secrets
+    )
 
 
 @dataclass(frozen=True)
@@ -195,8 +211,7 @@ def run_deliver(  # noqa: PLR0913  # what one deliver task needs, its blocks' ti
     host.process.lines_logged = 0  # the host's output is capped per task, as a read's is
     route = "(not read)"
     try:
-        with store.transaction(context) as tx:
-            request = _request(tx, code, ledger.read(tx, delivery_id).route_id)
+        request = _request(store, context, task, code)
         route = request.route
         ended = _delivered(store, context, task, host, request, _Timing(jitter, block_time_limit_s))
     except LeaseLostError:

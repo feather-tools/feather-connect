@@ -489,9 +489,9 @@ class Workers:
     # -- a worker ---------------------------------------------------------------
 
     def _settings(self):
-        """A worker's settings: the scenario's database, the run's secret key, and the scenario's own."""
+        """A worker's settings: the scenario's database, the run's secret key and key for secrets, its own."""
         return {DATABASE_SETTING: self.world.scenario_database, stack.SECRET_KEY_SETTING: stack.SECRET_KEY,
-                **self.settings}  # fmt: skip
+                stack.ENCRYPTION_KEY_SETTING: stack.ENCRYPTION_KEY, **self.settings}  # fmt: skip
 
     def short_read_time_limit(self):
         """The scenario's workers stop a read after SHORT_READ_TIME_LIMIT_S."""

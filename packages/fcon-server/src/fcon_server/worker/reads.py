@@ -19,6 +19,8 @@ from uuid import UUID
 
 from fcon_sdk.core.partitions import Values
 from fcon_sdk.values import Partition
+from fcon_server.connections.for_tasks import TaskValues
+from fcon_server.connections.sealing import EncryptionKey
 from fcon_server.data import lookups
 from fcon_server.data.lookups import PinnedLookups
 from fcon_server.data.reading import Read, clean_up_in, start_read
@@ -42,6 +44,7 @@ from fcon_server.store.context import Context
 from fcon_server.store.errors import StoreError
 from fcon_server.store.transaction import Store
 from fcon_server.worker.definitions import PartitionDefinition, change_kind, dataset_of, partition_of
+from fcon_server.worker.handing import connection_values
 from fcon_server.worker.hosts import Host, HostedCode
 
 log = logging.getLogger("fcon.worker")
@@ -81,11 +84,16 @@ def _is_complete(partition: PartitionDefinition) -> bool:
 
 @dataclass(frozen=True)
 class RunningTask:
-    """A claimed task as its thread runs it: its claim, the engine's settings, and whether its renewal gave it up."""
+    """A claimed task as its thread runs it: its claim, the engine's settings, whether its renewal gave it up.
+
+    `key` is the worker's FCON_ENCRYPTION_KEY, which opens its connection's secrets; None when the
+    worker has none.
+    """
 
     claimed: ClaimedTask
     settings: Settings
     given_up: threading.Event = field(default_factory=threading.Event)
+    key: EncryptionKey | None = field(default=None, repr=False)
 
 
 def _partition_of(store: Store, context: Context, claimed: ClaimedTask) -> PartitionDefinition:
@@ -94,10 +102,10 @@ def _partition_of(store: Store, context: Context, claimed: ClaimedTask) -> Parti
         return partition_of(tx, claimed)
 
 
-def _request(code: HostedCode, partition: PartitionDefinition, complete: bool) -> ReadRequest:
-    """What the host is handed: the package, the dataset by its name in the package, and the slice or the position.
+def _request(code: HostedCode, partition: PartitionDefinition, complete: bool, values: TaskValues) -> ReadRequest:
+    """What the host is handed: the package, the dataset by its name in the package, the slice or the position.
 
-    Settings values and secrets are an environment's (area 2): none are handed yet.
+    And `values`, its source's connection's settings and secrets (`handing.connection_values`).
     """
     return ReadRequest(
         package=code.hosted.package,
@@ -105,6 +113,8 @@ def _request(code: HostedCode, partition: PartitionDefinition, complete: bool) -
         modules=(code.module,),
         dataset=partition.dataset_name.removeprefix(f"{partition.package}."),
         position=None if complete else partition.position,
+        settings=values.settings,
+        secrets=values.secrets,
         partition=Partition(partition.values) if partition.values else None,
     )
 
@@ -227,6 +237,7 @@ def run_read(store: Store, context: Context, task: RunningTask, host: Host, code
     next block. What else writing a block raises is raised; the host is then spent.
     """
     partition = _partition_of(store, context, task.claimed)
+    values = connection_values(store, context, partition.definition, task.key)
     complete = _is_complete(partition)
     if not _fenced_clean_up(store, context, task, task.claimed.id):  # its earlier attempt's (decision 2)
         log.warning("task %s: given up, its lease is lost; nothing more written", task.claimed.id)
@@ -244,7 +255,7 @@ def run_read(store: Store, context: Context, task: RunningTask, host: Host, code
             task.claimed,
             task.settings,
             read,
-            _request(code, partition, complete),
+            _request(code, partition, complete, values),
             DatasetChecks(),
             PinnedLookups(store, context, partition.package, lookups.of_read(task.claimed.id)),
         )
