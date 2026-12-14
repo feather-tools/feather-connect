@@ -1,8 +1,8 @@
 # 0037. Task log lines: one table, written set-based by the worker, without an audit record
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-14
-- Decision-makers: the project owner
+- Decision-makers: the project owner (accepted 14-Dec-2026)
 - Decided in: issue #86, basic-dashboard design decision 1
 
 ## Context and Problem Statement

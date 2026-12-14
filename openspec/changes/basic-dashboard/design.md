@@ -36,7 +36,7 @@ logged, the level, the logger and the text, already masked, with the tenant and 
 created stamps. Rows are only added. `PackageLog` keeps the lines it logs, masked as today and
 within the same cap, and the worker writes them in batches of up to 100 lines through
 `tx.copy_rows` and `tx.stamp()`, in a short transaction of their own, with no audit record (ADR
-0037, proposed: an audit record per log line would double every line). The 100th line, the
+0037: an audit record per log line would double every line). The 100th line, the
 task's end and a lost lease each flush the batch; a batch that cannot be written is logged once
 as a warning and the task goes on, as a log must never fail the work.
 
