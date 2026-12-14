@@ -14,9 +14,11 @@ from fcon_cli.settings import (
     Settings,
     SettingsError,
     load_database_settings,
+    load_encryption_key,
     load_settings,
     load_worker_settings,
 )
+from fcon_server.connections.sealing import EncryptionKey, Place
 
 URL = "postgresql://feather:feather@127.0.0.1:5442/feather"
 KEY = "k" * 32
@@ -350,3 +352,54 @@ def test_a_read_time_limit_that_is_not_a_whole_number_of_seconds_from_1_is_a_set
         load_worker_settings({"FCON_WORKER_READ_TIME_LIMIT": text}, tmp_path)
 
     assert raised.value.problem == problems.read_time_limit_not_a_number(text)
+
+
+ENCRYPTION_KEY = "Y2xpLXRlc3Qta2V5LWZvci10aGUtY29ubmVjdGlvbnM="  # a Fernet key
+OLD_ENCRYPTION_KEY = "YW5vdGhlci10ZXN0LWtleS1mb3ItdGhlLXNlY3JldHM="  # another Fernet key
+
+
+def test_there_is_no_key_for_secrets_unless_one_is_set(tmp_path: Path):
+    assert load_encryption_key({}, tmp_path) is None
+
+
+def test_the_key_for_secrets_is_read_from_fcon_encryption_key(tmp_path: Path):
+    key = load_encryption_key({"FCON_ENCRYPTION_KEY": ENCRYPTION_KEY}, tmp_path)
+
+    assert key is not None and key.key_id == EncryptionKey(ENCRYPTION_KEY).key_id
+
+
+@pytest.mark.parametrize("name", ["FCON_ENCRYPTION_KEY", "FCON_ENCRYPTION_KEY_PREVIOUS"])
+def test_a_key_for_secrets_that_is_not_a_fernet_key_is_a_settings_mistake_that_never_repeats_it(
+    tmp_path: Path, name: str
+):
+    with pytest.raises(SettingsError) as raised:
+        load_encryption_key({"FCON_ENCRYPTION_KEY": ENCRYPTION_KEY, name: "not-a-fernet-key-of-the-trial"}, tmp_path)
+
+    assert raised.value.problem == problems.encryption_key_not_fernet(name)
+    assert "not-a-fernet-key-of-the-trial" not in raised.value.problem.text()
+
+
+def test_the_not_a_fernet_key_problem_shows_how_to_make_one():
+    assert problems.MAKE_A_FERNET_KEY in problems.encryption_key_not_fernet("FCON_ENCRYPTION_KEY").text()
+
+
+def test_the_previous_key_for_secrets_still_opens_what_it_sealed(tmp_path: Path):
+    old = EncryptionKey(OLD_ENCRYPTION_KEY)
+    place = Place("default", "erp-prices", "erp-api-key")
+    sealed = old.seal("k3y-0f-the-trial", place)
+
+    key = load_encryption_key(
+        {"FCON_ENCRYPTION_KEY": ENCRYPTION_KEY, "FCON_ENCRYPTION_KEY_PREVIOUS": OLD_ENCRYPTION_KEY}, tmp_path
+    )
+
+    assert key is not None and key.open(sealed, old.key_id, place) == "k3y-0f-the-trial"
+
+
+def test_a_previous_key_for_secrets_without_a_current_one_gives_no_key(tmp_path: Path):
+    assert load_encryption_key({"FCON_ENCRYPTION_KEY_PREVIOUS": OLD_ENCRYPTION_KEY}, tmp_path) is None
+
+
+def test_a_worker_gets_the_key_for_secrets(tmp_path: Path):
+    worker = load_worker_settings({"FCON_ENCRYPTION_KEY": ENCRYPTION_KEY}, tmp_path)
+
+    assert worker.encryption_key is not None

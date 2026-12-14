@@ -9,6 +9,8 @@ from pages.another_site import AnotherSite
 from pages.audit_log import AuditLog
 from pages.catalog_commands import CatalogCommands
 from pages.choose_password_page import ChoosePasswordPage
+from pages.connection_commands import ConnectionCommands
+from pages.connection_project import ConnectionProject
 from pages.container_host import ContainerHost
 from pages.data_commands import DataCommands
 from pages.database_commands import DatabaseCommands
@@ -48,6 +50,7 @@ SCREEN_FEATURES = (
     "Running Work",
     "Server Commands",
     "Deliveries",
+    "Connections",
 )
 
 
@@ -108,6 +111,9 @@ def before_scenario(context, scenario):
     context.delivery_project = DeliveryProject(context.world, context.catalog)
     context.deliveries = DeliveryCommands(context.world, context.delivery_project, context.data_commands,
                                           context.server_commands)  # fmt: skip
+    context.connection_project = ConnectionProject(context.world, context.catalog)
+    context.connections = ConnectionCommands(context.world, context.connection_project, context.audit_log,
+                                             context.workers, scenario.feature.name)  # fmt: skip
     context.container_host = ContainerHost(context.world)
     context.standard_setup = StandardSetup(context.world, context.container_host)
     if scenario.feature.name in SCREEN_FEATURES:
@@ -139,6 +145,9 @@ def after_scenario(context, scenario):
     delivery_project = getattr(context, "delivery_project", None)
     if delivery_project is not None:
         delivery_project.close()  # the scenario's project and its warehouse's folder
+    connection_project = getattr(context, "connection_project", None)
+    if connection_project is not None:
+        connection_project.close()  # the scenario's package folder
     project_commands = getattr(context, "project_commands", None)
     if project_commands is not None:
         project_commands.close()  # the scenario's project folder

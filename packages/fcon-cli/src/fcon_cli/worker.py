@@ -39,8 +39,11 @@ def stop_on_signals(stop: threading.Event) -> None:
         signal.signal(sig, lambda _signum, _frame: stop.set())
 
 
-def _checked(store: Store, context: Context, folder: Path) -> HostedCode:
-    """The package version in `folder` and where its code is, once its code is found to be what the catalog recorded."""
+def checked_code(store: Store, context: Context, folder: Path) -> HostedCode:
+    """The package version in `folder` and where its code is, once its code is found to be what the catalog recorded.
+
+    Raises `ProblemError` for code that cannot be read or is not the recorded version.
+    """
     project = load(folder, Report("worker"))
     hosted = Hosted(project.package, project.version)
     try:
@@ -61,5 +64,5 @@ def run(settings: DatabaseSettings, folders: list[Path], stop: threading.Event, 
     """
     store = open_store(settings)
     context = Context(tenant_id=request_tenant(), actor=ACTOR, request_id=f"worker-{new_id()}")
-    code = tuple(_checked(store, context, folder) for folder in folders)
+    code = tuple(checked_code(store, context, folder) for folder in folders)
     run_worker(store, context, code, stop, worker)

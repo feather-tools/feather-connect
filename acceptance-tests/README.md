@@ -77,6 +77,8 @@ scenario, `TRACE=1` keeps traces of failed scenarios (always on in CI).
 | `pages/not_found_page.py` | `/runs/42`, the "Page not found" heading and the link on to sign-in |
 | `pages/delivery_project.py` | The deliveries scenarios' project (orders, order lines, their routes), built with `fcon build` and recorded; its test warehouse, posting to files and misbehaving by marker files; for the pinned-lookup scenarios, the route "crm" and the dataset "customers" its transforms look up |
 | `pages/delivery_commands.py` | `fcon data deliver` and the ledger's commands beside it, a route's settings, and `fcon holds` |
+| `pages/connection_project.py` | The connections scenarios' package "shop-flows" 1.0: the dataset "prices" read through the connection "erp-prices" (a base address with a default, a client id without one, a batch size on demand, the secret "erp-api-key"), whose test accepts one key and whose read logs the key and notes the base address and the key's digest |
+| `pages/connection_commands.py` | `fcon connections list`, `show`, `set`, `clear`, `set-secret` (the value on standard input) and `test`, with the run's `FCON_ENCRYPTION_KEY` unless a scenario's server has none; their audit records, and a scan of every table of the scenario's database for a secret's value |
 | `pages/accessibility.py` | axe-core (WCAG 2.1 A and AA), put into the page by Playwright, never by loosening the app's content policy |
 | `support/stack.py` | Starts and stops the servers and the run's database |
 | `support/world.py` | The scenario's state: its pages, its HTTP client, a server started for it alone |

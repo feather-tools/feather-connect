@@ -5,7 +5,12 @@ settings` (pages/catalog_commands.py), read back in the audit log
 
 Every quoted value is a Quoted: text with no quote in it, so a step's line
 never matches a longer step that starts the same way. A setting the words
-name ("look-back", "batch size") is a Words."""
+name ("look-back", "batch size") is a Words.
+
+Five step texts are shared with the connections capability, whose scenarios
+say them of the connection "erp-prices": each hands over to the connections'
+page objects (pages/connection_commands.py) when it names a connection or runs
+in that capability."""
 
 import parse
 from behave import given, register_type, then, when
@@ -54,6 +59,9 @@ def step_version_declares(context, package_version, flow, dataset, route):
 
 @given('"{package_version:Quoted}" has been recorded')
 def step_has_been_recorded(context, package_version):
+    if context.connections.in_this_capability:
+        context.connection_project.record_as(package_version)
+        return
     _recorded(context, package_version)
 
 
@@ -89,6 +97,10 @@ def step_recorded_and_set(context, package_version, setting, name, value):
 
 @given('the operator has set the {setting:Words} of "{name:Quoted}" to "{value:Quoted}"')
 def step_operator_has_set(context, setting, name, value):
+    if context.connections.is_connection(name):
+        context.connection_project.ensure_recorded()
+        context.connections.has_set(name, setting, value)
+        return
     _operator_has_set(context, setting, name, value)
 
 
@@ -137,11 +149,17 @@ def step_sets(context, setting, name, value):
 @when('the operator sets the {setting:Words} of "{name:Quoted}" to "{value:Quoted}", giving the reason '
       '"{reason:Quoted}"')  # fmt: skip
 def step_sets_with_reason(context, setting, name, value, reason):
+    if context.connections.is_connection(name):
+        context.connections.set(name, setting, value, reason=reason)
+        return
     context.catalog.set(name, setting, value, reason=reason)
 
 
 @when('the operator sets the {setting:Words} of "{name:Quoted}" to "{value:Quoted}", giving no reason')
 def step_sets_without_reason(context, setting, name, value):
+    if context.connections.is_connection(name):
+        context.connections.set(name, setting, value)
+        return
     context.catalog.set(name, setting, value)
 
 
@@ -258,6 +276,10 @@ def step_audit_change(context, setting, name, value, reason):
 @then("the audit log records the refusal")
 def step_audit_refusal(context):
     """The refusal of the operator's setting, or, when the scenario set none, of the server command's retry."""
+    if context.connections.in_this_capability:
+        why = context.connections.audit_refusal_problems()
+        assert why is None, why
+        return
     if context.catalog.last_set is None:
         why = context.audit_log.retry_refusal_problems()
         assert why is None, why

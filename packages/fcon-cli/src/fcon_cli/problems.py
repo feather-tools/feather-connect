@@ -160,6 +160,21 @@ def secret_key_too_short(name: str) -> Problem:
     return Problem(Level.ERROR, f"{name} is shorter than 32 characters.", ("Make a longer one with:", MAKE_A_KEY))
 
 
+MAKE_A_FERNET_KEY = 'python -c "import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())"'
+
+
+def encryption_key_not_fernet(name: str) -> Problem:
+    """The problem when the key in the setting `name` is not a Fernet key, with a command that makes one.
+
+    Never repeats the key: it is a secret.
+    """
+    return Problem(
+        Level.ERROR,
+        f"{name} is not a Fernet key.",
+        ("It must be 32 random bytes in URL-safe base64, 44 characters. Make one with:", MAKE_A_FERNET_KEY),
+    )
+
+
 def first_admin_not_allowed(name: str) -> Problem:
     """The problem when FCON_FIRST_ADMIN is not an allowed user name."""
     return Problem(
@@ -662,6 +677,23 @@ def not_in_code(reason: str) -> Problem:
 def needs_a_reason(reason: str) -> Problem:
     """The problem when a protected environment refuses a change without a reason; `reason` says which."""
     return Problem(Level.ERROR, f"{reason}.", ("Say why with --reason.",))
+
+
+# -- connections (fcon connections) ----------------------------------------------
+
+
+def connection_refused(reason: str) -> Problem:
+    """The problem when a change to, or a test of, a connection is refused; `reason` says why and what to do."""
+    return Problem(Level.ERROR, f"{reason}.")
+
+
+def no_secret_value() -> Problem:
+    """The problem when set-secret was given no value."""
+    return Problem(
+        Level.ERROR,
+        "no value of the secret was given.",
+        ('Type it when asked, or give it as one line on stdin: printf %s "$KEY" | fcon connections set-secret ...',),
+    )
 
 
 # -- workers (fcon worker) ---------------------------------------------------

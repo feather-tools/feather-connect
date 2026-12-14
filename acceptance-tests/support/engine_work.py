@@ -13,11 +13,12 @@ started by hand and waiting, with its plan task on a package version
 (`add_run`, `add_task`): the worker takes it from there. `past-start` adds a start of a flow
 on its schedule, hours before the top of this hour, recorded skipped as an earlier leader would
 have written it (`add_run`): the scheduler's timetable resumes after it. `stored` gives the
-records in the dataset's open versions: read, not yet sealed. For a table of slices (#94):
-`past-slice-start` adds a start of one slice of a flow on its row's schedule at a given time,
-recorded skipped as an earlier leader would have written it (`add_run` with the run's slice);
-`sealed-by-slice` gives the records of the dataset's sealed versions by the value of the
-table's field in their slice.
+records in the dataset's open versions: read, not yet sealed (or, given
+`"state": "sealed"`, in its sealed versions: a run that ended sealed its read). For a table of
+slices (#94): `past-slice-start` adds a start of one slice of a flow on its row's schedule at a
+given time, recorded skipped as an earlier leader would have written it (`add_run` with the
+run's slice); `sealed-by-slice` gives the records of the dataset's sealed versions by the value
+of the table's field in their slice.
 
 For the server commands: `ended-read` adds a run of a flow with a read task,
 claimed and ended done or failed, as a worker would (`claim`, `finish`,
@@ -76,13 +77,13 @@ _NAMED = """
     SELECT id FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND name = %(name)s
 """
 
-_OPEN_BLOCKS = """
+_BLOCKS_IN_STATE = """
     SELECT block.data FROM fcon.record_block AS block
     JOIN fcon.version AS version ON version.tenant_id = block.tenant_id AND version.id = block.version_id
     JOIN fcon.catalog_entry AS dataset ON dataset.tenant_id = version.tenant_id AND dataset.id = version.dataset_id
     WHERE block.tenant_id = %(tenant_id)s AND version.tenant_id = %(tenant_id)s
         AND dataset.tenant_id = %(tenant_id)s AND dataset.name = %(name)s AND dataset.kind = 'dataset'
-        AND version.state = 'open' AND block.kind = 'records'
+        AND version.state = %(state)s AND block.kind = 'records'
     ORDER BY version.id, block.number
 """
 
@@ -237,12 +238,12 @@ def operator_value(store, context, asked):
 
 
 def stored(store, context, asked):
-    """The records in the open versions of the dataset, each a dict of its fields."""
+    """The records in the dataset's versions in `asked["state"]` (open unless it says), each a dict of its fields."""
     name = "%s.%s" % (asked["package"], asked["dataset"])
     with store.transaction(context) as tx:
         tx.execute("SET LOCAL lock_timeout = '20s'")  # a lock held elsewhere is reported, not waited on
         try:
-            blocks = [row.data for row in tx.fetch_all(_Data, _OPEN_BLOCKS, {"name": name})]
+            blocks = [row.data for row in tx.fetch_all(_Data, _BLOCKS_IN_STATE, {"name": name, "state": asked.get("state", "open")})]
         except Exception:
             print(_others(asked["database_url"]), file=sys.stderr)
             raise

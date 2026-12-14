@@ -83,3 +83,33 @@ def test_a_destination_cannot_reverse_unless_it_says_how(warehouse: fc.Destinati
     assert not fc.implements(warehouse, "reverse")
     with pytest.raises(NotImplementedError):
         warehouse.reverse(None, None)  # type: ignore[arg-type]  # the base's reverse, never called by the hub
+
+
+def test_a_connector_names_no_connection_unless_it_says_one(crm: fc.Destination):
+    class Erp(fc.Source):
+        connection = "erp-prices"
+
+    assert (crm.connection, Erp().connection) == (None, "erp-prices")
+
+
+def test_a_connection_set_by_the_constructor_is_not_described_as_a_plain_attribute():
+    class Erp(fc.Source):
+        def __init__(self, connection: str) -> None:
+            self.connection = connection
+            self.table = "prices"
+
+    assert Erp("erp-prices").describe() == {"table": "prices"}
+
+
+def test_a_connector_without_a_test_cannot_be_tested(crm: fc.Destination, ctx: fc.Context):
+    assert not fc.implements(crm, "test")
+    with pytest.raises(NotImplementedError):
+        crm.test(ctx)
+
+
+def test_implements_tells_a_connector_that_has_a_test():
+    class Erp(fc.Source):
+        def test(self, ctx: fc.Context) -> None:
+            return None
+
+    assert fc.implements(Erp(), "test")

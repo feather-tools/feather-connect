@@ -17,6 +17,7 @@ dependencies = [
     "markupsafe>=3.0.4",
     "pyarrow>=26.0.1",
     "tzdata>=2026.6",
+    "cryptography>=51.0.1",
 ]
 
 [tool.uv.sources]

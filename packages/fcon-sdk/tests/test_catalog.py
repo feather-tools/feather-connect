@@ -281,3 +281,36 @@ def test_a_flow_over_a_table_lists_its_rows_with_their_schedules(shop: fc.Source
         {"values": {"store": "store-01"}, "schedule": "5 * * * *"},
         {"values": {"store": "store-02"}, "schedule": None},
     ]
+
+
+class PricesApi(fc.Source):
+    """A source that reads through a connection it names."""
+
+    connection = "erp-prices"
+
+
+def prices(connection: str | None = "erp-prices") -> fc.Dataset:
+    source = PricesApi()
+    source.connection = connection
+    return fc.Dataset("prices", source, key="sku", change=fc.Full())
+
+
+def test_a_connectors_connection_is_written_in_its_item(crm: fc.Destination):
+    written = catalog(fc.Flow("prices-sync", prices(), to=[crm]))
+
+    assert item(written, "datasets", "shop-flows.prices")["source"]["connection"] == "erp-prices"
+
+
+def test_a_connector_without_a_connection_writes_none_so_its_definitions_are_unchanged(crm: fc.Destination):
+    written = catalog(fc.Flow("prices-sync", prices(None), to=[crm]))
+
+    assert "connection" not in item(written, "datasets", "shop-flows.prices")["source"]
+    assert "connection" not in item(written, "routes", "shop-flows.crm")["destination"]
+
+
+@pytest.mark.parametrize("connection", ["ERP prices", "", "-erp", "e" * 65, "erp_prices"])
+def test_a_connection_name_the_catalog_cannot_take_is_refused(crm: fc.Destination, connection: str):
+    with pytest.raises(fc.FlowCodeError) as caught:
+        catalog(fc.Flow("prices-sync", prices(connection), to=[crm]))
+
+    assert caught.value.code == "bad-connection-name"

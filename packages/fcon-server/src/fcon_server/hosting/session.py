@@ -15,10 +15,15 @@ answers with the destination's outcome of each piece it sent beside the piece, a
 keys its transforms skipped, which `run_deliver` checks against the block's source keys and the
 statuses (a host could lie), or with an `end`. The deliver task
 (`fcon_server.worker.deliveries`) records each block's answers through the ledger.
+
+A connection's test (connection-secrets decision 6) goes in one `test` frame with the
+connection's values; the host answers with an `end` saying ok, failed with a reason, or no test.
+A host that gives no answer within the time limit is stopped, and the test failed.
 """
 
 import json
 import logging
+import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
@@ -641,3 +646,103 @@ def run_deliver(  # noqa: PLR0913  # the block and its task, and what logs and a
     except OSError:  # the host went while the supervisor was talking to it (a broken pipe; on Windows, errno 22)
         ending = DeliverEnding("crashed", crash=host.ended())
     return ending
+
+
+TEST_TIME_LIMIT_S = 60.0  # a connection's test: past it the host is stopped (connection-secrets decision 6)
+type TestOutcome = Literal["ok", "failed", "no_test"]
+_TEST_ENDS = frozenset(get_args(TestOutcome.__value__))
+
+
+@dataclass(frozen=True)
+class ConnectionTestRequest:
+    """What the host is handed for a connection's test: the package, the entry whose connector it tests, the values.
+
+    `kind` is "dataset" (its source) or "route" (its destination); `name` is the entry's name in
+    the package; `connection` names the connection, for the log.
+    """
+
+    package: str
+    contract: int
+    modules: tuple[str, ...]
+    kind: str
+    name: str
+    connection: str
+    settings: Mapping[str, Mapping[str, object]] = field(default_factory=dict[str, Mapping[str, object]])
+    secrets: Mapping[str, str] = field(default_factory=dict[str, str], repr=False)
+
+
+@dataclass(frozen=True)
+class ConnectionTestEnding:
+    """How a connection's test ended: ok, failed with the reason (masked), or no test in the connector."""
+
+    outcome: TestOutcome
+    reason: str | None = None
+
+
+def _test_fields(request: ConnectionTestRequest) -> dict[str, object]:
+    """The `test` frame's fields for the request."""
+    return {
+        "package": request.package,
+        "contract": request.contract,
+        "modules": list(request.modules),
+        "kind": request.kind,
+        "name": request.name,
+        "settings": {layer: dict(values) for layer, values in request.settings.items()},
+        "secrets": dict(request.secrets),
+    }
+
+
+def _ended_without_an_answer(host: Host, time_limit_s: float) -> ConnectionTestEnding:
+    """The test's end when the host went before answering: stopped past the time limit, or ended on its own."""
+    crash = host.ended()
+    if crash.kind == "time_limit":
+        return ConnectionTestEnding("failed", f"no answer within {time_limit_s:g} s")
+    return ConnectionTestEnding("failed", f"the package host ended without an answer ({crash.kind})")
+
+
+def _test_answer(host: Host, request: ConnectionTestRequest, redactor: Redactor) -> ConnectionTestEnding | None:
+    """Logs the host's lines, masked, until it says how the test ended; None when it went first.
+
+    Raises `ProtocolError` for anything else it sends.
+    """
+    while (frame := _next_frame(host, BLOCK_CAP)) is not None:
+        match frame.type:
+            case "log":
+                level = logging.getLevelNamesMapping().get(str(frame.header.get("level")), logging.WARNING)
+                message = redactor.text(str(frame.header.get("message")))
+                _log.log(level, "test of %s, %s: %s", request.connection, request.name, message)
+            case "end":
+                said = _said_end(frame, _TEST_ENDS, "test", redactor)
+                return ConnectionTestEnding(cast(TestOutcome, said.outcome), said.reason)
+            case "crash":
+                return None
+            case other:
+                raise ProtocolError(f"the host sent {other}")
+    return None
+
+
+def run_test(
+    host: Host, request: ConnectionTestRequest, time_limit_s: float = TEST_TIME_LIMIT_S
+) -> ConnectionTestEnding:
+    """Runs a connection's test through `host` and gives how it ended.
+
+    Past `time_limit_s` the host is stopped and the test failed ("no answer within 60 s"); a host
+    that breaks the protocol is stopped, and one that goes before answering failed it. The
+    reason is masked of the request's secrets.
+    """
+    redactor = Redactor(request.secrets.values())
+    host.redactor = host.redactor.joined(request.secrets.values())
+    timer = threading.Timer(time_limit_s, lambda: host.stop("time_limit"))
+    timer.start()
+    try:
+        write_frame(host.outgoing, {"type": "test", **_test_fields(request)}, b"", BLOCK_CAP)
+        ending = _test_answer(host, request, redactor)
+    except ProtocolError as err:
+        host.stop("protocol")
+        ending = ConnectionTestEnding("failed", _storable(redactor.text(f"the package host broke the protocol: {err}")))
+    except OSError:  # the host went while the supervisor was talking to it
+        ending = None
+    finally:
+        timer.cancel()
+        timer.join()
+    return ending if ending is not None else _ended_without_an_answer(host, time_limit_s)

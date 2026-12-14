@@ -850,3 +850,109 @@ class TestABrokenWireEndsTheHost:
 
         with pytest.raises(ProtocolError, match="the supervisor closed the wire"):
             host(read_task(module))
+
+
+ERP = """
+import fcon_sdk as fc
+from fcon_sdk.testing import MemorySource
+
+class ErpSettings(fc.Settings):
+    base_address: str = "https://erp.example.test/api"
+    client_id: str
+    key: fc.Secret = fc.Secret("erp-api-key")
+
+class Prices(fc.Source):
+    connection = "erp-prices"
+    settings = ErpSettings
+
+    def read(self, ctx, pos, partition=None):
+        yield fc.Block(last=True)
+
+    def test(self, ctx):
+        ctx.log.info("signing in to %s as %s", ctx.settings.base_address, ctx.settings.client_id)
+        if ctx.settings.key.reveal() != "the-accepted-key":
+            raise fc.Fail("the ERP refused the key " + ctx.settings.key.reveal())
+
+class Untested(fc.Destination):
+    repeat_safe = "update_by_key"
+    connection = "erp-prices"
+
+    def write(self, ctx, block):
+        return fc.Outcomes.all_applied(block)
+
+class Stores(fc.Destination):
+    repeat_safe = "update_by_key"
+    settings = ErpSettings
+
+    def write(self, ctx, block):
+        return fc.Outcomes.all_applied(block)
+
+    def test(self, ctx):
+        raise KeyError(ctx.settings.key.reveal())
+
+prices = fc.Dataset("prices", source=Prices(), key="sku", change=fc.Full())
+flow = fc.Flow("prices-copy", prices, to=[Untested("archive"), Stores("stores")])
+"""
+
+
+def connection_test_task(module: str, **changes: object) -> dict[str, object]:
+    task: dict[str, object] = {
+        "type": "test",
+        "package": "shop-flows",
+        "contract": 1,
+        "modules": [module],
+        "kind": "dataset",
+        "name": "prices",
+        "settings": {"environment": {"client_id": "hub"}},
+        "secrets": {"erp-api-key": "the-accepted-key"},
+    }
+    return task | changes
+
+
+class TestATest:
+    def test_a_connector_whose_test_returns_is_ok(self, package: WritePackage) -> None:
+        assert ending(host(connection_test_task(package(ERP)))) == {"type": "end", "outcome": "ok"}
+
+    def test_the_connectors_test_gets_its_settings_in_force(self, package: WritePackage) -> None:
+        (log,) = [frame for frame in host(connection_test_task(package(ERP))) if frame.type == "log"]
+
+        assert log.header["message"] == "signing in to https://erp.example.test/api as hub"
+
+    def test_a_test_that_raises_fail_is_failed_with_its_reason_masked(self, package: WritePackage) -> None:
+        end = ending(host(connection_test_task(package(ERP), secrets={"erp-api-key": "a-wrong-key"})))
+
+        assert end == {"type": "end", "outcome": "failed", "reason": "the ERP refused the key ****"}
+
+    def test_any_other_error_is_failed_naming_its_kind_masked(self, package: WritePackage) -> None:
+        end = ending(host(connection_test_task(package(ERP), kind="route", name="stores")))
+
+        assert end == {"type": "end", "outcome": "failed", "reason": "KeyError: '****'"}
+
+    def test_a_connector_without_a_test_says_so(self, package: WritePackage) -> None:
+        assert ending(host(connection_test_task(package(ERP), kind="route", name="archive"))) == {
+            "type": "end",
+            "outcome": "no_test",
+        }
+
+    def test_a_setting_without_a_value_is_failed_saying_which(self, package: WritePackage) -> None:
+        end = ending(host(connection_test_task(package(ERP), settings={})))
+
+        assert end["outcome"] == "failed"
+        assert str(end["reason"]).startswith("setting-without-value: ErpSettings.client_id: client_id has no value")
+
+    def test_a_secret_without_a_value_is_failed_saying_which(self, package: WritePackage) -> None:
+        end = ending(host(connection_test_task(package(ERP), secrets={})))
+
+        assert str(end["reason"]).startswith("secret-without-value: ErpSettings.key: the secret erp-api-key")
+
+    def test_an_entry_the_package_does_not_declare_is_failed(self, package: WritePackage) -> None:
+        end = ending(host(connection_test_task(package(ERP), kind="route", name="invoices")))
+
+        assert end["reason"] == (
+            "route-not-declared: shop-flows: the package declares no route invoices. "
+            "Install the package version that declares it."
+        )
+
+    def test_a_kind_that_is_neither_a_dataset_nor_a_route_breaks_the_protocol(self, package: WritePackage) -> None:
+        with pytest.raises(ProtocolError, match="a test of a flow"):
+            host(connection_test_task(package(ERP), kind="flow"))

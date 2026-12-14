@@ -1,0 +1,112 @@
+"""The connections the code names, and their fields (connection-secrets decisions 1 and 2).
+
+A connection is a name, not a row: the names that the catalog's entries in the code use, at
+each entry's latest recorded version, a dataset's source's and a route's destination's
+`connection`. `connection_of` is the one place that picks it, so #94's per-store names change
+only here. A connection's fields are the union of those connectors' `settings_schema`
+properties, by name, the first entry by name winning when two describe one: a plain setting by
+its property's name, a secret by its secret's name (`x-fcon-secret`), the name the host resolves
+it by. Reads the catalog only; never writes.
+"""
+
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from typing import Any, cast
+
+from fcon_server.store.transaction import Transaction
+
+type Schema = Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class NamedConnection:
+    """A connection the code names: the entries that use it, in name order, and its fields.
+
+    `settings` maps a plain setting's name to its schema property; `secrets` a secret's name to
+    the property that names it.
+    """
+
+    name: str
+    users: tuple[str, ...]
+    settings: Mapping[str, Schema]
+    secrets: Mapping[str, str]
+
+
+@dataclass(frozen=True)
+class _InCode:
+    """An entry in the code as the query reads it: its name and its latest definition."""
+
+    name: str
+    definition: dict[str, Any]
+
+
+# The datasets and routes the code declares now, each with its latest version's definition.
+_IN_CODE = """
+    SELECT e.name, d.definition
+    FROM fcon.catalog_entry e
+    JOIN fcon.catalog_definition d
+        ON d.tenant_id = e.tenant_id AND d.package_version_id = e.package_version_id AND d.entry_id = e.id
+    WHERE e.tenant_id = %(tenant_id)s AND d.tenant_id = %(tenant_id)s
+        AND e.is_in_code AND e.kind IN ('dataset', 'route')
+"""
+
+
+def as_text(value: object) -> str:
+    """A setting's value as the environment's text spells it, which the host reads back as the same value."""
+    match value:
+        case str():
+            return value
+        case bool():
+            return "true" if value else "false"
+        case None:
+            return "none"
+        case _:
+            return str(value)
+
+
+def connector_of(definition: Schema) -> Schema | None:
+    """The connector an entry's definition reaches its system through: a dataset's source, a route's destination."""
+    found = definition.get("source", definition.get("destination"))
+    return None if found is None else cast(Schema, found)
+
+
+def connection_of(definition: Schema) -> str | None:
+    """The connection an entry's definition uses, or None when its connector names none."""
+    connector = connector_of(definition)
+    return None if connector is None else connector.get("connection")
+
+
+def _properties(connector: Schema) -> Mapping[str, Schema]:
+    """The properties of a connector's settings schema, none when it has no settings."""
+    schema = cast(Schema | None, connector.get("settings_schema")) or {}
+    return cast(Mapping[str, Schema], schema.get("properties", {}))
+
+
+def merged(entries: Iterable[tuple[str, Schema]]) -> dict[str, NamedConnection]:
+    """The connections that `entries` (name, definition) name, each with its users and merged fields.
+
+    The entries are taken in name order, so the first by name wins a field two connectors describe.
+    """
+    found: dict[str, NamedConnection] = {}
+    for user, definition in sorted(entries, key=lambda entry: entry[0]):
+        connector = connector_of(definition)
+        name = connection_of(definition)
+        if connector is None or name is None:
+            continue
+        settings: dict[str, Schema] = {}
+        secrets: dict[str, str] = {}
+        for field, property_schema in _properties(connector).items():
+            if "x-fcon-secret" in property_schema:
+                secrets[str(property_schema["x-fcon-secret"])] = field
+            else:
+                settings[field] = property_schema
+        before = found.get(name, NamedConnection(name, (), {}, {}))
+        found[name] = NamedConnection(
+            name, (*before.users, user), {**settings, **before.settings}, {**secrets, **before.secrets}
+        )
+    return found
+
+
+def named_connections(tx: Transaction) -> dict[str, NamedConnection]:
+    """Every connection the code names in the transaction's tenant, by name."""
+    return merged((entry.name, entry.definition) for entry in tx.fetch_all(_InCode, _IN_CODE))
