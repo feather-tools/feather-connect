@@ -24,9 +24,11 @@ def a_setting(
     value: str | None = ADDRESS,
     source: Source = Source.CODE,
     version: int = 0,
+    *,
+    has_default: bool = True,
 ) -> ShownSetting:
     by, at = ("user:42", AT) if source is Source.OPERATOR else (None, None)
-    return ShownSetting(name, value, source, by, at, version)
+    return ShownSetting(name, value, source, by, at, version, has_default)
 
 
 def a_connection(
@@ -232,3 +234,9 @@ def test_a_set_secret_s_badge_differs_from_an_unset_one() -> None:
     badges = [line.badge for line in connection_view(WHO, a_connection(secrets=secrets), Asked()).secrets]
 
     assert badges == ["secret-set", "secret-not-set"]
+
+
+def test_an_operator_s_value_without_a_code_default_cannot_be_cleared() -> None:
+    required = a_setting("client_id", "trial-client", Source.OPERATOR, 1, has_default=False)
+
+    assert connection_view(WHO, a_connection((required,)), Asked()).settings[0].clear is None

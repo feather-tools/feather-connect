@@ -124,7 +124,7 @@ class EditForm:
 
 @dataclass(frozen=True)
 class ClearForm:
-    """A setting's Clear, only while the operator's value is in force: where it posts, the version it read."""
+    """A setting's Clear, only while the operator's value is in force over a code default: where it posts, the version it read."""
 
     action: str
     version: int
@@ -193,7 +193,7 @@ def _setting_line(name: str, setting: ShownSetting, asked: Asked) -> SettingLine
         typed = value if asked.typed is None else asked.typed
         editing = EditForm(action, version, typed, connection_path(name))
     clear = None
-    if setting.source is Source.OPERATOR:
+    if setting.source is Source.OPERATOR and setting.has_default:
         clear = ClearForm(action, setting.version, f"clear-reason-{setting.setting}")
     return SettingLine(
         setting=setting.setting,

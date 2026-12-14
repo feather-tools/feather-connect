@@ -139,7 +139,9 @@ def test_a_viewer_may_not_see_the_list(clocked: Store, recorded: Context):
 def test_the_codes_value_is_in_force_without_an_operators(clocked: Store, recorded: Context):
     shown = show_connection(clocked, operator(recorded), ERP)
 
-    assert setting(shown, "base_address") == ShownSetting("base_address", CODE_BASE_ADDRESS, Source.CODE, None, None, 0)
+    assert setting(shown, "base_address") == ShownSetting(
+        "base_address", CODE_BASE_ADDRESS, Source.CODE, None, None, 0, has_default=True
+    )
 
 
 def test_a_setting_neither_gives_is_not_set(clocked: Store, recorded: Context):
@@ -158,7 +160,7 @@ def test_the_operators_value_is_in_force_with_who_set_it_when_and_its_version(cl
     shown = show_connection(clocked, operator(recorded), ERP)
 
     assert setting(shown, "base_address") == ShownSetting(
-        "base_address", "https://erp-test.example.test/api", Source.OPERATOR, "system:test", AT, 1
+        "base_address", "https://erp-test.example.test/api", Source.OPERATOR, "system:test", AT, 1, has_default=True
     )
 
 
@@ -168,7 +170,9 @@ def test_clearing_the_operators_value_brings_back_the_codes_at_the_next_version(
 
     shown = show_connection(clocked, operator(recorded), ERP)
 
-    assert setting(shown, "base_address") == ShownSetting("base_address", CODE_BASE_ADDRESS, Source.CODE, None, None, 2)
+    assert setting(shown, "base_address") == ShownSetting(
+        "base_address", CODE_BASE_ADDRESS, Source.CODE, None, None, 2, has_default=True
+    )
 
 
 def test_the_settings_are_shown_in_name_order(clocked: Store, recorded: Context):

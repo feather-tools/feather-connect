@@ -28,7 +28,10 @@ class Source(StrEnum):
 
 @dataclass(frozen=True)
 class ShownSetting:
-    """One setting's value in force (None when not set), its source, for an operator's who and when, and its version."""
+    """One setting's value in force (None when not set), its source, for an operator's who and when, and its version.
+
+    `has_default` says whether the code gives it a value, which clearing the operator's brings back.
+    """
 
     setting: str
     value: str | None
@@ -36,6 +39,7 @@ class ShownSetting:
     changed_by: str | None
     changed_at: datetime | None
     version: int
+    has_default: bool = False
 
 
 @dataclass(frozen=True)
@@ -163,10 +167,11 @@ def _stored(tx: Transaction, connection: str | None) -> dict[str, _Stored]:
 def _setting(name: str, schema: Schema | None, row: _SettingRow | None) -> ShownSetting:
     """One setting in force, given its schema property (None when the code no longer has it) and its row."""
     version = 0 if row is None else row.row_version
+    has_default = schema is not None and "default" in schema
     if row is not None and row.value is not None:
-        return ShownSetting(name, row.value, Source.OPERATOR, row.updated_by, row.updated_at, version)
-    if schema is not None and "default" in schema:
-        return ShownSetting(name, as_text(schema["default"]), Source.CODE, None, None, version)
+        return ShownSetting(name, row.value, Source.OPERATOR, row.updated_by, row.updated_at, version, has_default)
+    if schema is not None and has_default:
+        return ShownSetting(name, as_text(schema["default"]), Source.CODE, None, None, version, has_default=True)
     return ShownSetting(name, None, Source.NOT_SET, None, None, version)
 
 
