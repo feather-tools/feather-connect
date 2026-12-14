@@ -114,6 +114,17 @@ ignore_names = [
     "dbname",  # DatabaseAddress: read by the database watch's messages
     "detail",  # DatabaseCheck: the driver's own line, for the server's log
     "lead",  # the page views' fields that only a template prints
+    "is_current",
+    "reload_path",
+    "reload_fields",
+    "nothing_yet",
+    "is_chosen",
+    "one_line",
+    "facts",
+    "keys_note",
+    "no_keys",
+    "no_lines",
+    "narrowing",
     "product",
     "stylesheet",
     "heading",

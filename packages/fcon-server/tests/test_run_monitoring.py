@@ -287,6 +287,8 @@ def test_a_task_of_another_run_or_tenant_is_not_found(
         tasks.task_detail(store, viewer(tenant), elsewhere, read)
     with pytest.raises(NotFoundError):
         tasks.record_keys(store, viewer(tenant), elsewhere, read, tasks.Position(0, 0))
+    with pytest.raises(NotFoundError):
+        tasks.task_detail(store, viewer(tenant), run_id, uuid4())
     other = new_tenant()
     with pytest.raises(NotFoundError):
         runs.run_detail(store, viewer(other), run_id)

@@ -21,7 +21,6 @@ PRODUCT = "Feather Connect"
 OVERVIEW_PATH = "/"
 RUNS_PATH = "/runs"
 STYLESHEET_PATH = "/static/fcon.css"
-SCRIPT_PATH = "/static/fcon.js"
 SIGN_OUT_PATH = "/sign-out"
 WHO_SEPARATOR = " · "
 NOTHING_YET = "Nothing to watch yet. Flows appear here once they exist."
@@ -76,7 +75,6 @@ class Shell:
     reload_fields: Fields
     product: str = PRODUCT
     stylesheet: str = STYLESHEET_PATH
-    script: str = SCRIPT_PATH
     sign_out_path: str = SIGN_OUT_PATH
 
 

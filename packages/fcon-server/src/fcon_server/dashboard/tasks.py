@@ -18,7 +18,6 @@ from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Action, Caller, require
 
 KEYS_PAGE = 50  # record keys a page shows
-ANSWER_KEY = "key"  # the source key's column in a delivery's answer blocks (fcon_server.delivery.recording)
 
 
 @dataclass(frozen=True)
