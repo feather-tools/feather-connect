@@ -165,7 +165,7 @@ Then the user sees the run succeeded
 
 ```gherkin
 Given the user has the runs open
-When the user presses reload twice quickly
-Then one request is sent
+When the user double-clicks the reload button
+Then the server gets one request
 And the button shows it is busy until the answer comes
 ```
