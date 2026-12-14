@@ -13,6 +13,7 @@ itself every `seal_every` candidates. `resume_read` claims a read whose worker d
 to clean up.
 """
 
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -97,6 +98,7 @@ class _SliceOfBlock:
     version: VersionRow
     records_read: int = 0
     unchanged: int = 0
+    refused: int = 0
     candidates: list[BlockRecord] = field(default_factory=list[BlockRecord])
     keys: list[tuple[str, bytes]] = field(default_factory=list[tuple[str, bytes]])
     blocks: list[NewBlock] = field(default_factory=list[NewBlock])
@@ -126,6 +128,19 @@ def _is_unchanged(state: _State | None, record_fingerprint: bytes, partition_id:
         and state.fingerprint == record_fingerprint
         and state.partition_id == partition_id
     )
+
+
+@dataclass(frozen=True)
+class Refused:
+    """A record a read refused, by its key, with why: for a table's dataset, a key another row holds."""
+
+    key: str
+    reason: str
+
+
+def key_held_elsewhere(key: str, holder: object, field: str) -> str:
+    """Why a record of a table's row is refused: its key is another row's (slice-table, design decision 2)."""
+    return f"key {key} is already {holder}'s; make keys unique per {field}, e.g. a key field that includes the {field}"
 
 
 def _moved_from(state: _State | None, partition_id: UUID) -> UUID | None:
@@ -178,7 +193,7 @@ class Read:
         cursor: object = None,
         position: object = None,
         fence: Callable[[Transaction], object] | None = None,
-    ) -> None:
+    ) -> list[Refused]:
         """Adds one block of records in one short transaction, with the read cursor and a renewed lease.
 
         `cursor` is where the source is after these records (kept so a resumed read goes on from
@@ -186,8 +201,10 @@ class Read:
         changes-only read whose candidates reach the settings' `seal_every` seals there.
         `fence`, when given, is called first in the block's transaction: a read task's lease
         renewal (host-boundary decision 6), whose raise rolls the block back.
-        Raises `ReadInProgressError` when a record's slice has another read open, `ValueError`
-        for a record without its key or its slice's fields, and what `fence` raises.
+        Gives the records refused: for a dataset read from a table, those whose key another row
+        holds, which are neither written nor counted. Raises `ReadInProgressError` when a record's
+        slice has another read open, `ValueError` for a record without its key or its slice's
+        fields, and what `fence` raises.
         """
         rows = [self._record(fields) for fields in records]
         self._blocks += 1
@@ -197,7 +214,12 @@ class Read:
             versions = {version.partition_id: version for version in open_versions(tx, self.read_id)}
             slices = {partition_id: _SliceOfBlock(version) for partition_id, version in versions.items()}
             partition_ids = [self._version_for(tx, row.values, slices).version.partition_id for row in rows]
-            new_candidates = self._sort(rows, partition_ids, slices, self._look_up(tx, rows))
+            states = self._look_up(tx, rows)
+            every_slice = list(partition_ids)
+            rows, partition_ids, refused = self._own_keys(tx, rows, partition_ids, states)
+            for partition_id in (Counter(every_slice) - Counter(partition_ids)).elements():
+                slices[partition_id].refused += 1  # read, and refused: never kept, nor counted as read
+            new_candidates = self._sort(rows, partition_ids, slices, states)
             for part in slices.values():
                 part.blocks = self._new_blocks(part)
             write_blocks(tx, [block for part in slices.values() for block in part.blocks])
@@ -208,6 +230,32 @@ class Read:
         self.cursor = cursor if cursor is not None else self.cursor
         if not self._is_complete and len(self._candidates) >= self._settings.seal_every:
             self.results += self._seal(position)
+        return refused
+
+    def _own_keys(
+        self, tx: Transaction, rows: list[_Record], partition_ids: list[UUID], states: Mapping[str, _State]
+    ) -> tuple[list[_Record], list[UUID], list[Refused]]:
+        """The rows whose key no other row still in the dataset's table holds, with their slices; and the rest refused."""
+        field = self._dataset.row_field
+        moved = {
+            row.key: states[row.key].partition_id
+            for row, partition_id in zip(rows, partition_ids, strict=True)
+            if field is not None and _moved_from(states.get(row.key), partition_id) is not None
+        }
+        if not moved:
+            return rows, partition_ids, []
+        # a slice stored before the dataset was read from a table has no row, so holds nothing
+        holders = {each.id: each.values.get(cast(str, field)) for each in partitions(tx, list(set(moved.values())))}
+        held = {
+            key: holders[partition] for key, partition in moved.items() if holders[partition] in self._dataset.row_names
+        }
+        kept = [(row, each) for row, each in zip(rows, partition_ids, strict=True) if row.key not in held]
+        refused = [
+            Refused(row.key, key_held_elsewhere(row.key, held[row.key], cast(str, field)))
+            for row in rows
+            if row.key in held
+        ]
+        return [row for row, _ in kept], [each for _, each in kept], refused
 
     def counts(self) -> ReadCounts:
         """The read's counts so far, from its start in this process: a worker writes them on its task."""
@@ -361,6 +409,7 @@ class Read:
             values: dict[str, object] = {
                 "records_read": version.records_read + part.records_read,
                 "unchanged": version.unchanged + part.unchanged,
+                "records_refused": version.records_refused + part.refused,
                 "block_count": version.block_count + len(part.blocks),
                 "lease_expires_at": lease,
             }

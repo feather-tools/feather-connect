@@ -1,18 +1,21 @@
 """A plan task's effect, run by a worker's supervisor (engine-tasks, decision 3): what its run reads and seals.
 
 Right after the claim the run is started (queued to running), in a transaction of its own. Then,
-in one transaction: the flow's dataset at the task's package version, its one slice ("All",
-values `{}`), a read task and a seal task of that slice, and the plan ended done. A `Full()`
+in one transaction: the flow's dataset at the task's package version, its slices, a read task and
+a seal task of each, and the plan ended done. A dataset has one slice ("All", values `{}`); one
+read from a table of slices has a slice per row, and a run of one row's slice plans only that one
+(#94, design decision 3). A `Full()`
 dataset's read is complete and a `Cursor()` one's changes-only, as the read task decides; an
-event-fed dataset plans no read (its seals come with events, #37). A dataset split into slices
-fails the plan with a lasting error, and so its run (the owner's answer A to question 1 on #82;
-issue 94 plans such datasets). When the slice's open seal task is another run's (a second flow
+event-fed dataset plans no read (its seals come with events, #37). A dataset split by a day, a
+month or a value fails the plan with a lasting error, and so its run (the owner's answer A to
+question 1 on #82). When the slice's open seal task is another run's (a second flow
 on the dataset), the plan is rolled back and tried again later, spending no try: this run's read
 would otherwise be left with no seal of its own. The plan's end is fenced by its token: a lost
 lease writes nothing.
 """
 
 from dataclasses import dataclass
+from typing import Any, cast
 from uuid import UUID
 
 from fcon_server.data.partitions import ensure_partition
@@ -28,12 +31,22 @@ from fcon_server.worker.definitions import change_kind, dataset_of, flow_dataset
 from fcon_server.worker.reads import RunningTask
 from fcon_server.worker.supervised import limit_time, log_ended, retry_after
 
-SLICED = "planning a dataset split into slices is not built yet (issue 94)"
+SLICED = "planning a dataset split by a day, a month or a value is not built yet; read it from a table"
 ANOTHER_RUNS_SEAL = "another run's seal of the slice is still open"
 
 
 class _SealOfAnotherRun(Exception):
     """The slice's open seal task is another run's: this run's plan waits for it, its transaction rolled back."""
+
+
+@dataclass(frozen=True)
+class _RunSlice:
+    """A run's slice, by its values; None for a run of every slice."""
+
+    slice: dict[str, str] | None
+
+
+_SLICE = "SELECT slice FROM fcon.run WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
 
 
 @dataclass(frozen=True)
@@ -88,15 +101,33 @@ def _plan(tx: Transaction, claimed: ClaimedTask) -> str:
     if change_kind(found.definition) == "events":  # split by its key's hash, but its seals come with events (#37)
         finish(tx, claimed)
         return "done"
-    if dataset.scheme.fields:
+    slices = _slices(tx, claimed, found.definition)
+    if slices is None:
         fail(tx, claimed, LastingError(SLICED))
         return "failed"
-    partition = ensure_partition(tx, dataset.id, dataset.scheme, {})
+    for values in slices:
+        _read_and_seal(tx, claimed, ensure_partition(tx, dataset.id, dataset.scheme, values).id)
+    finish(tx, claimed)
+    return "done"
+
+
+def _slices(tx: Transaction, claimed: ClaimedTask, definition: dict[str, object]) -> list[dict[str, str]] | None:
+    """The values of each slice the run reads: "All"; the run's one row, or every row of the table; None when not built."""
+    table = cast(dict[str, Any] | None, definition.get("slices"))  # Any: as the catalog wrote it
+    if table is None:
+        return None if definition["partition"] else [{}]
+    run = tx.fetch_one(_RunSlice, _SLICE, {"id": _run_of(claimed)})
+    if run is not None and run.slice is not None:
+        return [run.slice]
+    field = str(table["field"])
+    return [{field: str(row["name"])} for row in cast(list[dict[str, Any]], table["rows"])]
+
+
+def _read_and_seal(tx: Transaction, claimed: ClaimedTask, partition_id: UUID) -> None:
+    """Adds the run's read and seal tasks of the slice; raises `_SealOfAnotherRun` when its open seal is another run's."""
     run_id = _run_of(claimed)
-    add_task(tx, NewTask("read", claimed.flow_id, claimed.package_version, run_id, partition.id))
-    seal_id = add_seal_task(tx, NewTask("seal", claimed.flow_id, claimed.package_version, run_id, partition.id))
+    add_task(tx, NewTask("read", claimed.flow_id, claimed.package_version, run_id, partition_id))
+    seal_id = add_seal_task(tx, NewTask("seal", claimed.flow_id, claimed.package_version, run_id, partition_id))
     seal = tx.fetch_one(_RunOf, _TASK_RUN, {"id": seal_id})
     if seal is None or seal.run_id != run_id:
         raise _SealOfAnotherRun
-    finish(tx, claimed)
-    return "done"

@@ -103,6 +103,10 @@ leader writes nothing. Every 5 seconds the leader reads the scheduled flows of e
 for each start due since the flow's latest scheduled run, adds a run keyed by flow and time with
 its plan task, or records it skipped with the reason (switched off, paused, overlap, catch-up).
 A schedule is five cron fields in the flow's time zone or an interval of a minute or more.
+A flow whose dataset is read from a table of slices (`fc.Slices`, a row per store, #94) has an
+entry per row, on the row's schedule or the flow's: each row's runs name its slice
+(`fcon.run.slice`), are keyed by flow, slice and time, and resume, overlap and queue apart from
+the other rows'.
 
 ## The host boundary: package code apart from the database
 
@@ -165,8 +169,8 @@ version the catalog recorded, then claims tasks of four kinds (across tenants), 
 
 | Kind | Runs | Claimed by | Its effect, ended with the task in one transaction |
 |---|---|---|---|
-| plan | in the supervisor | any worker | starts the run, adds a read and a seal of the slice "All" |
-| read | in a host | a worker hosting its version | the source's blocks written, fenced by the task's lease |
+| plan | in the supervisor | any worker | starts the run, adds a read and a seal of the slice "All", or of each row's slice of a table (only the run's slice, when it names one) |
+| read | in a host | a worker hosting its version | the source's blocks written, fenced by the task's lease; a table's slice read through its row's source, each record set to its row |
 | seal | in the supervisor | any worker | the run's done reads sealed; the deliveries made, each with its deliver task |
 | deliver | in a host | a worker hosting its version | one `deliver` frame per block; the ledger's answer decides the task's end |
 

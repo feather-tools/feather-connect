@@ -45,6 +45,12 @@ daily = fc.Dataset(
     "daily", source=MemorySource([], key="id"), key="id", change=fc.Full(), partition=fc.ByDay("ordered_at")
 )
 daily_flow = fc.Flow("daily-copy", daily, to=[MemoryDestination("daily-copy-destination")])
+stores = fc.Slices(
+    "store",
+    [fc.Slice("store-01", source=MemorySource([], key="id")), fc.Slice("store-02", source=MemorySource([], key="id"))],
+)
+sales = fc.Dataset("sales", source=stores, key="id", change=fc.Full())
+sales_flow = fc.Flow("sales-copy", sales, to=[MemoryDestination("sales-copy-destination")])
 """
 
 TIME_LIMIT_S = 600.0
@@ -100,12 +106,14 @@ def package(record_package: Callable[[str], HostedCode]) -> str:
     return record_package(DATASETS).hosted.package
 
 
-def claimed_plan(store: Store, tenant: Context, package: str, dataset: str = "orders") -> ClaimedTask:
-    """A run of the dataset's flow, queued, with its plan task on version 1.0, claimed (plans only)."""
+def claimed_plan(
+    store: Store, tenant: Context, package: str, dataset: str = "orders", slice_: dict[str, str] | None = None
+) -> ClaimedTask:
+    """A run of the dataset's flow, of one slice or none, queued, with its plan task on version 1.0, claimed (plans only)."""
     with store.transaction(tenant) as tx:
         flow = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.{dataset}-copy"})
         assert flow is not None
-        run_id = add_run(tx, NewRun(flow_id=flow.id, started_by="backfill"))
+        run_id = add_run(tx, NewRun(flow_id=flow.id, started_by="backfill", slice=slice_))
         add_task(tx, NewTask("plan", flow.id, "1.0", run_id=run_id))
         claimed = claim(tx, default_settings(), kinds=["plan"])
     assert claimed is not None
@@ -135,10 +143,17 @@ def attempts_of(store: Store, tenant: Context, claimed: ClaimedTask) -> list[Att
 
 def the_slice_all(store: Store, tenant: Context, package: str, dataset: str) -> UUID:
     """The dataset's one slice, "All"."""
+    return the_slice(store, tenant, package, dataset, "", {})
+
+
+def the_slice(
+    store: Store, tenant: Context, package: str, dataset: str, scheme: str, values: dict[str, object]
+) -> UUID:
+    """The dataset's slice of these values, under the scheme as `parse_scheme` reads it."""
     with store.transaction(tenant) as tx:
         entry = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.{dataset}"})
         assert entry is not None
-        return ensure_partition(tx, entry.id, parse_scheme(""), {}).id
+        return ensure_partition(tx, entry.id, parse_scheme(scheme), values).id
 
 
 @pytest.mark.parametrize("dataset", ["orders", "changes"])
@@ -180,7 +195,9 @@ def test_a_plan_of_a_dataset_split_into_slices_fails_its_run_saying_why(store: S
     planned(store, tenant, claimed)
 
     assert attempts_of(store, tenant, claimed) == [
-        Attempt("failed", "planning a dataset split into slices is not built yet (issue 94)")
+        Attempt(
+            "failed", "planning a dataset split by a day, a month or a value is not built yet; read it from a table"
+        )
     ]
     assert run_state(store, tenant, claimed) == "failed"
 
@@ -266,3 +283,34 @@ def test_a_plan_whose_slice_has_another_runs_seal_open_waits_for_it(store: Store
     with store.transaction(tenant) as tx:
         found = tx.fetch_one(Tries, _TRIES, {"id": claimed.id})
     assert found == Tries("queued", 0)  # waiting for the other run spends no try
+
+
+# -- a dataset read from a table (issue 94, design decision 3) -------------------------------------------
+
+
+def store_slice(store: Store, tenant: Context, package: str, name: str) -> UUID:
+    return the_slice(store, tenant, package, "sales", "store", {"store": name})
+
+
+def test_a_plan_of_a_run_of_one_slice_reads_and_seals_that_slice(store: Store, tenant: Context, package: str):
+    claimed = claimed_plan(store, tenant, package, "sales", {"store": "store-02"})
+
+    planned(store, tenant, claimed)
+
+    store_02 = store_slice(store, tenant, package, "store-02")
+    assert tasks_of(store, tenant, claimed) == [
+        Task("plan", "done", None),
+        Task("read", "queued", store_02),
+        Task("seal", "queued", store_02),
+    ]
+
+
+def test_a_plan_of_a_run_by_hand_reads_and_seals_every_rows_slice(store: Store, tenant: Context, package: str):
+    claimed = claimed_plan(store, tenant, package, "sales")
+
+    planned(store, tenant, claimed)
+
+    slices = [store_slice(store, tenant, package, name) for name in ("store-01", "store-02")]
+    assert sorted((task.kind, str(task.partition_id)) for task in tasks_of(store, tenant, claimed)[1:]) == sorted(
+        (kind, str(each)) for each in slices for kind in ("read", "seal")
+    )

@@ -248,6 +248,41 @@ def test_a_transform_whose_code_cannot_be_read_has_no_fingerprint(shop: fc.Sourc
     )
 
 
+# -- slice tables (issue 94, design decisions 1 and 5) -----------------------------------------------
+
+
+def test_a_dataset_read_from_a_table_lists_its_rows_with_their_sources(
+    shop: fc.Source, shop_api: fc.Source, crm: fc.Destination
+):
+    table = fc.Slices("store", [fc.Slice("store-01", source=shop), fc.Slice("store-02", source=shop_api)])
+    sales = fc.Dataset("sales", table, key="sale_id", change=fc.Full())
+
+    dataset = item(catalog(fc.Flow("store-sales", sales, to=[crm])), "datasets", "shop-flows.sales")
+
+    assert dataset["source"] is None
+    assert dataset["slices"]["field"] == "store"
+    assert [(row["name"], row["source"]["implements"]) for row in dataset["slices"]["rows"]] == [
+        ("store-01", []),
+        ("store-02", ["fetch"]),
+    ]
+
+
+def test_a_flow_over_a_table_lists_its_rows_with_their_schedules(shop: fc.Source, crm: fc.Destination):
+    table = fc.Slices(
+        "store", [fc.Slice("store-01", source=shop, schedule="5 * * * *"), fc.Slice("store-02", source=shop)]
+    )
+    sales = fc.Dataset("sales", table, key="sale_id", change=fc.Full())
+
+    flow = item(
+        catalog(fc.Flow("store-sales", sales, to=[crm], schedule="0 * * * *")), "flows", "shop-flows.store-sales"
+    )
+
+    assert flow["slices"] == [
+        {"values": {"store": "store-01"}, "schedule": "5 * * * *"},
+        {"values": {"store": "store-02"}, "schedule": None},
+    ]
+
+
 class PricesApi(fc.Source):
     """A source that reads through a connection it names."""
 

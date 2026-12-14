@@ -5,7 +5,9 @@ through `erp-stock`, and the route `warehouse` writes through `erp-prices` too. 
 notes what its settings gave it: the base address, whether the key was the accepted one, and the
 host's environment's names. The worker hands each task only its connector's connection's values,
 the secrets opened with the worker's key; without the key a secret is left out with a warning,
-and the host ends the task saying the secret has no value.
+and the host ends the task saying the secret has no value. The dataset `sales` is read from a
+table of stores (#94), each row's source through its store's own connection, `store-01` and
+`store-02`: a slice's read gets its row's connection's values.
 """
 
 import json
@@ -107,6 +109,28 @@ prices = fc.Dataset("prices", source=Prices([], key="id"), key="id", change=fc.F
 prices_flow = fc.Flow("prices-copy", prices, to=[Warehouse("warehouse")])
 stock = fc.Dataset("stock", source=Stock([], key="id"), key="id", change=fc.Full())
 stock_flow = fc.Flow("stock-copy", stock, to=[Warehouse("stock-warehouse")])
+
+
+class StoreSystem(MemorySource):
+    settings = StockSettings
+
+    def read(self, ctx, pos, partition=None):
+        self.put({"id": 1, **_noted(ctx)})
+        yield from super().read(ctx, pos, partition)
+
+
+def store_system(connection):
+    source = StoreSystem([], key="id")
+    source.connection = connection
+    return source
+
+
+stores = fc.Slices(
+    "store",
+    [fc.Slice("store-01", source=store_system("store-01")), fc.Slice("store-02", source=store_system("store-02"))],
+)
+sales = fc.Dataset("sales", source=stores, key="id", change=fc.Full())
+sales_flow = fc.Flow("sales-copy", sales, to=[Warehouse("sales-warehouse")])
 """
 
 
@@ -170,10 +194,11 @@ class Erp:
     def set_secret(self, connection: str, secret: str, value: str) -> None:
         set_secret(self.store, self.operator(), Target(connection, secret), value, key=KEY)
 
-    def queued_read(self, dataset: str) -> UUID:
-        """A started run of the dataset's flow with a read of the whole dataset queued: the read's id."""
+    def queued_read(self, dataset: str, store: str | None = None) -> UUID:
+        """A started run of the dataset's flow with a read queued, of the whole dataset or a store's slice: its id."""
+        scheme, values = ("", {}) if store is None else ("store", {"store": store})
         with self.store.transaction(self.tenant) as tx:
-            partition = ensure_partition(tx, self.entry(dataset), parse_scheme(""), {})
+            partition = ensure_partition(tx, self.entry(dataset), parse_scheme(scheme), values)
             run_id = add_run(tx, NewRun(flow_id=self.entry(f"{dataset}-copy"), started_by="backfill"))
             assert run_id is not None
             start_run(tx, run_id)
@@ -183,8 +208,8 @@ class Erp:
         assert task_id is not None
         return task_id
 
-    def claimed_read(self, dataset: str) -> ClaimedTask:
-        self.queued_read(dataset)
+    def claimed_read(self, dataset: str, store: str | None = None) -> ClaimedTask:
+        self.queued_read(dataset, store)
         with self.store.transaction(self.tenant) as tx:
             claimed = claim(tx, default_settings())
         assert claimed is not None
@@ -234,8 +259,8 @@ def host(erp: Erp) -> Iterator[Host]:
     started.close()
 
 
-def read(erp: Erp, host: Host, dataset: str, key: EncryptionKey | None = KEY) -> ClaimedTask:
-    claimed = erp.claimed_read(dataset)
+def read(erp: Erp, host: Host, dataset: str, key: EncryptionKey | None = KEY, store: str | None = None) -> ClaimedTask:
+    claimed = erp.claimed_read(dataset, store)
     run_read(erp.store, erp.tenant, RunningTask(claimed, default_settings(), key=key), host, erp.code)
     return claimed
 
@@ -257,6 +282,15 @@ def test_a_read_gets_only_its_own_connections_values(erp: Erp, host: Host):
     read(erp, host, "stock")
 
     assert erp.read_noted("stock")["base_address"] == STOCK_ADDRESS
+
+
+def test_a_stores_slice_is_read_with_its_rows_connections_values(erp: Erp, host: Host):
+    erp.set("store-01", "base_address", PRICES_ADDRESS)
+    erp.set("store-02", "base_address", STOCK_ADDRESS)
+
+    read(erp, host, "sales", store="store-02")
+
+    assert erp.read_noted("sales")["base_address"] == STOCK_ADDRESS
 
 
 def test_a_delivery_gets_its_destinations_connections_values_and_secret(erp: Erp, host: Host):

@@ -14,7 +14,11 @@ started by hand and waiting, with its plan task on a package version
 on its schedule, hours before the top of this hour, recorded skipped as an earlier leader would
 have written it (`add_run`): the scheduler's timetable resumes after it. `stored` gives the
 records in the dataset's open versions: read, not yet sealed (or, given
-`"state": "sealed"`, in its sealed versions: a run that ended sealed its read).
+`"state": "sealed"`, in its sealed versions: a run that ended sealed its read). For a table of
+slices (#94): `past-slice-start` adds a start of one slice of a flow on its row's schedule at a
+given time, recorded skipped as an earlier leader would have written it (`add_run` with the
+run's slice); `sealed-by-slice` gives the records of the dataset's sealed versions by the value
+of the table's field in their slice.
 
 For the server commands: `ended-read` adds a run of a flow with a read task,
 claimed and ended done or failed, as a worker would (`claim`, `finish`,
@@ -127,6 +131,47 @@ def past_start(store, context, asked):
     return {"run_id": str(run_id), "scheduled_at": scheduled_at.isoformat()}
 
 
+def past_slice_start(store, context, asked):
+    """A start of one slice of the flow on its schedule at `scheduled_at`, recorded skipped saying `reason`, as an
+    earlier leader would have written it: that slice's timetable resumes after it."""
+    scheduled_at = datetime.fromisoformat(asked["scheduled_at"])
+    with store.transaction(context) as tx:
+        flow_id = _entry_id(tx, asked["package"], asked["flow"], "flow")
+        run_id = add_run(tx, NewRun(flow_id=flow_id, started_by="schedule", scheduled_at=scheduled_at,
+                                    skip_reason=asked["reason"], slice=asked["slice"]))  # fmt: skip
+    return {"run_id": str(run_id)}
+
+
+_SEALED_BLOCKS = """
+    SELECT part."values" ->> %(field)s AS slice, block.data FROM fcon.record_block AS block
+    JOIN fcon.version AS version ON version.tenant_id = block.tenant_id AND version.id = block.version_id
+    JOIN fcon.partition AS part ON part.tenant_id = version.tenant_id AND part.id = version.partition_id
+    JOIN fcon.catalog_entry AS dataset ON dataset.tenant_id = version.tenant_id AND dataset.id = version.dataset_id
+    WHERE block.tenant_id = %(tenant_id)s AND version.tenant_id = %(tenant_id)s
+        AND part.tenant_id = %(tenant_id)s AND dataset.tenant_id = %(tenant_id)s AND dataset.name = %(name)s AND dataset.kind = 'dataset'
+        AND version.state = 'sealed' AND block.kind = 'records'
+    ORDER BY version.id, block.number
+"""
+
+
+@dataclass(frozen=True)
+class _SliceData:
+    """A block's bytes, and the value of the table's field in its slice."""
+
+    slice: str | None
+    data: bytes
+
+
+def sealed_by_slice(store, context, asked):
+    """The records of the dataset's sealed versions, each a dict of its fields, by its slice's value of `field`."""
+    name = "%s.%s" % (asked["package"], asked["dataset"])
+    slices = {}
+    with store.transaction(context) as tx:
+        for row in tx.fetch_all(_SliceData, _SEALED_BLOCKS, {"name": name, "field": asked["field"]}):
+            slices.setdefault(row.slice, []).extend(record.fields for record in decode_records(row.data))
+    return {"slices": slices}
+
+
 def _named_id(tx, name):
     """The id of the catalog entry named `name` in full, of any kind."""
     rows = tx.fetch_all(_Id, _NAMED, {"name": name})
@@ -220,6 +265,8 @@ WORK = {
     "queue-read": queue_read,
     "queue-run": queue_run,
     "past-start": past_start,
+    "past-slice-start": past_slice_start,
+    "sealed-by-slice": sealed_by_slice,
     "stored": stored,
     "ended-read": ended_read,
     "failed-delivery": failed_delivery,

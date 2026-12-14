@@ -60,6 +60,7 @@ def dataset_of(dataset_id: UUID, definition: dict[str, object], package_version_
     shape = cast(dict[str, object] | None, definition["shape"])
     # Any: each a Field's own attributes, as the catalog wrote them
     fields = cast(list[dict[str, Any]], definition["partition"])
+    table = cast(dict[str, Any] | None, definition.get("slices"))  # a table of slices (#94)
     return Dataset(
         id=dataset_id,
         key_field=str(definition["key"]),
@@ -67,6 +68,8 @@ def dataset_of(dataset_id: UUID, definition: dict[str, object], package_version_
         shape=None if shape is None else tuple(shape),
         allows_empty=bool(definition["allow_empty"]),
         package_version_id=package_version_id,
+        row_field=None if table is None else str(table["field"]),
+        row_names=() if table is None else tuple(str(row["name"]) for row in table["rows"]),
     )
 
 

@@ -272,7 +272,10 @@ class _Session:
         cursor = frame.header.get("cursor")
         if "\\u0000" in json.dumps(cursor):
             raise _Lasting("the read cursor holds a NUL character, which the store cannot keep")
-        self.read.add_block(passing, cursor, cursor, fence)
+        refused = self.read.add_block(passing, cursor, cursor, fence)
+        if refused and checks.fail_version:  # a key another store holds is a misfit too (slice-table, decision 2)
+            raise _Lasting(f"the read failed: record {refused[0].key}: {refused[0].reason}")
+        set_aside += [SetAside(_storable(each.key), _storable(each.reason)) for each in refused]
         if set_aside:  # one line per block, so a source whose every record misfits can't flood the log
             first = set_aside[0]
             _log.warning(
@@ -285,7 +288,7 @@ class _Session:
         self.done = replace(
             self.done,
             blocks=self.done.blocks + 1,
-            records=self.done.records + len(passing),
+            records=self.done.records + len(passing) - len(refused),
             calls=self.done.calls + _count(frame.header.get("calls")),
             set_aside=(self.done.set_aside + tuple(set_aside))[:KEPT_SET_ASIDE],
             set_aside_count=self.done.set_aside_count + len(set_aside),
@@ -655,7 +658,8 @@ class ConnectionTestRequest:
     """What the host is handed for a connection's test: the package, the entry whose connector it tests, the values.
 
     `kind` is "dataset" (its source) or "route" (its destination); `name` is the entry's name in
-    the package; `connection` names the connection, for the log.
+    the package; `connection` names the connection, for the log; `slice` the row of a dataset
+    read from a table whose source is tested (#94), None for the dataset's own source.
     """
 
     package: str
@@ -666,6 +670,7 @@ class ConnectionTestRequest:
     connection: str
     settings: Mapping[str, Mapping[str, object]] = field(default_factory=dict[str, Mapping[str, object]])
     secrets: Mapping[str, str] = field(default_factory=dict[str, str], repr=False)
+    slice: Mapping[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -686,6 +691,7 @@ def _test_fields(request: ConnectionTestRequest) -> dict[str, object]:
         "name": request.name,
         "settings": {layer: dict(values) for layer, values in request.settings.items()},
         "secrets": dict(request.secrets),
+        "slice": None if request.slice is None else dict(request.slice),
     }
 
 

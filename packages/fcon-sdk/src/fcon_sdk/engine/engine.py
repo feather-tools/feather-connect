@@ -2,7 +2,8 @@
 
 `MemoryEngine.run(flow)` reads the dataset (`reading.py`), seals what changed (`sealing.py`) and
 delivers every waiting version to each route (`delivering.py`), then gives the run's result. A
-test replaces the flow's connectors by name for the run (design decision 2). There are no
+test replaces the flow's connectors by name for the run (design decision 2); a dataset read from a
+table reads each row through its own source (#94). There are no
 budgets, leases, workers or cancel flags (#49 round 3). The engine is called by a flow's tests
 (`fcon_sdk.testing`) and by `fcon run` (issue 52); it never touches a database or the network
 beyond what the connectors do.
@@ -13,15 +14,16 @@ from dataclasses import dataclass, field
 
 from fcon_sdk.connectors import Destination, Source
 from fcon_sdk.core.route_pieces import RouteShaping
-from fcon_sdk.declarations import Flow, Route
+from fcon_sdk.declarations import Dataset, Flow, Route
 from fcon_sdk.engine.clock import ControlledClock
 from fcon_sdk.engine.context import Datasets, RunContext, context_for, pinned
 from fcon_sdk.engine.delivering import RetryPolicy, RouteReport, Sending, add_deliveries, deliver_route
-from fcon_sdk.engine.reading import read_dataset
+from fcon_sdk.engine.reading import Readers, read_dataset
 from fcon_sdk.engine.results import Counts, DeliveryView, RunResult
 from fcon_sdk.engine.sealing import SealOutcome, seal
 from fcon_sdk.engine.store import RouteId, Store
 from fcon_sdk.errors import FlowCodeError
+from fcon_sdk.values import Partition
 
 LOCAL_TENANT = "local"  # the one tenant of a developer's own runs
 BLOCK_SIZE = 500  # changes per sealed block, the engine's default (#49 round 2: a setting)
@@ -88,15 +90,14 @@ class MemoryEngine:
         _checked_names(flow, sources, destinations)
         dataset = flow.dataset
         datasets = pinned(lookups or {})
-        source = sources.get(dataset.name, dataset.source)
-        source_ctx = self._context(source, dataset.name, datasets)
+        readers, transforms_ctx = self._readers(dataset, sources.get(dataset.name), datasets)
         # Every connector's settings are resolved before anything is read, so a missing value
         # stops the run before it seals a version some routes would never get.
         writers = {
-            route.local_name: self._writer(route, destinations.get(route.local_name, route.destination), datasets)
+            route.local_name: self._writer(route, destinations.get(route.local_name, route.connector), datasets)
             for route in flow.routes
         }
-        read = read_dataset(self.store, dataset, source, source_ctx)
+        read = read_dataset(self.store, dataset, readers, transforms_ctx)
         sealed = (
             SealOutcome(failure=read.failure)
             if read.failure
@@ -123,6 +124,24 @@ class MemoryEngine:
             by_route_ledger={name: report.ledger for name, report in reports.items()},
             by_route_deliveries={name: self._views((flow.name, name)) for name in reports},
         )
+
+    def _readers(self, dataset: Dataset, given: Source | None, datasets: Datasets) -> tuple[Readers, RunContext]:
+        """The source each slice is read through with its context, made now; and the dataset transforms' context.
+
+        A source given to the run reads every slice; a dataset read from a table reads each row
+        through the row's source. The transforms get the first source's context.
+        """
+        table = dataset.table
+        names = [None] if table is None else [row.name for row in table.rows]
+        made: dict[object, tuple[Source, RunContext]] = {}
+        for name in names:
+            source = given or dataset.source_of(None if table is None else Partition({table.field: name}))
+            made[name] = (source, self._context(source, dataset.name, datasets))
+
+        def readers(partition: Partition | None) -> tuple[Source, RunContext]:
+            return made[None if table is None or partition is None else partition.values[table.field]]
+
+        return readers, made[names[0]][1]
 
     def _context(self, connector: Source | Destination, name: str, datasets: Datasets) -> RunContext:
         """The context of one connector for this run, its lookups answered from the run's copy of `datasets`."""

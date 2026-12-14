@@ -1,8 +1,9 @@
 """The scheduler's tick (scheduler design decisions 4 to 6): each scheduled flow's due starts, each decided and recorded.
 
 The leader (`fcon_server.engine.leader`) ticks every few seconds. A tick reads every tenant's
-schedule entries (one per flow today; #94 adds slices) through the store's one way across
-tenants, then, for each entry, works out its due starts: those after its latest scheduled run,
+schedule entries (one per flow, or one per row of a flow over a table of slices, #94) through the
+store's one way across tenants, then, for each entry, works out its due starts: those after its
+latest scheduled run (of its slice, for a row's entry),
 or after one minute ago for a flow with none, up to now by the application's clock. Each start
 is decided in a transaction of its own, in the entry's tenant, that first checks the leader's
 term, so a leader whose term has passed writes nothing. A start is skipped, with its reason, or
@@ -10,11 +11,14 @@ queued with its plan task, waiting behind the run before it when it has to. The 
 work: no audit record (ADR 0030); one log line under `fcon.scheduler` per start.
 """
 
+import json
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from uuid import UUID
+
+from psycopg.types.json import Jsonb
 
 from fcon_server.catalog.known_settings import NONE, Kind, setting_named
 from fcon_server.engine.errors import StateMoveError
@@ -38,13 +42,15 @@ class ScheduleEntry:
     """A flow on the timetable: its tenant, its package version in the catalog, and its chosen settings.
 
     `chosen` holds the code's values with the operator's over them; a setting neither gives is
-    the product's default (`setting`).
+    the product's default (`setting`). A row's entry names its `slice` by its values; its own
+    schedule, when it has one, is in `chosen`.
     """
 
     tenant_id: str
     flow_id: UUID
     package_version: str
     chosen: dict[str, str]
+    slice: dict[str, str] | None = None
 
     def setting(self, name: str) -> str:
         """The value in force of the flow's setting `name`."""
@@ -76,18 +82,21 @@ class _Going:
     row_version: int
 
 
-# The time of the flow's latest scheduled run, whatever its state: where its timetable resumes.
+# The time of the flow's latest scheduled run of the entry's slice (none: `{}`), whatever its
+# state: where its timetable resumes.
 _LATEST = """
     SELECT max(scheduled_at) AS scheduled_at FROM fcon.run
     WHERE tenant_id = %(tenant_id)s AND flow_id = %(flow_id)s AND started_by = 'schedule'
+        AND coalesce(slice, '{}'::jsonb) = %(slice)s
 """
 
-# The flow's runs still queued or running, in id order as rows are locked (convention 13); a day's run waits for its close, so never counts.
+# The flow's runs of the entry's slice still queued or running, in id order as rows are locked (convention 13); a day's run waits for its close, so never counts.
 # Locked, run before task (engine design decision 5), so a worker's start can't move a row version
 # between this read and the cancel that names it: the read waits for the start and sees its version.
 _GOING = """
     SELECT id, row_version FROM fcon.run
     WHERE tenant_id = %(tenant_id)s AND flow_id = %(flow_id)s AND state IN ('queued', 'running') AND started_by <> 'day'
+        AND coalesce(slice, '{}'::jsonb) = %(slice)s
     ORDER BY id
     FOR UPDATE
 """
@@ -123,7 +132,7 @@ def tick(  # noqa: PLR0913  # keyword-only numbers with defaults: tests name the
         if should_stop():
             return
         context = replace(scheduler, tenant_id=entry.tenant_id)
-        named = f"tenant {entry.tenant_id}: flow {entry.flow_id}"
+        named = _named(entry)
         try:
             for start in _due_starts(store, context, entry, now, catch_up_cap, starts_per_tick):
                 with store.transaction(context) as tx:
@@ -137,6 +146,17 @@ def tick(  # noqa: PLR0913  # keyword-only numbers with defaults: tests name the
             logger.exception("%s: not scheduled, tried again next tick", named)
 
 
+def _named(entry: ScheduleEntry) -> str:
+    """The entry as a log line names it: its tenant, its flow, and its slice when it has one."""
+    named = f"tenant {entry.tenant_id}: flow {entry.flow_id}"
+    return named if entry.slice is None else f"{named}: slice {json.dumps(entry.slice)}"
+
+
+def _of(entry: ScheduleEntry) -> dict[str, object]:
+    """The parameters naming the entry's flow and slice, for `_LATEST` and `_GOING`."""
+    return {"flow_id": entry.flow_id, "slice": Jsonb(entry.slice or {})}
+
+
 def _due_starts(  # noqa: PLR0913  # the entry and the tick's numbers
     store: Store, context: Context, entry: ScheduleEntry, now: datetime, cap: int, most: int
 ) -> list[_Start]:
@@ -148,7 +168,7 @@ def _due_starts(  # noqa: PLR0913  # the entry and the tick's numbers
     """
     _paused_until(entry)
     with store.transaction(context) as tx:
-        latest = tx.fetch_one(_Latest, _LATEST, {"flow_id": entry.flow_id})
+        latest = tx.fetch_one(_Latest, _LATEST, _of(entry))
     after = latest.scheduled_at if latest is not None and latest.scheduled_at is not None else now - FIRST_LOOK_BACK
     first: list[datetime] = []
     late = 0
@@ -197,15 +217,16 @@ def _decide(tx: Transaction, entry: ScheduleEntry, start: _Start) -> None:
     A start that has a run already, made by this leader or the one before, is left alone.
     """
     reason = _skip_reason(entry, start)
-    going = [] if reason is not None else tx.fetch_all(_Going, _GOING, {"flow_id": entry.flow_id})
+    going = [] if reason is not None else tx.fetch_all(_Going, _GOING, _of(entry))
     # `catch-up: each` never skips a missed start for an overlap: each queues behind the one before (decision 6).
     overlap = "queue" if start.is_late and entry.setting("catch-up") == "each" else entry.setting("overlap")
     if going and overlap == "skip":
         reason = "previous run still going"
-    run_id = add_run(tx, NewRun(entry.flow_id, "schedule", scheduled_at=start.at, skip_reason=reason))
+    run = NewRun(entry.flow_id, "schedule", scheduled_at=start.at, skip_reason=reason, slice=entry.slice)
+    run_id = add_run(tx, run)
     if run_id is None:  # the leader before this one made it, between its last write and the handover
         return
-    named = f"tenant {entry.tenant_id}: flow {entry.flow_id}: start at {start.at.isoformat()}"
+    named = f"{_named(entry)}: start at {start.at.isoformat()}"
     if reason is not None:
         logger.info("%s skipped: %s", named, reason)
         return

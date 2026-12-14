@@ -396,9 +396,11 @@ def task_state(store: Store, tenant: Context, task_id: UUID) -> TaskState:
     return row
 
 
-def queued_behind(store: Store, tenant: Context, flow_id: UUID, at: datetime) -> UUID:
-    """Adds a scheduled run of the flow at `at`, queued behind a run still going, and gives its plan task's id."""
-    run_id = added(store, tenant, NewRun(flow_id=flow_id, started_by="schedule", scheduled_at=at))
+def queued_behind(
+    store: Store, tenant: Context, flow_id: UUID, at: datetime, slice_: dict[str, str] | None = None
+) -> UUID:
+    """Adds a scheduled run of the flow (of a slice) at `at`, queued behind a run still going; gives its plan task's id."""
+    run_id = added(store, tenant, NewRun(flow_id=flow_id, started_by="schedule", scheduled_at=at, slice=slice_))
     plan = NewTask(kind="plan", flow_id=flow_id, package_version="1.0.0", run_id=run_id, waiting_reason="predecessor")
     with store.transaction(tenant) as tx:
         task_id = add_task(tx, plan)
@@ -443,6 +445,25 @@ def test_finishing_a_run_wakes_only_the_oldest_run_queued_behind_it(
     assert (task_state(store, tenant, next_plan).state, task_state(store, tenant, later_plan).state) == (
         "queued",
         "waiting",
+    )
+
+
+def test_finishing_a_run_of_a_slice_wakes_only_the_run_of_that_slice_queued_behind_it(
+    store: Store, tenant: Context, flow_id: UUID, force_run: ForceTask
+):
+    earlier = added(store, tenant, NewRun(flow_id, "schedule", scheduled_at=SCHEDULED, slice={"store": "store-01"}))
+    force_run(tenant, earlier, state="running")
+    task_of(store, tenant, earlier, flow_id, "read")
+    claimed = claim_one(store, tenant)
+    other_slice = queued_behind(store, tenant, flow_id, SCHEDULED.replace(hour=7), {"store": "store-02"})
+    same_slice = queued_behind(store, tenant, flow_id, SCHEDULED.replace(hour=8), {"store": "store-01"})
+
+    with store.transaction(tenant) as tx:
+        finish(tx, claimed)
+
+    assert (task_state(store, tenant, other_slice).state, task_state(store, tenant, same_slice).state) == (
+        "waiting",
+        "queued",
     )
 
 

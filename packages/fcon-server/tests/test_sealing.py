@@ -5,7 +5,7 @@ the changes set-based, numbers the version in its slice and gives the commit num
 """
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import LiteralString
 from uuid import UUID
@@ -602,3 +602,110 @@ def test_a_record_new_to_the_dataset_moved_from_nowhere(store: Store, tenant: Co
 
     [block] = blocks_of(store, tenant, result.version_id)
     assert [record.moved_from for record in decode_records(block.data)] == [None]
+
+
+# -- a dataset read from a table: a key stays its row's (#94, design decision 2) ------------------------
+
+BY_STORE = Scheme((Field("store", "value", "store"),))
+HELD = "key 1001 is already store-01's; make keys unique per store, e.g. a key field that includes the store"
+
+
+def stores(*rows: str) -> Dataset:
+    names = rows or ("store-01", "store-02")
+    return Dataset(id=new_id(), key_field="order_id", scheme=BY_STORE, row_field="store", row_names=names)
+
+
+def a_sale(store: str, amount: str = "10.00", order_id: int = 1001) -> dict[str, object]:
+    return {"order_id": order_id, "store": store, "amount": Decimal(amount)}
+
+
+def test_a_key_another_row_holds_is_refused_at_read_time(store: Store, tenant: Context):
+    dataset = stores()
+    read_once(store, tenant, dataset, [a_sale("store-01")], [{"store": "store-01"}])
+    read = start_read(store, tenant, dataset, [{"store": "store-02"}])
+
+    refused = read.add_block([a_sale("store-02", "20.00"), a_sale("store-02", order_id=1002)])
+
+    assert [(each.key, each.reason) for each in refused] == [("1001", HELD)]
+    assert read.seal()[0].counts.added == 1  # 1002 only
+
+
+def test_a_key_another_rows_read_sealed_first_stays_that_rows(store: Store, tenant: Context):
+    dataset = stores()
+    first = start_read(store, tenant, dataset, [{"store": "store-01"}])
+    second = start_read(store, tenant, dataset, [{"store": "store-02"}])
+    first.add_block([a_sale("store-01")])
+    second.add_block([a_sale("store-02", "20.00")])  # neither is sealed yet: both read 1001 as new
+
+    (sealed_first,) = first.seal()
+    (result,) = second.seal()
+
+    assert (result.counts.added, result.counts.changed) == (0, 0)
+    assert [(state.key, state.partition_id) for state in record_states(store, tenant, dataset)] == [
+        ("1001", sealed_first.partition_id)
+    ]
+
+
+def test_a_key_held_by_a_store_no_longer_in_the_table_moves_at_read_time(store: Store, tenant: Context):
+    dataset = stores()
+    read_once(store, tenant, dataset, [a_sale("store-01")], [{"store": "store-01"}])
+    renamed = replace(dataset, row_names=("store-02",))
+    read = start_read(store, tenant, renamed, [{"store": "store-02"}])
+
+    refused = read.add_block([a_sale("store-02", "20.00")])
+
+    assert (refused, read.seal()[0].counts.changed) == ([], 1)
+
+
+def test_a_key_held_by_a_store_no_longer_in_the_table_moves_at_seal_time(store: Store, tenant: Context):
+    dataset = stores()
+    first = start_read(store, tenant, dataset, [{"store": "store-01"}])
+    second = start_read(store, tenant, replace(dataset, row_names=("store-02",)), [{"store": "store-02"}])
+    first.add_block([a_sale("store-01")])
+    second.add_block([a_sale("store-02", "20.00")])
+    first.seal()
+
+    (result,) = second.seal()
+
+    assert result.counts.changed == 1
+
+
+def test_a_complete_read_whose_every_record_another_store_holds_says_so_when_refused_as_empty(
+    store: Store, tenant: Context
+):
+    dataset = stores()
+    read_once(store, tenant, dataset, [a_sale("store-01")], [{"store": "store-01"}])
+    read = start_read(store, tenant, dataset, [{"store": "store-02"}])
+    read.add_block([a_sale("store-02", "20.00")])
+
+    with pytest.raises(EmptySliceError) as refused:
+        read.seal()
+
+    assert str(refused.value) == (
+        'the read kept no records for the slice "Store store-02": every key it read is another '
+        "store's,"
+        " and it would empty the slice"
+    )
+
+
+def test_a_record_refused_as_another_stores_is_not_counted_as_read(store: Store, tenant: Context):
+    dataset = stores()
+    read_once(store, tenant, dataset, [a_sale("store-01")], [{"store": "store-01"}])
+    read = start_read(store, tenant, dataset, [{"store": "store-02"}])
+    read.add_block([a_sale("store-02", "20.00"), a_sale("store-02", order_id=1002)])
+
+    (result,) = read.seal()
+
+    assert (result.counts.records_read, result.counts.added) == (1, 1)
+
+
+def test_a_key_stored_before_the_dataset_was_read_from_a_table_moves_to_the_store_that_reads_it(
+    store: Store, tenant: Context
+):
+    dataset = stores()
+    read_once(store, tenant, replace(dataset, scheme=Scheme(()), row_field=None), [a_sale("store-01")], [{}])
+    read = start_read(store, tenant, dataset, [{"store": "store-02"}])
+
+    refused = read.add_block([a_sale("store-02", "20.00")])
+
+    assert (refused, read.seal()[0].counts.changed) == ([], 1)

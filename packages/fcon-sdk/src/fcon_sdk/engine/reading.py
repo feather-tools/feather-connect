@@ -1,14 +1,17 @@
 """Reading a dataset in blocks, then its dataset transforms and shape check: the engine's first step (#49 points 2 and 5).
 
 The source is read from the dataset's position (a `Full()` read from the start), slice by slice
-when it splits a `Full()` read; each block's records, deletes and read cursor are kept in the
+when it splits a `Full()` read, or a slice per row through the row's source, each record set to its
+row, when the dataset is read from a table (#94); each block's records, deletes and read cursor are kept in the
 store's open read, so a read that crashes or fails resumes from its cursor on the next run (#31
 point 8). Then, over what was read: the last copy of a key counts, each dataset transform runs
 (a record it cannot take is set aside with the reason, design decision 7), the shape check runs
+— a dataset read from a table first sets aside a record whose key another row holds (#94) —
 (`fcon_sdk.core.shape`), and each record is routed to its slice (`fcon_sdk.core.partitions`).
 Comparing with record state and sealing are `sealing.py`'s.
 """
 
+import json
 import traceback
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
@@ -59,26 +62,42 @@ class ReadOutcome:
     failure: str | None = None
 
 
-def _slices(dataset: Dataset, source: Source, ctx: Context) -> list[tuple[str, Partition | None]]:
-    """The slices to read, by their key: the source's own for a `Full()` read it splits, else the whole dataset."""
+type Readers = Callable[[Partition | None], tuple[Source, Context]]
+"""The source a slice is read through, with its context."""
+
+
+def _slices(dataset: Dataset, readers: Readers) -> list[tuple[str, Partition | None]]:
+    """The slices to read, by their key: a row's each, the source's own for a `Full()` read it splits, else the whole dataset."""
+    if (table := dataset.table) is not None:
+        return [(values_key({table.field: row.name}), Partition({table.field: row.name})) for row in table.rows]
+    source, ctx = readers(None)
     if isinstance(dataset.change, Full) and implements(source, "partitions"):
         return [(values_key(each.values), each) for each in source.partitions(ctx)]
     return [(WHOLE, None)]
 
 
-def _read_blocks(store: Store, dataset: Dataset, source: Source, ctx: Context) -> OpenRead:
+def _owned(dataset: Dataset, partition: Partition | None, records: Sequence[Record]) -> Sequence[Record]:
+    """The records, each set to the slice's row when the dataset is read from a table: what a row reads is its own."""
+    table = dataset.table
+    if table is None or partition is None:
+        return records
+    return [{**record, table.field: partition.values[table.field]} for record in records]
+
+
+def _read_blocks(store: Store, dataset: Dataset, readers: Readers) -> OpenRead:
     """Reads every slice not finished yet into the dataset's open read, resuming each from its cursor.
 
     Raises what the source raises; the open read keeps what its blocks gave until then.
     """
     open_read = store.open_reads.setdefault(dataset.name, OpenRead())
-    for slice_key, partition in _slices(dataset, source, ctx):
+    for slice_key, partition in _slices(dataset, readers):
         if slice_key in open_read.finished:
             continue
         start = None if isinstance(dataset.change, Full) else store.positions.get((dataset.name, slice_key))
         saw_last = False
+        source, ctx = readers(partition)
         for block in source.read(ctx, open_read.cursors.get(slice_key, start), partition):
-            open_read.records.extend(block.records)
+            open_read.records.extend(_owned(dataset, partition, block.records))
             open_read.deletes.extend(block.deletes)
             if block.cursor is not None:  # a block without a cursor leaves where the read got to
                 open_read.cursors[slice_key] = block.cursor
@@ -99,6 +118,38 @@ def _keyed(records: Iterable[Record], key_field: str) -> tuple[list[Record], lis
         else:
             keyed.append(record)
     return keyed, without
+
+
+def key_held_elsewhere(key: str, holder: object, field: str) -> str:
+    """Why a record of a table's row is set aside: its key is another row's (design decision 2)."""
+    return f"key {key} is already {holder}'s; make keys unique per {field}, e.g. a key field that includes the {field}"
+
+
+def _own_keys(store: Store, dataset: Dataset, records: Sequence[Record]) -> tuple[list[Record], list[SetAside]]:
+    """For a dataset read from a table, the records whose key no other row holds, and the rest set aside.
+
+    A key belongs to the row that holds it in record state, while that row is still in the table,
+    else to the first row this read met it in; another row's record of it is never moved or merged (#94).
+    """
+    table = dataset.table
+    if table is None:
+        return list(records), []
+    state = store.dataset_state(dataset.name)
+    rows = {row.name for row in table.rows}
+    holders: dict[str, object] = {}
+    kept: list[Record] = []
+    set_aside: list[SetAside] = []
+    for record in records:
+        key = record_key(record, dataset.key_field)
+        old = state.get(key)
+        held = json.loads(old.partition_key).get(table.field) if old is not None and old.present else None
+        held = held if held in rows else None  # a row no longer in the table, or a slice before it, holds nothing
+        holder = holders.setdefault(key, held if held is not None else record[table.field])
+        if holder == record[table.field]:
+            kept.append(record)
+        else:
+            set_aside.append(SetAside(key, key_held_elsewhere(key, holder, table.field)))
+    return kept, set_aside
 
 
 def transformed(change: SourceChange, transform: Callable[..., object], ctx: Context) -> SourceChange | str | None:
@@ -151,21 +202,25 @@ def _routed(dataset: Dataset, records: Iterable[Record]) -> tuple[list[ReadRecor
     return routed, set_aside
 
 
-def read_dataset(store: Store, dataset: Dataset, source: Source, ctx: Context) -> ReadOutcome:
+def read_dataset(store: Store, dataset: Dataset, readers: Readers, ctx: Context) -> ReadOutcome:
     """Reads the dataset and runs its transforms and shape check, keeping the open read when the read fails.
+
+    `readers` gives the source each slice is read through, with its context; `ctx` is the transforms'.
 
     A crash (`Killed`) or an error of the source fails the read and keeps the open read, so the
     next run resumes it; a shape check that fails the version drops the open read.
     """
     try:
-        open_read = _read_blocks(store, dataset, source, ctx)
+        open_read = _read_blocks(store, dataset, readers)
     except Killed:
         return ReadOutcome(failure="the read crashed; the next run resumes it from its last block")
     except Exception as err:  # noqa: BLE001  # any error of the source fails the read, with its traceback
         return ReadOutcome(failure=f"the read failed: {''.join(traceback.format_exception(err)).strip()}")
     del store.open_reads[dataset.name]
     keyed, set_aside = _keyed(open_read.records, dataset.key_field)
-    kept, transform_set_aside = _run_transforms(dataset, last_copies(keyed, dataset.key_field), ctx)
+    owned, held_elsewhere = _own_keys(store, dataset, keyed)
+    set_aside += held_elsewhere
+    kept, transform_set_aside = _run_transforms(dataset, last_copies(owned, dataset.key_field), ctx)
     set_aside += transform_set_aside
     shape = dataset.declared_shape
     if shape is not None:

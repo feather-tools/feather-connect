@@ -164,7 +164,7 @@ def _seal(read: Read) -> list[SliceResult]:
         return read.seal()
     except EmptySliceError as err:
         read.clean_up()
-        raise ProblemError(problems.slice_would_be_emptied(err.slice_name)) from None
+        raise ProblemError(problems.slice_would_be_emptied(err.slice_name, held_elsewhere=err.held_elsewhere)) from None
 
 
 def _kind(kind: str) -> str:

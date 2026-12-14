@@ -97,6 +97,19 @@ def test_show_gives_who_changed_an_operators_value_and_when(database: str, capsy
     assert re.fullmatch(r"look-back {17}3d {5}operator  system:cli, \d{4}-\d\d-\d\d \d\d:\d\d UTC", lines[2])
 
 
+def test_show_gives_each_rows_schedule_of_a_flow_over_a_table(database: str, capsys: pytest.CaptureFixture[str]):
+    flow: dict[str, object] = {
+        "name": "shop-flows.sales",
+        "settings": {"schedule": "none"},
+        "slices": [{"values": {"store": "store-01"}, "schedule": "5 * * * *"}],
+    }
+    record(shop("1.1", flows=[flow]))
+
+    lines = run(capsys, "show", "shop-flows.sales")[1].splitlines()
+
+    assert any(re.fullmatch(r"schedule \(store-01\) +5 \* \* \* \* +code", line) for line in lines)
+
+
 def test_show_lists_every_setting_of_the_kind(database: str, capsys: pytest.CaptureFixture[str]):
     assert len(run(capsys, "show", ORDERS)[1].splitlines()) == 2 + 14
 
