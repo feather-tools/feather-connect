@@ -22,4 +22,4 @@
 - [x] 3.2 Routes (decisions 1, 3): GETs, the three POSTs, 303 on success, 400/409 with the page on refusal, 403 and 404
 - [x] 3.3 Templates and the sidebar item; CSS for the forms and badges, as variables
 - [x] 3.4 Docs: `docs/architecture.md`, `docs/requirements.md` § 7 (R8.5, R8.6), README if it lists pages
-- [ ] 3.5 `openspec validate connection-pages --type change --strict` before archive
+- [x] 3.5 `openspec validate connection-pages --type change --strict` before archive
