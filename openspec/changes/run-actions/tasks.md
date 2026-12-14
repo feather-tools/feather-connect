@@ -23,4 +23,4 @@
 - [x] 3.3 The migration and the worker's claim of test requests (decision 3); convention 14 tables
 - [x] 3.4 The connection page's Testing… state (decision 4)
 - [x] 3.5 Docs: `docs/architecture.md`, `docs/runbook.md`, `docs/requirements.md` § 7 (R8.1, R8.5, R8.6)
-- [ ] 3.6 `openspec validate run-actions --type change --strict` before archive
+- [x] 3.6 `openspec validate run-actions --type change --strict` before archive
