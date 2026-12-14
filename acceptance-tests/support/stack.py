@@ -7,6 +7,7 @@ The standard library, plus psycopg to make the run's own database.
 """
 
 import atexit
+import base64
 import os
 import secrets
 import shutil
@@ -39,11 +40,11 @@ BOOT_TIMEOUT_S = 240
 SECRET_KEY_SETTING = "FCON_SECRET_KEY"
 SECRET_KEY = secrets.token_urlsafe(32)
 
-# The key secrets are sealed with (FCON_ENCRYPTION_KEY, at least 32 characters):
+# The key secrets are sealed with (FCON_ENCRYPTION_KEY, a Fernet key: 32 random bytes in URL-safe base64):
 # a random one per run, given to every server, worker and command of the run that
 # handles a connection's secrets. Kept apart from the database, as an install keeps it.
 ENCRYPTION_KEY_SETTING = "FCON_ENCRYPTION_KEY"
-ENCRYPTION_KEY = secrets.token_urlsafe(32)
+ENCRYPTION_KEY = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()
 
 # PROJECT: the command that starts the app on this port and on its own,
 # freshly reset database, and a URL that answers 2xx once it is up.

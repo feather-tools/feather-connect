@@ -36,7 +36,7 @@ pytestmark = pytest.mark.database
 type Fcon = Callable[..., tuple[int, str]]  # the `fcon` fixture (conftest.py)
 
 DEFAULT = Context("default", "system:test", "test-1")
-ENCRYPTION_KEY = "an-encryption-key-of-32-characters-or-more"
+ENCRYPTION_KEY = "Y2xpLXRlc3Qta2V5LWZvci10aGUtY29ubmVjdGlvbnM="  # a Fernet key
 ACCEPTED = "k3y-0f-the-trial"
 REFUSED = "wr0ng-key-0f-the-trial"
 CODE_ADDRESS = "https://erp.example.test/api"

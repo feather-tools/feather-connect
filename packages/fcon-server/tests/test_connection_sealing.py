@@ -1,30 +1,31 @@
 """Sealing a connection's secrets (connection-secrets decision 3, ADR 0036).
 
-A secret is sealed with AES-256-GCM under a key derived from FCON_ENCRYPTION_KEY, bound to its
-tenant, connection and name; it opens only with the same key at the same place, and a value
-sealed under another key is told apart from a broken or moved one by the key id.
+A secret is sealed with Fernet under FCON_ENCRYPTION_KEY, with its tenant, connection and name;
+it opens only with the same key, or the previous one, at the same place, and a value sealed under
+another key is told apart from a broken or moved one by the key id.
 """
 
 import pytest
+from cryptography.fernet import Fernet
 
 from fcon_server.connections.sealing import (
-    SHORTEST_KEY,
     CannotOpenError,
     EncryptionKey,
-    KeyTooShortError,
+    NotAFernetKeyError,
     Place,
     SealedUnderAnotherKeyError,
+    new_key_text,
 )
 
-KEY_TEXT = "a-test-encryption-key-of-32-characters-or-more"
-OTHER_TEXT = "another-test-encryption-key-of-32-characters"
+KEY_TEXT = "dGVzdC1rZXktZm9yLWNvbm5lY3Rpb24tc2VjcmV0cyE="  # a Fernet key: "test-key-for-connection-secrets!"
+OTHER_TEXT = "YW5vdGhlci10ZXN0LWtleS1mb3ItdGhlLXNlY3JldHM="  # "another-test-key-for-the-secrets"
 PLACE = Place(tenant_id="test-tenant", connection="erp-prices", secret="erp-api-key")
 VALUE = "k3y-0f-the-trial"
 
 
 @pytest.fixture
 def key() -> EncryptionKey:
-    return EncryptionKey.from_text(KEY_TEXT)
+    return EncryptionKey(KEY_TEXT)
 
 
 def test_a_sealed_secret_opens_to_its_value(key: EncryptionKey):
@@ -37,12 +38,12 @@ def test_the_sealed_bytes_do_not_hold_the_value(key: EncryptionKey):
     assert VALUE.encode() not in key.seal(VALUE, PLACE)
 
 
-def test_each_seal_takes_a_fresh_nonce(key: EncryptionKey):
+def test_each_seal_differs(key: EncryptionKey):
     assert key.seal(VALUE, PLACE) != key.seal(VALUE, PLACE)
 
 
-def test_the_sealed_bytes_are_the_nonce_then_the_ciphertext_and_its_tag(key: EncryptionKey):
-    assert len(key.seal(VALUE, PLACE)) == 12 + len(VALUE.encode()) + 16
+def test_the_sealed_bytes_are_a_fernet_token_of_the_key(key: EncryptionKey):
+    assert VALUE in Fernet(KEY_TEXT).decrypt(key.seal(VALUE, PLACE)).decode()
 
 
 def test_the_key_id_is_sixteen_hex_digits(key: EncryptionKey):
@@ -51,28 +52,54 @@ def test_the_key_id_is_sixteen_hex_digits(key: EncryptionKey):
 
 
 def test_the_same_text_gives_the_same_key_id(key: EncryptionKey):
-    assert EncryptionKey.from_text(KEY_TEXT).key_id == key.key_id
+    assert EncryptionKey(KEY_TEXT).key_id == key.key_id
 
 
 def test_another_text_gives_another_key_id(key: EncryptionKey):
-    assert EncryptionKey.from_text(OTHER_TEXT).key_id != key.key_id
+    assert EncryptionKey(OTHER_TEXT).key_id != key.key_id
 
 
-def test_a_key_text_shorter_than_32_characters_is_refused():
-    with pytest.raises(KeyTooShortError, match=f"at least {SHORTEST_KEY} characters"):
-        EncryptionKey.from_text("x" * (SHORTEST_KEY - 1))
+@pytest.mark.parametrize(
+    "text",
+    ["not-a-fernet-key", "a-test-encryption-key-of-32-characters-or-more", "c2hvcnQ="],
+    ids=["not base64", "32 characters of text", "too few bytes"],
+)
+def test_a_text_that_is_not_a_fernet_key_is_refused(text: str):
+    with pytest.raises(NotAFernetKeyError, match="Fernet key"):
+        EncryptionKey(text)
 
 
-def test_a_key_text_of_32_characters_is_taken():
-    assert EncryptionKey.from_text("x" * SHORTEST_KEY).key_id
+def test_a_previous_text_that_is_not_a_fernet_key_is_refused():
+    with pytest.raises(NotAFernetKeyError):
+        EncryptionKey(KEY_TEXT, "not-a-fernet-key")
+
+
+def test_a_new_key_text_is_a_fernet_key_each_time_another():
+    first, second = new_key_text(), new_key_text()
+
+    assert EncryptionKey(first).key_id != EncryptionKey(second).key_id
 
 
 def test_a_value_sealed_under_another_key_says_so(key: EncryptionKey):
-    other = EncryptionKey.from_text(OTHER_TEXT)
+    other = EncryptionKey(OTHER_TEXT)
     sealed = other.seal(VALUE, PLACE)
 
     with pytest.raises(SealedUnderAnotherKeyError, match="sealed under another key"):
         key.open(sealed, other.key_id, PLACE)
+
+
+def test_the_previous_key_still_opens_what_it_sealed():
+    old = EncryptionKey(OTHER_TEXT)
+    sealed = old.seal(VALUE, PLACE)
+
+    assert EncryptionKey(KEY_TEXT, OTHER_TEXT).open(sealed, old.key_id, PLACE) == VALUE
+
+
+def test_with_a_previous_key_values_are_sealed_under_the_current_one():
+    replaced = EncryptionKey(KEY_TEXT, OTHER_TEXT)
+
+    assert replaced.key_id == EncryptionKey(KEY_TEXT).key_id
+    assert EncryptionKey(KEY_TEXT).open(replaced.seal(VALUE, PLACE), replaced.key_id, PLACE) == VALUE
 
 
 @pytest.mark.parametrize(
@@ -93,14 +120,14 @@ def test_a_value_moved_to_another_place_does_not_open(key: EncryptionKey, moved:
 
 def test_a_broken_value_does_not_open(key: EncryptionKey):
     sealed = bytearray(key.seal(VALUE, PLACE))
-    sealed[-1] ^= 1
+    sealed[-5] ^= 1
 
     with pytest.raises(CannotOpenError):
         key.open(bytes(sealed), key.key_id, PLACE)
 
 
 @pytest.mark.parametrize("sealed", [b"", b"short"])
-def test_a_value_too_short_to_hold_a_nonce_does_not_open(key: EncryptionKey, sealed: bytes):
+def test_a_value_too_short_to_be_a_token_does_not_open(key: EncryptionKey, sealed: bytes):
     with pytest.raises(CannotOpenError):
         key.open(sealed, key.key_id, PLACE)
 
@@ -116,5 +143,6 @@ def test_the_cannot_open_error_names_the_connection_and_secret_never_the_value(k
     assert VALUE not in str(refused.value)
 
 
-def test_the_key_never_shows_its_text(key: EncryptionKey):
-    assert KEY_TEXT not in repr(key)
+def test_the_key_never_shows_its_text():
+    assert KEY_TEXT not in repr(EncryptionKey(KEY_TEXT, OTHER_TEXT))
+    assert OTHER_TEXT not in repr(EncryptionKey(KEY_TEXT, OTHER_TEXT))

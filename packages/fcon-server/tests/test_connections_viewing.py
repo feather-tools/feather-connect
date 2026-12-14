@@ -45,7 +45,7 @@ from fcon_server.users.rights import NotAllowedError
 
 pytestmark = pytest.mark.database
 
-KEY = EncryptionKey.from_text(KEY_TEXT)
+KEY = EncryptionKey(KEY_TEXT)
 
 
 @pytest.fixture

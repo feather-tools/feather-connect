@@ -23,8 +23,8 @@ API_KEY = "erp-api-key"
 WRITE_KEY = "erp-write-key"
 CODE_BASE_ADDRESS = "https://erp.example.test/api"
 OTHER_BASE_ADDRESS = "https://other.example.test/api"
-KEY_TEXT = "a-test-encryption-key-of-32-characters-or-more"
-OTHER_KEY_TEXT = "another-test-encryption-key-of-32-characters"
+KEY_TEXT = "dGVzdC1rZXktZm9yLWNvbm5lY3Rpb24tc2VjcmV0cyE="  # a Fernet key: "test-key-for-connection-secrets!" in base64
+OTHER_KEY_TEXT = "YW5vdGhlci10ZXN0LWtleS1mb3ItdGhlLXNlY3JldHM="  # "another-test-key-for-the-secrets" in base64
 SECRET_VALUE = "k3y-0f-the-trial"
 REASON = "point the trial at the test system"
 AT = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)  # in a month the audit log has

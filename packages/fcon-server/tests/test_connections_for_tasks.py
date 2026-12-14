@@ -33,7 +33,7 @@ from fcon_server.store.transaction import Store
 
 pytestmark = pytest.mark.database
 
-KEY = EncryptionKey.from_text(KEY_TEXT)
+KEY = EncryptionKey(KEY_TEXT)
 TEST_ADDRESS = "https://erp-test.example.test/api"
 
 
@@ -124,9 +124,7 @@ def test_without_the_key_a_secret_is_left_out_with_a_warning(
 def test_a_secret_sealed_under_another_key_is_left_out_with_a_warning(
     store: Store, recorded: Context, caplog: pytest.LogCaptureFixture
 ):
-    set_secret(
-        store, operator(recorded), Target(ERP, API_KEY), SECRET_VALUE, key=EncryptionKey.from_text(OTHER_KEY_TEXT)
-    )
+    set_secret(store, operator(recorded), Target(ERP, API_KEY), SECRET_VALUE, key=EncryptionKey(OTHER_KEY_TEXT))
 
     with caplog.at_level(logging.WARNING, logger="fcon.worker"):
         values = task_values(store, recorded, ERP, ErpSettings.schema(), KEY)

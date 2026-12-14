@@ -15,7 +15,7 @@ from psycopg import conninfo
 
 from fcon_cli import problems
 from fcon_cli.problems import ProblemError
-from fcon_server.connections.sealing import EncryptionKey
+from fcon_server.connections.sealing import EncryptionKey, NotAFernetKeyError
 from fcon_server.proxies import NotAProxyError, TrustedProxies, trusted_proxies
 from fcon_server.users.rules import normal_name, user_name_problem
 from fcon_server.worker.supervisor import READ_TIME_LIMIT_S, TASKS_AT_ONCE, WorkerSettings
@@ -232,19 +232,35 @@ def load_database_settings(environ: Mapping[str, str], directory: Path) -> Datab
     )
 
 
-def _encryption_key(variables: Mapping[str, str]) -> EncryptionKey | None:
-    """The key for connections' secrets in FCON_ENCRYPTION_KEY, or None when it is unset.
+def _fernet_key(variables: Mapping[str, str], name: str) -> str | None:
+    """The Fernet key in the setting `name`, or None when it is unset.
 
-    Raises SettingsError when it has fewer than SHORTEST_SECRET_KEY characters. Never repeated: it is a secret.
+    Raises SettingsError when it is not a Fernet key. Never repeated: it is a secret.
     """
-    text = _secret_key(variables, "FCON_ENCRYPTION_KEY")
-    return None if text is None else EncryptionKey.from_text(text)
+    text = variables.get(name, "").strip()
+    if text:
+        try:
+            EncryptionKey(text)
+        except NotAFernetKeyError:
+            raise SettingsError(problems.encryption_key_not_fernet(name)) from None
+    return text or None
+
+
+def _encryption_key(variables: Mapping[str, str]) -> EncryptionKey | None:
+    """The key for connections' secrets in FCON_ENCRYPTION_KEY, with FCON_ENCRYPTION_KEY_PREVIOUS if set; None when unset.
+
+    The previous key only opens what it sealed, so it is ignored without a current key. Raises
+    SettingsError when either is not a Fernet key.
+    """
+    text = _fernet_key(variables, "FCON_ENCRYPTION_KEY")
+    previous = _fernet_key(variables, "FCON_ENCRYPTION_KEY_PREVIOUS")
+    return None if text is None else EncryptionKey(text, previous)
 
 
 def load_encryption_key(environ: Mapping[str, str], directory: Path) -> EncryptionKey | None:
     """The key that seals and opens connections' secrets (FCON_ENCRYPTION_KEY): `environ` over the .env file in `directory`.
 
-    None when it is unset; raises SettingsError when it is shorter than 32 characters.
+    None when it is unset; raises SettingsError when it, or FCON_ENCRYPTION_KEY_PREVIOUS, is not a Fernet key.
     """
     return _encryption_key({**read_env_file(directory / ENV_FILE), **environ})
 
@@ -273,7 +289,7 @@ def load_worker_settings(environ: Mapping[str, str], directory: Path) -> WorkerS
     """How `fcon worker` runs: `environ` over the .env file in `directory`, with its key for secrets, if any.
 
     Raises SettingsError for FCON_WORKER_TASKS or FCON_WORKER_READ_TIME_LIMIT that is not a whole
-    number from 1 up, and for an FCON_ENCRYPTION_KEY shorter than 32 characters.
+    number from 1 up, and for an FCON_ENCRYPTION_KEY or FCON_ENCRYPTION_KEY_PREVIOUS that is not a Fernet key.
     """
     variables = {**read_env_file(directory / ENV_FILE), **environ}
     return WorkerSettings(

@@ -160,6 +160,21 @@ def secret_key_too_short(name: str) -> Problem:
     return Problem(Level.ERROR, f"{name} is shorter than 32 characters.", ("Make a longer one with:", MAKE_A_KEY))
 
 
+MAKE_A_FERNET_KEY = 'python -c "import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())"'
+
+
+def encryption_key_not_fernet(name: str) -> Problem:
+    """The problem when the key in the setting `name` is not a Fernet key, with a command that makes one.
+
+    Never repeats the key: it is a secret.
+    """
+    return Problem(
+        Level.ERROR,
+        f"{name} is not a Fernet key.",
+        ("It must be 32 random bytes in URL-safe base64, 44 characters. Make one with:", MAKE_A_FERNET_KEY),
+    )
+
+
 def first_admin_not_allowed(name: str) -> Problem:
     """The problem when FCON_FIRST_ADMIN is not an allowed user name."""
     return Problem(

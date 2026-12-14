@@ -41,7 +41,7 @@ from fcon_server.worker.supervisor import WorkerSettings, run_worker
 
 pytestmark = [pytest.mark.database, pytest.mark.usefixtures("empty_queue")]
 
-KEY = EncryptionKey.from_text(KEY_TEXT)
+KEY = EncryptionKey(KEY_TEXT)
 ACCEPTED = "k3y-0f-the-trial"
 PRICES_ADDRESS = "https://prices.example.test/api"
 STOCK_ADDRESS = "https://stock.example.test/api"

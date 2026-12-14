@@ -9,7 +9,6 @@ each one, and the command line prints it through the error helper. A test that c
 from collections.abc import Iterable
 
 from fcon_server.api.environment import LONGEST_REASON
-from fcon_server.connections.sealing import SHORTEST_KEY
 
 
 class ConnectionRefusedError(Exception):
@@ -78,10 +77,7 @@ class NoEncryptionKeyError(ConnectionRefusedError):
     """The server has no key to seal secrets with (decision 3)."""
 
     def __init__(self) -> None:
-        super().__init__(
-            "the server has no key for secrets:"
-            f" give the server FCON_ENCRYPTION_KEY, at least {SHORTEST_KEY} characters, first"
-        )
+        super().__init__("the server has no key for secrets: give the server FCON_ENCRYPTION_KEY, a Fernet key, first")
 
 
 class ChangedSinceReadError(ConnectionRefusedError):

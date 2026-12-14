@@ -204,7 +204,7 @@ package version from a file of its definitions, the file the flow library writes
 A connector can name its **connection**, such as `erp-prices` (`fcon_server.connections`).
 The connections are the names the catalog's entries in the code use; a connection's settings
 are its connectors' settings. An operator's value per connection and setting overrides the
-code's default until cleared; a connection's secrets are stored only sealed with AES-256-GCM
+code's default until cleared; a connection's secrets are stored only sealed with Fernet
 under `FCON_ENCRYPTION_KEY`, which is kept outside the database (ADR 0036), and are never read
 back, only handed by a worker to the host of a task whose connector names them. Every change
 has a reason and is audited, a secret only as changed. `fcon connections test` runs a

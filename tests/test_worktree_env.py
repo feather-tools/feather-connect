@@ -8,6 +8,7 @@ import pytest
 from psycopg import conninfo
 
 import worktree_env
+from fcon_server.connections.sealing import EncryptionKey
 from fcon_server.store.migrate import MIGRATIONS
 
 FILES = sorted(path.name for path in MIGRATIONS.glob("*.sql"))
@@ -76,6 +77,7 @@ def test_new_keys_give_each_key_its_own_random_value():
 
     assert set(keys) == {"FCON_SECRET_KEY", "FCON_ENCRYPTION_KEY"}
     assert keys["FCON_SECRET_KEY"] != keys["FCON_ENCRYPTION_KEY"]
+    assert EncryptionKey(keys["FCON_ENCRYPTION_KEY"]).key_id  # a Fernet key
 
 
 def test_a_new_env_file_is_written(tmp_path: Path):

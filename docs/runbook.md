@@ -79,8 +79,9 @@ not build the feature. A change that adds an alert adds its entry here (`change-
   the server, or the worker could not open it: the worker's log has a `fcon.worker` warning
   naming the connection and the secret ("no FCON_ENCRYPTION_KEY", or sealed under another key).
 - **What to do:** set the secret with `fcon connections set-secret`; give the worker the same
-  `FCON_ENCRYPTION_KEY` as the server; after the key was changed or lost, set every secret
-  again (re-sealing under a new key comes with R10.14). Then retry the task.
+  `FCON_ENCRYPTION_KEY` as the server; after the key was changed, give the old one as
+  `FCON_ENCRYPTION_KEY_PREVIOUS` until every secret was set again; after it was lost, set every
+  secret again. Then retry the task.
 
 ### Work waits, and no worker runs it
 

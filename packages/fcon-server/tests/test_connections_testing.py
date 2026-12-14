@@ -27,7 +27,7 @@ from fcon_server.worker.hosts import HostedCode
 
 pytestmark = pytest.mark.database
 
-KEY = EncryptionKey.from_text(KEY_TEXT)
+KEY = EncryptionKey(KEY_TEXT)
 ACCEPTED = "k3y-0f-the-trial"
 REFUSED = "wr0ng-key-0f-the-trial"
 

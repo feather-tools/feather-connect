@@ -74,7 +74,7 @@ None.
   workers).
 - Data: one migration that only adds three tables (a connection's settings, its secrets, its
   tests).
-- Dependency: `cryptography` (AES-GCM), ADR 0036.
+- Dependency: `cryptography` (Fernet), ADR 0036.
 - Deployment: `FCON_ENCRYPTION_KEY` for the server and the worker in `deploy/compose.yaml`,
   `deploy/.env.example`, `docs/deploy.md`; `scripts/worktree_env.py` writes one.
 - Docs: `docs/architecture.md`, `docs/runbook.md`, `docs/requirements.md` § 7 (R1.9, R8.5, R8.6,

@@ -7,8 +7,8 @@ The ports come from the issue number: development 18000 + n, acceptance
 19000 + n. The database lives in the shared development container of
 compose.yaml (start it once: docker compose up -d). An existing .env keeps
 every other line; the three keys are replaced in place, and each value that
-changes is reported. A random FCON_SECRET_KEY and FCON_ENCRYPTION_KEY are added
-when the file has none; one already there is kept. Each run then upgrades the database, as `fcon db upgrade`
+changes is reported. A random FCON_SECRET_KEY and FCON_ENCRYPTION_KEY (a Fernet
+key) are added when the file has none; one already there is kept. Each run then upgrades the database, as `fcon db upgrade`
 does. Works the same on Windows and Linux.
 """
 
@@ -21,6 +21,7 @@ from pathlib import Path
 import psycopg
 from psycopg import conninfo, sql
 
+from fcon_server.connections.sealing import new_key_text
 from fcon_server.store.clock import SystemClock
 from fcon_server.store.migrate import upgrade
 
@@ -29,7 +30,6 @@ SERVER_URL = "postgresql://feather:feather@127.0.0.1:5442/feather"
 DATABASE_URL = "postgresql://feather:feather@127.0.0.1:5442/{name}"
 START_IT = "start the database: docker compose up -d"
 LAST = 65535 - 19000
-KEY_VARIABLES = ("FCON_SECRET_KEY", "FCON_ENCRYPTION_KEY")  # signs sign-in forms; seals connection secrets
 
 
 def new_secret_key() -> str:
@@ -38,8 +38,8 @@ def new_secret_key() -> str:
 
 
 def new_keys() -> dict[str, str]:
-    """A random value for each key a worktree's .env needs, each its own."""
-    return {name: new_secret_key() for name in KEY_VARIABLES}
+    """A random value for each key a worktree's .env needs: one signs sign-in forms, the other seals connection secrets."""
+    return {"FCON_SECRET_KEY": new_secret_key(), "FCON_ENCRYPTION_KEY": new_key_text()}
 
 
 def database_name(number: int) -> str:

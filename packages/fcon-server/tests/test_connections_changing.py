@@ -52,7 +52,7 @@ from fcon_server.users.rights import Caller, NotAllowedError
 
 pytestmark = pytest.mark.database
 
-KEY = EncryptionKey.from_text(KEY_TEXT)
+KEY = EncryptionKey(KEY_TEXT)
 BASE = Target(ERP, "base_address")
 TEST_ADDRESS = "https://erp-test.example.test/api"
 
@@ -493,9 +493,7 @@ def test_no_table_holds_a_secrets_value(clocked: Store, recorded: Context, datab
 
 
 def test_a_secret_sealed_under_another_key_can_be_replaced(clocked: Store, recorded: Context):
-    set_secret(
-        clocked, operator(recorded), Target(ERP, API_KEY), SECRET_VALUE, key=EncryptionKey.from_text(OTHER_KEY_TEXT)
-    )
+    set_secret(clocked, operator(recorded), Target(ERP, API_KEY), SECRET_VALUE, key=EncryptionKey(OTHER_KEY_TEXT))
 
     assert set_secret(clocked, operator(recorded), Target(ERP, API_KEY), SECRET_VALUE, key=KEY).version == 2
 

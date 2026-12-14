@@ -67,15 +67,18 @@ is Set or Not set. One table per kind of value (Decision 8).
 - Rejected: storing connection values in `fcon.operator_setting` (per catalog entry). Same
   reason as Decision 1, and its known-settings list is per kind, not per connector.
 
-### 3. Secrets are sealed with AES-GCM under `FCON_ENCRYPTION_KEY` (ADR 0036)
+### 3. Secrets are sealed with Fernet under `FCON_ENCRYPTION_KEY` (ADR 0036)
 
-`FCON_ENCRYPTION_KEY` is at least 32 characters, like `FCON_SECRET_KEY`, and is given to the
-server, the worker and commands run on the server. HKDF-SHA256 derives the 256-bit AES key from
-it. Each secret is sealed with a fresh 12-byte nonce, with the tenant, the connection and the
-secret's name as associated data, so a sealed value copied to another row does not open. The row
-keeps the sealed bytes and a key id (the first 16 hex digits of an HMAC of a fixed label), so a
-value sealed under another key is told apart from a broken one. `cryptography` is the library
-(the Python Cryptographic Authority's, maintained, already in most Python deployments).
+`FCON_ENCRYPTION_KEY` is a Fernet key (32 random bytes in URL-safe base64), given to the server,
+the worker and commands run on the server; a key that is not one is a settings problem that shows
+how to make one. Each secret is sealed as one Fernet token of the tenant, the connection, the
+secret's name and the value; opening checks the three names against the row, so a sealed value
+copied to another row does not open. The row keeps the token and a key id (the first 16 hex digits
+of an HMAC of a fixed label), so a value sealed under another key is told apart from a broken one.
+An optional `FCON_ENCRYPTION_KEY_PREVIOUS` still opens what it sealed (`MultiFernet`), so the key
+can be replaced the way `FCON_SECRET_KEY` is; a secret set again is sealed under the new key.
+`cryptography` is the library (the Python Cryptographic Authority's, maintained, already in most
+Python deployments). Owner, 14-Dec-2026: Fernet rather than AES-GCM.
 
 Without the key, setting a secret is refused ("give the server FCON_ENCRYPTION_KEY"); seeing and
 setting plain values still work.
@@ -162,7 +165,7 @@ would show in logs. The command prints only "set the secret … of …".
 - **Someone with a database copy** (a backup) reads secrets: only sealed bytes are stored; the key
   is outside the database; tested by scanning every table for the value.
 - **A sealed value moved to another connection or tenant** to make a task reveal it: the
-  associated data binds tenant, connection and name; tested by opening a moved value.
+  token holds tenant, connection and name, checked on opening; tested by opening a moved value.
 - **Package code of one connection** asks for another's secrets: a host is handed only its task's
   connector's secrets (Decision 7); tested with two connections.
 - **A connector's error or log** echoes a secret: the host and the supervisor mask every handed

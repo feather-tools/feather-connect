@@ -1,47 +1,50 @@
-"""Sealing a connection's secret with AES-256-GCM under FCON_ENCRYPTION_KEY (connection-secrets decision 3, ADR 0036).
+"""Sealing a connection's secret with Fernet under FCON_ENCRYPTION_KEY (connection-secrets decision 3, ADR 0036).
 
-HKDF-SHA256 turns the key's text (at least `SHORTEST_KEY` characters) into the 256-bit AES key.
-Each value is sealed with a fresh 12-byte nonce, stored before the ciphertext and its tag, and
-bound to its tenant, connection and secret's name as associated data, so a sealed value copied
-to another row does not open. The key id, kept on the row, tells a value sealed under another key
-apart from a broken or moved one. Never logs, and no error carries, a secret's or the key's value.
+FCON_ENCRYPTION_KEY is a Fernet key: 32 random bytes in URL-safe base64, 44 characters. Fernet
+encrypts with AES-128-CBC and authenticates with HMAC-SHA256, and each token takes a fresh IV.
+Fernet has no associated data, so the sealed text starts with the secret's tenant, connection and
+name, and `open` refuses a value whose place is not the row's: a sealed value copied to another
+row does not open. The key id, kept on the row, tells a value sealed under another key apart from
+a broken or moved one. FCON_ENCRYPTION_KEY_PREVIOUS, when given, still opens what it sealed, so
+the key can be replaced the way FCON_SECRET_KEY is; setting a secret again seals it under the
+current key. Never logs, and no error carries, a secret's or a key's value.
 """
 
+import base64
 import hashlib
 import hmac
 import json
 import os
 from dataclasses import dataclass
 
-from cryptography.exceptions import InvalidTag
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 
-SHORTEST_KEY = 32  # characters, as FCON_SECRET_KEY (design decision 3)
-NONCE_BYTES = 12  # AES-GCM's standard nonce
-_KEY_INFO = b"fcon connection secrets"  # HKDF's info: what the derived key is for
 _KEY_ID_LABEL = b"fcon key id"  # what the key id is an HMAC of
+
+
+def new_key_text() -> str:
+    """A new random Fernet key, as FCON_ENCRYPTION_KEY takes it."""
+    return base64.urlsafe_b64encode(os.urandom(32)).decode()
 
 
 @dataclass(frozen=True)
 class Place:
-    """Where a secret belongs: its tenant, connection and name, the associated data it is sealed with."""
+    """Where a secret belongs: its tenant, connection and name, sealed with its value."""
 
     tenant_id: str
     connection: str
     secret: str
 
-    def associated_data(self) -> bytes:
-        """The place as bytes no other place gives: a JSON list of its three names."""
-        return json.dumps([self.tenant_id, self.connection, self.secret]).encode()
+    def names(self) -> list[str]:
+        """The place's three names, in the order they are sealed."""
+        return [self.tenant_id, self.connection, self.secret]
 
 
-class KeyTooShortError(Exception):
-    """FCON_ENCRYPTION_KEY is shorter than `SHORTEST_KEY` characters."""
+class NotAFernetKeyError(Exception):
+    """A key's text is not a Fernet key (32 bytes in URL-safe base64)."""
 
     def __init__(self) -> None:
-        super().__init__(f"FCON_ENCRYPTION_KEY must be at least {SHORTEST_KEY} characters")
+        super().__init__("a key for secrets must be a Fernet key: 32 random bytes in URL-safe base64")
 
 
 class CannotOpenError(Exception):
@@ -53,45 +56,54 @@ class CannotOpenError(Exception):
 
 
 class SealedUnderAnotherKeyError(CannotOpenError):
-    """A sealed secret's key id is not this key's: it was sealed under another FCON_ENCRYPTION_KEY."""
+    """A sealed secret's key id is neither this key's nor the previous key's: another key sealed it."""
 
     def __init__(self, place: Place) -> None:
         super().__init__(place, "was sealed under another key: give the key it was sealed with, or set it again")
 
 
+def _fernet(text: str) -> tuple[Fernet, str]:
+    """The Fernet `text` gives, and its key id; raises `NotAFernetKeyError` when it is not a Fernet key."""
+    try:
+        fernet = Fernet(text)
+    except ValueError:  # not base64, or not 32 bytes
+        raise NotAFernetKeyError from None
+    return fernet, hmac.new(text.encode(), _KEY_ID_LABEL, hashlib.sha256).hexdigest()[:16]
+
+
 class EncryptionKey:
-    """The AES key derived from FCON_ENCRYPTION_KEY, and its key id; it never shows its value."""
+    """FCON_ENCRYPTION_KEY, and FCON_ENCRYPTION_KEY_PREVIOUS if any, with their key ids; never shows a value."""
 
-    def __init__(self, derived: bytes) -> None:
-        self._aes = AESGCM(derived)
-        self.key_id = hmac.new(derived, _KEY_ID_LABEL, hashlib.sha256).hexdigest()[:16]
-
-    @classmethod
-    def from_text(cls, text: str) -> EncryptionKey:
-        """The key FCON_ENCRYPTION_KEY's `text` gives; raises `KeyTooShortError` below `SHORTEST_KEY` characters."""
-        if len(text) < SHORTEST_KEY:
-            raise KeyTooShortError
-        derive = HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=_KEY_INFO)
-        return cls(derive.derive(text.encode()))
+    def __init__(self, text: str, previous: str | None = None) -> None:
+        """The key `text` gives, opening also what `previous` sealed; raises `NotAFernetKeyError` for either."""
+        current, self.key_id = _fernet(text)
+        keys = [current]
+        self._key_ids = {self.key_id}
+        if previous is not None:
+            older, older_id = _fernet(previous)
+            keys.append(older)
+            self._key_ids.add(older_id)
+        self._fernet = MultiFernet(keys)
 
     def __repr__(self) -> str:  # never in a log or a traceback's locals
         return f"EncryptionKey(key_id={self.key_id!r})"
 
     def seal(self, value: str, place: Place) -> bytes:
-        """The value sealed for `place`: a fresh nonce, then the ciphertext and its tag."""
-        nonce = os.urandom(NONCE_BYTES)
-        return nonce + self._aes.encrypt(nonce, value.encode(), place.associated_data())
+        """The value sealed for `place` under the current key: a Fernet token of the place's names and the value."""
+        return self._fernet.encrypt(json.dumps([*place.names(), value]).encode())
 
     def open(self, sealed: bytes, key_id: str, place: Place) -> str:
         """The value `sealed` holds, sealed for `place` under the key `key_id` names.
 
-        Raises `SealedUnderAnotherKeyError` when `key_id` is not this key's, and `CannotOpenError`
-        when the bytes are broken or were sealed for another place.
+        Raises `SealedUnderAnotherKeyError` when `key_id` is neither the current nor the previous
+        key's, and `CannotOpenError` when the bytes are broken or were sealed for another place.
         """
-        if key_id != self.key_id:
+        if key_id not in self._key_ids:
             raise SealedUnderAnotherKeyError(place)
-        nonce, ciphertext = sealed[:NONCE_BYTES], sealed[NONCE_BYTES:]
         try:
-            return self._aes.decrypt(nonce, ciphertext, place.associated_data()).decode()
-        except (InvalidTag, ValueError) as broken:  # a wrong tag, or too few bytes to hold a nonce
+            opened: list[str] = json.loads(self._fernet.decrypt(sealed))
+        except InvalidToken as broken:
             raise CannotOpenError(place) from broken
+        if opened[:-1] != place.names():
+            raise CannotOpenError(place)
+        return opened[-1]
