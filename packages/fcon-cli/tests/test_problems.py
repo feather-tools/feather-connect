@@ -389,3 +389,13 @@ def test_30_record_block_days_ahead_are_enough():
     check = DatabaseCheck(address=LOCAL, migrations=status(), months_ahead=6, days_ahead=30)
 
     assert problems.database_notes(check) == ()
+
+
+def test_a_slice_whose_every_key_another_store_holds_says_so():
+    problem = problems.slice_would_be_emptied("Store store-02", held_elsewhere=True)
+
+    assert problem.what == (
+        'the read kept no records for the slice "Store store-02": every key it read is another store\'s,'
+        " which would empty it; nothing was stored."
+    )
+    assert problem.todo == ("Make keys unique per store, e.g. a key field that includes the store.",)

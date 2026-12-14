@@ -56,6 +56,7 @@ def an_open_version(state: VersionState) -> VersionRow:
         read_cursor=None,
         position=None,
         block_count=0,
+        records_refused=0,
         row_version=1,
     )
 

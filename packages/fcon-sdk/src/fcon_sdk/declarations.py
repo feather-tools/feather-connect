@@ -1,10 +1,13 @@
-"""The declarations a flow is written with: `Dataset`, `Route`, `ParentRoute` and `Flow` (#49 point 1, rounds 3 to 6).
+"""The declarations a flow is written with: `Dataset`, `Route`, `ParentRoute`, `Flow`, and a table of slices (#49 point 1; #94).
 
 Declarations are plain data, checked when they are made, so a mistake stops the import with
 what is wrong and how to fix it (R1.10); making one connects nowhere and reads no secret.
 Behaviour beyond the defaults is a function the developer attaches: `@dataset.transform`
 (change -> change or `Skip`), `@route.transform` (change -> change, a list of changes,
 `Skip` or `Delete()`) and `@route.transform_table` (a block's upserts as an Arrow table -> a table). They are kept in order here; the in-memory engine (#51) and the host run them.
+A table of slices (`Slices`, a `Slice` per row, such as a store) lists a dataset's slices in
+code: a dataset read from it has a slice per row, read through the row's source, and a route over
+it fans out to a route per row, named `<route>-<row>`, sending to the row's destination (#94).
 Names are the local half of a catalog name (`shop-flows.orders`): a letter, then up to 63 of
 a-z, 0-9, `-` and `_`.
 """
@@ -20,8 +23,8 @@ from fcon_sdk.core.partitions import Scheme
 from fcon_sdk.core.schedules import TOO_LONG, TOO_SHORT, WHAT_A_SCHEDULE_IS, ScheduleError, read_schedule
 from fcon_sdk.core.shape import Shape, read_shape
 from fcon_sdk.errors import FlowCodeError
-from fcon_sdk.partitioning import ByKeyHash, Split, scheme_of, splits_of
-from fcon_sdk.values import is_count
+from fcon_sdk.partitioning import ByKeyHash, ByValue, Split, scheme_of, splits_of
+from fcon_sdk.values import Partition, is_count
 
 type OnInvalid = Literal["set_aside", "fail_version"]
 type WriteMode = Literal["upsert", "replace_slice", "append"]
@@ -49,6 +52,105 @@ def _refuse(where: str, code: str, message: str, fix: str) -> FlowCodeError:
     return FlowCodeError(code, where, message, fix)
 
 
+def _check_schedule(where: str, schedule: str) -> None:
+    """Raises `FlowCodeError` unless `schedule` is five cron fields or an interval of a minute to 366 days."""
+    try:
+        read_schedule(schedule)
+    except ScheduleError as err:
+        if err.too_short:
+            raise _refuse(
+                where,
+                "schedule-too-short",
+                f"the schedule {schedule} is too short: {TOO_SHORT}",
+                "Give every 1m or longer.",
+            ) from None
+        if err.too_long:
+            raise _refuse(
+                where,
+                "schedule-too-long",
+                f"the schedule {schedule} is too long: {TOO_LONG}",
+                "Give every 366d or shorter.",
+            ) from None
+        raise _refuse(
+            where, "bad-schedule", f"the schedule {schedule!r} is not a schedule", f"Give {WHAT_A_SCHEDULE_IS}."
+        ) from None
+
+
+@dataclass(frozen=True)
+class Slice:
+    """One row of a table of slices, such as a store: its name, and the source, destination and schedule it uses.
+
+    Each is optional; the use that needs one refuses a row without it. A row with no schedule
+    runs on its flow's.
+    """
+
+    name: str
+    source: Source | None = None
+    destination: Destination | None = None
+    schedule: str | None = None
+
+    def __post_init__(self) -> None:
+        check_name("slice", self.name)
+        if self.schedule is not None:
+            _check_schedule(f"slice {self.name}", self.schedule)
+
+
+@dataclass(frozen=True)
+class Slices:
+    """A table of slices in the package's code: the field a row's name is the value of (`store`), and its rows.
+
+    The hub sets the field on each record a row's source reads to the row's name, before the
+    dataset's transforms and checks. Keys must be unique across the table: a record whose key
+    another row already holds is set aside, never moved to this row or merged with that row's.
+    The key is read before any dataset transform runs, and a transform may not change it, so
+    when two stores can share an id the source builds a key that includes the store, from the
+    slice it is asked to read::
+
+        def read(self, ctx, pos, partition=None):
+            store = partition.values["store"]
+            sales = [{**sale, "sale_ref": f"{store}-{sale['sale_id']}"} for sale in self.sales_of(store)]
+            yield fc.Block(sales, last=True)  # sale_ref: store-01-1001
+
+    with the dataset's `key="sale_ref"`. A child dataset (a sale's lines) links through the same
+    combined key in its link field.
+    """
+
+    field: str
+    rows: Sequence[Slice]
+
+    def __post_init__(self) -> None:
+        check_name("slice field", self.field)
+        where = f"slices {self.field}"
+        if not self.rows:
+            raise _refuse(where, "table-without-rows", "the table has no rows", "Give at least one Slice.")
+        names = [row.name for row in self.rows]
+        if twice := next((name for name in names if names.count(name) > 1), None):
+            raise _refuse(where, "slice-named-twice", f"two rows are named {twice}", "Give each row its own name.")
+
+    def row(self, name: object) -> Slice:
+        """The row named `name`; raises `FlowCodeError` when the table has none."""
+        found = next((row for row in self.rows if row.name == name), None)
+        if found is None:
+            raise _refuse(
+                f"slices {self.field}",
+                "no-such-slice",
+                f"the table has no {self.field} {name}",
+                "Read the slices the table lists.",
+            )
+        return found
+
+    def needing(self, what: Literal["source", "destination"], doing: str) -> None:
+        """Refuses a row without its `what`, naming the row; `doing` says what the row's `what` is for."""
+        for row in self.rows:
+            if getattr(row, what) is None:
+                raise _refuse(
+                    f"slice {row.name}",
+                    f"slice-without-{what}",
+                    f"the {self.field} {row.name} has no {what} {doing}",
+                    f"Give the row its {what}=.",
+                )
+
+
 @dataclass(eq=False)
 class Dataset:
     """The data one source gives: its source, key, partitions, how change is found, and optionally its shape.
@@ -58,10 +160,11 @@ class Dataset:
     person (#31 point 13); `transform_version` is bumped when a transform's output changes;
     `fingerprint_exclude` names fields that change on every read; `allow_empty` lets a
     complete read empty a slice; `partition_labels` gives a slice's labels from its values.
+    A dataset whose `source` is a table of slices is split by the table's field, a slice per row.
     """
 
     name: str
-    source: Source
+    source: Source | Slices
     key: str | None = None
     partition: Split | Sequence[Split] | None = None
     change: ChangeDetection | None = None
@@ -82,7 +185,9 @@ class Dataset:
         check_name("dataset", self.name)
         where = f"dataset {self.name}"
         source = cast(object, self.source)  # the code that made it is not type-checked
-        if not isinstance(source, Source):
+        if isinstance(source, Slices):
+            source.needing("source", "to read through")
+        elif not isinstance(source, Source):
             raise _refuse(
                 where, "not-a-source", f"the source is {self.source!r}", "Give an instance of a Source class."
             )
@@ -111,6 +216,15 @@ class Dataset:
     def _splits(self, where: str) -> tuple[Split, ...]:
         """The dataset's splits; a pushed dataset is split by its key's hash only, four buckets by default."""
         splits = splits_of(where, self.partition)
+        if isinstance(self.source, Slices):
+            if splits:
+                raise _refuse(
+                    where,
+                    "table-with-partition",
+                    "a dataset read from a table is also given a partition",
+                    "Leave partition out: the table's rows are its slices.",
+                )
+            splits = (ByValue(self.source.field),)
         if not isinstance(self.change, Events):
             return splits
         if not splits:
@@ -159,6 +273,24 @@ class Dataset:
                 f"transform_version is {self.transform_version!r}",
                 "Give a whole number from 1 up, and raise it when a transform's output changes.",
             )
+
+    @property
+    def table(self) -> Slices | None:
+        """The table of slices the dataset is read from, or None."""
+        return self.source if isinstance(self.source, Slices) else None
+
+    @property
+    def first_source(self) -> Source:
+        """The dataset's source, or its table's first row's: what a check of its settings reads."""
+        return self.source_of(None if self.table is None else Partition({self.table.field: self.table.rows[0].name}))
+
+    def source_of(self, partition: Partition | None) -> Source:
+        """The source a slice is read through: its row's, for a dataset read from a table; else the dataset's one."""
+        if isinstance(self.source, Source):
+            return self.source
+        source = self.source.row(None if partition is None else partition.values.get(self.source.field)).source
+        assert source is not None  # noqa: S101 - every row of a dataset's table has a source (`needing`)
+        return source
 
     @property
     def key_field(self) -> str:
@@ -238,9 +370,11 @@ class Route:
     """One destination of a flow: its name in the catalog (the destination's by default), how it writes, its parent.
 
     `write_mode` "append" needs a `dedupe_key`; `priority` orders its work beside other routes'.
+    A route whose `destination` is a table of slices needs a name; its flow fans it out to a route
+    per row (`fanned_out`), each sharing its settings and its transforms.
     """
 
-    destination: Destination
+    destination: Destination | Slices
     name: str | None = None
     parent: ParentRoute | None = None
     priority: int | None = None
@@ -249,10 +383,10 @@ class Route:
     renamed_from: str | None = None
     transforms: list[Transform] = field(default_factory=list[Transform], init=False)
     table_transforms: list[Transform] = field(default_factory=list[Transform], init=False)
+    fanned_from: str | None = field(default=None, init=False)
 
     def __post_init__(self) -> None:
-        _check_destination("route", self.destination)
-        self.name = check_name("route", self.name if self.name is not None else _destination_name(self.destination))
+        self.name = check_name("route", self._checked_name())
         where = f"route {self.name}"
         if self.write_mode not in _WRITE_MODES:
             raise _refuse(
@@ -268,10 +402,70 @@ class Route:
         if self.renamed_from is not None and check_name("route", self.renamed_from) == self.name:
             raise _refuse(where, "renamed-from-itself", "it is renamed from its own name", "Leave out renamed_from.")
 
+    def _checked_name(self) -> str:
+        """The route's name, its own or its destination's, once its destination, or each row's, is checked."""
+        table = cast(object, self.destination)  # the code that made it is not type-checked
+        if not isinstance(table, Slices):
+            _check_destination("route", table)
+            return self.name if self.name is not None else _destination_name(cast(Destination, table))
+        if self.name is None:
+            raise _refuse(
+                f"slices {table.field}",
+                "fan-out-without-name",
+                "a route over a table has no name",
+                'Give it one, such as Route(stores, name="store-pos").',
+            )
+        if self.renamed_from is not None:
+            raise _refuse(
+                f"route {self.name}",
+                "fan-out-renamed",
+                "a route over a table is renamed from another",
+                "Leave out renamed_from: each row's route is named after its row, so one old name cannot carry over.",
+            )
+        if self.parent is not None:
+            raise _refuse(
+                f"route {self.name}",
+                "fan-out-with-parent",
+                "a route over a table waits for a parent route",
+                "Leave out parent: one parent route cannot stand for every row's route.",
+            )
+        table.needing("destination", "to send to")
+        for row in table.rows:
+            _check_destination(f"slice {row.name}", row.destination)
+            check_name("route", f"{self.name}-{row.name}")
+        return self.name
+
     @property
     def local_name(self) -> str:
         """The route's name, always set once it is made."""
         return self.name or ""
+
+    @property
+    def connector(self) -> Destination:
+        """The route's destination; a route over a table has none of its own, only the routes it fans out to."""
+        assert isinstance(self.destination, Destination)  # noqa: S101 - a flow holds only fanned-out routes
+        return self.destination
+
+    def fanned_out(self) -> tuple[Route, ...]:
+        """The route itself, or a route per row of its table, named `<route>-<row>`, sharing its transforms."""
+        if not isinstance(self.destination, Slices):
+            return (self,)
+        routes: list[Route] = []
+        for row in self.destination.rows:
+            assert row.destination is not None  # noqa: S101 - checked when the route was made
+            route = Route(
+                row.destination,
+                name=f"{self.local_name}-{row.name}",
+                parent=self.parent,
+                priority=self.priority,
+                write_mode=self.write_mode,
+                dedupe_key=self.dedupe_key,
+            )
+            route.transforms = self.transforms  # one list: a transform attached later reaches every row
+            route.table_transforms = self.table_transforms
+            route.fanned_from = self.local_name
+            routes.append(route)
+        return tuple(routes)
 
     def transform(self, function: Transform) -> Transform:
         """Attaches a route transform: `fn(change, ctx)` returns a change, a list of changes (not for a delete), `Skip` or `Delete()`.
@@ -284,6 +478,7 @@ class Route:
         `ctx.lookup`, which a retry answers as the first attempt saw it; `get_many` looks many keys
         up in one question, where `get` asks one each.
         """
+        self._refuse_on_one_row()
         self.transforms.append(function)
         return function
 
@@ -295,32 +490,19 @@ class Route:
         should not read the clock or random values: a retry must make the same pieces. Look the
         table's keys up at once, with `ctx.lookup(name).get_many(keys)`: one question, not one per row.
         """
+        self._refuse_on_one_row()
         self.table_transforms.append(function)
         return function
 
-
-def _check_schedule(where: str, schedule: str) -> None:
-    """Raises `FlowCodeError` unless `schedule` is five cron fields or an interval of a minute to 366 days."""
-    try:
-        read_schedule(schedule)
-    except ScheduleError as err:
-        if err.too_short:
+    def _refuse_on_one_row(self) -> None:
+        """Refuses a transform attached to one row's route: it would reach every row's, which share one list."""
+        if self.fanned_from is not None:
             raise _refuse(
-                where,
-                "schedule-too-short",
-                f"the schedule {schedule} is too short: {TOO_SHORT}",
-                "Give every 1m or longer.",
-            ) from None
-        if err.too_long:
-            raise _refuse(
-                where,
-                "schedule-too-long",
-                f"the schedule {schedule} is too long: {TOO_LONG}",
-                "Give every 366d or shorter.",
-            ) from None
-        raise _refuse(
-            where, "bad-schedule", f"the schedule {schedule!r} is not a schedule", f"Give {WHAT_A_SCHEDULE_IS}."
-        ) from None
+                f"route {self.name}",
+                "transform-on-fanned-route",
+                "a transform is attached to one row's route, and every row's route shares it",
+                f"Attach it to the table's route, {self.fanned_from}, and check the row there if it is for one row.",
+            )
 
 
 @dataclass(eq=False)
@@ -329,8 +511,8 @@ class Flow:
 
     A schedule is five cron fields or an interval of a minute or more (`fcon_sdk.core.schedules`).
 
-    `to` takes routes and destinations; a destination gets a default route. Two routes need
-    different names.
+    `to` takes routes and destinations; a destination gets a default route, and a route over a
+    table a route per row. Two routes need different names.
     """
 
     name: str
@@ -345,7 +527,16 @@ class Flow:
         dataset = cast(object, self.dataset)  # the code that made it is not type-checked
         if not isinstance(dataset, Dataset):
             raise _refuse(where, "not-a-dataset", f"the dataset is {self.dataset!r}", "Give a Dataset.")
-        self.routes = tuple(each if isinstance(each, Route) else Route(each) for each in self.to)
+        given = [each if isinstance(each, Route) else Route(each) for each in self.to]
+        if self.dataset.table is not None and any(isinstance(each.destination, Slices) for each in given):
+            raise _refuse(
+                where,
+                "fan-out-of-a-table-dataset",
+                f"a route fans out over a table, and the dataset is read from a table: every {self.dataset.table.field} "
+                f"would get every {self.dataset.table.field}'s records",
+                "Fan out a dataset read whole, such as prices, or send a table's dataset to one destination.",
+            )
+        self.routes = tuple(route for each in given for route in each.fanned_out())
         if self.schedule is not None:
             _check_schedule(where, self.schedule)
         if not self.routes:
@@ -360,6 +551,11 @@ class Flow:
                 f"two routes are named {twice}",
                 'Give one of them its own name, such as Route(destination, name="crm-eu").',
             )
+
+    @property
+    def table(self) -> Slices | None:
+        """The table of slices the flow's dataset is read from, or None: each row runs on its own schedule."""
+        return self.dataset.table
 
     def route(self, name: str) -> Route:
         """The flow's route of that name, to attach its transforms.

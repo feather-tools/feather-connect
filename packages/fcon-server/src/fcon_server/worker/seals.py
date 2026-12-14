@@ -45,7 +45,7 @@ def run_seal(store: Store, context: Context, task: RunningTask, time_limit_s: fl
     except EmptySliceError as err:
         name = _dataset_name(store, context, claimed)
         with store.transaction(context) as tx:
-            _clean_up(tx, claimed, f"the read of {name} {str(err).removeprefix('the read ')}")
+            _clean_up(tx, claimed, f"the read of {name} {err.reason}")
         ended = "failed"
     except RouteWithoutFlowError as err:
         with store.transaction(context) as tx:

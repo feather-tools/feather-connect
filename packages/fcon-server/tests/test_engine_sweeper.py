@@ -84,10 +84,16 @@ def read_run(store: Store, tenant: Context, run_id: UUID) -> RunRow:
     return row
 
 
-def a_run(store: Store, tenant: Context, flow_id: UUID, scheduled_at: datetime = SCHEDULED) -> UUID:
-    """Adds a queued scheduled run of the flow and gives its id."""
+def a_run(
+    store: Store,
+    tenant: Context,
+    flow_id: UUID,
+    scheduled_at: datetime = SCHEDULED,
+    slice_: dict[str, str] | None = None,
+) -> UUID:
+    """Adds a queued scheduled run of the flow (of one slice, when given) and gives its id."""
     with store.transaction(tenant) as tx:
-        run_id = add_run(tx, NewRun(flow_id=flow_id, started_by="schedule", scheduled_at=scheduled_at))
+        run_id = add_run(tx, NewRun(flow_id=flow_id, started_by="schedule", scheduled_at=scheduled_at, slice=slice_))
     assert run_id is not None
     return run_id
 
@@ -242,9 +248,11 @@ def test_a_task_waiting_for_a_predecessor_not_done_stays_waiting(
     assert read_task(store, tenant, successor).state == "waiting"
 
 
-def queued_behind(store: Store, tenant: Context, flow_id: UUID, hours_later: int) -> UUID:
+def queued_behind(
+    store: Store, tenant: Context, flow_id: UUID, hours_later: int, slice_: dict[str, str] | None = None
+) -> UUID:
     """Adds a run of the flow queued behind another, `hours_later` than the first, and gives its plan task's id."""
-    run_id = a_run(store, tenant, flow_id, SCHEDULED + timedelta(hours=hours_later))
+    run_id = a_run(store, tenant, flow_id, SCHEDULED + timedelta(hours=hours_later), slice_)
     task = NewTask(kind="plan", flow_id=flow_id, package_version="1.0.0", run_id=run_id, waiting_reason="predecessor")
     with store.transaction(tenant) as tx:
         plan = add_task(tx, task)
@@ -283,6 +291,18 @@ def test_only_the_oldest_queued_run_of_a_flow_is_woken(
     catch_missed_wakes(store, tenant)
 
     assert (read_task(store, tenant, oldest).state, read_task(store, tenant, next_one).state) == ("queued", "waiting")
+
+
+def test_a_queued_run_of_a_slice_is_woken_while_another_slices_run_is_going(
+    store: Store, tenant: Context, flow_id: UUID, force_run: ForceTask
+):
+    force_run(tenant, a_run(store, tenant, flow_id, slice_={"store": "store-01"}), state="succeeded")
+    force_run(tenant, a_run(store, tenant, flow_id, SCHEDULED, {"store": "store-02"}), state="running")
+    plan = queued_behind(store, tenant, flow_id, 1, {"store": "store-01"})
+
+    catch_missed_wakes(store, tenant)
+
+    assert read_task(store, tenant, plan).state == "queued"
 
 
 # -- closing day runs (task 8.3) -----------------------------------------------------

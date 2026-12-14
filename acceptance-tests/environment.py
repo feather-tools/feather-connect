@@ -33,6 +33,7 @@ from pages.sign_in_page import SignInPage
 from pages.standard_setup import StandardSetup
 from pages.terminal import Terminal
 from pages.user_commands import UserCommands
+from pages.store_table import StoreTable
 from pages.workers import Workers
 from support import auth, captions, docker, run_database, stack, world
 
@@ -108,6 +109,7 @@ def before_scenario(context, scenario):
     context.run_monitoring = RunMonitoring(context.world, context.user_commands)
     context.server_commands = ServerCommands(context.world, context.catalog, context.project_commands, context.user_commands)
     context.scheduling = Scheduling(context.world, context.catalog, context.workers, context.server_commands)
+    context.store_table = StoreTable(context.world, context.catalog, context.workers, context.scheduling)
     context.delivery_project = DeliveryProject(context.world, context.catalog)
     context.deliveries = DeliveryCommands(context.world, context.delivery_project, context.data_commands,
                                           context.server_commands)  # fmt: skip

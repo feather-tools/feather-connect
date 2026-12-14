@@ -38,7 +38,9 @@ class Dataset:
 
     `key_field` names the field that identifies a record; `shape`, when declared, the fields its
     fingerprint covers; `allows_empty`, whether a complete read may empty a slice (R3.9);
-    `package_version_id`, the package version whose code reads it, or None.
+    `package_version_id`, the package version whose code reads it, or None. `row_field`, for a
+    dataset read from a table of slices, is the table's field, and `row_names` its rows: a key stays
+    the row's that holds it while that row is in the table (#94).
     """
 
     id: UUID
@@ -47,6 +49,8 @@ class Dataset:
     shape: tuple[str, ...] | None = None
     allows_empty: bool = False
     package_version_id: UUID | None = None
+    row_field: str | None = None
+    row_names: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -79,12 +83,13 @@ class VersionRow:
     read_cursor: object
     position: object
     block_count: int
+    records_refused: int
     row_version: int
 
 
 VERSION_COLUMNS = """
     id, partition_id, read_id, kind, state, number, commit_number, records_read, added, changed, deleted,
-    unchanged, read_cursor, position, block_count, row_version
+    unchanged, read_cursor, position, block_count, records_refused, row_version
 """
 
 
@@ -113,11 +118,22 @@ class ReadInProgressError(Exception):
 
 
 class EmptySliceError(Exception):
-    """A complete read returned nothing for a slice of a dataset that does not allow an empty one (R3.9)."""
+    """A complete read returned nothing for a slice of a dataset that does not allow an empty one (R3.9).
 
-    def __init__(self, slice_name: str) -> None:
-        super().__init__(f'the read returned no records for the slice "{slice_name}" and would empty it')
+    `held_elsewhere`: it read records, and other stores of the dataset's table hold every key (#94).
+    `reason` is the message without its subject, "the read", for a caller naming the dataset.
+    """
+
+    def __init__(self, slice_name: str, *, held_elsewhere: bool = False) -> None:
+        self.reason = (
+            f'kept no records for the slice "{slice_name}": every key it read is another store\'s,'
+            " and it would empty the slice"
+            if held_elsewhere
+            else f'returned no records for the slice "{slice_name}" and would empty it'
+        )
+        super().__init__(f"the read {self.reason}")
         self.slice_name = slice_name
+        self.held_elsewhere = held_elsewhere
 
 
 def move_state(tx: Transaction, version: VersionRow, to: VersionState, values: Mapping[str, object]) -> int:

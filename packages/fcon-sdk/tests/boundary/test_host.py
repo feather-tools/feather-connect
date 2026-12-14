@@ -251,6 +251,39 @@ def broken(change, ctx):
             "tzinfo=datetime.timezone.utc), ends_at=None)"
         )
 
+    def test_a_slice_of_a_table_is_read_through_its_rows_source(self, package: WritePackage) -> None:
+        module = package("""
+            import fcon_sdk as fc
+            class Pos(fc.Source):
+                def __init__(self, system):
+                    self.system = system
+                def read(self, ctx, pos, partition=None):
+                    yield fc.Block([{"order_id": 1, "system": self.system}], last=True)
+            stores = fc.Slices("store", [fc.Slice("store-01", source=Pos("a")), fc.Slice("store-02", source=Pos("b"))])
+            orders = fc.Dataset("orders", source=stores, key="order_id", change=fc.Full())
+        """)
+        partition = {"values": {"store": "store-02"}, "starts_at": None, "ends_at": None}
+
+        (block, _) = host(read_task(module, partition=partition), ACK)
+
+        (record,) = decode_block(block.body)
+        assert record.record["system"] == "b"
+
+    def test_a_record_read_through_a_row_belongs_to_that_row(self, package: WritePackage) -> None:
+        module = package("""
+            import fcon_sdk as fc
+            class Pos(fc.Source):
+                def read(self, ctx, pos, partition=None):
+                    yield fc.Block([{"order_id": 1, "store": "store-09"}, {"order_id": 2}], last=True)
+            stores = fc.Slices("store", [fc.Slice("store-01", source=Pos())])
+            orders = fc.Dataset("orders", source=stores, key="order_id", change=fc.Full())
+        """)
+        partition = {"values": {"store": "store-01"}, "starts_at": None, "ends_at": None}
+
+        (block, _) = host(read_task(module, partition=partition), ACK)
+
+        assert [each.record["store"] for each in decode_block(block.body)] == ["store-01", "store-01"]
+
     def test_a_shape_check_asked_to_fail_the_version_fails_the_read(self, package: WritePackage) -> None:
         module = package(
             PACKAGE.replace(

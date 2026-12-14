@@ -2,7 +2,8 @@
 
 The caller gives the package version's code (checked against the catalog first, as a worker
 checks it). Its entries that use the connection are tried in order, datasets then routes, each
-by name: each gets the connection's values its connector's schema names (`task_values`), and
+by name, a table dataset once per row whose source uses it (#94), the row's slice handed so
+the host tests that row's source: each gets the connection's values its connector's schema names (`task_values`), and
 the first whose connector has a test is the test. The host is started here and closed after;
 one with no answer within the time limit is stopped. The outcome is recorded as the
 connection's last test (`record_test`, which logs it on `fcon.connections`); its reason is
@@ -14,7 +15,7 @@ from typing import Any, cast
 
 from fcon_server.connections.changing import record_test
 from fcon_server.connections.for_tasks import task_values
-from fcon_server.connections.named import connection_of, connector_of
+from fcon_server.connections.named import Use, connection_of, connector_of, uses
 from fcon_server.connections.refusals import NoTestError, NotUsedByPackageError
 from fcon_server.connections.sealing import EncryptionKey
 from fcon_server.hosting.session import (
@@ -50,20 +51,31 @@ _ENTRIES = """
 """
 
 
-def _entries_using(store: Store, caller: Caller, connection: str, code: HostedCode) -> list[_Entry]:
-    """The package version's datasets, then routes, by name, whose connector uses `connection`."""
+def _entries_using(store: Store, caller: Caller, connection: str, code: HostedCode) -> list[tuple[_Entry, Use]]:
+    """The package version's datasets, then routes, by name, each with its connector's use of `connection`."""
     params = {"package": code.hosted.package, "version": code.hosted.version}
     with store.transaction(caller.context) as tx:
         entries = tx.fetch_all(_Entry, _ENTRIES, params)
-    using = [entry for entry in entries if connection_of(entry.definition) == connection]
-    return sorted(using, key=lambda entry: (_KINDS.index(entry.kind), entry.name))
+    using = [
+        (entry, use)
+        for entry in entries
+        for use in uses(entry.name, entry.definition)
+        if connection_of(use.definition) == connection
+    ]
+    return sorted(using, key=lambda found: (_KINDS.index(found[0].kind), found[1].user))
 
 
 def _request(  # noqa: PLR0913  # the store and caller, the connection, its entry, its code, and the key
-    store: Store, caller: Caller, connection: str, entry: _Entry, code: HostedCode, key: EncryptionKey | None
+    store: Store,
+    caller: Caller,
+    connection: str,
+    found: tuple[_Entry, Use],
+    code: HostedCode,
+    key: EncryptionKey | None,
 ) -> ConnectionTestRequest:
-    """What the host is handed to test the entry's connector: the connection's values its schema names."""
-    connector = connector_of(entry.definition) or {}
+    """What the host is handed to test the entry's connector (its row's, for a slice): the values its schema names."""
+    entry, use = found
+    connector = connector_of(use.definition) or {}
     schema = cast(dict[str, Any] | None, connector.get("settings_schema"))
     values = task_values(store, caller.context, connection, schema, key)
     return ConnectionTestRequest(
@@ -75,6 +87,7 @@ def _request(  # noqa: PLR0913  # the store and caller, the connection, its entr
         connection=connection,
         settings=values.settings,
         secrets=values.secrets,
+        slice=use.slice,
     )
 
 

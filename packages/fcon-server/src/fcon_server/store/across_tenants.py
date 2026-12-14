@@ -16,7 +16,7 @@ type AcrossTenants = Literal[
 
 # The engine's claim (`fcon_server.engine.claims`, design decision 6). Each (tenant, flow)'s
 # claimable tasks (queued, "not before" passed, the task each waits for done, and for a seal task
-# every read of its run ended: the seal task's barrier, #42 round 3) get their place in
+# every read of its run and slice ended: the seal task's barrier, #42 round 3; per slice, #94) get their place in
 # the flow: their rank, by priority then age, after the flow's claimed tasks. Places past the cap
 # are left out, and the rest are taken by priority, then place, then age, so every flow's oldest
 # task comes before any flow's second. The first free one is locked with SKIP LOCKED, so two
@@ -70,6 +70,7 @@ _CLAIM = """
                 OR NOT EXISTS (
                     SELECT FROM fcon.task AS read
                     WHERE read.tenant_id = task.tenant_id AND read.run_id = task.run_id AND read.kind = 'read'
+                        AND read.partition_id = task.partition_id
                         AND read.state NOT IN ('done', 'failed', 'cancelled')
                 )
             )
@@ -116,8 +117,9 @@ _MISSED_TASK_WAKES = """
         )
 """
 
-# The sweeper's scan for the plan task of each flow's oldest queued run still waiting for its
-# predecessor run (the overlap queue), when no run of its flow is running or queued before it:
+# The sweeper's scan for the plan task of each flow's (and slice's) oldest queued run still waiting
+# for its predecessor run (the overlap queue), when no run of its flow and slice is running or
+# queued before it:
 # the earlier run's end missed waking it. Params: none.
 _MISSED_RUN_WAKES = """
     SELECT plan.tenant_id, plan.id, plan.kind, plan.run_id
@@ -128,6 +130,7 @@ _MISSED_RUN_WAKES = """
         AND NOT EXISTS (
             SELECT FROM fcon.run AS earlier
             WHERE earlier.tenant_id = run.tenant_id AND earlier.flow_id = run.flow_id
+                AND earlier.slice IS NOT DISTINCT FROM run.slice
                 AND (earlier.state = 'running'
                     OR (earlier.state = 'queued' AND (earlier.created_at, earlier.id) < (run.created_at, run.id)))
         )
@@ -145,12 +148,21 @@ _ENDED_DAY_RUNS = """
 # The scheduler's scan (scheduler design decision 4, ADR 0035): each tenant's flows in the code,
 # with their package version and their chosen settings, the code's (its current definition's
 # `settings`) with the operator's over them, whose schedule in force is set: neither `none` nor
-# missing. A flow switched off is kept, so each of its starts is recorded as skipped. Params: none.
+# missing. A flow over a table of slices gives an entry per row (#94, design decision 5), its
+# `slice` the row's values and its schedule the row's own over the code's flow value, an
+# operator's over both; any other flow one entry, with no slice. A flow switched off is kept, so each of its starts is recorded as skipped.
+# Params: none.
 _SCHEDULED_FLOWS = """
-    SELECT tenant_id, flow_id, package_version, chosen
+    SELECT tenant_id, flow_id, package_version, chosen, slice
     FROM (
         SELECT flow.tenant_id, flow.id AS flow_id, version.version AS package_version,
-            coalesce(code.definition -> 'settings', '{}'::jsonb) || coalesce(operator.chosen, '{}'::jsonb) AS chosen
+            -- Later wins: the code's flow settings, the row's own schedule, the operator's settings
+            -- (the owner, 13-Dec-2026: the table gives each store's default; an operator's overrides it).
+            coalesce(code.definition -> 'settings', '{}'::jsonb)
+                || CASE WHEN jsonb_typeof(row_.value -> 'schedule') = 'string'
+                    THEN jsonb_build_object('schedule', row_.value -> 'schedule') ELSE '{}'::jsonb END
+                || coalesce(operator.chosen, '{}'::jsonb) AS chosen,
+            row_.value -> 'values' AS slice, row_.ordinality
         FROM fcon.catalog_entry AS flow
         JOIN fcon.package_version AS version
             ON version.tenant_id = flow.tenant_id AND version.id = flow.package_version_id
@@ -162,10 +174,13 @@ _SCHEDULED_FLOWS = """
             FROM fcon.operator_setting AS setting
             WHERE setting.tenant_id = flow.tenant_id AND setting.entry_id = flow.id AND setting.value IS NOT NULL
         ) AS operator ON true
+        LEFT JOIN LATERAL jsonb_array_elements(
+            CASE WHEN jsonb_typeof(code.definition -> 'slices') = 'array' THEN code.definition -> 'slices' END
+        ) WITH ORDINALITY AS row_ (value, ordinality) ON true
         WHERE flow.kind = 'flow' AND flow.is_in_code
     ) AS flows
     WHERE coalesce(chosen ->> 'schedule', 'none') <> 'none'
-    ORDER BY tenant_id, flow_id
+    ORDER BY tenant_id, flow_id, ordinality
 """
 
 STATEMENTS: Mapping[AcrossTenants, LiteralString] = {

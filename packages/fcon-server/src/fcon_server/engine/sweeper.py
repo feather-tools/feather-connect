@@ -115,6 +115,7 @@ _WAKE_RUN = """
                 AND NOT EXISTS (
                     SELECT FROM fcon.run AS earlier
                     WHERE earlier.tenant_id = %(tenant_id)s AND earlier.flow_id = run.flow_id
+                        AND earlier.slice IS NOT DISTINCT FROM run.slice
                         AND (earlier.state = 'running'
                             OR (earlier.state = 'queued' AND (earlier.created_at, earlier.id) < (run.created_at, run.id)))
                 )
