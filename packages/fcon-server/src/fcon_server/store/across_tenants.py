@@ -1,17 +1,24 @@
 """The only statements that run across tenants (engine-core design decision 2, ADR 0030), by name.
 
-The engine's claim, the sweeper's scans and the scheduler's scan of scheduled flows (ADR 0035)
-serve every tenant, so they can't be scoped to one.
+The engine's claim, the sweeper's scans, the scheduler's scan of scheduled flows (ADR 0035) and
+a worker's claim of a connection's test (run-actions, design decision 3) serve every tenant, so
+they can't be scoped to one.
 `Transaction.fetch_across_tenants` runs a statement named here and refuses anything else; each
 row it gives carries its tenant, and every later statement runs in a context built from it.
-Their callers are in `fcon_server.engine`.
+Their callers are in `fcon_server.engine`, and the test's claim in `fcon_server.worker`.
 """
 
 from collections.abc import Mapping
 from typing import Literal, LiteralString
 
 type AcrossTenants = Literal[
-    "claim", "expired_leases", "missed_task_wakes", "missed_run_wakes", "ended_day_runs", "scheduled_flows"
+    "claim",
+    "expired_leases",
+    "missed_task_wakes",
+    "missed_run_wakes",
+    "ended_day_runs",
+    "scheduled_flows",
+    "connection_test_claim",
 ]
 
 # The engine's claim (`fcon_server.engine.claims`, design decision 6). Each (tenant, flow)'s
@@ -183,6 +190,32 @@ _SCHEDULED_FLOWS = """
     ORDER BY tenant_id, flow_id, ordinality
 """
 
+# A worker's claim of a connection's test asked for on its page (run-actions, design decision 3):
+# the oldest request, of any tenant, for a package version the worker hosts (two lists of equal
+# length, `packages` and `versions`), queued, or claimed by a worker whose lease, by the database's
+# clock (ADR 0029), ran out. Locked with SKIP LOCKED, so two workers never take the same one; set
+# claimed with the caller's new token and a lease. A worker's own move, as the engine's claim:
+# no audit record. The open requests' unique index, partial, holds only the rows this scans.
+# Params: packages, versions, claim_token, lease, now, actor.
+_CONNECTION_TEST_CLAIM = """
+    WITH chosen AS (
+        SELECT tenant_id, id
+        FROM fcon.connection_test_request
+        WHERE state <> 'done' AND (state = 'queued' OR lease_ends_at < statement_timestamp())
+            AND (package, version) IN (SELECT * FROM unnest(%(packages)s::text[], %(versions)s::text[]))
+        ORDER BY created_at, id
+        LIMIT 1
+        FOR UPDATE SKIP LOCKED
+    )
+    UPDATE fcon.connection_test_request AS request
+    SET state = 'claimed', claim_token = %(claim_token)s, lease_ends_at = statement_timestamp() + %(lease)s,
+        updated_at = %(now)s, updated_by = %(actor)s, row_version = request.row_version + 1
+    FROM chosen
+    WHERE request.tenant_id = chosen.tenant_id AND request.id = chosen.id
+    RETURNING request.tenant_id, request.id, request.connection, request.package, request.version,
+        request.created_by, request.row_version
+"""
+
 STATEMENTS: Mapping[AcrossTenants, LiteralString] = {
     "claim": _CLAIM,
     "expired_leases": _EXPIRED_LEASES,
@@ -190,4 +223,5 @@ STATEMENTS: Mapping[AcrossTenants, LiteralString] = {
     "missed_run_wakes": _MISSED_RUN_WAKES,
     "ended_day_runs": _ENDED_DAY_RUNS,
     "scheduled_flows": _SCHEDULED_FLOWS,
+    "connection_test_claim": _CONNECTION_TEST_CLAIM,
 }
