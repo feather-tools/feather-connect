@@ -234,6 +234,23 @@ class ConnectionCommands:
         """As setup: the client id the code leaves to the operator, which every sign-in needs."""
         self.has_set(name, "client id", SETUP_CLIENT_ID)
 
+    def worker_hosting(self):
+        """As setup: the connection ready to connect, and a worker on the package's folder, seen live and hosting it."""
+        self.project.ensure_recorded()
+        self.ready_to_connect(cp.CONNECTION)
+        self.workers.folders[(cp.PACKAGE, cp.VERSION)] = self.project.folder
+        why = self.workers.running((cp.PACKAGE, cp.VERSION))
+        if why is not None:
+            raise AssertionError(why)
+
+    def no_worker_hosting(self):
+        """Why `fcon workers` lists a live worker hosting the package, if it does."""
+        listing, result = self.workers.list_workers()
+        if listing is None:
+            return "the workers could not be listed: %r" % result
+        hosting = [worker for worker in self.workers.live(listing) if (cp.PACKAGE, cp.VERSION) in self.workers.hosts(worker)]
+        return "a live worker hosts %s %s: %r" % (cp.PACKAGE, cp.VERSION, hosting) if hosting else None
+
     def read_version(self, name, setting):
         """The version of the setting `show` gives an operator, remembered as the one read."""
         row, shown = self.row(name, cp.SETTING_FIELDS[setting])

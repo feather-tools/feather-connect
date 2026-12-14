@@ -13,6 +13,7 @@ import parse
 from behave import given, register_type, then, when
 
 from pages import connection_pages as cpages
+from pages import connection_project as cp
 
 
 @parse.with_pattern(r'[^"]+')
@@ -52,6 +53,7 @@ def step_operator_signed_in(context):
 def step_operator_signed_in_slow(context):
     context.dashboard.sign_in_operator()
     context.connection_page.server_slow()
+    context.run_actions.server_slow()
 
 
 @given('two operators have the page of the connection "{name:CText}" open')
@@ -68,6 +70,33 @@ def step_first_saves(context, setting, value, reason):
     context.connection_page.as_person(cpages.FIRST_OPERATOR)
     context.connection_page.save_edit(setting, value, reason)
     _ok(context.connection_page.shows_operator_problem(setting, value))
+
+
+# -- a worker for the connection's test ---------------------------------------------------
+
+
+def _is_the_package(package_version):
+    assert package_version == "%s %s" % (cp.PACKAGE, cp.VERSION), "the suite's package is %s %s" % (cp.PACKAGE,
+                                                                                                cp.VERSION)
+
+
+@given('the operator has set the secret "{secret:CText}" of "{name:CText}" to the ERP\'s key')
+def step_has_set_erp_key(context, secret, name):
+    context.connection_project.ensure_recorded()
+    context.connections.ready_to_connect(name)
+    context.connections.has_set_secret(name, secret, cp.ACCEPTED_KEY)
+
+
+@given('a worker hosts "{package_version:CText}"')
+def step_worker_hosts(context, package_version):
+    _is_the_package(package_version)
+    context.connections.worker_hosting()
+
+
+@given('no worker hosts "{package_version:CText}"')
+def step_no_worker_hosts(context, package_version):
+    _is_the_package(package_version)
+    _ok(context.connections.no_worker_hosting())
 
 
 # -- what the person does -------------------------------------------------------------------
@@ -116,6 +145,18 @@ def step_second_saves(context, setting, value, reason):
       '"{reason:CText}"')  # fmt: skip
 def step_double_click_save(context, setting, name, reason):
     context.connection_page.double_click_save(name, setting, reason)
+
+
+@when('the operator presses Test connection on the page of "{name:CText}"')
+def step_press_test(context, name):
+    context.tested = name
+    context.connection_page.press_test(name)
+
+
+@when('the operator double-clicks Test connection on the page of "{name:CText}"')
+def step_double_click_test(context, name):
+    context.tested = name
+    context.connection_page.double_click_test(name)
 
 
 # -- what the page shows -----------------------------------------------------------------------
@@ -180,3 +221,35 @@ def step_one_change(context):
 def step_at_version(context, setting, name, version):
     shown = context.connections.read_version(name, setting)
     assert shown == version, "the %s of %s is at version %d, not %d" % (setting, name, shown, version)
+
+
+@then('the page shows "Testing…"')
+def step_shows_testing(context):
+    _ok(context.connection_page.shows_testing_problem())
+
+
+@then("the page then shows the last test as OK, with its time")
+def step_last_test_ok_on_page(context):
+    _ok(context.connection_page.last_test_problem())
+
+
+@then("the page then shows the last test as failed, saying the ERP refused the key, with its time")
+def step_last_test_failed_on_page(context):
+    _ok(context.connection_page.last_test_problem(failed_saying=cp.ERP_REFUSED))
+
+
+@then('the page says no running worker hosts a package that uses "{name:CText}"')
+def step_no_worker_refusal(context, name):
+    _ok(context.connection_page.no_worker_problem(name))
+
+
+@then("no test is queued")
+def step_no_test_queued(context):
+    queued = context.connection_page.tests_queued(context.tested)
+    assert queued == 0, "%d tests of %s queued" % (queued, context.tested)
+
+
+@then('one test of "{name:CText}" is queued')
+def step_one_test_queued(context, name):
+    queued = context.connection_page.tests_queued(name)
+    assert queued == 1, "%d tests of %s queued" % (queued, name)

@@ -26,6 +26,7 @@ from pages.monitor import Monitor
 from pages.not_found_page import NotFoundPage
 from pages.overview_page import OverviewPage
 from pages.own_product import OwnProduct
+from pages.run_actions import RunActions
 from pages.run_monitoring import RunMonitoring
 from pages.server_commands import ServerCommands
 from pages.scheduling import Scheduling
@@ -120,6 +121,7 @@ def before_scenario(context, scenario):
     context.dashboard = Dashboard(context.world, context.user_commands)
     context.connections_list = ConnectionsListPage(context.world)
     context.connection_page = ConnectionPage(context.world)
+    context.run_actions = RunActions(context.world, context.catalog, context.audit_log)
     context.container_host = ContainerHost(context.world)
     context.standard_setup = StandardSetup(context.world, context.container_host)
     if scenario.feature.name in SCREEN_FEATURES:

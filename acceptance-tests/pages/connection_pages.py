@@ -28,21 +28,34 @@ What the pages hold (openspec/changes/connection-pages, design decisions 1 to 4)
   400 (409 when someone else changed the value since it was read), the refusal's text in an
   element with role="alert". The field "Reason" is not marked `required`: the server says why.
 
+What the page adds for a test (openspec/changes/run-actions, design decisions 3 and 4):
+
+- A form with a button "Test connection". Pressing it queues a test request and is answered with
+  a redirect back to the connection's page, which shows "Testing…" in place of the button and
+  refreshes itself (`<meta http-equiv="refresh" content="2">`) until the test is done.
+- An element of class `last-test` reads "Last test: No test yet", "Last test: OK <when>" or
+  "Last test: Failed <when>: <reason>", <when> as above.
+- With no live worker hosting a package version that uses the connection, the press is answered
+  409, the alert saying "no running worker hosts a package that uses <connection>"; nothing is
+  queued. A request is a row of `fcon.connection_test_request`, by its `connection`.
+
 Every route, caption, label, column and text the steps rely on lives here; the steps only ask
 questions.
 """
 
 import re
-import time
 from datetime import UTC, datetime
 from urllib.parse import quote, urlparse
 
-from playwright.sync_api import Page
+import psycopg
+from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import Page, expect
 
 from pages import connection_project as cp
+from pages.catalog_commands import PROTECTED_ON, PROTECTED_SETTING
 from pages.user_commands import SAMPLE_PASSWORD
 from support import world
-from support.presses import press_twice
+from support.presses import answer_forms_slowly, press_twice
 
 LIST_PATH = "/connections"
 REFUSED_STATUS = 403
@@ -72,6 +85,16 @@ WHEN = r"(?P<at>\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?) UTC"
 OPERATOR_SOURCE = re.compile(r"^operator: (?P<who>\S+), %s$" % WHEN)
 SECRET_CHANGED = re.compile(r"^(?P<who>\S+), %s$" % WHEN)
 
+# A connection's test.
+TEST = "Test connection"
+TESTING = "Testing…"
+LAST_TEST = ".last-test"
+LAST_TEST_SHOWN = re.compile(r"(?P<outcome>OK|Failed) %s(?:: (?P<reason>.+))?" % WHEN)
+TEST_ENDS_WITHIN_S = 90  # the worker's next claim, its host's start and the test
+TEST_REQUESTS = "fcon.connection_test_request"
+NO_WORKER_HOSTS = "no running worker hosts a package that uses"
+NO_WORKER_STATUS = 409
+
 # What a refusal says, lower case, by what it refuses (as the command's error line names it).
 NEEDS_A_REASON = ("reason",)
 CHANGED_SINCE_READ = ("someone else", "since it was read")
@@ -82,8 +105,6 @@ OPERATOR = ("olive", "operator")
 FIRST_OPERATOR, SECOND_OPERATOR = "first operator", "second operator"
 OPERATORS = {FIRST_OPERATOR: ("olive", "operator"), SECOND_OPERATOR: ("omar", "operator")}
 
-# A slow server: how late its answer to a form comes.
-SLOW_ANSWER_S = 1.0
 # The value a double-clicked edit saves, when the words name none.
 DOUBLE_CLICKED_ADDRESS = "https://erp-test.example.test/api"
 
@@ -111,14 +132,20 @@ class Dashboard:
         self.world = world_
         self.users = user_commands
 
-    def _started(self):
+    def start(self):
         """The dashboard on the scenario's database, started once."""
         if self.world.scenario_server is None:
             self.world.start_own_product()
 
+    def run_as_protected(self):
+        """The dashboard, when it starts, runs as a protected environment: every change needs a reason."""
+        if self.world.scenario_server is not None:
+            raise AssertionError("the dashboard has started already: a protected environment is named before it")
+        self.world.name_in_settings(PROTECTED_SETTING, PROTECTED_ON)
+
     def sign_in(self, who, person):
         """`who`'s browser, signed in as `person` (user name, role): added now with a password of their own."""
-        self._started()
+        self.start()
         name, role = person
         self.users.add_with_own_password(name, role, SAMPLE_PASSWORD)
         self.world.signed_in(who, name, SAMPLE_PASSWORD, fresh=True)
@@ -134,7 +161,7 @@ class Dashboard:
             self.sign_in(who, person)
 
 
-class _Screen:
+class DashboardScreen:
     """What the two pages share: whose browser they drive, what each answer was and held."""
 
     def __init__(self, world_):
@@ -208,7 +235,7 @@ class _Screen:
         return None
 
 
-class ConnectionsListPage(_Screen):
+class ConnectionsListPage(DashboardScreen):
     """/connections: every connection the recorded code names."""
 
     def open(self):
@@ -240,7 +267,7 @@ class ConnectionsListPage(_Screen):
         return None
 
 
-class ConnectionPage(_Screen):
+class ConnectionPage(DashboardScreen):
     """/connections/<name>: each value in force and its source, and the forms that change them."""
 
     def __init__(self, world_):
@@ -248,6 +275,7 @@ class ConnectionPage(_Screen):
         self.began = _now()  # no change the scenario makes is older
         self.posts = []  # the addresses of the forms the server received, in order
         self.slow = False
+        self.pressed_at = None  # when Test connection was pressed
 
     def open(self, name):
         self._go(connection_path(name))
@@ -314,18 +342,13 @@ class ConnectionPage(_Screen):
     # -- a slow server and a double click ------------------------------------------------
 
     def server_slow(self):
-        """From now on the server's answer to every form of the Connections pages comes SLOW_ANSWER_S late."""
+        """From now on the server's answer to every form of the Connections pages comes late (support/presses.py)."""
         self.slow = True
 
         def at_connections(url):
             return urlparse(url).path.startswith(LIST_PATH + "/")
 
-        def slowly(route):
-            if route.request.method == "POST":
-                time.sleep(SLOW_ANSWER_S)  # a second press has had its chance to send
-            route.continue_()
-
-        self.page.route(at_connections, slowly)
+        answer_forms_slowly(self.page, at_connections)
 
     def double_click_save(self, name, setting, reason):
         """Opens the Edit of the setting, fills it, and presses Save twice: records the forms the server
@@ -345,6 +368,80 @@ class ConnectionPage(_Screen):
 
     def changes_received(self):
         return len(self.posts)
+
+    # -- testing the connection ----------------------------------------------------------
+
+    def _test_button(self):
+        return self.page.locator("form").get_by_role("button", name=TEST, exact=True)
+
+    def press_test(self, name):
+        """Opens the connection's page and presses Test connection: keeps the page that answered."""
+        self.open(name)
+        self.pressed_at = _now()
+        self._follow(self._test_button(), "%r buttons" % TEST)
+
+    def double_click_test(self, name):
+        """Opens the connection's page and presses Test connection twice: records the forms the server received."""
+        if not self.slow:
+            raise AssertionError("the scenario did not slow the server: a double click would prove nothing")
+        self.open(name)
+        button = self._test_button()
+        if button.count() != 1:
+            raise AssertionError("%d %r buttons (expected 1) at %s" % (button.count(), TEST, self.where()))
+        action = urlparse(self.page.locator("form").filter(has=button).evaluate("form => form.action")).path
+        self.posts = []
+        self.page.on("request", lambda request: self.posts.append(request.url)
+                     if request.method == "POST" and urlparse(request.url).path == action else None)  # fmt: skip
+        self.pressed_at = _now()
+        with self.page.expect_response(lambda response: urlparse(response.url).path == action) as answer:
+            press_twice(self.page, button)
+        self.page.wait_for_load_state()
+        self.response = answer.value
+
+    def shows_testing_problem(self):
+        """Why the page that answered the press does not show the test as under way, if it does not."""
+        if self.response is None or self.response.status != 200 or TESTING not in self.page.locator("body").inner_text():
+            return "expected the connection's page showing %r at %s" % (TESTING, self.where())
+        return None
+
+    def _last_test_when_done(self):
+        """The last test's text once the page, refreshing itself, shows an outcome; None if it never does."""
+        shown = self.page.locator(LAST_TEST)
+        try:
+            expect(shown).to_contain_text(LAST_TEST_SHOWN, timeout=TEST_ENDS_WITHIN_S * 1000)
+            return _words(shown.inner_text())
+        except (AssertionError, PlaywrightError):
+            return None
+
+    def last_test_problem(self, failed_saying=None):
+        """Why the page does not come to show the last test as OK (or failed, saying that), since the press."""
+        text = self._last_test_when_done()
+        found = LAST_TEST_SHOWN.search(text or "")
+        if found is None:
+            shown = self.page.locator(LAST_TEST)
+            now = _words(shown.first.inner_text()) if shown.count() else None
+            return "after %d s the page shows no outcome of a test: %r at %s" % (TEST_ENDS_WITHIN_S, now, self.where())
+        expected = "Failed" if failed_saying else "OK"
+        if found["outcome"] != expected or (failed_saying and failed_saying not in (found["reason"] or "")):
+            return "expected the last test %s%s, got %r at %s" % (
+                expected, ", saying %r" % failed_saying if failed_saying else "", text, self.where())  # fmt: skip
+        moment = _time(found["at"])
+        if not self.pressed_at.replace(second=0, microsecond=0) <= moment <= _now():
+            return "the last test is shown at %s, not since the press at %s" % (found["at"], self.pressed_at)
+        return None
+
+    def no_worker_problem(self, name):
+        """Why the press was not refused as having no live worker hosting a package that uses the connection."""
+        return self._refused_saying(NO_WORKER_STATUS, (NO_WORKER_HOSTS, name))
+
+    def tests_queued(self, name):
+        """How many test requests of the connection the scenario's database holds, in any state."""
+        query = "SELECT count(*) FROM %s WHERE connection = %%(name)s" % TEST_REQUESTS
+        try:
+            with psycopg.connect(self.world.scenario_database, autocommit=True) as connection:
+                return connection.execute(query, {"name": name}).fetchone()[0]
+        except psycopg.errors.UndefinedTable as missing:
+            raise AssertionError("the database has no table %s: %s" % (TEST_REQUESTS, missing)) from None
 
     # -- what the page shows ----------------------------------------------------------
 
