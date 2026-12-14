@@ -1,9 +1,11 @@
 {% extends "app.html" %}
 {% block content %}
+{% include "_alert.html" %}
 <p class="run-state"><span class="badge state-{{ view.state }}">{{ view.state }}</span></p>
 <dl class="facts">
 {% for fact in view.facts %}<div><dt>{{ fact.name }}</dt><dd>{{ fact.value }}</dd></div>{% endfor %}
 </dl>
+{% if view.cancel %}{% set form = view.cancel %}{% include "_action_form.html" %}{% endif %}
 <p><a href="{{ view.log.href }}">{{ view.log.text }}</a></p>
 {% include "_run_tasks.html" %}
 {% endblock %}

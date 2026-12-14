@@ -119,7 +119,8 @@ def build_app(  # noqa: PLR0913  # keyword-only settings with defaults: each cal
     readiness keeps a connection of its own (design decision 3). With `scheduler`,
     `app.state.scheduler` is the scheduler's loop, running while the server runs; else None,
     so the app's tests start no thread (scheduler design decision 1). `app.state.encryption_key` is
-    the key for connections' secrets, or None.
+    the key for connections' secrets, or None; `app.state.environment` the environment the pages'
+    actions need a reason in.
     """
     pool = make_pool(database_url, pool_size, prepare=prepare)
     store = Store(pool, clock, new_id)
@@ -135,12 +136,14 @@ def build_app(  # noqa: PLR0913  # keyword-only settings with defaults: each cal
     app.state.store = store
     app.state.scheduler = loop
     app.state.encryption_key = encryption_key
+    app.state.environment = Environment(environment, protected)
     app.state.site = pages.Site(keys=keys, environment=environment, secure_cookies=secure_cookies)
     app.include_router(health.router(database_url))
     app.include_router(pages.router())
     app.include_router(run_pages.router())
+    app.include_router(run_pages.actions_router())
     app.include_router(connection_pages.router())
-    app.include_router(api.router(Environment(environment, protected)))
+    app.include_router(api.router(app.state.environment))
     app.mount(pages.STATIC_PATH, StaticFiles(directory=pages.STATIC_DIRECTORY))
     pages.install_error_pages(app)
     return app

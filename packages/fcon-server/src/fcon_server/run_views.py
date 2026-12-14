@@ -3,7 +3,10 @@
 The overview, the runs, a run, a task and a run's log. Each view function takes what
 `fcon_server.dashboard` read and gives a frozen dataclass of texts and addresses, so the
 templates only print. Times are shown in UTC, to the second; durations in hours, minutes and
-seconds.
+seconds. The run actions (run-actions, design decision 2) are forms a view holds only where
+their thing is, for a role that may use them: Run now on the runs of one flow, Cancel run on a
+queued or running run's page (not a day's run), Retry on a failed task a retry can requeue;
+each with a Reason field in a protected environment.
 """
 
 from collections.abc import Sequence
@@ -16,6 +19,7 @@ from fcon_server.dashboard.logs import LogLineRow, LogPage, RunLog
 from fcon_server.dashboard.overview import Overview
 from fcon_server.dashboard.runs import STATES, RunDetail, RunRow, RunsFilter, RunsPage, TaskRow
 from fcon_server.dashboard.tasks import KeysPage, TaskDetail
+from fcon_server.users.rights import RIGHTS, Action, Role
 
 PRODUCT = "Feather Connect"
 OVERVIEW_PATH = "/"
@@ -38,6 +42,9 @@ STARTED_BY = {
 # Query fields of the pages: the runs' filter and paging, a task's keys and log, the log's narrowing.
 FLOW_FIELD, STATE_FIELD, BEFORE_FIELD = "flow", "state", "before"
 KEYS_FIELD, AFTER_FIELD, PROBLEMS_FIELD = "keys", "after", "problems"
+# The run actions' forms: where Run now posts, and the fields every action posts besides its form token.
+RUN_NOW_PATH = f"{RUNS_PATH}/run-now"
+VERSION_FIELD, REASON_FIELD = "version", "reason"
 
 type Fields = tuple[tuple[str, str], ...]
 
@@ -83,11 +90,16 @@ class Shell:
 
 @dataclass(frozen=True)
 class Who:
-    """Who is signed in, and the environment's name, as the header shows them."""
+    """Who is signed in, and the environment's name, as the header shows them; whether every change needs a reason."""
 
     environment: str
     name: str
     role: str
+    protected: bool = False
+
+    def may(self, action: Action) -> bool:
+        """Whether the signed-in role may do `action`, so its page shows the form."""
+        return Role(self.role).rank >= RIGHTS[action].rank
 
     def text(self) -> str:
         """The header's "who": the name and the role."""
@@ -153,6 +165,27 @@ def run_path(run_id: UUID) -> str:
 def task_path(run_id: UUID, task_id: UUID) -> str:
     """A task's page."""
     return f"{run_path(run_id)}/tasks/{task_id}"
+
+
+def cancel_path(run_id: UUID) -> str:
+    """Where a run's Cancel run posts."""
+    return f"{run_path(run_id)}/cancel"
+
+
+def retry_path(run_id: UUID, task_id: UUID) -> str:
+    """Where a task's Retry posts."""
+    return f"{task_path(run_id, task_id)}/retry"
+
+
+@dataclass(frozen=True)
+class ActionForm:
+    """A run action's form: where it posts, its button, the version or flow it names, and whether it asks a reason."""
+
+    action: str
+    button: str
+    version: int | None = None
+    flow: str | None = None
+    asks_reason: bool = False
 
 
 def log_path(run_id: UUID) -> str:
@@ -263,6 +296,8 @@ class RunsView:
     runs: tuple[RunLine, ...]
     older: Link | None
     newest: Link | None
+    run_now: ActionForm | None = None
+    alert: str | None = None
     empty: str = "No run matches."
 
 
@@ -280,10 +315,20 @@ def run_line(run: RunRow, now: datetime) -> RunLine:
     )
 
 
-def runs_view(  # noqa: PLR0913  # who, the page read, when, and how it was asked for
-    who: Who, page: RunsPage, now: datetime, *, flows: Sequence[str], narrowed: RunsFilter, before: str
+def runs_view(  # noqa: PLR0913  # who, the page read, when, how it was asked for, and a refusal
+    who: Who,
+    page: RunsPage,
+    now: datetime,
+    *,
+    flows: Sequence[str],
+    narrowed: RunsFilter,
+    before: str,
+    alert: str | None = None,
 ) -> RunsView:
-    """The runs page for `who`, narrowed as asked, at the page that started `before` (empty for the newest)."""
+    """The runs page for `who`, narrowed as asked, at the page that started `before` (empty for the newest).
+
+    Narrowed to one flow, it has Run now for a role that may start runs; `alert` is a refused action's text.
+    """
     filter_fields: Fields = ((FLOW_FIELD, narrowed.flow or ""), (STATE_FIELD, narrowed.state or ""))
     older = (
         None
@@ -301,6 +346,10 @@ def runs_view(  # noqa: PLR0913  # who, the page read, when, and how it was aske
         runs=tuple(run_line(run, now) for run in page.runs),
         older=older,
         newest=Link("Newest runs", address(RUNS_PATH, filter_fields)) if before else None,
+        run_now=ActionForm(RUN_NOW_PATH, "Run now", flow=narrowed.flow, asks_reason=who.protected)
+        if narrowed.flow is not None and who.may(Action.RUN_FLOWS)
+        else None,
+        alert=alert,
     )
 
 
@@ -346,6 +395,8 @@ class RunView:
     facts: tuple[Fact, ...]
     log: Link
     groups: tuple[GroupView, ...]
+    cancel: ActionForm | None = None
+    alert: str | None = None
     empty: str = "This run has no task yet."
 
 
@@ -377,8 +428,15 @@ def task_line(task: TaskRow, run_id: UUID) -> TaskLine:
     )
 
 
-def run_view(who: Who, detail: RunDetail, now: datetime) -> RunView:
-    """A run's page for `who`."""
+def _cancel_form(who: Who, run: RunRow) -> ActionForm | None:
+    """Cancel run, for a queued or running run other than a day's, when `who` may cancel runs."""
+    if run.state not in ("queued", "running") or run.started_by == "day" or not who.may(Action.RUN_FLOWS):
+        return None
+    return ActionForm(cancel_path(run.id), "Cancel run", version=run.row_version, asks_reason=who.protected)
+
+
+def run_view(who: Who, detail: RunDetail, now: datetime, alert: str | None = None) -> RunView:
+    """A run's page for `who`, with a refused action's text if any."""
     run = detail.run
     groups = tuple(
         GroupView(group.kind, KIND_NAMES[group.kind], tuple(task_line(task, run.id) for task in group.tasks))
@@ -396,6 +454,8 @@ def run_view(who: Who, detail: RunDetail, now: datetime) -> RunView:
         facts=run_facts(run, now),
         log=Link("Whole log", log_path(run.id)),
         groups=groups,
+        cancel=_cancel_form(who, run),
+        alert=alert,
     )
 
 
@@ -437,6 +497,8 @@ class TaskView:
     more_keys: Link | None
     lines: tuple[LineView, ...]
     more_lines: Link | None
+    retry: ActionForm | None = None
+    alert: str | None = None
     keys_note: str = "Record keys only; the records' values are not shown."
     no_keys: str = "This task read or sent no record."
     no_lines: str = "This task's code logged nothing."
@@ -462,8 +524,24 @@ class TaskPages:
     after: str = ""
 
 
-def task_view(who: Who, detail: TaskDetail, keys: KeysPage, log: LogPage, asked: TaskPages) -> TaskView:
-    """A task's page for `who`."""
+def is_retried_by_hand(run: RunRow, task: TaskRow) -> bool:
+    """Whether a retry can requeue the task: a failed deliver task, or a failed seal task of a day's run still open."""
+    if task.state != "failed":
+        return False
+    return task.kind == "deliver" or (task.kind == "seal" and run.started_by == "day" and run.state == "running")
+
+
+def _retry_form(who: Who, run: RunRow, task: TaskRow) -> ActionForm | None:
+    """Retry, for a task a retry can requeue, when `who` may retry tasks."""
+    if not is_retried_by_hand(run, task) or not who.may(Action.RETRY_TASKS):
+        return None
+    return ActionForm(retry_path(run.id, task.id), "Retry", version=task.row_version, asks_reason=who.protected)
+
+
+def task_view(  # noqa: PLR0913  # who, the four things read, and a refusal
+    who: Who, detail: TaskDetail, keys: KeysPage, log: LogPage, asked: TaskPages, alert: str | None = None
+) -> TaskView:
+    """A task's page for `who`, with a refused action's text if any."""
     run, task = detail.run, detail.task
     path = task_path(run.id, task.id)
     more_keys = (
@@ -502,6 +580,8 @@ def task_view(who: Who, detail: TaskDetail, keys: KeysPage, log: LogPage, asked:
         more_keys=more_keys,
         lines=tuple(line_view(line, run.id) for line in log.lines),
         more_lines=more_lines,
+        retry=_retry_form(who, run, task),
+        alert=alert,
     )
 
 

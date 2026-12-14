@@ -11,7 +11,6 @@ value is passed to the service only: no answer holds it.
 """
 
 from collections.abc import Callable
-from dataclasses import replace
 from typing import Annotated, cast
 
 from fastapi import APIRouter, Form, Request
@@ -24,7 +23,7 @@ from fcon_server.connections.changing import Changed, Target
 from fcon_server.connections.refusals import ChangedSinceReadError, ConnectionRefusedError, NoSuchConnectionError
 from fcon_server.connections.sealing import EncryptionKey
 from fcon_server.pages import not_allowed_page, render
-from fcon_server.run_pages import caller_of, store_of, who_of
+from fcon_server.run_pages import as_sentence, caller_of, store_of, who_of, with_reason
 from fcon_server.run_views import CONNECTIONS_PATH, address
 from fcon_server.users.rights import Caller, NotAllowedError
 
@@ -34,12 +33,6 @@ CONNECTION_PATH = CONNECTIONS_PATH + "/{name}"
 def _encryption_key(request: Request) -> EncryptionKey | None:
     """The app's key for connections' secrets, or None when the server has none."""
     return cast(EncryptionKey | None, request.app.state.encryption_key)
-
-
-def _refusal_text(refused: Exception) -> str:
-    """A refusal's own words, as a sentence."""
-    text = str(refused)
-    return f"{text[:1].upper()}{text[1:]}."
 
 
 def _connection_page(
@@ -65,22 +58,17 @@ def _change(
     opens no form: the value in force is shown instead.
     """
     try:
-        work(_with_reason(caller_of(request), reason))
+        work(with_reason(caller_of(request), reason))
     except NotAllowedError:
         return not_allowed_page()
     except NoSuchConnectionError:
         raise HTTPException(404) from None
     except ChangedSinceReadError as refused:
-        return _connection_page(request, target.connection, views.Asked(), _refusal_text(refused), 409)
+        return _connection_page(request, target.connection, views.Asked(), as_sentence(refused), 409)
     except ConnectionRefusedError as refused:
-        return _connection_page(request, target.connection, reopened, _refusal_text(refused), 400)
+        return _connection_page(request, target.connection, reopened, as_sentence(refused), 400)
     changed = address(views.connection_path(target.connection), ((views.CHANGED_FIELD, target.name),))
     return RedirectResponse(changed, status_code=303)
-
-
-def _with_reason(caller: Caller, reason: str) -> Caller:
-    """The caller with the reason typed in its context, for the change's audit record."""
-    return replace(caller, context=replace(caller.context, reason=reason))
 
 
 def router() -> APIRouter:

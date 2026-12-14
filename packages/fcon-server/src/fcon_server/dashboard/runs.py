@@ -24,7 +24,7 @@ KINDS = ("plan", "read", "seal", "deliver")  # the order a run's tasks are group
 
 @dataclass(frozen=True)
 class RunRow:
-    """A run as the list and its own page show it: its flow, start, state, code version and its tasks' counts."""
+    """A run as the list and its own page show it: its flow, start, state, code version, its tasks' counts, its row version."""
 
     id: UUID
     flow: str
@@ -35,6 +35,7 @@ class RunRow:
     code_version: str | None
     tasks_done: int
     tasks_failed: int
+    row_version: int
 
     @property
     def has_ended(self) -> bool:
@@ -67,7 +68,8 @@ class TaskRow:
     """A task as a run shows it: its kind and state, what it worked on, its tries, records and last error.
 
     `partition` is the slice it read, sealed or delivered (its values' key), `route` a deliver
-    task's route; `records` a read's records read, or a delivery's records applied.
+    task's route; `records` a read's records read, or a delivery's records applied; `row_version`
+    the version an action on it names.
     """
 
     id: UUID
@@ -80,6 +82,7 @@ class TaskRow:
     tries: int
     error: str | None
     last_outcome: str | None
+    row_version: int
 
     @property
     def is_one_line(self) -> bool:
@@ -110,7 +113,8 @@ _RUN_COLUMNS: LiteralString = """
         (SELECT count(*) FROM fcon.task t WHERE t.tenant_id = %(tenant_id)s AND t.run_id = r.id
             AND t.state = 'done') AS tasks_done,
         (SELECT count(*) FROM fcon.task t WHERE t.tenant_id = %(tenant_id)s AND t.run_id = r.id
-            AND t.state = 'failed') AS tasks_failed
+            AND t.state = 'failed') AS tasks_failed,
+        r.row_version
     FROM fcon.run r
     JOIN fcon.catalog_entry e ON e.tenant_id = %(tenant_id)s AND e.id = r.flow_id
     WHERE r.tenant_id = %(tenant_id)s
@@ -136,7 +140,8 @@ _TASK_COLUMNS: LiteralString = """
         (SELECT a.error_message FROM fcon.task_attempt a WHERE a.tenant_id = %(tenant_id)s AND a.task_id = t.id
             AND a.error_message IS NOT NULL ORDER BY a.attempt DESC LIMIT 1) AS error,
         (SELECT a.outcome FROM fcon.task_attempt a WHERE a.tenant_id = %(tenant_id)s AND a.task_id = t.id
-            ORDER BY a.attempt DESC LIMIT 1) AS last_outcome
+            ORDER BY a.attempt DESC LIMIT 1) AS last_outcome,
+        t.row_version
     FROM fcon.task t
     LEFT JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = t.delivery_id
     LEFT JOIN fcon.partition p ON p.tenant_id = %(tenant_id)s AND p.id = coalesce(t.partition_id, d.partition_id)

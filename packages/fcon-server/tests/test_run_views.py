@@ -34,7 +34,7 @@ def test_a_running_run_s_duration_says_it_is_not_over() -> None:
     started = datetime(2026, 12, 14, 9, 0, tzinfo=UTC)
 
     def row(state: str) -> RunRow:
-        return RunRow(uuid4(), "orders", started, started + timedelta(minutes=1), "schedule", state, None, 0, 0)
+        return RunRow(uuid4(), "orders", started, started + timedelta(minutes=1), "schedule", state, None, 0, 0, 1)
 
     now = started + timedelta(minutes=3)
     assert run_line(row("running"), now).took == "3 min 0 s so far"

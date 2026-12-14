@@ -1,5 +1,6 @@
 {% extends "app.html" %}
 {% block content %}
+{% include "_alert.html" %}
 <form class="filter" method="get" action="/runs">
 <label for="flow-filter">Flow</label>
 <select id="flow-filter" name="flow">
@@ -11,5 +12,6 @@
 </select>
 <button type="submit">Show</button>
 </form>
+{% if view.run_now %}{% set form = view.run_now %}{% include "_action_form.html" %}{% endif %}
 {% include "_runs_table.html" %}
 {% endblock %}
