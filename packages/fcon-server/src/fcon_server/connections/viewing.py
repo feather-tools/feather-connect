@@ -8,12 +8,13 @@ For `fcon connections list|show` now, and the pages (#87) later; seeing needs `S
 """
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import StrEnum
 
 from fcon_server.connections.named import NamedConnection, Schema, as_text, named_connections
 from fcon_server.connections.refusals import NoSuchConnectionError
+from fcon_server.connections.test_requests import is_testing
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Action, Caller, require
 
@@ -65,7 +66,10 @@ class LastTest:
 
 @dataclass(frozen=True)
 class ShownConnection:
-    """A connection: what uses it, whether the code still names it, its settings and secrets by name, its last test."""
+    """A connection: what uses it, whether the code still names it, its settings and secrets by name, its last test.
+
+    `is_testing` says a test asked for on its page is not done yet (run-actions, design decision 4).
+    """
 
     name: str
     users: tuple[str, ...]
@@ -73,6 +77,7 @@ class ShownConnection:
     settings: tuple[ShownSetting, ...]
     secrets: tuple[ShownSecret, ...]
     last_test: LastTest | None
+    is_testing: bool = False
 
     @property
     def settings_set(self) -> int:
@@ -208,7 +213,7 @@ def list_connections(store: Store, caller: Caller) -> list[ShownConnection]:
 
 
 def show_connection(store: Store, caller: Caller, name: str) -> ShownConnection:
-    """The connection `name`, each value in force with its source and version.
+    """The connection `name`, each value in force with its source and version, and whether a test of it is open.
 
     Raises `NoSuchConnectionError` when the code does not name it and it holds no values.
     """
@@ -216,6 +221,7 @@ def show_connection(store: Store, caller: Caller, name: str) -> ShownConnection:
     with store.transaction(caller.context) as tx:
         named = named_connections(tx).get(name)
         stored = _stored(tx, name).get(name, _Stored())
+        testing = is_testing(tx, name)
     if named is None and not stored.has_values:
         raise NoSuchConnectionError(name)
-    return _shown(name, named, stored)
+    return replace(_shown(name, named, stored), is_testing=testing)
