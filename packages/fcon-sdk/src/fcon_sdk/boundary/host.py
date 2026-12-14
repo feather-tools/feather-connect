@@ -153,6 +153,7 @@ class TestTask:
     name: str  # the entry's name in the package
     settings: Mapping[str, Mapping[str, object]]  # by layer: "project", "environment"
     secrets: Mapping[str, str]
+    slice: Partition | None = None  # the row whose source is tested, for a dataset read from a table (#94)
 
     @classmethod
     def from_header(cls, header: Mapping[str, JsonValue]) -> TestTask:
@@ -165,6 +166,7 @@ class TestTask:
             name=cast(str, header["name"]),
             settings=cast(dict[str, dict[str, object]], header.get("settings") or {}),
             secrets=cast(dict[str, str], header.get("secrets") or {}),
+            slice=None if header.get("slice") is None else Partition(cast(dict[str, JsonValue], header["slice"])),
         )
 
 
@@ -335,12 +337,13 @@ def _tested_connector(task: TestTask) -> Source | Destination:
         raise ProtocolError(f"a test of a {task.kind}, not of a dataset or a route")
     check_contract(task.package, task.contract)
     declared = import_declarations(*task.modules)
-    connectors: dict[str, Source | Destination] = (
-        {dataset.name: dataset.source for dataset in declared.datasets}
-        if task.kind == "dataset"
-        else {route.local_name: route.destination for flow in declared.flows for route in flow.routes}
-    )
-    found = connectors.get(task.name)
+    found: Source | Destination | None
+    if task.kind == "dataset":  # a table dataset's slice tests its row's source (#94)
+        dataset = next((dataset for dataset in declared.datasets if dataset.name == task.name), None)
+        found = None if dataset is None else dataset.source_of(task.slice)
+    else:
+        routes = {route.local_name: route.connector for flow in declared.flows for route in flow.routes}
+        found = routes.get(task.name)
     if found is None:
         raise FlowCodeError(
             f"{task.kind}-not-declared",

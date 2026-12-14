@@ -10,7 +10,16 @@ from typing import Any
 import pytest
 from connections_kit import CODE_BASE_ADDRESS, ErpSettings, ErpWriteSettings
 
-from fcon_server.connections.named import NamedConnection, as_text, connection_of, connector_of, merged
+from fcon_server.connections.named import (
+    NamedConnection,
+    Use,
+    as_text,
+    connection_of,
+    connector_of,
+    merged,
+    of_slice,
+    uses,
+)
 
 
 def dataset(connection: str | None, schema: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -24,6 +33,41 @@ def route(connection: str | None, schema: dict[str, Any] | None = None) -> dict[
         "dataset": "shop.prices",
         "destination": destination | ({} if connection is None else {"connection": connection}),
     }
+
+
+def stores(*connections: str) -> dict[str, Any]:
+    """A dataset read from a table of stores (#94), store-01, store-02... each through its own connection."""
+    rows = [
+        {"name": f"store-{n:02}", "source": dataset(connection)["source"]}
+        for n, connection in enumerate(connections, start=1)
+    ]
+    return {"source": None, "slices": {"field": "store", "rows": rows}}
+
+
+def test_a_dataset_read_from_a_table_names_no_connection_of_its_own():
+    assert connection_of(stores("store-01")) is None
+
+
+def test_a_stores_slice_takes_its_rows_source_and_so_its_connection():
+    assert connection_of(of_slice(stores("store-01", "store-02"), {"store": "store-02"})) == "store-02"
+
+
+@pytest.mark.parametrize("values", [None, {"store": "store-09"}])
+def test_without_a_row_of_the_slice_the_definition_is_as_it_is(values: dict[str, str] | None):
+    assert of_slice(stores("store-01"), values) == stores("store-01")
+
+
+def test_an_entry_without_a_table_is_one_use_of_its_connector():
+    assert uses("shop.prices", dataset("erp-prices")) == [Use("shop.prices", dataset("erp-prices"))]
+
+
+def test_a_dataset_read_from_a_table_is_one_use_per_row():
+    found = uses("shop.sales", stores("store-01", "store-02"))
+
+    assert [(use.user, connection_of(use.definition), use.slice) for use in found] == [
+        ("shop.sales (store-01)", "store-01", {"store": "store-01"}),
+        ("shop.sales (store-02)", "store-02", {"store": "store-02"}),
+    ]
 
 
 def test_a_datasets_connector_is_its_source():

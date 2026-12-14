@@ -658,7 +658,8 @@ class ConnectionTestRequest:
     """What the host is handed for a connection's test: the package, the entry whose connector it tests, the values.
 
     `kind` is "dataset" (its source) or "route" (its destination); `name` is the entry's name in
-    the package; `connection` names the connection, for the log.
+    the package; `connection` names the connection, for the log; `slice` the row of a dataset
+    read from a table whose source is tested (#94), None for the dataset's own source.
     """
 
     package: str
@@ -669,6 +670,7 @@ class ConnectionTestRequest:
     connection: str
     settings: Mapping[str, Mapping[str, object]] = field(default_factory=dict[str, Mapping[str, object]])
     secrets: Mapping[str, str] = field(default_factory=dict[str, str], repr=False)
+    slice: Mapping[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -689,6 +691,7 @@ def _test_fields(request: ConnectionTestRequest) -> dict[str, object]:
         "name": request.name,
         "settings": {layer: dict(values) for layer, values in request.settings.items()},
         "secrets": dict(request.secrets),
+        "slice": None if request.slice is None else dict(request.slice),
     }
 
 

@@ -20,6 +20,7 @@ from uuid import UUID
 from fcon_sdk.core.partitions import Values
 from fcon_sdk.values import Partition
 from fcon_server.connections.for_tasks import TaskValues
+from fcon_server.connections.named import of_slice
 from fcon_server.connections.sealing import EncryptionKey
 from fcon_server.data import lookups
 from fcon_server.data.lookups import PinnedLookups
@@ -237,7 +238,8 @@ def run_read(store: Store, context: Context, task: RunningTask, host: Host, code
     next block. What else writing a block raises is raised; the host is then spent.
     """
     partition = _partition_of(store, context, task.claimed)
-    values = connection_values(store, context, partition.definition, task.key)
+    # a slice of a table dataset reads through its row's source, so it takes that source's connection (#94)
+    values = connection_values(store, context, of_slice(partition.definition, partition.values), task.key)
     complete = _is_complete(partition)
     if not _fenced_clean_up(store, context, task, task.claimed.id):  # its earlier attempt's (decision 2)
         log.warning("task %s: given up, its lease is lost; nothing more written", task.claimed.id)

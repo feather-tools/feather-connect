@@ -5,6 +5,8 @@ The package version's first entry that uses the connection and whose connector h
 as the connection's last test. The package's dataset `notes` reads through `erp-prices` with no
 test, `prices` through it with one that accepts one key; its route `a-route` writes through it
 too, with a test that always fails; its dataset `stock` reads through `erp-stock`, with no test.
+Its dataset `sales` is read from a table of stores (#94), each row through its own connection,
+`store-01` and `store-02`, with a test that fails naming its store's address.
 """
 
 import logging
@@ -79,6 +81,30 @@ notes = fc.Dataset("notes", source=Notes([], key="id"), key="id", change=fc.Full
 prices = fc.Dataset("prices", source=Prices([], key="id"), key="id", change=fc.Full())
 prices_flow = fc.Flow("prices-copy", prices, to=[Erp("a-route")])
 stock = fc.Dataset("stock", source=Stock([], key="id"), key="id", change=fc.Full())
+
+
+class StoreSettings(fc.Settings):
+    base_address: str = "https://store.example.test/api"
+
+
+class StoreSystem(MemorySource):
+    settings = StoreSettings
+
+    def test(self, ctx):
+        raise fc.Fail("tested " + ctx.settings.base_address)
+
+
+def store_system(connection):
+    source = StoreSystem([], key="id")
+    source.connection = connection
+    return source
+
+
+stores = fc.Slices(
+    "store",
+    [fc.Slice("store-01", source=store_system("store-01")), fc.Slice("store-02", source=store_system("store-02"))],
+)
+sales = fc.Dataset("sales", source=stores, key="id", change=fc.Full())
 """
 
 
@@ -125,6 +151,14 @@ def test_a_test_with_no_answer_within_the_time_limit_fails(store: Store, tenant:
     ending = run_connection_test(store, operator(tenant), "erp-prices", code, KEY, time_limit_s=0.5)
 
     assert ending == ConnectionTestEnding("failed", "no answer within 0.5 s")
+
+
+def test_a_stores_connection_tests_its_rows_source_with_its_values(store: Store, tenant: Context, code: HostedCode):
+    set_setting(store, operator(tenant), Target("store-02", "base_address"), "https://store-02.example.test/api")
+
+    ending = run_connection_test(store, operator(tenant), "store-02", code, KEY)
+
+    assert ending == ConnectionTestEnding("failed", "tested https://store-02.example.test/api")
 
 
 def test_a_connection_no_connector_of_which_has_a_test_is_refused(store: Store, tenant: Context, code: HostedCode):

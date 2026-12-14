@@ -7,8 +7,15 @@ dataset (`fcon.partition`), plan, read, seal and deliver tasks on workers with o
 unsliced dataset (#82), the scheduler's timetable per *schedule entry* (#44, ADR 0035), the ledger
 per route and slice (#36), and `Skip` that never deletes (#55).
 
-A connector is built in code with names (a connection's), never a password, and no connector
-settings reach a worker yet (`worker/reads.py`), so a row's connection is its connector instance.
+A connector is built in code with names (a connection's), never a password. Since #105 (merged
+into this change on 14-Dec-2026) a connector may name a `connection` whose settings and secrets
+the operator sets on the server, and a worker hands a task its connector's connection's values.
+A row's source is the store's connector, so a slice is joined to its row's connection:
+`connections.named.of_slice` puts the row's source in the dataset's place, and the read task
+(`worker/reads.py`) hands that connection's values; `uses` makes a table dataset one use per row
+(`shop.sales (store-01)`), so `fcon connections` lists each store's connection, and
+`fcon connections test store-02` tests that row's source, the host picking it by the slice it is
+handed. A fanned route already has its row's destination as its own.
 
 ```mermaid
 flowchart LR
