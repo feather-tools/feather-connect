@@ -34,7 +34,7 @@ Why each choice was made: [`adr/`](adr/).
 ## Run it
 
 ```sh
-git clone -c core.symlinks=true https://github.com/siraj-samsudeen/feather-connect.git
+git clone -c core.symlinks=true https://github.com/feather-tools/feather-connect.git
 cd feather-connect
 docker compose up -d       # Postgres 18 on 127.0.0.1:5442
 cp .env.example .env       # PowerShell: Copy-Item .env.example .env

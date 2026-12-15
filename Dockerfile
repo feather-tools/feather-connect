@@ -33,7 +33,7 @@ FROM python:3.14-slim-trixie@sha256:9aaa474097d094040649f2162a627c0049b408f52138
 
 LABEL org.opencontainers.image.title="Feather Connect" \
       org.opencontainers.image.licenses="MIT" \
-      org.opencontainers.image.source="https://github.com/siraj-samsudeen/feather-connect"
+      org.opencontainers.image.source="https://github.com/feather-tools/feather-connect"
 
 RUN groupadd --system --gid 10001 fcon \
  && useradd --system --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin fcon

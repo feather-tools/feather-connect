@@ -77,7 +77,7 @@ Postgres is not part of the setup, and the setup holds no data.
 ### Start it
 
 ```sh
-git clone https://github.com/siraj-samsudeen/feather-connect.git
+git clone https://github.com/feather-tools/feather-connect.git
 cd feather-connect
 cp deploy/.env.example deploy/.env
 ```

@@ -8,6 +8,6 @@ copyright_holder: Siraj Samsudeen and Feather Connect contributors
 desktop_first: true
 extra_labels: []
 licence: MIT
-repo: siraj-samsudeen/feather-connect
+repo: feather-tools/feather-connect
 screenshots_in_prs: false
 ui_verifier_width: 1280
