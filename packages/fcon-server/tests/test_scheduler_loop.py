@@ -19,7 +19,7 @@ from psycopg.types.json import Jsonb
 from fcon_server.app import build_app, create_app
 from fcon_server.engine.leader import Leadership, scheduling
 from fcon_server.engine.runs import NewRun, add_run
-from fcon_server.engine.scheduler_loop import RETAIN_EVERY_S, SWEEP_EVERY_S, SchedulerLoop
+from fcon_server.engine.scheduler_loop import SWEEP_EVERY_S, SchedulerLoop
 from fcon_server.engine.tasks import NewTask, add_task
 from fcon_server.signing import SecretKeys
 from fcon_server.store.clock import SystemClock
@@ -325,28 +325,3 @@ def test_a_step_that_fails_unexpectedly_frees_the_lock_and_the_loop_goes_on(
 
     assert (failed_twice, still_running) == (True, True)
     assert leaderships("host-b:2").hold() is not None
-
-
-RETENTION_FAILED = "the retention job failed; it runs again in an hour"
-
-
-def retention_runs(caplog: pytest.LogCaptureFixture) -> int:
-    """How many times the retention job ran, each failing on the broken store."""
-    return sum(1 for record in caplog.records if record.getMessage() == RETENTION_FAILED)
-
-
-def test_the_leader_runs_retention_at_its_first_step_then_once_an_hour(
-    leaderships: Callable[[str], Leadership], caplog: pytest.LogCaptureFixture
-):
-    timer = Timer()
-    loop = SchedulerLoop(Store(Broken(), SystemClock(), new_id), leaderships("host-a:1"), LOOP, timer=timer)
-
-    with caplog.at_level(logging.ERROR, logger="fcon.scheduler"):
-        loop.step()
-        timer.at += RETAIN_EVERY_S - 1
-        loop.step()
-        before_the_hour = retention_runs(caplog)
-        timer.at += 1
-        loop.step()
-
-    assert (before_the_hour, retention_runs(caplog)) == (1, 2)

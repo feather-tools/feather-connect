@@ -22,7 +22,6 @@ from fcon_server.engine.sweeper import (
     reclaim_expired_leases,
 )
 from fcon_server.events.readiness import check_readiness
-from fcon_server.events.retention import run_retention
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store
 
@@ -30,7 +29,6 @@ logger = logging.getLogger("fcon.scheduler")
 
 TICK_EVERY_S = 5.0
 SWEEP_EVERY_S = 30.0
-RETAIN_EVERY_S = 3600.0  # retention empties whole days: at most once an hour (events-and-readiness, decision 9)
 STOP_WAIT_S = 2.0  # a tick in progress may take longer; the thread is a daemon, and its lock goes with the process
 _SWEEPER_JOBS = (reclaim_expired_leases, catch_missed_wakes, close_ended_day_runs, add_missing_seal_tasks)
 
@@ -39,7 +37,7 @@ class SchedulerLoop:
     """One server's scheduler: `step` once, or `start` it on a thread and `stop` it with the server.
 
     `context` is the loop's own (`system:scheduler`); each start is written in it with its
-    flow's tenant. `timer` tells when the sweeper and the retention job last ran.
+    flow's tenant. `timer` tells when the sweeper last ran.
     """
 
     def __init__(
@@ -57,15 +55,13 @@ class SchedulerLoop:
         self._tick_every_s = tick_every_s
         self._timer = timer
         self._swept_at: float | None = None
-        self._retained_at: float | None = None
         self._stopped = threading.Event()
         self._thread: threading.Thread | None = None
 
     def step(self) -> None:
-        """Leads or follows once: a leader ticks, checks readiness, sweeps every 30 s and runs retention every hour.
+        """Leads or follows once: a leader ticks, checks readiness, then sweeps when 30 seconds have passed since it last did.
 
-        The tick, the readiness check, each sweeper job and retention fail alone: each is logged, and the others
-        still run.
+        The tick, the readiness check and each sweeper job fail alone: each is logged, and the others still run.
         """
         term = self._leadership.hold()
         if term is None:
@@ -85,17 +81,6 @@ class SchedulerLoop:
                     job(self._store, self._context)
                 except Exception:
                     logger.exception("the sweeper's job %s failed; it runs again in 30 s", job.__name__)
-        self._retain()
-
-    def _retain(self) -> None:
-        """Runs the retention job when an hour has passed since it last did (or at the first step); a failure is logged."""
-        if self._retained_at is not None and self._timer() - self._retained_at < RETAIN_EVERY_S:
-            return
-        self._retained_at = self._timer()
-        try:
-            run_retention(self._store)
-        except Exception:
-            logger.exception("the retention job failed; it runs again in an hour")
 
     def _run(self) -> None:
         """Steps every `tick_every_s` until stopped, then steps down, which frees the lock.
