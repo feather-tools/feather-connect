@@ -113,3 +113,16 @@ def test_a_hosted_read_is_dated_by_its_attempts_start_not_its_first_block(
     dataset_id, claimed_at = read_then_sealed(timed_store, tenant, package, {"id": 1})
 
     assert last_read_at(timed_store, tenant, dataset_id) == claimed_at
+
+
+_SLICE = "SELECT last_read_at FROM fcon.partition WHERE tenant_id = %(tenant_id)s AND dataset_id = %(id)s"
+
+
+def test_a_hosted_read_that_found_nothing_keeps_when_its_attempt_started_on_its_tasks_slice(
+    timed_store: Store, tenant: Context, package: str
+):
+    dataset_id, claimed_at = read_then_sealed(timed_store, tenant, package)
+
+    with timed_store.transaction(tenant) as tx:
+        found = tx.fetch_all(LastRead, _SLICE, {"id": dataset_id})
+    assert found == [LastRead(claimed_at)]

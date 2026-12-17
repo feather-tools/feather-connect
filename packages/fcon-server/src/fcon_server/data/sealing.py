@@ -248,22 +248,45 @@ class _Ending:
     slices_read: tuple[UUID, ...]
 
 
+@dataclass(frozen=True)
+class _TaskSlice:
+    """The slice a read task reads."""
+
+    partition_id: UUID
+
+
+_READ_TASK_SLICE = """
+    SELECT partition_id FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(read_id)s AND kind = 'read'
+"""
+
+
+def _slices_read(tx: Transaction, read_id: UUID, ending: _Ending) -> tuple[UUID, ...]:
+    """The slices a read's end keeps its start on beyond its open versions': its earlier seals', and its task's.
+
+    A read task reads its own slice, a row of a table of slices for one (#94), even when it finds
+    nothing, so readiness can tell that row's read from another's (#37 review C10).
+    """
+    task = tx.fetch_one(_TaskSlice, _READ_TASK_SLICE, {"read_id": read_id})
+    return ending.slices_read if task is None else (*ending.slices_read, task.partition_id)
+
+
 def _seal(tx: Transaction, dataset: Dataset, read_id: UUID, position: object, ending: _Ending) -> list[SliceResult]:
     """The seal's statements, in the design's order, inside the caller's transaction."""
     tx.insert_if_absent(DATASET_PROGRESS, {"dataset_id": dataset.id})
     versions = tx.fetch_all(VersionRow, _OPEN_FOR_SEALING, {"read_id": read_id})
     said = _said_start(tx, read_id, ending.started_at)
+    slices_read = _slices_read(tx, read_id, ending)
     if not versions:
         if said is not None and ending.read_through:  # a read that found nothing still read the dataset through
             _note_read(tx, dataset.id, said)
-            _note_slices(tx, ending.slices_read, said)
+            _note_slices(tx, slices_read, said)
         return []
     if position is None:
         position = next((version.position for version in versions if version.position is not None), None)
     found = {partition.id: partition for partition in partitions(tx, [v.partition_id for v in versions])}
     opened = min(version.read_started_at for version in versions)
     read_started_at = opened if said is None else min(said, opened)
-    sealing = _Sealing(dataset, versions, found, position, read_started_at, ending.read_through, ending.slices_read)
+    sealing = _Sealing(dataset, versions, found, position, read_started_at, ending.read_through, slices_read)
     _refuse_empty(sealing)
     if dataset.row_field is not None:
         lock_dataset(tx, dataset.id)

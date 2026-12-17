@@ -582,6 +582,48 @@ def test_a_dataset_read_by_change_stamp_is_through_after_its_look_back(shop: Sho
     assert (waited, shop.period().state) == ("waiting", "fired")
 
 
+def test_a_row_of_a_table_read_by_change_stamp_waits_for_its_own_read(shop: Shop, check: Callable[[], None]):
+    table = {"field": "shop", "rows": [{"name": "12", "source": None}, {"name": "13", "source": None}]}
+    by_row = {
+        "key": "order_id",
+        "change": {"kind": "cursor"},
+        "settings": {"readiness-interval": "0s"},
+        "slices": table,
+    }
+    shop.record({"datasets": waiting_for(shop.name("orders")), "split": "shop"}, {"orders": by_row})
+    shop.switch_on()
+    by_shop = Scheme((Field("shop", "value", "shop"),))
+    shop.clock.at = DAY + timedelta(hours=10)
+    shop.read("orders", an_order(1001, shop=13), scheme=by_shop)  # shop 13 last read during the day
+    shop.clock.at = NOW
+    shop.read("orders", an_order(1002, shop=12), scheme=by_shop)  # only shop 12 read after it
+
+    check()
+
+    assert shop.period(DAY, "13").state == "waiting"
+
+
+def test_a_row_taken_out_of_a_table_read_by_change_stamp_is_no_longer_waited_for(shop: Shop, check: Callable[[], None]):
+    table = {"field": "shop", "rows": [{"name": "12", "source": None}]}  # shop 13 was a row, and was taken out
+    by_row = {
+        "key": "order_id",
+        "change": {"kind": "cursor"},
+        "settings": {"readiness-interval": "0s"},
+        "slices": table,
+    }
+    shop.record({"datasets": waiting_for(shop.name("orders"))}, {"orders": by_row})
+    shop.switch_on()
+    by_shop = Scheme((Field("shop", "value", "shop"),))
+    shop.clock.at = DAY + timedelta(hours=10)
+    shop.read("orders", an_order(1001, shop=13), scheme=by_shop)
+    shop.clock.at = NOW
+    shop.read("orders", an_order(1002, shop=12), scheme=by_shop)
+
+    check()
+
+    assert shop.period(DAY).state == "fired"
+
+
 def test_a_dataset_not_in_the_catalog_is_waited_for_by_its_name(shop: Shop, check: Callable[[], None]):
     report_waiting_for_orders(shop)
     with shop.store.transaction(shop.tenant) as tx:

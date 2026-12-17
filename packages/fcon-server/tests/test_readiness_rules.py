@@ -121,6 +121,20 @@ def test_a_dataset_read_by_change_stamp_never_read_is_not_read_through():
     assert not is_read_through(BY_STAMP, Seen(slices=(SliceSeen("", None, None, None),)), DAY, NOW)
 
 
+def test_a_row_of_a_table_read_by_change_stamp_waits_for_its_own_read_not_another_rows():
+    by_row = Waited("shop.orders", "cursor", look_back=timedelta(hours=1), read_per_slice=True)
+    seen = Seen(slices=(SliceSeen("13", None, None, DURING),), dataset_last_read_at=DAY.ends_at + timedelta(hours=1))
+
+    assert not is_read_through(by_row, seen, DAY, NOW)
+
+
+def test_a_row_of_a_table_read_by_change_stamp_is_read_through_once_its_own_read_started_after_the_look_back():
+    by_row = Waited("shop.orders", "cursor", look_back=timedelta(hours=1), read_per_slice=True)
+    seen = Seen(slices=(SliceSeen("13", None, None, DAY.ends_at + timedelta(hours=1)),), dataset_last_read_at=DURING)
+
+    assert is_read_through(by_row, seen, DAY, NOW)
+
+
 def test_pushed_data_is_read_through_once_the_period_ended_and_no_event_came_for_the_quiet_time():
     seen = Seen(events=events(last_stored_at=NOW - timedelta(seconds=11)))
 

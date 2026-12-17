@@ -70,7 +70,8 @@ class Waited:
 
     `route` is the full name of the route it must be delivered through, or None when read through
     is enough. `look_back` is its `look-back`, `interval` its `readiness-interval`, `late_data` its
-    `late-data`.
+    `late-data`. `read_per_slice` says it is read from a table of slices, each row by a read of its
+    own (#94), so a row is read through by its own slice's read, not the dataset's last one.
     """
 
     name: str
@@ -79,6 +80,7 @@ class Waited:
     look_back: timedelta = timedelta(0)
     interval: timedelta = timedelta(0)
     late_data: str = "warn"
+    read_per_slice: bool = False
 
 
 @dataclass(frozen=True)
@@ -128,6 +130,11 @@ def _read_after(read_at: datetime | None, after: datetime) -> bool:
     return read_at is not None and read_at >= after
 
 
+def _every_slice_read_after(seen: Seen, after: datetime) -> bool:
+    """Whether there is a slice of the value, and every one was read starting at or after `after`."""
+    return bool(seen.slices) and all(_read_after(each.last_read_at, after) for each in seen.slices)
+
+
 def _pushed_through(seen: Seen, period: Period, now: datetime, quiet: timedelta) -> bool:
     """Whether pushed data is in: the period ended, holds an event, none open, and none came for `quiet`."""
     events = seen.events
@@ -144,14 +151,17 @@ def is_read_through(waited: Waited, seen: Seen, period: Period, now: datetime, q
     """Whether `waited` is read through `period` for one split value (decision 6), and delivered through its route.
 
     By change stamp: the dataset's last read started at or after the period's end plus its look
-    back, and it has a slice of the value. Whole: every slice of the value overlapping the period
-    was read starting at or after its end, and there is one. Fed by events: see `_pushed_through`.
+    back, and it has a slice of the value; read from a table of slices, every slice of the value
+    was (#37 review C10). Whole: every slice of the value overlapping the period was read starting
+    at or after its end, and there is one. Fed by events: see `_pushed_through`.
     """
     match waited.change:
+        case "cursor" if waited.read_per_slice:
+            through = _every_slice_read_after(seen, period.ends_at + waited.look_back)
         case "cursor":
             through = bool(seen.slices) and _read_after(seen.dataset_last_read_at, period.ends_at + waited.look_back)
         case "full":
-            through = bool(seen.slices) and all(_read_after(each.last_read_at, period.ends_at) for each in seen.slices)
+            through = _every_slice_read_after(seen, period.ends_at)
         case _:  # fed by events
             through = _pushed_through(seen, period, now, quiet)
     return through and not (waited.route is not None and seen.deliveries_open)

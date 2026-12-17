@@ -125,12 +125,15 @@ class PeriodRow:
 
 @dataclass(frozen=True)
 class _Dataset:
-    """A waited dataset in the catalog: its id, name, change detection and settings in force."""
+    """A waited dataset in the catalog: its id, name, change detection, settings in force, and whether read per row."""
 
     id: UUID
     name: str
     change: str | None
     chosen: dict[str, str]
+    read_per_slice: bool
+    row_field: str | None
+    row_names: list[str]
 
     def setting(self, name: str) -> str:
         """The value in force of the dataset's setting `name`."""
@@ -139,11 +142,12 @@ class _Dataset:
 
 @dataclass(frozen=True)
 class _Slice:
-    """A slice of a waited dataset: its dataset, split value, bounds, last read, and latest sealed read."""
+    """A slice of a waited dataset: its dataset, split value, values, bounds, last read, and latest sealed read."""
 
     id: UUID
     dataset_id: UUID
     split_value: str
+    values: dict[str, Any]
     starts_at: datetime | None
     ends_at: datetime | None
     last_read_at: datetime | None
@@ -199,7 +203,9 @@ class _Route:
 
 _DATASETS = """
     SELECT e.id, e.name, d.definition -> 'change' ->> 'kind' AS change,
-        coalesce(d.definition -> 'settings', '{}'::jsonb) || coalesce(o.chosen, '{}'::jsonb) AS chosen
+        coalesce(d.definition -> 'settings', '{}'::jsonb) || coalesce(o.chosen, '{}'::jsonb) AS chosen,
+        d.definition -> 'slices' IS NOT NULL AS read_per_slice, d.definition -> 'slices' ->> 'field' AS row_field,
+        coalesce(jsonb_path_query_array(d.definition, '$.slices.rows[*].name'), '[]'::jsonb) AS row_names
     FROM fcon.catalog_entry e
     JOIN fcon.catalog_definition d
         ON d.tenant_id = e.tenant_id AND d.package_version_id = e.package_version_id AND d.entry_id = e.id
@@ -225,8 +231,8 @@ _ROUTES = """
 
 # Every slice of the waited datasets, its split value '' when the flow has no split.
 _SLICES = """
-    SELECT p.id, p.dataset_id, coalesce(p.values ->> %(split)s, '') AS split_value, p.starts_at, p.ends_at,
-        p.last_read_at, v.last_version_read_at
+    SELECT p.id, p.dataset_id, coalesce(p.values ->> %(split)s, '') AS split_value, p.values,
+        p.starts_at, p.ends_at, p.last_read_at, v.last_version_read_at
     FROM fcon.partition p
     LEFT JOIN (
         SELECT partition_id, max(read_started_at) AS last_version_read_at FROM fcon.version
@@ -422,7 +428,13 @@ def _waited(flow: WaitingFlow, datasets: Mapping[str, _Dataset]) -> Iterator[Wai
             look_back=length_of(found.setting("look-back")),
             interval=length_of(found.setting("readiness-interval")),
             late_data=found.setting("late-data"),
+            read_per_slice=found.read_per_slice,
         )
+
+
+def _in_table(each: _Slice, dataset: _Dataset) -> bool:
+    """Whether a slice is still read: any slice of a dataset not read from a table; else one of a row still in it."""
+    return dataset.row_field is None or str(each.values.get(dataset.row_field)) in dataset.row_names
 
 
 def read_facts(tx: Transaction, flow: WaitingFlow, now: datetime) -> FlowFacts:
@@ -436,7 +448,13 @@ def read_facts(tx: Transaction, flow: WaitingFlow, now: datetime) -> FlowFacts:
     by_period = {"length": flow.length, "time_zone": flow.time_zone, "split": split, "ids": ids}
     # In this order: a seal moves a slice's last read, or an event to done, and makes the route's
     # delivery in one commit, so the deliveries are read after what says data is in (review D16).
-    slices = tx.fetch_all(_Slice, _SLICES, {"split": split, "ids": ids})
+    by_id = {each.id: each for each in datasets.values()}
+    # a row taken out of its table is read no more, so never waited for (#37 review C10)
+    slices = [
+        each
+        for each in tx.fetch_all(_Slice, _SLICES, {"split": split, "ids": ids})
+        if _in_table(each, by_id[each.dataset_id])
+    ]
     progress = {each.dataset_id: each.last_read_at for each in tx.fetch_all(_Progress, _PROGRESS, {"ids": ids})}
     events = {
         (each.dataset_id, each.starts_at, each.split_value): each for each in tx.fetch_all(_Events, _EVENTS, by_period)
