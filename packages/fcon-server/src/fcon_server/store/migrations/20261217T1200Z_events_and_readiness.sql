@@ -1,5 +1,5 @@
--- Events and readiness (events-and-readiness, design § Tables; ADRs 0038 and
--- 0039). Expand-only: four new tables, and new columns that are optional or
+-- Events and readiness (events-and-readiness, design § Tables; ADR 0038).
+-- Expand-only: four new tables, and new columns that are optional or
 -- have a default, which the previous release ignores.
 
 -- Rows change, the engine's own work, without an audit record (ADR 0030): one
@@ -8,8 +8,8 @@
 -- deleted), a trigger event only names its key. The envelope (event_id to
 -- correlation_id) is kept apart from the record. A claim adds a token and an
 -- expiry; a fetch that failed adds tries and a "not before"; a sealed event
--- names its version. One day per partition, made ahead by the upgrade, so the
--- inbox expires a day at a time (ADR 0039). No default partition.
+-- names its version. One day per partition, made ahead by the upgrade, like
+-- record blocks (ADR 0023). No default partition.
 CREATE TABLE fcon.inbox_event (
     tenant_id text COLLATE pg_c_utf8 NOT NULL REFERENCES fcon.tenant (tenant_id),
     id uuid NOT NULL,
@@ -56,8 +56,7 @@ CREATE INDEX inbox_event_version ON fcon.inbox_event (tenant_id, version_id);
 
 -- Rows change, the engine's own work: each event id taken, once per dataset
 -- (design decision 1; point 8). Inserted before its event with ON CONFLICT DO
--- NOTHING; an id already there counts a repeat. Expires with the dataset's
--- keep-events.
+-- NOTHING; an id already there counts a repeat.
 CREATE TABLE fcon.inbox_event_id (
     tenant_id text COLLATE pg_c_utf8 NOT NULL REFERENCES fcon.tenant (tenant_id),
     dataset_id uuid NOT NULL,
@@ -72,9 +71,6 @@ CREATE TABLE fcon.inbox_event_id (
     CONSTRAINT inbox_event_id_of_dataset FOREIGN KEY (tenant_id, dataset_id)
         REFERENCES fcon.catalog_entry (tenant_id, id)
 );
-
--- Retention deletes a dataset's taken ids older than its keep-events.
-CREATE INDEX inbox_event_id_created_at ON fcon.inbox_event_id (tenant_id, dataset_id, created_at);
 
 -- Rows change, the engine's own work: one per dataset and record key, the
 -- number and own time of the newest full event sealed for that key (design

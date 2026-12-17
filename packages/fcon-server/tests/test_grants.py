@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 
 import psycopg
 import pytest
-from psycopg import conninfo, errors, sql
+from psycopg import conninfo, errors
 
 from fcon_server.store.clock import FixedClock
 from fcon_server.store.migrate import upgrade
@@ -96,22 +96,3 @@ def test_an_app_user_that_is_the_owner_is_granted_nothing(empty_database_url: st
     with psycopg.connect(empty_database_url) as connection:
         acl = connection.execute("SELECT relacl FROM pg_class WHERE oid = 'fcon.tenant'::regclass").fetchone()
     assert acl == (None,)
-
-
-@pytest.mark.parametrize("table", ["record_block", "delivery_answer", "inbox_event"])
-def test_the_app_user_empties_a_day_of_a_table_split_by_day(granted: Connection, table: str):
-    """Retention empties whole days (events-and-readiness, design decision 9; ADR 0039)."""
-    granted.execute(sql.SQL("TRUNCATE {}").format(sql.Identifier("fcon", f"{table}_{NOW:%Y%m%d}")))
-
-    assert granted.execute(sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier("fcon", table))).fetchone() == (0,)
-
-
-@pytest.mark.parametrize("table", ["record_block", "version"])
-def test_the_app_user_cannot_empty_a_whole_table(granted: Connection, table: str):
-    with pytest.raises(errors.InsufficientPrivilege, match=f"permission denied for table {table}"):
-        granted.execute(sql.SQL("TRUNCATE {}").format(sql.Identifier("fcon", table)))
-
-
-def test_the_app_user_cannot_empty_an_audit_month(granted: Connection):
-    with pytest.raises(errors.InsufficientPrivilege, match="permission denied for table audit_2026_11"):
-        granted.execute("TRUNCATE fcon.audit_2026_11")

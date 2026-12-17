@@ -106,7 +106,7 @@ CONNECTION_TEST_REQUEST = Table(
 CONNECTIONS = (CONNECTION_SETTING, CONNECTION_SECRET, CONNECTION_TEST, CONNECTION_TEST_REQUEST)
 
 # Events and readiness (events-and-readiness, design § Tables): the engine's own work, written
-# without an audit record (ADR 0030). The inbox is split by day like record blocks (ADR 0039); an
+# without an audit record (ADR 0030). The inbox is split by day like record blocks (ADR 0023); an
 # event id is taken once per dataset, keyed by it (ADR 0038). A readiness period's close by an
 # operator is audited. An event's claim token is never shown.
 INBOX_EVENT = Table(
