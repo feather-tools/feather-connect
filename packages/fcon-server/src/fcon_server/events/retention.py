@@ -5,7 +5,8 @@ of each table split by day, oldest first:
 
 - **record blocks**: the day is emptied only when no version with a block in it is still needed;
   `why_kept` says what keeps one. A slice whose snapshot base alone keeps its versions is compacted
-  first, so the snapshot no longer reads the day. In the transaction that empties the day, its
+  first, so the snapshot no longer reads the day; a slice with work outstanding is not, as that
+  work may need its state at an earlier commit. In the transaction that empties the day, its
   sealed versions move to expired, each in its own tenant through the store's helper, with its
   audit record (ADR 0022); the version rows stay.
 - **destinations' answers**: emptied once older than the longest `keep-answers` of the routes with
@@ -60,7 +61,9 @@ class StoredVersion:
     names the routes whose delivery of it is not done; `last_delivery_done_at` is when its last
     done delivery ended, None when none is; `keep_records` is its dataset's setting
     in force, None for the product's default; `uncovered_slices` are the slices whose snapshot
-    base is below its commit.
+    base is below its commit, and `busy_slices` those of them with work outstanding (a delivery
+    not done, an open hold, waiting record or set-aside record), which may need the slice's state
+    at a commit a new base would no longer keep.
     """
 
     tenant_id: str
@@ -78,6 +81,7 @@ class StoredVersion:
     waiting_records: int
     is_pinned: bool
     uncovered_slices: list[UUID]
+    busy_slices: list[UUID]
 
     def kept_until(self) -> datetime:
         """When its keep time ends: `keep-records` after its last delivery done, or after its seal when none is."""
@@ -92,7 +96,8 @@ def why_kept(version: StoredVersion, now: datetime) -> str | None:
     lost or expired one is read by nothing. A sealed one is needed while a route has not taken
     it, until its keep time has passed, while a hold, a set-aside record or a waiting record points
     to its records, while a pin of its dataset is at or above its commit, and while the snapshot of
-    one of its slices still reads it. The first that holds is the answer.
+    one of its slices still reads it; a slice with work outstanding is not compacted, so its
+    snapshot keeps reading it. The first that holds is the answer.
     """
     if version.state == "open":
         return "it is still being read"
@@ -105,6 +110,7 @@ def why_kept(version: StoredVersion, now: datetime) -> str | None:
         (version.open_set_aside > 0, "a set-aside record points to its records"),
         (version.waiting_records > 0, "a waiting record points to its records"),
         (version.is_pinned, "a snapshot pin is at or above its commit"),
+        (bool(version.busy_slices), "work outstanding in its slice may need the state before a new snapshot"),
         (bool(version.uncovered_slices), NOT_COVERED),
     )
     return next((why for holds, why in keeps if holds), None)

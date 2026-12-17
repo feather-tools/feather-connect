@@ -254,7 +254,9 @@ days before today. The version and delivery rows are kept (question 3 on issue 3
 
 Decided in the build: no compaction job runs yet, so when a slice's snapshot base is the only
 thing keeping a day, retention builds that slice's new base first, then checks again (a slice that
-cannot be compacted keeps its day and is logged); the stuck-route log line is written by the run
+cannot be compacted keeps its day and is logged; a slice with a delivery not done, or an open
+hold, waiting record or set-aside record of one of its deliveries, is not compacted, as that work
+may need its state before a later commit, so it keeps its day until the work is done); the stuck-route log line is written by the run
 in the first hour of the day (UTC); `fcon data follow` finds a record's delivery through its
 cross-reference once its answers have expired.
 

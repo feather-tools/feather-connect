@@ -277,9 +277,12 @@ _MISSING_SEAL_TASKS = """
 # its routes whose delivery of it is not done (`delivery.ledger.FINAL`), counting a released
 # delivery of its records (which has no version of its own, `delivery.holds.release`), when the last done one
 # ended, the open holds, open or retrying set-aside records and waiting records pointing to its
-# records, whether a pin of its dataset is at or above its commit, and the slices (its own, and
+# records, whether a pin of its dataset is at or above its commit, the slices (its own, and
 # those its records moved from) whose current snapshot base is below its commit, so the snapshot
-# still reads its blocks. `fcon_server.events.retention.why_kept` decides. Params: starts, ends.
+# still reads its blocks, and of those the busy ones: with a delivery not done, or an open hold,
+# waiting record or set-aside record of a delivery, so work outstanding may still need the slice's
+# state at an earlier commit than a new base would keep. `fcon_server.events.retention.why_kept`
+# decides. Params: starts, ends.
 _RETENTION_DAY_VERSIONS = """
     SELECT version.tenant_id, version.id, version.dataset_id, version.partition_id, version.state,
         version.row_version, coalesce(version.sealed_at, version.created_at) AS sealed_at,
@@ -321,15 +324,7 @@ _RETENTION_DAY_VERSIONS = """
             WHERE pin.tenant_id = version.tenant_id AND pin.dataset_id = version.dataset_id
                 AND pin.commit_number >= version.commit_number
         ) AS is_pinned,
-        ARRAY(
-            SELECT slice.id FROM unnest(version.partition_id || version.moved_from_partition_ids) AS slice (id)
-            WHERE NOT EXISTS (
-                SELECT FROM fcon.snapshot_base AS base
-                WHERE base.tenant_id = version.tenant_id AND base.partition_id = slice.id AND base.state = 'current'
-                    AND base.commit_number >= version.commit_number
-            )
-            ORDER BY slice.id
-        ) AS uncovered_slices
+        slices.uncovered_slices, slices.busy_slices
     FROM (
         SELECT DISTINCT block.tenant_id, block.version_id FROM fcon.record_block AS block
         WHERE block.created_at >= %(starts)s AND block.created_at < %(ends)s
@@ -340,6 +335,37 @@ _RETENTION_DAY_VERSIONS = """
         AND code.package_version_id = dataset.package_version_id AND code.entry_id = dataset.id
     LEFT JOIN fcon.operator_setting AS chosen ON chosen.tenant_id = version.tenant_id
         AND chosen.entry_id = version.dataset_id AND chosen.setting = 'keep-records' AND chosen.value IS NOT NULL
+    CROSS JOIN LATERAL (
+        SELECT
+            coalesce(array_agg(slice.id ORDER BY slice.id) FILTER (WHERE NOT slice.is_covered), '{}')
+                AS uncovered_slices,
+            coalesce(array_agg(slice.id ORDER BY slice.id) FILTER (WHERE NOT slice.is_covered AND slice.is_busy), '{}')
+                AS busy_slices
+        FROM (
+            SELECT slice.id,
+                EXISTS (
+                    SELECT FROM fcon.snapshot_base AS base
+                    WHERE base.tenant_id = version.tenant_id AND base.partition_id = slice.id
+                        AND base.state = 'current' AND base.commit_number >= version.commit_number
+                ) AS is_covered,
+                EXISTS (
+                    SELECT FROM fcon.delivery AS outstanding
+                    WHERE outstanding.tenant_id = version.tenant_id AND outstanding.partition_id = slice.id
+                        AND outstanding.state NOT IN ('applied', 'skipped', 'superseded', 'reversed', 'lost')
+                ) OR EXISTS (
+                    SELECT FROM fcon.delivery AS of_slice
+                    LEFT JOIN fcon.hold AS hold ON hold.tenant_id = of_slice.tenant_id
+                        AND hold.delivery_id = of_slice.id AND hold.state = 'waiting'
+                    LEFT JOIN fcon.waiting_record AS waiting ON waiting.tenant_id = of_slice.tenant_id
+                        AND waiting.delivery_id = of_slice.id AND waiting.state = 'waiting'
+                    LEFT JOIN fcon.set_aside_record AS set_aside ON set_aside.tenant_id = of_slice.tenant_id
+                        AND set_aside.delivery_id = of_slice.id AND set_aside.state IN ('open', 'retrying')
+                    WHERE of_slice.tenant_id = version.tenant_id AND of_slice.partition_id = slice.id
+                        AND coalesce(hold.id, waiting.id, set_aside.id) IS NOT NULL
+                ) AS is_busy
+            FROM unnest(version.partition_id || version.moved_from_partition_ids) AS slice (id)
+        ) AS slice
+    ) AS slices
     ORDER BY version.tenant_id, version.id
 """
 

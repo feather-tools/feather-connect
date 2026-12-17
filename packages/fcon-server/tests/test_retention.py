@@ -24,7 +24,7 @@ from psycopg import sql
 from server_kit import Ledger, a_catalog, a_pushed_catalog, an_order
 
 from fcon_server.data import snapshot
-from fcon_server.delivery import holds
+from fcon_server.delivery import holds, starting
 from fcon_server.delivery.holds import Waiting
 from fcon_server.engine.runs import NewRun, add_run
 from fcon_server.engine.tasks import NewTask, add_task
@@ -65,6 +65,12 @@ def past_url(module_database_url: str) -> str:
 @pytest.fixture
 def day() -> datetime:
     """A morning of the test's own, later than every earlier test's: what it writes there is its own."""
+    return FIRST_DAY + timedelta(days=next(_days))
+
+
+@pytest.fixture
+def later_day(day: datetime) -> datetime:
+    """A second morning of the test's own, after `day`."""
     return FIRST_DAY + timedelta(days=next(_days))
 
 
@@ -271,7 +277,7 @@ def test_a_waiting_record_keeps_the_day(shop: Shop, day: datetime):
 def test_a_released_delivery_not_done_keeps_the_day(shop: Shop, day: datetime):
     """A record released (its parent taken, or its hold approved) goes in a delivery of its own, with no version."""
     delivery = shop.delivered()
-    record = {
+    record: dict[str, object] = {
         "route_id": shop.ledger.route_id,
         "delivery_id": delivery,
         "version_id": shop.version(),
@@ -328,6 +334,58 @@ def test_a_version_its_slices_snapshot_cannot_cover_keeps_the_day(shop: Shop, da
     retention_at(shop.url, day + LATER)
 
     assert rows(past_url, "SELECT state FROM fcon.version WHERE id = %s", newer) == [("sealed",)]
+
+
+def first_version(shop: Shop) -> tuple[str, int]:
+    """(state, record blocks) of the dataset's version 1."""
+    return rows(
+        shop.url,
+        "SELECT version.state, (SELECT count(*) FROM fcon.record_block AS block WHERE block.version_id = version.id)"
+        " FROM fcon.version AS version WHERE version.dataset_id = %s AND version.number = 1",
+        shop.ledger.dataset_id,
+    )[0]
+
+
+def test_a_delivery_not_done_in_its_slice_keeps_the_snapshot_from_moving_past_it(
+    shop: Shop, day: datetime, later_day: datetime
+):
+    """The waiting delivery of a later commit may delete a record: it needs the slice's state before it."""
+    shop.delivered()
+    shop.clock.at = later_day
+    shop.ledger.seal(an_order(1001, day=f"{day:%Y-%m-%d}", amount="12.00"))  # the same slice, on a later day
+
+    retention_at(shop.url, day + LATER)
+
+    assert kept(first_version(shop))
+
+
+def test_an_open_set_aside_record_of_a_state_sent_keeps_the_snapshot_from_moving_past_it(
+    shop: Shop, day: datetime, later_day: datetime
+):
+    """A record a starting delivery set aside has no version: it is sent again from the slice's state at its commit."""
+    shop.delivered()
+    shop.clock.at = later_day
+    shop.ledger.apply(shop.ledger.seal(an_order(1002, day=f"{day:%Y-%m-%d}")))
+    shop.ledger.run(lambda tx: starting.start_route(tx, shop.ledger.route_id, "restarted"))
+    shop.ledger.apply(shop.ledger.deliveries()[-1])
+    shop.add(
+        SET_ASIDE_RECORD,
+        {
+            "dataset_id": shop.ledger.dataset_id,
+            "route_id": shop.ledger.route_id,
+            "delivery_id": shop.ledger.deliveries()[-1],
+            "block_number": 0,
+            "row_index": 0,
+            "key": "1001",
+            "reason_kind": "refused",
+            "reason": "unknown product",
+            "state": "open",
+        },
+    )
+
+    retention_at(shop.url, day + LATER)
+
+    assert kept(first_version(shop))
 
 
 def test_a_lost_version_keeps_nothing_and_stays_lost(shop: Shop, day: datetime, past_url: str):
@@ -428,6 +486,7 @@ def test_a_stuck_route_is_logged_in_the_first_hour_of_the_day_only(
 
 
 NOW = datetime(2026, 11, 20, tzinfo=UTC)
+BUSY = new_id()  # a slice with work outstanding
 
 
 def a_version(**changes: Any) -> StoredVersion:
@@ -448,6 +507,7 @@ def a_version(**changes: Any) -> StoredVersion:
         "waiting_records": 0,
         "is_pinned": False,
         "uncovered_slices": [],
+        "busy_slices": [],
     }
     return StoredVersion(**(values | changes))
 
@@ -467,6 +527,10 @@ def a_version(**changes: Any) -> StoredVersion:
         ({"waiting_records": 1}, "a waiting record points to its records"),
         ({"is_pinned": True}, "a snapshot pin is at or above its commit"),
         ({"uncovered_slices": [new_id()]}, "the snapshot still reads it"),
+        (
+            {"uncovered_slices": [BUSY], "busy_slices": [BUSY]},
+            "work outstanding in its slice may need the state before a new snapshot",
+        ),
     ],
     ids=lambda value: str(value)[:40],
 )
