@@ -122,7 +122,8 @@ def _fetched(dataset: Dataset, keys: Sequence[str], batch_size: int, ctx: HostCo
             yield _Answer()
             continue
         answer.records = _asked_for(dataset, batch, answer.records, ctx)
-        answer.deleted_keys = [key for key in answer.deleted_keys if key in batch]  # another batch's key is not this one's
+        # A delete of a key another batch asked about is not this batch's answer.
+        answer.deleted_keys = [key for key in answer.deleted_keys if key in batch]
         answer.answered = _answered(dataset, batch, answer)
         yield answer
 

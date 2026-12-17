@@ -906,7 +906,9 @@ def test_a_read_whose_seal_task_is_claimed_again_during_the_clean_up_is_left_to_
             "UPDATE fcon.task SET state = 'claimed' WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
             {"tenant_id": shop.tenant.tenant_id, "id": returned.id},
         )
-        cleaning = threading.Thread(target=_clean_up_orphans, args=(shop.store, shop.tenant, _partition(shop, returned)))
+        cleaning = threading.Thread(
+            target=_clean_up_orphans, args=(shop.store, shop.tenant, _partition(shop, returned))
+        )
         cleaning.start()
         cleaning.join(timeout=2)  # long enough for a clean-up that does not wait to end
     cleaning.join()
