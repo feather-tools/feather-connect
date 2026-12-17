@@ -29,7 +29,7 @@ from fcon_server.events.inbox import Event, pushed_dataset, store_events
 from fcon_server.events.readiness import check_readiness
 from fcon_server.events.readiness_facts import FlowFacts, WaitingFlow, read_facts
 from fcon_server.store.clock import FixedClock
-from fcon_server.store.context import Context
+from fcon_server.store.context import Context, bound
 from fcon_server.store.ids import new_id
 from fcon_server.store.tables import CATALOG_DEFINITION, CATALOG_ENTRY, OPERATOR_SETTING, PACKAGE_VERSION
 from fcon_server.store.transaction import ConnectionSource, Store, Transaction
@@ -728,3 +728,33 @@ def test_events_stored_more_than_a_week_ago_give_no_period(shop: Shop, check: Ca
     check()
 
     assert shop.periods() == []
+
+
+class TenantsLogged(logging.Handler):
+    """Keeps the tenant bound when each line is logged, as the log formatter writes it."""
+
+    def __init__(self) -> None:
+        super().__init__(logging.INFO)
+        self.tenants: list[str | None] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        context = bound()
+        self.tenants.append(None if context is None else context.tenant_id)
+
+
+def test_a_firing_is_logged_with_its_flows_tenant(
+    shop: Shop, check: Callable[[], None], caplog: pytest.LogCaptureFixture
+):
+    report_waiting_for_orders(shop)
+    shop.switch_on()
+    shop.read("orders", an_order(1001))
+    logged = TenantsLogged()
+    logger = logging.getLogger("fcon.readiness")
+    logger.addHandler(logged)
+    try:
+        with caplog.at_level(logging.INFO, logger="fcon.readiness"):
+            check()
+    finally:
+        logger.removeHandler(logged)
+
+    assert logged.tenants == [shop.tenant.tenant_id]

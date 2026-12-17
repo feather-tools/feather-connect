@@ -33,7 +33,7 @@ from fcon_server.events.readiness_rules import (
     is_read_through,
     waiting_text,
 )
-from fcon_server.store.context import Context
+from fcon_server.store.context import Context, bind
 from fcon_server.store.tables import READINESS_PERIOD
 from fcon_server.store.transaction import Store, Transaction
 
@@ -49,8 +49,8 @@ def check_readiness(
 ) -> None:
     """Checks every tenant's flows that wait for their data, in the leader's `term`, and fires each ready period.
 
-    The scan runs in `scheduler`, each flow in it with the flow's tenant. A flow that fails in any
-    way is logged and left for the next tick; `should_stop` is asked before each. Raises
+    The scan runs in `scheduler`, each flow in it with the flow's tenant, bound for the log. A flow
+    that fails in any way is logged and left for the next tick; `should_stop` is asked before each. Raises
     `LostLeadershipError` once another server leads: nothing more is written.
     """
     with store.transaction(scheduler) as tx:
@@ -59,14 +59,15 @@ def check_readiness(
         if should_stop():
             return
         context = replace(scheduler, tenant_id=flow.tenant_id)
-        try:
-            _check_flow(store, context, term, flow)
-        except LostLeadershipError:
-            raise
-        except Exception:
-            logger.exception(
-                "tenant %s: flow %s: readiness not checked, tried again next tick", flow.tenant_id, flow.name
-            )
+        with bind(context):
+            try:
+                _check_flow(store, context, term, flow)
+            except LostLeadershipError:
+                raise
+            except Exception:
+                logger.exception(
+                    "tenant %s: flow %s: readiness not checked, tried again next tick", flow.tenant_id, flow.name
+                )
 
 
 def _check_flow(store: Store, context: Context, term: int, flow: WaitingFlow) -> None:
