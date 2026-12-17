@@ -270,7 +270,7 @@ def store_events(tx: Transaction, dataset: PushedDataset, events: Sequence[Event
     if repeats:
         ids, counts = list(repeats), list(repeats.values())
         tx.execute(_COUNT_REPEATS, {"dataset_id": dataset.id, "event_ids": ids, "repeats": counts, **stamp})
-    _ensure_seal_tasks(tx, dataset, sorted({partitions[values_key(each.values)] for each in taken}))
+    ensure_seal_tasks(tx, dataset, sorted({partitions[values_key(each.values)] for each in taken}))
     counts = StoredCounts(taken=len(taken), repeated=sum(repeats.values()))
     logger.info("events of dataset %s: %d taken, %d repeated", dataset.id, counts.taken, counts.repeated)
     return counts
@@ -386,10 +386,14 @@ class _Id:
     id: UUID
 
 
-def _ensure_seal_tasks(tx: Transaction, dataset: PushedDataset, partition_ids: Sequence[UUID]) -> None:
+def ensure_seal_tasks(
+    tx: Transaction, dataset: PushedDataset, partition_ids: Sequence[UUID], delay: timedelta = SEAL_EVERY
+) -> None:
     """Makes sure each slice has its hosted seal task, of the first flow by name switched on; none when no flow is on.
 
-    A switched-off flow's events wait: the sweeper adds their tasks once it is on again (issue 42 round 3).
+    A task added starts `delay` after the database's clock. Called when events are stored, by an
+    event seal leaving events waiting, and by the sweeper. A switched-off flow's events wait: the
+    sweeper adds their tasks once it is on again (issue 42 round 3).
     """
     flow = next(
         (each for each in tx.fetch_all(_Flow, _FLOWS, {"dataset": dataset.name}) if each.setting("on") == "on"), None
@@ -405,7 +409,7 @@ def _ensure_seal_tasks(tx: Transaction, dataset: PushedDataset, partition_ids: S
             run_id=run_id,
             partition_id=partition_id,
             is_hosted=True,
-            delay=SEAL_EVERY,
+            delay=delay,
         )
         task_id = add_seal_task(tx, task)
         params = {"id": task_id, "partition_id": partition_id, "seal_at": SEAL_AT, "now": tx.now(), "engine": ENGINE}

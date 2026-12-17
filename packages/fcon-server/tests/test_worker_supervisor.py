@@ -21,6 +21,7 @@ from fcon_server.data.partitions import ensure_partition, parse_scheme
 from fcon_server.engine.errors import LeaseLostError
 from fcon_server.engine.runs import NewRun, add_run, start_run
 from fcon_server.engine.tasks import NewTask, add_task
+from fcon_server.events.inbox import Event, pushed_dataset, store_events
 from fcon_server.store.clock import SystemClock
 from fcon_server.store.context import Context
 from fcon_server.store.errors import StoreError
@@ -85,6 +86,15 @@ class Stuck(MemoryDestination):
 
 stuck = fc.Dataset("stuck", source=MemorySource([{"id": 1}], key="id"), key="id", change=fc.Full())
 stuck_flow = fc.Flow("stuck-copy", stuck, to=[Stuck("stuck-copy-destination")])
+
+
+class Shop(fc.Source):
+    # The shop, pushing its orders as events.
+    pass
+
+
+pushed = fc.Dataset("pushed", source=Shop(), key="id", change=fc.Events())
+pushed_flow = fc.Flow("pushed-copy", pushed, to=[MemoryDestination("pushed-copy-destination")])
 """
 
 
@@ -565,3 +575,24 @@ def test_a_worker_asked_to_stop_mid_read_lets_the_read_end_and_claims_no_more(
     assert not worker.is_alive()
     assert (task_state(store, tenant, first), task_state(store, tenant, second)) == ("done", "queued")
     assert listed(store, tenant) == ()
+
+
+def test_a_worker_seals_a_pushed_slices_events_in_a_host_of_its_version(
+    store: Store,
+    tenant: Context,
+    record_package: Callable[[str], HostedCode],
+    set_setting: Callable[[Context, UUID, str, str], None],
+):
+    code = record_package(DATASETS)
+    package = code.hosted.package
+    with store.transaction(tenant) as tx:
+        flow = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.pushed-copy"})
+    assert flow is not None
+    set_setting(tenant, flow.id, "on", "on")
+    with store.transaction(tenant) as tx:
+        store_events(tx, pushed_dataset(tx, f"{package}.pushed"), [Event("evt-1", record={"id": 1})])
+        seal = tx.fetch_one(Id, "SELECT id FROM fcon.task WHERE tenant_id = %(tenant_id)s AND kind = 'seal'")
+    assert seal is not None
+
+    with worker_running(store, tenant, code):
+        assert wait_for(lambda: task_state(store, tenant, seal.id) == "done")

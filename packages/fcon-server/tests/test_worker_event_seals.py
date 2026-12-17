@@ -1,0 +1,565 @@
+"""A hosted seal task of a pushed slice, run by a worker (events-and-readiness, design decisions 3 and 4).
+
+The task claims its slice's waiting events, hands the host the full events' records or the keys to
+fetch, seals what came back, and marks the events: done with their version, back to waiting with
+a growing wait when their fetch failed, or set aside after the dataset's fetch tries. A record's
+newest event is kept (the owner's choice A, 17-Dec-2026): an older one is never sealed. The
+package's code runs in a real host; its fetch reads the shop's records from a file the test owns.
+"""
+
+import json
+import logging
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import cast
+from uuid import UUID
+
+import psycopg
+import pytest
+
+from fcon_server.data.blocks import decode_records
+from fcon_server.data.reading import Read, start_read
+from fcon_server.engine.claims import ClaimedTask, claim
+from fcon_server.engine.errors import LeaseLostError
+from fcon_server.engine.settings import default_settings
+from fcon_server.events.claims import claim_events, still_held
+from fcon_server.events.inbox import Event, pushed_dataset, store_events
+from fcon_server.hosting.session import ReadEnding
+from fcon_server.store.context import Context
+from fcon_server.store.errors import StoreError
+from fcon_server.store.ids import new_id
+from fcon_server.store.transaction import Store, Transaction
+from fcon_server.worker.definitions import dataset_of, partition_of
+from fcon_server.worker.event_seals import run_event_seal
+from fcon_server.worker.hosts import Host, HostedCode, start_host
+from fcon_server.worker.reads import RunningTask
+
+pytestmark = [pytest.mark.database, pytest.mark.usefixtures("empty_queue")]
+
+SEAL_TIME_LIMIT_S = 60.0
+TEN = datetime(2026, 10, 18, 10, 0, tzinfo=UTC)
+TEN_FIVE = datetime(2026, 10, 18, 10, 5, tzinfo=UTC)
+
+CODE = """
+import json
+import os
+import pathlib
+
+import fcon_sdk as fc
+from fcon_sdk.testing import MemoryDestination
+
+HERE = pathlib.Path(__file__).parent
+
+
+class Shop(fc.Source):
+    # The shop, pushing its orders as events: nothing is read from it.
+    pass
+
+
+class ShopSystem(fc.Source):
+    # The shop's system: an order as it is now, from shop.json; down without it; a process exit with the marker crash.
+
+    def fetch(self, ctx, keys):
+        if (HERE / "crash").exists():
+            os._exit(70)
+        if not (HERE / "shop.json").exists():
+            raise ConnectionError("the shop's system is down")
+        held = json.loads((HERE / "shop.json").read_text())
+        yield fc.Block([held[key] for key in keys if key in held],
+                       deletes=[fc.Deleted(key) for key in keys if key not in held], last=True)
+
+
+orders = fc.Dataset("orders", source=Shop(), key="order_id", change=fc.Events())
+orders_flow = fc.Flow("orders-copy", orders, to=[MemoryDestination("orders-copy-destination")])
+fetched = fc.Dataset("fetched", source=ShopSystem(), key="order_id", change=fc.Events())
+fetched_flow = fc.Flow("fetched-copy", fetched, to=[MemoryDestination("fetched-copy-destination")])
+"""
+
+
+@dataclass(frozen=True)
+class Id:
+    id: UUID
+
+
+_ENTRY = "SELECT id FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND name = %(name)s"
+
+
+@dataclass
+class Shop:
+    """The recorded package, its host, and what the test does to it."""
+
+    store: Store
+    tenant: Context
+    code: HostedCode
+    host: Host
+    set_setting: Callable[[Context, UUID, str, str], None]
+    database_url: str
+
+    @property
+    def package(self) -> str:
+        return self.code.hosted.package
+
+    def entry(self, name: str) -> UUID:
+        with self.store.transaction(self.tenant) as tx:
+            found = tx.fetch_one(Id, _ENTRY, {"name": f"{self.package}.{name}"})
+        assert found is not None
+        return found.id
+
+    def holds(self, records: dict[str, dict[str, object]] | None) -> None:
+        """The shop's system holds these records, by key; None puts it down."""
+        path = self.code.source / self.code.module / "shop.json"
+        if records is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_text(json.dumps(records), encoding="utf-8")
+
+    def crashes(self) -> None:
+        (self.code.source / self.code.module / "crash").touch()
+
+    def push(self, dataset: str, *events: Event) -> None:
+        """Stores the events, its flow switched on, and makes its seal task ready to claim at once."""
+        with self.store.transaction(self.tenant) as tx:
+            store_events(tx, pushed_dataset(tx, f"{self.package}.{dataset}"), list(events))
+        self.ready_now()
+
+    def ready_now(self) -> None:
+        """Every queued task and waiting event of the tenant may be claimed now."""
+        with psycopg.connect(self.database_url) as connection:
+            params = {"tenant_id": self.tenant.tenant_id}
+            connection.execute(
+                "UPDATE fcon.task SET not_before = now() - interval '1 minute'"
+                " WHERE tenant_id = %(tenant_id)s AND state = 'queued'",
+                params,
+            )
+            connection.execute(
+                "UPDATE fcon.inbox_event SET not_before = NULL, claim_expires_at = now() - interval '1 minute'"
+                " WHERE tenant_id = %(tenant_id)s AND state = 'waiting'",
+                params,
+            )
+
+    def claimed(self) -> ClaimedTask:
+        with self.store.transaction(self.tenant) as tx:
+            found = claim(tx, default_settings(), hosted=[(self.package, "1.0")], kinds=["seal"])
+        assert found is not None
+        assert found.is_hosted
+        return found
+
+    def sealed(self, claimed: ClaimedTask | None = None) -> ClaimedTask:
+        """Runs the next seal task, or the one given; gives it."""
+        task = claimed or self.claimed()
+        run_event_seal(
+            self.store, self.tenant, RunningTask(task, default_settings()), self.host, self.code, SEAL_TIME_LIMIT_S
+        )
+        return task
+
+    def push_and_seal(self, dataset: str, *events: Event) -> ClaimedTask:
+        self.push(dataset, *events)
+        return self.sealed()
+
+
+@pytest.fixture
+def shop(
+    store: Store,
+    tenant: Context,
+    record_package: Callable[[str], HostedCode],
+    set_setting: Callable[[Context, UUID, str, str], None],
+    database_url: str,
+) -> Iterator[Shop]:
+    """The package recorded, its two flows switched on, a host of it running."""
+    code = record_package(CODE)
+    host = start_host(code)
+    shop = Shop(store, tenant, code, host, set_setting, database_url)
+    for flow in ("orders-copy", "fetched-copy"):
+        set_setting(tenant, shop.entry(flow), "on", "on")
+    yield shop
+    host.close()
+
+
+def an_order(event_id: str, status: str, **marks: object) -> Event:
+    return Event(event_id, record={"order_id": 1001, "status": status}, **marks)  # type: ignore[arg-type]
+
+
+@dataclass(frozen=True)
+class EventRow:
+    event_id: str
+    state: str
+    tries: int
+    is_older_than_kept: bool
+    has_version: bool
+
+
+_EVENTS = """
+    SELECT event_id, state, tries, is_older_than_kept, version_id IS NOT NULL AS has_version FROM fcon.inbox_event
+    WHERE tenant_id = %(tenant_id)s AND dataset_id = %(dataset_id)s ORDER BY event_id
+"""
+
+
+def events(shop: Shop, dataset: str = "orders") -> list[EventRow]:
+    with shop.store.transaction(shop.tenant) as tx:
+        return tx.fetch_all(EventRow, _EVENTS, {"dataset_id": shop.entry(dataset)})
+
+
+@dataclass(frozen=True)
+class Data:
+    data: bytes
+
+
+_SEALED_RECORDS = """
+    SELECT block.data FROM fcon.record_block AS block
+    JOIN fcon.version AS version ON version.tenant_id = block.tenant_id AND version.id = block.version_id
+    WHERE block.tenant_id = %(tenant_id)s AND version.tenant_id = %(tenant_id)s AND version.dataset_id = %(dataset_id)s
+        AND version.state = 'sealed' AND block.kind = 'records'
+    ORDER BY version.commit_number, block.number
+"""
+
+
+def sealed_records(shop: Shop, dataset: str = "orders") -> list[tuple[object, bool]]:
+    """Each record sealed, in commit order: its status, or whether it is a delete."""
+    with shop.store.transaction(shop.tenant) as tx:
+        blocks = tx.fetch_all(Data, _SEALED_RECORDS, {"dataset_id": shop.entry(dataset)})
+    return [(each.fields.get("status"), each.is_deleted) for block in blocks for each in decode_records(block.data)]
+
+
+@dataclass(frozen=True)
+class State:
+    state: str
+
+
+def task_state(shop: Shop, task_id: UUID) -> str:
+    with shop.store.transaction(shop.tenant) as tx:
+        found = tx.fetch_one(
+            State, "SELECT state FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s", {"id": task_id}
+        )
+    assert found is not None
+    return found.state
+
+
+def open_seal_tasks(shop: Shop) -> int:
+    with shop.store.transaction(shop.tenant) as tx:
+        found = tx.fetch_all(
+            State,
+            "SELECT state FROM fcon.task WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND state = 'queued'",
+        )
+    return len(found)
+
+
+# -- full events ------------------------------------------------------------------------------------------
+
+
+def test_a_full_event_is_sealed_into_a_version(shop: Shop):
+    shop.push_and_seal("orders", an_order("evt-1", "paid"))
+
+    assert sealed_records(shop) == [("paid", False)]
+
+
+def test_a_sealed_event_is_done_with_its_version(shop: Shop):
+    shop.push_and_seal("orders", an_order("evt-1", "paid"))
+
+    assert events(shop) == [EventRow("evt-1", "done", 0, False, True)]
+
+
+def test_the_seal_task_ends_done(shop: Shop):
+    task = shop.push_and_seal("orders", an_order("evt-1", "paid"))
+
+    assert task_state(shop, task.id) == "done"
+
+
+def test_a_deleted_record_is_sealed_as_a_delete(shop: Shop):
+    shop.push_and_seal("orders", an_order("evt-1", "paid"))
+
+    shop.push_and_seal("orders", Event("evt-2", record={"order_id": 1001}, is_deleted=True))
+
+    assert sealed_records(shop) == [("paid", False), (None, True)]
+
+
+def test_a_seal_with_no_event_to_claim_ends_done(shop: Shop):
+    shop.push("orders", an_order("evt-1", "paid"))
+    task = shop.claimed()
+    with shop.store.transaction(shop.tenant) as tx:
+        claim_events(tx, _partition(shop, task), new_id(), timedelta(minutes=5))  # another seal holds them
+
+    shop.sealed(task)
+
+    assert task_state(shop, task.id) == "done"
+
+
+def _partition(shop: Shop, task: ClaimedTask) -> UUID:
+    assert task.partition_id is not None
+    return task.partition_id
+
+
+# -- a record's newest event kept (the owner's choice A) ---------------------------------------------------
+
+
+def test_a_keys_newest_event_counts_whatever_order_it_came_in(shop: Shop):
+    shop.push_and_seal("orders", an_order("evt-1", "shipped", sequence=2), an_order("evt-2", "paid", sequence=1))
+
+    assert sealed_records(shop) == [("shipped", False)]
+
+
+def test_an_older_event_arriving_in_a_later_batch_is_never_sealed(shop: Shop):
+    shop.push_and_seal("orders", an_order("evt-1", "25.00", time=TEN_FIVE))
+
+    shop.push_and_seal("orders", an_order("evt-2", "20.00", time=TEN))
+
+    assert sealed_records(shop) == [("25.00", False)]
+
+
+def test_an_older_event_is_done_counted_older_than_the_one_kept(shop: Shop):
+    shop.push_and_seal("orders", an_order("evt-1", "shipped", sequence=2))
+
+    shop.push_and_seal("orders", an_order("evt-2", "paid", sequence=1))
+
+    assert events(shop)[1] == EventRow("evt-2", "done", 0, True, False)
+
+
+def test_an_event_equal_to_the_one_kept_is_older(shop: Shop):
+    shop.push_and_seal("orders", an_order("evt-1", "shipped", sequence=2))
+
+    shop.push_and_seal("orders", an_order("evt-2", "paid", sequence=2))
+
+    assert sealed_records(shop) == [("shipped", False)]
+
+
+def test_an_event_without_marks_is_never_older(shop: Shop):
+    shop.push_and_seal("orders", an_order("evt-1", "shipped", sequence=2))
+
+    shop.push_and_seal("orders", an_order("evt-2", "paid"))
+
+    assert sealed_records(shop) == [("shipped", False), ("paid", False)]
+
+
+def test_an_event_with_unchanged_content_still_moves_the_mark(shop: Shop):
+    shop.push_and_seal("orders", an_order("evt-1", "paid", sequence=1))
+    shop.push_and_seal("orders", an_order("evt-2", "paid", sequence=3))  # no change: no version
+
+    shop.push_and_seal("orders", an_order("evt-3", "shipped", sequence=2))
+
+    assert sealed_records(shop) == [("paid", False)]
+
+
+def test_trigger_events_keep_no_mark(shop: Shop):
+    shop.holds({"1001": {"order_id": 1001, "status": "paid"}})
+    shop.push_and_seal("fetched", Event("evt-1", key="1001", sequence=5))
+    shop.holds({"1001": {"order_id": 1001, "status": "shipped"}})
+
+    shop.push_and_seal("fetched", Event("evt-2", key="1001", sequence=1))
+
+    assert sealed_records(shop, "fetched") == [("paid", False), ("shipped", False)]
+
+
+# -- trigger events ------------------------------------------------------------------------------------------
+
+
+def test_a_trigger_event_seals_the_record_fetched(shop: Shop):
+    shop.holds({"1001": {"order_id": 1001, "status": "paid"}})
+
+    shop.push_and_seal("fetched", Event("evt-1", key="1001"))
+
+    assert sealed_records(shop, "fetched") == [("paid", False)]
+
+
+def test_a_key_the_shop_no_longer_has_is_deleted(shop: Shop):
+    shop.holds({"1001": {"order_id": 1001, "status": "paid"}})
+    shop.push_and_seal("fetched", Event("evt-1", key="1001"))
+    shop.holds({})
+
+    shop.push_and_seal("fetched", Event("evt-2", key="1001"))
+
+    assert sealed_records(shop, "fetched") == [("paid", False), (None, True)]
+
+
+def test_an_event_whose_fetch_failed_waits_tried_once(shop: Shop):
+    shop.holds(None)
+
+    shop.push_and_seal("fetched", Event("evt-1", key="1001"))
+
+    assert events(shop, "fetched") == [EventRow("evt-1", "waiting", 1, False, False)]
+
+
+@dataclass(frozen=True)
+class Wait:
+    wait: timedelta
+
+
+def test_a_failed_fetch_waits_longer_each_try(shop: Shop):
+    shop.holds(None)
+    shop.push_and_seal("fetched", Event("evt-1", key="1001"))
+    shop.ready_now()
+
+    shop.sealed()
+
+    with shop.store.transaction(shop.tenant) as tx:
+        found = tx.fetch_one(
+            Wait,
+            "SELECT not_before - statement_timestamp() AS wait FROM fcon.inbox_event WHERE tenant_id = %(tenant_id)s",
+        )
+    assert found is not None
+    assert timedelta(seconds=50) < found.wait <= timedelta(seconds=60)
+
+
+def test_a_seal_leaving_events_waiting_adds_the_slices_next_seal_task(shop: Shop):
+    shop.holds(None)
+
+    shop.push_and_seal("fetched", Event("evt-1", key="1001"))
+
+    assert open_seal_tasks(shop) == 1
+
+
+@dataclass(frozen=True)
+class SetAside:
+    key: str
+    reason_kind: str
+
+
+def test_an_event_is_set_aside_as_fetch_failed_after_the_datasets_fetch_tries(shop: Shop):
+    shop.set_setting(shop.tenant, shop.entry("fetched"), "fetch-tries", "1")
+    shop.holds(None)
+
+    shop.push_and_seal("fetched", Event("evt-1", key="1001"))
+
+    with shop.store.transaction(shop.tenant) as tx:
+        set_aside = tx.fetch_all(
+            SetAside,
+            "SELECT key, reason_kind FROM fcon.set_aside_record WHERE tenant_id = %(tenant_id)s",
+        )
+    assert (events(shop, "fetched")[0].state, set_aside) == ("set_aside", [SetAside("1001", "fetch_failed")])
+
+
+# -- claims, crashes and tenants ----------------------------------------------------------------------------
+
+
+def test_a_lost_claim_of_its_events_rolls_the_seal_back(shop: Shop, monkeypatch: pytest.MonkeyPatch):
+    shop.push("orders", an_order("evt-1", "paid"))
+    task = shop.claimed()
+
+    def taken_meanwhile(tx: Transaction, partition_id: UUID, token: UUID, count: int) -> bool:
+        """Another seal took the events once their claim expired, just before this one seals."""
+        with psycopg.connect(shop.database_url) as connection:
+            connection.execute(
+                "UPDATE fcon.inbox_event SET event_claim_token = gen_random_uuid() WHERE tenant_id = %(tenant_id)s",
+                {"tenant_id": shop.tenant.tenant_id},
+            )
+        return still_held(tx, partition_id, token, count)
+
+    monkeypatch.setattr("fcon_server.worker.event_seals.still_held", taken_meanwhile)
+
+    with pytest.raises(LeaseLostError):
+        shop.sealed(task)
+
+    assert (task_state(shop, task.id), sealed_records(shop), events(shop)[0].state) == ("claimed", [], "waiting")
+
+
+@dataclass(frozen=True)
+class VersionState:
+    state: str
+
+
+_VERSIONS = """
+    SELECT state FROM fcon.version WHERE tenant_id = %(tenant_id)s AND dataset_id = %(dataset_id)s
+    ORDER BY created_at, id
+"""
+
+
+def version_states(shop: Shop, dataset: str) -> list[str]:
+    with shop.store.transaction(shop.tenant) as tx:
+        return [row.state for row in tx.fetch_all(VersionState, _VERSIONS, {"dataset_id": shop.entry(dataset)})]
+
+
+def test_a_host_crashing_mid_fetch_leaves_its_events_waiting_and_the_task_tried_again(shop: Shop):
+    shop.crashes()
+    shop.push("fetched", Event("evt-1", key="1001"))
+
+    task = shop.sealed()
+
+    assert (task_state(shop, task.id), events(shop, "fetched")[0].state) == ("queued", "waiting")
+
+
+def test_a_reclaimed_task_cleans_up_its_earlier_read_and_takes_its_events_again(shop: Shop):
+    shop.holds({"1001": {"order_id": 1001, "status": "paid"}})
+    shop.push("fetched", Event("evt-1", key="1001"))
+    task = shop.claimed()
+    with shop.store.transaction(shop.tenant) as tx:
+        partition = partition_of(tx, task)
+        claim_events(tx, _partition(shop, task), new_id(), timedelta(minutes=5))  # its worker died mid-fetch
+    dataset = dataset_of(partition.dataset_id, partition.definition, partition.package_version_id)
+    read = start_read(shop.store, shop.tenant, dataset, read_id=task.id)
+    read.add_block([{"order_id": 1001, "status": "half"}])
+    shop.ready_now()  # their claim has expired
+
+    shop.sealed(task)
+
+    assert (version_states(shop, "fetched"), sealed_records(shop, "fetched")) == (
+        ["cleaned_up", "sealed"],
+        [("paid", False)],
+    )
+
+
+def test_two_seals_of_a_slice_never_claim_the_same_event(shop: Shop):
+    shop.push("orders", an_order("evt-1", "paid"), Event("evt-2", record={"order_id": 1002, "status": "paid"}))
+    task = shop.claimed()
+    partition_id = _partition(shop, task)
+
+    with shop.store.transaction(shop.tenant) as first, shop.store.transaction(shop.tenant) as second:
+        taken_first = claim_events(first, partition_id, new_id(), timedelta(minutes=5))
+        taken_second = claim_events(second, partition_id, new_id(), timedelta(minutes=5))
+
+    assert not {each.id for each in taken_first} & {each.id for each in taken_second}
+
+
+def test_another_tenants_seal_never_claims_a_tenants_events(shop: Shop, new_tenant: Callable[[], Context]):
+    shop.push("orders", an_order("evt-1", "paid"))
+    task = shop.claimed()
+
+    with shop.store.transaction(new_tenant()) as tx:
+        taken = claim_events(tx, _partition(shop, task), new_id(), timedelta(minutes=5))
+
+    assert taken == []
+
+
+def test_no_log_line_holds_a_key_or_a_record(shop: Shop, caplog: pytest.LogCaptureFixture):
+    caplog.set_level(logging.DEBUG)
+    shop.holds(None)
+
+    shop.push_and_seal("fetched", Event("evt-1", key="98765"))
+    shop.push_and_seal("orders", Event("evt-2", record={"order_id": 98766, "status": "secret-status"}))
+
+    assert ("98765" not in caplog.text, "98766" not in caplog.text, "secret-status" not in caplog.text) == (
+        True,
+        True,
+        True,
+    )
+
+
+def test_a_seal_leaving_no_event_waiting_adds_no_seal_task(shop: Shop):
+    shop.push_and_seal("orders", an_order("evt-1", "paid"))
+
+    assert open_seal_tasks(shop) == 0
+
+
+def test_a_seal_whose_lease_is_lost_writes_nothing(shop: Shop, force_task: Callable[..., None]):
+    shop.push("orders", an_order("evt-1", "paid"))
+    task = shop.claimed()
+    force_task(shop.tenant, task.id, claim_token=new_id())  # another worker claimed it since
+
+    shop.sealed(task)
+
+    assert (sealed_records(shop), events(shop)[0].state) == ([], "waiting")
+
+
+def test_an_error_talking_to_the_host_stops_it_and_cleans_up_the_read(shop: Shop, monkeypatch: pytest.MonkeyPatch):
+    shop.push("orders", an_order("evt-1", "paid"))
+    task = shop.claimed()
+
+    def failing(*args: object) -> ReadEnding:
+        read = cast(Read, args[3])
+        read.add_block([{"order_id": 1001, "status": "half"}])
+        raise StoreError("the database went away")
+
+    monkeypatch.setattr("fcon_server.hosting.session.run_read", failing)
+
+    with pytest.raises(StoreError):
+        shop.sealed(task)
+
+    assert (shop.host.process.stopped_for, version_states(shop, "orders")) == ("protocol", ["cleaned_up"])

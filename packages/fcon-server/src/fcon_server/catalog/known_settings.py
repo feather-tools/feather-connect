@@ -10,7 +10,7 @@ Adding a setting is one line in `SETTINGS`; no migration.
 
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import StrEnum
 from functools import cache
 from zoneinfo import available_timezones
@@ -61,6 +61,14 @@ class ValueType:
 
 
 _LENGTH = re.compile(r"(\d{1,9})([smhd])")
+
+
+_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}  # a length of time's unit, in seconds
+
+
+def length_of(text: str) -> timedelta:
+    """The length of time a canonical `Length` value spells, such as `30s`."""
+    return timedelta(seconds=int(text[:-1]) * _SECONDS[text[-1]])
 
 
 @dataclass(frozen=True, kw_only=True)

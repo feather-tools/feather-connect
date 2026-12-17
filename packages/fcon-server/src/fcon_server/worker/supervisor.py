@@ -6,7 +6,8 @@ at once, and runs each on a thread of its own, its lease renewed (`renewal.py`).
 tasks run no package code, so any worker claims them and runs them here, against the store alone
 (`plans.py`, `seals.py`; engine-tasks, decision 1). A read or deliver task, only of a package
 version the worker hosts, runs in a host of its version taken from the worker's pool (`pool.py`),
-its read written by `reads.py`, its delivery sent by `deliveries.py`. Each kind is run by its entry in `_SUPERVISED` or `_HOSTED`, and the
+its read written by `reads.py`, its delivery sent by `deliveries.py`; a hosted seal task, of a
+pushed slice, likewise, its events sealed by `event_seals.py`. Each kind is run by its entry in `_SUPERVISED` or `_HOSTED`, and the
 worker claims the kinds those name. Before a task, it claims a connection's test asked for on a
 page, for a version it hosts, and runs it on a thread of its own (`connection_tests.py`). Once stopped, it lets the tasks it is running end, stops its
 hosts, and marks its row stopped.
@@ -27,6 +28,7 @@ from fcon_server.store.errors import StoreError
 from fcon_server.store.transaction import Store
 from fcon_server.worker.connection_tests import claim_test, run_test_request
 from fcon_server.worker.deliveries import run_deliver
+from fcon_server.worker.event_seals import run_event_seal
 from fcon_server.worker.heartbeats import Hosted, beat, start_worker, stop_worker
 from fcon_server.worker.hosts import Host, HostedCode, stopped_past
 from fcon_server.worker.plans import run_plan
@@ -115,6 +117,18 @@ _HOSTED: Mapping[str, _HostedKind] = {
     ),
 }
 CLAIMED_KINDS = (*_SUPERVISED, *_HOSTED)  # the kinds a worker claims
+# A hosted seal task, of a pushed slice, runs in its package's host (events-and-readiness, decision 3).
+_EVENT_SEAL = _HostedKind(
+    lambda store, context, task, host, code, settings: run_event_seal(
+        store, context, task, host, code, settings.seal_time_limit_s
+    ),
+    lambda settings: settings.seal_time_limit_s,
+)
+
+
+def _hosted_kind(claimed: ClaimedTask) -> _HostedKind:
+    """How the claimed task runs in a host: a hosted seal as an event seal, any other by its kind."""
+    return _EVENT_SEAL if claimed.is_hosted else _HOSTED[claimed.kind]
 
 
 def _run_task(store: Store, context: Context, claimed: ClaimedTask, hosts: HostPool, settings: WorkerSettings) -> None:
@@ -124,7 +138,7 @@ def _run_task(store: Store, context: Context, claimed: ClaimedTask, hosts: HostP
     sweeper returns it.
     """
     task_context = replace(context, tenant_id=claimed.tenant_id)
-    supervised = _SUPERVISED.get(claimed.kind)
+    supervised = None if claimed.is_hosted else _SUPERVISED.get(claimed.kind)
     if supervised is not None:
         _run_supervised(store, task_context, claimed, supervised, settings)
     else:
@@ -154,7 +168,7 @@ def _run_hosted(
     host is stopped and nothing more is written; the sweeper returns it. Past its kind's time
     limit its host is stopped, and the task tried again.
     """
-    kind = _HOSTED[claimed.kind]
+    kind = _hosted_kind(claimed)
     hosted = Hosted(package_of(store, context, claimed), claimed.package_version)
     host = hosts.take(claimed.tenant_id, hosted)  # gives its slot back itself when a host fails to start
     try:
