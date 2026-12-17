@@ -14,8 +14,9 @@ The seal task of a pushed slice seals its waiting events, in order:
    each sealed key's mark moved, the task ended done, and the slice's next seal task added while
    events of it wait.
 
-A read that does not end done ends as a read task's does (`reads.end_read`): its events stay
-claimed until their claim expires, then the next seal takes them. Log lines name counts, the task
+A read that does not end done is cleaned up and its events given back, in the transaction that
+ends the attempt as a read task's would (`reads.end_attempt`), so a seal that fails for good never
+holds its slice; and each seal first cleans up a read another seal task of its slice left open. Log lines name counts, the task
 and the dataset, never a key or a record.
 """
 
@@ -29,7 +30,7 @@ from fcon_server.connections.for_tasks import TaskValues
 from fcon_server.connections.named import of_slice
 from fcon_server.data import lookups
 from fcon_server.data.lookups import PinnedLookups
-from fcon_server.data.reading import Read, start_read
+from fcon_server.data.reading import Read, clean_up_in, start_read
 from fcon_server.data.sealing import seal_in
 from fcon_server.engine.attempts import finish
 from fcon_server.engine.errors import LeaseLostError
@@ -45,6 +46,7 @@ from fcon_server.events.claims import (
     kept_marks,
     mark_sealed,
     next_wait,
+    release_events,
     still_held,
 )
 from fcon_server.events.inbox import SEAL_EVERY, ensure_seal_tasks, pushed_dataset
@@ -56,7 +58,7 @@ from fcon_server.worker.definitions import PartitionDefinition, dataset_of
 from fcon_server.worker.handing import connection_values
 from fcon_server.worker.hosts import Host, HostedCode
 from fcon_server.worker.log_lines import TaskLogLines
-from fcon_server.worker.reads import RunningTask, end_read, fenced_clean_up, partition_of_task
+from fcon_server.worker.reads import RunningTask, end_attempt, fenced_clean_up, is_given_up, partition_of_task
 from fcon_server.worker.supervised import limit_time
 
 log = logging.getLogger("fcon.worker")
@@ -179,6 +181,7 @@ def run_event_seal(  # noqa: PLR0913  # a hosted task's own arguments, and the s
     if not fenced_clean_up(store, context, task, claimed.id):  # an earlier attempt's read, left by a crash
         log.warning("task %s: given up, its lease is lost; nothing more written", claimed.id)
         return
+    _clean_up_orphans(store, context, _partition_id(claimed.partition_id))
     claim = _claimed(store, context, task, partition)
     if not claim.events:
         _end_without_events(store, context, task, partition)
@@ -205,9 +208,64 @@ def run_event_seal(  # noqa: PLR0913  # a hosted task's own arguments, and the s
     if ending.crash is not None or host.process.stopped_for is not None:
         host.is_spent = True
     if ending.outcome != "done":
-        end_read(store, context, task, read, ending)
+        _end_unsealed(store, context, task, ending, partition.dataset_name)
         return
     _seal(store, context, task, (partition, claim, read, ending), seal_time_limit_s)
+
+
+def _end_unsealed(store: Store, context: Context, task: RunningTask, ending: ReadEnding, dataset_name: str) -> None:
+    """Ends a seal whose read did not end done: its read cleaned up and its events given back, then as the ending says.
+
+    A seal failed for good leaves its slice's next seal task added, so the events it gave back are taken again.
+
+    In one transaction fenced by the task's token, so a seal that fails for good holds neither its
+    slice nor its events. A lost lease, or a host stopped for no fault of the task, writes nothing:
+    the sweeper returns the task, and its next claim cleans up.
+    """
+    claimed = task.claimed
+    if is_given_up(task, ending):
+        log.warning("task %s: given up, nothing more written; the sweeper returns it", claimed.id)
+        return
+    try:
+        with store.transaction(context) as tx:
+            renew(tx, claimed, task.settings)
+            clean_up_in(tx, claimed.id)
+            partition_id = _partition_id(claimed.partition_id)
+            release_events(tx, partition_id, claimed.claim_token)
+            end_attempt(tx, task, ending)
+            _next_task(tx, dataset_name, partition_id)
+    except LeaseLostError:
+        log.warning("task %s: given up, its lease is lost; nothing more written", claimed.id)
+
+
+@dataclass(frozen=True)
+class _Orphan:
+    """A read left open by a hosted seal task of the slice that no longer runs, and the token of its last claim."""
+
+    read_id: UUID
+    claim_token: UUID | None
+
+
+# The slice's open versions held by a hosted seal task not claimed now: it failed, or was cancelled
+# or returned, with its read open. Only one seal of a slice runs at a time, so nothing else holds them.
+_ORPHANS = """
+    SELECT version.read_id, task.claim_token FROM fcon.version AS version
+    JOIN fcon.task AS task ON task.tenant_id = version.tenant_id AND task.id = version.read_id
+    WHERE version.tenant_id = %(tenant_id)s AND task.tenant_id = %(tenant_id)s
+        AND version.partition_id = %(partition_id)s AND version.state = 'open'
+        AND task.kind = 'seal' AND task.is_hosted AND task.state <> 'claimed'
+"""
+
+
+def _clean_up_orphans(store: Store, context: Context, partition_id: UUID) -> None:
+    """Cleans up the reads other seal tasks of the slice left open, and gives back the events they held."""
+    with store.transaction(context) as tx:
+        found = tx.fetch_all(_Orphan, _ORPHANS, {"partition_id": partition_id})
+        for orphan in found:
+            clean_up_in(tx, orphan.read_id)
+            release_events(tx, partition_id, orphan.claim_token)
+    for orphan in found:
+        log.info("seal task %s, which no longer runs, held slice %s open: cleaned up", orphan.read_id, partition_id)
 
 
 def _seal(

@@ -565,3 +565,103 @@ def test_an_error_talking_to_the_host_stops_it_and_cleans_up_the_read(shop: Shop
         shop.sealed(task)
 
     assert (shop.host.process.stopped_for, version_states(shop, "orders")) == ("protocol", ["cleaned_up"])
+
+
+# -- a seal that fails for good never holds its slice -------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Claim:
+    has_claim: bool
+
+
+def claimed_events(shop: Shop) -> list[bool]:
+    with shop.store.transaction(shop.tenant) as tx:
+        rows = tx.fetch_all(
+            Claim,
+            "SELECT event_claim_token IS NOT NULL AS has_claim FROM fcon.inbox_event WHERE tenant_id = %(tenant_id)s",
+        )
+    return [row.has_claim for row in rows]
+
+
+def failing_after_a_block(*args: object) -> ReadEnding:
+    """A read that writes a block, then ends lasting: the package failed the read."""
+    cast(Read, args[3]).add_block([{"order_id": 1001, "status": "half"}])
+    return ReadEnding("lasting", reason="the package failed the read")
+
+
+def test_a_seal_failed_for_good_cleans_up_its_read_and_gives_its_events_back(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+):
+    shop.push("orders", an_order("evt-1", "paid"))
+    monkeypatch.setattr("fcon_server.hosting.session.run_read", failing_after_a_block)
+
+    task = shop.sealed()
+
+    assert (task_state(shop, task.id), version_states(shop, "orders"), claimed_events(shop)) == (
+        "failed",
+        ["cleaned_up"],
+        [False],
+    )
+
+
+def test_after_a_seal_failed_for_good_a_new_event_of_its_slice_seals(shop: Shop, monkeypatch: pytest.MonkeyPatch):
+    shop.push("orders", an_order("evt-1", "paid", sequence=1))
+    with monkeypatch.context() as patched:
+        patched.setattr("fcon_server.hosting.session.run_read", failing_after_a_block)
+        shop.sealed()
+
+    shop.push_and_seal("orders", an_order("evt-2", "shipped", sequence=2))
+
+    assert sealed_records(shop) == [("shipped", False)]
+
+
+def test_a_read_left_open_by_a_failed_seal_task_is_cleaned_up_by_the_next_seal_of_its_slice(
+    shop: Shop, force_task: Callable[..., None]
+):
+    shop.push("orders", an_order("evt-1", "paid"))
+    failed = shop.claimed()
+    with shop.store.transaction(shop.tenant) as tx:
+        partition = partition_of(tx, failed)
+        claim_events(tx, _partition(shop, failed), failed.claim_token, timedelta(minutes=5))
+    dataset = dataset_of(partition.dataset_id, partition.definition, partition.package_version_id)
+    start_read(shop.store, shop.tenant, dataset, read_id=failed.id).add_block([{"order_id": 1001, "status": "half"}])
+    force_task(shop.tenant, failed.id, state="failed")  # its worker crashed for the third time
+
+    shop.push_and_seal("orders", an_order("evt-2", "shipped"))
+
+    assert (version_states(shop, "orders"), sealed_records(shop)) == (["cleaned_up", "sealed"], [("shipped", False)])
+
+
+def test_a_seal_given_up_mid_read_writes_nothing_more(shop: Shop, monkeypatch: pytest.MonkeyPatch):
+    shop.push("orders", an_order("evt-1", "paid"))
+    task = shop.claimed()
+    monkeypatch.setattr("fcon_server.hosting.session.run_read", failing_after_a_block)
+    given_up = RunningTask(task, default_settings())
+    given_up.given_up.set()  # its lease's renewals failed, and its host was stopped
+
+    run_event_seal(shop.store, shop.tenant, given_up, shop.host, shop.code, SEAL_TIME_LIMIT_S)
+
+    assert (task_state(shop, task.id), version_states(shop, "orders"), claimed_events(shop)) == (
+        "claimed",
+        ["open"],
+        [True],
+    )
+
+
+def test_a_seal_failing_after_its_lease_was_lost_writes_nothing_more(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch, force_task: Callable[..., None]
+):
+    shop.push("orders", an_order("evt-1", "paid"))
+    task = shop.claimed()
+
+    def lost_then_failing(*args: object) -> ReadEnding:
+        ending = failing_after_a_block(*args)
+        force_task(shop.tenant, task.id, claim_token=new_id())  # another worker claimed it meanwhile
+        return ending
+
+    monkeypatch.setattr("fcon_server.hosting.session.run_read", lost_then_failing)
+
+    shop.sealed(task)
+
+    assert (version_states(shop, "orders"), claimed_events(shop)) == (["open"], [True])
