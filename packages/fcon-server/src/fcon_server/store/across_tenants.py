@@ -35,8 +35,9 @@ type AcrossTenants = Literal[
 # A worker's claim takes read and deliver tasks only of the package versions it hosts, given as
 # two lists of equal length, `packages` and `versions`, the package being the task's flow's
 # (engine-workers, decision 5); both null, any task. Plan and seal tasks run no package code, so
-# any worker takes them, one hosting nothing included (engine-tasks, decision 1). It takes only
-# the `kinds` it runs, null for every kind.
+# any worker takes them, one hosting nothing included (engine-tasks, decision 1); but a hosted
+# seal task, of a pushed slice, runs in its package's host, so it is taken as a read task is
+# (events-and-readiness, decision 3). It takes only the `kinds` it runs, null for every kind.
 # Params: claim_token, lease, cap_per_flow, now, engine, packages, versions, kinds.
 _CLAIM = """
     WITH claimed_per_flow AS (
@@ -66,7 +67,7 @@ _CLAIM = """
             AND (%(kinds)s::text[] IS NULL OR task.kind = ANY(%(kinds)s::text[]))
             AND (
                 %(packages)s::text[] IS NULL
-                OR task.kind IN ('plan', 'seal')
+                OR (task.kind IN ('plan', 'seal') AND NOT task.is_hosted)
                 OR EXISTS (
                     SELECT FROM fcon.catalog_entry AS flow
                     WHERE flow.tenant_id = task.tenant_id AND flow.id = task.flow_id
@@ -102,7 +103,7 @@ _CLAIM = """
     WHERE task.tenant_id = chosen.tenant_id AND task.id = chosen.id
     RETURNING task.tenant_id, task.id, task.kind, task.run_id, task.flow_id, task.package_version,
         task.partition_id, task.delivery_id, task.interval_at, task.claim_token, task.claim_count,
-        task.tries_spent, task.lease_ends_at, statement_timestamp() AS claimed_at
+        task.tries_spent, task.lease_ends_at, statement_timestamp() AS claimed_at, task.is_hosted
 """
 
 # The sweeper's scan for claimed tasks whose lease ended by the database's clock (ADR 0029):
