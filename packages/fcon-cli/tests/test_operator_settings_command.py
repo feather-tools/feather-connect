@@ -22,7 +22,7 @@ ORDERS = "shop-flows.orders"
 DATASET_SETTINGS = (
     "  A dataset's settings: look-back, full-comparison-schedule, batch-size, tries, time-limit, readiness-interval,"
     " late-data, schema-changes, alert-when-stale-after, keep-records, keep-versions, fetch-batch-size, fetch-tries,"
-    " fetch-time-limit"
+    " fetch-time-limit, keep-events"
 )
 NEEDS_A_REASON = [
     "error: shop-flows.orders was not changed: a protected environment needs a reason for every change.",
