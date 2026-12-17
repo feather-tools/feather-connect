@@ -90,8 +90,8 @@ The system SHALL delete the log lines of a flow's tasks once the flow's keeping 
 #### Scenario: Last month's log lines are gone
 
 ```gherkin
-Given a dataset of orders, split by shop and by day, delivered to the route "warehouse"
-And the user has read orders 1001, 1002 and 1003 of shop 12, ordered on 18 Oct 2026, and its products, read whole on a worker that logged its read
+Given a dataset of the shop's products, read whole on a worker, delivered to the route "warehouse"
+And the worker logged its read of the products
 When the keeping time of the flow's logs has passed
 Then the read's log lines are gone
 ```
