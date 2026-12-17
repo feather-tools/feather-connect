@@ -1,9 +1,9 @@
 """The scheduler's loop (scheduler design decision 7): on a thread of `fcon server`, lead or follow, every 5 seconds.
 
 Each step holds the leadership (`fcon_server.engine.leader`): a follower tries to take over, a
-leader ticks (`fcon_server.engine.scheduler`) and, every 30 seconds, runs the sweeper's three
-jobs (#43). A leader whose term has passed steps down and follows again. The tick and each job
-fail alone: an error is logged and the loop goes on; the tick already logs and skips an entry
+leader ticks (`fcon_server.engine.scheduler`), checks readiness (`fcon_server.events.readiness`)
+and, every 30 seconds, runs the sweeper's three jobs (#43). A leader whose term has passed steps
+down and follows again. The tick, the readiness check and each job fail alone: an error is logged and the loop goes on; the tick already logs and skips an entry
 that fails. A stopping loop's tick stops between entries.
 """
 
@@ -15,6 +15,7 @@ from collections.abc import Callable
 from fcon_server.engine.leader import Leadership, LostLeadershipError
 from fcon_server.engine.scheduler import tick
 from fcon_server.engine.sweeper import catch_missed_wakes, close_ended_day_runs, reclaim_expired_leases
+from fcon_server.events.readiness import check_readiness
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store
 
@@ -52,20 +53,21 @@ class SchedulerLoop:
         self._thread: threading.Thread | None = None
 
     def step(self) -> None:
-        """Leads or follows once: a leader ticks, then sweeps when 30 seconds have passed since it last did.
+        """Leads or follows once: a leader ticks, checks readiness, then sweeps when 30 s have passed since it last did.
 
-        The tick and each sweeper job fail alone: each is logged, and the others still run.
+        The tick, the readiness check and each sweeper job fail alone: each is logged, and the others still run.
         """
         term = self._leadership.hold()
         if term is None:
             return
-        try:
-            tick(self._store, self._context, term, should_stop=self._stopped.is_set)
-        except LostLeadershipError:
-            self._leadership.step_down()
-            return
-        except Exception:
-            logger.exception("the scheduler's tick failed; it goes on at the next tick")
+        for decide, named in ((tick, "the scheduler's tick"), (check_readiness, "the readiness check")):
+            try:
+                decide(self._store, self._context, term, should_stop=self._stopped.is_set)
+            except LostLeadershipError:
+                self._leadership.step_down()
+                return
+            except Exception:
+                logger.exception("%s failed; it goes on at the next tick", named)
         if self._swept_at is None or self._timer() - self._swept_at >= SWEEP_EVERY_S:
             self._swept_at = self._timer()
             for job in _SWEEPER_JOBS:
