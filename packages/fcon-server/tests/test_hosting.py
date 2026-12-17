@@ -965,3 +965,12 @@ class TestAnEventSealsRead:
         ending = run_read(host, claimed, ENGINE, read, package.request(fetch=("1",)), CHECKS, NoCustomers())
 
         assert (ending.outcome, host.stopped_for, ending.records) == ("lasting", "protocol", 0)
+
+    def test_a_record_whose_key_a_transform_changed_is_set_aside_under_the_key_asked_for(
+        self, claimed: ClaimedTask, read: Read, package: Package
+    ) -> None:
+        host = ScriptedHost(block(CrossingRecord("1", {"order_id": 99, "amount": 10}), answered=["1"]), END)
+
+        ending = run_read(host, claimed, ENGINE, read, package.request(fetch=("1",)), CHECKS, NoCustomers())
+
+        assert [each.key for each in ending.set_aside] == ["1"]

@@ -81,6 +81,8 @@ def checked(change, ctx):
     # An order whose status is "broken" cannot be taken.
     if change.record.get("status") == "broken":
         raise ValueError("the status is broken")
+    if change.record.get("status") == "rekeyed":  # a slip: the record's key changed
+        return fc.SourceChange(change.key, {**change.record, "order_id": 9999})
     return change
 
 
@@ -340,6 +342,12 @@ def test_an_event_whose_record_fails_the_transforms_is_set_aside_with_its_reason
             "SELECT key, reason_kind FROM fcon.set_aside_record WHERE tenant_id = %(tenant_id)s",
         )
     assert (events(shop)[0].state, set_aside) == ("set_aside", [SetAside("1001", "invalid")])
+
+
+def test_an_event_whose_record_a_transform_gave_another_key_is_set_aside(shop: Shop):
+    shop.push_and_seal("orders", an_order("evt-1", "rekeyed"))
+
+    assert (events(shop)[0].state, sealed_records(shop)) == ("set_aside", [])
 
 
 def test_an_event_set_aside_keeps_no_mark(shop: Shop):

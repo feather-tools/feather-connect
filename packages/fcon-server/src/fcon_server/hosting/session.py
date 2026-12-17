@@ -184,13 +184,14 @@ def lookup_answer(lookups: Lookups, frame: Frame, block_cap: int) -> tuple[str, 
 
 
 def _checked(
-    dataset: Dataset, checks: DatasetChecks, records: Sequence[CrossingRecord]
+    dataset: Dataset, checks: DatasetChecks, records: Sequence[CrossingRecord], *, by_source_key: bool = False
 ) -> tuple[list[dict[str, object]], list[SetAside]]:
     """The block's records that pass the second checks, and those set aside with their reasons.
 
     The host's reason sets a record aside as it is; then the key, its slice's fields, the key
-    unchanged from the source's (#49 round 6) and the shape. Raises `_Lasting` for a misfit
-    when the dataset asks a misfit to fail the read.
+    unchanged from the source's (#49 round 6) and the shape. A record is set aside under its
+    key, or `by_source_key` under the key it was read with: an event seal's, which marks the
+    events of that key. Raises `_Lasting` for a misfit when the dataset asks a misfit to fail the read.
     """
     passing: list[dict[str, object]] = []
     set_aside: list[SetAside] = []
@@ -210,7 +211,7 @@ def _checked(
                     raise _Lasting(f"the shape check failed the read: record {key}: {'; '.join(reasons)}")
                 raise ValueError("; ".join(reasons))
         except ValueError as err:
-            set_aside.append(SetAside(_storable(key), _storable(str(err))))
+            set_aside.append(SetAside(_storable(each.source_key if by_source_key else key), _storable(str(err))))
             continue
         passing.append(dict(each.record))
     return passing, set_aside
@@ -363,7 +364,7 @@ class _Session:
         ]
         if self.asked is not None:  # an event seal's record of a key not asked for would overwrite an unrelated one
             _check_asked(self.asked, [each.source_key for each in records])
-        passing, set_aside = _checked(dataset, checks, records)
+        passing, set_aside = _checked(dataset, checks, records, by_source_key=self.asked is not None)
         cancel: list[bool] = []
 
         def fence(tx: Transaction) -> None:
