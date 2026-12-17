@@ -85,15 +85,16 @@ class _Moved:
 # Fenced by the scanned token and rechecked as still expired, so a task finished, or claimed
 # again, since the scan is left as it is. A task whose cancel was asked for is cancelled, as its
 # worker would have ended it. The claim count is kept: it is what fails a task that kills its
-# worker every time. A seal task whose slice has its next seal task queued or waiting is cancelled
-# for it: a slice has one of those at a time, and the next one cleans up what this
-# one left open and takes its events (`worker.event_seals`), so neither waits for the other.
+# worker every time. An event seal (hosted) whose slice has its next seal task queued or waiting
+# is cancelled for it: a slice has one of those at a time, and the next one cleans up what this
+# one left open and takes its events (`worker.event_seals`), so neither waits for the other. A
+# batch seal never is: it seals only its own run's reads, which the next one would never seal.
 _RECLAIM = """
     UPDATE fcon.task AS task
     SET state = CASE
             WHEN is_cancel_requested THEN 'cancelled'
             WHEN claim_count >= %(claims_before_failing)s THEN 'failed'
-            WHEN kind = 'seal' AND EXISTS (
+            WHEN kind = 'seal' AND is_hosted AND EXISTS (
                 SELECT FROM fcon.task AS next
                 WHERE next.tenant_id = %(tenant_id)s AND next.partition_id = task.partition_id
                     AND next.kind = 'seal' AND next.state IN ('queued', 'waiting')
@@ -185,7 +186,7 @@ def _engine_move(tx: Transaction, statement: LiteralString, **params: object) ->
 def reclaim_expired_leases(store: Store, sweeper: Context) -> None:
     """Puts every claimed task whose lease has ended back in the queue, or fails it at its third claim with no end.
 
-    A task whose cancel was asked for is cancelled instead, and so is a seal task whose slice has
+    A task whose cancel was asked for is cancelled instead, and so is an event seal whose slice has
     its next seal task queued or waiting, which takes its work over.
 
     `sweeper` is the sweep's context: the scan runs in it, and each task's reclaim in it with the
