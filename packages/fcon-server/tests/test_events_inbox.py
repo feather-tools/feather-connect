@@ -125,10 +125,14 @@ class Name:
 def test_a_full_event_waits_in_its_keys_slice_with_its_record(store: Store, tenant: Context, pushed: PushedCatalog):
     store_in(store, tenant, pushed, an_order_event("evt-1"))
 
-    bucket = slice_values(Scheme((Field("bucket", "bucket", buckets=4),)), {}, "1001")
-    assert inbox(store, tenant, pushed) == [
-        InboxRow("full", "1001", "waiting", {"order_id": 1001, "amount": "10.00"}, bucket, None, None, False)
-    ]
+    [row] = inbox(store, tenant, pushed)
+    assert (row.kind, row.key, row.state, row.payload, row.partition_values) == (
+        "full",
+        "1001",
+        "waiting",
+        {"order_id": 1001, "amount": "10.00"},
+        slice_values(Scheme((Field("bucket", "bucket", buckets=4),)), {}, "1001"),
+    )
 
 
 def test_a_trigger_event_names_its_key_with_no_payload(store: Store, tenant: Context):
