@@ -174,7 +174,9 @@ it holds: it gives the period holding its last read, less the look-back, and the
 
 - **read by change stamp** (`Cursor`): the dataset's last sealed read started at or after the
   period's end plus its look-back (point 11), and it has a slice of that value overlapping the
-  period;
+  period; for a dataset read from a table of slices, every slice of that value whose row is still
+  in the table was read starting at or after the period's end plus its look-back, and a read
+  task's seal keeps its start on its own slice even when it finds nothing (review round 2);
 - **read whole** (`Full`, or a table of slices): every slice of that value overlapping the
   period has a sealed read that started at or after the period's end, and there is at least one;
 - **fed by events**: the period has ended, it holds at least one event of that value (by the
@@ -183,9 +185,11 @@ it holds: it gives the period holding its last read, less the look-back, and the
 - or the period is **closed** (R3.19; round 2: a value with no data is ready only once closed).
 
 "A sealed read started" is kept as two new columns, `fcon.dataset_progress.last_read_at` and
-`fcon.partition.last_read_at`, written by every seal, version stored or not: a read that finds
+`fcon.partition.last_read_at`, written by a read's last seal on every slice it sealed, version
+stored or not (a seal partway through a changes-only read writes none): a read that finds
 nothing new still proves the slice was read through (a version with no change is not stored).
-*Delivered through* to a route adds: no delivery of those slices to that route is waiting,
+The sealed version keeps the read's start, not its first record's time. *Delivered through* to a
+route adds: the route is in the code and switched on, and no delivery of those slices to that route is waiting,
 applying, failed or held. Lateness is judged by a read's start time (round 2), so an operator's
 own close causes no late firing.
 
@@ -202,7 +206,7 @@ path of every seal); explicit marks only (point 11's rejection).
 A ready period fires, in one transaction checking the leader's term (issue 44): the period moved
 to `fired` at the row version read; a run added with `started_by = 'readiness'` and the start key
 `<period start>|<split value>|<firing>|<try>`, unique by the run's existing index
-(`insert_engine_work`, `ON CONFLICT DO NOTHING`, convention 13); its plan task added, waiting for
+(`insert_engine_work`, `ON CONFLICT DO NOTHING`, convention 13); its plan task added, the flow's row locked first, as a start by hand locks it, then waiting for
 its predecessor when a run of the flow is still going (overlap queues readiness runs, never skips
 them, issue 42 round 1 fix 6). A flow of a table of slices split by its table's field gets the
 run's slice. A process killed before the commit leaves nothing; after it, the next tick finds the
