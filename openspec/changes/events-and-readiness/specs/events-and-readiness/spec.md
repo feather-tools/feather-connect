@@ -52,7 +52,7 @@ And the inbox counts 1 repeat of the event "evt-1"
 ```
 
 ### Requirement: A record's last event counts
-The system SHALL apply a record's events in the source's own order when the source numbers them, otherwise in the order they arrived, so the last one counts.
+The system SHALL apply a record's events in the source's own order, by their numbers or, when the source gives none, by their own times, so an event older than the one already kept for that record never overwrites it, even when it arrives later.
 
 #### Scenario: The shipped event arrives before the paid one
 
@@ -60,6 +60,15 @@ The system SHALL apply a record's events in the source's own order when the sour
 Given a dataset of orders pushed by the shop as events, delivered to the route "warehouse"
 When the shop sends order 1001, status "shipped", numbered 2, and then order 1001, status "paid", numbered 1
 Then within 30 seconds the warehouse holds order 1001, status "shipped"
+```
+
+#### Scenario: A retried 10:00 price arrives after the 10:05 one
+
+```gherkin
+Given a dataset of orders pushed by the shop as events, delivered to the route "warehouse"
+And the shop sent order 1001 with the price 25.00 at 10:05, and it reached the warehouse
+When the shop sends order 1001 with the price 20.00 at 10:00 again
+Then the warehouse still holds order 1001 with the price 25.00
 ```
 
 ### Requirement: An event that names a record fetches it as it is now
