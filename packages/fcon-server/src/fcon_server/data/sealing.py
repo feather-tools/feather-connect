@@ -7,7 +7,8 @@ and writes the new and changed records to record state set-based. A complete rea
 the present records of its slices whose keys are in none of its key lists, written as delete
 records in a block of their version. Rows that are not changes are listed on their blocks as left
 out, and new records as added. Each version with changes gets its number from its slice's counter; one with none is not
-stored. Last, the dataset's progress row gives the commit number and takes the position; then
+stored. Every slice the read had a version of, stored or not, and the dataset's progress row keep when the read started
+(`last_read_at`, events-and-readiness decision 6). Last, the progress row gives the commit number and takes the position; then
 each version is sealed through `tx.update`, its one audit record, with its counts; last, each route's
 deliveries of the stored versions are made (`fcon_server.delivery.making`). Nothing is
 written per row in the audit log, and the log line names counts, never a record's content or key.
@@ -92,9 +93,10 @@ class _Deleted:
 
 @dataclass(frozen=True)
 class _Progress:
-    """The dataset's progress row: its last commit number and its version."""
+    """The dataset's progress row: its last commit number, when its last sealed read started, and its version."""
 
     last_commit_number: int
+    last_read_at: datetime | None
     row_version: int
 
 
@@ -115,6 +117,11 @@ class _Sealing:
         """The business name of the version's slice."""
         partition = self.partitions[version.partition_id]
         return business_name(self.dataset.scheme, partition.values, partition.labels)
+
+    @property
+    def read_started_at(self) -> datetime:
+        """When the read started: its first version of those sealed was opened."""
+        return min(version.read_started_at for version in self.versions)
 
     def counts(self, version: VersionRow) -> Counts:
         """The version's counts: records read and unchanged at read time, the rest from the seal."""
@@ -425,36 +432,46 @@ _COUNTERS = """
 
 
 def _number(tx: Transaction, sealing: _Sealing) -> None:
-    """Numbers each version with changes from its slice's counter; removes each with none, and its blocks."""
+    """Numbers each version with changes from its slice's counter; removes each with none, and its blocks.
+
+    Every slice of the read keeps when the read started, whether its version is stored or not: a
+    read that found nothing new still read the slice through (events-and-readiness, decision 6).
+    """
     unchanged = [version.id for version in sealing.versions if not _has_changes(sealing.counts(version))]
     if unchanged:
         remove_blocks(tx, unchanged)
         tx.execute("DELETE FROM fcon.version WHERE tenant_id = %(tenant_id)s AND id = ANY(%(ids)s)", {"ids": unchanged})
-    stored = [version for version in sealing.versions if version.id not in unchanged]
-    counters = {row.id: row for row in tx.fetch_all(_Counter, _COUNTERS, {"ids": [v.partition_id for v in stored]})}
-    for version in stored:
+    ids = [version.partition_id for version in sealing.versions]
+    counters = {row.id: row for row in tx.fetch_all(_Counter, _COUNTERS, {"ids": ids})}
+    for version in sealing.versions:
         partition = counters[version.partition_id]
-        number = partition.last_version_number + 1
-        tx.update(PARTITION, {"id": partition.id}, {"last_version_number": number}, partition.row_version)
-        sealing.numbers[version.id] = number
+        values: dict[str, object] = {"last_read_at": sealing.read_started_at}
+        if version.id not in unchanged:
+            number = partition.last_version_number + 1
+            values["last_version_number"] = number
+            sealing.numbers[version.id] = number
+        tx.update(PARTITION, {"id": partition.id}, values, partition.row_version)
 
 
 _PROGRESS = """
-    SELECT last_commit_number, row_version FROM fcon.dataset_progress
+    SELECT last_commit_number, last_read_at, row_version FROM fcon.dataset_progress
     WHERE tenant_id = %(tenant_id)s AND dataset_id = %(dataset_id)s FOR UPDATE
 """
 
 
 def _commit(tx: Transaction, sealing: _Sealing) -> int | None:
-    """The seal's commit number, from the dataset's progress row, which also takes the position.
+    """The seal's commit number, from the dataset's progress row, which also takes the position and the read's start.
 
     The row's lock is the last one the seal takes and is held only until the commit, so commits
-    become visible in number order (decision 6). None when no version is stored.
+    become visible in number order (decision 6). None when no version is stored. The read's start
+    is kept unless a read that started later was sealed first: it never moves back.
     """
     progress = tx.fetch_one(_Progress, _PROGRESS, {"dataset_id": sealing.dataset.id})
     if progress is None:  # pragma: no cover - inserted at the start of the seal when absent
         raise LookupError(sealing.dataset.id)
     values: dict[str, object] = {}
+    if progress.last_read_at is None or progress.last_read_at < sealing.read_started_at:
+        values["last_read_at"] = sealing.read_started_at
     if sealing.numbers:
         values["last_commit_number"] = progress.last_commit_number + 1
     if sealing.position is not None:

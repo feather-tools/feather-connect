@@ -105,6 +105,17 @@ CONNECTION_TEST_REQUEST = Table(
 )
 CONNECTIONS = (CONNECTION_SETTING, CONNECTION_SECRET, CONNECTION_TEST, CONNECTION_TEST_REQUEST)
 
+# Events and readiness (events-and-readiness, design § Tables): the engine's own work, written
+# without an audit record (ADR 0030). The inbox is split by day like record blocks (ADR 0039); an
+# event id is taken once per dataset, keyed by it (ADR 0038). A readiness period's close by an
+# operator is audited. An event's claim token is never shown.
+INBOX_EVENT = Table(
+    "fcon.inbox_event", key=("tenant_id", "id", "created_at"), changes=True, secret=frozenset({"event_claim_token"})
+)
+INBOX_EVENT_ID = Table("fcon.inbox_event_id", key=("tenant_id", "dataset_id", "event_id"), changes=True)
+READINESS_PERIOD = Table("fcon.readiness_period", key=("tenant_id", "id"), changes=True)
+EVENTS_AND_READINESS = (INBOX_EVENT, INBOX_EVENT_ID, READINESS_PERIOD)
+
 TABLES = (
     TENANT,
     USER,
@@ -122,4 +133,5 @@ TABLES = (
     *DELIVERY_LEDGER,
     LOOKUP_PIN,
     *CONNECTIONS,
+    *EVENTS_AND_READINESS,
 )

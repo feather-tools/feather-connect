@@ -12,11 +12,12 @@ command line words them.
   unless its first line is `-- fcon: no-transaction`: such a file holds one
   statement, since Postgres runs several sent together in one transaction.
 - Then the audit log's months, through 24 ahead of the clock's (UTC), and
-  the days of each table split by day (record blocks, delivery answers),
-  through 90 ahead of the clock's (UTC; ADR 0023).
+  the days of each table split by day (record blocks, delivery answers, the
+  inbox), through 90 ahead of the clock's (UTC; ADR 0023).
 - Then the rights (design point 17): an app user other than the owner reads
-  and writes every `fcon` table, and only reads and adds to `fcon.audit`
-  and its months.
+  and writes every `fcon` table, only reads and adds to `fcon.audit` and its
+  months, and empties the days of the tables split by day, never a whole
+  table (retention, ADR 0039).
 """
 
 import hashlib
@@ -37,7 +38,7 @@ ACTOR = "system:migration"
 MONTHS_AHEAD = 24
 RECORD_DAYS_AHEAD = 90  # stored-versions, design decision 4
 # The tables split by day, whose days the upgrade makes ahead and readiness checks (ADR 0023).
-DAILY_TABLES = ("record_block", "delivery_answer")
+DAILY_TABLES = ("record_block", "delivery_answer", "inbox_event")
 # A literal, a quoted name or a comment: a `;` inside one ends no statement.
 _NOISE = re.compile(r"""'(?:[^']|'')*'|"(?:[^"]|"")*"|--[^\n]*|/\*.*?\*/|\$(\w*)\$.*?\$\1\$""", re.DOTALL)
 LOCK_KEY = 0x66636F6E_6462  # "fcondb": the one upgrade at a time
@@ -234,7 +235,9 @@ def _make_days(connection: Connection, now: datetime) -> None:
 def _grant(connection: Connection, app_user: str) -> None:
     """Gives `app_user` the app's rights, unless it is the owner this connection signs in as.
 
-    It reads and writes every `fcon` table, and only reads and adds to `fcon.audit` and its months.
+    It reads and writes every `fcon` table, only reads and adds to `fcon.audit` and its months, and
+    may empty (`TRUNCATE`) each day of a table split by day, so retention empties a day at a time
+    (ADR 0039).
     """
     owner = connection.execute("SELECT current_user").fetchone()
     if owner is not None and owner[0] == app_user:
@@ -251,6 +254,12 @@ def _grant(connection: Connection, app_user: str) -> None:
                 sql.Identifier(*str(table).split(".")), user
             )
         )
+    for daily in DAILY_TABLES:
+        days = connection.execute(
+            "SELECT inhrelid::regclass::text FROM pg_inherits WHERE inhparent = %s::regclass", [f"fcon.{daily}"]
+        ).fetchall()
+        for (day,) in days:
+            connection.execute(sql.SQL("GRANT TRUNCATE ON {} TO {}").format(sql.Identifier(*str(day).split(".")), user))
 
 
 def upgrade(

@@ -5,6 +5,7 @@ version whose blocks are not all there is marked lost.
 """
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import UUID
 
@@ -57,6 +58,7 @@ def an_open_version(state: VersionState) -> VersionRow:
         position=None,
         block_count=0,
         records_refused=0,
+        read_started_at=datetime.now(UTC),
         row_version=1,
     )
 
