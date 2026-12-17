@@ -274,7 +274,8 @@ _MISSING_SEAL_TASKS = """
 # (`catalog.known_settings`), or the `default` given.
 
 # Each version with a record block in the day, and everything that may still need it (decision 9):
-# its routes whose delivery of it is not done (`delivery.ledger.FINAL`), when the last done one
+# its routes whose delivery of it is not done (`delivery.ledger.FINAL`), counting a released
+# delivery of its records (which has no version of its own, `delivery.holds.release`), when the last done one
 # ended, the open holds, open or retrying set-aside records and waiting records pointing to its
 # records, whether a pin of its dataset is at or above its commit, and the slices (its own, and
 # those its records moved from) whose current snapshot base is below its commit, so the snapshot
@@ -286,7 +287,12 @@ _RETENTION_DAY_VERSIONS = """
         ARRAY(
             SELECT DISTINCT route.name FROM fcon.delivery AS delivery
             JOIN fcon.catalog_entry AS route ON route.tenant_id = delivery.tenant_id AND route.id = delivery.route_id
-            WHERE delivery.tenant_id = version.tenant_id AND delivery.version_id = version.id
+            WHERE delivery.tenant_id = version.tenant_id
+                AND (delivery.version_id = version.id OR delivery.id IN (
+                    SELECT released.released_delivery_id FROM fcon.waiting_record AS released
+                    WHERE released.tenant_id = version.tenant_id AND released.version_id = version.id
+                        AND released.state = 'released'
+                ))
                 AND delivery.state NOT IN ('applied', 'skipped', 'superseded', 'reversed', 'lost')
             ORDER BY route.name
         ) AS routes_not_done,

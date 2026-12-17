@@ -24,6 +24,8 @@ from psycopg import sql
 from server_kit import Ledger, a_catalog, a_pushed_catalog, an_order
 
 from fcon_server.data import snapshot
+from fcon_server.delivery import holds
+from fcon_server.delivery.holds import Waiting
 from fcon_server.engine.runs import NewRun, add_run
 from fcon_server.engine.tasks import NewTask, add_task
 from fcon_server.events.inbox import Event, pushed_dataset, store_events
@@ -260,6 +262,32 @@ def test_a_waiting_record_keeps_the_day(shop: Shop, day: datetime):
             "state": "waiting",
         },
     )
+
+    retention_at(shop.url, day + LATER)
+
+    assert kept(shop.state())
+
+
+def test_a_released_delivery_not_done_keeps_the_day(shop: Shop, day: datetime):
+    """A record released (its parent taken, or its hold approved) goes in a delivery of its own, with no version."""
+    delivery = shop.delivered()
+    record = {
+        "route_id": shop.ledger.route_id,
+        "delivery_id": delivery,
+        "version_id": shop.version(),
+        "block_number": 0,
+        "row_index": 0,
+        "key": "1001",
+        "waits_for": "parent",
+        "parent_key": "C-1",
+        "parent_route_id": shop.ledger.route_id,
+        "state": "waiting",
+    }
+    waiting = shop.add(WAITING_RECORD, record)
+    partition_id = rows(shop.url, "SELECT partition_id FROM fcon.version WHERE id = %s", shop.version())[0][0]
+    released = Waiting(waiting, shop.ledger.route_id, delivery, shop.version(), 0, 0, "1001", 1, 1)
+    with shop.store.transaction(shop.tenant) as tx:
+        holds.release(tx, shop.ledger.dataset_id, partition_id, [released], may_hold=False)
 
     retention_at(shop.url, day + LATER)
 
