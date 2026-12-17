@@ -955,3 +955,13 @@ class TestAnEventSealsRead:
         ending = run_read(host, claimed, ENGINE, read, package.request(**asked), CHECKS, NoCustomers())
 
         assert (ending.outcome, host.stopped_for) == ("lasting", "protocol")
+
+    def test_a_record_of_a_key_the_read_did_not_ask_for_breaks_the_protocol(
+        self, claimed: ClaimedTask, read: Read, package: Package
+    ) -> None:
+        asked, unasked = CrossingRecord("1", {"order_id": 1}), CrossingRecord("2", {"order_id": 2})
+        host = ScriptedHost(block(asked, unasked, answered=["1"]), END)
+
+        ending = run_read(host, claimed, ENGINE, read, package.request(fetch=("1",)), CHECKS, NoCustomers())
+
+        assert (ending.outcome, host.stopped_for, ending.records) == ("lasting", "protocol", 0)

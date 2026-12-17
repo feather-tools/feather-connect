@@ -309,7 +309,7 @@ def _asked_keys(request: ReadRequest) -> frozenset[str] | None:
 
 
 def _check_asked(asked: frozenset[str] | None, keys: Sequence[str]) -> None:
-    """Raises `ProtocolError` for a block naming keys deleted or answered that its read did not ask about.
+    """Raises `ProtocolError` for a block naming keys deleted, answered or read that its read did not ask about.
 
     Only an event seal's read names such keys, and only its own (a forged delete could remove an
     unrelated record). The key is not named: a reason is kept and logged.
@@ -319,7 +319,7 @@ def _check_asked(asked: frozenset[str] | None, keys: Sequence[str]) -> None:
     if asked is None:
         raise ProtocolError("only an event seal's read names keys deleted or answered")
     if not asked.issuperset(keys):
-        raise ProtocolError("a block names a key deleted or answered that the read did not ask about")
+        raise ProtocolError("a block names a key deleted, answered or read that the read did not ask about")
 
 
 class _Session:
@@ -352,15 +352,17 @@ class _Session:
         """Checks a block again and writes what passes, fenced by the task's lease; answers the host with the cancel flag.
 
         An event seal's block also names the keys it deletes, written as deletes, and the keys it
-        answers, kept on the ending (events-and-readiness, decision 4), each one its read asked
-        about. Raises `LeaseLostError` (nothing written), `_Lasting`, and `ProtocolError` for a
-        block that does not decode or names a key its read did not ask about.
+        answers, kept on the ending (events-and-readiness, decision 4), and its records, each of a
+        key its read asked about. Raises `LeaseLostError` (nothing written), `_Lasting`, and `ProtocolError` for a
+        block that does not decode or names, or holds a record of, a key its read did not ask about.
         """
         if frame.header.get("deletes"):
             raise _Lasting("the source reported deletes; storing them from a read is not built yet")
         records = [
             masked_record(self.redactor, each) for each in decode_block(frame.body, DECODED_PER_BODY * self.block_cap)
         ]
+        if self.asked is not None:  # an event seal's record of a key not asked for would overwrite an unrelated one
+            _check_asked(self.asked, [each.source_key for each in records])
         passing, set_aside = _checked(dataset, checks, records)
         cancel: list[bool] = []
 

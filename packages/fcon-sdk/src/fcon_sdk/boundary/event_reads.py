@@ -6,7 +6,7 @@ exact decimals (an event with no record deletes its key), or the
 distinct keys trigger events named (`fetch`), which the dataset's source fetches in batches of
 `fetch_batch_size`, once per key. A batch that raises is logged, never with its keys, and its
 keys are left unanswered, for the supervisor to try again later; so is a key the source neither
-returned nor said was deleted. Either way the records go
+returned nor said was deleted, and a record of a key not asked for is left out. Either way the records go
 through the dataset's transforms and shape check (`crossing`), and each block's header names
 the keys it answers (`answered`) and those deleted (`deleted_keys`). The host waits for the
 supervisor's answer after each block, as on any read. Called by `host.py`.
@@ -121,8 +121,23 @@ def _fetched(dataset: Dataset, keys: Sequence[str], batch_size: int, ctx: HostCo
             )
             yield _Answer()
             continue
+        answer.records = _asked_for(dataset, batch, answer.records, ctx)
         answer.answered = _answered(dataset, batch, answer)
         yield answer
+
+
+def _asked_for(dataset: Dataset, batch: Sequence[str], records: list[Record], ctx: HostContext) -> list[Record]:
+    """The fetched records of the batch's keys; one of another key is left out and counted in a log line.
+
+    The supervisor refuses a block holding a record of a key it did not ask about.
+    """
+    asked = set(batch)
+    kept = [record for record in records if str(record.get(dataset.key_field)) in asked]
+    if len(kept) < len(records):
+        ctx.log.warning(
+            "a fetch returned %d records of keys not asked for; they are left out", len(records) - len(kept)
+        )
+    return kept
 
 
 def _answered(dataset: Dataset, batch: Sequence[str], answer: _Answer) -> list[str]:
