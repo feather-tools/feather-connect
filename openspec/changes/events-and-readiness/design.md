@@ -252,6 +252,12 @@ read is tried again next hour. The app's role gets `TRUNCATE` on the days of the
 (ADR 0014 lets it change no audit month); `fcon db upgrade`, as the owner, also drops the empty
 days before today. The version and delivery rows are kept (question 3 on issue 37).
 
+Decided in the build: no compaction job runs yet, so when a slice's snapshot base is the only
+thing keeping a day, retention builds that slice's new base first, then checks again (a slice that
+cannot be compacted keeps its day and is logged); the stuck-route log line is written by the run
+in the first hour of the day (UTC); `fcon data follow` finds a record's delivery through its
+cross-reference once its answers have expired.
+
 Rejected: deleting rows in batches (point 10's rejection: slow, bloats); dropping days from the
 app's role (it would need to own the tables); a cron job outside the product (one more thing to
 install, Q-07).
