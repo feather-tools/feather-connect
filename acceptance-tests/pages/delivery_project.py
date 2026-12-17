@@ -107,6 +107,7 @@ before writing a second.
 
 import json
 import os
+import time
 import uuid
 from dataclasses import replace
 from pathlib import Path
@@ -122,6 +123,31 @@ KILLED_EXIT = %(killed_exit)d
 def _marker(name):
     """The marker file of that name: the scenario put it there to make the warehouse misbehave."""
     return FOLDER / "markers" / name
+
+
+def _append(name, line):
+    """Appends one line to the folder's file `name`, one host at a time: hosts of several slices write at once,
+    and appends from two processes can lose a line on Windows. A lock older than 5 s was left by a
+    host the scenario killed, and is taken over."""
+    lock = FOLDER / (name + ".lock")
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            handle = os.open(lock, os.O_CREAT | os.O_EXCL)
+            break
+        except (FileExistsError, PermissionError):  # Windows: PermissionError while another host deletes it
+            if time.monotonic() > deadline:
+                try:
+                    lock.unlink(missing_ok=True)
+                except PermissionError:  # another host is taking it now
+                    pass
+            time.sleep(0.005)
+    try:
+        with (FOLDER / name).open("a", encoding="utf-8") as appended:
+            appended.write(line + "\\n")
+    finally:
+        os.close(handle)
+        lock.unlink(missing_ok=True)
 
 
 def _slice_of(record):
@@ -203,15 +229,13 @@ class Warehouse(fc.Destination):
             dest_id = known
         if dest_id is None:
             dest_id = "W-" + uuid.uuid4().hex[:8]
-            with (FOLDER / "%(ids_given)s").open("a", encoding="utf-8") as given:
-                given.write(json.dumps({"route": self.name, "key": change.key, "dest_id": dest_id}) + "\\n")
+            _append("%(ids_given)s", json.dumps({"route": self.name, "key": change.key, "dest_id": dest_id}))
         self._save(dest_id, change, block)
         return fc.Outcome("applied", dest_id=dest_id)
 
     def _note_write(self, change):
         """One line per change written, so a scenario can count how many times a key was written."""
-        with (FOLDER / "%(writes)s").open("a", encoding="utf-8") as writes:
-            writes.write(json.dumps({"route": self.name, "key": change.key, "op": change.op}) + "\\n")
+        _append("%(writes)s", json.dumps({"route": self.name, "key": change.key, "op": change.op}))
 
     def _answer(self, change, block):
         refused = _marker("%(refuse)s" %% change.key)
