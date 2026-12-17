@@ -5,7 +5,8 @@ lock of each slice in partition id order (`lock_partitions`), copies the read's 
 temporary table, keeps each key's last copy, compares it again with record state under the lock,
 and writes the new and changed records to record state set-based. A complete read's deletes are
 the present records of its slices whose keys are in none of its key lists, written as delete
-records in a block of their version. Rows that are not changes are listed on their blocks as left
+records in a block of their version; a delete the source said (an event seal's, events-and-readiness
+decision 4) is a delete record the read wrote, deleting the record when it is present. Rows that are not changes are listed on their blocks as left
 out, and new records as added. Each version with changes gets its number from its slice's counter; one with none is not
 stored. Every slice the read had a version of, stored or not, and the dataset's progress row keep when the read started
 (`last_read_at`, events-and-readiness decision 6). Last, the progress row gives the commit number and takes the position; then
@@ -85,7 +86,7 @@ class _Tally:
 
 @dataclass(frozen=True)
 class _Deleted:
-    """A record a complete read deleted: its key and the version whose slice it was in."""
+    """A record a seal deleted: its key and the version whose slice it was in."""
 
     key: str
     version_id: UUID
@@ -263,7 +264,7 @@ _CANDIDATES = """
     CREATE TEMPORARY TABLE seal_candidate (
         tenant_id text NOT NULL, version_id uuid NOT NULL, partition_id uuid NOT NULL, block_id uuid NOT NULL,
         block_created_at timestamptz NOT NULL, row_index integer NOT NULL, key text COLLATE pg_c_utf8 NOT NULL,
-        fingerprint bytea NOT NULL, new_id uuid NOT NULL, outcome text, old_partition_id uuid
+        fingerprint bytea, new_id uuid NOT NULL, outcome text, old_partition_id uuid
     ) ON COMMIT DROP
 """
 _CANDIDATE_COLUMNS = (
@@ -278,8 +279,11 @@ _CANDIDATE_COLUMNS = (
     "outcome",
 )
 # Under the sealing lock: record state as it is now decides, not as the read saw it (decision 1).
+# A candidate with no fingerprint is a delete the source said (an event seal's): it deletes a
+# present record, and is nothing for one already gone.
 _COMPARE = """
     UPDATE pg_temp.seal_candidate c SET old_partition_id = s.partition_id, outcome = CASE
+        WHEN c.fingerprint IS NULL THEN CASE WHEN s.is_present THEN 'deleted' ELSE 'unchanged' END
         WHEN NOT s.is_present THEN 'added'
         WHEN s.fingerprint = c.fingerprint AND s.partition_id = c.partition_id THEN 'unchanged'
         ELSE 'changed' END
@@ -300,7 +304,10 @@ _HELD_ELSEWHERE = """
                 AND p."values" ->> %(row_field)s = ANY(%(row_names)s::text[])
         )
 """
-_NEW = "UPDATE pg_temp.seal_candidate SET outcome = 'added' WHERE outcome IS NULL"
+_NEW = """
+    UPDATE pg_temp.seal_candidate SET outcome = CASE WHEN fingerprint IS NULL THEN 'unchanged' ELSE 'added' END
+    WHERE outcome IS NULL
+"""
 _WRITE_STATE = """
     INSERT INTO fcon.record_state AS s (tenant_id, id, dataset_id, key, partition_id, fingerprint, changed_version_id,
         is_present, created_at, created_by, updated_at, updated_by, row_version)
@@ -310,6 +317,15 @@ _WRITE_STATE = """
     ON CONFLICT (tenant_id, dataset_id, key) DO UPDATE SET partition_id = EXCLUDED.partition_id,
         fingerprint = EXCLUDED.fingerprint, changed_version_id = EXCLUDED.changed_version_id, is_present = true,
         updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by, row_version = s.row_version + 1
+"""
+# The deletes the source said, each in the version of the slice its record was in.
+_SAID_DELETES = """
+    UPDATE fcon.record_state s SET is_present = false, changed_version_id = c.version_id,
+        updated_at = %(stamped_at)s, updated_by = %(stamped_by)s, row_version = s.row_version + 1
+    FROM pg_temp.seal_candidate c
+    WHERE c.tenant_id = %(tenant_id)s AND c.outcome = 'deleted'
+        AND s.tenant_id = %(tenant_id)s AND s.dataset_id = %(dataset_id)s AND s.key = c.key
+    RETURNING s.key, c.version_id
 """
 # Rows that are not changes are left out; added rows are listed so a version's records can be shown
 # as added or changed (`listing`).
@@ -356,7 +372,7 @@ def _candidate_rows(sealing: _Sealing, blocks: Sequence[StoredBlock]) -> list[tu
 
 
 def _compare(tx: Transaction, sealing: _Sealing, blocks: Sequence[StoredBlock]) -> None:
-    """Compares the candidates with record state, writes the changes to it, and marks the rest left out."""
+    """Compares the candidates with record state, writes the changes and the deletes said to it, and marks the rest left out."""
     tx.execute(_CANDIDATES)
     tx.copy_rows("seal_candidate", _CANDIDATE_COLUMNS, _candidate_rows(sealing, blocks))
     tx.execute("ANALYZE pg_temp.seal_candidate")
@@ -367,6 +383,8 @@ def _compare(tx: Transaction, sealing: _Sealing, blocks: Sequence[StoredBlock]) 
         tx.execute(_HELD_ELSEWHERE, params | rows)
     tx.execute(_NEW)
     tx.execute(_WRITE_STATE, {**params, **tx.stamp()})
+    for deleted in tx.fetch_all(_Deleted, _SAID_DELETES, {**params, **tx.stamp()}):
+        sealing.deleted.setdefault(deleted.version_id, []).append(deleted.key)
     tx.execute(_LEFT_OUT)
     sealing.tallies = {tally.version_id: tally for tally in tx.fetch_all(_Tally, _TALLY)}
 
@@ -397,11 +415,13 @@ def _delete(tx: Transaction, sealing: _Sealing, blocks: Sequence[StoredBlock]) -
     tx.copy_rows("seal_key", ["key"], keys)
     params: dict[str, object] = {"dataset_id": sealing.dataset.id, **tx.stamp()}
     params |= {"partition_ids": [v.partition_id for v in complete], "version_ids": [v.id for v in complete]}
+    found: dict[UUID, list[str]] = {}
     for deleted in tx.fetch_all(_Deleted, _DELETE, params):
+        found.setdefault(deleted.version_id, []).append(deleted.key)
         sealing.deleted.setdefault(deleted.version_id, []).append(deleted.key)
     number = max((block.number for block in blocks), default=0) + 1
     new_blocks: list[NewBlock] = []
-    for version_id, keys_deleted in sealing.deleted.items():
+    for version_id, keys_deleted in found.items():
         records = [BlockRecord({sealing.dataset.key_field: key}, is_deleted=True) for key in sorted(keys_deleted)]
         new_blocks.append(NewBlock(version_id, number, "records", len(records), encode_records(records)))
         sealing.blocks_added[version_id] = 1

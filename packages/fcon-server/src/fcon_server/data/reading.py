@@ -232,6 +232,40 @@ class Read:
             self.results += self._seal(position)
         return refused
 
+    def add_deletes(self, keys: Sequence[str], fence: Callable[[Transaction], object] | None = None) -> None:
+        """Adds deletes of `keys` said by the source, in one short transaction, as a block of delete records.
+
+        An event seal's read: a full event saying its record was deleted, or a key a fetch did not
+        find (events-and-readiness, decision 4). Each delete goes into the version of the slice its
+        record is in, as record state says; a key the dataset holds no present record of is
+        nothing to delete, counted unchanged. `fence` is as for `add_block`.
+        """
+        if not keys:
+            return
+        self._blocks += 1
+        with self._store.transaction(self._context) as tx:
+            if fence is not None:
+                fence(tx)
+            versions = {version.partition_id: version for version in open_versions(tx, self.read_id)}
+            slices = {partition_id: _SliceOfBlock(version) for partition_id, version in versions.items()}
+            states = {state.key: state for state in self._states_of(tx, keys)}
+            present = [key for key in dict.fromkeys(keys) if key in states and states[key].is_present]
+            held_in = {each.id: each for each in partitions(tx, list({states[key].partition_id for key in present}))}
+            for key in present:
+                part = self._version_for(tx, held_in[states[key].partition_id].values, slices)
+                part.records_read += 1
+                part.candidates.append(BlockRecord({self._dataset.key_field: key}, is_deleted=True))
+            for part in slices.values():
+                part.blocks = self._new_blocks(part)
+            write_blocks(tx, [block for part in slices.values() for block in part.blocks])
+            self._renew(tx, slices.values(), None, None)
+        self._candidates |= set(present)
+        self._records_read += len(present)
+
+    def _states_of(self, tx: Transaction, keys: Sequence[str]) -> list[_State]:
+        """The record state of `keys`, looked up by dataset and key alone."""
+        return tx.fetch_all(_State, _LOOK_UP, {"dataset_id": self._dataset.id, "keys": list(set(keys))})
+
     def _own_keys(
         self, tx: Transaction, rows: list[_Record], partition_ids: list[UUID], states: Mapping[str, _State]
     ) -> tuple[list[_Record], list[UUID], list[Refused]]:
@@ -289,9 +323,7 @@ class Read:
 
     def _look_up(self, tx: Transaction, rows: Sequence[_Record]) -> dict[str, _State]:
         """The state of the block's keys, by key: looked up by dataset and key alone, without a lock."""
-        keys = list({row.key for row in rows})
-        states = tx.fetch_all(_State, _LOOK_UP, {"dataset_id": self._dataset.id, "keys": keys})
-        return {state.key: state for state in states}
+        return {state.key: state for state in self._states_of(tx, [row.key for row in rows])}
 
     def _version_for(self, tx: Transaction, values: Values, slices: dict[UUID, _SliceOfBlock]) -> _SliceOfBlock:
         """The block's part for the slice of `values`, opening a changes-only version there if the read has none."""
