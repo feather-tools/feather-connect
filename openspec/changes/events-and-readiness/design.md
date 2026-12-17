@@ -258,9 +258,9 @@ cannot be compacted keeps its day and is logged; a slice with a delivery not don
 hold, waiting record or set-aside record of one of its deliveries, is not compacted, as that work
 may need its state before a later commit, so it keeps its day until the work is done); a reverse
 is refused once its version's records or the destination's answers to it have expired, and a day
-of answers is kept while one of its deliveries is being reversed; the stuck-route log line is written by the run
-in the first hour of the day (UTC); `fcon data follow` finds a record's delivery through its
-cross-reference once its answers have expired.
+of answers is kept while one of its deliveries is being reversed; the stuck-route log line is
+written by the run in the first hour of the day (UTC); `fcon data follow` finds a record's
+delivery through its cross-reference once its answers have expired.
 
 Rejected: deleting rows in batches (point 10's rejection: slow, bloats); dropping days from the
 app's role (it would need to own the tables); a cron job outside the product (one more thing to
