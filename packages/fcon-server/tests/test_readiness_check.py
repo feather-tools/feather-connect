@@ -145,7 +145,7 @@ class Shop:
             return tx.fetch_all(
                 RunShown,
                 "SELECT id, start_key, state, slice FROM fcon.run WHERE tenant_id = %(tenant_id)s"
-                " AND flow_id = %(flow_id)s AND started_by = 'readiness' ORDER BY created_at, start_key",
+                " AND flow_id = %(flow_id)s AND started_by = 'readiness' ORDER BY start_key",
                 {"flow_id": self.flow_id},
             )
 
@@ -153,8 +153,11 @@ class Shop:
         with self.store.transaction(self.tenant) as tx:
             return tx.fetch_all(
                 PlanShown,
-                "SELECT run_id, state, waiting_reason FROM fcon.task WHERE tenant_id = %(tenant_id)s"
-                " AND flow_id = %(flow_id)s AND kind = 'plan' ORDER BY created_at",
+                # By the run's start key, its period first: the fixed clock gives every task the same time.
+                "SELECT task.run_id, task.state, task.waiting_reason FROM fcon.task AS task"
+                " JOIN fcon.run AS run ON run.tenant_id = %(tenant_id)s AND run.id = task.run_id"
+                " WHERE task.tenant_id = %(tenant_id)s AND task.flow_id = %(flow_id)s AND task.kind = 'plan'"
+                " ORDER BY run.start_key",
                 {"flow_id": self.flow_id},
             )
 
