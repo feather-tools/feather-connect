@@ -126,11 +126,13 @@ class _Version:
     state: str
 
 
-_VERSION = "SELECT number, kind, state FROM fcon.version WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
+# Locked for share: retention expires a version under its row lock, so a replay reads its state
+# only once that ends, and the version cannot expire until the replay's delivery is committed.
+_VERSION = "SELECT number, kind, state FROM fcon.version WHERE tenant_id = %(tenant_id)s AND id = %(id)s FOR SHARE"
 
 
 def _version(tx: Transaction, delivery: Delivery) -> _Version | None:
-    """The delivery's version, or None for one that sends a state."""
+    """The delivery's version, its row locked for share, or None for one that sends a state."""
     if delivery.version_id is None:
         return None
     return tx.fetch_one(_Version, _VERSION, {"id": delivery.version_id})

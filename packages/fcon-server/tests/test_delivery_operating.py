@@ -230,6 +230,42 @@ def test_a_replay_of_a_lost_version_is_refused(warehouse: Ledger, database_url: 
         warehouse.run(lambda tx: operating.replay(tx, delivery_id, "again"))
 
 
+def test_a_replay_racing_its_versions_expiry_waits_then_is_refused(warehouse: Ledger, database_url: str):
+    """Retention expires the version under its row lock: a replay reads the version only once that ends."""
+    delivery_id = warehouse.seal(an_order(1001))
+    warehouse.apply(delivery_id)
+    answers: dict[str, str] = {}
+
+    def replay() -> None:
+        try:
+            warehouse.run(lambda tx: operating.replay(tx, delivery_id, "again"))
+            answers["replay"] = "made"
+        except OperationRefusedError as refused:
+            answers["replay"] = str(refused)
+
+    racer = threading.Thread(target=replay)
+    with psycopg.connect(database_url) as retention:
+        retention.execute(
+            b"UPDATE fcon.version SET state = 'expired' WHERE id = %s", [warehouse.read(delivery_id).version_id]
+        )
+        racer.start()
+        waiting_for_row_or_end(database_url, racer)
+    racer.join()
+
+    assert answers["replay"] == "version 1 is expired"
+
+
+def waiting_for_row_or_end(database_url: str, racer: threading.Thread) -> None:
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and racer.is_alive():
+        with psycopg.connect(database_url) as connection:
+            row = connection.execute(b"SELECT count(*) FROM pg_locks WHERE locktype = 'transactionid' AND NOT granted")
+            found = row.fetchone()
+        if found is not None and found[0] > 0:
+            return
+        time.sleep(0.01)
+
+
 def test_a_delivery_of_a_state_is_not_replayed(store: Store, tenant: Context):
     dataset_id, routes = a_catalog(store, tenant, {"archive": {"write_mode": "replace_slice"}})
     archive = Ledger(store, tenant, dataset_id, routes["archive"])
