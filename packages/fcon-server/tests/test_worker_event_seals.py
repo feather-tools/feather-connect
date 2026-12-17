@@ -9,6 +9,7 @@ package's code runs in a real host; its fetch reads the shop's records from a fi
 
 import json
 import logging
+import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -34,7 +35,7 @@ from fcon_server.store.errors import StoreError
 from fcon_server.store.ids import new_id
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.worker.definitions import dataset_of, partition_of
-from fcon_server.worker.event_seals import run_event_seal
+from fcon_server.worker.event_seals import _clean_up_orphans, run_event_seal  # pyright: ignore[reportPrivateUsage]
 from fcon_server.worker.hosts import Host, HostedCode, start_host
 from fcon_server.worker.reads import RunningTask
 
@@ -874,6 +875,30 @@ def test_a_read_left_open_by_a_failed_seal_task_is_cleaned_up_by_the_next_seal_o
     shop.push_and_seal("orders", an_order("evt-2", "shipped"))
 
     assert (version_states(shop, "orders"), sealed_records(shop)) == (["cleaned_up", "sealed"], [("shipped", False)])
+
+
+def test_a_read_whose_seal_task_is_claimed_again_during_the_clean_up_is_left_to_it(
+    shop: Shop, force_task: Callable[..., None]
+):
+    """Review F1: the clean-up waits for the claim, then sees the task runs again and leaves its read."""
+    shop.push("orders", an_order("evt-1", "paid"))
+    returned = shop.claimed()
+    with shop.store.transaction(shop.tenant) as tx:
+        partition = partition_of(tx, returned)
+    dataset = dataset_of(partition.dataset_id, partition.definition, partition.package_version_id)
+    start_read(shop.store, shop.tenant, dataset, read_id=returned.id).add_block([{"order_id": 1001, "status": "half"}])
+    force_task(shop.tenant, returned.id, state="queued")  # the sweeper returned it
+    with psycopg.connect(shop.database_url) as claiming:
+        claiming.execute(  # a worker claims it again, not yet committed
+            "UPDATE fcon.task SET state = 'claimed' WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+            {"tenant_id": shop.tenant.tenant_id, "id": returned.id},
+        )
+        cleaning = threading.Thread(target=_clean_up_orphans, args=(shop.store, shop.tenant, _partition(shop, returned)))
+        cleaning.start()
+        cleaning.join(timeout=2)  # long enough for a clean-up that does not wait to end
+    cleaning.join()
+
+    assert version_states(shop, "orders") == ["open"]
 
 
 def test_a_seal_given_up_mid_read_writes_nothing_more(shop: Shop, monkeypatch: pytest.MonkeyPatch):

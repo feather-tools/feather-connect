@@ -353,12 +353,15 @@ class _Orphan:
 
 # The slice's open versions held by a hosted seal task not claimed now: it failed, or was cancelled
 # or returned, with its read open. Only one seal of a slice runs at a time, so nothing else holds them.
+# The task is locked, so one being claimed again is waited for and then left out, and none is
+# claimed while its read is cleaned up (review F1).
 _ORPHANS = """
     SELECT version.read_id, task.claim_token FROM fcon.version AS version
     JOIN fcon.task AS task ON task.tenant_id = version.tenant_id AND task.id = version.read_id
     WHERE version.tenant_id = %(tenant_id)s AND task.tenant_id = %(tenant_id)s
         AND version.partition_id = %(partition_id)s AND version.state = 'open'
         AND task.kind = 'seal' AND task.is_hosted AND task.state <> 'claimed'
+    FOR UPDATE OF task
 """
 
 
