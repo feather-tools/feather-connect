@@ -312,6 +312,20 @@ def test_a_seal_with_no_event_to_claim_ends_done(shop: Shop):
     assert (task_state(shop, task.id), sealed_records(shop)) == ("done", [])
 
 
+def test_a_seal_whose_flow_was_switched_off_since_leaves_its_events_waiting(shop: Shop):
+    shop.push("orders", an_order("evt-1", "paid"))
+    with psycopg.connect(shop.database_url) as connection:  # the operator switched its flow off
+        connection.execute(
+            "UPDATE fcon.operator_setting SET value = 'off'"
+            " WHERE tenant_id = %(tenant_id)s AND entry_id = %(flow)s AND setting = 'on'",
+            {"tenant_id": shop.tenant.tenant_id, "flow": shop.entry("orders-copy")},
+        )
+
+    task = shop.sealed()
+
+    assert (task_state(shop, task.id), events(shop)[0].state, sealed_records(shop)) == ("done", "waiting", [])
+
+
 def _partition(shop: Shop, task: ClaimedTask) -> UUID:
     assert task.partition_id is not None
     return task.partition_id

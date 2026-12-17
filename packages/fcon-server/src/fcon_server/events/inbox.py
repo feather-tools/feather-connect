@@ -408,6 +408,17 @@ class _Id:
     id: UUID
 
 
+def _flow_on(tx: Transaction, dataset_name: str) -> _Flow | None:
+    """The first flow by name reading the dataset that is switched on; None when none is."""
+    flows = tx.fetch_all(_Flow, _FLOWS, {"dataset": dataset_name})
+    return next((each for each in flows if each.setting("on") == "on"), None)
+
+
+def is_flow_on(tx: Transaction, dataset_name: str) -> bool:
+    """Whether a flow reading the dataset is switched on: a switched-off flow's events wait (issue 42 round 3)."""
+    return _flow_on(tx, dataset_name) is not None
+
+
 def ensure_seal_tasks(
     tx: Transaction, dataset: PushedDataset, partition_ids: Sequence[UUID], delay: timedelta = SEAL_EVERY
 ) -> None:
@@ -418,9 +429,7 @@ def ensure_seal_tasks(
     event seal leaving events waiting, and by the sweeper. A switched-off flow's events wait: the
     sweeper adds their tasks once it is on again (issue 42 round 3).
     """
-    flow = next(
-        (each for each in tx.fetch_all(_Flow, _FLOWS, {"dataset": dataset.name}) if each.setting("on") == "on"), None
-    )
+    flow = _flow_on(tx, dataset.name)
     if flow is None or not partition_ids:
         return
     run_id = _days_run(tx, flow)

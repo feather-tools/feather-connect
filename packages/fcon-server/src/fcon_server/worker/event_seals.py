@@ -6,7 +6,8 @@ The seal task of a pushed slice seals its waiting events, in order:
 2. a changes-only read is started under the task's id and its version of the slice opened at
    once: the slice's read lock, so a second seal of the slice waits (tried again, no failure)
    until this one ends, and a key's events are never sealed out of order;
-3. the slice's events are claimed row by row (`fcon_server.events.claims`), with the task's claim
+3. the slice's events an earlier attempt left claimed are taken back; while a flow reading the
+   dataset is on, its events are claimed row by row (`fcon_server.events.claims`), with the task's claim
    token and an expiry of the seal's time limit (at least the dataset's `fetch-time-limit`) plus
    a minute; none claimed, the read
    is cleaned up and the task ends done; the host is handed the full events' records (each
@@ -56,7 +57,7 @@ from fcon_server.events.claims import (
     release_events,
     still_held,
 )
-from fcon_server.events.inbox import SEAL_EVERY, ensure_seal_tasks, pushed_dataset
+from fcon_server.events.inbox import SEAL_EVERY, ensure_seal_tasks, is_flow_on, pushed_dataset
 from fcon_server.hosting import session
 from fcon_server.hosting.session import DatasetChecks, ReadEnding, ReadRequest
 from fcon_server.store.context import Context
@@ -132,6 +133,7 @@ def _claimed(
     """Claims the slice's events, fenced by the task's lease, and decides what goes to the host.
 
     Events an earlier attempt left claimed are taken back first: the seal holds the slice's read lock.
+    None is claimed when no flow reading the dataset is switched on any more: its events wait.
     The claim lasts as long as the seal may run, `seal` being its time limit, and at least the
     dataset's fetch time limit, plus `CLAIM_MARGIN`: no other seal takes the events meanwhile.
     """
@@ -141,6 +143,8 @@ def _claimed(
         settings = fetch_settings(tx, partition.dataset_id)
         expiry = max(seal, settings.time_limit) + CLAIM_MARGIN
         release_earlier_claims(tx, _partition_id(claimed.partition_id), claimed.claim_token)
+        if not is_flow_on(tx, partition.dataset_name):  # switched off since the task was added: its events wait
+            return _Claim([], Chosen(), settings)
         events = claim_events(tx, _partition_id(claimed.partition_id), claimed.claim_token, expiry)
         full = [each.key for each in events if each.kind == "full"]
         kept = kept_marks(tx, partition.dataset_id, full)
