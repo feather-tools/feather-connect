@@ -11,13 +11,13 @@
 - [ ] 2.4 events: trigger events fetch once per key; not found is a delete
 - [ ] 2.5 events: the source down, events wait and are fetched when it is back; set aside as "fetch failed" after the tries
 - [ ] 2.6 events: a burst of 1,000 catches up within 5 minutes (HC-14)
-- [ ] 2.7 readiness: waits for its datasets; starts once both are in; never holds back a route (HC-13)
-- [ ] 2.8 readiness: delivered through a route
-- [ ] 2.9 readiness: split by shop; an operator closes a period, audited (R8.4)
-- [ ] 2.10 readiness: pushed data ready after a quiet time; waiting while a fetch fails
-- [ ] 2.11 readiness: exactly once when the server is stopped while firing (HC-16)
-- [ ] 2.12 readiness: late data runs once more, never a third time; warned; ignored (HC-17)
-- [ ] 2.13 readiness: a switched-off flow stays waiting; the readiness interval
+- [x] 2.7 readiness: waits for its datasets; starts once both are in; never holds back a route (HC-13)
+- [x] 2.8 readiness: delivered through a route
+- [x] 2.9 readiness: split by shop; an operator closes a period, audited (R8.4)
+- [x] 2.10 readiness: pushed data ready after a quiet time; waiting while a fetch fails
+- [x] 2.11 readiness: exactly once when the server is stopped while firing (HC-16)
+- [x] 2.12 readiness: late data runs once more, never a third time; warned; ignored (HC-17)
+- [x] 2.13 readiness: a switched-off flow stays waiting; the readiness interval
 - [ ] 2.14 stored-data: a row turning up late inside the look-back is delivered once (HC-04)
 - [ ] 2.15 stored-data: records expire after every route took them, the version stays expired, its replay refused; kept while a route has not taken it or a set-aside record points to it
 - [ ] 2.16 stored-data: old events expire, a waiting one stays; answers expire; task log lines expire
@@ -30,7 +30,7 @@
 - [ ] 3.4 The hosted seal: the claim gives it only to a worker hosting its version; claiming events row by row with expiry; a lost claim rolls the seal back; failed keys' tries and growing waits; set aside after `fetch-tries`; the next task when events remain; a crash mid-fetch cleans up and takes the events again
 - [ ] 3.4a A record's newest event kept (`fcon.inbox_key`): one inner test per ordering rule (by number; by own time when neither has a number; mixed or missing never older; equal is older; a later batch; unchanged content still moves the mark; trigger events unaffected)
 - [ ] 3.5 The sweeper adds missing seal tasks for waiting events of flows that are on
-- [ ] 3.6 Readiness rules as plain functions: read through for each change kind, delivered through, split values, closed, quiet, late by read start, the interval; firing in one transaction with the leader's term; a failed or cancelled firing run puts the period back to ready
+- [x] 3.6 Readiness rules as plain functions: read through for each change kind, delivered through, split values, closed, quiet, late by read start, the interval; firing in one transaction with the leader's term; a failed or cancelled firing run puts the period back to ready
 - [ ] 3.7 Retention: every pin of design decision 9 keeps a day, one test per condition (a delivery not done, keep time not passed, a hold or set-aside record pointing to its records, a pin at or above its commit, the snapshot not covering it) and one where all clear and the day is emptied (owner, 17-Dec-2026); versions moved to expired; `TRUNCATE` under a lock timeout; the grant on days only; `fcon db upgrade` drops empty past days
 - [ ] 3.8 Tenants: another tenant's events, periods and days' versions are never read or written by a tenant's work
 - [ ] 3.9 Logs: no payload or record content in any line
