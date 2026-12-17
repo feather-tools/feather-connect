@@ -18,12 +18,13 @@ import psycopg
 import pytest
 
 from fcon_server.data.partitions import ensure_partition, parse_scheme
+from fcon_server.engine.claims import ClaimedTask
 from fcon_server.engine.errors import LeaseLostError
 from fcon_server.engine.runs import NewRun, add_run, start_run
 from fcon_server.engine.tasks import NewTask, add_task
 from fcon_server.events.inbox import Event, pushed_dataset, store_events
 from fcon_server.store.clock import SystemClock
-from fcon_server.store.context import Context
+from fcon_server.store.context import Context, bound
 from fcon_server.store.errors import StoreError
 from fcon_server.store.ids import new_id
 from fcon_server.store.transaction import ConnectionSource, Store
@@ -596,3 +597,22 @@ def test_a_worker_seals_a_pushed_slices_events_in_a_host_of_its_version(
 
     with worker_running(store, tenant, code):
         assert wait_for(lambda: task_state(store, tenant, seal.id) == "done")
+
+
+def test_a_task_runs_bound_to_its_tenant_for_the_log(store: Store, tenant: Context, monkeypatch: pytest.MonkeyPatch):
+    now = datetime.now(UTC)
+    claimed = ClaimedTask(
+        tenant.tenant_id, new_id(), "plan", None, new_id(), "1.0.0", None, None, None, new_id(), 1, 0, now, now
+    )
+    seen: list[str | None] = []
+
+    def watched(*_args: object) -> None:
+        context = bound()
+        seen.append(None if context is None else context.tenant_id)
+
+    monkeypatch.setattr(supervisor, "_run_supervised", watched)
+    worker = replace(tenant, tenant_id="the-workers")  # a worker's own context, across tenants
+
+    supervisor._run_task(store, worker, claimed, None, WorkerSettings())  # pyright: ignore[reportPrivateUsage, reportArgumentType]  # no host needed
+
+    assert seen == [tenant.tenant_id]

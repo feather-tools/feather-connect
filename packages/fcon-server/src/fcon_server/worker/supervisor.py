@@ -23,7 +23,7 @@ from uuid import UUID
 from fcon_server.connections.sealing import EncryptionKey
 from fcon_server.engine.claims import ClaimedTask, claim
 from fcon_server.engine.settings import Settings, default_settings
-from fcon_server.store.context import Context
+from fcon_server.store.context import Context, bind
 from fcon_server.store.errors import StoreError
 from fcon_server.store.transaction import Store
 from fcon_server.worker.connection_tests import claim_test, run_test_request
@@ -132,17 +132,18 @@ def _hosted_kind(claimed: ClaimedTask) -> _HostedKind:
 
 
 def _run_task(store: Store, context: Context, claimed: ClaimedTask, hosts: HostPool, settings: WorkerSettings) -> None:
-    """A task thread's work: runs the claimed task as its kind says, in its tenant, its lease renewed.
+    """A task thread's work: runs the claimed task as its kind says, in its tenant, bound for the log, its lease renewed.
 
     A store error, a lost lease among them, gives the task up: nothing more is written, and the
     sweeper returns it.
     """
     task_context = replace(context, tenant_id=claimed.tenant_id)
     supervised = None if claimed.is_hosted else _SUPERVISED.get(claimed.kind)
-    if supervised is not None:
-        _run_supervised(store, task_context, claimed, supervised, settings)
-    else:
-        _run_hosted(store, task_context, claimed, hosts, settings)
+    with bind(task_context):  # every log line of the task names its tenant (convention 11)
+        if supervised is not None:
+            _run_supervised(store, task_context, claimed, supervised, settings)
+        else:
+            _run_hosted(store, task_context, claimed, hosts, settings)
 
 
 def _run_supervised(
