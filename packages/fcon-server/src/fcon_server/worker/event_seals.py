@@ -227,7 +227,7 @@ def run_event_seal(  # noqa: PLR0913  # a hosted task's own arguments, and the s
         )
     except BaseException:
         host.stop("protocol")  # it waits for an answer to a block that was not written
-        read.clean_up()
+        fenced_clean_up(store, context, task, read.read_id)  # none once another worker reads under the task's id
         raise
     if ending.crash is not None or host.process.stopped_for is not None:
         host.is_spent = True

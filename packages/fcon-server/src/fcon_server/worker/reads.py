@@ -274,7 +274,7 @@ def run_read(store: Store, context: Context, task: RunningTask, host: Host, code
         )
     except BaseException:
         host.stop("protocol")  # it waits for an answer to a block that was not written
-        read.clean_up()
+        fenced_clean_up(store, context, task, read.read_id)  # none once another worker reads under the task's id
         raise
     if ending.crash is not None or host.process.stopped_for is not None:
         host.is_spent = True  # it ended, or the session stopped it

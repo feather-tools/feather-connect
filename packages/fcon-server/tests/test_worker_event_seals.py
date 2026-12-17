@@ -734,6 +734,25 @@ def test_an_error_talking_to_the_host_stops_it_and_cleans_up_the_read(shop: Shop
     assert (shop.host.process.stopped_for, version_states(shop, "orders")) == ("protocol", ["cleaned_up"])
 
 
+def test_an_error_talking_to_the_host_after_the_lease_was_lost_cleans_up_nothing(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch, force_task: Callable[..., None]
+):
+    shop.push("orders", an_order("evt-1", "paid"))
+    task = shop.claimed()
+
+    def lost_then_failing(*args: object) -> ReadEnding:
+        cast(Read, args[3]).add_block([{"order_id": 1001, "status": "half"}])
+        force_task(shop.tenant, task.id, claim_token=new_id())  # another worker claimed it, and reads under its id
+        raise StoreError("the database went away")
+
+    monkeypatch.setattr("fcon_server.hosting.session.run_read", lost_then_failing)
+
+    with pytest.raises(StoreError):
+        shop.sealed(task)
+
+    assert version_states(shop, "orders") == ["open"]
+
+
 # -- a seal that fails for good never holds its slice -------------------------------------------------------
 
 

@@ -547,6 +547,31 @@ def test_a_read_whose_write_raises_stops_its_host_and_cleans_up(
     assert stored_ids(store, tenant, recorded.hosted.package) == []
 
 
+def test_a_read_whose_write_raises_after_its_lease_was_lost_cleans_up_nothing(
+    store: Store,
+    tenant: Context,
+    recorded: HostedCode,
+    host: Host,
+    monkeypatch: pytest.MonkeyPatch,
+    force_task: Callable[..., None],
+):
+    package = recorded.hosted.package
+    claimed = claimed_read(store, tenant, package)
+
+    def lost_then_raising(*args: object) -> None:
+        args[3].add([{"id": 1, "note": "half"}])  # type: ignore[attr-defined]  # the read
+        force_task(tenant, claimed.id, claim_token=new_id())  # another worker claimed it, and reads under its id
+        raise StoreError("the database went away")
+
+    monkeypatch.setattr("fcon_server.hosting.session.run_read", lost_then_raising)
+    with pytest.raises(StoreError):
+        run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
+
+    with store.transaction(tenant) as tx:
+        versions = tx.fetch_all(ReadVersion, _VERSIONS_OF_DATASET, {"name": f"{package}.orders"})
+    assert [each.state for each in versions] == ["open"]
+
+
 def test_a_complete_read_said_done_before_its_last_block_fails_and_writes_nothing(
     store: Store, tenant: Context, recorded: HostedCode, host: Host, monkeypatch: pytest.MonkeyPatch
 ):
