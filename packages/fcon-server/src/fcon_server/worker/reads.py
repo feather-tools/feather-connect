@@ -43,7 +43,7 @@ from fcon_server.hosting import session
 from fcon_server.hosting.session import DatasetChecks, ReadEnding, ReadRequest
 from fcon_server.store.context import Context
 from fcon_server.store.errors import StoreError
-from fcon_server.store.transaction import Store
+from fcon_server.store.transaction import Store, Transaction
 from fcon_server.worker.definitions import PartitionDefinition, change_kind, dataset_of, partition_of
 from fcon_server.worker.handing import connection_values
 from fcon_server.worker.hosts import Host, HostedCode
@@ -127,31 +127,40 @@ def end_read(store: Store, context: Context, task: RunningTask, read: Read, endi
     A host the supervisor stopped for a lost lease or a stopping worker ends nothing: the sweeper
     returns the task.
     """
-    crash = ending.crash
     if ending.outcome == "done":
         with store.transaction(context) as tx:
             finish_read(tx, task.claimed, read.counts())
         return
-    given_up = ending.outcome == "lease_lost" or task.given_up.is_set()
-    if (
-        given_up
-        or (crash is not None and not crash.caused_by_task)
-        or not fenced_clean_up(store, context, task, read.read_id)
-    ):
+    if is_given_up(task, ending) or not fenced_clean_up(store, context, task, read.read_id):
         log.warning("task %s: given up, nothing more written; the sweeper returns it", task.claimed.id)
         return
     with store.transaction(context) as tx:
-        if crash is not None and crash.kind == "time_limit":
-            retry(tx, task.claimed, task.settings, PassingError(OVER_TIME, spends_try=ending.blocks == 0))
-        elif crash is not None:
-            end_crashed(tx, task.claimed, task.settings)
-        elif ending.outcome == "cancelled":
-            finish_cancelled(tx, task.claimed)
-        elif ending.outcome == "passing":
-            error = PassingError(ending.reason or "", ending.retry_after, spends_try=ending.spends_try)
-            retry(tx, task.claimed, task.settings, error)
-        else:
-            fail(tx, task.claimed, LastingError(ending.reason or ""))
+        end_attempt(tx, task, ending)
+
+
+def is_given_up(task: RunningTask, ending: ReadEnding) -> bool:
+    """Whether the read's end is the sweeper's to settle: its lease lost, or its host stopped for no fault of the task."""
+    crash = ending.crash
+    return ending.outcome == "lease_lost" or task.given_up.is_set() or (crash is not None and not crash.caused_by_task)
+
+
+def end_attempt(tx: Transaction, task: RunningTask, ending: ReadEnding) -> None:
+    """Ends the attempt of a read that did not end done, as its ending says: tried again, its crash counted, cancelled or failed.
+
+    In the caller's transaction, fenced by the task's token (`LeaseLostError` once lost).
+    """
+    crash = ending.crash
+    if crash is not None and crash.kind == "time_limit":
+        retry(tx, task.claimed, task.settings, PassingError(OVER_TIME, spends_try=ending.blocks == 0))
+    elif crash is not None:
+        end_crashed(tx, task.claimed, task.settings)
+    elif ending.outcome == "cancelled":
+        finish_cancelled(tx, task.claimed)
+    elif ending.outcome == "passing":
+        error = PassingError(ending.reason or "", ending.retry_after, spends_try=ending.spends_try)
+        retry(tx, task.claimed, task.settings, error)
+    else:
+        fail(tx, task.claimed, LastingError(ending.reason or ""))
 
 
 @dataclass(frozen=True)
