@@ -25,6 +25,7 @@ import pytest
 from server_kit import ScriptedHost, a_delivery
 
 from fcon_sdk.boundary.blocks import CrossingRecord, encode_block
+from fcon_sdk.boundary.event_reads import EventRecord
 from fcon_sdk.core.partitions import Field, Scheme
 from fcon_sdk.core.shape import read_shape
 from fcon_sdk.values import Partition
@@ -844,3 +845,61 @@ class _BrokenAfter(io.BytesIO):
             raise BrokenPipeError
         self.left -= 1
         return super().write(data)  # pyright: ignore[reportArgumentType]  # bytes, from write_frame
+
+
+class TestAnEventSealsRead:
+    """An event seal's read (events-and-readiness, decision 4): the events or the keys to fetch, the keys answered."""
+
+    def test_the_read_frame_carries_the_events_in_order(
+        self, store: Store, tenant: Context, claimed: ClaimedTask, read: Read, package: Package
+    ) -> None:
+        host = ScriptedHost(END)
+        events = (EventRecord("1", {"order_id": 1}), EventRecord("2", None))
+
+        run_read(host, claimed, ENGINE, read, package.request(events=events), CHECKS, NoCustomers())
+
+        assert host.told()[0].header["events"] == [{"key": "1", "record": {"order_id": 1}}, {"key": "2", "record": None}]
+
+    def test_the_read_frame_carries_the_keys_to_fetch_and_the_batch_size(
+        self, store: Store, tenant: Context, claimed: ClaimedTask, read: Read, package: Package
+    ) -> None:
+        host = ScriptedHost(END)
+
+        run_read(host, claimed, ENGINE, read, package.request(fetch=("1", "2"), fetch_batch_size=50), CHECKS, NoCustomers())
+
+        told = host.told()[0].header
+        assert (told["fetch"], told["fetch_batch_size"]) == (["1", "2"], 50)
+
+    def test_the_keys_each_block_answers_are_the_reads_answered_keys(
+        self, store: Store, tenant: Context, claimed: ClaimedTask, read: Read, package: Package
+    ) -> None:
+        host = ScriptedHost(block(answered=["1"], last=False), block(answered=["2", "3"]), END)
+
+        ending = run_read(host, claimed, ENGINE, read, package.request(fetch=("1", "2", "3")), CHECKS, NoCustomers())
+
+        assert ending.answered == frozenset({"1", "2", "3"})
+
+    def test_the_keys_a_block_deletes_are_written_as_deletes(
+        self, store: Store, tenant: Context, claimed: ClaimedTask, package: Package
+    ) -> None:
+        dataset = Dataset(id=new_id(), key_field="order_id")
+        first = start_read(store, tenant, dataset)
+        first.add_block([{"order_id": 1, "amount": 10}])
+        first.seal()
+        read = start_read(store, tenant, dataset)
+        host = ScriptedHost(block(deleted_keys=["1"], answered=["1"]), END)
+
+        run_read(host, claimed, ENGINE, read, package.request(fetch=("1",)), CHECKS, NoCustomers())
+
+        [result] = read.seal()
+        assert result.counts.deleted == 1
+
+    @pytest.mark.parametrize("header", [{"deleted_keys": "1"}, {"answered": [1]}], ids=["deleted", "answered"])
+    def test_keys_that_are_not_a_list_of_texts_break_the_protocol(
+        self, store: Store, tenant: Context, claimed: ClaimedTask, read: Read, package: Package, header: dict[str, object]
+    ) -> None:
+        host = ScriptedHost(block(**header), END)
+
+        ending = run_read(host, claimed, ENGINE, read, package.request(fetch=("1",)), CHECKS, NoCustomers())
+
+        assert (ending.outcome, host.stopped_for) == ("lasting", "protocol")
