@@ -71,7 +71,9 @@ the database's clock plus `SEAL_EVERY` (2 s), so a few seconds of events seal to
 Q-18's 200 ms is one such transaction.
 
 Checked at the edge: an event id is 1 to 200 characters, a key 1 to 200, a payload at most
-256 KiB of JSON; a full event's key is its payload's key field; a trigger names its key.
+256 KiB of JSON; a full event's key is its payload's key field, a text or a whole number (a
+composite or decimal key is refused); a trigger names its key. A sequence is a whole number
+within 64 bits, and no text of an event, its record included, holds a NUL (adversarial round 1).
 
 Rejected: a seal task per event (a version every event, against round 1's "fewer event
 versions"); a timer outside the database deciding when to seal (lost when the process dies).
@@ -131,7 +133,8 @@ marked `done` without being sealed and counted as "older than the one kept"; the
 the newest event sealed, in the seal's transaction, whether or not the record's content changed
 (record state is written only for changes, so it cannot carry the mark). "Older" compares event
 numbers when both events have one, else their own times when both have one; an event with
-neither is never older. Equal is older (it adds nothing). Trigger events are unaffected: they
+neither is never older. Equal is older (it adds nothing). An event of a claim left unsent because
+a newer one of its key in the same claim is sealed is done without a version. Trigger events are unaffected: they
 fetch the record as it is now. The rows live while the dataset exists, like record state.
 
 A worker dying mid-fetch leaves its read open and its events claimed: the sweeper reclaims the
@@ -145,7 +148,8 @@ orphan's task first. A seal claims nothing while every flow of the dataset is sw
 claim takes each key's events in the order stored; the source's number and time only decide which
 one counts, after events older than the kept mark are left out. A fetch's records and deletes are
 kept only for keys its batch asked for. A fetch is given
-`fetch-time-limit` for each batch of keys, in all; past it the host is stopped and each key
+`fetch-time-limit` for each batch of keys, in all, and the worker's seal time limit does not cut
+it short (a seal of full events keeps the seal's limit); past it the host is stopped and each key
 counts a try. A fetched record of a key not asked for is dropped by the host and refused by the
 supervisor; a record the dataset's checks refuse sets aside the key that was asked for. A source that is
 down is the same as a fetch that fails: events wait, counted and visible, never lost (point 12).
