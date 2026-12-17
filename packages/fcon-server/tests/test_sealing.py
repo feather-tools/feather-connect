@@ -17,7 +17,7 @@ from fcon_sdk.core.fingerprints import fingerprint
 from fcon_sdk.core.partitions import Field, Scheme, Values
 from fcon_server.data import sealing
 from fcon_server.data.blocks import decode_records
-from fcon_server.data.reading import ReadSettings, start_read
+from fcon_server.data.reading import Read, ReadSettings, start_read
 from fcon_server.data.sealing import SliceResult
 from fcon_server.data.versions import Counts, Dataset, EmptySliceError
 from fcon_server.store.clock import FixedClock
@@ -826,3 +826,35 @@ def test_a_slow_read_is_dated_by_its_start_not_its_first_block(timed_store: Stor
         started,
         [started],
     )
+
+
+def a_read_sealed_partway(store: Store, tenant: Context, dataset: Dataset) -> Read:
+    """A changes-only read that sealed its first slice when its candidates reached the limit, then read another."""
+    read = start_read(store, tenant, dataset, settings=ReadSettings(block_size=1, seal_every=2))
+    read.add([an_order(1001), an_order(1002), an_order(1003, day="2026-10-19")])
+    return read
+
+
+def test_a_seal_partway_through_a_read_leaves_the_datasets_last_read(store: Store, tenant: Context):
+    dataset = orders()
+
+    a_read_sealed_partway(store, tenant, dataset)
+
+    assert progress_read_at(store, tenant, dataset) is None
+
+
+def test_a_seal_partway_through_a_read_leaves_its_slices_last_read(store: Store, tenant: Context):
+    dataset = orders()
+
+    a_read_sealed_partway(store, tenant, dataset)
+
+    assert slices_read_at(store, tenant, dataset) == [None, None]
+
+
+def test_a_slice_sealed_partway_keeps_when_the_read_started_once_the_read_is_sealed(store: Store, tenant: Context):
+    dataset = orders()
+    read = a_read_sealed_partway(store, tenant, dataset)
+
+    read.seal()
+
+    assert slices_read_at(store, tenant, dataset) == [read.started_at, read.started_at]

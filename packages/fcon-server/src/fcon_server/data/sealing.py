@@ -117,6 +117,8 @@ class _Sealing:
     partitions: dict[UUID, Partition]
     position: object
     read_started_at: datetime
+    read_through: bool = True
+    slices_read: tuple[UUID, ...] = ()
     tallies: dict[UUID, _Tally] = field(default_factory=dict[UUID, _Tally])
     deleted: dict[UUID, list[str]] = field(default_factory=dict[UUID, list[str]])
     blocks_added: dict[UUID, int] = field(default_factory=dict[UUID, int])
@@ -163,13 +165,23 @@ def lock_partitions(tx: Transaction, partition_ids: Sequence[UUID]) -> None:
         tx.execute(_LOCK, {"lock_class": SEALING_LOCK_CLASS, "partition_id": partition_id})
 
 
-def seal_in(
-    tx: Transaction, dataset: Dataset, read_id: UUID, position: object = None, *, started_at: datetime | None = None
+def seal_in(  # noqa: PLR0913  # the read's parts, each said by name past `position`
+    tx: Transaction,
+    dataset: Dataset,
+    read_id: UUID,
+    position: object = None,
+    *,
+    started_at: datetime | None = None,
+    read_through: bool = True,
+    slices_read: Sequence[UUID] = (),
 ) -> list[SliceResult]:
     """Seals every open version of the read in the caller's transaction, logs each slice's seal, and gives its result.
 
     `position` is the dataset position the read brings, or None for the one its last block
     recorded; `started_at` when the read started, when its caller knows (an in-process read).
+    `read_through` is false for a seal partway through a changes-only read: it keeps no last
+    read, as the read may still fail (#37 review C9); the read's last seal keeps it on every
+    slice of its versions and of `slices_read`, those its earlier seals sealed.
     The read's lookups' snapshot pins are let go; its lookup pins stay, naming what its versions
     looked up (route-transforms, decision 4).
 
@@ -179,7 +191,8 @@ def seal_in(
     one; then the versions stay open and record state as it was.
     """
     started = _timer()
-    results = _seal(tx, dataset, read_id, position, started_at)
+    ending = _Ending(started_at, read_through, tuple(slices_read))
+    results = _seal(tx, dataset, read_id, position, ending)
     lookups.release(tx, lookups.of_read(read_id))  # its versions keep the pins' commits
     seconds = _timer() - started
     for result in results:
@@ -226,22 +239,31 @@ def _said_start(tx: Transaction, read_id: UUID, started_at: datetime | None) -> 
     return min(found, default=None)
 
 
-def _seal(
-    tx: Transaction, dataset: Dataset, read_id: UUID, position: object, started_at: datetime | None
-) -> list[SliceResult]:
+@dataclass(frozen=True)
+class _Ending:
+    """What the caller says of the read: when it started, if known; whether it ends here; the slices it sealed before."""
+
+    started_at: datetime | None
+    read_through: bool
+    slices_read: tuple[UUID, ...]
+
+
+def _seal(tx: Transaction, dataset: Dataset, read_id: UUID, position: object, ending: _Ending) -> list[SliceResult]:
     """The seal's statements, in the design's order, inside the caller's transaction."""
     tx.insert_if_absent(DATASET_PROGRESS, {"dataset_id": dataset.id})
     versions = tx.fetch_all(VersionRow, _OPEN_FOR_SEALING, {"read_id": read_id})
-    said = _said_start(tx, read_id, started_at)
+    said = _said_start(tx, read_id, ending.started_at)
     if not versions:
-        if said is not None:  # a read that found nothing still read the dataset through
+        if said is not None and ending.read_through:  # a read that found nothing still read the dataset through
             _note_read(tx, dataset.id, said)
+            _note_slices(tx, ending.slices_read, said)
         return []
     if position is None:
         position = next((version.position for version in versions if version.position is not None), None)
     found = {partition.id: partition for partition in partitions(tx, [v.partition_id for v in versions])}
     opened = min(version.read_started_at for version in versions)
-    sealing = _Sealing(dataset, versions, found, position, opened if said is None else min(said, opened))
+    read_started_at = opened if said is None else min(said, opened)
+    sealing = _Sealing(dataset, versions, found, position, read_started_at, ending.read_through, ending.slices_read)
     _refuse_empty(sealing)
     if dataset.row_field is not None:
         lock_dataset(tx, dataset.id)
@@ -475,22 +497,31 @@ def _number(tx: Transaction, sealing: _Sealing) -> None:
     """Numbers each version with changes from its slice's counter; removes each with none, and its blocks.
 
     Every slice of the read keeps when the read started, whether its version is stored or not: a
-    read that found nothing new still read the slice through (events-and-readiness, decision 6).
+    read that found nothing new still read the slice through (events-and-readiness, decision 6);
+    so do the slices its earlier seals sealed. A seal partway through a read keeps none (#37 review C9).
+    The slices' rows are locked in one statement, in id order.
     """
     unchanged = [version.id for version in sealing.versions if not _has_changes(sealing.counts(version))]
     if unchanged:
         remove_blocks(tx, unchanged)
         tx.execute("DELETE FROM fcon.version WHERE tenant_id = %(tenant_id)s AND id = ANY(%(ids)s)", {"ids": unchanged})
-    ids = [version.partition_id for version in sealing.versions]
-    counters = {row.id: row for row in tx.fetch_all(_Counter, _COUNTERS, {"ids": ids})}
-    for version in sealing.versions:
-        partition = counters[version.partition_id]
-        values: dict[str, object] = {"last_read_at": sealing.read_started_at}
-        if version.id not in unchanged:
+    of_versions = {version.partition_id: version for version in sealing.versions}
+    ids = list(of_versions.keys() | set(sealing.slices_read if sealing.read_through else ()))
+    for partition in tx.fetch_all(_Counter, _COUNTERS, {"ids": ids}):
+        values: dict[str, object] = {"last_read_at": sealing.read_started_at} if sealing.read_through else {}
+        version = of_versions.get(partition.id)
+        if version is not None and version.id not in unchanged:
             number = partition.last_version_number + 1
             values["last_version_number"] = number
             sealing.numbers[version.id] = number
-        tx.update(PARTITION, {"id": partition.id}, values, partition.row_version)
+        if values:
+            tx.update(PARTITION, {"id": partition.id}, values, partition.row_version)
+
+
+def _note_slices(tx: Transaction, partition_ids: Sequence[UUID], read_started_at: datetime) -> None:
+    """Keeps when a read that had no version left to seal started on the slices it read, locked in id order."""
+    for partition in tx.fetch_all(_Counter, _COUNTERS, {"ids": list(partition_ids)}):
+        tx.update(PARTITION, {"id": partition.id}, {"last_read_at": read_started_at}, partition.row_version)
 
 
 _PROGRESS = """
@@ -525,7 +556,7 @@ def _commit(tx: Transaction, sealing: _Sealing) -> int | None:
     progress = tx.fetch_one(_Progress, _PROGRESS, {"dataset_id": sealing.dataset.id})
     if progress is None:  # pragma: no cover - inserted at the start of the seal when absent
         raise LookupError(sealing.dataset.id)
-    values = _read_at(progress, sealing.read_started_at)
+    values = _read_at(progress, sealing.read_started_at) if sealing.read_through else {}
     if sealing.numbers:
         values["last_commit_number"] = progress.last_commit_number + 1
     if sealing.position is not None:

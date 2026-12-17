@@ -230,7 +230,7 @@ class Read:
         self._unchanged += sum(part.unchanged for part in slices.values())
         self.cursor = cursor if cursor is not None else self.cursor
         if not self._is_complete and len(self._candidates) >= self._settings.seal_every:
-            self.results += self._seal(position)
+            self.results += self._seal(position, read_through=False)
         return refused
 
     def add_deletes(self, keys: Sequence[str], fence: Callable[[Transaction], object] | None = None) -> None:
@@ -303,20 +303,31 @@ class Read:
         Raises `EmptySliceError` when a complete read returned nothing for a slice that may not be
         emptied; the read stays open, for `clean_up`.
         """
-        self.results += self._seal(position)
+        self.results += self._seal(position, read_through=True)
         return self.results
 
     def clean_up(self) -> None:
         """Ends the read without sealing it: its open versions cleaned up and their blocks removed."""
         clean_up_read(self._store, self._context, self.read_id)
 
-    def _seal(self, position: object) -> list[sealing.SliceResult]:
+    def _seal(self, position: object, *, read_through: bool) -> list[sealing.SliceResult]:
         """Seals the open versions in one transaction, then forgets their candidates: a new version starts from none.
 
-        On any error nothing is written: the versions stay open and record state as it was.
+        `read_through` is false for a seal partway through the read: the read's last seal keeps
+        when it started on every slice it sealed (#37 review C9). On any error nothing is written:
+        the versions stay open and record state as it was.
         """
+        sealed_before = [result.partition_id for result in self.results]
         with self._store.transaction(self._context) as tx:
-            results = sealing.seal_in(tx, self._dataset, self.read_id, position, started_at=self.started_at)
+            results = sealing.seal_in(
+                tx,
+                self._dataset,
+                self.read_id,
+                position,
+                started_at=self.started_at,
+                read_through=read_through,
+                slices_read=sealed_before,
+            )
         self._candidates.clear()
         return results
 
