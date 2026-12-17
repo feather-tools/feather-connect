@@ -655,6 +655,15 @@ def test_ids_taken_once_are_deleted_after_keep_events(inbox: Callable[..., str],
     assert rows(past_url, "SELECT count(*) FROM fcon.inbox_event_id WHERE event_id = %s", event_id) == [(0,)]
 
 
+def test_the_id_taken_once_of_a_waiting_event_is_kept(inbox: Callable[..., str], past_url: str, day: datetime):
+    """Kept while its event waits, the id still refuses the same event sent again."""
+    event_id = inbox("waiting", event_id=f"evt-{secrets.token_hex(4)}")
+
+    retention_at(past_url, day + timedelta(days=8))
+
+    assert rows(past_url, "SELECT count(*) FROM fcon.inbox_event_id WHERE event_id = %s", event_id) == [(1,)]
+
+
 @pytest.fixture
 def logged(past_url: str, day: datetime) -> Callable[[int], UUID]:
     """A flow of a tenant of its own: logs `count` lines of a task on the day; gives the task's id."""

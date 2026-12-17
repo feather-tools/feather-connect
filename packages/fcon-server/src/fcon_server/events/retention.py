@@ -15,8 +15,9 @@ of each table split by day, oldest first:
 - **the inbox**: emptied once no event in it waits and it is older than the longest `keep-events`
   of its datasets.
 
-Then the ids taken once, older than their dataset's `keep-events`, and the task log lines, older
-than their flow's `keep-logs`, are deleted in batches of 10,000, each batch its own transaction.
+Then the ids taken once, older than their dataset's `keep-events` and whose event no longer waits,
+and the task log lines, older than their flow's `keep-logs`, are deleted in batches of 10,000,
+each batch its own transaction.
 
 A day is emptied with `TRUNCATE` under a lock timeout of 2 s: a day still in use is left for the
 next run. The scans read across tenants (`store.across_tenants`); every write is in the tenant of
@@ -321,6 +322,10 @@ _TAKEN_IDS = """
         WHERE tenant_id = %(tenant_id)s AND dataset_id = %(entry_id)s AND event_id IN (
             SELECT event_id FROM fcon.inbox_event_id
             WHERE tenant_id = %(tenant_id)s AND dataset_id = %(entry_id)s AND created_at < %(before)s
+                AND event_id NOT IN (
+                    SELECT event_id FROM fcon.inbox_event
+                    WHERE tenant_id = %(tenant_id)s AND dataset_id = %(entry_id)s AND state = 'waiting'
+                )
             LIMIT %(batch)s
         )
         RETURNING 1
@@ -342,8 +347,9 @@ _LOG_LINES = """
     SELECT count(*) AS count FROM gone
 """
 
-# What is deleted in batches: of a dataset, its ids taken once, by its keep-events; of a flow, its
-# tasks' log lines, by its keep-logs.
+# What is deleted in batches: of a dataset, its ids taken once, by its keep-events, but never
+# while their event waits (the id still refuses it sent again); of a flow, its tasks' log lines,
+# by its keep-logs.
 _OLD_ROWS: dict[Kind, tuple[str, LiteralString]] = {
     Kind.DATASET: ("keep-events", _TAKEN_IDS),
     Kind.FLOW: ("keep-logs", _LOG_LINES),
