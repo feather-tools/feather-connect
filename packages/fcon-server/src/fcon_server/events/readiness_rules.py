@@ -200,3 +200,88 @@ def late_move(choices: Sequence[str], firing: int) -> tuple[str, int]:
     if strongest == "run-again":
         return ("late", LAST_FIRING) if firing < LAST_FIRING else ("fired", firing)
     return _LATE_STATES[strongest], firing
+
+
+@dataclass(frozen=True)
+class Standing:
+    """A period as its row stands; `state` None for a period with no row yet.
+
+    `run_ended_badly` says its last firing's run failed or was cancelled.
+    """
+
+    state: str | None = None
+    is_closed: bool = False
+    waiting_for: tuple[str, ...] = ()
+    firing: int = 1
+    tries: int = 0
+    run_ended_badly: bool = False
+
+
+@dataclass(frozen=True)
+class Check:
+    """What a check found for a period: the datasets not through (`waiting`), whether its flow is on.
+
+    `late_choices` are the `late-data` of the datasets with data sealed after its firing; `held`
+    the interval's text when the flow fired too recently to fire again, else None.
+    """
+
+    waiting: tuple[str, ...]
+    is_on: bool
+    late_choices: tuple[str, ...] = ()
+    held: str | None = None
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """A period's next state, what it waits for, its firing and tries; `fires` when it starts its flow now."""
+
+    state: str
+    waiting_for: tuple[str, ...]
+    firing: int = 1
+    tries: int = 0
+    fires: bool = False
+
+
+def decide(standing: Standing, check: Check) -> Outcome:
+    """The period's next state (design decisions 6 and 7; round 3's table of states).
+
+    Not yet fired: waiting for what is not through, or ready, firing unless held by the interval.
+    Fired: back to ready with one more try when its run failed or was cancelled; moved as late data
+    says when some came. Late: fires once more. Warned and ignored stay as they are.
+    """
+    match standing.state:
+        case "fired":
+            return _after_firing(standing, check)
+        case "late":
+            if not check.is_on:
+                return _now(standing, "late", (SWITCHED_OFF,))
+            return _fire_unless_held(standing, check, "late")
+        case "warned" | "ignored":
+            return _now(standing, standing.state, standing.waiting_for)
+        case _:
+            state, texts = assessed(check.waiting, is_closed=standing.is_closed, is_on=check.is_on)
+            if state == "waiting":
+                return _now(standing, "waiting", tuple(texts))
+            return _fire_unless_held(standing, check, "ready")
+
+
+def _now(standing: Standing, state: str, waiting_for: tuple[str, ...]) -> Outcome:
+    """The period in `state`, waiting for `waiting_for`, at its firing and tries."""
+    return Outcome(state, waiting_for, standing.firing, standing.tries)
+
+
+def _after_firing(standing: Standing, check: Check) -> Outcome:
+    """A fired period: ready again after a bad run, moved by late data, else as it is."""
+    if standing.run_ended_badly:
+        return Outcome("ready", (), standing.firing, standing.tries + 1)
+    if not check.late_choices:
+        return _now(standing, "fired", standing.waiting_for)
+    state, firing = late_move(check.late_choices, standing.firing)
+    return Outcome(state, (), firing, standing.tries)
+
+
+def _fire_unless_held(standing: Standing, check: Check, state: str) -> Outcome:
+    """The period fired now, or left in `state` naming the interval when it holds the flow back."""
+    if check.held is not None:
+        return _now(standing, state, (check.held,))
+    return Outcome("fired", (), standing.firing, standing.tries, fires=True)

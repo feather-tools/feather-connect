@@ -12,12 +12,16 @@ import pytest
 from fcon_server.events.readiness_rules import (
     INTERVAL,
     SWITCHED_OFF,
+    Check,
     EventsSeen,
+    Outcome,
     Period,
     Seen,
     SliceSeen,
+    Standing,
     Waited,
     assessed,
+    decide,
     held_by_interval,
     interval_text,
     is_late,
@@ -240,3 +244,72 @@ def test_nothing_sealed_is_not_late():
 )
 def test_late_data_does_what_the_late_datasets_say(choices: list[str], firing: int, moved: tuple[str, int]):
     assert late_move(choices, firing) == moved
+
+
+# -- a period's next state ------------------------------------------------------------------------------
+
+THROUGH = Check(waiting=(), is_on=True)
+HELD = f"{INTERVAL} of 1h"
+
+
+def test_a_new_period_with_a_dataset_not_through_waits_for_it():
+    assert decide(Standing(), Check(waiting=("shop.orders",), is_on=True)) == Outcome("waiting", ("shop.orders",))
+
+
+def test_a_period_with_its_data_in_fires():
+    assert decide(Standing("waiting", waiting_for=("shop.orders",)), THROUGH) == Outcome("fired", (), fires=True)
+
+
+def test_a_closed_period_fires():
+    assert decide(Standing("waiting", is_closed=True), Check(waiting=("shop.orders",), is_on=True)).fires
+
+
+def test_a_ready_period_held_by_the_interval_stays_ready_saying_so():
+    assert decide(Standing(), Check(waiting=(), is_on=True, held=HELD)) == Outcome("ready", (HELD,))
+
+
+def test_a_period_of_a_switched_off_flow_waits():
+    assert decide(Standing("ready"), Check(waiting=(), is_on=False)) == Outcome("waiting", (SWITCHED_OFF,))
+
+
+def test_a_fired_period_with_no_late_data_stays_as_it_is():
+    fired = Standing("fired", firing=1, tries=1)
+
+    assert decide(fired, THROUGH) == Outcome("fired", (), firing=1, tries=1)
+
+
+def test_a_fired_period_whose_run_failed_is_ready_again_with_one_more_try():
+    assert decide(Standing("fired", run_ended_badly=True), THROUGH) == Outcome("ready", (), tries=1)
+
+
+def test_a_fired_period_with_late_data_to_run_again_is_late_at_firing_two():
+    late = Check(waiting=(), is_on=True, late_choices=("run-again",))
+
+    assert decide(Standing("fired"), late) == Outcome("late", (), firing=2)
+
+
+def test_a_fired_period_with_late_data_to_warn_about_is_warned():
+    assert decide(Standing("fired"), Check(waiting=(), is_on=True, late_choices=("warn",))).state == "warned"
+
+
+def test_a_late_period_fires_once_more_whatever_its_data():
+    assert decide(Standing("late", firing=2), Check(waiting=("x",), is_on=True)) == Outcome(
+        "fired", (), firing=2, fires=True
+    )
+
+
+def test_a_late_period_of_a_switched_off_flow_stays_late():
+    assert decide(Standing("late", firing=2), Check(waiting=(), is_on=False)) == Outcome(
+        "late", (SWITCHED_OFF,), firing=2
+    )
+
+
+def test_a_late_period_held_by_the_interval_stays_late_saying_so():
+    assert decide(Standing("late", firing=2), Check(waiting=(), is_on=True, held=HELD)) == Outcome(
+        "late", (HELD,), firing=2
+    )
+
+
+@pytest.mark.parametrize("state", ["warned", "ignored"])
+def test_a_period_whose_late_data_was_handled_stays_as_it_is(state: str):
+    assert decide(Standing(state), Check(waiting=(), is_on=True, late_choices=("run-again",))) == Outcome(state, ())
