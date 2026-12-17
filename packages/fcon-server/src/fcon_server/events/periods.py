@@ -132,7 +132,8 @@ def close_period(store: Store, context: Context, name: str, starts: str, split: 
     """Closes the period of the flow `name` starting at `starts` (and `split`, its split value); gives whether it was open.
 
     Made closed when it has no row yet, else updated, through the store with the audit record of
-    the context's reason. Raises `NoSuchFlowError`, `NotWaitingError` or `NotAPeriodStartError`.
+    the context's reason; a row a check made meanwhile is read again, locked, and updated
+    (#37 adversarial A18). Raises `NoSuchFlowError`, `NotWaitingError` or `NotAPeriodStartError`.
     """
     with store.transaction(context) as tx:
         flow = _waiting_flow(tx, name)
@@ -141,8 +142,12 @@ def close_period(store: Store, context: Context, name: str, starts: str, split: 
         key = {"flow_id": flow.flow_id, "starts_at": period.starts_at, "split_value": split_value}
         row = tx.fetch_one(_Row, _PERIOD, key)
         if row is None:
-            tx.insert(READINESS_PERIOD, key | {"ends_at": period.ends_at, "state": "waiting", "is_closed": True})
-            return True
+            made = {"ends_at": period.ends_at, "state": "waiting", "is_closed": True}
+            if tx.insert_if_absent(READINESS_PERIOD, key | made) is not None:
+                return True
+            row = tx.fetch_one(_Row, _PERIOD, key)
+        if row is None:  # pragma: no cover - the row that stopped the insert is committed, so it is read
+            raise LookupError(key)
         if row.is_closed:
             return False
         tx.update(READINESS_PERIOD, {"id": row.id}, {"is_closed": True}, row.row_version)

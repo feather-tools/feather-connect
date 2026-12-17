@@ -6,11 +6,14 @@ split value the flow does not take or lacks. Another tenant's periods are never 
 """
 
 import secrets
+import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+import psycopg
 import pytest
 from psycopg.types.json import Jsonb
 
@@ -22,6 +25,7 @@ from fcon_server.events.periods import (
     flow_periods,
 )
 from fcon_server.store.context import Context
+from fcon_server.store.ids import new_id
 from fcon_server.store.tables import CATALOG_DEFINITION, CATALOG_ENTRY, PACKAGE_VERSION
 from fcon_server.store.transaction import Store
 
@@ -107,6 +111,50 @@ def test_closing_a_period_the_check_made_updates_it(store: Store, tenant: Contex
     closed = close_period(store, closing(tenant), daily, "2026-12-07", None)
 
     assert (closed, [each.action for each in audits(store, tenant)]) == (True, ["insert", "update"])
+
+
+def _wait_for_a_lock_wait(database_url: str) -> None:
+    """Returns once some statement of the database waits on a lock; fails after 10 s."""
+    deadline = time.monotonic() + 10
+    with psycopg.connect(database_url, autocommit=True) as watch:
+        while time.monotonic() < deadline:
+            row = watch.execute(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+            ).fetchone()
+            if row is not None and row[0] > 0:
+                return
+            time.sleep(0.01)
+    pytest.fail("no statement waited on a lock within 10 s")
+
+
+def test_closing_a_period_the_check_makes_meanwhile_closes_it(
+    store: Store, tenant: Context, daily: str, database_url: str
+):
+    """The check's insert commits after the close found no row (adversarial A18)."""
+    outcome: list[BaseException | bool] = []
+
+    def close() -> None:
+        try:
+            outcome.append(close_period(store, closing(tenant), daily, "2026-12-07", None))
+        except Exception as failed:  # noqa: BLE001  # the test reports whatever the close raised
+            outcome.append(failed)
+
+    with psycopg.connect(database_url) as check:
+        check.execute(
+            "INSERT INTO fcon.readiness_period (tenant_id, id, flow_id, starts_at, ends_at, state, created_at,"
+            " created_by, updated_at, updated_by, row_version)"
+            " SELECT tenant_id, %s, id, %s, %s, 'waiting', %s, 'system:readiness', %s, 'system:readiness', 1"
+            " FROM fcon.catalog_entry WHERE tenant_id = %s AND name = %s",
+            (new_id(), DAY, DAY.replace(day=8), DAY, DAY, tenant.tenant_id, daily),
+        )
+        closing_thread = threading.Thread(target=close)
+        closing_thread.start()
+        _wait_for_a_lock_wait(database_url)
+        check.commit()
+    closing_thread.join(timeout=10)
+
+    [period] = flow_periods(store, tenant, daily)
+    assert (outcome, period.is_closed) == ([True], True)
 
 
 def test_closing_a_closed_period_changes_nothing(store: Store, tenant: Context, daily: str):
