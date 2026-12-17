@@ -515,6 +515,7 @@ def step_warehouse_holds_day(context, day):
 
 @then('once the warehouse is back and the orders are applied, "{flow:Name}" has run once, for {day:Day}')
 def step_back_then_ran(context, flow, day):
+    context.deliveries.until_failed(1, WITHIN_A_ROUTE_S)  # failed while down, before it is back
     _project(context).back()
     context.deliveries.retry_once_failed(1, WITHIN_A_ROUTE_S)
     _ok(context.readiness.ran(flow, rd.day_start(day), 1))

@@ -8,8 +8,8 @@ design decision 7).
 
 "The server is stopped while it starts the flow" (HC-16): the page object
 holds an exclusive lock on `fcon.run`, so the leader's firing transaction waits
-on its insert of the run; once the database shows that wait, the server's whole
-process tree is killed, the lock let go, and the server started again.
+on its insert of the run (or of the period's row, which refers to the run);
+once the database shows that wait, the server's whole process tree is killed, the lock let go, and the server started again.
 
 The commands, their flags, the JSON's keys, the states and the texts the steps
 rely on live here.
@@ -55,11 +55,13 @@ _ANY_RUN = """
     WHERE flow.name = %(name)s
 """
 
-# A session of the scenario's database waiting on a lock in the statement that adds a run.
+# A session of the scenario's database waiting on the lock, in the firing's transaction: on the
+# statement that adds the run, or on the one before it that makes the period's row (its reference
+# to the run takes a lock on that table too). The store's helpers quote the table's name.
 _FIRING_WAITS = """
     SELECT pid FROM pg_stat_activity
     WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock'
-        AND query ILIKE '%%insert into fcon.run %%'
+        AND (query ILIKE '%%insert into "fcon"."run" %%' OR query ILIKE '%%insert into "fcon"."readiness_period" %%')
 """
 
 
