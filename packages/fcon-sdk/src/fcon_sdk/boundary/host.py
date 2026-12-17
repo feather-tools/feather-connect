@@ -26,8 +26,9 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import IO, cast
 
-from fcon_sdk.boundary.blocks import CrossingRecord, encode_block
+from fcon_sdk.boundary.blocks import encode_block
 from fcon_sdk.boundary.context import HostContext, Wire, cut, masked, masked_record
+from fcon_sdk.boundary.crossing import crossing
 from fcon_sdk.boundary.delivering import decode_changes, encode_outcomes
 from fcon_sdk.boundary.frames import BLOCK_CAP, Frame, ProtocolError, read_frame
 from fcon_sdk.boundary.secrets import Redactor
@@ -41,16 +42,13 @@ from fcon_sdk.changes import (
     Outcomes,
     Record,
     Retry,
-    SourceChange,
 )
 from fcon_sdk.connectors import Destination, Source, implements
 from fcon_sdk.contract import check_contract
 from fcon_sdk.core.route_pieces import RouteShaping, shaped_block, skipped_keys
 from fcon_sdk.core.sending import outcomes_of
-from fcon_sdk.core.shape import invalid_reasons
 from fcon_sdk.declarations import Dataset, Route
 from fcon_sdk.engine.delivering import PROGRAMMING_ERRORS
-from fcon_sdk.engine.reading import transformed
 from fcon_sdk.errors import FlowCodeError
 from fcon_sdk.reading import import_declarations
 from fcon_sdk.settings import Settings
@@ -170,29 +168,6 @@ class TestTask:
         )
 
 
-def _crossing(dataset: Dataset, record: Record, ctx: HostContext) -> CrossingRecord | None:
-    """A record read, after the dataset transforms and the shape check: None when a transform skips it.
-
-    A record without its key, one a transform could not take, and one that fails the shape cross
-    with the reason, for the supervisor to set aside.
-    """
-    if record.get(dataset.key_field) is None:
-        return CrossingRecord("", record, f"the record has no {dataset.key_field}, the dataset's key")
-    change = SourceChange(str(record[dataset.key_field]), record)
-    for transform in dataset.transforms:
-        outcome = transformed(change, transform, ctx)
-        if outcome is None:
-            return None
-        if isinstance(outcome, str):
-            return CrossingRecord(change.key, record, outcome)
-        change = outcome
-    shape = dataset.declared_shape
-    reasons = [] if shape is None else invalid_reasons(shape, change.record)
-    if reasons and dataset.on_invalid == "fail_version":
-        raise Fail(f"the shape check failed the read: record {change.key}: {'; '.join(reasons)}")
-    return CrossingRecord(change.key, change.record, "; ".join(reasons) or None)
-
-
 def _owned(dataset: Dataset, partition: Partition | None, records: Sequence[Record]) -> Sequence[Record]:
     """The records, each set to the slice's row when the dataset is read from a table: what a row reads is its own."""
     table = dataset.table
@@ -205,8 +180,8 @@ def _owned(dataset: Dataset, partition: Partition | None, records: Sequence[Reco
 def _block_body(task: ReadTask, dataset: Dataset, block: Block, ctx: HostContext, redactor: Redactor) -> bytes:
     """The block's records as they cross: their row's, transformed, checked, masked of the task's secrets."""
     records = _owned(dataset, task.partition, block.records)
-    crossing = [each for record in records if (each := _crossing(dataset, record, ctx)) is not None]
-    return encode_block([masked_record(redactor, each) for each in crossing])
+    crossed = [each for record in records if (each := crossing(dataset, record, ctx)) is not None]
+    return encode_block([masked_record(redactor, each) for each in crossed])
 
 
 def _read(task: ReadTask, dataset: Dataset, ctx: HostContext, wire: Wire) -> dict[str, object] | None:
