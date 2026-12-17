@@ -242,13 +242,14 @@ The change that closes an issue updates the Issues and Status of its requirement
 | R6.4 | Nothing fails silently. Every scheduled start and every delivery is recorded, skipped ones too, with the reason. | M1 | #43, #44, #36 | Partial: runs, tasks and every delivery recorded, skipped ones with the reason; skipped starts with theirs (#44) |
 | R6.5 | Call budgets are named and shared across flows and routes, with several windows at once (per second up to per day) and a share reserved for high-priority work. Reaching a limit is a visible wait, not a failure. | M1.1 | #46 | Planned |
 | R6.6 | A route that performs business operations must be safe to repeat and able to reverse what it did. An operator can reverse a delivery. | M1 | #36 | Done |
-| R6.7 | A route can require approval always, per environment, or per record. Records that need it wait; the rest go on. | M1 | #36, #92 | Partial: approval always (#36), per environment by setting it in each environment; per record holds the whole delivery until #92 |
+| R6.7 | A route can require approval always, per environment, per record, per group, or by rule: a kind of change (such as deletes), a value that moves more than a set share or amount from the destination's current value, a value out of bounds, a change to named fields, a new key, or many deletes at once. The route's code sets the default and the operator changes it per environment. Records that need it wait; the rest go on. | M1 | #36, #92, #103, #119 | Partial: approval always (#36), per environment by setting it in each environment; per record holds the whole delivery until #92; the mass-delete guard (#103) and the other rules planned (#119) |
 | R6.8 | By default one writer works on a route's partition at a time; parallel work is configurable. | M1 | #43, #36 | Partial: one writer per route and slice (#36); parallel work not configurable yet |
 | R6.9 | After a database restore, versions whose stored data is gone are marked lost, not silently skipped. | M1 | #35, #36 | Done |
 | R6.10 | A problem with one record sets that record aside. A problem with a whole version (a refused sign-in, a missing destination) fails or holds that delivery, which stops only its own partition on its own route. | M1 | #36, #82 | Done: records set aside, deliveries failed or held per slice and route (#36), on workers by deliver tasks (#82) |
 | R6.11 | A business operation interrupted part-way resumes without repeating the part already done. | M1 | #36 | Done |
 | R6.12 | A read that could never fit within its budget fails at once, naming the budget, instead of waiting for ever. | M1.1 | #46 | Planned |
 | R6.13 | One flow failing never stops other flows from starting. | M1 | #43, #45 | Done |
+| R6.14 | Approving a hold sends exactly what the approver was shown. A newer change for a waiting key supersedes it. A hold never times out into a send: it keeps waiting and alerts; deletes, many deletes and protected environments are never approved automatically. | M1 | #119 | Planned |
 
 ### Area 7 — Dashboard: watching
 
@@ -284,7 +285,7 @@ The change that closes an issue updates the Issues and Status of its requirement
 |---|---|---|---|---|
 | R8.1 | Run now, read partitions again, backfill, cancel. | M1 | #87 | Partial: Run now on the runs of one flow and Cancel run on a run's page, audited, at the version read, with a reason in a protected environment (#87); read partitions again, with backfill, in M1.1 |
 | R8.2 | Retry, skip, set aside and replay deliveries, one or many, with a preview of the effect first. | M1 | #43, #57, #36 | Partial: retry, skip, supersede and replay a delivery on the command line (#57, #36); no preview, many at once or page |
-| R8.3 | Approve or reject a hold, with a reason. | M1 | #36 | Partial: `fcon holds approve` and `reject` with a reason (#36); no page |
+| R8.3 | Approve or reject a hold, with a reason, for one record, a selection, a group or the whole hold, after seeing what the source sent, what will be sent and what the destination has now, side by side. | M1 | #36, #111, #120 | Partial: `fcon holds approve` and `reject` with a reason (#36); Holds page planned (#111); side-by-side review planned (#120) |
 | R8.4 | Close a partition by hand, and start a readiness-triggered flow now. | M1 | #37 | Planned: no page issue |
 | R8.5 | Test a connection. View and edit a connection's settings; replace or remove a secret. Every change is audited with the old and new value, secrets excepted. | M1 | #105, #87 | Partial: test, view, edit and clear settings, set and replace secrets, audited, on the command line (#105); view, edit and clear settings, set and replace secrets, and Test connection, run by a worker hosting a package that uses it, on the Connections pages (#87); removing a secret not agreed |
 | R8.6 | Everything the dashboard can do, the API and the command line can do, under the same rights and the same audit. | M1 | #16, #57, #105, #87 | Partial: one rights check; the API and command line with tokens for status, runs, retry and check (#57); connections' settings and secrets on the pages and the command line through one service (#105, #87); retry on the pages through `fcon retry`'s service, and Run now, Cancel run and Test connection on the pages under the same rights and audit (#87); Run now and Cancel run not yet in the API and command line; other actions not yet |
@@ -356,18 +357,19 @@ The change that closes an issue updates the Issues and Status of its requirement
 
 | ID | Requirement | M | Issues | Status |
 |---|---|---|---|---|
-| R13.1 | A connector kit: how to read, how to write, what the connector can do, its settings, a self-check and a way to list what it offers. | M1 | #50, #51, #52 | Partial: read, write and settings; no self-check or listing |
+| R13.1 | A connector kit: how to read, how to write, what the connector can do, its settings, a self-check and a way to list what it offers. | M1 | #50, #51, #52, #118 | Partial: read, write and settings; self-check and listing planned (#118) |
 | R13.2 | A connector says what a call and a record cost against a budget, so previews estimate budget use. | M1.1 | #53, #46 | Partial: calls counted; no record cost or estimate |
-| R13.3 | General-purpose connectors: in-memory, a simulator, a relational database, object storage, web APIs (REST and GraphQL), webhooks, plain HTTP calls, and an embedded analytics database. | M1 | #51, #58 | Partial: in-memory only, plus webhooks planned; the others have no issue |
+| R13.3 | General-purpose connectors: in-memory, a simulator, a relational database, object storage, web APIs (REST and GraphQL), webhooks, plain HTTP calls, and an embedded analytics database. | M1 | #51, #58, #121 | Partial: in-memory only, plus webhooks planned; a relational database (Postgres) planned (#121); the others have no issue |
 | R13.4 | The simulator can misbehave on purpose: duplicates, late rows, rows deleted for good, keys rewritten, fields added and removed, bursts of events, and refused, failed, slow and dropped calls and a limit reached. | M1 | #51 | Partial: a few faults in the test kit; no simulator |
 | R13.5 | A conformance check that every connector must pass to be called beta or stable. | M1.1 | #51, #28 | Partial: kill and resume checks; no beta or stable gate |
-| R13.6 | Connectors install as separate packages. Someone else's connector works without changing the product. | M1.1 | — | None |
+| R13.6 | Connectors install as separate packages. Someone else's connector works without changing the product. | M1.1 | #118 | Planned (#118) |
 | R13.7 | A program installed inside a private network connects out to the server and reads or writes there on its behalf. | M2 | — | None |
 | R13.8 | More connectors, as contributors need them: business applications, cloud warehouses, message queues, file transfer, spreadsheets. | M2 | — | None |
 | R13.9 | The simulator reads from fixture files or generates data from a description with a fixed seed, so runs repeat. Its sinks keep what they received, for tests to check. | M1 | #51 | Partial: a recording destination; no fixtures or generator |
 | R13.10 | Connectors share one way of calling web APIs, with retries, budget metering and secrets kept out of logs built in. | M1.1 | #53, #46 | Partial: shared web client counts calls; no budget metering |
 | R13.11 | Every template ships with code, per-environment settings, simulated data, tests and a description. | M1.1 | #59 | Planned |
 | R13.12 | Connections that sign in with OAuth2 get, refresh and share their tokens across workers, so a system is not asked for a new token by each. | M1 | #88 | Planned |
+| R13.13 | A connector package offers named streams (reads) and operations (writes), each with its fields, key and defaults. A flow uses one by name, overrides only the settings the package allows, and can add its own stream or operation, or build on one, without changing the package. Streams and operations are versioned with their package. | M1.1 | #118 | Planned |
 
 ### Area 14 — Tenants
 
