@@ -154,6 +154,8 @@ def _full_key(dataset: PushedDataset, event: Event) -> tuple[str, str]:
     if event.key is not None:
         raise ValueError("a full event's key is its record's key field: give the record only")
     key = record_key(event.record, dataset.key_field)
+    if type(event.record[dataset.key_field]) not in (str, int):  # else the database may spell it otherwise (A14)
+        raise ValueError(f"a record's {dataset.key_field}, the dataset's key, is a text or a whole number")
     refuse_hub_names(list(event.record))  # the crossing to the host refuses them, so the event never could seal
     try:
         payload = exact_json(event.record)  # decimals as the numbers they spell, never floats (owner, 18-Dec-2026)

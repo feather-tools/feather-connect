@@ -10,6 +10,7 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from uuid import UUID
 
 import psycopg
@@ -300,6 +301,9 @@ LARGE = "x" * (256 * 1024)
         Event("evt-1", record={"order_id": 1001, "a\x00b": 1}),
         Event("evt-1\x00", record={"order_id": 1001}),
         Event("evt-1", record={"order_id": 1001}, source="shop\x00"),
+        Event("evt-1", record={"order_id": {"shop": 12, "id": 1001}}),
+        Event("evt-1", record={"order_id": Decimal("1E+3")}),
+        Event("evt-1", record={"order_id": True}),
     ],
     ids=[
         "empty id",
@@ -317,6 +321,9 @@ LARGE = "x" * (256 * 1024)
         "a NUL in a field name",
         "a NUL in the id",
         "a NUL in the envelope",
+        "a composite key",
+        "a key with an exponent",
+        "a key true or false",
     ],
 )
 def test_a_full_event_that_breaks_a_rule_is_refused(store: Store, tenant: Context, pushed: PushedCatalog, event: Event):
