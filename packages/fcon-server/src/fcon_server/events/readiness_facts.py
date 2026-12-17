@@ -300,7 +300,7 @@ class FlowFacts:
         """The flow's period starting at `starts_at`."""
         return period_of(starts_at, self.flow.length, self.flow.time_zone)
 
-    def keys(self) -> list[Key]:
+    def periods_to_check(self) -> list[Key]:
         """The periods to check, oldest first: those of recent data, each with every split value seen, and every row."""
         starts = self._recent_starts()
         values = self._split_values()
@@ -429,7 +429,7 @@ def read_facts(tx: Transaction, flow: WaitingFlow, now: datetime) -> FlowFacts:
             each.dataset_id: each.last_stored_at for each in tx.fetch_all(_LastEvent, _LAST_EVENTS, {"ids": ids})
         },
     )
-    starts = sorted({start for start, _ in facts.keys()})
+    starts = sorted({start for start, _ in facts.periods_to_check()})
     rows = tx.fetch_all(PeriodRow, _PERIODS, {"flow_id": flow.flow_id, "starts": starts})
     facts.rows = {(row.starts_at, row.split_value): row for row in rows}
     last = tx.fetch_one(_LastFiring, _LAST_FIRING, {"flow_id": flow.flow_id})

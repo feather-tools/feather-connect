@@ -64,14 +64,16 @@ def check_readiness(
         except LostLeadershipError:
             raise
         except Exception:
-            logger.exception("tenant %s: flow %s: readiness not checked, tried again next tick", flow.tenant_id, flow.name)
+            logger.exception(
+                "tenant %s: flow %s: readiness not checked, tried again next tick", flow.tenant_id, flow.name
+            )
 
 
 def _check_flow(store: Store, context: Context, term: int, flow: WaitingFlow) -> None:
     """Checks each period of one flow, oldest first, each written in a transaction of its own."""
     with store.transaction(context) as tx:
         facts = read_facts(tx, flow, tx.now())
-    for key in facts.keys():
+    for key in facts.periods_to_check():
         row = facts.rows.get(key)
         outcome = decide(_standing(row), _check(facts, key, row))
         if row is not None and _unchanged(row, outcome):

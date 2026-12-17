@@ -152,7 +152,7 @@ def is_read_through(waited: Waited, seen: Seen, period: Period, now: datetime, q
             through = bool(seen.slices) and _read_after(seen.dataset_last_read_at, period.ends_at + waited.look_back)
         case "full":
             through = bool(seen.slices) and all(_read_after(each.last_read_at, period.ends_at) for each in seen.slices)
-        case "events":
+        case _:  # fed by events
             through = _pushed_through(seen, period, now, quiet)
     return through and not (waited.route is not None and seen.deliveries_open)
 

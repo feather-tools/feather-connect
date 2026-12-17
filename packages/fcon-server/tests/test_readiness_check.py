@@ -11,7 +11,7 @@ import secrets
 import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -23,8 +23,11 @@ from fcon_sdk.core.partitions import Field, Scheme
 from fcon_server.data.reading import start_read
 from fcon_server.data.versions import Dataset
 from fcon_server.engine.leader import Leadership, LostLeadershipError
+from fcon_server.engine.runs import NewRun, add_run
+from fcon_server.events import readiness
 from fcon_server.events.inbox import Event, pushed_dataset, store_events
 from fcon_server.events.readiness import check_readiness
+from fcon_server.events.readiness_facts import FlowFacts, WaitingFlow, read_facts
 from fcon_server.store.clock import FixedClock
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
@@ -33,8 +36,9 @@ from fcon_server.store.transaction import ConnectionSource, Store, Transaction
 
 pytestmark = pytest.mark.database
 
-DAY = datetime(2026, 12, 7, tzinfo=UTC)  # the audit log has months from the current one on
-NOW = datetime(2026, 12, 8, 6, tzinfo=UTC)  # the morning after the day
+# Tomorrow (UTC): the record blocks', the inbox's and the audit log's partitions are made ahead from today.
+DAY = datetime.combine(datetime.now(UTC).date() + timedelta(days=1), time(), UTC)
+NOW = DAY + timedelta(days=1, hours=6)  # the morning after the day
 BY_SHOP_AND_DAY = Scheme((Field("shop", "value", "shop"), Field("day", "day", "ordered_at")))
 BY_BUCKET = Scheme((Field("bucket", "bucket", buckets=4),))
 SCHEDULER = Context(tenant_id="default", actor="system:scheduler", request_id="test-readiness")
@@ -109,7 +113,9 @@ class Shop:
 
     def set(self, local: str, setting: str, value: str) -> None:
         with self.store.transaction(self.tenant) as tx:
-            tx.insert(OPERATOR_SETTING, {"entry_id": self.ids.get(local, self.flow_id), "setting": setting, "value": value})
+            tx.insert(
+                OPERATOR_SETTING, {"entry_id": self.ids.get(local, self.flow_id), "setting": setting, "value": value}
+            )
 
     def switch_on(self) -> None:
         with self.store.transaction(self.tenant) as tx:
@@ -292,9 +298,46 @@ def test_two_checks_at_once_fire_a_period_exactly_once(shop: Shop, timed_store: 
     assert (errors, len(shop.runs()), shop.period().state) == ([], 1, "fired")
 
 
-def test_a_check_in_a_term_that_has_passed_writes_nothing(
-    shop: Shop, timed_store: Store, term: int, database_url: str
+def test_a_period_whose_run_key_is_taken_already_is_left_for_the_next_check(
+    shop: Shop, check: Callable[[], None], caplog: pytest.LogCaptureFixture
 ):
+    report_waiting_for_orders(shop)
+    shop.switch_on()
+    shop.read("orders", an_order(1001))
+    with shop.store.transaction(shop.tenant) as tx:
+        add_run(tx, NewRun(shop.flow_id or new_id(), "readiness", start_key=f"{DAY.isoformat()}||1|0"))
+
+    with caplog.at_level(logging.INFO, logger="fcon.readiness"):
+        check()
+
+    assert shop.periods() == []
+    assert "changed while checked" in caplog.text
+
+
+def test_a_period_changed_while_checked_is_left_for_the_next_check(
+    shop: Shop, check: Callable[[], None], database_url: str, monkeypatch: pytest.MonkeyPatch
+):
+    """Another server's move, or an operator's close, between the check's read and its write."""
+    report_waiting_for_orders(shop)
+    shop.read("orders", an_order(1001))
+    check()
+    shop.switch_on()
+
+    def read_then_moved(tx: Transaction, flow: WaitingFlow, now: datetime) -> FlowFacts:
+        facts = read_facts(tx, flow, now)
+        with psycopg.connect(database_url) as connection:
+            connection.execute("UPDATE fcon.readiness_period SET row_version = row_version + 1 WHERE flow_id = %s",
+                               (shop.flow_id,))  # fmt: skip
+        return facts
+
+    monkeypatch.setattr(readiness, "read_facts", read_then_moved)
+
+    check()
+
+    assert (shop.period().state, shop.runs()) == ("waiting", [])
+
+
+def test_a_check_in_a_term_that_has_passed_writes_nothing(shop: Shop, timed_store: Store, term: int, database_url: str):
     report_waiting_for_orders(shop)
     shop.switch_on()
     shop.read("orders", an_order(1001))
@@ -335,7 +378,9 @@ def test_a_period_whose_run_failed_fires_again_with_a_new_try(shop: Shop, check:
     check()
     [first] = shop.runs()
     with shop.store.transaction(shop.tenant) as tx:
-        tx.execute("UPDATE fcon.run SET state = 'failed' WHERE tenant_id = %(tenant_id)s AND id = %(id)s", {"id": first.id})
+        tx.execute(
+            "UPDATE fcon.run SET state = 'failed' WHERE tenant_id = %(tenant_id)s AND id = %(id)s", {"id": first.id}
+        )
 
     check()
     check()
@@ -411,8 +456,9 @@ def test_each_split_value_fires_on_its_own(shop: Shop, check: Callable[[], None]
 
     check()
 
-    shown = {(each.starts_at.day, each.split_value): each.state for each in shop.periods()}
-    assert shown == {(6, "12"): "waiting", (6, "13"): "fired", (7, "12"): "fired", (7, "13"): "waiting"}
+    shown = {(each.starts_at, each.split_value): each.state for each in shop.periods()}
+    before = DAY - timedelta(days=1)
+    assert shown == {(before, "12"): "waiting", (before, "13"): "fired", (DAY, "12"): "fired", (DAY, "13"): "waiting"}
 
 
 def test_a_flow_over_a_table_split_by_its_field_runs_the_values_slice(shop: Shop, check: Callable[[], None]):
@@ -484,7 +530,9 @@ def pushed_report(shop: Shop, quiet: str) -> None:
     shop.switch_on()
     with shop.store.transaction(shop.tenant) as tx:
         dataset = pushed_dataset(tx, shop.name("orders"))
-        store_events(tx, dataset, [Event("evt-1", record={"order_id": 1001}, time=DAY + timedelta(hours=9, minutes=30))])
+        store_events(
+            tx, dataset, [Event("evt-1", record={"order_id": 1001}, time=DAY + timedelta(hours=9, minutes=30))]
+        )
 
 
 def events_done(shop: Shop) -> None:
@@ -562,4 +610,3 @@ def test_slices_read_more_than_a_week_ago_give_no_period(shop: Shop, check: Call
     check()
 
     assert shop.periods() == []
-
