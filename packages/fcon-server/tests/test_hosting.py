@@ -858,14 +858,19 @@ class TestAnEventSealsRead:
 
         run_read(host, claimed, ENGINE, read, package.request(events=events), CHECKS, NoCustomers())
 
-        assert host.told()[0].header["events"] == [{"key": "1", "record": {"order_id": 1}}, {"key": "2", "record": None}]
+        assert host.told()[0].header["events"] == [
+            {"key": "1", "record": {"order_id": 1}},
+            {"key": "2", "record": None},
+        ]
 
     def test_the_read_frame_carries_the_keys_to_fetch_and_the_batch_size(
         self, store: Store, tenant: Context, claimed: ClaimedTask, read: Read, package: Package
     ) -> None:
         host = ScriptedHost(END)
 
-        run_read(host, claimed, ENGINE, read, package.request(fetch=("1", "2"), fetch_batch_size=50), CHECKS, NoCustomers())
+        run_read(
+            host, claimed, ENGINE, read, package.request(fetch=("1", "2"), fetch_batch_size=50), CHECKS, NoCustomers()
+        )
 
         told = host.told()[0].header
         assert (told["fetch"], told["fetch_batch_size"]) == (["1", "2"], 50)
@@ -896,7 +901,13 @@ class TestAnEventSealsRead:
 
     @pytest.mark.parametrize("header", [{"deleted_keys": "1"}, {"answered": [1]}], ids=["deleted", "answered"])
     def test_keys_that_are_not_a_list_of_texts_break_the_protocol(
-        self, store: Store, tenant: Context, claimed: ClaimedTask, read: Read, package: Package, header: dict[str, object]
+        self,
+        store: Store,
+        tenant: Context,
+        claimed: ClaimedTask,
+        read: Read,
+        package: Package,
+        header: dict[str, object],
     ) -> None:
         host = ScriptedHost(block(**header), END)
 
