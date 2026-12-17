@@ -98,7 +98,7 @@ class RunningTask:
     key: EncryptionKey | None = field(default=None, repr=False)
 
 
-def _partition_of(store: Store, context: Context, claimed: ClaimedTask) -> PartitionDefinition:
+def partition_of_task(store: Store, context: Context, claimed: ClaimedTask) -> PartitionDefinition:
     """The claimed task's partition, with its dataset's entry and definition at the task's version."""
     with store.transaction(context) as tx:
         return partition_of(tx, claimed)
@@ -121,7 +121,7 @@ def _request(code: HostedCode, partition: PartitionDefinition, complete: bool, v
     )
 
 
-def _end(store: Store, context: Context, task: RunningTask, read: Read, ending: ReadEnding) -> None:
+def end_read(store: Store, context: Context, task: RunningTask, read: Read, ending: ReadEnding) -> None:
     """Ends the task as its read ended: done with its counts; else its read cleaned up, then as the ending says.
 
     A host the supervisor stopped for a lost lease or a stopping worker ends nothing: the sweeper
@@ -136,7 +136,7 @@ def _end(store: Store, context: Context, task: RunningTask, read: Read, ending: 
     if (
         given_up
         or (crash is not None and not crash.caused_by_task)
-        or not _fenced_clean_up(store, context, task, read.read_id)
+        or not fenced_clean_up(store, context, task, read.read_id)
     ):
         log.warning("task %s: given up, nothing more written; the sweeper returns it", task.claimed.id)
         return
@@ -214,7 +214,7 @@ def _started(
     return start_read(store, context, dataset, slices, read_id=task.id)
 
 
-def _fenced_clean_up(store: Store, context: Context, task: RunningTask, read_id: UUID) -> bool:
+def fenced_clean_up(store: Store, context: Context, task: RunningTask, read_id: UUID) -> bool:
     """Cleans up the read `read_id` in a transaction fenced by the task's lease; False, cleaning nothing, once lost."""
     try:
         with store.transaction(context) as tx:
@@ -238,11 +238,11 @@ def run_read(store: Store, context: Context, task: RunningTask, host: Host, code
     again; a read that had written a block spends no try. A cancel asked for ends the read at the
     next block. What else writing a block raises is raised; the host is then spent.
     """
-    partition = _partition_of(store, context, task.claimed)
+    partition = partition_of_task(store, context, task.claimed)
     # a slice of a table dataset reads through its row's source, so it takes that source's connection (#94)
     values = connection_values(store, context, of_slice(partition.definition, partition.values), task.key)
     complete = _is_complete(partition)
-    if not _fenced_clean_up(store, context, task, task.claimed.id):  # its earlier attempt's (decision 2)
+    if not fenced_clean_up(store, context, task, task.claimed.id):  # its earlier attempt's (decision 2)
         log.warning("task %s: given up, its lease is lost; nothing more written", task.claimed.id)
         return
     try:
@@ -271,4 +271,4 @@ def run_read(store: Store, context: Context, task: RunningTask, host: Host, code
         host.is_spent = True  # it ended, or the session stopped it
     if ending.outcome == "done" and complete and not ending.complete:  # a seal would take the unseen keys as gone
         ending = replace(ending, outcome="lasting", reason=INCOMPLETE)
-    _end(store, context, task, read, ending)
+    end_read(store, context, task, read, ending)
