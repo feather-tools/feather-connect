@@ -23,7 +23,6 @@ from pages.flow_code import FlowCode
 from pages.flow_tests import FlowTests
 from pages.project_commands import ProjectCommands
 from pages.readiness import Readiness
-from pages.retention import Retention
 from pages.form_expired_page import FormExpiredPage
 from pages.monitor import Monitor
 from pages.not_found_page import NotFoundPage
@@ -123,7 +122,6 @@ def before_scenario(context, scenario):
     context.scenario_engine = ScenarioEngine(context.world, context.catalog, context.workers, context.server_commands,
                                              context.events_project)  # fmt: skip
     context.readiness = Readiness(context.world, context.events_project, context.scenario_engine)
-    context.retention = Retention(context.world, context.workers)
     context.deliveries = DeliveryCommands(context.world, context.delivery_project, context.data_commands,
                                           context.server_commands)  # fmt: skip
     context.event_commands = EventCommands(context.world, context.events_project, context.deliveries)

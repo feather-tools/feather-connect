@@ -39,12 +39,6 @@ with a `TaskLogLines` keeper and a `Redactor` holding the task's secret; `record
 read's records as the product's block format, in a version the read wrote; `live-worker`
 starts a worker and beats; `waiting-reads` adds a run with queued reads; `other-tenant-run`
 adds a tenant of its own and a run there.
-
-For the events-and-readiness scenarios: `retention` runs the sweeper's retention job once
-(design decision 9) on a store whose clock is moved `days` ahead, so every keeping time a
-scenario names has passed. WRITTEN AGAINST THE DESIGN, BEFORE THE PRODUCT: it calls
-`fcon_server.events.retention.run_retention(store)`, which takes its "now" from the store's
-clock; the import is made in the entry itself, so the other entries work without it.
 """
 
 import faulthandler
@@ -66,7 +60,7 @@ from fcon_server.engine.claims import claim
 from fcon_server.engine.runs import NewRun, add_run, start_run
 from fcon_server.engine.settings import default_settings
 from fcon_server.engine.tasks import NewTask, add_task
-from fcon_server.store.clock import FixedClock, SystemClock
+from fcon_server.store.clock import SystemClock
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
 from fcon_server.store.pool import OneConnectionEach
@@ -485,16 +479,6 @@ def other_tenant_run(store, context, asked):
     return flow_run(store, other, asked)
 
 
-def retention(store, context, asked):
-    """The retention job run once, its clock `days` ahead of now (the product's job, design decision 9)."""
-    from fcon_server.events.retention import run_retention  # the product function this entry runs, imported here so the others work without it
-
-    moved = Store(OneConnectionEach(asked["database_url"], "fcon-acceptance"),
-                  FixedClock(datetime.now(UTC) + timedelta(days=asked["days"])), new_id)  # fmt: skip
-    run_retention(moved)
-    return {}
-
-
 WORK = {
     "queue-read": queue_read,
     "queue-run": queue_run,
@@ -514,7 +498,6 @@ WORK = {
     "live-worker": live_worker,
     "waiting-reads": waiting_reads,
     "other-tenant-run": other_tenant_run,
-    "retention": retention,
 }
 
 

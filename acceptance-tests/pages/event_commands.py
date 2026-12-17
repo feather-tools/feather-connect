@@ -59,12 +59,6 @@ _IN_STATE = """
     WHERE dataset.name = %(dataset)s AND event.state = %(state)s
 """
 
-_NAMING = """
-    SELECT event.state FROM fcon.inbox_event AS event
-    JOIN fcon.catalog_entry AS dataset ON dataset.tenant_id = event.tenant_id AND dataset.id = event.dataset_id
-    WHERE dataset.name = %(dataset)s AND event.key = %(key)s
-"""
-
 
 def full_event(order_id, status, event_id=None, sequence=None, time=None):
     """A full event: the order itself, as the shop sends it."""
@@ -153,10 +147,6 @@ class EventCommands:
     def waiting(self):
         """How many events of the orders wait in the inbox."""
         return self._rows(_IN_STATE, state=WAITING)[0][0]
-
-    def states_naming(self, order_id):
-        """The state of each inbox row of an event naming that order."""
-        return [row[0] for row in self._rows(_NAMING, key=str(order_id))]
 
     def comes_to_wait(self, count, within_s):
         """Why the inbox does not come to hold `count` events of the orders waiting within_s, if it does not."""

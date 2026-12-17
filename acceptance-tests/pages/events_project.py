@@ -302,10 +302,6 @@ class EventsProject(dp.DeliveryProject):
         asks = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
         return asks.get(str(order_id), 0)
 
-    def let_products_end(self):
-        """The slow read of the products ends at its next block."""
-        self._put(PRODUCTS_DONE)
-
     # -- what the warehouse holds -------------------------------------------------------------
 
     def status_held(self, order_id, route=dp.WAREHOUSE):
