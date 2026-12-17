@@ -220,19 +220,6 @@ when every dataset it names is read through the period, or delivered through it 
 - **When to escalate:** a period whose datasets were read after its end and still waits: send
   `fcon readiness <flow> --json` to the developers.
 
-### Read data is kept past its keeping time
-
-The leader empties a day of record blocks only when every version in it may expire: every route
-has applied, skipped or superseded it, the dataset's `keep-records` has passed since, no hold or
-set-aside record points to it, no pin or snapshot still reads it.
-
-- **First checks:** the server's log names each version kept past its time because a route has
-  not taken it, with the route. `fcon data deliveries <route>` shows what holds it back.
-- **What to do:** unblock the route (see "A route is stuck behind a failed delivery"), decide the
-  holds, retry or dismiss the set-aside records. The day is emptied at the next hourly run.
-- **When to escalate:** a day kept with nothing named in the log, or a disk growing while every
-  route is up to date.
-
 ## Alerts
 
 None yet. Each alert a change adds gets an entry here: what it means, who is affected, first

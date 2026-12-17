@@ -16,8 +16,9 @@ events in its flow's day's run; readiness firings never skipped, queued by overl
 ready when their run fails). The questions on issue 37 (shape changes, connection hours, trimming
 small rows, a source closing a period) are left out with the owner's recommended answers.
 
-ADRs `adr/0038` (the inbox) and `adr/0039` (retention by emptying days) carry the reasons for
-the decisions that are hard to undo.
+ADR `adr/0038` (the inbox) carries the reasons for the decisions that are hard to undo.
+Retention, the emptying of old days (ADR `0039`, accepted), moved to issue 126 (owner,
+18-Dec-2026): this change keeps all data, and the six keeping times default to 180 days.
 
 ```mermaid
 flowchart LR
@@ -30,7 +31,6 @@ flowchart LR
     data --> ledger["deliveries (#36)"]
     tick["scheduler leader's tick"] -- "check readiness" --> periods[("readiness_period")]
     tick -- "fire: run + plan task" --> runs[("run, task")]
-    sweep["sweeper, hourly"] -- "empty days, mark expired" --> data
 ```
 
 ## Decisions
@@ -45,12 +45,13 @@ deleted), and the CloudEvents-style envelope kept apart from the record (`event_
 `type`, `event_time`, `subject`, `correlation_id`; the M2/M3 rows of issue 31's "room left").
 Its state is `waiting`, `done` (sealed into a version, or found unchanged) or `set_aside`; a
 claim adds a token and an expiry; a fetch that failed adds `tries` and a "not before". The table
-is split by day on `created_at` like the record blocks (ADR 0023), so it expires a day at a time.
+is split by day on `created_at` like the record blocks (ADR 0023), so retention (issue 126) can
+empty it a day at a time.
 
 Taken once (point 8): Postgres can't keep a unique key across day partitions, so a small table
 `fcon.inbox_event_id`, keyed `(tenant_id, dataset_id, event_id)`, is inserted first with
 `ON CONFLICT DO NOTHING` (convention 13). An event id already there counts a repeat on that row
-(`repeats + 1`) and stores nothing else. It expires with the dataset's `keep-events`.
+(`repeats + 1`) and stores nothing else. Its rows are trimmed with the inbox's days (issue 126).
 
 Rejected: one unique index on the inbox itself (impossible across day partitions); keeping
 taken ids only in memory or for a window (a retry from the source after a restart would be
@@ -228,46 +229,13 @@ through the store's update with its audit record and reason, making the row if i
 yet. Both are local commands on the environment's database, like `fcon settings`, as the
 operator's pages are later issues'.
 
-### 9. Retention: emptying whole days, only when nothing in them is needed
+### 9. Retention: moved to issue 126
 
-The sweeper's retention job runs at most once an hour in the leader. For each day before today
-(UTC) of each table split by day, oldest first:
-
-- **record blocks**: the day is emptied when every version with a block in it may expire: sealed,
-  every one of its deliveries applied, skipped, superseded, reversed or lost (point 10), the last
-  of them, or its seal when it has none, older than its dataset's `keep-records`; no open hold,
-  open set-aside record or waiting record points to it (round 1 fix 8); no snapshot pin of its
-  dataset at or above its commit (round 2 fix 1); and it is at or below its slice's current
-  snapshot base, so the snapshot no longer reads it. In the same transaction its versions move
-  `sealed → expired` (round 3; the version keeps its row) and the day is emptied with
-  `TRUNCATE`. A version kept past its time by a route that has not taken it is logged, once a
-  day, naming the route (point 10's "stuck route", the alert waits for R11.2).
-- **destinations' answers**: emptied when the day is older than the longest `keep-answers` of the
-  routes with answers in it.
-- **the inbox**: emptied when every event in the day is `done` or `set_aside` and the day is older
-  than the longest `keep-events` (a new dataset setting, 7 days) of their datasets; taken-once rows
-  of those datasets older than that are deleted in batches of 10,000.
-- **task log lines** (not split by day, ADR 0037): deleted in batches of 10,000 when older than
-  their flow's `keep-logs` (a new flow setting, 30 days).
-
-`TRUNCATE` of one day takes a lock on that day alone, under a `lock_timeout` of 2 s: a day still
-read is tried again next hour. The app's role gets `TRUNCATE` on the days of these tables only
-(ADR 0014 lets it change no audit month); `fcon db upgrade`, as the owner, also drops the empty
-days before today. The version and delivery rows are kept (question 3 on issue 37).
-
-Decided in the build: no compaction job runs yet, so when a slice's snapshot base is the only
-thing keeping a day, retention builds that slice's new base first, then checks again (a slice that
-cannot be compacted keeps its day and is logged; a slice with a delivery not done, or an open
-hold, waiting record or set-aside record of one of its deliveries, is not compacted, as that work
-may need its state before a later commit, so it keeps its day until the work is done); a reverse
-is refused once its version's records or the destination's answers to it have expired, and a day
-of answers is kept while one of its deliveries is being reversed; the stuck-route log line is
-written by the run in the first hour of the day (UTC); `fcon data follow` finds a record's
-delivery through its cross-reference once its answers have expired.
-
-Rejected: deleting rows in batches (point 10's rejection: slow, bloats); dropping days from the
-app's role (it would need to own the tables); a cron job outside the product (one more thing to
-install, Q-07).
+Emptying old days of record blocks, destinations' answers and the inbox, and deleting old task
+log lines, moved to issue 126 with ADR 0039 (owner, 18-Dec-2026). Until then nothing expires;
+the keeping times `keep-records`, `keep-events`, `keep-answers`, `keep-logs`, `keep-versions` and
+`keep-deliveries` default to 180 days, so the value in force is already the one retention will
+read. The inbox is split by day so that it can be emptied whole days at a time.
 
 ### 10. The developer's stand-in, and HC-04
 
@@ -292,17 +260,14 @@ workers.
 Every table carries the tenant and its stamps (conventions 11, 12); every reference is indexed
 and led by `tenant_id` (convention 14). The inbox rows and the periods are the engine's own work,
 written without an audit record (ADR 0030), as the seal's bulk rows are (ADR 0022); an operator's
-close is audited. The claim of events and the checks of readiness read one tenant at a time; the
-retention job reads days across tenants (the sweeper's exception, ADR 0030) and writes each
-version's move in its own tenant.
+close is audited. The claim of events and the checks of readiness read one tenant at a time.
 
 ## How it is undone
 
 The migration only adds (convention 15): the previous release ignores the new tables and
 columns. Rolling back while hosted seal tasks are queued lets an old worker take them as batch
 seals, which find no read and end done: the events stay waiting in the inbox, and the new
-release's sweeper adds their tasks again. Emptied days are gone by design; retention can be held
-off by raising the keeping times.
+release's sweeper adds their tasks again.
 
 ## Threats
 
@@ -316,7 +281,5 @@ off by raising the keeping times.
 - **A replayed event taken twice**: decision 1's taken-once row. Proven by the repeat tests.
 - **An operator closing a period to start a flow early** (a user with less permission): closing
   is the operator's right and audited with who and why. Proven by the audit test.
-- **Retention removing data still needed** (a bug, not an attacker): the rule of decision 9 is
-  tested for each pin; the app role can empty only day partitions, never the audit log.
 - **Secrets and personal data in logs**: log lines name counts, slices and event ids, never a
   payload or a key's record. Proven by a log test.

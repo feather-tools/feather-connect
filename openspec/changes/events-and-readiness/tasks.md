@@ -1,7 +1,7 @@
 ## 1. First-time setup — `acceptance-tests/` exists; only what this change adds
 
 - [x] 1.1 A scenario project (a page object writing it): a package with the shop's orders pushed as full events and, as a second dataset, as trigger events whose source `fetch`es from a fake "shop system" (a folder the scenario owns: records, down or up, a count of asks per key); order lines and products read in batches; the flows "daily-report" and "hourly-report" waiting with `fc.Ready`; the route "warehouse" from the delivery project; recorded with `fcon catalog record`
-- [x] 1.2 Page objects for `fcon data push` (events as JSON lines), `fcon readiness` (list, close), and the support commands a scenario needs that no command makes: running retention with a clock moved past a keeping time, and stopping the server while it fires
+- [x] 1.2 Page objects for `fcon data push` (events as JSON lines), `fcon readiness` (list, close), and the support command a scenario needs that no command makes: stopping the server while it fires
 
 ## 2. Step definitions — one task per group of pending steps; each = fails for the right reason → implement → passes → commit
 
@@ -19,8 +19,6 @@
 - [x] 2.12 readiness: late data runs once more, never a third time; warned; ignored (HC-17)
 - [x] 2.13 readiness: a switched-off flow stays waiting; the readiness interval
 - [ ] 2.14 stored-data: a row turning up late inside the look-back is delivered once (HC-04)
-- [x] 2.15 stored-data: records expire after every route took them, the version stays expired, its replay refused; kept while a route has not taken it or a set-aside record points to it
-- [x] 2.16 stored-data: old events expire, a waiting one stays; answers expire; task log lines expire
 
 ## 3. What no scenario drives — each arrives with the inner test that needs it
 
@@ -31,10 +29,10 @@
 - [ ] 3.4a A record's newest event kept (`fcon.inbox_key`): one inner test per ordering rule (by number; by own time when neither has a number; mixed or missing never older; equal is older; a later batch; unchanged content still moves the mark; trigger events unaffected)
 - [ ] 3.5 The sweeper adds missing seal tasks for waiting events of flows that are on
 - [x] 3.6 Readiness rules as plain functions: read through for each change kind, delivered through, split values, closed, quiet, late by read start, the interval; firing in one transaction with the leader's term; a failed or cancelled firing run puts the period back to ready
-- [x] 3.7 Retention: every pin of design decision 9 keeps a day, one test per condition (a delivery not done, keep time not passed, a hold or set-aside record pointing to its records, a pin at or above its commit, the snapshot not covering it) and one where all clear and the day is emptied (owner, 17-Dec-2026); versions moved to expired; `TRUNCATE` under a lock timeout; the grant on days only; `fcon db upgrade` drops empty past days
+- [ ] 3.7 The six keep settings (`keep-records`, `keep-events`, `keep-answers`, `keep-logs`, `keep-versions`, `keep-deliveries`) default to 180 days; nothing expires data yet, retention moved to #126 (owner, 18-Dec-2026)
 - [ ] 3.8 Tenants: another tenant's events, periods and days' versions are never read or written by a tenant's work
 - [ ] 3.9 Logs: no payload or record content in any line
-- [ ] 3.10 Docs: `docs/architecture.md` (events, readiness, retention), `docs/runbook.md` (events piling up, a period stuck waiting, data kept by a stuck route), `docs/requirements.md` § 7 (convention 18), `AGENTS.md` convention 14 if an exception is added
+- [ ] 3.10 Docs: `docs/architecture.md` (events, readiness), `docs/runbook.md` (events piling up, a period stuck waiting), `docs/requirements.md` § 7 (convention 18), `AGENTS.md` convention 14 if an exception is added
 
 ## 4. Completion
 

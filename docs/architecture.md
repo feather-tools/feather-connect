@@ -108,7 +108,7 @@ entry per row, on the row's schedule or the flow's: each row's runs name its sli
 (`fcon.run.slice`), are keyed by flow, slice and time, and resume, overlap and queue apart from
 the other rows'.
 
-## Events, readiness and retention
+## Events and readiness
 
 **Events** (#37, ADR 0038) are pushed into a dataset declared with `fc.Events()`. Storing them
 (`fcon_server.events.inbox`, called by `fcon data push` until #58's receiver) is one short
@@ -132,10 +132,8 @@ what it waits for in `fcon.readiness_period`, and fires a ready one by adding a 
 fired. Late data fires once more, or is warned about or ignored. `fcon readiness` lists and
 closes periods.
 
-**Retention** (ADR 0039): once an hour the leader empties whole days of record blocks, answers
-and inbox events with `TRUNCATE`, only when nothing in the day is still needed (a route, a hold
-or set-aside record, a pin, the snapshot), marking those versions expired; old task log lines
-are deleted in bulk. `fcon db upgrade` drops the empty past days.
+Nothing expires yet: retention, emptying whole days (ADR 0039), is #126. The keeping times
+default to 180 days.
 
 ## The host boundary: package code apart from the database
 
