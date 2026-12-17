@@ -330,6 +330,16 @@ def test_an_older_event_is_done_counted_older_than_the_one_kept(shop: Shop):
     assert (older.state, older.is_older_than_kept, older.has_version) == ("done", True, False)
 
 
+def test_an_older_event_sealed_beside_a_new_one_gets_no_version(shop: Shop):
+    shop.push_and_seal("orders", an_order("evt-1", "shipped", sequence=2))
+
+    shop.push_and_seal(
+        "orders", an_order("evt-2", "paid", sequence=1), Event("evt-3", record={"order_id": 1002, "status": "paid"})
+    )
+
+    assert [(row.event_id, row.has_version) for row in events(shop)[1:]] == [("evt-2", False), ("evt-3", True)]
+
+
 def test_an_event_equal_to_the_one_kept_is_older(shop: Shop):
     shop.push_and_seal("orders", an_order("evt-1", "shipped", sequence=2))
 

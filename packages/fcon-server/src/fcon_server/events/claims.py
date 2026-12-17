@@ -1,15 +1,15 @@
 """A slice's events as an event seal takes them (events-and-readiness, design decision 4): claimed, chosen, then marked.
 
 `claim_events` claims up to `SEAL_AT` waiting events of a slice row by row (`FOR UPDATE SKIP
-LOCKED`), with the seal task's claim token and an expiry by the database's clock. `release_events` gives
-a seal's events back when it ends without sealing them. `chosen` is the
+LOCKED`), with the seal task's claim token and an expiry by the database's clock.
+`release_events` gives a seal's events back when it ends without sealing them. `chosen` is the
 plain rule of what goes to the host: for full events, each key's newest event unless it is older
 than the one kept for the key (`fcon.inbox_key`, the owner's choice A, 17-Dec-2026); for trigger
 events, each key once. In the seal's transaction, `still_held` checks the claim, `mark_sealed`
-marks the answered events done with their version and the unanswered ones back to waiting with
-a growing wait, or set aside once they reach the dataset's fetch tries; `keep_newest` moves each
-sealed key's mark. The engine's own moves: no audit record (ADR 0030); called by
-`fcon_server.worker.event_seals`.
+marks the answered events done with their version (none for one older than the one kept) and
+the unanswered ones back to waiting with a growing wait, or set aside once they reach the
+dataset's fetch tries; `keep_newest` moves each sealed key's mark, never back. The engine's own
+moves: no audit record (ADR 0030); called by `fcon_server.worker.event_seals`.
 """
 
 from collections import defaultdict
@@ -192,7 +192,8 @@ class Marked:
 
 _DONE = """
     UPDATE fcon.inbox_event
-    SET state = 'done', version_id = %(version_id)s, is_older_than_kept = id = ANY(%(older)s),
+    SET state = 'done', is_older_than_kept = id = ANY(%(older)s),
+        version_id = CASE WHEN id = ANY(%(older)s) THEN NULL ELSE %(version_id)s::uuid END,
         event_claim_token = NULL, claim_expires_at = NULL,
         updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
     WHERE tenant_id = %(tenant_id)s AND partition_id = %(partition_id)s AND state = 'waiting'
