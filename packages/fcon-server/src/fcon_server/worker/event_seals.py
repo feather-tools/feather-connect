@@ -221,7 +221,7 @@ def run_event_seal(  # noqa: PLR0913  # a hosted task's own arguments, and the s
     values = connection_values(store, context, of_slice(partition.definition, partition.values), task.key)
     host.process.lines_logged = 0
     try:
-        with stopped_past(host, _fetch_time_limit_s(claim)):
+        with stopped_past(host, _host_time_limit_s(claim, seal_time_limit_s)):
             ending = session.run_read(
                 host.process,
                 claimed,
@@ -247,11 +247,15 @@ def run_event_seal(  # noqa: PLR0913  # a hosted task's own arguments, and the s
     _seal(store, context, task, (partition, claim, read, ending), seal_time_limit_s)
 
 
-def _fetch_time_limit_s(claim: _Claim) -> float | None:
-    """How long a seal's fetch may run: the dataset's `fetch-time-limit` for each batch of keys; None when it fetches none."""
+def _host_time_limit_s(claim: _Claim, seal_time_limit_s: float) -> float:
+    """How long the host may run: a fetch the dataset's `fetch-time-limit` for each batch of keys, else the seal's limit.
+
+    The supervisor gives an event seal no limit of its own, so a fetch within its allowance is never cut
+    short by the seal's (adversarial A13).
+    """
     keys = claim.chosen.fetch
     if keys is None:
-        return None
+        return seal_time_limit_s
     batches = -(-len(keys) // claim.settings.batch_size)
     return claim.settings.time_limit.total_seconds() * batches
 

@@ -96,6 +96,18 @@ class Shop(fc.Source):
 
 pushed = fc.Dataset("pushed", source=Shop(), key="id", change=fc.Events())
 pushed_flow = fc.Flow("pushed-copy", pushed, to=[MemoryDestination("pushed-copy-destination")])
+
+
+class SlowShop(fc.Source):
+    # The shop's system, taking two seconds over each fetch.
+
+    def fetch(self, ctx, keys):
+        time.sleep(2)
+        yield fc.Block([{"id": int(key)} for key in keys], last=True)
+
+
+fetched = fc.Dataset("fetched", source=SlowShop(), key="id", change=fc.Events())
+fetched_flow = fc.Flow("fetched-copy", fetched, to=[MemoryDestination("fetched-copy-destination")])
 """
 
 
@@ -578,6 +590,26 @@ def test_a_worker_asked_to_stop_mid_read_lets_the_read_end_and_claims_no_more(
     assert listed(store, tenant) == ()
 
 
+def pushed_to(
+    store: Store,
+    tenant: Context,
+    set_setting: Callable[[Context, UUID, str, str], None],
+    package: str,
+    dataset: str,
+    event: Event,
+) -> UUID:
+    """Pushes the event to the package's dataset, its flow switched on; the seal task's id."""
+    with store.transaction(tenant) as tx:
+        flow = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.{dataset}-copy"})
+    assert flow is not None
+    set_setting(tenant, flow.id, "on", "on")
+    with store.transaction(tenant) as tx:
+        store_events(tx, pushed_dataset(tx, f"{package}.{dataset}"), [event])
+        seal = tx.fetch_one(Id, "SELECT id FROM fcon.task WHERE tenant_id = %(tenant_id)s AND kind = 'seal'")
+    assert seal is not None
+    return seal.id
+
+
 def test_a_worker_seals_a_pushed_slices_events_in_a_host_of_its_version(
     store: Store,
     tenant: Context,
@@ -585,18 +617,27 @@ def test_a_worker_seals_a_pushed_slices_events_in_a_host_of_its_version(
     set_setting: Callable[[Context, UUID, str, str], None],
 ):
     code = record_package(DATASETS)
-    package = code.hosted.package
-    with store.transaction(tenant) as tx:
-        flow = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.pushed-copy"})
-    assert flow is not None
-    set_setting(tenant, flow.id, "on", "on")
-    with store.transaction(tenant) as tx:
-        store_events(tx, pushed_dataset(tx, f"{package}.pushed"), [Event("evt-1", record={"id": 1})])
-        seal = tx.fetch_one(Id, "SELECT id FROM fcon.task WHERE tenant_id = %(tenant_id)s AND kind = 'seal'")
-    assert seal is not None
+    seal = pushed_to(store, tenant, set_setting, code.hosted.package, "pushed", Event("evt-1", record={"id": 1}))
 
     with worker_running(store, tenant, code):
-        assert wait_for(lambda: task_state(store, tenant, seal.id) == "done")
+        assert wait_for(lambda: task_state(store, tenant, seal) == "done")
+
+
+def test_a_fetch_within_its_own_time_limit_outlasts_the_seal_time_limit(
+    store: Store,
+    tenant: Context,
+    record_package: Callable[[str], HostedCode],
+    set_setting: Callable[[Context, UUID, str, str], None],
+):
+    code = record_package(DATASETS)
+    seal = pushed_to(store, tenant, set_setting, code.hosted.package, "fetched", Event("evt-1", key="1"))
+
+    with worker_running(store, tenant, code, settings=replace(QUICK, seal_time_limit_s=1.0)):
+        assert wait_for(lambda: task_state(store, tenant, seal) == "done")
+
+    with store.transaction(tenant) as tx:
+        found = tx.fetch_one(State, "SELECT state FROM fcon.inbox_event WHERE tenant_id = %(tenant_id)s")
+    assert found == State("done")
 
 
 def test_a_task_runs_bound_to_its_tenant_for_the_log(store: Store, tenant: Context, monkeypatch: pytest.MonkeyPatch):

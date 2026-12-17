@@ -92,7 +92,8 @@ type _Hosted = Callable[[Store, Context, RunningTask, Host, HostedCode, WorkerSe
 class _HostedKind:
     """How the supervisor runs a kind of task in a host: its effect, and the task's time limit, past which the host is stopped.
 
-    None for a kind that times its own steps: a deliver task holds each block to its limit.
+    None for a kind that times its own steps: a deliver task holds each block to its limit, an
+    event seal its host to its fetch's or the seal's.
     """
 
     run: _Hosted
@@ -117,12 +118,13 @@ _HOSTED: Mapping[str, _HostedKind] = {
     ),
 }
 CLAIMED_KINDS = (*_SUPERVISED, *_HOSTED)  # the kinds a worker claims
-# A hosted seal task, of a pushed slice, runs in its package's host (events-and-readiness, decision 3).
+# A hosted seal task, of a pushed slice, runs in its package's host (events-and-readiness, decision 3);
+# it times its host itself, a fetch to the dataset's fetch time limits (adversarial A13).
 _EVENT_SEAL = _HostedKind(
     lambda store, context, task, host, code, settings: run_event_seal(
         store, context, task, host, code, settings.seal_time_limit_s
     ),
-    lambda settings: settings.seal_time_limit_s,
+    None,
 )
 
 
