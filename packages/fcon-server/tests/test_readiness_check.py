@@ -1,0 +1,565 @@
+"""The leader's readiness check and its firings (events-and-readiness, design decisions 6 and 7; spec: events-and-readiness).
+
+Each test records a package of its own: datasets of orders, a route, and the flow "report"
+waiting for them (its catalog item's `ready`), reads data into them through the store as of a
+fixed clock, and runs `check_readiness` in a leadership's term. The check reads every tenant's
+flows that wait, so each test's flow leaves the code when it ends.
+"""
+
+import logging
+import secrets
+import threading
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import UUID
+
+import psycopg
+import pytest
+from psycopg.types.json import Jsonb
+
+from fcon_sdk.core.partitions import Field, Scheme
+from fcon_server.data.reading import start_read
+from fcon_server.data.versions import Dataset
+from fcon_server.engine.leader import Leadership, LostLeadershipError
+from fcon_server.events.inbox import Event, pushed_dataset, store_events
+from fcon_server.events.readiness import check_readiness
+from fcon_server.store.clock import FixedClock
+from fcon_server.store.context import Context
+from fcon_server.store.ids import new_id
+from fcon_server.store.tables import CATALOG_DEFINITION, CATALOG_ENTRY, OPERATOR_SETTING, PACKAGE_VERSION
+from fcon_server.store.transaction import ConnectionSource, Store, Transaction
+
+pytestmark = pytest.mark.database
+
+DAY = datetime(2026, 12, 7, tzinfo=UTC)  # the audit log has months from the current one on
+NOW = datetime(2026, 12, 8, 6, tzinfo=UTC)  # the morning after the day
+BY_SHOP_AND_DAY = Scheme((Field("shop", "value", "shop"), Field("day", "day", "ordered_at")))
+BY_BUCKET = Scheme((Field("bucket", "bucket", buckets=4),))
+SCHEDULER = Context(tenant_id="default", actor="system:scheduler", request_id="test-readiness")
+
+
+def an_order(order_id: int, day: datetime = DAY, shop: int = 12) -> dict[str, object]:
+    return {"order_id": order_id, "shop": shop, "ordered_at": (day + timedelta(hours=9)).isoformat()}
+
+
+@dataclass(frozen=True)
+class PeriodShown:
+    starts_at: datetime
+    split_value: str
+    state: str
+    waiting_for: list[str]
+    firing: int
+    tries: int
+    run_id: UUID | None
+
+
+@dataclass(frozen=True)
+class RunShown:
+    id: UUID
+    start_key: str
+    state: str
+    slice: dict[str, str] | None
+
+
+@dataclass(frozen=True)
+class PlanShown:
+    run_id: UUID
+    state: str
+    waiting_reason: str | None
+
+
+@dataclass
+class Shop:
+    """A package of a test's own: datasets, a route, and the flow `report` waiting for its data."""
+
+    store: Store
+    tenant: Context
+    clock: FixedClock
+    package: str = field(default_factory=lambda: f"shop-{secrets.token_hex(3)}")
+    ids: dict[str, UUID] = field(default_factory=dict[str, UUID])
+    flow_id: UUID | None = None
+
+    def name(self, local: str) -> str:
+        return f"{self.package}.{local}"
+
+    def record(self, ready: dict[str, Any], datasets: dict[str, dict[str, Any]], **flow: Any) -> None:
+        """Records the datasets, the route `warehouse` of the first, and the flow `report` waiting with `ready`."""
+        with self.store.transaction(self.tenant) as tx:
+            version = tx.insert(PACKAGE_VERSION, {"package": self.package, "version": "1.0", "checksum": "0" * 64})
+            for local, definition in datasets.items():
+                self.ids[local] = self._entry(tx, "dataset", local, version["id"], definition)
+            first = self.name(next(iter(datasets)))
+            route = {"flow": self.name("report"), "dataset": first, "write_mode": "upsert"}
+            self.ids["warehouse"] = self._entry(tx, "route", "warehouse", version["id"], route)
+            ready = {"period": "day", "time_zone": "UTC", "split": None, "quiet": None} | ready
+            definition = {"dataset": first, "settings": {}, "ready": ready} | flow
+            self.flow_id = self._entry(tx, "flow", "report", version["id"], definition)
+
+    def _entry(self, tx: Transaction, kind: str, local: str, version: object, definition: dict[str, Any]) -> UUID:
+        name = self.name(local)
+        entry = tx.insert(
+            CATALOG_ENTRY,
+            {"kind": kind, "name": name, "package": self.package, "package_version_id": version, "is_in_code": True},
+        )
+        values = {"package_version_id": version, "entry_id": entry["id"], "name": name, "definition": Jsonb(definition)}
+        tx.insert(CATALOG_DEFINITION, values | {"definition": Jsonb({"name": name} | definition)})
+        return UUID(str(entry["id"]))
+
+    def set(self, local: str, setting: str, value: str) -> None:
+        with self.store.transaction(self.tenant) as tx:
+            tx.insert(OPERATOR_SETTING, {"entry_id": self.ids.get(local, self.flow_id), "setting": setting, "value": value})
+
+    def switch_on(self) -> None:
+        with self.store.transaction(self.tenant) as tx:
+            tx.insert(OPERATOR_SETTING, {"entry_id": self.flow_id, "setting": "on", "value": "on"})
+
+    def read(self, local: str, *records: dict[str, object], scheme: Scheme = BY_SHOP_AND_DAY) -> None:
+        """A changes-only read of the records, sealed as of the clock."""
+        read = start_read(self.store, self.tenant, Dataset(self.ids[local], "order_id", scheme))
+        read.add(list(records))
+        read.seal()
+
+    def periods(self) -> list[PeriodShown]:
+        with self.store.transaction(self.tenant) as tx:
+            return tx.fetch_all(
+                PeriodShown,
+                "SELECT starts_at, split_value, state, waiting_for, firing, tries, run_id FROM fcon.readiness_period"
+                " WHERE tenant_id = %(tenant_id)s AND flow_id = %(flow_id)s ORDER BY starts_at, split_value",
+                {"flow_id": self.flow_id},
+            )
+
+    def period(self, starts_at: datetime = DAY, split_value: str = "") -> PeriodShown:
+        [found] = [each for each in self.periods() if (each.starts_at, each.split_value) == (starts_at, split_value)]
+        return found
+
+    def runs(self) -> list[RunShown]:
+        with self.store.transaction(self.tenant) as tx:
+            return tx.fetch_all(
+                RunShown,
+                "SELECT id, start_key, state, slice FROM fcon.run WHERE tenant_id = %(tenant_id)s"
+                " AND flow_id = %(flow_id)s AND started_by = 'readiness' ORDER BY created_at, start_key",
+                {"flow_id": self.flow_id},
+            )
+
+    def plans(self) -> list[PlanShown]:
+        with self.store.transaction(self.tenant) as tx:
+            return tx.fetch_all(
+                PlanShown,
+                "SELECT run_id, state, waiting_reason FROM fcon.task WHERE tenant_id = %(tenant_id)s"
+                " AND flow_id = %(flow_id)s AND kind = 'plan' ORDER BY created_at",
+                {"flow_id": self.flow_id},
+            )
+
+
+ORDERS_READ_WHOLE = {"key": "order_id", "change": {"kind": "full"}, "settings": {"readiness-interval": "0s"}}
+
+
+def waiting_for(*names: str, route: str | None = None) -> list[dict[str, str | None]]:
+    return [{"dataset": name, "route": route} for name in names]
+
+
+@pytest.fixture
+def clock() -> FixedClock:
+    return FixedClock(NOW)
+
+
+@pytest.fixture
+def timed_store(store_source: ConnectionSource, clock: FixedClock) -> Store:
+    return Store(store_source, clock, new_id)
+
+
+@pytest.fixture
+def term(database_url: str, clock: FixedClock) -> Iterator[int]:
+    leadership = Leadership(database_url, "test-readiness:1", clock)
+    held = leadership.hold()
+    assert held is not None
+    yield held
+    leadership.step_down()
+
+
+@pytest.fixture
+def shops(timed_store: Store, clock: FixedClock, database_url: str) -> Iterator[Callable[[Context], Shop]]:
+    """A maker of shops in a tenant; each one's entries leave the code when the test ends."""
+    made: list[Shop] = []
+
+    def make(context: Context) -> Shop:
+        shop = Shop(timed_store, context, clock)
+        made.append(shop)
+        return shop
+
+    yield make
+    with psycopg.connect(database_url) as connection:
+        for shop in made:
+            connection.execute("UPDATE fcon.catalog_entry SET is_in_code = false WHERE package = %s", (shop.package,))
+
+
+@pytest.fixture
+def shop(shops: Callable[[Context], Shop], tenant: Context) -> Shop:
+    return shops(tenant)
+
+
+@pytest.fixture
+def check(timed_store: Store, term: int) -> Callable[[], None]:
+    return lambda: check_readiness(timed_store, SCHEDULER, term)
+
+
+def report_waiting_for_orders(shop: Shop, **ready: Any) -> None:
+    shop.record({"datasets": waiting_for(shop.name("orders"))} | ready, {"orders": ORDERS_READ_WHOLE})
+
+
+# -- waiting and firing ------------------------------------------------------------------------------
+
+
+def test_a_period_whose_data_is_not_in_waits_for_the_dataset(shop: Shop, check: Callable[[], None]):
+    lines = shop.name("order-lines")
+    shop.record({"datasets": waiting_for(shop.name("orders"), lines)}, {"orders": ORDERS_READ_WHOLE})
+    shop.switch_on()
+    shop.read("orders", an_order(1001))
+
+    check()
+
+    assert (shop.period().state, shop.period().waiting_for, shop.runs()) == ("waiting", [lines], [])
+
+
+def test_a_period_made_by_the_check_has_no_audit_record(shop: Shop, check: Callable[[], None]):
+    report_waiting_for_orders(shop)
+    shop.read("orders", an_order(1001))
+
+    check()
+
+    with shop.store.transaction(shop.tenant) as tx:
+        audited = tx.fetch_all(
+            PlanShown,
+            "SELECT NULL::uuid AS run_id, action AS state, NULL AS waiting_reason FROM fcon.audit"
+            " WHERE tenant_id = %(tenant_id)s AND table_name = 'fcon.readiness_period'",
+        )
+    assert audited == []
+
+
+def test_a_period_with_its_data_in_starts_the_flow_once(shop: Shop, check: Callable[[], None]):
+    report_waiting_for_orders(shop)
+    shop.switch_on()
+    shop.read("orders", an_order(1001))
+
+    check()
+
+    [run] = shop.runs()
+    assert (shop.period().state, run.start_key, run.state) == ("fired", f"{DAY.isoformat()}||1|0", "queued")
+
+
+def test_a_firing_adds_its_runs_plan_task(shop: Shop, check: Callable[[], None]):
+    report_waiting_for_orders(shop)
+    shop.switch_on()
+    shop.read("orders", an_order(1001))
+
+    check()
+
+    [run] = shop.runs()
+    assert shop.plans() == [PlanShown(run.id, "queued", None)]
+
+
+def test_a_period_fired_is_never_fired_again_by_a_later_check(shop: Shop, check: Callable[[], None]):
+    report_waiting_for_orders(shop)
+    shop.switch_on()
+    shop.read("orders", an_order(1001))
+
+    check()
+    check()
+
+    assert len(shop.runs()) == 1
+
+
+def test_two_checks_at_once_fire_a_period_exactly_once(shop: Shop, timed_store: Store, term: int):
+    report_waiting_for_orders(shop)
+    shop.switch_on()
+    shop.read("orders", an_order(1001))
+    errors: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            check_readiness(timed_store, SCHEDULER, term)
+        except BaseException as err:  # noqa: BLE001 - kept for the assertion below
+            errors.append(err)
+
+    threads = [threading.Thread(target=run) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert (errors, len(shop.runs()), shop.period().state) == ([], 1, "fired")
+
+
+def test_a_check_in_a_term_that_has_passed_writes_nothing(
+    shop: Shop, timed_store: Store, term: int, database_url: str
+):
+    report_waiting_for_orders(shop)
+    shop.switch_on()
+    shop.read("orders", an_order(1001))
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        connection.execute("UPDATE fcon.scheduler_leader SET term = term + 1")
+
+    with pytest.raises(LostLeadershipError):
+        check_readiness(timed_store, SCHEDULER, term)
+
+    assert (shop.periods(), shop.runs()) == ([], [])
+
+
+def test_a_period_of_a_switched_off_flow_waits_saying_so(shop: Shop, check: Callable[[], None]):
+    report_waiting_for_orders(shop)
+    shop.read("orders", an_order(1001))
+
+    check()
+
+    assert (shop.period().state, shop.period().waiting_for, shop.runs()) == ("waiting", ["flow switched off"], [])
+
+
+def test_a_second_ready_period_waits_for_the_readiness_interval(shop: Shop, check: Callable[[], None]):
+    report_waiting_for_orders(shop)
+    shop.switch_on()
+    shop.set("orders", "readiness-interval", "1h")
+    shop.read("orders", an_order(1001, DAY - timedelta(days=1)), an_order(1002))
+
+    check()
+
+    shown = [(each.state, each.waiting_for) for each in shop.periods()]
+    assert shown == [("fired", []), ("ready", ["the readiness interval of 1h"])]
+
+
+def test_a_period_whose_run_failed_fires_again_with_a_new_try(shop: Shop, check: Callable[[], None]):
+    report_waiting_for_orders(shop)
+    shop.switch_on()
+    shop.read("orders", an_order(1001))
+    check()
+    [first] = shop.runs()
+    with shop.store.transaction(shop.tenant) as tx:
+        tx.execute("UPDATE fcon.run SET state = 'failed' WHERE tenant_id = %(tenant_id)s AND id = %(id)s", {"id": first.id})
+
+    check()
+    check()
+
+    assert [run.start_key for run in shop.runs()] == [f"{DAY.isoformat()}||1|0", f"{DAY.isoformat()}||1|1"]
+
+
+def test_a_firing_queues_behind_a_run_of_the_flow_still_going(shop: Shop, check: Callable[[], None]):
+    report_waiting_for_orders(shop)
+    shop.switch_on()
+    shop.read("orders", an_order(1001, DAY - timedelta(days=1)), an_order(1002))
+
+    check()
+
+    assert [plan.waiting_reason for plan in shop.plans()] == [None, "predecessor"]
+
+
+# -- late data -------------------------------------------------------------------------------------
+
+
+def fired_then_late(shop: Shop, check: Callable[[], None], late_data: str) -> None:
+    report_waiting_for_orders(shop)
+    shop.switch_on()
+    shop.set("orders", "late-data", late_data)
+    shop.read("orders", an_order(1001))
+    check()
+    shop.clock.at = NOW + timedelta(hours=1)
+    shop.read("orders", an_order(1004))
+    check()
+
+
+def test_late_data_to_run_again_fires_the_period_once_more(shop: Shop, check: Callable[[], None]):
+    fired_then_late(shop, check, "run-again")
+
+    check()
+
+    assert [run.start_key.split("|")[2] for run in shop.runs()] == ["1", "2"]
+
+
+def test_late_data_never_fires_a_period_a_third_time(shop: Shop, check: Callable[[], None]):
+    fired_then_late(shop, check, "run-again")
+    check()
+    shop.clock.at = NOW + timedelta(hours=2)
+    shop.read("orders", an_order(1004) | {"status": "shipped"})
+
+    check()
+    check()
+
+    assert (len(shop.runs()), shop.period().state) == (2, "fired")
+
+
+def test_late_data_to_warn_about_is_logged(shop: Shop, check: Callable[[], None], caplog: pytest.LogCaptureFixture):
+    with caplog.at_level(logging.WARNING, logger="fcon.readiness"):
+        fired_then_late(shop, check, "warn")
+
+    assert (shop.period().state, len(shop.runs())) == ("warned", 1)
+    assert "has late data" in caplog.text
+
+
+def test_late_data_to_ignore_leaves_the_period_ignored(shop: Shop, check: Callable[[], None]):
+    fired_then_late(shop, check, "ignore")
+
+    assert (shop.period().state, len(shop.runs())) == ("ignored", 1)
+
+
+# -- split values, routes, datasets read in other ways ------------------------------------------------
+
+
+def test_each_split_value_fires_on_its_own(shop: Shop, check: Callable[[], None]):
+    report_waiting_for_orders(shop, split="shop")
+    shop.switch_on()
+    shop.read("orders", an_order(1001, DAY - timedelta(days=1), shop=13), an_order(1002, shop=12))
+
+    check()
+
+    shown = {(each.starts_at.day, each.split_value): each.state for each in shop.periods()}
+    assert shown == {(6, "12"): "waiting", (6, "13"): "fired", (7, "12"): "fired", (7, "13"): "waiting"}
+
+
+def test_a_flow_over_a_table_split_by_its_field_runs_the_values_slice(shop: Shop, check: Callable[[], None]):
+    datasets = {"orders": ORDERS_READ_WHOLE}
+    slices = [{"values": {"shop": "12"}, "schedule": None}]
+    shop.record({"datasets": waiting_for(shop.name("orders")), "split": "shop"}, datasets, slices=slices)
+    shop.switch_on()
+    shop.read("orders", an_order(1001, shop=12))
+
+    check()
+
+    assert [run.slice for run in shop.runs()] == [{"shop": "12"}]
+
+
+def test_a_dataset_named_with_a_route_waits_until_its_deliveries_are_applied(shop: Shop, check: Callable[[], None]):
+    route = shop.name("warehouse")
+    shop.record({"datasets": waiting_for(shop.name("orders"), route=route)}, {"orders": ORDERS_READ_WHOLE})
+    shop.switch_on()
+    shop.read("orders", an_order(1001))
+
+    check()
+    waited = shop.period().waiting_for
+    with shop.store.transaction(shop.tenant) as tx:
+        tx.execute("UPDATE fcon.delivery SET state = 'applied' WHERE tenant_id = %(tenant_id)s")
+    check()
+
+    assert (waited, shop.period().state) == ([f"{shop.name('orders')} to reach {route}"], "fired")
+
+
+def test_a_dataset_read_by_change_stamp_is_through_after_its_look_back(shop: Shop, check: Callable[[], None]):
+    by_stamp = {"key": "order_id", "change": {"kind": "cursor"}, "settings": {"look-back": "1h"}}
+    shop.record({"datasets": waiting_for(shop.name("orders"))}, {"orders": by_stamp})
+    shop.switch_on()
+    shop.clock.at = DAY + timedelta(days=1, minutes=30)
+    shop.read("orders", an_order(1001), scheme=Scheme())
+    check()
+    waited = shop.period().state
+    shop.clock.at = DAY + timedelta(days=1, hours=1)
+    shop.read("orders", an_order(1002), scheme=Scheme())
+
+    check()
+
+    assert (waited, shop.period().state) == ("waiting", "fired")
+
+
+def test_a_dataset_not_in_the_catalog_is_waited_for_by_its_name(shop: Shop, check: Callable[[], None]):
+    report_waiting_for_orders(shop)
+    with shop.store.transaction(shop.tenant) as tx:
+        tx.execute(
+            "UPDATE fcon.catalog_definition SET definition = jsonb_set(definition, '{ready,datasets}', %(datasets)s)"
+            " WHERE tenant_id = %(tenant_id)s AND entry_id = %(id)s",
+            {"id": shop.flow_id, "datasets": Jsonb(waiting_for(shop.name("orders"), "elsewhere.gone"))},
+        )
+    shop.read("orders", an_order(1001))
+    shop.switch_on()
+
+    check()
+
+    assert shop.period().waiting_for == ["elsewhere.gone"]
+
+
+# -- pushed data ------------------------------------------------------------------------------------
+
+
+def pushed_report(shop: Shop, quiet: str) -> None:
+    pushed = {"key": "order_id", "change": {"kind": "events"}, "event_kind": "full", "settings": {}}
+    pushed |= {"partition": [vars(each) for each in BY_BUCKET.fields], "time_zone": "UTC"}
+    shop.record({"datasets": waiting_for(shop.name("orders")), "period": "hour", "quiet": quiet}, {"orders": pushed})
+    shop.switch_on()
+    with shop.store.transaction(shop.tenant) as tx:
+        dataset = pushed_dataset(tx, shop.name("orders"))
+        store_events(tx, dataset, [Event("evt-1", record={"order_id": 1001}, time=DAY + timedelta(hours=9, minutes=30))])
+
+
+def events_done(shop: Shop) -> None:
+    with shop.store.transaction(shop.tenant) as tx:
+        tx.execute("UPDATE fcon.inbox_event SET state = 'done' WHERE tenant_id = %(tenant_id)s")
+
+
+def test_pushed_data_is_in_once_no_event_came_for_the_quiet_time(shop: Shop, check: Callable[[], None]):
+    pushed_report(shop, quiet="10s")
+    events_done(shop)
+    shop.clock.at = NOW + timedelta(seconds=10)
+
+    check()
+
+    assert shop.period(DAY + timedelta(hours=9)).state == "fired"
+
+
+def test_pushed_data_waits_while_its_event_waits(shop: Shop, check: Callable[[], None]):
+    pushed_report(shop, quiet="10s")
+    shop.clock.at = NOW + timedelta(seconds=10)
+
+    check()
+
+    assert shop.period(DAY + timedelta(hours=9)).waiting_for == [shop.name("orders")]
+
+
+# -- what a check leaves alone ----------------------------------------------------------------------------
+
+
+def test_another_tenants_data_never_makes_a_tenants_period(
+    shops: Callable[[Context], Shop], tenant: Context, new_tenant: Callable[[], Context], check: Callable[[], None]
+):
+    mine, theirs = shops(tenant), shops(new_tenant())
+    theirs.package = mine.package
+    report_waiting_for_orders(mine)
+    report_waiting_for_orders(theirs)
+    mine.read("orders", an_order(1001, DAY - timedelta(days=1)))
+    theirs.read("orders", an_order(1001))
+
+    check()
+
+    assert [each.starts_at for each in mine.periods()] == [DAY - timedelta(days=1)]
+
+
+def test_a_flow_that_cannot_be_checked_is_logged_and_the_others_still_are(
+    shops: Callable[[Context], Shop], tenant: Context, check: Callable[[], None], caplog: pytest.LogCaptureFixture
+):
+    broken, shop = shops(tenant), shops(tenant)
+    report_waiting_for_orders(broken, time_zone="Nowhere/Never")
+    broken.read("orders", an_order(1001))
+    report_waiting_for_orders(shop)
+    shop.read("orders", an_order(1001))
+
+    with caplog.at_level(logging.ERROR, logger="fcon.readiness"):
+        check()
+
+    assert f"flow {broken.name('report')}: readiness not checked" in caplog.text
+    assert shop.period().state == "waiting"
+
+
+def test_a_check_asked_to_stop_checks_no_more_flows(shop: Shop, timed_store: Store, term: int):
+    report_waiting_for_orders(shop)
+    shop.read("orders", an_order(1001))
+
+    check_readiness(timed_store, SCHEDULER, term, should_stop=lambda: True)
+
+    assert shop.periods() == []
+
+
+def test_slices_read_more_than_a_week_ago_give_no_period(shop: Shop, check: Callable[[], None]):
+    report_waiting_for_orders(shop)
+    shop.read("orders", an_order(1001))
+    shop.clock.at = NOW + timedelta(days=8)
+
+    check()
+
+    assert shop.periods() == []
+

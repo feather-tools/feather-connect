@@ -15,7 +15,7 @@ The transaction carries the context's tenant and actor.
   same transaction. `tx.insert_if_absent` is `tx.insert` for what must happen
   once; `tx.refuse` records a change refused for a rule, and writes nothing else.
 - `tx.insert_engine_work` is `tx.insert_if_absent` without the audit record, for
-  the engine's own creation of runs and tasks only (ADR 0030).
+  the engine's own creation of runs, tasks and readiness periods only (ADR 0030).
 - For set-based bulk writes (ADR 0022), which write no audit record per row:
   `tx.copy_rows` copies rows into a temporary table, each with the context's
   tenant in its `tenant_id` column, and `tx.stamp()` gives `stamped_at` and
@@ -55,7 +55,7 @@ from fcon_server.store.errors import (
     UnscopedQueryError,
 )
 from fcon_server.store.ids import NewId
-from fcon_server.store.tables import ENGINE, Table
+from fcon_server.store.tables import ENGINE_WORK, Table
 
 logger = logging.getLogger("fcon.store")
 
@@ -254,10 +254,10 @@ class Transaction:
         """Adds one of the engine's own runs or tasks, as `insert_if_absent` does, but writes no audit record.
 
         The engine's own creation of work (scheduled runs, poll tasks, a plan's reads and seal
-        task, deliver tasks) is recorded by its states, attempts and log, not the audit log (ADR
-        0030). Raises `ValueError` for any table but the engine's, whose rows keep their audit record.
+        task, deliver tasks, the readiness periods its checks make) is recorded by its states,
+        attempts and log, not the audit log (ADR 0030). Raises `ValueError` for any table but the engine's, whose rows keep their audit record.
         """
-        if table not in ENGINE:
+        if table not in ENGINE_WORK:
             raise ValueError(f"only the engine's tables are written without an audit record: {table.name}")
         return self._insert(table, values, if_absent=True, audited=False)
 
