@@ -599,15 +599,26 @@ def a_claimed_event(sequence: int) -> ClaimedEvent:
     return ClaimedEvent(new_id(), TEN, "full", "1001", sequence, None, None, False, 0)
 
 
-def test_events_beyond_what_one_frame_carries_are_left_for_the_next_seal(shop: Shop):
-    long_keys = [Event(f"evt-{n}", record={"order_id": f"{n:0200d}", "status": "paid"}) for n in range(300)]
-    shop.push("orders", *long_keys)
-    task = shop.claimed()
+@dataclass(frozen=True)
+class Count:
+    count: int
 
+
+def test_events_beyond_what_one_frame_carries_are_left_for_the_next_seal(shop: Shop):
+    long_keys = [Event(f"evt-{n}", record={"order_id": f"{n:0200d}", "status": "paid"}) for n in range(1_000)]
+    shop.push("orders", *long_keys)  # some 250 a slice: more keys than one frame's header carries
+    task = shop.claimed()
     with shop.store.transaction(shop.tenant) as tx:
+        waiting = tx.fetch_one(
+            Count,
+            "SELECT count(*) AS count FROM fcon.inbox_event WHERE tenant_id = %(tenant_id)s AND partition_id = %(id)s",
+            {"id": _partition(shop, task)},
+        )
+
         taken = claim_events(tx, _partition(shop, task), new_id(), timedelta(minutes=5))
 
-    assert (len(taken) < 300, claimed_events(shop).count(True)) == (True, len(taken))
+    assert waiting is not None
+    assert (len(taken) < waiting.count, claimed_events(shop).count(True)) == (True, len(taken))
 
 
 @dataclass(frozen=True)
