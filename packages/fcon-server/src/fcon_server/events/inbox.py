@@ -10,6 +10,7 @@ are the engine's own work, written set-based without an audit record (ADR 0030).
 """
 
 import logging
+import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -183,9 +184,22 @@ def _accepted(dataset: PushedDataset, number: int, event: Event) -> _Accepted:
             key, payload = _trigger_key(event), None
         if not 1 <= len(key) <= LONGEST_KEY:
             raise ValueError(f"a key is 1 to {LONGEST_KEY} characters")
+        _refuse_unstorable(event, key, payload)
     except ValueError as err:
         raise EventRefusedError(number, str(err)) from None
     return _Accepted(number, event, key, payload, slice_values(dataset.scheme, {}, key))
+
+
+_NUL_IN_JSON = re.compile(r"(?<!\\)(?:\\\\)*\\u0000")  # an escaped NUL, not a backslash spelt before "u0000"
+
+
+def _refuse_unstorable(event: Event, key: str, payload: str | None) -> None:
+    """Raises `ValueError` for what the database cannot keep: a number beyond 64 bits, a NUL in any text (adversarial A15)."""
+    if event.sequence is not None and not -(2**63) <= event.sequence < 2**63:
+        raise ValueError("an event's sequence is a whole number within 64 bits")
+    texts = (event.event_id, key, event.source, event.type, event.subject, event.correlation_id)
+    if any("\x00" in each for each in texts if each is not None) or _NUL_IN_JSON.search(payload or ""):
+        raise ValueError("an event holds a NUL character, which the hub cannot keep")
 
 
 # -- storing --------------------------------------------------------------------------------------------

@@ -295,6 +295,11 @@ LARGE = "x" * (256 * 1024)
         Event("evt-1", key="1001"),
         Event("evt-1", record={"order_id": 1001}, key="1001"),
         Event("evt-1", record={"order_id": 1001, "_fcon_source_key": "1001"}),
+        Event("evt-1", record={"order_id": 1001}, sequence=2**63),
+        Event("evt-1", record={"order_id": 1001, "note": "a\x00b"}),
+        Event("evt-1", record={"order_id": 1001, "a\x00b": 1}),
+        Event("evt-1\x00", record={"order_id": 1001}),
+        Event("evt-1", record={"order_id": 1001}, source="shop\x00"),
     ],
     ids=[
         "empty id",
@@ -307,6 +312,11 @@ LARGE = "x" * (256 * 1024)
         "full event without its record",
         "key beside a record",
         "a field name the hub keeps for itself",
+        "number beyond 64 bits",
+        "a NUL in a value",
+        "a NUL in a field name",
+        "a NUL in the id",
+        "a NUL in the envelope",
     ],
 )
 def test_a_full_event_that_breaks_a_rule_is_refused(store: Store, tenant: Context, pushed: PushedCatalog, event: Event):
@@ -330,6 +340,12 @@ def test_a_trigger_event_that_breaks_a_rule_is_refused(store: Store, tenant: Con
 
     with pytest.raises(EventRefusedError):
         store_in(store, tenant, triggers, event)
+
+
+def test_a_record_spelling_a_backslash_before_u0000_is_kept(store: Store, tenant: Context, pushed: PushedCatalog):
+    store_in(store, tenant, pushed, Event("evt-1", record={"order_id": 1001, "note": "\\u0000"}))
+
+    assert len(inbox(store, tenant, pushed)) == 1
 
 
 def test_a_refusal_says_which_event_and_why(store: Store, tenant: Context, pushed: PushedCatalog):
