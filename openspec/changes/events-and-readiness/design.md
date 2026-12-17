@@ -120,6 +120,16 @@ The hosted seal task of a slice, in order:
    the slice still wait, the slice's next seal task added (decision 2). Events are marked only in
    this transaction (round 3 fix 1).
 
+**A record's newest event kept** (the owner's choice A, 17-Dec-2026, issue 37): a small table
+`fcon.inbox_key`, one row per dataset and record key, holds the number and the own time of the
+newest full event sealed for that key. At the seal, a claimed full event older than that row is
+marked `done` without being sealed and counted as "older than the one kept"; the row is moved to
+the newest event sealed, in the seal's transaction, whether or not the record's content changed
+(record state is written only for changes, so it cannot carry the mark). "Older" compares event
+numbers when both events have one, else their own times when both have one; an event with
+neither is never older. Equal is older (it adds nothing). Trigger events are unaffected: they
+fetch the record as it is now. The rows live while the dataset exists, like record state.
+
 A worker dying mid-fetch leaves its read open and its events claimed: the sweeper reclaims the
 task, the next claim of it cleans up the old read (as a read task does) and takes the events
 again once their claim has expired; fetching twice is harmless (round 3 fix 1). A source that is
@@ -260,6 +270,7 @@ workers.
 | `fcon.inbox_event` | rows change; split by day | `(tenant_id, id, created_at)`; dataset, partition, kind, key, sequence, payload, envelope, state, claim token and expiry, tries, not before, version |
 | `fcon.inbox_event_id` | rows change | `(tenant_id, dataset_id, event_id)`; repeats |
 | `fcon.readiness_period` | rows change | `(tenant_id, id)`, unique `(tenant_id, flow_id, starts_at, split_value)`; ends_at, state, is_closed, waiting_for, firing, tries, run_id, fired_at |
+| `fcon.inbox_key` | rows change | `(tenant_id, dataset_id, key)`; newest sequence, newest event time |
 | `fcon.task` | new column | `is_hosted boolean NOT NULL DEFAULT false` |
 | `fcon.dataset_progress`, `fcon.partition` | new column | `last_read_at timestamptz` |
 

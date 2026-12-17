@@ -7,7 +7,7 @@
 
 - [ ] 2.1 events: an event is kept at once and delivered; delivered while a long read runs (HC-21's event half)
 - [ ] 2.2 events: an event sent twice is taken once, its repeat counted
-- [ ] 2.3 events: a record's last event counts, by the source's numbers
+- [ ] 2.3 events: a record's last event counts, by the source's numbers; a retried older event arriving in a later batch never overwrites the newer one kept (owner, 17-Dec-2026)
 - [ ] 2.4 events: trigger events fetch once per key; not found is a delete
 - [ ] 2.5 events: the source down, events wait and are fetched when it is back; set aside as "fetch failed" after the tries
 - [ ] 2.6 events: a burst of 1,000 catches up within 5 minutes (HC-14)
@@ -28,6 +28,7 @@
 - [ ] 3.2 The SDK: `fc.Ready` and `fc.Delivered`, refused when wrong (split not a partition field, a schedule beside it, an unknown period); the catalog's `ready` item; the host's `events` and `fetch` reads (batches, a failing batch leaves its keys unanswered); the new settings `keep-events` and `keep-logs`
 - [ ] 3.3 Storing events: input checks at the edge (id, key, payload size); taken once under concurrency; the seal task's "not before", moved to now at `SEAL_AT`; a switched-off flow gets no task
 - [ ] 3.4 The hosted seal: the claim gives it only to a worker hosting its version; claiming events row by row with expiry; a lost claim rolls the seal back; failed keys' tries and growing waits; set aside after `fetch-tries`; the next task when events remain; a crash mid-fetch cleans up and takes the events again
+- [ ] 3.4a A record's newest event kept (`fcon.inbox_key`): one inner test per ordering rule (by number; by own time when neither has a number; mixed or missing never older; equal is older; a later batch; unchanged content still moves the mark; trigger events unaffected)
 - [ ] 3.5 The sweeper adds missing seal tasks for waiting events of flows that are on
 - [ ] 3.6 Readiness rules as plain functions: read through for each change kind, delivered through, split values, closed, quiet, late by read start, the interval; firing in one transaction with the leader's term; a failed or cancelled firing run puts the period back to ready
 - [ ] 3.7 Retention: every pin of design decision 9 keeps a day, one test per condition (a delivery not done, keep time not passed, a hold or set-aside record pointing to its records, a pin at or above its commit, the snapshot not covering it) and one where all clear and the day is emptied (owner, 17-Dec-2026); versions moved to expired; `TRUNCATE` under a lock timeout; the grant on days only; `fcon db upgrade` drops empty past days
