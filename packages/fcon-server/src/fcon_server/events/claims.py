@@ -160,21 +160,21 @@ class Chosen:
 def chosen(claimed: Sequence[ClaimedEvent], kept: Mapping[str, EventMark]) -> Chosen:
     """What goes to the host for the claimed events, given the mark kept for each key.
 
-    Trigger events fetch each key once. Of a key's full events, the newest counts; it is sealed
-    unless it is older than the one kept, and every other is older than the one kept or the one sealed.
+    Trigger events fetch each key once. A full event older than the one kept for its key is left
+    out first, so it never hides a newer one; of the key's others, the newest is sealed, and every
+    other is older than it.
     """
     if any(each.kind == "trigger" for each in claimed):
         return Chosen(fetch=tuple(dict.fromkeys(each.key for each in claimed)))
+    older = {each.id for each in claimed if each.key in kept and is_older(each.mark, kept[each.key])}
     by_key: dict[str, list[ClaimedEvent]] = defaultdict(list)
     for each in claimed:
-        by_key[each.key].append(each)
+        if each.id not in older:
+            by_key[each.key].append(each)
     sent: list[ClaimedEvent] = []
-    for key, claim_ordered in by_key.items():
+    for claim_ordered in by_key.values():
         events = sorted(claim_ordered, key=lambda each: (each.created_at, each.id))  # `newest` takes the order stored
-        counting = events[newest([each.mark for each in events])]
-        if key not in kept or not is_older(counting.mark, kept[key]):
-            sent.append(counting)
-    older = {each.id for each in claimed if each.key in kept and is_older(each.mark, kept[each.key])}
+        sent.append(events[newest([each.mark for each in events])])
     records = tuple(EventRecord(each.key, None if each.is_deleted else each.payload) for each in sent)
     return Chosen(events=records, sent=tuple(sent), older=frozenset(older))
 

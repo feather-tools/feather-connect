@@ -5,20 +5,25 @@ claim hands the host no more events than one `read` frame carries: its header an
 """
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from fcon_sdk.boundary.event_reads import EventRecord, spelled_event
 from fcon_sdk.boundary.frames import BLOCK_CAP, HEADER_CAP
 from fcon_server.events.claims import ClaimedEvent, chosen, fitting, in_claim_order
+from fcon_server.events.ordering import EventMark
 
 TEN = datetime(2026, 10, 18, 10, 0, tzinfo=UTC)
 
 
 def an_event(
-    number: int, key: str = "1001", payload_text: str | None = None, sequence: int | None = None
+    number: int,
+    key: str = "1001",
+    payload_text: str | None = None,
+    sequence: int | None = None,
+    event_time: datetime | None = None,
 ) -> ClaimedEvent:
-    return ClaimedEvent(UUID(int=number), TEN, "full", key, sequence, None, payload_text, False, 0)
+    return ClaimedEvent(UUID(int=number), TEN, "full", key, sequence, event_time, payload_text, False, 0)
 
 
 def test_events_stored_together_keep_the_order_stored():
@@ -32,6 +37,14 @@ def test_of_a_keys_events_that_cannot_be_compared_the_one_stored_last_counts():
     shipped = an_event(2, payload_text='{"status": "shipped"}', sequence=1)
 
     assert chosen(in_claim_order([paid, shipped]), {}).sent == (shipped,)
+
+
+def test_an_event_older_than_the_kept_one_never_hides_a_newer_one_of_its_key():
+    """Review F4: the retry numbered 9 is older than the kept 10; the update of 10:05 still counts."""
+    update = an_event(1, payload_text='{"status": "paid"}', event_time=TEN + timedelta(minutes=5))
+    retry = an_event(2, payload_text='{"status": "new"}', sequence=9)
+
+    assert chosen([update, retry], {"1001": EventMark(10, TEN)}).sent == (update,)
 
 
 def test_a_claim_hands_over_no_more_keys_than_a_frames_header_holds():
