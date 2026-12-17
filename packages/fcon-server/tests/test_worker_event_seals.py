@@ -48,6 +48,7 @@ CODE = """
 import json
 import os
 import pathlib
+import time
 
 import fcon_sdk as fc
 from fcon_sdk.testing import MemoryDestination
@@ -66,6 +67,8 @@ class ShopSystem(fc.Source):
     def fetch(self, ctx, keys):
         if (HERE / "crash").exists():
             os._exit(70)
+        if (HERE / "hang").exists():
+            time.sleep(5)
         if not (HERE / "shop.json").exists():
             raise ConnectionError("the shop's system is down")
         held = json.loads((HERE / "shop.json").read_text())
@@ -131,6 +134,9 @@ class Shop:
 
     def crashes(self) -> None:
         (self.code.source / self.code.module / "crash").touch()
+
+    def hangs(self) -> None:
+        (self.code.source / self.code.module / "hang").touch()
 
     def push(self, dataset: str, *events: Event) -> None:
         """Stores the events, its flow switched on, and makes its seal task ready to claim at once."""
@@ -456,6 +462,20 @@ def test_an_event_whose_fetch_failed_waits_tried_once(shop: Shop):
     shop.push_and_seal("fetched", Event("evt-1", key="1001"))
 
     assert events(shop, "fetched") == [EventRow("evt-1", "waiting", 1, False, False)]
+
+
+def test_a_fetch_past_the_datasets_fetch_time_limit_is_stopped_its_events_tried_once(shop: Shop):
+    shop.set_setting(shop.tenant, shop.entry("fetched"), "fetch-time-limit", "1s")
+    shop.holds({"1001": {"order_id": 1001, "status": "paid"}})
+    shop.hangs()
+
+    task = shop.push_and_seal("fetched", Event("evt-1", key="1001"))
+
+    assert (task_state(shop, task.id), events(shop, "fetched"), sealed_records(shop, "fetched")) == (
+        "done",
+        [EventRow("evt-1", "waiting", 1, False, False)],
+        [],
+    )
 
 
 @dataclass(frozen=True)

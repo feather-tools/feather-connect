@@ -21,6 +21,8 @@ The seal task of a pushed slice seals its waiting events, in order:
 A read that does not end done is cleaned up and its events given back, in the transaction that
 ends the attempt as a read task's would (`reads.end_attempt`), so a seal that fails for good never
 holds its slice; and each seal first cleans up a read another seal task of its slice left open.
+A fetch is stopped past the dataset's `fetch-time-limit` for each batch of keys: the seal then
+ends done, each key's events tried once more, as a key left unanswered.
 Log lines name counts, the task, its tenant and the dataset, never a key or a record.
 """
 
@@ -64,7 +66,7 @@ from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.worker.definitions import PartitionDefinition, dataset_of
 from fcon_server.worker.handing import connection_values
-from fcon_server.worker.hosts import Host, HostedCode
+from fcon_server.worker.hosts import Host, HostedCode, stopped_past
 from fcon_server.worker.log_lines import TaskLogLines
 from fcon_server.worker.reads import RunningTask, end_attempt, fenced_clean_up, is_given_up, partition_of_task
 from fcon_server.worker.supervised import limit_time
@@ -193,8 +195,8 @@ def run_event_seal(  # noqa: PLR0913  # a hosted task's own arguments, and the s
 ) -> None:
     """Runs the claimed hosted seal task of a pushed slice with the host of its package version's `code`, and ends it.
 
-    Raises `LeaseLostError` when the claim is lost in the seal's transaction: nothing of the seal is
-    written, and the sweeper returns the task.
+    Raises `LeaseLostError` when the claim is lost in the seal's transaction, or in that ending a
+    fetch past its time limit: nothing of the seal is written, and the sweeper returns the task.
     """
     claimed = task.claimed
     partition = partition_of_task(store, context, claimed)
@@ -219,26 +221,66 @@ def run_event_seal(  # noqa: PLR0913  # a hosted task's own arguments, and the s
     values = connection_values(store, context, of_slice(partition.definition, partition.values), task.key)
     host.process.lines_logged = 0
     try:
-        ending = session.run_read(
-            host.process,
-            claimed,
-            task.settings,
-            read,
-            _request(code, partition, claim, values),
-            DatasetChecks(),
-            PinnedLookups(store, context, partition.package, lookups.of_read(claimed.id)),
-            TaskLogLines(store, context, claimed),
-        )
+        with stopped_past(host, _fetch_time_limit_s(claim)):
+            ending = session.run_read(
+                host.process,
+                claimed,
+                task.settings,
+                read,
+                _request(code, partition, claim, values),
+                DatasetChecks(),
+                PinnedLookups(store, context, partition.package, lookups.of_read(claimed.id)),
+                TaskLogLines(store, context, claimed),
+            )
     except BaseException:
         host.stop("protocol")  # it waits for an answer to a block that was not written
         fenced_clean_up(store, context, task, read.read_id)  # none once another worker reads under the task's id
         raise
     if ending.crash is not None or host.process.stopped_for is not None:
         host.is_spent = True
+    if claim.chosen.fetch is not None and ending.crash is not None and ending.crash.kind == "time_limit":
+        _end_fetch_over_time(store, context, task, partition, claim)
+        return
     if ending.outcome != "done":
         _end_unsealed(store, context, task, ending, partition.dataset_name)
         return
     _seal(store, context, task, (partition, claim, read, ending), seal_time_limit_s)
+
+
+def _fetch_time_limit_s(claim: _Claim) -> float | None:
+    """How long a seal's fetch may run: the dataset's `fetch-time-limit` for each batch of keys; None when it fetches none."""
+    keys = claim.chosen.fetch
+    if keys is None:
+        return None
+    batches = -(-len(keys) // claim.settings.batch_size)
+    return claim.settings.time_limit.total_seconds() * batches
+
+
+def _end_fetch_over_time(
+    store: Store, context: Context, task: RunningTask, partition: PartitionDefinition, claim: _Claim
+) -> None:
+    """Ends done a seal whose fetch ran past its time limit: its read cleaned up, each key's events tried once more.
+
+    As unanswered keys' events: back to waiting with a growing wait, or set aside at the
+    dataset's fetch tries. Fenced by the task's token: raises `LeaseLostError`, writing nothing, once lost.
+    """
+    claimed = task.claimed
+    partition_id = _partition_id(claimed.partition_id)
+    unanswered = frozenset(claim.chosen.fetch or ())
+    with store.transaction(context) as tx:
+        renew(tx, claimed, task.settings)
+        clean_up_in(tx, claimed.id)
+        sealed = Sealed(partition.dataset_id, partition_id, claimed.claim_token, None, unanswered, frozenset())
+        mark_sealed(tx, sealed, claim.settings.tries)
+        finish(tx, claimed)
+        _next_task(tx, partition.dataset_name, partition_id)
+    log.warning(
+        "event seal task %s of tenant %s, dataset %s: the fetch of %d keys ran past its time limit; tried again later",
+        claimed.id,
+        claimed.tenant_id,
+        partition.dataset_id,
+        len(unanswered),
+    )
 
 
 def _end_unsealed(store: Store, context: Context, task: RunningTask, ending: ReadEnding, dataset_name: str) -> None:
