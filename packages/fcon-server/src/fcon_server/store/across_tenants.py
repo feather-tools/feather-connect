@@ -1,11 +1,13 @@
 """The only statements that run across tenants (engine-core design decision 2, ADR 0030), by name.
 
-The engine's claim, the sweeper's scans, the scheduler's scan of scheduled flows (ADR 0035) and
+The engine's claim, the sweeper's scans, the scheduler's scan of scheduled flows (ADR 0035), the
+leader's scan of the flows that wait for their data (events-and-readiness, decision 6) and
 a worker's claim of a connection's test (run-actions, design decision 3) serve every tenant, so
 they can't be scoped to one.
 `Transaction.fetch_across_tenants` runs a statement named here and refuses anything else; each
 row it gives carries its tenant, and every later statement runs in a context built from it.
-Their callers are in `fcon_server.engine`, and the test's claim in `fcon_server.worker`.
+Their callers are in `fcon_server.engine`, the readiness check's in `fcon_server.events`, and the test's claim in
+`fcon_server.worker`.
 """
 
 from collections.abc import Mapping
@@ -19,6 +21,7 @@ type AcrossTenants = Literal[
     "ended_day_runs",
     "scheduled_flows",
     "connection_test_claim",
+    "readiness_flows",
 ]
 
 # The engine's claim (`fcon_server.engine.claims`, design decision 6). Each (tenant, flow)'s
@@ -216,6 +219,29 @@ _CONNECTION_TEST_CLAIM = """
         request.created_by, request.row_version
 """
 
+# The leader's readiness check (events-and-readiness, design decision 6): each tenant's flows in the
+# code that wait for their data (their current definition's `ready` item), with their package
+# version, their table of slices when they have one, and their chosen settings, the code's with the
+# operator's over them. A read of the catalog only. Params: none.
+_READINESS_FLOWS = """
+    SELECT flow.tenant_id, flow.id AS flow_id, flow.name, version.version AS package_version,
+        code.definition -> 'ready' AS ready, code.definition -> 'slices' AS slices,
+        coalesce(code.definition -> 'settings', '{}'::jsonb) || coalesce(operator.chosen, '{}'::jsonb) AS chosen
+    FROM fcon.catalog_entry AS flow
+    JOIN fcon.package_version AS version
+        ON version.tenant_id = flow.tenant_id AND version.id = flow.package_version_id
+    JOIN fcon.catalog_definition AS code
+        ON code.tenant_id = flow.tenant_id AND code.package_version_id = flow.package_version_id
+            AND code.entry_id = flow.id
+    LEFT JOIN LATERAL (
+        SELECT jsonb_object_agg(setting.setting, setting.value) AS chosen
+        FROM fcon.operator_setting AS setting
+        WHERE setting.tenant_id = flow.tenant_id AND setting.entry_id = flow.id AND setting.value IS NOT NULL
+    ) AS operator ON true
+    WHERE flow.kind = 'flow' AND flow.is_in_code AND jsonb_typeof(code.definition -> 'ready') = 'object'
+    ORDER BY flow.tenant_id, flow.id
+"""
+
 STATEMENTS: Mapping[AcrossTenants, LiteralString] = {
     "claim": _CLAIM,
     "expired_leases": _EXPIRED_LEASES,
@@ -224,4 +250,5 @@ STATEMENTS: Mapping[AcrossTenants, LiteralString] = {
     "ended_day_runs": _ENDED_DAY_RUNS,
     "scheduled_flows": _SCHEDULED_FLOWS,
     "connection_test_claim": _CONNECTION_TEST_CLAIM,
+    "readiness_flows": _READINESS_FLOWS,
 }
