@@ -403,7 +403,14 @@ def _seal(
         results = seal_in(tx, read.dataset, read.read_id)
         version_id = next((each.version_id for each in results if each.version_id is not None), None)
         sealed = Sealed(
-            partition.dataset_id, partition_id, claimed.claim_token, version_id, unanswered, claim.chosen.older, invalid
+            partition.dataset_id,
+            partition_id,
+            claimed.claim_token,
+            version_id,
+            unanswered,
+            claim.chosen.older,
+            invalid,
+            claim.chosen.superseded,
         )
         marked = mark_sealed(tx, sealed, claim.settings.tries)
         kept = [each for each in claim.chosen.sent if each.key not in unanswered and each.key not in invalid]

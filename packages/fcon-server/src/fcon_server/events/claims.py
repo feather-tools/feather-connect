@@ -8,7 +8,7 @@ that one `read` frame can carry (`fitting`) and letting the rest go.
 plain rule of what goes to the host: for full events, each key's newest event unless it is older
 than the one kept for the key (`fcon.inbox_key`, the owner's choice A, 17-Dec-2026); for trigger
 events, each key once. In the seal's transaction, `still_held` checks the claim, `mark_sealed`
-marks the answered events done with their version (none for one older than the one kept) and
+marks the answered events done with their version (none for one older than the one kept, or than its key's one sealed) and
 the unanswered ones back to waiting with a growing wait, or set aside once they reach the
 dataset's fetch tries, and those whose record was set aside set aside with its reason; `keep_newest` moves each sealed key's mark, never back. The engine's own
 moves: no audit record (ADR 0030); called by `fcon_server.worker.event_seals`.
@@ -149,13 +149,15 @@ class Chosen:
     """What an event seal hands its host: the full events to seal, or the keys to fetch; and what it leaves.
 
     `sent` are the full events sealed, one per key; `older` the ids of events older than the one
-    kept for their key, done without being sealed.
+    kept for their key, done without being sealed; `superseded` the ids of the key's others not
+    sent, older than the one sent, done without a version too (adversarial A9).
     """
 
     events: tuple[EventRecord, ...] | None = None
     fetch: tuple[str, ...] | None = None
     sent: tuple[ClaimedEvent, ...] = ()
     older: frozenset[UUID] = field(default_factory=frozenset[UUID])
+    superseded: frozenset[UUID] = field(default_factory=frozenset[UUID])
 
 
 def chosen(claimed: Sequence[ClaimedEvent], kept: Mapping[str, EventMark]) -> Chosen:
@@ -177,7 +179,8 @@ def chosen(claimed: Sequence[ClaimedEvent], kept: Mapping[str, EventMark]) -> Ch
         events = sorted(claim_ordered, key=lambda each: (each.created_at, each.id))  # `newest` takes the order stored
         sent.append(events[newest([each.mark for each in events])])
     records = tuple(EventRecord(each.key, None if each.is_deleted else each.payload) for each in sent)
-    return Chosen(events=records, sent=tuple(sent), older=frozenset(older))
+    superseded = {each.id for each in claimed} - older - {each.id for each in sent}
+    return Chosen(events=records, sent=tuple(sent), older=frozenset(older), superseded=frozenset(superseded))
 
 
 _RELEASE = """
@@ -269,7 +272,7 @@ class Marked:
 _DONE = """
     UPDATE fcon.inbox_event
     SET state = 'done', is_older_than_kept = id = ANY(%(older)s),
-        version_id = CASE WHEN id = ANY(%(older)s) THEN NULL ELSE %(version_id)s::uuid END,
+        version_id = CASE WHEN id = ANY(%(older)s) OR id = ANY(%(superseded)s) THEN NULL ELSE %(version_id)s::uuid END,
         event_claim_token = NULL, claim_expires_at = NULL,
         updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
     WHERE tenant_id = %(tenant_id)s AND partition_id = %(partition_id)s AND state = 'waiting'
@@ -333,6 +336,7 @@ class Sealed:
     unanswered: frozenset[str]
     older: frozenset[UUID]
     invalid: Mapping[str, str] = field(default_factory=dict[str, str])
+    superseded: frozenset[UUID] = field(default_factory=frozenset[UUID])
 
 
 def mark_sealed(tx: Transaction, sealed: Sealed, fetch_tries: int) -> Marked:
@@ -347,6 +351,7 @@ def mark_sealed(tx: Transaction, sealed: Sealed, fetch_tries: int) -> Marked:
         "token": sealed.token,
         "unanswered": sorted(sealed.unanswered),
         "older": list(sealed.older),
+        "superseded": list(sealed.superseded),
         "invalid": sorted(sealed.invalid),
         "now": tx.now(),
         "engine": ENGINE,

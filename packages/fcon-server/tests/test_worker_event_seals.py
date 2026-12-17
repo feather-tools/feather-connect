@@ -401,6 +401,12 @@ def test_an_older_event_sealed_beside_a_new_one_gets_no_version(shop: Shop):
     assert [(row.event_id, row.has_version) for row in events(shop)[1:]] == [("evt-2", False), ("evt-3", True)]
 
 
+def test_an_event_superseded_in_its_own_claim_gets_no_version(shop: Shop):
+    shop.push_and_seal("orders", an_order("evt-1", "shipped", sequence=2), an_order("evt-2", "paid", sequence=1))
+
+    assert [(row.event_id, row.has_version) for row in events(shop)] == [("evt-1", True), ("evt-2", False)]
+
+
 def test_an_event_equal_to_the_one_kept_is_older(shop: Shop):
     shop.push_and_seal("orders", an_order("evt-1", "shipped", sequence=2))
 
