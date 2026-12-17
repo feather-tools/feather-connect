@@ -10,19 +10,28 @@ from uuid import UUID
 
 from fcon_sdk.boundary.event_reads import EventRecord, spelled_event
 from fcon_sdk.boundary.frames import BLOCK_CAP, HEADER_CAP
-from fcon_server.events.claims import ClaimedEvent, fitting, in_claim_order
+from fcon_server.events.claims import ClaimedEvent, chosen, fitting, in_claim_order
 
 TEN = datetime(2026, 10, 18, 10, 0, tzinfo=UTC)
 
 
-def an_event(number: int, key: str = "1001", payload_text: str | None = None) -> ClaimedEvent:
-    return ClaimedEvent(UUID(int=number), TEN, "full", key, None, None, payload_text, False, 0)
+def an_event(
+    number: int, key: str = "1001", payload_text: str | None = None, sequence: int | None = None
+) -> ClaimedEvent:
+    return ClaimedEvent(UUID(int=number), TEN, "full", key, sequence, None, payload_text, False, 0)
 
 
 def test_events_stored_together_keep_the_order_stored():
     first, second = an_event(1), an_event(2)
 
     assert in_claim_order([second, first]) == [first, second]
+
+
+def test_of_a_keys_events_that_cannot_be_compared_the_one_stored_last_counts():
+    paid = an_event(1, payload_text='{"status": "paid"}')
+    shipped = an_event(2, payload_text='{"status": "shipped"}', sequence=1)
+
+    assert chosen(in_claim_order([paid, shipped]), {}).sent == (shipped,)
 
 
 def test_a_claim_hands_over_no_more_keys_than_a_frames_header_holds():

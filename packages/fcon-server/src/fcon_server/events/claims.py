@@ -169,7 +169,8 @@ def chosen(claimed: Sequence[ClaimedEvent], kept: Mapping[str, EventMark]) -> Ch
     for each in claimed:
         by_key[each.key].append(each)
     sent: list[ClaimedEvent] = []
-    for key, events in by_key.items():
+    for key, claim_ordered in by_key.items():
+        events = sorted(claim_ordered, key=lambda each: (each.created_at, each.id))  # `newest` takes the order stored
         counting = events[newest([each.mark for each in events])]
         if key not in kept or not is_older(counting.mark, kept[key]):
             sent.append(counting)
