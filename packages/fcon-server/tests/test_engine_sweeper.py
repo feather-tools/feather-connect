@@ -189,6 +189,35 @@ def test_a_read_failed_by_the_reclaim_fails_its_run(
     assert read_run(store, tenant, run_id).state == "failed"
 
 
+def a_seal(store: Store, tenant: Context, flow_id: UUID, run_id: UUID, partition_id: UUID) -> UUID:
+    """Adds a queued seal task of the slice to the run and gives its id."""
+    with store.transaction(tenant) as tx:
+        task = NewTask("seal", flow_id, "1.0.0", run_id=run_id, partition_id=partition_id)
+        task_id = add_task(tx, task)
+    assert task_id is not None
+    return task_id
+
+
+def test_a_seal_whose_lease_expired_while_its_slices_next_seal_is_queued_ends_for_it(
+    store: Store,
+    tenant: Context,
+    flow_id: UUID,
+    force_task: ForceTask,
+    force_run: ForceTask,
+    new_partition: Callable[[Context], UUID],
+):
+    run_id = a_run(store, tenant, flow_id)
+    force_run(tenant, run_id, state="running")
+    partition_id = new_partition(tenant)
+    first = a_seal(store, tenant, flow_id, run_id, partition_id)
+    expired(store, tenant, force_task, first)
+    a_seal(store, tenant, flow_id, run_id, partition_id)
+
+    reclaim_expired_leases(store, tenant)
+
+    assert read_task(store, tenant, first).state == "cancelled"
+
+
 def test_a_task_whose_lease_expired_after_a_cancel_was_asked_for_is_cancelled(
     store: Store, tenant: Context, flow_id: UUID, force_task: ForceTask
 ):
