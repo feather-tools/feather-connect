@@ -19,8 +19,8 @@
 - [x] 2.12 readiness: late data runs once more, never a third time; warned; ignored (HC-17)
 - [x] 2.13 readiness: a switched-off flow stays waiting; the readiness interval
 - [ ] 2.14 stored-data: a row turning up late inside the look-back is delivered once (HC-04)
-- [ ] 2.15 stored-data: records expire after every route took them, the version stays expired, its replay refused; kept while a route has not taken it or a set-aside record points to it
-- [ ] 2.16 stored-data: old events expire, a waiting one stays; answers expire; task log lines expire
+- [x] 2.15 stored-data: records expire after every route took them, the version stays expired, its replay refused; kept while a route has not taken it or a set-aside record points to it
+- [x] 2.16 stored-data: old events expire, a waiting one stays; answers expire; task log lines expire
 
 ## 3. What no scenario drives — each arrives with the inner test that needs it
 
@@ -31,7 +31,7 @@
 - [ ] 3.4a A record's newest event kept (`fcon.inbox_key`): one inner test per ordering rule (by number; by own time when neither has a number; mixed or missing never older; equal is older; a later batch; unchanged content still moves the mark; trigger events unaffected)
 - [ ] 3.5 The sweeper adds missing seal tasks for waiting events of flows that are on
 - [x] 3.6 Readiness rules as plain functions: read through for each change kind, delivered through, split values, closed, quiet, late by read start, the interval; firing in one transaction with the leader's term; a failed or cancelled firing run puts the period back to ready
-- [ ] 3.7 Retention: every pin of design decision 9 keeps a day, one test per condition (a delivery not done, keep time not passed, a hold or set-aside record pointing to its records, a pin at or above its commit, the snapshot not covering it) and one where all clear and the day is emptied (owner, 17-Dec-2026); versions moved to expired; `TRUNCATE` under a lock timeout; the grant on days only; `fcon db upgrade` drops empty past days
+- [x] 3.7 Retention: every pin of design decision 9 keeps a day, one test per condition (a delivery not done, keep time not passed, a hold or set-aside record pointing to its records, a pin at or above its commit, the snapshot not covering it) and one where all clear and the day is emptied (owner, 17-Dec-2026); versions moved to expired; `TRUNCATE` under a lock timeout; the grant on days only; `fcon db upgrade` drops empty past days
 - [ ] 3.8 Tenants: another tenant's events, periods and days' versions are never read or written by a tenant's work
 - [ ] 3.9 Logs: no payload or record content in any line
 - [ ] 3.10 Docs: `docs/architecture.md` (events, readiness, retention), `docs/runbook.md` (events piling up, a period stuck waiting, data kept by a stuck route), `docs/requirements.md` § 7 (convention 18), `AGENTS.md` convention 14 if an exception is added
