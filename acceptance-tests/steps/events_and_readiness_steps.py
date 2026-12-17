@@ -7,7 +7,7 @@ reads of orders reuse the stored-data page object (pages/data_commands.py).
 
 Every quoted value is a Name: text with no quote in it."""
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import parse
 from behave import given, register_type, then, when
@@ -172,6 +172,40 @@ def step_sends_out_of_order(context, order_id, first, first_number, again, secon
     # One push: the hub orders a record's events by the source's numbers among those it seals together.
     _push(context, ec.full_event(order_id, first, sequence=first_number),
           ec.full_event(again, second, sequence=second_number))  # fmt: skip
+
+
+PRICE_DAY = (2026, 10, 18)  # the day the shop's priced events happened on, in UTC
+
+
+def _priced(order_id, price, at):
+    """A full event of the order with that price, happened at `at` ("10:05") on PRICE_DAY."""
+    hours, minutes = (int(part) for part in at.split(":"))
+    happened = datetime(*PRICE_DAY, hours, minutes, tzinfo=UTC)
+    return {"id": ec.new_event_id(), "record": {"order_id": order_id, "price": price}, "time": happened.isoformat()}
+
+
+def _prices_held(context, order_id):
+    return [posting.record.get("price") for posting in _project(context).postings_of(order_id)]
+
+
+@given("the shop sent order {order_id:d} with the price {price} at {at}, and it reached the warehouse")
+def step_priced_sent(context, order_id, price, at):
+    _push(context, _priced(order_id, price, at))
+    _ok(_project(context)._until(lambda: _prices_held(context, order_id) == [price], WITHIN_A_ROUTE_S,  # noqa: SLF001
+                                 "order %s at the price %s" % (order_id, price), dp.WAREHOUSE))  # fmt: skip
+
+
+@when("the shop sends order {order_id:d} with the price {price} at {at} again")
+def step_priced_again(context, order_id, price, at):
+    event = _priced(order_id, price, at)
+    _push(context, event)
+    _ok(context.event_commands.event_done_within(event["id"], WITHIN_A_ROUTE_S))
+
+
+@then("the warehouse still holds order {order_id:d} with the price {price}")
+def step_price_still_held(context, order_id, price):
+    held = _prices_held(context, order_id)
+    assert held == [price], "the warehouse holds order %s at the prices %r" % (order_id, held)
 
 
 @when("the shop sends ten events naming order {order_id:d} at once")

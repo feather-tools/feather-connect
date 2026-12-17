@@ -68,12 +68,12 @@ _NAMING = """
 
 def full_event(order_id, status, event_id=None, sequence=None, time=None):
     """A full event: the order itself, as the shop sends it."""
-    return _event({"id": event_id or _new_id(), "record": {"order_id": order_id, "status": status}}, sequence, time)
+    return _event({"id": event_id or new_event_id(), "record": {"order_id": order_id, "status": status}}, sequence, time)
 
 
 def trigger_event(order_id, event_id=None, time=None):
     """A trigger event: it only names the order."""
-    return _event({"id": event_id or _new_id(), "key": str(order_id)}, None, time)
+    return _event({"id": event_id or new_event_id(), "key": str(order_id)}, None, time)
 
 
 def _event(event, sequence, time):
@@ -84,7 +84,7 @@ def _event(event, sequence, time):
     return event
 
 
-def _new_id():
+def new_event_id():
     return "evt-%s" % uuid.uuid4().hex[:12]
 
 
@@ -165,6 +165,16 @@ class EventCommands:
             if time.monotonic() > deadline:
                 return "the inbox holds %d events of the orders waiting, not %d, after %d s" % (
                     self.waiting(), count, within_s)  # fmt: skip
+            time.sleep(POLL_S)
+        return None
+
+    def event_done_within(self, event_id, within_s):
+        """Why the event is not done in the inbox (sealed, or found older than the one kept) within_s, if it is not."""
+        deadline = time.monotonic() + within_s
+        while self.event_states(event_id) != [DONE]:
+            if time.monotonic() > deadline:
+                return "the event %s is %r in the inbox after %d s, not done" % (
+                    event_id, self.event_states(event_id), within_s)  # fmt: skip
             time.sleep(POLL_S)
         return None
 
