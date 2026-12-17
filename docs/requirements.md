@@ -19,7 +19,7 @@ other code. Operators and AI agents watch every flow and act on it from one dash
 a command line: read a business slice again, send history to a new destination, approve a posting,
 pause a destination. It runs on a laptop with one command and needs one database in production.
 
-It is a general-purpose product. Nothing in it is built for one organisation, vendor or industry.
+It is a general-purpose product. Its core is built for no one organisation, vendor or industry. Built-in connector packages and templates name the systems they connect to, under the naming rule in R13.17; nothing else does.
 
 ## 2. The problem
 
@@ -364,12 +364,17 @@ The change that closes an issue updates the Issues and Status of its requirement
 | R13.5 | A conformance check that every connector must pass to be called beta or stable. | M1.1 | #51, #28 | Partial: kill and resume checks; no beta or stable gate |
 | R13.6 | Connectors install as separate packages. Someone else's connector works without changing the product. | M1.1 | #118 | Planned (#118) |
 | R13.7 | A program installed inside a private network connects out to the server and reads or writes there on its behalf. | M2 | — | None |
-| R13.8 | More connectors, as contributors need them: business applications, cloud warehouses, message queues, file transfer, spreadsheets. | M2 | — | None |
+| R13.8 | More connectors, as contributors need them: business applications, cloud warehouses, message queues, file transfer, spreadsheets. | M2 | #123, #124 | Planned: built-in connectors for a point-of-sale app (Zakya, #123) and an ERP through its integration layer (SAP S/4HANA through SAP Integration Suite, #124), for the first flow |
 | R13.9 | The simulator reads from fixture files or generates data from a description with a fixed seed, so runs repeat. Its sinks keep what they received, for tests to check. | M1 | #51 | Partial: a recording destination; no fixtures or generator |
 | R13.10 | Connectors share one way of calling web APIs, with retries, budget metering and secrets kept out of logs built in. | M1.1 | #53, #46 | Partial: shared web client counts calls; no budget metering |
-| R13.11 | Every template ships with code, per-environment settings, simulated data, tests and a description. | M1.1 | #59 | Planned |
+| R13.11 | Every template ships with code, per-environment settings, simulated data, tests and a description. | M1.1 | #59, #125 | Planned (#59); the first, SAP prices and items to Zakya, planned (#125) |
 | R13.12 | Connections that sign in with OAuth2 get, refresh and share their tokens across workers, so a system is not asked for a new token by each. | M1 | #88 | Planned |
 | R13.13 | A connector package offers named streams (reads) and operations (writes), each with its fields, key and defaults. A flow uses one by name, overrides only the settings the package allows, and can add its own stream or operation, or build on one, without changing the package. Streams and operations are versioned with their package. | M1.1 | #118 | Planned |
+| R13.14 | Every connector package ships, for one system or protocol: its connection settings with secrets marked; what it can do (read modes, how it is safe to repeat, how it deletes, its call limits); its streams and operations with their fields, keys, defaults and the settings a flow may override; a self-check; a simulator or recorded data for tests; the conformance check passing (R13.5); and a description of what it supports, its limits and its support level. It ships no flow, no mapping, no customer's values and no credentials. | M1.1 | #118 | Planned |
+| R13.15 | Everything specific to one use stays in the flow: which streams and operations it uses, mappings and transforms, schedules, partitions and slices, the approval policy, values for the settings the package lets it override, and any business rule. A connector holds no business rule. | M1.1 | #118 | Planned |
+| R13.16 | Built-in connector packages live in the product's repository, one distribution each, released on its own and installed in the product image by default. A connector package depends only on the connector kit: never on the server, the command line, another connector or a flow. A customer package holds the customer's flows and any connector of their own, and installs the way any third-party connector does (R13.6). | M1.1 | #118 | Planned |
+| R13.17 | A connector package or template names the system it connects to only to say what it connects to: technical names `fcon-connector-<system>`, shown as "Connector for <System>" in the vendor's own spelling and less prominent than Feather Connect; no vendor logo; no claim of certification, endorsement or partnership; and the vendor's trademark notice in its description. Examples elsewhere stay generic. | M1.1 | #118 | Planned |
+| R13.18 | A template is a complete flow built on built-in connectors, kept apart from the connector packages. Creating a project from a template copies it into the customer's package, which then owns it; a later template version never changes that copy. | M1.1 | #59, #125 | Planned |
 
 ### Area 14 — Tenants
 
