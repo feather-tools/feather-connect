@@ -54,15 +54,22 @@ Then version 1 of "Shop 12 · 18 Oct 2026" still holds its records
 ### Requirement: Old events expire
 The system SHALL remove events from the inbox whole days at a time, the dataset's keeping time after they were kept as a version, never an event still waiting.
 
-#### Scenario: Last month's events are gone, a waiting one stays
+#### Scenario: Last month's event for order 1001 is gone
 
 ```gherkin
 Given a dataset of orders whose events only name the order, delivered to the route "warehouse"
 And the shop sent an event naming order 1001, which reached the warehouse
-And the shop's system is down when the shop sends an event naming order 1002
 When the keeping time of the orders' events has passed
 Then the event naming order 1001 is gone from the inbox
-And the event naming order 1002 still waits in the inbox
+```
+
+#### Scenario: A waiting event for order 1001 stays
+
+```gherkin
+Given a dataset of orders whose events only name the order, delivered to the route "warehouse"
+And the shop's system is down when the shop sends an event naming order 1001
+When the keeping time of the orders' events has passed
+Then the event naming order 1001 still waits in the inbox
 ```
 
 ### Requirement: Destinations' answers expire
@@ -84,7 +91,7 @@ The system SHALL delete the log lines of a flow's tasks once the flow's keeping 
 
 ```gherkin
 Given a dataset of orders, split by shop and by day, delivered to the route "warehouse"
-And the user has read orders 1001, 1002 and 1003 of shop 12, ordered on 18 Oct 2026, on a worker that logged its read
+And the user has read orders 1001, 1002 and 1003 of shop 12, ordered on 18 Oct 2026, and its products, read whole on a worker that logged its read
 When the keeping time of the flow's logs has passed
 Then the read's log lines are gone
 ```

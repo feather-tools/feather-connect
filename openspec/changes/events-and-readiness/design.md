@@ -148,9 +148,13 @@ firing and when it fired.
 
 ### 6. Checking readiness: the leader's tick, from what the hub already records
 
-On each tick (every 5 s) the leader checks every flow that waits and is in the code: the current
-period and the 7 before it, for each split value found in the slices of the datasets it waits
-for (a new value starts waiting, round 2), plus every period row not yet fired. A dataset is
+On each tick (every 5 s) the leader checks every flow that waits and is in the code: the
+periods that data read or pushed in the last 7 days falls in (the periods overlapping a slice of
+a dataset it waits for whose `last_read_at` is that recent, and, for a dataset fed by events, the
+periods holding the time of an event stored that recently), plus every period row not yet fired.
+Each is checked for each split value found in the slices of the datasets it waits for, in any
+period (a new value starts waiting, round 2). Old data read again today is checked again, however
+old its period. A dataset is
 *read through* a period for a split value when:
 
 - **read by change stamp** (`Cursor`): the dataset's last sealed read started at or after the
@@ -158,8 +162,9 @@ for (a new value starts waiting, round 2), plus every period row not yet fired. 
   period;
 - **read whole** (`Full`, or a table of slices): every slice of that value overlapping the
   period has a sealed read that started at or after the period's end, and there is at least one;
-- **fed by events**: the period has ended, no event of the dataset arrived for `quiet`, and none
-  waits or failed (round 2, round 3);
+- **fed by events**: the period has ended, it holds at least one event of that value (by the
+  event's own time, else the time it was stored), no event of the dataset arrived for `quiet`, and
+  none waits or failed (round 2, round 3);
 - or the period is **closed** (R3.19; round 2: a value with no data is ready only once closed).
 
 "A sealed read started" is kept as two new columns, `fcon.dataset_progress.last_read_at` and

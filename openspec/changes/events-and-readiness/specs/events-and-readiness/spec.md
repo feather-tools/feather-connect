@@ -150,7 +150,7 @@ The system SHALL deliver each dataset to its routes as it is read, whatever flow
 
 ```gherkin
 Given the flow "daily-report" waits for orders and order lines, each read through the day
-And orders and order lines are each delivered to the route "warehouse" by flows of their own
+And orders are delivered to the route "warehouse" by a flow of their own
 When the user reads the orders of 18 Oct 2026, after the day has ended
 Then the warehouse holds the orders of 18 Oct 2026
 And the day 18 Oct 2026 of "daily-report" is waiting for order lines
@@ -176,6 +176,7 @@ The system SHALL keep a period's readiness per value of the flow's split field, 
 
 ```gherkin
 Given the flow "daily-report" waits for orders read through the day, split by shop
+And the orders of shop 13 of 17 Oct 2026 were read
 When the user reads the orders of shop 12 of 18 Oct 2026, after the day has ended, but none of shop 13
 Then "daily-report" has run once, for shop 12 on 18 Oct 2026
 And the day 18 Oct 2026 of "daily-report" for shop 13 is waiting for orders
