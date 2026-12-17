@@ -41,7 +41,7 @@ from fcon_server.data.lookups import PinnedLookups
 from fcon_server.data.reading import Read, clean_up_in, start_read
 from fcon_server.data.sealing import seal_in
 from fcon_server.data.versions import ReadInProgressError
-from fcon_server.engine.attempts import PassingError, finish, retry
+from fcon_server.engine.attempts import PassingError, finish, finish_cancelled, retry
 from fcon_server.engine.errors import LeaseLostError
 from fcon_server.engine.leases import renew
 from fcon_server.engine.runs import lock_run
@@ -287,6 +287,8 @@ def _end_unsealed(store: Store, context: Context, task: RunningTask, ending: Rea
     """Ends a seal whose read did not end done: its read cleaned up and its events given back, then as the ending says.
 
     A seal failed for good leaves its slice's next seal task added, so the events it gave back are taken again.
+    One that would be queued again while that next one is already queued or waiting is cancelled for it
+    instead: a slice has one such seal task at a time (review F10).
 
     In one transaction fenced by the task's token, so a seal that fails for good holds neither its
     slice nor its events. A lost lease, or a host stopped for no fault of the task, writes nothing:
@@ -306,12 +308,39 @@ def _end_unsealed(store: Store, context: Context, task: RunningTask, ending: Rea
             clean_up_in(tx, claimed.id)
             partition_id = _partition_id(claimed.partition_id)
             release_events(tx, partition_id, claimed.claim_token)
-            end_attempt(tx, task, ending)
+            if _would_queue_again(ending) and _has_next_seal(tx, partition_id):
+                finish_cancelled(tx, claimed)  # the slice's next seal takes its events, as the sweeper does
+            else:
+                end_attempt(tx, task, ending)
             _next_task(tx, dataset_name, partition_id)
     except LeaseLostError:
         log.warning(
             "task %s of tenant %s: given up, its lease is lost; nothing more written", claimed.id, claimed.tenant_id
         )
+
+
+def _would_queue_again(ending: ReadEnding) -> bool:
+    """Whether the ending may put the task back in the queue: a crash or a passing error, not a cancel or a lasting error."""
+    return ending.crash is not None or ending.outcome == "passing"
+
+
+@dataclass(frozen=True)
+class _NextSeal:
+    """The slice's next seal task, queued or waiting."""
+
+    id: UUID
+
+
+_NEXT_SEAL = """
+    SELECT id FROM fcon.task
+    WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND partition_id = %(partition_id)s
+        AND state IN ('queued', 'waiting')
+"""
+
+
+def _has_next_seal(tx: Transaction, partition_id: UUID) -> bool:
+    """Whether the slice has its next seal task queued or waiting: the one open seal a slice may have."""
+    return tx.fetch_one(_NextSeal, _NEXT_SEAL, {"partition_id": partition_id}) is not None
 
 
 @dataclass(frozen=True)

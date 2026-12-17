@@ -576,6 +576,21 @@ def test_a_host_crashing_mid_fetch_leaves_its_events_waiting_and_the_task_tried_
     assert (task_state(shop, task.id), events(shop, "fetched")[0].state) == ("queued", "waiting")
 
 
+def test_a_host_crashing_while_its_slices_next_seal_is_queued_ends_the_task_for_it(shop: Shop):
+    """Review F10: queued again, it would be a second open seal of its slice; the next one takes its events."""
+    shop.crashes()
+    shop.push("fetched", Event("evt-1", key="1001"))
+    task = shop.claimed()
+    shop.push_only("fetched", Event("evt-2", key="1002"))  # its slice's next seal task is queued
+
+    shop.sealed(task)
+
+    assert (task_state(shop, task.id), [row.state for row in events(shop, "fetched")]) == (
+        "cancelled",
+        ["waiting", "waiting"],
+    )
+
+
 def test_a_reclaimed_task_cleans_up_its_earlier_read_and_takes_its_events_again(shop: Shop):
     shop.holds({"1001": {"order_id": 1001, "status": "paid"}})
     shop.push("fetched", Event("evt-1", key="1001"))
