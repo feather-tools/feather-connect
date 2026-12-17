@@ -111,7 +111,7 @@ def test_show_gives_each_rows_schedule_of_a_flow_over_a_table(database: str, cap
 
 
 def test_show_lists_every_setting_of_the_kind(database: str, capsys: pytest.CaptureFixture[str]):
-    assert len(run(capsys, "show", ORDERS)[1].splitlines()) == 2 + 14
+    assert len(run(capsys, "show", ORDERS)[1].splitlines()) == 2 + 15
 
 
 def test_show_says_an_entry_is_no_longer_in_the_code(database: str, capsys: pytest.CaptureFixture[str]):
