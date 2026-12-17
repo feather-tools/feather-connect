@@ -171,13 +171,6 @@ def empty_database_url() -> Iterator[str]:
         yield url
 
 
-@pytest.fixture(scope="module")
-def module_database_url() -> Iterator[str]:
-    """The address of a database of this test module's own, new and empty: for tests whose days must be their own."""
-    with _throwaway_database() as url:
-        yield url
-
-
 @pytest.fixture
 def free_port() -> int:
     """A port on 127.0.0.1 that nothing listens on right now."""
