@@ -6,7 +6,7 @@ the changes set-based, numbers the version in its slice and gives the commit num
 
 import logging
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from typing import LiteralString
 from uuid import UUID
@@ -20,9 +20,10 @@ from fcon_server.data.blocks import decode_records
 from fcon_server.data.reading import ReadSettings, start_read
 from fcon_server.data.sealing import SliceResult
 from fcon_server.data.versions import Counts, Dataset, EmptySliceError
+from fcon_server.store.clock import FixedClock
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
-from fcon_server.store.transaction import Store
+from fcon_server.store.transaction import ConnectionSource, Store
 
 pytestmark = pytest.mark.database
 
@@ -744,19 +745,11 @@ def slices_read_at(store: Store, tenant: Context, dataset: Dataset) -> list[date
 
 
 def a_read_started_at(store: Store, tenant: Context, dataset: Dataset, records: list[dict[str, object]]) -> datetime:
-    """Starts a read of `records`, seals it, and gives when its first slice was opened."""
+    """Starts a read of `records`, seals it, and gives when it started."""
     read = start_read(store, tenant, dataset)
     read.add(records)
-    with store.transaction(tenant) as tx:
-        row = tx.fetch_one(
-            LastRead,
-            "SELECT min(read_started_at) AS last_read_at FROM fcon.version"
-            " WHERE tenant_id = %(tenant_id)s AND read_id = %(read_id)s",
-            {"read_id": read.read_id},
-        )
     read.seal()
-    assert row is not None and row.last_read_at is not None
-    return row.last_read_at
+    return read.started_at
 
 
 def test_a_seal_keeps_when_its_read_started_on_the_datasets_progress(store: Store, tenant: Context):
@@ -794,3 +787,42 @@ def test_a_read_that_started_earlier_never_moves_the_datasets_last_read_back(sto
     earlier.seal()
 
     assert progress_read_at(store, tenant, dataset) == later
+
+
+@pytest.fixture
+def clock() -> FixedClock:
+    # Tomorrow (UTC): the audit log's partitions are made ahead from today.
+    return FixedClock(datetime.combine(datetime.now(UTC).date() + timedelta(days=1), time(6), UTC))
+
+
+@pytest.fixture
+def timed_store(store_source: ConnectionSource, clock: FixedClock) -> Store:
+    return Store(store_source, clock, new_id)
+
+
+def test_a_read_that_found_nothing_keeps_when_it_started_on_the_datasets_progress(
+    timed_store: Store, tenant: Context, clock: FixedClock
+):
+    dataset = orders()
+    read = start_read(timed_store, tenant, dataset)
+    started = clock.at
+    clock.at += timedelta(minutes=5)
+
+    read.seal()
+
+    assert progress_read_at(timed_store, tenant, dataset) == started
+
+
+def test_a_slow_read_is_dated_by_its_start_not_its_first_block(timed_store: Store, tenant: Context, clock: FixedClock):
+    dataset = orders()
+    read = start_read(timed_store, tenant, dataset)
+    started = clock.at
+    clock.at += timedelta(minutes=5)
+    read.add([an_order(1001)])
+
+    read.seal()
+
+    assert (progress_read_at(timed_store, tenant, dataset), slices_read_at(timed_store, tenant, dataset)) == (
+        started,
+        [started],
+    )

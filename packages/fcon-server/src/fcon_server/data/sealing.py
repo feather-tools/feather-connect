@@ -1,6 +1,6 @@
 """Sealing a read: all its open versions in one transaction, the commit number given last.
 
-Stored-versions design decisions 1, 3, 6, 7 and 8, ADRs 0022 and 0024. `seal` takes the sealing
+Stored-versions design decisions 1, 3, 6, 7 and 8, ADRs 0022 and 0024. `seal_in` takes the sealing
 lock of each slice in partition id order (`lock_partitions`), copies the read's candidates into a
 temporary table, keeps each key's last copy, compares it again with record state under the lock,
 and writes the new and changed records to record state set-based. A complete read's deletes are
@@ -9,7 +9,8 @@ records in a block of their version; a delete the source said (an event seal's, 
 decision 4) is a delete record the read wrote, deleting the record when it is present. Rows that are not changes are listed on their blocks as left
 out, and new records as added. Each version with changes gets its number from its slice's counter; one with none is not
 stored. Every slice the read had a version of, stored or not, and the dataset's progress row keep when the read started
-(`last_read_at`, events-and-readiness decision 6). Last, the progress row gives the commit number and takes the position; then
+(`last_read_at`, events-and-readiness decision 6): the earliest the read itself says, its read task's done attempt
+started, or a version of it was opened; so does a read that found nothing. Last, the progress row gives the commit number and takes the position; then
 each version is sealed through `tx.update`, its one audit record, with its counts; last, each route's
 deliveries of the stored versions are made (`fcon_server.delivery.making`). Nothing is
 written per row in the audit log, and the log line names counts, never a record's content or key.
@@ -45,10 +46,9 @@ from fcon_server.data.versions import (
     write_blocks,
 )
 from fcon_server.delivery.making import Sealed, add_deliveries
-from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
 from fcon_server.store.tables import DATASET_PROGRESS, PARTITION
-from fcon_server.store.transaction import Store, Transaction
+from fcon_server.store.transaction import Transaction
 
 logger = logging.getLogger("fcon.data")
 
@@ -101,14 +101,22 @@ class _Progress:
     row_version: int
 
 
+@dataclass(frozen=True)
+class _Started:
+    """When a read task's done attempt started, or None."""
+
+    started_at: datetime | None
+
+
 @dataclass
 class _Sealing:
-    """One seal's work in progress: the read's versions, their slices, and what each came to."""
+    """One seal's work in progress: the read's versions, their slices, when it started, and what each came to."""
 
     dataset: Dataset
     versions: list[VersionRow]
     partitions: dict[UUID, Partition]
     position: object
+    read_started_at: datetime
     tallies: dict[UUID, _Tally] = field(default_factory=dict[UUID, _Tally])
     deleted: dict[UUID, list[str]] = field(default_factory=dict[UUID, list[str]])
     blocks_added: dict[UUID, int] = field(default_factory=dict[UUID, int])
@@ -118,11 +126,6 @@ class _Sealing:
         """The business name of the version's slice."""
         partition = self.partitions[version.partition_id]
         return business_name(self.dataset.scheme, partition.values, partition.labels)
-
-    @property
-    def read_started_at(self) -> datetime:
-        """When the read started: its first version of those sealed was opened."""
-        return min(version.read_started_at for version in self.versions)
 
     def counts(self, version: VersionRow) -> Counts:
         """The version's counts: records read and unchanged at read time, the rest from the seal."""
@@ -160,29 +163,23 @@ def lock_partitions(tx: Transaction, partition_ids: Sequence[UUID]) -> None:
         tx.execute(_LOCK, {"lock_class": SEALING_LOCK_CLASS, "partition_id": partition_id})
 
 
-def seal(store: Store, context: Context, dataset: Dataset, read_id: UUID, position: object = None) -> list[SliceResult]:
-    """Seals every open version of the read in one transaction, and gives each slice's result.
-
-    `position` is the dataset position the read brings, or None for the one its last block
-    recorded. Raises `EmptySliceError`, before anything is written, when a complete read returned
-    nothing for a slice of a dataset that does not allow an empty one. On any error nothing is
-    written: the versions stay open and record state as it was.
-    """
-    with store.transaction(context) as tx:
-        return seal_in(tx, dataset, read_id, position)
-
-
-def seal_in(tx: Transaction, dataset: Dataset, read_id: UUID, position: object = None) -> list[SliceResult]:
+def seal_in(
+    tx: Transaction, dataset: Dataset, read_id: UUID, position: object = None, *, started_at: datetime | None = None
+) -> list[SliceResult]:
     """Seals every open version of the read in the caller's transaction, logs each slice's seal, and gives its result.
 
+    `position` is the dataset position the read brings, or None for the one its last block
+    recorded; `started_at` when the read started, when its caller knows (an in-process read).
     The read's lookups' snapshot pins are let go; its lookup pins stay, naming what its versions
     looked up (route-transforms, decision 4).
 
-    As `seal`, but what it writes commits or rolls back with the caller's transaction: a seal
-    task's, which ends the task in it (engine-tasks, decision 4). Raises `EmptySliceError` as `seal` does.
+    What it writes commits or rolls back with the caller's transaction: a seal task's ends the
+    task in it (engine-tasks, decision 4). Raises `EmptySliceError`, before anything is written,
+    when a complete read returned nothing for a slice of a dataset that does not allow an empty
+    one; then the versions stay open and record state as it was.
     """
     started = _timer()
-    results = _seal(tx, dataset, read_id, position)
+    results = _seal(tx, dataset, read_id, position, started_at)
     lookups.release(tx, lookups.of_read(read_id))  # its versions keep the pins' commits
     seconds = _timer() - started
     for result in results:
@@ -212,16 +209,39 @@ def _log(dataset: Dataset, result: SliceResult, seconds: float) -> None:
     )
 
 
-def _seal(tx: Transaction, dataset: Dataset, read_id: UUID, position: object) -> list[SliceResult]:
+_ATTEMPT_STARTED = """
+    SELECT min(started_at) AS started_at FROM fcon.task_attempt
+    WHERE tenant_id = %(tenant_id)s AND task_id = %(read_id)s AND outcome = 'done'
+"""
+
+
+def _said_start(tx: Transaction, read_id: UUID, started_at: datetime | None) -> datetime | None:
+    """When the read started, as said apart from its versions: the earlier of `started_at` and its read task's done attempt's start.
+
+    A changes-only read opens a version at its first record, which may come long after it
+    started, or never; a hosted read's start is known by its task's attempt. None when neither says.
+    """
+    attempt = tx.fetch_one(_Started, _ATTEMPT_STARTED, {"read_id": read_id})
+    found = [each for each in (started_at, None if attempt is None else attempt.started_at) if each is not None]
+    return min(found, default=None)
+
+
+def _seal(
+    tx: Transaction, dataset: Dataset, read_id: UUID, position: object, started_at: datetime | None
+) -> list[SliceResult]:
     """The seal's statements, in the design's order, inside the caller's transaction."""
     tx.insert_if_absent(DATASET_PROGRESS, {"dataset_id": dataset.id})
     versions = tx.fetch_all(VersionRow, _OPEN_FOR_SEALING, {"read_id": read_id})
+    said = _said_start(tx, read_id, started_at)
     if not versions:
+        if said is not None:  # a read that found nothing still read the dataset through
+            _note_read(tx, dataset.id, said)
         return []
     if position is None:
         position = next((version.position for version in versions if version.position is not None), None)
     found = {partition.id: partition for partition in partitions(tx, [v.partition_id for v in versions])}
-    sealing = _Sealing(dataset, versions, found, position)
+    opened = min(version.read_started_at for version in versions)
+    sealing = _Sealing(dataset, versions, found, position, opened if said is None else min(said, opened))
     _refuse_empty(sealing)
     if dataset.row_field is not None:
         lock_dataset(tx, dataset.id)
@@ -479,6 +499,22 @@ _PROGRESS = """
 """
 
 
+def _read_at(progress: _Progress, read_started_at: datetime) -> dict[str, object]:
+    """The progress row's new last read: the read's start, unless a read that started later was sealed first."""
+    if progress.last_read_at is None or progress.last_read_at < read_started_at:
+        return {"last_read_at": read_started_at}
+    return {}
+
+
+def _note_read(tx: Transaction, dataset_id: UUID, read_started_at: datetime) -> None:
+    """Keeps when a read that stored nothing started on the dataset's progress row; it never moves back."""
+    progress = tx.fetch_one(_Progress, _PROGRESS, {"dataset_id": dataset_id})
+    if progress is None:  # pragma: no cover - inserted at the start of the seal when absent
+        raise LookupError(dataset_id)
+    if values := _read_at(progress, read_started_at):
+        tx.update(DATASET_PROGRESS, {"dataset_id": dataset_id}, values, progress.row_version)
+
+
 def _commit(tx: Transaction, sealing: _Sealing) -> int | None:
     """The seal's commit number, from the dataset's progress row, which also takes the position and the read's start.
 
@@ -489,9 +525,7 @@ def _commit(tx: Transaction, sealing: _Sealing) -> int | None:
     progress = tx.fetch_one(_Progress, _PROGRESS, {"dataset_id": sealing.dataset.id})
     if progress is None:  # pragma: no cover - inserted at the start of the seal when absent
         raise LookupError(sealing.dataset.id)
-    values: dict[str, object] = {}
-    if progress.last_read_at is None or progress.last_read_at < sealing.read_started_at:
-        values["last_read_at"] = sealing.read_started_at
+    values = _read_at(progress, sealing.read_started_at)
     if sealing.numbers:
         values["last_commit_number"] = progress.last_commit_number + 1
     if sealing.position is not None:

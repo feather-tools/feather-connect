@@ -166,6 +166,7 @@ class Read:
         self.read_id = read_id
         self.cursor: object = None
         self.results: list[sealing.SliceResult] = []
+        self.started_at = store.clock.now()  # the read's start, before its first record; kept by its seals
         self._store = store
         self._context = context
         self._dataset = dataset
@@ -310,8 +311,12 @@ class Read:
         clean_up_read(self._store, self._context, self.read_id)
 
     def _seal(self, position: object) -> list[sealing.SliceResult]:
-        """Seals the open versions, then forgets their candidates: a new version starts from none."""
-        results = sealing.seal(self._store, self._context, self._dataset, self.read_id, position)
+        """Seals the open versions in one transaction, then forgets their candidates: a new version starts from none.
+
+        On any error nothing is written: the versions stay open and record state as it was.
+        """
+        with self._store.transaction(self._context) as tx:
+            results = sealing.seal_in(tx, self._dataset, self.read_id, position, started_at=self.started_at)
         self._candidates.clear()
         return results
 
@@ -361,6 +366,7 @@ class Read:
         for version in versions:
             tx.update(VERSION, {"id": version.id}, {"lease_expires_at": lease}, version.row_version)
         self._is_complete = any(version.kind == "complete" for version in versions)
+        self.started_at = min((version.read_started_at for version in versions), default=self.started_at)
         self.cursor = next((version.read_cursor for version in versions if version.read_cursor is not None), None)
         for partition in partitions(tx, [version.partition_id for version in versions]):
             self._partitions[partition.values_key] = partition
