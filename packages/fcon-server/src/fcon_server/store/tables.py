@@ -113,8 +113,14 @@ INBOX_EVENT = Table(
     "fcon.inbox_event", key=("tenant_id", "id", "created_at"), changes=True, secret=frozenset({"event_claim_token"})
 )
 INBOX_EVENT_ID = Table("fcon.inbox_event_id", key=("tenant_id", "dataset_id", "event_id"), changes=True)
+# The newest full event sealed per record key, so an older one is never sealed (the owner's choice A, 17-Dec-2026).
+INBOX_KEY = Table("fcon.inbox_key", key=("tenant_id", "dataset_id", "key"), changes=True)
 READINESS_PERIOD = Table("fcon.readiness_period", key=("tenant_id", "id"), changes=True)
-EVENTS_AND_READINESS = (INBOX_EVENT, INBOX_EVENT_ID, READINESS_PERIOD)
+EVENTS_AND_READINESS = (INBOX_EVENT, INBOX_EVENT_ID, INBOX_KEY, READINESS_PERIOD)
+
+# The tables whose rows the engine adds as its own work, without an audit record (ADR 0030): its
+# runs and tasks, and the readiness periods its checks make (events-and-readiness, decision 6).
+ENGINE_WORK = (*ENGINE, READINESS_PERIOD)
 
 TABLES = (
     TENANT,

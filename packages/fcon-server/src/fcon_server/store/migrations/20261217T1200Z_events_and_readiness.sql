@@ -1,5 +1,5 @@
 -- Events and readiness (events-and-readiness, design § Tables; ADRs 0038 and
--- 0039). Expand-only: three new tables, and new columns that are optional or
+-- 0039). Expand-only: four new tables, and new columns that are optional or
 -- have a default, which the previous release ignores.
 
 -- Rows change, the engine's own work, without an audit record (ADR 0030): one
@@ -37,6 +37,8 @@ CREATE TABLE fcon.inbox_event (
     tries integer NOT NULL DEFAULT 0 CONSTRAINT inbox_event_tries CHECK (tries >= 0),
     not_before timestamptz,
     version_id uuid,
+    -- Done without being sealed: older than the newest event kept for its key (the owner's choice A).
+    is_older_than_kept boolean NOT NULL DEFAULT false,
     PRIMARY KEY (tenant_id, id, created_at),
     CONSTRAINT inbox_event_of_dataset FOREIGN KEY (tenant_id, dataset_id) REFERENCES fcon.catalog_entry (tenant_id, id),
     CONSTRAINT inbox_event_of_partition FOREIGN KEY (tenant_id, partition_id) REFERENCES fcon.partition (tenant_id, id),
@@ -73,6 +75,26 @@ CREATE TABLE fcon.inbox_event_id (
 
 -- Retention deletes a dataset's taken ids older than its keep-events.
 CREATE INDEX inbox_event_id_created_at ON fcon.inbox_event_id (tenant_id, dataset_id, created_at);
+
+-- Rows change, the engine's own work: one per dataset and record key, the
+-- number and own time of the newest full event sealed for that key (design
+-- decision 4, "A record's newest event kept"; the owner's choice A,
+-- 17-Dec-2026). An event older than it is never sealed. It lives while the
+-- dataset does, like record state.
+CREATE TABLE fcon.inbox_key (
+    tenant_id text COLLATE pg_c_utf8 NOT NULL REFERENCES fcon.tenant (tenant_id),
+    dataset_id uuid NOT NULL,
+    key text COLLATE pg_c_utf8 NOT NULL,
+    newest_sequence bigint,
+    newest_event_time timestamptz,
+    created_at timestamptz NOT NULL,
+    created_by text NOT NULL,
+    updated_at timestamptz NOT NULL,
+    updated_by text NOT NULL,
+    row_version bigint NOT NULL,
+    PRIMARY KEY (tenant_id, dataset_id, key),
+    CONSTRAINT inbox_key_of_dataset FOREIGN KEY (tenant_id, dataset_id) REFERENCES fcon.catalog_entry (tenant_id, id)
+);
 
 -- Rows change: one per flow, period start and split value ('' when the flow
 -- has no split), made the first time it is checked (design decision 5). The
