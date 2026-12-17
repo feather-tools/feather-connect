@@ -1,0 +1,291 @@
+## Context
+
+Batches are read into open versions, sealed with record state and commit numbers (issue 35),
+delivered through the ledger (issue 36) and run as plan, read, seal and deliver tasks on workers
+(issues 43, 44, 45, 82). The flow library already declares a pushed dataset (`fc.Events()`,
+split by its key's hash into 4 buckets), knows a trigger dataset by its source's `fetch`, and the
+catalog records each pushed dataset's event kind. The operator settings for this build already
+exist (issue 34): `readiness-interval`, `late-data`, `keep-records`, `keep-versions`, the three
+`fetch-*` settings, `keep-deliveries` and `keep-answers`; `fcon.set_aside_record` already takes
+the reason `fetch_failed`, and `fcon.run` the start `readiness`.
+
+This change builds build d of issue 31 (issue 37): points 1, 10, 11 and 12, with review rounds 1
+to 3, and the engine design's rules for them (issue 42: a seal task created in the transaction
+that stores an event; the fetch as a phase of the seal task, run in a host; a dataset fed by
+events in its flow's day's run; readiness firings never skipped, queued by overlap, put back to
+ready when their run fails). The questions on issue 37 (shape changes, connection hours, trimming
+small rows, a source closing a period) are left out with the owner's recommended answers.
+
+ADRs `adr/0038` (the inbox) and `adr/0039` (retention by emptying days) carry the reasons for
+the decisions that are hard to undo.
+
+```mermaid
+flowchart LR
+    push["fcon data push<br/>(stand-in for #58's receiver)"] -- "store_events: one transaction" --> inbox[("inbox_event, split by day<br/>inbox_event_id: taken once")]
+    push -- "same transaction" --> task["the slice's seal task<br/>in the flow's day's run"]
+    task --> seal["event seal, on a worker hosting the package"]
+    seal -- "claim row by row" --> inbox
+    seal -- "events or fetch frame" --> host["package host:<br/>transforms, shape check, fetch"]
+    seal -- "seal_in, events marked done" --> data[("versions, record state")]
+    data --> ledger["deliveries (#36)"]
+    tick["scheduler leader's tick"] -- "check readiness" --> periods[("readiness_period")]
+    tick -- "fire: run + plan task" --> runs[("run, task")]
+    sweep["sweeper, hourly"] -- "empty days, mark expired" --> data
+```
+
+## Decisions
+
+### 1. The inbox: one row per event, split by day; taken once in a table of its own
+
+`fcon.inbox_event` holds one row per event taken: its dataset, slice (the key's hash bucket,
+known when it arrives, round 3 fix 2), its kind (`full`: the payload is the record; `trigger`:
+it only names the key; round 3 fix 5), the record's key, the source's own `sequence` when it
+numbers its events, the payload (JSON; none for a trigger; a full event may say the record was
+deleted), and the CloudEvents-style envelope kept apart from the record (`event_id`, `source`,
+`type`, `event_time`, `subject`, `correlation_id`; the M2/M3 rows of issue 31's "room left").
+Its state is `waiting`, `done` (sealed into a version, or found unchanged) or `set_aside`; a
+claim adds a token and an expiry; a fetch that failed adds `tries` and a "not before". The table
+is split by day on `created_at` like the record blocks (ADR 0023), so it expires a day at a time.
+
+Taken once (point 8): Postgres can't keep a unique key across day partitions, so a small table
+`fcon.inbox_event_id`, keyed `(tenant_id, dataset_id, event_id)`, is inserted first with
+`ON CONFLICT DO NOTHING` (convention 13). An event id already there counts a repeat on that row
+(`repeats + 1`) and stores nothing else. It expires with the dataset's `keep-events`.
+
+Rejected: one unique index on the inbox itself (impossible across day partitions); keeping
+taken ids only in memory or for a window (a retry from the source after a restart would be
+taken twice).
+
+### 2. Storing an event: one short transaction that also makes sure its seal task exists
+
+`fcon_server.events.inbox.store_events(tx, dataset, events)` is the one way in; issue 58's
+receiver calls it, and the stand-in `fcon data push` reads a JSON-lines file into it. In one
+transaction per call: each event's id row, then its event row; the slice made if new
+(`ensure_partition`, the key's bucket); and, for each slice that got an event, the seal task of
+the dataset's flow (the first flow by name that is switched on; issue 42 round 3: a switched-off
+flow's events wait, and the sweeper adds their task once it is on again) in the flow's day's run
+(`add_run` with `started_by = 'day'`, the run's key making it once). The task's "not before" is
+the database's clock plus `SEAL_EVERY` (2 s), so a few seconds of events seal together; once
+`SEAL_AT` (500) events of the slice wait, it is moved to now (round 1, "fewer event versions").
+Q-18's 200 ms is one such transaction.
+
+Checked at the edge: an event id is 1 to 200 characters, a key 1 to 200, a payload at most
+256 KiB of JSON; a full event's key is its payload's key field; a trigger names its key.
+
+Rejected: a seal task per event (a version every event, against round 1's "fewer event
+versions"); a timer outside the database deciding when to seal (lost when the process dies).
+
+### 3. The seal task of a pushed slice runs in a host
+
+Issue 42 makes the fetch a phase of the seal task, run in the package's host, and the full
+events' records need the dataset's transforms and shape check, which are package code too. So a
+seal task of a pushed slice is *hosted*: a new column `fcon.task.is_hosted` (default false, so
+every existing seal is unchanged) is set when the task is added; the claim gives a hosted seal
+only to a worker hosting its package version, as it does reads; the supervisor runs it through
+its hosted kinds (`worker/event_seals.py`). The task's package version is the flow's current one
+when the task is added (round 2: event datasets move to new code after a deploy, since each
+batch of events gets a new task).
+
+Rejected: a fifth task kind (the engine design keeps four, and a kind's CHECK would have to be
+replaced, not added to); a read task followed by a seal task per batch (two tasks and a second
+claim for every few seconds of events).
+
+### 4. Sealing events: claim, fetch, then seal under the sealing lock
+
+The hosted seal task of a slice, in order:
+
+1. **Claim** (its own short transaction): up to `SEAL_AT` waiting events of the slice whose "not
+   before" has passed, or whose claim has expired, ordered by key, sequence, then the order they
+   were stored, `FOR UPDATE SKIP LOCKED` (round 1 fix 4), marked with the task's claim token as
+   the event-claim token and an expiry of the dataset's `fetch-time-limit` plus a minute, by the
+   database's clock. None claimed: the task ends done.
+2. **Host** (the read protocol, issue 45): a read is started under the task's id, opening a
+   changes-only version of the slice, which is the slice's read lock. The `read` frame carries,
+   instead of a position, either the claimed full events' payloads in order (`events`), or the
+   distinct keys of the trigger events (`fetch`). The host runs the source's `fetch` in batches of
+   `fetch-batch-size`, once per key however many events named it (point 12); a batch that raises
+   is logged and its keys left unanswered; a key fetched as `Deleted(key)` is a delete. Then the
+   dataset's transforms and shape check run as on any read, and blocks come back as on any read,
+   written fenced by the task's token. A key's last copy counts (R3.22), so a key's events in the
+   source's order leave its last one (R3.7). Since the events were claimed before the fetch
+   began, an event stored during the fetch is not covered and stays waiting for the next seal
+   (round 3 fix 4).
+3. **Seal** (one transaction, held to the seal's time limit): the day's run locked, the claimed
+   events checked still held by the token (a lost claim rolls everything back), the read sealed
+   (`seal_in`, which takes the sealing lock and makes the deliveries; a version with no change is
+   not stored, round 3); each claimed event whose key was answered marked `done` with its
+   version; each event whose key went unanswered back to `waiting` with `tries + 1` and a "not
+   before" doubling from 30 s, or `set_aside` with a set-aside record `fetch_failed` once it
+   reached the dataset's `fetch-tries` (round 3 fix 3); the task ended done; and, if events of
+   the slice still wait, the slice's next seal task added (decision 2). Events are marked only in
+   this transaction (round 3 fix 1).
+
+A worker dying mid-fetch leaves its read open and its events claimed: the sweeper reclaims the
+task, the next claim of it cleans up the old read (as a read task does) and takes the events
+again once their claim has expired; fetching twice is harmless (round 3 fix 1). A source that is
+down is the same as a fetch that fails: events wait, counted and visible, never lost (point 12).
+
+Readiness for a trigger dataset is blocked while any of its events waits or failed (round 3).
+
+Rejected: holding the sealing lock during the fetch (the lock would wait on a source, against
+Q-01); sealing the fetched records without the dataset's transforms (two paths for one dataset).
+
+### 5. Readiness is declared on the flow, kept per period and split value
+
+A flow declares what it waits for in code: `fc.Flow(..., when_ready=fc.Ready([orders,
+fc.Delivered(lines, route="warehouse")], period="day", time_zone="Europe/Berlin", split="shop",
+quiet=timedelta(minutes=10)))`. `period` is `"hour"` or `"day"`; `split` must be a partition
+field of every dataset named; `quiet` is for datasets fed by events. A flow that waits has no
+schedule. The catalog keeps it as the flow's `ready` item, so it is checked at install against the
+catalog (R2.20) and the readiness of a dataset of another package follows its stable id.
+
+`fcon.readiness_period` holds one row per flow, period start and split value (`''` when the flow
+has no split), made the first time it is checked: its end, its state (`waiting`, `ready`,
+`fired`, `late`, `warned`, `ignored`; round 3's table), whether it is closed (a flag, round 3),
+what it waits for (a short JSON list the commands show), its firing number (1 or 2), its tries
+(a failed or cancelled firing run puts it back to ready, issue 42 round 2), the run of its last
+firing and when it fired.
+
+### 6. Checking readiness: the leader's tick, from what the hub already records
+
+On each tick (every 5 s) the leader checks every flow that waits and is in the code: the current
+period and the 7 before it, for each split value found in the slices of the datasets it waits
+for (a new value starts waiting, round 2), plus every period row not yet fired. A dataset is
+*read through* a period for a split value when:
+
+- **read by change stamp** (`Cursor`): the dataset's last sealed read started at or after the
+  period's end plus its look-back (point 11), and it has a slice of that value overlapping the
+  period;
+- **read whole** (`Full`, or a table of slices): every slice of that value overlapping the
+  period has a sealed read that started at or after the period's end, and there is at least one;
+- **fed by events**: the period has ended, no event of the dataset arrived for `quiet`, and none
+  waits or failed (round 2, round 3);
+- or the period is **closed** (R3.19; round 2: a value with no data is ready only once closed).
+
+"A sealed read started" is kept as two new columns, `fcon.dataset_progress.last_read_at` and
+`fcon.partition.last_read_at`, written by every seal, version stored or not: a read that finds
+nothing new still proves the slice was read through (a version with no change is not stored).
+*Delivered through* to a route adds: no delivery of those slices to that route is waiting,
+applying, failed or held. Lateness is judged by a read's start time (round 2), so an operator's
+own close causes no late firing.
+
+The result is stored per period and split value; a period whose flow is switched off stays
+`waiting`, saying why (round 3). The tick is the "periodic sweep" of point 11; with a tick every
+5 s it also stands for "re-checked when a version is sealed or a delivery applied", without a
+second path.
+
+Rejected: checking in the seal and apply transactions (a lock on every readiness row in the hot
+path of every seal); explicit marks only (point 11's rejection).
+
+### 7. Firing exactly once: the run's key and the period's move in one transaction
+
+A ready period fires, in one transaction checking the leader's term (issue 44): the period moved
+to `fired` at the row version read; a run added with `started_by = 'readiness'` and the start key
+`<period start>|<split value>|<firing>|<try>`, unique by the run's existing index
+(`insert_engine_work`, `ON CONFLICT DO NOTHING`, convention 13); its plan task added, waiting for
+its predecessor when a run of the flow is still going (overlap queues readiness runs, never skips
+them, issue 42 round 1 fix 6). A flow of a table of slices split by its table's field gets the
+run's slice. A process killed before the commit leaves nothing; after it, the next tick finds the
+period fired (HC-16).
+
+The dataset's `readiness-interval` is R3.19's "not more often than": a ready period of a flow
+whose last firing is younger than the longest interval among the datasets it waits for stays
+`ready`, saying so. A firing's run that fails or is cancelled puts its period back to `ready`
+with `tries + 1`, so it fires again with a new key.
+
+**Late data** (point 11, round 2): a fired period with a version sealed for it whose read started
+after the firing (for a dataset fed by events, an event whose own time, else the time it was
+stored, falls in the period, sealed after the firing) moves to `late`, then as the late dataset's
+`late-data` says: `run-again` fires once more (firing 2, never a third: a period at firing 2
+stays fired), `warn` moves to `warned` with a warning in the log, `ignore` to `ignored`. A lost
+or expired version never takes a period back (round 3).
+
+### 8. An operator closes a period, and lists the periods
+
+`fcon readiness <flow>` lists a flow's periods with their state and what each waits for;
+`fcon readiness close <flow> <period start> [--split <value>] --reason <why>` closes one (R8.4),
+through the store's update with its audit record and reason, making the row if it is not there
+yet. Both are local commands on the environment's database, like `fcon settings`, as the
+operator's pages are later issues'.
+
+### 9. Retention: emptying whole days, only when nothing in them is needed
+
+The sweeper's retention job runs at most once an hour in the leader. For each day before today
+(UTC) of each table split by day, oldest first:
+
+- **record blocks**: the day is emptied when every version with a block in it may expire: sealed,
+  every one of its deliveries applied, skipped, superseded, reversed or lost (point 10), the last
+  of them, or its seal when it has none, older than its dataset's `keep-records`; no open hold,
+  open set-aside record or waiting record points to it (round 1 fix 8); no snapshot pin of its
+  dataset at or above its commit (round 2 fix 1); and it is at or below its slice's current
+  snapshot base, so the snapshot no longer reads it. In the same transaction its versions move
+  `sealed → expired` (round 3; the version keeps its row) and the day is emptied with
+  `TRUNCATE`. A version kept past its time by a route that has not taken it is logged, once a
+  day, naming the route (point 10's "stuck route", the alert waits for R11.2).
+- **destinations' answers**: emptied when the day is older than the longest `keep-answers` of the
+  routes with answers in it.
+- **the inbox**: emptied when every event in the day is `done` or `set_aside` and the day is older
+  than the longest `keep-events` (a new dataset setting, 7 days) of their datasets; taken-once rows
+  of those datasets older than that are deleted in batches of 10,000.
+- **task log lines** (not split by day, ADR 0037): deleted in batches of 10,000 when older than
+  their flow's `keep-logs` (a new flow setting, 30 days).
+
+`TRUNCATE` of one day takes a lock on that day alone, under a `lock_timeout` of 2 s: a day still
+read is tried again next hour. The app's role gets `TRUNCATE` on the days of these tables only
+(ADR 0014 lets it change no audit month); `fcon db upgrade`, as the owner, also drops the empty
+days before today. The version and delivery rows are kept (question 3 on issue 37).
+
+Rejected: deleting rows in batches (point 10's rejection: slow, bloats); dropping days from the
+app's role (it would need to own the tables); a cron job outside the product (one more thing to
+install, Q-07).
+
+### 10. The developer's stand-in, and HC-04
+
+`fcon data push <dataset> <file>` reads JSON lines (`{"id": "evt-1", "record": {...}}` for a full
+event, `{"id": "evt-2", "key": "1001"}` for a trigger, with optional `sequence`, `time`,
+`source`, `type`, `deleted`) and stores them through `store_events`, printing how many were
+taken and repeated; a worker and a server (for the day's run's close and readiness) do the rest.
+HC-04 is already met by look-back reads and fingerprints (issue 35); its scenario proves it on
+workers.
+
+## Tables
+
+| Table | Kind | Key and main columns |
+|---|---|---|
+| `fcon.inbox_event` | rows change; split by day | `(tenant_id, id, created_at)`; dataset, partition, kind, key, sequence, payload, envelope, state, claim token and expiry, tries, not before, version |
+| `fcon.inbox_event_id` | rows change | `(tenant_id, dataset_id, event_id)`; repeats |
+| `fcon.readiness_period` | rows change | `(tenant_id, id)`, unique `(tenant_id, flow_id, starts_at, split_value)`; ends_at, state, is_closed, waiting_for, firing, tries, run_id, fired_at |
+| `fcon.task` | new column | `is_hosted boolean NOT NULL DEFAULT false` |
+| `fcon.dataset_progress`, `fcon.partition` | new column | `last_read_at timestamptz` |
+
+Every table carries the tenant and its stamps (conventions 11, 12); every reference is indexed
+and led by `tenant_id` (convention 14). The inbox rows and the periods are the engine's own work,
+written without an audit record (ADR 0030), as the seal's bulk rows are (ADR 0022); an operator's
+close is audited. The claim of events and the checks of readiness read one tenant at a time; the
+retention job reads days across tenants (the sweeper's exception, ADR 0030) and writes each
+version's move in its own tenant.
+
+## How it is undone
+
+The migration only adds (convention 15): the previous release ignores the new tables and
+columns. Rolling back while hosted seal tasks are queued lets an old worker take them as batch
+seals, which find no read and end done: the events stay waiting in the inbox, and the new
+release's sweeper adds their tasks again. Emptied days are gone by design; retention can be held
+off by raising the keeping times.
+
+## Threats
+
+- **A source sending too much or too large** (a compromised outside system): each event's id, key
+  and payload are capped at the edge (decision 2); a burst only grows the inbox, sealed `SEAL_AT`
+  events at a time, and fairness between flows stays the claim's (issue 42). Proven by the size
+  tests and HC-14.
+- **A tenant reaching another's events or periods** (a signed-in user of another tenant): every
+  statement runs in the task's or the operator's tenant; the event id is unique per tenant and
+  dataset. Proven by tests per table that another tenant's rows are never read or written.
+- **A replayed event taken twice**: decision 1's taken-once row. Proven by the repeat tests.
+- **An operator closing a period to start a flow early** (a user with less permission): closing
+  is the operator's right and audited with who and why. Proven by the audit test.
+- **Retention removing data still needed** (a bug, not an attacker): the rule of decision 9 is
+  tested for each pin; the app role can empty only day partitions, never the audit log.
+- **Secrets and personal data in logs**: log lines name counts, slices and event ids, never a
+  payload or a key's record. Proven by a log test.
