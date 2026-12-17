@@ -200,6 +200,7 @@ yet counts as not read), and a read
 `fcon.partition.last_read_at`, written by a read's last seal on every slice it sealed, version
 stored or not (a seal partway through a changes-only read writes none): a read that finds
 nothing new still proves the slice was read through (a version with no change is not stored).
+A slice's last read never moves back, as the dataset's never does.
 The sealed version keeps the read's start, not its first record's time. *Delivered through* to a
 route adds: the route is in the code and switched on, and no delivery of those slices to that route is waiting,
 applying, failed or held. Lateness is judged by a read's start time (round 2), so an operator's
@@ -230,7 +231,8 @@ period fired (HC-16).
 The dataset's `readiness-interval` is R3.19's "not more often than": a ready period of a flow
 whose last firing is younger than the longest interval among the datasets it waits for stays
 `ready`, saying so. A firing's run that fails or is cancelled puts its period back to `ready`
-with `tries + 1`, so it fires again with a new key.
+with `tries + 1`, so it fires again with a new key; such a period is checked after the periods
+that have not failed, so a run that keeps failing never holds the others back by the interval.
 
 **Late data** (point 11, round 2): a fired period with a version sealed for it whose read started
 after the firing (for a dataset fed by events, an event whose own time, else the time it was
@@ -238,14 +240,18 @@ stored, falls in the period, sealed after the firing) moves to `late`, then as t
 `late-data` says: `run-again` fires once more (firing 2, never a third: a period at firing 2
 stays fired), `warn` moves to `warned` with a warning in the log, `ignore` to `ignored`. A lost
 or expired version never takes a period back (round 3). Only a version of a slice cut by time, or an event by its own time, is placed in a
-period, so only those make it late. A period put back to ready, or moved to late, fires at the next tick.
+period, so only those make it late. A period put back to ready fires at the next tick; a late
+period fires once more when what it waits for is through again (deliveries, quiet time, waiting
+events), as a period not yet fired does, and stays `late`, saying why, until then. A closed late
+period fires anyway.
 
 ### 8. An operator closes a period, and lists the periods
 
 `fcon readiness <flow>` lists a flow's periods with their state and what each waits for;
 `fcon readiness close <flow> <period start> [--split <value>] --reason <why>` closes one (R8.4),
 through the store's update with its audit record and reason, making the row if it is not there
-yet. Both are local commands on the environment's database, like `fcon settings`, as the
+yet (a close racing the check that makes the same row updates the check's row). Closing waives
+the data waited for, but not the split value being a row of the flow's table of slices. Both are local commands on the environment's database, like `fcon settings`, as the
 operator's pages are later issues'.
 
 ### 9. Retention: moved to issue 126
