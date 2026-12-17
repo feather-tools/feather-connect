@@ -34,7 +34,7 @@ class Shop(fc.Source):
         ASKED.write_text(json.dumps(asked + [list(keys)]))
         if "13" in keys:
             raise ConnectionError("the shop is down")
-        yield fc.Block([{"order_id": int(key), "status": "paid"} for key in keys if key != "12"],
+        yield fc.Block([{"order_id": int(key), "status": "paid"} for key in keys if key not in ("12", "15")],
                        deletes=[fc.Deleted(key) for key in keys if key == "12"], last=True)
 
 orders = fc.Dataset("orders", source=Shop(), key="order_id", change=fc.Events())
@@ -151,6 +151,11 @@ class TestAFetchRead:
         (block,) = blocks(host(read_task(package(PUSHED), fetch=["1", "12"], fetch_batch_size=10), ACK))
 
         assert (block.header["deleted_keys"], block.header["answered"]) == (["12"], ["1", "12"])
+
+    def test_a_key_the_source_neither_returned_nor_deleted_is_unanswered(self, package: WritePackage) -> None:
+        (block,) = blocks(host(read_task(package(PUSHED), fetch=["1", "15", "12"], fetch_batch_size=10), ACK))
+
+        assert block.header["answered"] == ["1", "12"]
 
     def test_a_batch_that_raises_leaves_its_keys_unanswered(self, package: WritePackage) -> None:
         frames = host(read_task(package(PUSHED), fetch=["13", "14", "1"], fetch_batch_size=2), ACK, ACK)

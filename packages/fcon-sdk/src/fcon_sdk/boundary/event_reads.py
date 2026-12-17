@@ -5,7 +5,8 @@ their keys in `events` and their records in the frame's body as a crossing block
 exact decimals (an event with no record deletes its key), or the
 distinct keys trigger events named (`fetch`), which the dataset's source fetches in batches of
 `fetch_batch_size`, once per key. A batch that raises is logged, never with its keys, and its
-keys are left unanswered, for the supervisor to try again later. Either way the records go
+keys are left unanswered, for the supervisor to try again later; so is a key the source neither
+returned nor said was deleted. Either way the records go
 through the dataset's transforms and shape check (`crossing`), and each block's header names
 the keys it answers (`answered`) and those deleted (`deleted_keys`). The host waits for the
 supervisor's answer after each block, as on any read. Called by `host.py`.
@@ -107,8 +108,20 @@ def _fetched(dataset: Dataset, keys: Sequence[str], batch_size: int, ctx: HostCo
             )
             yield _Answer()
             continue
-        answer.answered = list(batch)
+        answer.answered = _answered(dataset, batch, answer)
         yield answer
+
+
+def _answered(dataset: Dataset, batch: Sequence[str], answer: _Answer) -> list[str]:
+    """The batch's keys the fetch answered, in the batch's order: those returned as a record or as a delete.
+
+    A key the source left out, without raising, is not answered: it is fetched again later.
+    """
+    returned = {
+        str(record[dataset.key_field]) for record in answer.records if record.get(dataset.key_field) is not None
+    }
+    returned |= set(answer.deleted_keys)
+    return [key for key in batch if key in returned]
 
 
 def _body(dataset: Dataset, records: Sequence[Mapping[str, object]], ctx: HostContext, wire: Wire) -> bytes:
