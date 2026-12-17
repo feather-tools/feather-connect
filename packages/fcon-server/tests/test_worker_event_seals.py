@@ -10,7 +10,7 @@ package's code runs in a real host; its fetch reads the shop's records from a fi
 import json
 import logging
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import cast
@@ -301,12 +301,15 @@ def test_a_deleted_record_is_sealed_as_a_delete(shop: Shop):
 def test_a_seal_with_no_event_to_claim_ends_done(shop: Shop):
     shop.push("orders", an_order("evt-1", "paid"))
     task = shop.claimed()
-    with shop.store.transaction(shop.tenant) as tx:
-        claim_events(tx, _partition(shop, task), new_id(), timedelta(minutes=5))  # another seal holds them
+    with psycopg.connect(shop.database_url) as connection:  # its event waits for a later try
+        connection.execute(
+            "UPDATE fcon.inbox_event SET not_before = now() + interval '5 minutes' WHERE tenant_id = %(tenant_id)s",
+            {"tenant_id": shop.tenant.tenant_id},
+        )
 
     shop.sealed(task)
 
-    assert task_state(shop, task.id) == "done"
+    assert (task_state(shop, task.id), sealed_records(shop)) == ("done", [])
 
 
 def _partition(shop: Shop, task: ClaimedTask) -> UUID:
@@ -549,6 +552,22 @@ def test_a_reclaimed_task_cleans_up_its_earlier_read_and_takes_its_events_again(
         ["cleaned_up", "sealed"],
         [("paid", False)],
     )
+
+
+def test_a_reclaimed_task_takes_back_the_events_its_earlier_attempt_claimed(
+    shop: Shop, force_task: Callable[..., None]
+):
+    shop.push("orders", an_order("evt-1", "paid"))
+    earlier = shop.claimed()
+    with shop.store.transaction(shop.tenant) as tx:
+        claim_events(tx, _partition(shop, earlier), earlier.claim_token, timedelta(minutes=5))  # then its worker died
+    shop.push_only("orders", an_order("evt-2", "shipped"))
+    again = replace(earlier, claim_token=new_id())
+    force_task(shop.tenant, again.id, claim_token=again.claim_token)  # the sweeper returned it, a worker claimed it
+
+    shop.sealed(again)
+
+    assert ([row.state for row in events(shop)], sealed_records(shop)) == (["done", "done"], [("shipped", False)])
 
 
 def test_two_seals_of_a_slice_never_claim_the_same_event(shop: Shop):

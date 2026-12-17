@@ -52,6 +52,7 @@ from fcon_server.events.claims import (
     kept_marks,
     mark_sealed,
     next_wait,
+    release_earlier_claims,
     release_events,
     still_held,
 )
@@ -130,6 +131,7 @@ def _claimed(
 ) -> _Claim:
     """Claims the slice's events, fenced by the task's lease, and decides what goes to the host.
 
+    Events an earlier attempt left claimed are taken back first: the seal holds the slice's read lock.
     The claim lasts as long as the seal may run, `seal` being its time limit, and at least the
     dataset's fetch time limit, plus `CLAIM_MARGIN`: no other seal takes the events meanwhile.
     """
@@ -138,6 +140,7 @@ def _claimed(
         renew(tx, claimed, task.settings)
         settings = fetch_settings(tx, partition.dataset_id)
         expiry = max(seal, settings.time_limit) + CLAIM_MARGIN
+        release_earlier_claims(tx, _partition_id(claimed.partition_id), claimed.claim_token)
         events = claim_events(tx, _partition_id(claimed.partition_id), claimed.claim_token, expiry)
         full = [each.key for each in events if each.kind == "full"]
         kept = kept_marks(tx, partition.dataset_id, full)
