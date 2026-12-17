@@ -687,6 +687,29 @@ def no_such_entry(name: str) -> Problem:
     return Problem(Level.ERROR, f"no flow, dataset or route is named {name}.", ("fcon catalog list shows the names.",))
 
 
+def flow_not_waiting(name: str) -> Problem:
+    """The problem when `fcon readiness` names a flow that runs on a schedule or by hand, so has no periods."""
+    return Problem(
+        Level.ERROR,
+        f"the flow {name} does not wait for its data.",
+        ("Only a flow declared with when_ready=fc.Ready([...]) has periods.",),
+    )
+
+
+def not_a_period(reason: str) -> Problem:
+    """The problem when `fcon readiness close` names no period of the flow; `reason` says why."""
+    return Problem(Level.ERROR, f"{reason}.", ("fcon readiness <flow> lists its periods and their starts.",))
+
+
+def readiness_usage() -> Problem:
+    """The problem when `fcon readiness` is given neither a flow nor `close <flow> <period start>`."""
+    return Problem(
+        Level.ERROR,
+        "give a flow, or close <flow> <period start>.",
+        ("fcon readiness shop-flows.report, or fcon readiness close shop-flows.report 2026-10-18 --reason <why>",),
+    )
+
+
 def not_in_code(reason: str) -> Problem:
     """The problem when a value is set on an entry the code no longer has; `reason` names it."""
     return Problem(Level.ERROR, f"{reason}.")

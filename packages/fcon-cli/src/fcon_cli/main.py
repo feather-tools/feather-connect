@@ -22,6 +22,7 @@ from fcon_cli import data as data_commands
 from fcon_cli import deliveries as ledger_commands
 from fcon_cli import delivering, problems, pushing, server_commands
 from fcon_cli import operator_settings as settings_commands
+from fcon_cli import readiness as readiness_commands
 from fcon_cli import tokens as token_commands
 from fcon_cli import users as user_commands
 from fcon_cli import worker as worker_command
@@ -115,6 +116,7 @@ def _parser() -> argparse.ArgumentParser:
     record.add_argument("file", help="the definitions file: JSON in UTF-8, at most 1 MB")
     catalog_commands_parser.add_parser("list", help="list every flow, dataset and route the code declares now")
     _add_settings_parser(commands)
+    _add_readiness_parser(commands)
     _add_connections_parser(commands)
     _add_data_commands(commands)
     _add_tokens_parser(commands)
@@ -131,6 +133,33 @@ def _parser() -> argparse.ArgumentParser:
     project_commands.add_parsers(commands)
     server_commands.add_parsers(commands)
     return parser
+
+
+def _add_readiness_parser(commands: Any) -> None:
+    """`fcon readiness <flow>` and `fcon readiness close <flow> <period start>` (events-and-readiness, decision 8)."""
+    readiness = commands.add_parser(
+        "readiness", help="list the periods of a flow that waits for its data, or close one: close <flow> <start>"
+    )
+    readiness.add_argument("words", nargs="+", metavar="flow", help="the flow's full name, or close <flow> <start>")
+    readiness.add_argument("--json", action="store_true", help="print JSON")
+    readiness.add_argument("--split", help="the split value of the period closed, when the flow is split")
+    readiness.add_argument("--reason", help="why the period is closed (needed to close)")
+
+
+def _readiness_command(args: argparse.Namespace) -> None:
+    """Run `fcon readiness <flow>`, or `fcon readiness close <flow> <period start>`, against the settings' database.
+
+    A flow's full name has a dot, so it is never the word `close`.
+    """
+    settings = load_database_settings(os.environ, Path.cwd())
+    words: list[str] = args.words
+    match words:
+        case [name]:
+            readiness_commands.show(settings, name, sys.stdout, as_json=args.json)
+        case ["close", name, starts]:
+            readiness_commands.close(settings, (name, starts, args.split), args.reason, sys.stdout)
+        case _:
+            raise ProblemError(problems.readiness_usage())
 
 
 def _add_settings_parser(commands: Any) -> None:
@@ -438,8 +467,16 @@ def _database_command(command: str, clock: Clock) -> None:
         show_status(settings, sys.stdout)
 
 
+# The commands on the catalog's entries: what the code declares, their settings, a waiting flow's periods.
+_CATALOG_COMMANDS: dict[str, Callable[[argparse.Namespace], None]] = {
+    "catalog": _catalog_command,
+    "settings": _settings_command,
+    "readiness": _readiness_command,
+}
+
+
 def _operator_command(args: argparse.Namespace, clock: Clock | None) -> int | None:
-    """Runs `fcon db`, `users`, `tokens`, `data`, `catalog`, `settings`, `connections`, `worker` or `workers`.
+    """Runs `fcon db`, `users`, `tokens`, `data`, `catalog`, `settings`, `readiness`, `connections`, `worker` or `workers`.
 
     Gives its exit code; None for `fcon server`, which `main` starts.
     """
@@ -452,10 +489,8 @@ def _operator_command(args: argparse.Namespace, clock: Clock | None) -> int | No
             _tokens_command(args)
         case "data":
             return _data_command(args)
-        case "catalog":
-            _catalog_command(args)
-        case "settings":
-            _settings_command(args)
+        case "catalog" | "settings" | "readiness":
+            _CATALOG_COMMANDS[args.command](args)
         case "connections":
             return _connections_command(args)
         case "worker":
