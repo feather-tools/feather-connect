@@ -8,7 +8,7 @@ than the one kept for the key (`fcon.inbox_key`, the owner's choice A, 17-Dec-20
 events, each key once. In the seal's transaction, `still_held` checks the claim, `mark_sealed`
 marks the answered events done with their version (none for one older than the one kept) and
 the unanswered ones back to waiting with a growing wait, or set aside once they reach the
-dataset's fetch tries; `keep_newest` moves each sealed key's mark, never back. The engine's own
+dataset's fetch tries, and those whose record was set aside set aside with its reason; `keep_newest` moves each sealed key's mark, never back. The engine's own
 moves: no audit record (ADR 0030); called by `fcon_server.worker.event_seals`.
 """
 
@@ -28,7 +28,8 @@ from fcon_server.store.tables import SET_ASIDE_RECORD
 from fcon_server.store.transaction import Transaction
 
 FIRST_FETCH_WAIT = timedelta(seconds=30)  # a failed fetch waits this long, doubling each try (design decision 4)
-FETCH_FAILED = "fetch_failed"  # the set-aside record's reason kind
+FETCH_FAILED = "fetch_failed"  # the set-aside record's reason kind for a fetch failed
+INVALID = "invalid"  # and for a record the transforms or the shape check set aside
 
 
 @dataclass(frozen=True)
@@ -198,7 +199,20 @@ _DONE = """
         updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
     WHERE tenant_id = %(tenant_id)s AND partition_id = %(partition_id)s AND state = 'waiting'
         AND event_claim_token = %(token)s AND NOT key = ANY(%(unanswered)s)
+        AND (id = ANY(%(older)s) OR NOT key = ANY(%(invalid)s))
     RETURNING is_older_than_kept AS is_older
+"""
+
+# An answered key whose record the transforms or the shape check set aside: its events set aside,
+# but those older than the one kept, which are done as such.
+_INVALID = """
+    UPDATE fcon.inbox_event
+    SET state = 'set_aside', event_claim_token = NULL, claim_expires_at = NULL,
+        updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
+    WHERE tenant_id = %(tenant_id)s AND partition_id = %(partition_id)s AND state = 'waiting'
+        AND event_claim_token = %(token)s AND key = ANY(%(invalid)s) AND NOT key = ANY(%(unanswered)s)
+        AND NOT id = ANY(%(older)s)
+    RETURNING key, state
 """
 
 # An unanswered key's events: tried once more, back to waiting with a wait doubling from the
@@ -232,7 +246,10 @@ class _Moved:
 
 @dataclass(frozen=True)
 class Sealed:
-    """A seal's outcome for its claimed events: the dataset and slice, the claim, the version, what went unanswered."""
+    """A seal's outcome for its claimed events: the dataset and slice, the claim, the version, what went unanswered.
+
+    `invalid` are the answered keys whose record was set aside, each with its reason.
+    """
 
     dataset_id: UUID
     partition_id: UUID
@@ -240,35 +257,44 @@ class Sealed:
     version_id: UUID | None
     unanswered: frozenset[str]
     older: frozenset[UUID]
+    invalid: Mapping[str, str] = field(default_factory=dict[str, str])
 
 
 def mark_sealed(tx: Transaction, sealed: Sealed, fetch_tries: int) -> Marked:
     """Marks the seal's claimed events, in its transaction: answered ones done, unanswered ones tried again or set aside.
 
-    A key set aside gets one open set-aside record, `fetch_failed`, for every route of the dataset.
+    A key set aside gets one open set-aside record for every route of the dataset: `fetch_failed`,
+    or `invalid` with its reason for an answered key whose record was set aside, whose events are
+    set aside at once.
     """
     params = {
         "partition_id": sealed.partition_id,
         "token": sealed.token,
         "unanswered": sorted(sealed.unanswered),
+        "older": list(sealed.older),
+        "invalid": sorted(sealed.invalid),
         "now": tx.now(),
         "engine": ENGINE,
     }
-    done = tx.fetch_all(_IsOlder, _DONE, params | {"version_id": sealed.version_id, "older": list(sealed.older)})
+    done = tx.fetch_all(_IsOlder, _DONE, params | {"version_id": sealed.version_id})
+    invalid = tx.fetch_all(_Moved, _INVALID, params)
     moved = tx.fetch_all(_Moved, _UNANSWERED, params | {"fetch_tries": fetch_tries, "first_wait": FIRST_FETCH_WAIT})
-    set_aside = sorted({each.key for each in moved if each.state == "set_aside"})
-    for key in set_aside:
-        _set_aside(tx, sealed.dataset_id, key, fetch_tries)
+    for key in sorted({each.key for each in invalid}):
+        _set_aside(tx, sealed.dataset_id, key, (INVALID, sealed.invalid[key]))
+    for key in sorted({each.key for each in moved if each.state == "set_aside"}):
+        _set_aside(
+            tx, sealed.dataset_id, key, (FETCH_FAILED, f"the record could not be fetched in {fetch_tries} tries")
+        )
     return Marked(
         done=sum(not each.is_older for each in done),
         older=sum(each.is_older for each in done),
         waiting=sum(each.state == "waiting" for each in moved),
-        set_aside=sum(each.state == "set_aside" for each in moved),
+        set_aside=len(invalid) + sum(each.state == "set_aside" for each in moved),
     )
 
 
-def _set_aside(tx: Transaction, dataset_id: UUID, key: str, tries: int) -> None:
-    """Sets the key's record aside for every route of the dataset, as its fetch failed; kept as it is when one is open."""
+def _set_aside(tx: Transaction, dataset_id: UUID, key: str, why: tuple[str, str]) -> None:
+    """Sets the key's record aside for every route of the dataset, for `why`'s kind and reason; kept as it is when one is open."""
     tx.insert_if_absent(
         SET_ASIDE_RECORD,
         {
@@ -278,8 +304,8 @@ def _set_aside(tx: Transaction, dataset_id: UUID, key: str, tries: int) -> None:
             "block_number": 0,
             "row_index": 0,
             "key": key,
-            "reason_kind": FETCH_FAILED,
-            "reason": f"the record could not be fetched in {tries} tries",
+            "reason_kind": why[0],
+            "reason": why[1],
             "state": "open",
         },
     )

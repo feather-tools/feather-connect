@@ -293,6 +293,7 @@ def _seal(
     partition_id = _partition_id(claimed.partition_id)
     asked = set(claim.chosen.fetch or ()) | {each.key for each in claim.chosen.sent}  # the keys the host was given
     unanswered = frozenset(asked - ending.answered)
+    invalid = {each.key: each.reason for each in ending.set_aside if each.key in asked - unanswered}
     with store.transaction(context) as tx:
         limit_time(tx, time_limit_s)
         lock_run(tx, _run_of(claimed.run_id))
@@ -301,10 +302,11 @@ def _seal(
         results = seal_in(tx, read.dataset, read.read_id)
         version_id = next((each.version_id for each in results if each.version_id is not None), None)
         sealed = Sealed(
-            partition.dataset_id, partition_id, claimed.claim_token, version_id, unanswered, claim.chosen.older
+            partition.dataset_id, partition_id, claimed.claim_token, version_id, unanswered, claim.chosen.older, invalid
         )
         marked = mark_sealed(tx, sealed, claim.settings.tries)
-        keep_newest(tx, partition.dataset_id, [each for each in claim.chosen.sent if each.key not in unanswered])
+        kept = [each for each in claim.chosen.sent if each.key not in unanswered and each.key not in invalid]
+        keep_newest(tx, partition.dataset_id, kept)
         finish(tx, claimed)
         _next_task(tx, partition.dataset_name, partition_id)
     log.info(

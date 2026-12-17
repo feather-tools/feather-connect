@@ -74,6 +74,16 @@ class ShopSystem(fc.Source):
 
 
 orders = fc.Dataset("orders", source=Shop(), key="order_id", change=fc.Events())
+
+
+@orders.transform
+def checked(change, ctx):
+    # An order whose status is "broken" cannot be taken.
+    if change.record.get("status") == "broken":
+        raise ValueError("the status is broken")
+    return change
+
+
 orders_flow = fc.Flow("orders-copy", orders, to=[MemoryDestination("orders-copy-destination")])
 fetched = fc.Dataset("fetched", source=ShopSystem(), key="order_id", change=fc.Events())
 fetched_flow = fc.Flow("fetched-copy", fetched, to=[MemoryDestination("fetched-copy-destination")])
@@ -302,6 +312,25 @@ def test_a_seal_with_no_event_to_claim_ends_done(shop: Shop):
 def _partition(shop: Shop, task: ClaimedTask) -> UUID:
     assert task.partition_id is not None
     return task.partition_id
+
+
+def test_an_event_whose_record_fails_the_transforms_is_set_aside_with_its_reason(shop: Shop):
+    shop.push_and_seal("orders", an_order("evt-1", "broken"))
+
+    with shop.store.transaction(shop.tenant) as tx:
+        set_aside = tx.fetch_all(
+            SetAside,
+            "SELECT key, reason_kind FROM fcon.set_aside_record WHERE tenant_id = %(tenant_id)s",
+        )
+    assert (events(shop)[0].state, set_aside) == ("set_aside", [SetAside("1001", "invalid")])
+
+
+def test_an_event_set_aside_keeps_no_mark(shop: Shop):
+    shop.push_and_seal("orders", an_order("evt-1", "broken", sequence=1))
+
+    shop.push_and_seal("orders", an_order("evt-2", "paid", sequence=1))
+
+    assert sealed_records(shop) == [("paid", False)]
 
 
 # -- a record's newest event kept (the owner's choice A) ---------------------------------------------------
