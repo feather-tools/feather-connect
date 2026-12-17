@@ -115,8 +115,8 @@ weekly as a report, the Windows and macOS tests do not block, Dependabot propose
 7. Database calls are sync, through psycopg, with plain SQL in the store layer.
 8. Tests that need a database are marked as such, and never skip.
 9. Examples and names are generic: no real organisation, customer, vendor system or site. The
-   exception is a built-in connector package or template, which names the system it connects to
-   under `docs/requirements.md` R13.17. Checked by review.
+   exception is a built-in connector package, simulator or template, which names the system it
+   connects to or simulates under `docs/requirements.md` R13.17. Checked by review.
 10. Technical names use `fcon`: the packages, imports, the command, `FCON_*` settings, and
     anything new such as the database schema, loggers, cookies and images. Text people read says
     Feather Connect.
