@@ -24,10 +24,11 @@ from psycopg import sql
 from server_kit import Ledger, a_catalog, a_pushed_catalog, an_order
 
 from fcon_server.data import snapshot
-from fcon_server.delivery import holds, starting
+from fcon_server.delivery import holds, sending, starting
 from fcon_server.delivery.holds import Waiting
 from fcon_server.engine.runs import NewRun, add_run
 from fcon_server.engine.tasks import NewTask, add_task
+from fcon_server.events import retention
 from fcon_server.events.inbox import Event, pushed_dataset, store_events
 from fcon_server.events.retention import BATCH, StoredVersion, run_retention, why_kept
 from fcon_server.store.clock import FixedClock
@@ -399,6 +400,30 @@ def test_an_open_set_aside_record_of_a_state_sent_keeps_the_snapshot_from_moving
     assert kept(first_version(shop))
 
 
+def test_a_version_sealed_while_retention_runs_keeps_the_state_before_it(
+    shop: Shop, day: datetime, later_day: datetime, monkeypatch: pytest.MonkeyPatch
+):
+    """Version 2, sealed after the day's first scan, deletes order 1002: its delivery reads 1002's last content."""
+    slice_day = f"{day:%Y-%m-%d}"
+    shop.ledger.apply(shop.ledger.seal(an_order(1001, day=slice_day), an_order(1002, day=slice_day)))
+
+    def sealed_meanwhile(*args: Any, **kwargs: Any) -> UUID:
+        monkeypatch.setattr(retention, "compact", snapshot.compact)
+        shop.clock.at = later_day
+        shop.ledger.seal(an_order(1001, day=slice_day), slices=[{"day": slice_day}])  # 1002 is gone
+        return snapshot.compact(*args, **kwargs)
+
+    monkeypatch.setattr(retention, "compact", sealed_meanwhile)
+
+    retention_at(shop.url, day + LATER)
+
+    attempt = shop.ledger.started(shop.ledger.deliveries()[-1])
+    block = shop.ledger.run(lambda tx: sending.block_changes(tx, attempt, 0))
+    assert [(change.key, change.op, change.fields["amount"]) for change in block.changes] == [
+        ("1002", "delete", "10.00")
+    ]
+
+
 def test_a_lost_version_keeps_nothing_and_stays_lost(shop: Shop, day: datetime, past_url: str):
     shop.delivered()
     delivered = shop.version()
@@ -508,6 +533,7 @@ def a_version(**changes: Any) -> StoredVersion:
         "dataset_id": new_id(),
         "partition_id": new_id(),
         "state": "sealed",
+        "commit_number": 1,
         "row_version": 2,
         "sealed_at": NOW - timedelta(days=30),
         "keep_records": None,

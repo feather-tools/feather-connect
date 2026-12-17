@@ -287,7 +287,7 @@ _MISSING_SEAL_TASKS = """
 # decides. Params: starts, ends.
 _RETENTION_DAY_VERSIONS = """
     SELECT version.tenant_id, version.id, version.dataset_id, version.partition_id, version.state,
-        version.row_version, coalesce(version.sealed_at, version.created_at) AS sealed_at,
+        version.commit_number, version.row_version, coalesce(version.sealed_at, version.created_at) AS sealed_at,
         coalesce(chosen.value, code.definition -> 'settings' ->> 'keep-records') AS keep_records,
         ARRAY(
             SELECT DISTINCT route.name FROM fcon.delivery AS delivery

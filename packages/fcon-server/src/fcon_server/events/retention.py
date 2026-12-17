@@ -5,11 +5,11 @@ of each table split by day, oldest first:
 
 - **record blocks**: the day is emptied only when no version with a block in it is still needed;
   `why_kept` says what keeps one. A slice whose snapshot base alone keeps its versions is compacted
-  first, so the snapshot no longer reads the day; a slice with work outstanding is not, as that
-  work may need its state at an earlier commit. The transaction that empties the day locks its
-  versions' rows and holds off new pins of their datasets, then checks again; its sealed versions
-  move to expired, each in its own tenant through the store's helper, with its audit record
-  (ADR 0022); the version rows stay.
+  first, as of the newest commit of the day's versions, so the snapshot no longer reads the day;
+  a slice with work outstanding is not, as that work may need its state at an earlier commit.
+  The transaction that empties the day locks its versions' rows and holds off new pins of their
+  datasets, then checks again; its sealed versions move to expired, each in its own tenant
+  through the store's helper, with its audit record (ADR 0022); the version rows stay.
 - **destinations' answers**: emptied once older than the longest `keep-answers` of the routes with
   answers in it, and none of its deliveries is being reversed.
 - **the inbox**: emptied once no event in it waits and it is older than the longest `keep-events`
@@ -26,7 +26,7 @@ first hour of each day (UTC), naming the route: the operator's sign of a stuck r
 """
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from typing import LiteralString
@@ -73,6 +73,7 @@ class StoredVersion:
     dataset_id: UUID
     partition_id: UUID
     state: str
+    commit_number: int | None
     row_version: int
     sealed_at: datetime
     keep_records: str | None
@@ -215,12 +216,18 @@ def _empty_record_day(store: Store, job: Context, day: date, now: datetime) -> N
     logger.info("emptied the record blocks of %s; %d versions expired", day, len(versions))
 
 
-def _compact(store: Store, job: Context, versions: Iterable[StoredVersion]) -> None:
+def _compact(store: Store, job: Context, versions: Sequence[StoredVersion]) -> None:
     """Builds a snapshot base of each slice that still reads one of the versions, so it no longer does.
 
-    A slice that cannot be compacted (a version of it lost, a dataset no longer in the catalog) is
-    logged; the day stays until it can.
+    The base is as of the newest commit of the day's versions of its dataset, never the dataset's
+    last: a version sealed since the day was scanned stays above the base, and the state just
+    before it stays readable for its delivery. A slice that cannot be compacted (a version of it
+    lost, a dataset no longer in the catalog) is logged; the day stays until it can.
     """
+    newest: dict[tuple[str, UUID], int] = {}
+    for each in versions:
+        key = (each.tenant_id, each.dataset_id)
+        newest[key] = max(newest.get(key, 0), each.commit_number or 0)
     slices = sorted(
         {(each.tenant_id, each.dataset_id, slice_id) for each in versions for slice_id in each.uncovered_slices}
     )
@@ -229,7 +236,7 @@ def _compact(store: Store, job: Context, versions: Iterable[StoredVersion]) -> N
         try:
             with store.transaction(tenant) as tx:
                 dataset = dataset_of(tx, dataset_id)
-            compact(store, tenant, dataset, slice_id)
+            compact(store, tenant, dataset, slice_id, commit_number=newest[tenant_id, dataset_id])
         except (SnapshotError, StoreError, LookupError) as err:
             logger.warning("slice %s cannot be compacted, so its versions' days are kept: %s", slice_id, err)
 
