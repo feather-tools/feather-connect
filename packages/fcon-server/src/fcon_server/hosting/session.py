@@ -301,6 +301,27 @@ def _keys(frame: Frame, name: str) -> list[str]:
     return cast(list[str], keys)
 
 
+def _asked_keys(request: ReadRequest) -> frozenset[str] | None:
+    """The keys an event seal's read asks about, the events' or the keys to fetch; None for any other read."""
+    if request.events is None and request.fetch is None:
+        return None
+    return frozenset(each.key for each in request.events or ()) | frozenset(request.fetch or ())
+
+
+def _check_asked(asked: frozenset[str] | None, keys: Sequence[str]) -> None:
+    """Raises `ProtocolError` for a block naming keys deleted or answered that its read did not ask about.
+
+    Only an event seal's read names such keys, and only its own (a forged delete could remove an
+    unrelated record). The key is not named: a reason is kept and logged.
+    """
+    if not keys:
+        return
+    if asked is None:
+        raise ProtocolError("only an event seal's read names keys deleted or answered")
+    if not asked.issuperset(keys):
+        raise ProtocolError("a block names a key deleted or answered that the read did not ask about")
+
+
 class _Session:
     """The supervisor's half of one read task: its host, its read, its claim, and what it has done so far."""
 
@@ -321,6 +342,7 @@ class _Session:
         self.done = ReadEnding("done")
         self.redactor = Redactor(request.secrets.values())
         self.package_log = PackageLog(claimed, self.redactor, keeper)
+        self.asked = _asked_keys(request)
 
     def send(self, kind: str, body: bytes = b"", /, **fields: object) -> None:
         """Sends the host one frame."""
@@ -330,8 +352,9 @@ class _Session:
         """Checks a block again and writes what passes, fenced by the task's lease; answers the host with the cancel flag.
 
         An event seal's block also names the keys it deletes, written as deletes, and the keys it
-        answers, kept on the ending (events-and-readiness, decision 4). Raises `LeaseLostError` (nothing written), `_Lasting`, and `ProtocolError` for a block
-        that does not decode.
+        answers, kept on the ending (events-and-readiness, decision 4), each one its read asked
+        about. Raises `LeaseLostError` (nothing written), `_Lasting`, and `ProtocolError` for a
+        block that does not decode or names a key its read did not ask about.
         """
         if frame.header.get("deletes"):
             raise _Lasting("the source reported deletes; storing them from a read is not built yet")
@@ -348,6 +371,7 @@ class _Session:
         if "\\u0000" in json.dumps(cursor):
             raise _Lasting("the read cursor holds a NUL character, which the store cannot keep")
         deleted, answered = _keys(frame, "deleted_keys"), _keys(frame, "answered")
+        _check_asked(self.asked, deleted + answered)
         refused = self.read.add_block(passing, cursor, cursor, fence)
         self.read.add_deletes(deleted, fence)
         if refused and checks.fail_version:  # a key another store holds is a misfit too (slice-table, decision 2)

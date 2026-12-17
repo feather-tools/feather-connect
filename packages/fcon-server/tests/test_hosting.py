@@ -926,3 +926,32 @@ class TestAnEventSealsRead:
         ending = run_read(host, claimed, ENGINE, read, package.request(fetch=("1",)), CHECKS, NoCustomers())
 
         assert (ending.outcome, host.stopped_for) == ("lasting", "protocol")
+
+    @pytest.mark.parametrize(
+        ("asked", "header"),
+        [
+            ({}, {"deleted_keys": ["1"]}),
+            ({}, {"answered": ["1"]}),
+            ({"fetch": ("1",)}, {"deleted_keys": ["2"], "answered": ["1"]}),
+            ({"events": (EventRecord("1", None),)}, {"answered": ["2"]}),
+        ],
+        ids=[
+            "deletes on a read of a position",
+            "answers on a read of a position",
+            "a delete not asked",
+            "an answer not asked",
+        ],
+    )
+    def test_keys_the_read_did_not_ask_for_break_the_protocol(
+        self,
+        claimed: ClaimedTask,
+        read: Read,
+        package: Package,
+        asked: dict[str, object],
+        header: dict[str, object],
+    ) -> None:
+        host = ScriptedHost(block(**header), END)
+
+        ending = run_read(host, claimed, ENGINE, read, package.request(**asked), CHECKS, NoCustomers())
+
+        assert (ending.outcome, host.stopped_for) == ("lasting", "protocol")
