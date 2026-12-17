@@ -10,7 +10,7 @@ of each table split by day, oldest first:
   sealed versions move to expired, each in its own tenant through the store's helper, with its
   audit record (ADR 0022); the version rows stay.
 - **destinations' answers**: emptied once older than the longest `keep-answers` of the routes with
-  answers in it.
+  answers in it, and none of its deliveries is being reversed.
 - **the inbox**: emptied once no event in it waits and it is older than the longest `keep-events`
   of its datasets.
 
@@ -125,7 +125,11 @@ class _Partition:
 
 @dataclass(frozen=True)
 class _KeptBy:
-    """A route with answers in a day, or a dataset with events in it: its keep time in force, and events waiting."""
+    """A route with answers in a day, or a dataset with events in it: its keep time in force, and what waits for them.
+
+    What waits is, for a route, its deliveries with answers in the day being reversed; for a
+    dataset, its events in the day still waiting.
+    """
 
     tenant_id: str
     entry_id: UUID
@@ -273,7 +277,8 @@ def _keep_time_ended(store: Store, job: Context, day: date, now: datetime, kind:
     """Whether the day of answers (`kind` route) or events (dataset) may go.
 
     It may once it is older than the longest keep time of the routes or datasets with rows in it,
-    and, for events, none of them waits. A day with no row has nothing to empty.
+    and nothing waits for its rows: no delivery with answers in it is being reversed, no event in
+    it waits. A day with no row has nothing to empty.
     """
     with store.transaction(job) as tx:
         kept_by = tx.fetch_across_tenants(_KeptBy, _DAY_SCANS[kind], _bounds(day))

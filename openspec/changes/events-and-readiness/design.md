@@ -256,7 +256,9 @@ Decided in the build: no compaction job runs yet, so when a slice's snapshot bas
 thing keeping a day, retention builds that slice's new base first, then checks again (a slice that
 cannot be compacted keeps its day and is logged; a slice with a delivery not done, or an open
 hold, waiting record or set-aside record of one of its deliveries, is not compacted, as that work
-may need its state before a later commit, so it keeps its day until the work is done); the stuck-route log line is written by the run
+may need its state before a later commit, so it keeps its day until the work is done); a reverse
+is refused once its version's records or the destination's answers to it have expired, and a day
+of answers is kept while one of its deliveries is being reversed; the stuck-route log line is written by the run
 in the first hour of the day (UTC); `fcon data follow` finds a record's delivery through its
 cross-reference once its answers have expired.
 

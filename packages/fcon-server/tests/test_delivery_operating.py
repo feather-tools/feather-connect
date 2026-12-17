@@ -355,6 +355,30 @@ def test_a_reverse_sends_a_pieces_delete_without_a_record(reversible: Ledger):
     ]
 
 
+def test_a_reverse_of_a_version_expired_is_refused(reversible: Ledger, database_url: str):
+    """Retention emptied the version's records: what the delivery sent can no longer be counted."""
+    delivery_id = reversible.seal(an_order(1001))
+    reversible.apply(delivery_id)
+    with psycopg.connect(database_url) as connection:
+        connection.execute(
+            b"UPDATE fcon.version SET state = 'expired' WHERE id = %s", [reversible.read(delivery_id).version_id]
+        )
+
+    with pytest.raises(OperationRefusedError, match="version 1 is expired: its records are gone"):
+        reversible.run(lambda tx: operating.reverse(tx, delivery_id, "posted twice"))
+
+
+def test_a_reverse_whose_answers_expired_is_refused(reversible: Ledger, database_url: str):
+    """Retention emptied the destination's answers: what it took is no longer known."""
+    delivery_id = reversible.seal(an_order(1001))
+    reversible.apply(delivery_id)
+    with psycopg.connect(database_url) as connection:
+        connection.execute(b"DELETE FROM fcon.delivery_answer WHERE delivery_id = %s", [delivery_id])
+
+    with pytest.raises(OperationRefusedError, match=f"answers to delivery {delivery_id} have expired"):
+        reversible.run(lambda tx: operating.reverse(tx, delivery_id, "posted twice"))
+
+
 def test_a_destination_that_cannot_reverse_is_refused(warehouse: Ledger):
     delivery_id = warehouse.seal(an_order(1001))
     warehouse.apply(delivery_id)

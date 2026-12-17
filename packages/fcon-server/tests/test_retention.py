@@ -562,6 +562,16 @@ def test_answers_are_kept_until_the_longest_keep_time_of_their_routes(shop: Shop
     assert answers(shop, delivery) > 0
 
 
+def test_answers_of_a_delivery_being_reversed_are_kept(shop: Shop, day: datetime):
+    """A reverse sends back what the answers say the destination took."""
+    delivery = shop.delivered()
+    shop.ledger.move(delivery, "reversing")
+
+    retention_at(shop.url, day + timedelta(days=31))
+
+    assert answers(shop, delivery) > 0
+
+
 def test_an_answers_day_in_use_is_left_for_next_time(shop: Shop, day: datetime):
     delivery = shop.delivered()
 

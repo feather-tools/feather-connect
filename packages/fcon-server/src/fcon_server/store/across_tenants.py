@@ -168,6 +168,7 @@ _ENDED_DAY_RUNS = """
 # missing. A flow over a table of slices gives an entry per row (#94, design decision 5), its
 # `slice` the row's values and its schedule the row's own over the code's flow value, an
 # operator's over both; any other flow one entry, with no slice. A flow switched off is kept, so each of its starts is recorded as skipped.
+# A flow that waits for its data (its definition's `ready`) is never an entry, whatever its schedule.
 # Params: none.
 _SCHEDULED_FLOWS = """
     SELECT tenant_id, flow_id, package_version, chosen, slice
@@ -194,7 +195,8 @@ _SCHEDULED_FLOWS = """
         LEFT JOIN LATERAL jsonb_array_elements(
             CASE WHEN jsonb_typeof(code.definition -> 'slices') = 'array' THEN code.definition -> 'slices' END
         ) WITH ORDINALITY AS row_ (value, ordinality) ON true
-        WHERE flow.kind = 'flow' AND flow.is_in_code
+        -- A flow that waits for its data runs when its period is ready, never on a schedule (review D19).
+        WHERE flow.kind = 'flow' AND flow.is_in_code AND jsonb_typeof(code.definition -> 'ready') IS DISTINCT FROM 'object'
     ) AS flows
     WHERE coalesce(chosen ->> 'schedule', 'none') <> 'none'
     ORDER BY tenant_id, flow_id, ordinality
@@ -369,14 +371,19 @@ _RETENTION_DAY_VERSIONS = """
     ORDER BY version.tenant_id, version.id
 """
 
-# Each route with answers in the day, and its keep-answers in force. Params: starts, ends.
+# Each route with answers in the day, its keep-answers in force, and how many of its deliveries
+# with answers there are being reversed: a reverse sends what the answers say was taken. Params:
+# starts, ends.
 _RETENTION_DAY_ROUTES = """
     SELECT routes.tenant_id, routes.entry_id,
-        coalesce(chosen.value, code.definition -> 'settings' ->> 'keep-answers') AS keep, 0 AS waiting
+        coalesce(chosen.value, code.definition -> 'settings' ->> 'keep-answers') AS keep, routes.waiting
     FROM (
-        SELECT DISTINCT answer.tenant_id, delivery.route_id AS entry_id FROM fcon.delivery_answer AS answer
+        SELECT answer.tenant_id, delivery.route_id AS entry_id,
+            count(*) FILTER (WHERE delivery.state = 'reversing') AS waiting
+        FROM fcon.delivery_answer AS answer
         JOIN fcon.delivery AS delivery ON delivery.tenant_id = answer.tenant_id AND delivery.id = answer.delivery_id
         WHERE answer.created_at >= %(starts)s AND answer.created_at < %(ends)s
+        GROUP BY answer.tenant_id, delivery.route_id
     ) AS routes
     LEFT JOIN fcon.catalog_entry AS route ON route.tenant_id = routes.tenant_id AND route.id = routes.entry_id
     LEFT JOIN fcon.catalog_definition AS code ON code.tenant_id = route.tenant_id
