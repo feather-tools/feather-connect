@@ -183,10 +183,11 @@ class _LastEvent:
 
 @dataclass(frozen=True)
 class _Route:
-    """A route's id by its full name."""
+    """A route by its full name: its id and the full name of the dataset it carries."""
 
     id: UUID
     name: str
+    dataset: str | None
 
 
 _DATASETS = """
@@ -203,8 +204,11 @@ _DATASETS = """
 """
 
 _ROUTES = """
-    SELECT id, name FROM fcon.catalog_entry
-    WHERE tenant_id = %(tenant_id)s AND kind = 'route' AND name = ANY(%(names)s)
+    SELECT e.id, e.name, d.definition ->> 'dataset' AS dataset
+    FROM fcon.catalog_entry e
+    JOIN fcon.catalog_definition d
+        ON d.tenant_id = e.tenant_id AND d.package_version_id = e.package_version_id AND d.entry_id = e.id
+    WHERE e.tenant_id = %(tenant_id)s AND d.tenant_id = %(tenant_id)s AND e.kind = 'route' AND e.name = ANY(%(names)s)
 """
 
 # Every slice of the waited datasets, its split value '' when the flow has no split.
@@ -287,7 +291,7 @@ class FlowFacts:
     now: datetime
     waited: list[Waited]
     ids: dict[str, UUID]
-    route_ids: dict[str, UUID]
+    routes: dict[str, _Route]
     slices: list[_Slice]
     progress: dict[UUID, datetime | None]
     open_deliveries: set[tuple[UUID, UUID]]
@@ -378,9 +382,16 @@ class FlowFacts:
         return EventsSeen(found.count, found.open, last, found.last_sealed_read_at)
 
     def _open(self, waited: Waited, slices: list[_Slice]) -> bool:
-        """Whether a delivery of those slices to the waited dataset's route is still open."""
-        route_id = None if waited.route is None else self.route_ids.get(waited.route)
-        return route_id is not None and any((route_id, each.id) in self.open_deliveries for each in slices)
+        """Whether the waited dataset is not yet delivered through its route: a delivery of those slices is open.
+
+        A route not in the catalog, or carrying another dataset, never delivers it: it stays open (review D15).
+        """
+        if waited.route is None:
+            return False
+        route = self.routes.get(waited.route)
+        if route is None or route.dataset != waited.name:
+            return True
+        return any((route.id, each.id) in self.open_deliveries for each in slices)
 
 
 def _waited(flow: WaitingFlow, datasets: Mapping[str, _Dataset]) -> Iterator[Waited]:
@@ -406,7 +417,7 @@ def read_facts(tx: Transaction, flow: WaitingFlow, now: datetime) -> FlowFacts:
     datasets = {each.name: each for each in tx.fetch_all(_Dataset, _DATASETS, {"names": names})}
     ids = [each.id for each in datasets.values()]
     routes = [route for _, route in flow.waits_for if route is not None]
-    route_ids = {each.name: each.id for each in tx.fetch_all(_Route, _ROUTES, {"names": routes})}
+    found_routes = {each.name: each for each in tx.fetch_all(_Route, _ROUTES, {"names": routes})}
     split = flow.split or ""
     by_period = {"length": flow.length, "time_zone": flow.time_zone, "split": split, "ids": ids}
     facts = FlowFacts(
@@ -414,12 +425,12 @@ def read_facts(tx: Transaction, flow: WaitingFlow, now: datetime) -> FlowFacts:
         now=now,
         waited=list(_waited(flow, datasets)),
         ids={name: each.id for name, each in datasets.items()},
-        route_ids=route_ids,
+        routes=found_routes,
         slices=tx.fetch_all(_Slice, _SLICES, {"split": split, "ids": ids}),
         progress={each.dataset_id: each.last_read_at for each in tx.fetch_all(_Progress, _PROGRESS, {"ids": ids})},
         open_deliveries={
             (each.route_id, each.partition_id)
-            for each in tx.fetch_all(_Open, _OPEN_DELIVERIES, {"routes": list(route_ids.values())})
+            for each in tx.fetch_all(_Open, _OPEN_DELIVERIES, {"routes": [each.id for each in found_routes.values()]})
         },
         events={
             (each.dataset_id, each.starts_at, each.split_value): each

@@ -112,7 +112,7 @@ class Seen:
 
     `slices` are its slices of that value overlapping the period; `dataset_last_read_at` the start
     of its last sealed read; `deliveries_open` whether a delivery of those slices to its route is
-    waiting, applying, failed or held; `last_version_read_at` the start of the latest read that
+    waiting, applying, failed or held, or its route is not in the catalog or carries another dataset; `last_version_read_at` the start of the latest read that
     sealed a version of a slice cut by time overlapping the period.
     """
 

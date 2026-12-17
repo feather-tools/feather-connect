@@ -491,6 +491,29 @@ def test_a_dataset_named_with_a_route_waits_until_its_deliveries_are_applied(sho
     assert (waited, shop.period().state) == ([f"{shop.name('orders')} to reach {route}"], "fired")
 
 
+def test_a_dataset_named_with_a_route_not_in_the_catalog_waits_naming_it(shop: Shop, check: Callable[[], None]):
+    route = shop.name("wherehouse")
+    shop.record({"datasets": waiting_for(shop.name("orders"), route=route)}, {"orders": ORDERS_READ_WHOLE})
+    shop.switch_on()
+    shop.read("orders", an_order(1001))
+
+    check()
+
+    assert (shop.period().state, shop.period().waiting_for) == ("waiting", [f"{shop.name('orders')} to reach {route}"])
+
+
+def test_a_dataset_named_with_a_route_of_another_dataset_waits_naming_it(shop: Shop, check: Callable[[], None]):
+    route, lines = shop.name("warehouse"), shop.name("order-lines")
+    datasets = {"orders": ORDERS_READ_WHOLE, "order-lines": ORDERS_READ_WHOLE}
+    shop.record({"datasets": waiting_for(lines, route=route)}, datasets)
+    shop.switch_on()
+    shop.read("order-lines", an_order(1001))
+
+    check()
+
+    assert (shop.period().state, shop.period().waiting_for) == ("waiting", [f"{lines} to reach {route}"])
+
+
 def test_a_dataset_read_by_change_stamp_is_through_after_its_look_back(shop: Shop, check: Callable[[], None]):
     by_stamp = {"key": "order_id", "change": {"kind": "cursor"}, "settings": {"look-back": "1h"}}
     shop.record({"datasets": waiting_for(shop.name("orders"))}, {"orders": by_stamp})
