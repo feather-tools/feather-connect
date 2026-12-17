@@ -168,7 +168,7 @@ class _Open:
 
 @dataclass(frozen=True)
 class _Events:
-    """A pushed dataset's events of one period start and split value."""
+    """A pushed dataset's events of one period start and split value, and when the latest of them was stored."""
 
     dataset_id: UUID
     starts_at: datetime
@@ -176,6 +176,7 @@ class _Events:
     count: int
     open: int
     last_sealed_read_at: datetime | None
+    last_stored_at: datetime
 
 
 @dataclass(frozen=True)
@@ -244,7 +245,8 @@ _OPEN_DELIVERIES = """
 _EVENTS = """
     SELECT e.dataset_id, date_trunc(%(length)s, coalesce(e.event_time, e.created_at), %(time_zone)s) AS starts_at,
         coalesce(p.values ->> %(split)s, '') AS split_value, count(*) AS count,
-        count(*) FILTER (WHERE e.state <> 'done') AS open, max(v.read_started_at) AS last_sealed_read_at
+        count(*) FILTER (WHERE e.state <> 'done') AS open, max(v.read_started_at) AS last_sealed_read_at,
+        max(e.created_at) AS last_stored_at
     FROM fcon.inbox_event e
     JOIN fcon.partition p ON p.tenant_id = %(tenant_id)s AND p.id = e.partition_id
     LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = e.version_id AND v.state = 'sealed'
@@ -323,8 +325,8 @@ class FlowFacts:
         return {each.split_value for each in self.slices} | {split for _, _, split in self.events}
 
     def _recent_starts(self) -> set[datetime]:
-        """The starts of the periods holding data read or pushed in the last `RECENT`."""
-        starts = {start for _, start, _ in self.events}
+        """The starts of the periods holding data read or pushed in the last `RECENT`: events by when they were stored."""
+        starts = {start for (_, start, _), each in self.events.items() if self.now - each.last_stored_at <= RECENT}
         pushed = {
             self.ids[waited.name] for waited in self.waited if waited.change == "events" and waited.name in self.ids
         }

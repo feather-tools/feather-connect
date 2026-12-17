@@ -718,3 +718,13 @@ def test_slices_read_more_than_a_week_ago_give_no_period(shop: Shop, check: Call
     check()
 
     assert shop.periods() == []
+
+
+def test_events_stored_more_than_a_week_ago_give_no_period(shop: Shop, check: Callable[[], None]):
+    pushed_report(shop, quiet="10s")
+    events_done(shop)
+    shop.clock.at = NOW + timedelta(days=8)
+
+    check()
+
+    assert shop.periods() == []
