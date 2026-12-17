@@ -6,7 +6,8 @@ copy of its output for the frames and points file descriptor 1 at standard error
 the package prints cannot corrupt them (host-boundary decision 2).
 
 For a `read` task it imports the package, refuses a contract it does not support, resolves the
-source's settings with the secrets handed over, and reads: a slice of a dataset read from a table
+source's settings with the secrets handed over, and reads (an event seal's read, of events given
+or keys fetched, is `event_reads.py`'s): a slice of a dataset read from a table
 through its row's source, the table's field set on each record to the row's name (#94). Each block's records go through the
 dataset transforms and the shape check (an invalid record is marked with its reason, not dropped,
 #49 round 5), are masked of the task's secrets and sent beside their source keys (round 6); then
@@ -30,6 +31,7 @@ from fcon_sdk.boundary.blocks import encode_block
 from fcon_sdk.boundary.context import HostContext, Wire, cut, masked, masked_record
 from fcon_sdk.boundary.crossing import crossing
 from fcon_sdk.boundary.delivering import decode_changes, encode_outcomes
+from fcon_sdk.boundary.event_reads import EventRecord, events_of, read_events, read_fetched
 from fcon_sdk.boundary.frames import BLOCK_CAP, Frame, ProtocolError, read_frame
 from fcon_sdk.boundary.secrets import Redactor
 from fcon_sdk.changes import (
@@ -70,6 +72,9 @@ class ReadTask:
     settings: Mapping[str, Mapping[str, object]]  # by layer: "project", "environment"
     secrets: Mapping[str, str]
     block_cap: int
+    events: tuple[EventRecord, ...] | None = None  # an event seal's full events, in the source's order
+    fetch: tuple[str, ...] | None = None  # an event seal's keys to fetch
+    fetch_batch_size: int = 1
 
     @classmethod
     def from_header(cls, header: Mapping[str, JsonValue]) -> ReadTask:
@@ -85,6 +90,9 @@ class ReadTask:
             settings=cast(dict[str, dict[str, object]], header.get("settings") or {}),
             secrets=cast(dict[str, str], header.get("secrets") or {}),
             block_cap=cast(int, header.get("block_cap") or BLOCK_CAP),
+            events=events_of(header.get("events")),
+            fetch=None if header.get("fetch") is None else tuple(cast(list[str], header["fetch"])),
+            fetch_batch_size=cast(int, header.get("fetch_batch_size") or 1),
         )
 
 
@@ -224,6 +232,15 @@ def _read(task: ReadTask, dataset: Dataset, ctx: HostContext, wire: Wire) -> dic
             close()
 
 
+def _read_of(task: ReadTask, dataset: Dataset, ctx: HostContext, wire: Wire) -> dict[str, object] | None:
+    """Runs the read the task asks for: of the events given, of the keys to fetch, or from its position."""
+    if task.events is not None:
+        return read_events(dataset, task.events, ctx, wire)
+    if task.fetch is not None:
+        return read_fetched(dataset, task.fetch, task.fetch_batch_size, ctx, wire)
+    return _read(task, dataset, ctx, wire)
+
+
 def _dataset(task: ReadTask) -> Dataset:
     """The task's dataset, from the package's declarations; raises `FlowCodeError` when it is not declared."""
     check_contract(task.package, task.contract)
@@ -257,7 +274,7 @@ def _run_read(task: ReadTask, wire: Wire) -> dict[str, object] | None:
     try:
         dataset = _dataset(task)
         with HostContext(_settings(task, dataset.source_of(task.partition).settings), dataset.name, wire) as ctx:
-            ending = _read(task, dataset, ctx, wire)
+            ending = _read_of(task, dataset, ctx, wire)
             return None if ending is None else ending | {"calls": ctx.http.take_calls()}
     except ProtocolError, MemoryError:  # a broken wire, or no memory left, ends the host (never an `end` frame)
         raise

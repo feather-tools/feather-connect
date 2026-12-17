@@ -1,0 +1,151 @@
+"""The package host's reads for an event seal (events-and-readiness, design decision 4): events given, or keys fetched.
+
+An event seal's `read` frame carries, instead of a position, either the claimed full events'
+records in the source's order (`events`; an event with no record deletes its key), or the
+distinct keys trigger events named (`fetch`), which the dataset's source fetches in batches of
+`fetch_batch_size`, once per key. A batch that raises is logged, never with its keys, and its
+keys are left unanswered, for the supervisor to try again later. Either way the records go
+through the dataset's transforms and shape check (`crossing`), and each block's header names
+the keys it answers (`answered`) and those deleted (`deleted_keys`). The host waits for the
+supervisor's answer after each block, as on any read. Called by `host.py`.
+"""
+
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
+from itertools import batched
+
+from fcon_sdk.boundary.blocks import encode_block
+from fcon_sdk.boundary.context import HostContext, Wire, masked_record
+from fcon_sdk.boundary.crossing import crossing
+from fcon_sdk.boundary.frames import ProtocolError
+from fcon_sdk.changes import Fail, Record
+from fcon_sdk.declarations import Dataset
+from fcon_sdk.values import JsonValue
+
+EVENTS_PER_BLOCK = 100  # events crossing in one block: a block's body stays under its cap for records of a few KiB
+
+
+@dataclass(frozen=True)
+class EventRecord:
+    """One event as the supervisor hands it over: its record's key, and the record, or None when it was deleted."""
+
+    key: str
+    record: Record | None
+
+
+def events_of(spelled: JsonValue) -> tuple[EventRecord, ...] | None:
+    """The events a `read` frame's `events` field spells, or None when it has none."""
+    if spelled is None:
+        return None
+    if not isinstance(spelled, list):
+        raise ProtocolError("a read's events are a list")
+    return tuple(_event(each) for each in spelled)
+
+
+def _event(spelled: JsonValue) -> EventRecord:
+    """One event as the frame spells it: `{"key": ..., "record": {...} or null}`."""
+    if not isinstance(spelled, dict) or not isinstance(spelled.get("key"), str):
+        raise ProtocolError("an event names its key as a text")
+    record = spelled.get("record")
+    if record is not None and not isinstance(record, dict):
+        raise ProtocolError("an event's record is an object, or null for a delete")
+    return EventRecord(str(spelled["key"]), record)
+
+
+@dataclass
+class _Answer:
+    """What one block answers: the records crossing, the keys deleted, the keys answered."""
+
+    records: list[Record] = field(default_factory=list[Record])
+    deleted_keys: list[str] = field(default_factory=list[str])
+    answered: list[str] = field(default_factory=list[str])
+
+
+def _given(events: Sequence[EventRecord]) -> Iterator[_Answer]:
+    """The events in blocks of `EVENTS_PER_BLOCK`, each answering every key it holds."""
+    for chunk in batched(events, EVENTS_PER_BLOCK, strict=False):
+        answer = _Answer(answered=[each.key for each in chunk])
+        for each in chunk:
+            if each.record is None:
+                answer.deleted_keys.append(each.key)
+            else:
+                answer.records.append(each.record)
+        yield answer
+
+
+def _fetched(dataset: Dataset, keys: Sequence[str], batch_size: int, ctx: HostContext) -> Iterator[_Answer]:
+    """A block per batch of keys, as the source fetched them; a batch that raises answers none of its keys."""
+    source = dataset.source_of(None)
+    for batch in batched(keys, batch_size, strict=False):
+        answer = _Answer()
+        try:
+            for block in source.fetch(ctx, list(batch)):
+                answer.records += block.records
+                answer.deleted_keys += [each.key for each in block.deletes]
+        except MemoryError, ProtocolError:
+            raise
+        except Exception as err:  # noqa: BLE001  # a failing batch is the source's: its keys wait (point 12)
+            ctx.log.warning(
+                "a fetch of %d keys failed; they are fetched again later: %s", len(batch), type(err).__name__
+            )
+            yield _Answer()
+            continue
+        answer.answered = list(batch)
+        yield answer
+
+
+def _body(dataset: Dataset, records: Sequence[Mapping[str, object]], ctx: HostContext, wire: Wire) -> bytes:
+    """The block's records as they cross: transformed, checked, masked of the task's secrets."""
+    crossed = [each for record in records if (each := crossing(dataset, record, ctx)) is not None]
+    return encode_block([masked_record(wire.redactor, each) for each in crossed])
+
+
+def _sent(
+    dataset: Dataset, answers: Iterator[_Answer], blocks: int, ctx: HostContext, wire: Wire
+) -> dict[str, object] | None:
+    """Sends each of the `blocks` blocks, waiting for the supervisor's answer; the `end` frame's fields, or None when stopped.
+
+    Raises `ProtocolError` for an answer that is neither, and `Fail` for a block over the cap.
+    """
+    for number, answer in enumerate(answers, start=1):
+        body = _body(dataset, answer.records, ctx, wire)
+        if len(body) > wire.body_cap:
+            raise Fail(f"a block of {len(body)} bytes is over the cap of {wire.body_cap}: records are too large")
+        wire.send(
+            "block",
+            body,
+            cursor=None,
+            deletes=0,
+            deleted_keys=answer.deleted_keys,
+            answered=answer.answered,
+            last=number == blocks,
+            read=len(answer.records),
+            calls=ctx.http.take_calls(),
+        )
+        reply = wire.receive()
+        if reply.type == "stop":
+            return None
+        if reply.type != "ack":
+            raise ProtocolError(f"a block was answered with {reply.type}")
+        ctx.next_block()
+    return {"outcome": "done", "complete": True}
+
+
+def _blocks(count: int, per_block: int) -> int:
+    """How many blocks `count` events or keys take at `per_block` a block."""
+    return -(-count // per_block)
+
+
+def read_events(
+    dataset: Dataset, events: Sequence[EventRecord], ctx: HostContext, wire: Wire
+) -> dict[str, object] | None:
+    """Sends the events' records, transformed, and their deletes; the `end` frame's fields, or None when stopped."""
+    return _sent(dataset, _given(events), _blocks(len(events), EVENTS_PER_BLOCK), ctx, wire)
+
+
+def read_fetched(
+    dataset: Dataset, keys: Sequence[str], batch_size: int, ctx: HostContext, wire: Wire
+) -> dict[str, object] | None:
+    """Fetches the keys in batches and sends what came, transformed; the `end` frame's fields, or None when stopped."""
+    blocks = _blocks(len(keys), batch_size)
+    return _sent(dataset, _fetched(dataset, keys, batch_size, ctx), blocks, ctx, wire)
