@@ -1,0 +1,50 @@
+"""The plain rules of an event seal's claim (events-and-readiness, design decision 4): its order, and what fits one frame.
+
+Events stored by one call share their time, so their ids, time-ordered, keep the order stored. A
+claim hands the host no more events than one `read` frame carries: its header and body have caps.
+"""
+
+import json
+from datetime import UTC, datetime
+from uuid import UUID
+
+from fcon_sdk.boundary.frames import BLOCK_CAP, HEADER_CAP
+from fcon_server.events.claims import ClaimedEvent, fitting, in_claim_order
+
+TEN = datetime(2026, 10, 18, 10, 0, tzinfo=UTC)
+
+
+def an_event(number: int, key: str = "1001", payload_text: str | None = None) -> ClaimedEvent:
+    return ClaimedEvent(UUID(int=number), TEN, "full", key, None, None, payload_text, False, 0)
+
+
+def test_events_stored_together_keep_the_order_stored():
+    first, second = an_event(1), an_event(2)
+
+    assert in_claim_order([second, first]) == [first, second]
+
+
+def test_a_claim_hands_over_no_more_keys_than_a_frames_header_holds():
+    claimed = [an_event(number, key=f"{number:0200d}") for number in range(500)]
+
+    count = fitting(claimed)
+
+    spelled = [{"key": each.key, "deleted": each.is_deleted} for each in claimed[:count]]
+    assert (count < 500, len(json.dumps(spelled)) < HEADER_CAP // 2) == (True, True)
+
+
+def test_a_claim_hands_over_no_more_records_than_a_frames_body_holds():
+    record = json.dumps({"order_id": 1001, "note": "x" * (256 * 1024)})
+    claimed = [an_event(number, key=str(number), payload_text=record) for number in range(500)]
+
+    count = fitting(claimed)
+
+    assert (count < 500, count * len(record) <= BLOCK_CAP // 2) == (True, True)
+
+
+def test_a_claim_hands_over_its_first_event_however_large():
+    assert fitting([an_event(1, payload_text="x" * BLOCK_CAP)]) == 1
+
+
+def test_a_claim_that_fits_is_handed_over_whole():
+    assert fitting([an_event(number, key=str(number)) for number in range(500)]) == 500

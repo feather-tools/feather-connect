@@ -1,7 +1,8 @@
 """A slice's events as an event seal takes them (events-and-readiness, design decision 4): claimed, chosen, then marked.
 
 `claim_events` claims up to `SEAL_AT` waiting events of a slice row by row (`FOR UPDATE SKIP
-LOCKED`), with the seal task's claim token and an expiry by the database's clock.
+LOCKED`), with the seal task's claim token and an expiry by the database's clock, keeping those
+that one `read` frame can carry (`fitting`) and letting the rest go.
 `release_events` gives a seal's events back when it ends without sealing them. `chosen` is the
 plain rule of what goes to the host: for full events, each key's newest event unless it is older
 than the one kept for the key (`fcon.inbox_key`, the owner's choice A, 17-Dec-2026); for trigger
@@ -12,6 +13,7 @@ dataset's fetch tries, and those whose record was set aside set aside with its r
 moves: no audit record (ADR 0030); called by `fcon_server.worker.event_seals`.
 """
 
+import json
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -20,6 +22,7 @@ from typing import cast
 from uuid import UUID
 
 from fcon_sdk.boundary.event_reads import EventRecord
+from fcon_sdk.boundary.frames import BLOCK_CAP, HEADER_CAP
 from fcon_sdk.core.exact_json import read_exact_json
 from fcon_server.engine import ENGINE
 from fcon_server.events.inbox import SEAL_AT
@@ -86,8 +89,50 @@ def claim_events(tx: Transaction, partition_id: UUID, token: UUID, expiry: timed
     Gives them in the claim's order: by key, the source's number, then the order stored.
     """
     params = {"partition_id": partition_id, "token": token, "expiry": expiry, "seal_at": SEAL_AT}
-    claimed = tx.fetch_all(ClaimedEvent, _CLAIM, params | {"now": tx.now(), "engine": ENGINE})
-    return sorted(claimed, key=lambda each: (each.key, each.sequence is None, each.sequence or 0, each.created_at))
+    claimed = in_claim_order(tx.fetch_all(ClaimedEvent, _CLAIM, params | {"now": tx.now(), "engine": ENGINE}))
+    count = fitting(claimed)
+    if count < len(claimed):
+        let_go = [each.id for each in claimed[count:]]
+        tx.execute(_LET_GO, {"ids": let_go, "token": token, "now": tx.now(), "engine": ENGINE})
+    return claimed[:count]
+
+
+_LET_GO = """
+    UPDATE fcon.inbox_event
+    SET event_claim_token = NULL, claim_expires_at = NULL,
+        updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
+    WHERE tenant_id = %(tenant_id)s AND id = ANY(%(ids)s) AND event_claim_token = %(token)s
+"""
+
+
+def in_claim_order(claimed: Sequence[ClaimedEvent]) -> list[ClaimedEvent]:
+    """The events in the claim's order: by key, the source's number, the time stored, then the id.
+
+    Events stored by one call share their time; their ids, ordered by time, keep the order stored.
+    """
+    return sorted(
+        claimed, key=lambda each: (each.key, each.sequence is None, each.sequence or 0, each.created_at, each.id)
+    )
+
+
+HEADER_SHARE = HEADER_CAP // 2  # bytes of a `read` frame's header its events or keys may take; the rest is the task's
+BODY_SHARE = (
+    BLOCK_CAP // 2
+)  # bytes of records' JSON its body may take: the crossing block holds them with room to spare
+
+
+def fitting(claimed: Sequence[ClaimedEvent]) -> int:
+    """How many of the events, in order, one `read` frame can hand the host: within its header's and body's caps.
+
+    Always at least one, so a large event is still sealed; the inbox caps an event's size.
+    """
+    header = body = 0
+    for count, each in enumerate(claimed):
+        header += len(json.dumps({"key": each.key, "deleted": each.is_deleted})) + 2
+        body += len((each.payload_text or "").encode())
+        if count and (header > HEADER_SHARE or body > BODY_SHARE):
+            return count
+    return len(claimed)
 
 
 @dataclass(frozen=True)

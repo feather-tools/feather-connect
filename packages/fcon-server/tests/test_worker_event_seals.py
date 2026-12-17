@@ -599,6 +599,17 @@ def a_claimed_event(sequence: int) -> ClaimedEvent:
     return ClaimedEvent(new_id(), TEN, "full", "1001", sequence, None, None, False, 0)
 
 
+def test_events_beyond_what_one_frame_carries_are_left_for_the_next_seal(shop: Shop):
+    long_keys = [Event(f"evt-{n}", record={"order_id": f"{n:0200d}", "status": "paid"}) for n in range(300)]
+    shop.push("orders", *long_keys)
+    task = shop.claimed()
+
+    with shop.store.transaction(shop.tenant) as tx:
+        taken = claim_events(tx, _partition(shop, task), new_id(), timedelta(minutes=5))
+
+    assert (len(taken) < 300, claimed_events(shop).count(True)) == (True, len(taken))
+
+
 def test_another_tenants_seal_never_claims_a_tenants_events(shop: Shop, new_tenant: Callable[[], Context]):
     shop.push("orders", an_order("evt-1", "paid"))
     task = shop.claimed()
