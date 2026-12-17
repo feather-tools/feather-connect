@@ -292,6 +292,14 @@ def test_a_fired_period_with_late_data_to_warn_about_is_warned():
     assert decide(Standing("fired"), Check(waiting=(), is_on=True, late_choices=("warn",))).state == "warned"
 
 
+@pytest.mark.parametrize("choice", ["run-again", "warn", "ignore"])
+def test_a_fired_period_whose_run_is_still_going_leaves_its_late_data_for_later(choice: str):
+    """Its run may still fail, and then it fires again (review D17)."""
+    late = Check(waiting=(), is_on=True, late_choices=(choice,))
+
+    assert decide(Standing("fired", run_going=True), late) == Outcome("fired", ())
+
+
 def test_a_late_period_fires_once_more_whatever_its_data():
     assert decide(Standing("late", firing=2), Check(waiting=("x",), is_on=True)) == Outcome(
         "fired", (), firing=2, fires=True

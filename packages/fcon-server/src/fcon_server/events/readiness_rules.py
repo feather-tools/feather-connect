@@ -206,7 +206,8 @@ def late_move(choices: Sequence[str], firing: int) -> tuple[str, int]:
 class Standing:
     """A period as its row stands; `state` None for a period with no row yet.
 
-    `run_ended_badly` says its last firing's run failed or was cancelled.
+    `run_ended_badly` says its last firing's run failed or was cancelled; `run_going` that it is
+    still queued or running.
     """
 
     state: str | None = None
@@ -215,6 +216,7 @@ class Standing:
     firing: int = 1
     tries: int = 0
     run_ended_badly: bool = False
+    run_going: bool = False
 
 
 @dataclass(frozen=True)
@@ -247,7 +249,7 @@ def decide(standing: Standing, check: Check) -> Outcome:
 
     Not yet fired: waiting for what is not through, or ready, firing unless held by the interval.
     Fired: back to ready with one more try when its run failed or was cancelled; moved as late data
-    says when some came. Late: fires once more. Warned and ignored stay as they are.
+    says when some came, once its run is no longer going (it may still fail, and fire again). Late: fires once more. Warned and ignored stay as they are.
     """
     match standing.state:
         case "fired":
@@ -271,10 +273,10 @@ def _now(standing: Standing, state: str, waiting_for: tuple[str, ...]) -> Outcom
 
 
 def _after_firing(standing: Standing, check: Check) -> Outcome:
-    """A fired period: ready again after a bad run, moved by late data, else as it is."""
+    """A fired period: ready again after a bad run, moved by late data once its run ended, else as it is."""
     if standing.run_ended_badly:
         return Outcome("ready", (), standing.firing, standing.tries + 1)
-    if not check.late_choices:
+    if not check.late_choices or standing.run_going:
         return _now(standing, "fired", standing.waiting_for)
     state, firing = late_move(check.late_choices, standing.firing)
     return Outcome(state, (), firing, standing.tries)

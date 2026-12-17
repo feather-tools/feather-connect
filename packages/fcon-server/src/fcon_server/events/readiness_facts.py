@@ -117,6 +117,11 @@ class PeriodRow:
         """Whether its last firing's run failed or was cancelled, so it fires again (#42 round 2)."""
         return self.state == "fired" and self.run_state in ("failed", "cancelled")
 
+    @property
+    def run_going(self) -> bool:
+        """Whether its last firing's run is still queued or running."""
+        return self.run_state in ("queued", "running")
+
 
 @dataclass(frozen=True)
 class _Dataset:

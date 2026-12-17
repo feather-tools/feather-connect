@@ -99,7 +99,9 @@ def _standing(row: PeriodRow | None) -> Standing:
     """The period as its row stands, or a new one."""
     if row is None:
         return Standing()
-    return Standing(row.state, row.is_closed, tuple(row.waiting_for), row.firing, row.tries, row.run_ended_badly)
+    return Standing(
+        row.state, row.is_closed, tuple(row.waiting_for), row.firing, row.tries, row.run_ended_badly, row.run_going
+    )
 
 
 def _check(facts: FlowFacts, key: Key, row: PeriodRow | None) -> Check:

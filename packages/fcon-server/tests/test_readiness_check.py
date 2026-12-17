@@ -410,9 +410,34 @@ def fired_then_late(shop: Shop, check: Callable[[], None], late_data: str) -> No
     shop.set("orders", "late-data", late_data)
     shop.read("orders", an_order(1001))
     check()
+    with shop.store.transaction(shop.tenant) as tx:  # late data is decided once the firing's run succeeded
+        tx.execute("UPDATE fcon.run SET state = 'succeeded' WHERE tenant_id = %(tenant_id)s AND flow_id = %(id)s",
+                   {"id": shop.flow_id})  # fmt: skip
     shop.clock.at = NOW + timedelta(hours=1)
     shop.read("orders", an_order(1004))
     check()
+
+
+def test_late_data_while_the_firings_run_is_going_keeps_its_retry_when_that_run_fails(
+    shop: Shop, check: Callable[[], None]
+):
+    report_waiting_for_orders(shop)
+    shop.switch_on()
+    shop.set("orders", "late-data", "warn")
+    shop.read("orders", an_order(1001))
+    check()
+    shop.clock.at = NOW + timedelta(hours=1)
+    shop.read("orders", an_order(1004))
+    check()
+    [first] = shop.runs()
+    with shop.store.transaction(shop.tenant) as tx:
+        tx.execute("UPDATE fcon.run SET state = 'failed' WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+                   {"id": first.id})  # fmt: skip
+
+    check()
+    check()
+
+    assert [run.start_key for run in shop.runs()] == [f"{DAY.isoformat()}||1|0", f"{DAY.isoformat()}||1|1"]
 
 
 def test_late_data_to_run_again_fires_the_period_once_more(shop: Shop, check: Callable[[], None]):
