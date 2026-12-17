@@ -22,6 +22,7 @@ type AcrossTenants = Literal[
     "scheduled_flows",
     "connection_test_claim",
     "readiness_flows",
+    "missing_seal_tasks",
 ]
 
 # The engine's claim (`fcon_server.engine.claims`, design decision 6). Each (tenant, flow)'s
@@ -243,6 +244,23 @@ _READINESS_FLOWS = """
     ORDER BY flow.tenant_id, flow.id
 """
 
+# The sweeper's scan for pushed slices with events ready to seal and no seal task open
+# (events-and-readiness, task 3.5): a flow switched on again, or a seal task lost. Each slice once,
+# with its dataset's full name. Params: none.
+_MISSING_SEAL_TASKS = """
+    SELECT DISTINCT event.tenant_id, dataset.name AS dataset_name, event.partition_id
+    FROM fcon.inbox_event AS event
+    JOIN fcon.catalog_entry AS dataset ON dataset.tenant_id = event.tenant_id AND dataset.id = event.dataset_id
+    WHERE event.state = 'waiting'
+        AND (event.not_before IS NULL OR event.not_before <= statement_timestamp())
+        AND (event.event_claim_token IS NULL OR event.claim_expires_at < statement_timestamp())
+        AND NOT EXISTS (
+            SELECT FROM fcon.task AS task
+            WHERE task.tenant_id = event.tenant_id AND task.kind = 'seal' AND task.partition_id = event.partition_id
+                AND task.state IN ('queued', 'waiting', 'claimed')
+        )
+"""
+
 STATEMENTS: Mapping[AcrossTenants, LiteralString] = {
     "claim": _CLAIM,
     "expired_leases": _EXPIRED_LEASES,
@@ -252,4 +270,5 @@ STATEMENTS: Mapping[AcrossTenants, LiteralString] = {
     "scheduled_flows": _SCHEDULED_FLOWS,
     "connection_test_claim": _CONNECTION_TEST_CLAIM,
     "readiness_flows": _READINESS_FLOWS,
+    "missing_seal_tasks": _MISSING_SEAL_TASKS,
 }

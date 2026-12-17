@@ -1,4 +1,6 @@
-"""The sweeper's jobs (engine-core tasks 8.1 to 8.3; #42 round 3): backstops for a worker that died or a wake missed, and closing days.
+"""The sweeper's jobs (engine-core tasks 8.1 to 8.3; #42 round 3): backstops for a worker that died or a wake missed, closing days.
+
+And adding the seal tasks missing for pushed slices whose events wait (events-and-readiness, task 3.5).
 
 The scheduler's leader (#44) runs each job now and then. A job scans every tenant through the
 store's one way across tenants (`across_tenants`, ADR 0030), then writes each row it found in a
@@ -19,6 +21,7 @@ from zoneinfo import ZoneInfoNotFoundError
 
 from fcon_server.engine import ENGINE
 from fcon_server.engine.runs import close_day_run, finish_run, lock_run, run_held_open
+from fcon_server.events.inbox import NotPushedError, ensure_seal_tasks, pushed_dataset
 from fcon_server.store.across_tenants import AcrossTenants
 from fcon_server.store.context import Context
 from fcon_server.store.errors import StoreError
@@ -31,7 +34,8 @@ CLAIMS_BEFORE_FAILING = 3  # claims with no recorded end before a task fails (#4
 # What one row's write can fail with: the store's errors, which every database error becomes, and
 # a day's run's time zone the database takes but Python doesn't know (a bad one raises ValueError).
 # Anything else is a bug, and stops the sweep.
-_ROW_ERRORS = (StoreError, ValueError, ZoneInfoNotFoundError)
+# A pushed dataset no longer in the catalog, or no longer fed by events, raises LookupError or NotPushedError.
+_ROW_ERRORS = (StoreError, ValueError, ZoneInfoNotFoundError, LookupError, NotPushedError)
 
 
 @dataclass(frozen=True)
@@ -231,3 +235,26 @@ def close_ended_day_runs(store: Store, sweeper: Context) -> None:
             _in_tenant(store, sweeper, run.tenant_id) as tx,
         ):
             close_day_run(tx, run.id)
+
+
+@dataclass(frozen=True)
+class _WaitingSlice:
+    """A pushed slice with events ready to seal and no seal task open, as the scan found it."""
+
+    tenant_id: str
+    dataset_name: str
+    partition_id: UUID
+
+
+def add_missing_seal_tasks(store: Store, sweeper: Context) -> None:
+    """Adds the seal task of every pushed slice whose events wait with none open, when its flow is on.
+
+    A switched-off flow's events wait with no task (issue 42 round 3); once it is on again, this
+    adds their task. It is also the backstop for a seal task lost while events still wait.
+    `sweeper` is the sweep's context, as for the reclaim.
+    """
+    for found in _scan(store, sweeper, _WaitingSlice, "missing_seal_tasks"):
+        row = f"tenant {found.tenant_id}: slice {found.partition_id} of {found.dataset_name}"
+        with _logged_and_skipped(row), _in_tenant(store, sweeper, found.tenant_id) as tx:
+            ensure_seal_tasks(tx, pushed_dataset(tx, found.dataset_name), [found.partition_id])
+        logger.info("%s: events waiting with no seal task; its seal task is added while its flow is on", row)

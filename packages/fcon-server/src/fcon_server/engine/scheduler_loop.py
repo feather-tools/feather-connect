@@ -14,7 +14,12 @@ from collections.abc import Callable
 
 from fcon_server.engine.leader import Leadership, LostLeadershipError
 from fcon_server.engine.scheduler import tick
-from fcon_server.engine.sweeper import catch_missed_wakes, close_ended_day_runs, reclaim_expired_leases
+from fcon_server.engine.sweeper import (
+    add_missing_seal_tasks,
+    catch_missed_wakes,
+    close_ended_day_runs,
+    reclaim_expired_leases,
+)
 from fcon_server.events.readiness import check_readiness
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store
@@ -24,7 +29,7 @@ logger = logging.getLogger("fcon.scheduler")
 TICK_EVERY_S = 5.0
 SWEEP_EVERY_S = 30.0
 STOP_WAIT_S = 2.0  # a tick in progress may take longer; the thread is a daemon, and its lock goes with the process
-_SWEEPER_JOBS = (reclaim_expired_leases, catch_missed_wakes, close_ended_day_runs)
+_SWEEPER_JOBS = (reclaim_expired_leases, catch_missed_wakes, close_ended_day_runs, add_missing_seal_tasks)
 
 
 class SchedulerLoop:
