@@ -103,7 +103,7 @@ _GOING = """
 
 
 def scheduled_entries(tx: Transaction) -> list[ScheduleEntry]:
-    """Every tenant's flows in the code whose schedule in force is set, by tenant then flow."""
+    """Every tenant's flows in the code whose schedule in force is set, by tenant then flow; never one that waits for its data."""
     return tx.fetch_across_tenants(ScheduleEntry, "scheduled_flows")
 
 
