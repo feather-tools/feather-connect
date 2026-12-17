@@ -16,11 +16,14 @@ from pages.container_host import ContainerHost
 from pages.data_commands import DataCommands
 from pages.database_commands import DatabaseCommands
 from pages.delivery_commands import DeliveryCommands
-from pages.delivery_project import DeliveryProject
+from pages.event_commands import EventCommands
+from pages.events_project import EventsProject
 from pages.first_admin import FirstAdministrator
 from pages.flow_code import FlowCode
 from pages.flow_tests import FlowTests
 from pages.project_commands import ProjectCommands
+from pages.readiness import Readiness
+from pages.retention import Retention
 from pages.form_expired_page import FormExpiredPage
 from pages.monitor import Monitor
 from pages.not_found_page import NotFoundPage
@@ -29,6 +32,7 @@ from pages.own_product import OwnProduct
 from pages.run_actions import RunActions
 from pages.run_monitoring import RunMonitoring
 from pages.server_commands import ServerCommands
+from pages.scenario_engine import ScenarioEngine
 from pages.scheduling import Scheduling
 from pages.server_log import ServerLog
 from pages.sign_in_page import SignInPage
@@ -54,6 +58,7 @@ SCREEN_FEATURES = (
     "Server Commands",
     "Deliveries",
     "Connections",
+    "Events and Readiness",
 )
 
 
@@ -112,9 +117,16 @@ def before_scenario(context, scenario):
     context.server_commands = ServerCommands(context.world, context.catalog, context.project_commands, context.user_commands)
     context.scheduling = Scheduling(context.world, context.catalog, context.workers, context.server_commands)
     context.store_table = StoreTable(context.world, context.catalog, context.workers, context.scheduling)
-    context.delivery_project = DeliveryProject(context.world, context.catalog)
+    # The deliveries project, which the events-and-readiness scenarios extend (pages/events_project.py).
+    context.delivery_project = EventsProject(context.world, context.catalog)
+    context.events_project = context.delivery_project
+    context.scenario_engine = ScenarioEngine(context.world, context.catalog, context.workers, context.server_commands,
+                                             context.events_project)  # fmt: skip
+    context.readiness = Readiness(context.world, context.events_project, context.scenario_engine)
+    context.retention = Retention(context.world, context.workers)
     context.deliveries = DeliveryCommands(context.world, context.delivery_project, context.data_commands,
                                           context.server_commands)  # fmt: skip
+    context.event_commands = EventCommands(context.world, context.events_project, context.deliveries)
     context.connection_project = ConnectionProject(context.world, context.catalog)
     context.connections = ConnectionCommands(context.world, context.connection_project, context.audit_log,
                                              context.workers, scenario.feature.name)  # fmt: skip
