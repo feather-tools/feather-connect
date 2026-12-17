@@ -226,7 +226,7 @@ SETTINGS: dict[Kind, tuple[Setting, ...]] = {
         Setting("catch-up", Choice(options=("latest", "each", "none")), "latest"),
         _ALERT_AFTER_FAILURES,
         # How long a task's log lines are kept (events-and-readiness, decision 9).
-        Setting("keep-logs", _LENGTH_OF_TIME, "30d"),
+        Setting("keep-logs", _LENGTH_OF_TIME, "180d"),
     ),
     Kind.DATASET: (
         Setting("look-back", _LENGTH_OF_TIME, "0s"),
@@ -238,13 +238,13 @@ SETTINGS: dict[Kind, tuple[Setting, ...]] = {
         Setting("late-data", Choice(options=("run-again", "warn", "ignore")), "warn"),
         Setting("schema-changes", Choice(options=("ask", "accept", "refuse")), "ask"),
         Setting("alert-when-stale-after", Length(optional=True), NONE),
-        Setting("keep-records", _LENGTH_OF_TIME, "14d"),
-        Setting("keep-versions", _LENGTH_OF_TIME, "400d"),
+        Setting("keep-records", _LENGTH_OF_TIME, "180d"),
+        Setting("keep-versions", _LENGTH_OF_TIME, "180d"),
         Setting("fetch-batch-size", Count(least=1), "100"),
         Setting("fetch-tries", Count(least=1), "6"),
         Setting("fetch-time-limit", _LENGTH_OF_TIME, "30s"),
         # How long a pushed dataset's events, and the ids taken once, are kept (events-and-readiness, decision 9).
-        Setting("keep-events", _LENGTH_OF_TIME, "7d"),
+        Setting("keep-events", _LENGTH_OF_TIME, "180d"),
     ),
     Kind.ROUTE: (
         Setting("on", _SWITCH, "on"),
@@ -258,7 +258,7 @@ SETTINGS: dict[Kind, tuple[Setting, ...]] = {
         Setting("parent-wait-limit", _LENGTH_OF_TIME, "1d"),
         _ALERT_AFTER_FAILURES,
         Setting("keep-deliveries", _LENGTH_OF_TIME, "180d"),
-        Setting("keep-answers", _LENGTH_OF_TIME, "30d"),
+        Setting("keep-answers", _LENGTH_OF_TIME, "180d"),
     ),
 }
 

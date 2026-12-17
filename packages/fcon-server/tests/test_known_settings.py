@@ -81,9 +81,13 @@ def test_a_routes_settings_are_listed_in_order():
         (Kind.DATASET, "look-back", "0s"),
         (Kind.FLOW, "schedule", "none"),
         (Kind.FLOW, "time-zone", "UTC"),
-        (Kind.DATASET, "keep-versions", "400d"),
-        (Kind.DATASET, "keep-events", "7d"),
-        (Kind.FLOW, "keep-logs", "30d"),
+        # Every keep time is 180 days until retention (#126) acts on them (owner, 18-Dec-2026).
+        (Kind.DATASET, "keep-records", "180d"),
+        (Kind.DATASET, "keep-versions", "180d"),
+        (Kind.DATASET, "keep-events", "180d"),
+        (Kind.FLOW, "keep-logs", "180d"),
+        (Kind.ROUTE, "keep-answers", "180d"),
+        (Kind.ROUTE, "keep-deliveries", "180d"),
     ],
 )
 def test_a_setting_has_the_products_default(kind: Kind, setting: str, default: str):
