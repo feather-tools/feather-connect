@@ -81,7 +81,7 @@ still needs it.
   and a task column saying a seal runs in a host.
 - Docs: `adr/0038`, `adr/0039`, `docs/architecture.md` (events, readiness, retention),
   `docs/runbook.md`, `docs/requirements.md` § 7 (convention 18).
-- Not in this change (questions on issue 37): shape-change holds (R3.14, HC-12); connection
-  hours' half of HC-21 (issue 96); trimming version and delivery rows after 400 and 180 days; a
-  source closing a period; the webhook receiver (issue 58); a pushed dataset's scheduled full
-  comparison.
+- Not in this change (the owner's answers on issue 37, 17-Dec-2026): shape-change holds (R3.14,
+  HC-12; issue 116); connection hours' half of HC-21 (issue 96); trimming version and delivery
+  rows after 400 and 180 days (issue 117); a source closing a period (issue 58); the webhook
+  receiver (issue 58); a pushed dataset's scheduled full comparison.
