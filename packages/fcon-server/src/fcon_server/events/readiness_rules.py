@@ -265,24 +265,24 @@ def decide(standing: Standing, check: Check) -> Outcome:
 
     Not yet fired: waiting for what is not through, or ready, firing unless held by the interval.
     Fired: back to ready with one more try when its run failed or was cancelled; moved as late data
-    says when some came, once its run is no longer going (it may still fail, and fire again). Late: fires once more. Warned and ignored stay as they are.
+    says when some came, once its run is no longer going (it may still fail, and fire again). Late:
+    fires once more, once what it waits for is through again, as a period not yet fired does
+    (#37 adversarial A5). Warned and ignored stay as they are.
     """
     match standing.state:
         case "fired":
             return _after_firing(standing, check)
-        case "late":
-            if not check.is_on:
-                return _now(standing, "late", (SWITCHED_OFF,))
-            return _fire_unless_held(standing, check, "late")
         case "warned" | "ignored":
             return _now(standing, standing.state, standing.waiting_for)
         case _:
+            # A late period stays late, waiting or held, until it fires once more.
+            waiting, ready = ("late", "late") if standing.state == "late" else ("waiting", "ready")
             state, texts = assessed(
                 check.waiting, is_closed=standing.is_closed, is_on=check.is_on, blocking=check.blocking
             )
             if state == "waiting":
-                return _now(standing, "waiting", tuple(texts))
-            return _fire_unless_held(standing, check, "ready")
+                return _now(standing, waiting, tuple(texts))
+            return _fire_unless_held(standing, check, ready)
 
 
 def _now(standing: Standing, state: str, waiting_for: tuple[str, ...]) -> Outcome:

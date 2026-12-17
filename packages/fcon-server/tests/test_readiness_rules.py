@@ -320,10 +320,19 @@ def test_a_fired_period_whose_run_is_still_going_leaves_its_late_data_for_later(
     assert decide(Standing("fired", run_going=True), late) == Outcome("fired", ())
 
 
-def test_a_late_period_fires_once_more_whatever_its_data():
-    assert decide(Standing("late", firing=2), Check(waiting=("x",), is_on=True)) == Outcome(
-        "fired", (), firing=2, fires=True
-    )
+def test_a_late_period_with_its_data_in_fires_once_more():
+    assert decide(Standing("late", firing=2), THROUGH) == Outcome("fired", (), firing=2, fires=True)
+
+
+def test_a_late_period_waits_for_what_is_not_through_before_firing_once_more():
+    """Its late data may not have reached the route the flow waits for yet (adversarial A5)."""
+    assert decide(Standing("late", firing=2), Check(waiting=("x",), is_on=True)) == Outcome("late", ("x",), firing=2)
+
+
+def test_a_closed_late_period_fires_once_more_whatever_its_data():
+    late = Standing("late", is_closed=True, firing=2)
+
+    assert decide(late, Check(waiting=("x",), is_on=True)) == Outcome("fired", (), firing=2, fires=True)
 
 
 def test_a_late_period_of_a_switched_off_flow_stays_late():
