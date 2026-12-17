@@ -12,7 +12,7 @@ import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, timedelta
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
 import psycopg
@@ -24,7 +24,7 @@ from fcon_server.data.reading import start_read
 from fcon_server.data.versions import Dataset
 from fcon_server.engine.leader import Leadership, LostLeadershipError
 from fcon_server.engine.runs import NewRun, add_run
-from fcon_server.events import readiness
+from fcon_server.events import readiness, readiness_facts
 from fcon_server.events.inbox import Event, pushed_dataset, store_events
 from fcon_server.events.readiness import check_readiness
 from fcon_server.events.readiness_facts import FlowFacts, WaitingFlow, read_facts
@@ -583,6 +583,63 @@ def test_pushed_data_waits_while_its_event_waits(shop: Shop, check: Callable[[],
     check()
 
     assert shop.period(DAY + timedelta(hours=9)).waiting_for == [shop.name("orders")]
+
+
+class SealedMidRead:
+    """A transaction whose first read of the events or the open deliveries is followed by a seal committing elsewhere.
+
+    The seal marks the tenant's events done and makes its deliveries waiting, in one commit, as an
+    event seal does (review D16).
+    """
+
+    def __init__(self, tx: Transaction, database_url: str, tenant_id: str) -> None:
+        self._tx = tx
+        self._database_url = database_url
+        self._tenant = {"tenant_id": tenant_id}
+        self._sealed = False
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._tx, name)
+
+    def fetch_all(self, row: type[Any], query: Any, params: Any = None) -> list[Any]:
+        found = self._tx.fetch_all(row, query, params)
+        if query in (readiness_facts._EVENTS, readiness_facts._OPEN_DELIVERIES) and not self._sealed:  # pyright: ignore[reportPrivateUsage]
+            self._sealed = True
+            with psycopg.connect(self._database_url) as connection:
+                connection.execute("UPDATE fcon.inbox_event SET state = 'done' WHERE tenant_id = %(tenant_id)s",
+                                   self._tenant)  # fmt: skip
+                connection.execute("UPDATE fcon.delivery SET state = 'waiting' WHERE tenant_id = %(tenant_id)s",
+                                   self._tenant)  # fmt: skip
+        return found
+
+
+def test_a_seal_committing_while_the_facts_are_read_never_fires_a_period_its_route_has_not_caught_up(
+    shop: Shop, check: Callable[[], None], database_url: str, monkeypatch: pytest.MonkeyPatch
+):
+    pushed = {"key": "order_id", "change": {"kind": "events"}, "event_kind": "full", "settings": {}}
+    pushed |= {"partition": [vars(each) for each in BY_BUCKET.fields], "time_zone": "UTC"}
+    ready = {
+        "datasets": waiting_for(shop.name("orders"), route=shop.name("warehouse")),
+        "period": "hour",
+        "quiet": "10s",
+    }
+    shop.record(ready, {"orders": pushed})
+    shop.switch_on()
+    shop.read("orders", {"order_id": 1001}, scheme=BY_BUCKET)  # a delivery to the route, applied below
+    with shop.store.transaction(shop.tenant) as tx:
+        tx.execute("UPDATE fcon.delivery SET state = 'applied' WHERE tenant_id = %(tenant_id)s")
+        event = Event("evt-1", record={"order_id": 1001}, time=DAY + timedelta(hours=9, minutes=30))
+        store_events(tx, pushed_dataset(tx, shop.name("orders")), [event])
+    shop.clock.at = NOW + timedelta(seconds=10)
+
+    def read_while_sealed(tx: Transaction, flow: WaitingFlow, now: datetime) -> FlowFacts:
+        return read_facts(cast(Transaction, SealedMidRead(tx, database_url, flow.tenant_id)), flow, now)
+
+    monkeypatch.setattr(readiness, "read_facts", read_while_sealed)
+
+    check()
+
+    assert shop.period(DAY + timedelta(hours=9)).state == "waiting"
 
 
 # -- what a check leaves alone ----------------------------------------------------------------------------

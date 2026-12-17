@@ -1,8 +1,8 @@
 """What the hub already records that readiness reads (events-and-readiness, design decision 6), for one flow.
 
 `read_facts` reads, in the flow's tenant, the datasets it waits for and their settings in force,
-their slices with when each was last read, each dataset's last read, the deliveries still open on
-the routes named, the pushed events by period, and the flow's period rows. `FlowFacts` then gives
+their slices with when each was last read, each dataset's last read, the pushed events by period,
+the deliveries still open on the routes named (read last), and the flow's period rows. `FlowFacts` then gives
 the periods to check (`keys`) and, for each, what the rules in `readiness_rules` take (`seen`).
 Reads only: `fcon_server.events.readiness` writes.
 """
@@ -420,25 +420,31 @@ def read_facts(tx: Transaction, flow: WaitingFlow, now: datetime) -> FlowFacts:
     found_routes = {each.name: each for each in tx.fetch_all(_Route, _ROUTES, {"names": routes})}
     split = flow.split or ""
     by_period = {"length": flow.length, "time_zone": flow.time_zone, "split": split, "ids": ids}
+    # In this order: a seal moves a slice's last read, or an event to done, and makes the route's
+    # delivery in one commit, so the deliveries are read after what says data is in (review D16).
+    slices = tx.fetch_all(_Slice, _SLICES, {"split": split, "ids": ids})
+    progress = {each.dataset_id: each.last_read_at for each in tx.fetch_all(_Progress, _PROGRESS, {"ids": ids})}
+    events = {
+        (each.dataset_id, each.starts_at, each.split_value): each for each in tx.fetch_all(_Events, _EVENTS, by_period)
+    }
+    last_events = {
+        each.dataset_id: each.last_stored_at for each in tx.fetch_all(_LastEvent, _LAST_EVENTS, {"ids": ids})
+    }
+    route_ids = [each.id for each in found_routes.values()]
+    open_deliveries = {
+        (each.route_id, each.partition_id) for each in tx.fetch_all(_Open, _OPEN_DELIVERIES, {"routes": route_ids})
+    }
     facts = FlowFacts(
         flow=flow,
         now=now,
         waited=list(_waited(flow, datasets)),
         ids={name: each.id for name, each in datasets.items()},
         routes=found_routes,
-        slices=tx.fetch_all(_Slice, _SLICES, {"split": split, "ids": ids}),
-        progress={each.dataset_id: each.last_read_at for each in tx.fetch_all(_Progress, _PROGRESS, {"ids": ids})},
-        open_deliveries={
-            (each.route_id, each.partition_id)
-            for each in tx.fetch_all(_Open, _OPEN_DELIVERIES, {"routes": [each.id for each in found_routes.values()]})
-        },
-        events={
-            (each.dataset_id, each.starts_at, each.split_value): each
-            for each in tx.fetch_all(_Events, _EVENTS, by_period)
-        },
-        last_events={
-            each.dataset_id: each.last_stored_at for each in tx.fetch_all(_LastEvent, _LAST_EVENTS, {"ids": ids})
-        },
+        slices=slices,
+        progress=progress,
+        open_deliveries=open_deliveries,
+        events=events,
+        last_events=last_events,
     )
     starts = sorted({start for start, _ in facts.periods_to_check()})
     rows = tx.fetch_all(PeriodRow, _PERIODS, {"flow_id": flow.flow_id, "starts": starts})
