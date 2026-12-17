@@ -105,6 +105,12 @@ class TestCrossingBlocks:
 
         assert (back.source_key, back.record["order_id"]) == ("1001", 9999)
 
+    @pytest.mark.parametrize("number", [2**63, -(2**63) - 1, 123456789012345678901], ids=["above", "below", "far"])
+    def test_a_whole_number_past_64_bits_crosses_exactly(self, number: int) -> None:
+        records = [CrossingRecord("1001", {"reference": 7}), CrossingRecord("1002", {"reference": number})]
+
+        assert decode_block(encode_block(records)) == records
+
     def test_no_records_make_an_empty_body(self) -> None:
         assert encode_block([]) == b""
         assert decode_block(b"") == []

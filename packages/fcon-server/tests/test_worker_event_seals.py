@@ -917,3 +917,12 @@ def test_an_events_numbers_arrive_in_the_sealed_version_exactly_as_sent(shop: Sh
         blocks = tx.fetch_all(Data, _SEALED_RECORDS, {"dataset_id": shop.entry("orders")})
     [record] = [each.fields for block in blocks for each in decode_records(block.data)]
     assert (record["total"], record["share"]) == (Decimal("12.10"), Decimal("0.30000000000000004"))
+
+
+def test_an_events_whole_number_past_64_bits_is_sealed_exactly(shop: Shop):
+    shop.push_and_seal("orders", Event("evt-1", record={"order_id": 1001, "reference": 123456789012345678901}))
+
+    with shop.store.transaction(shop.tenant) as tx:
+        blocks = tx.fetch_all(Data, _SEALED_RECORDS, {"dataset_id": shop.entry("orders")})
+    [record] = [each.fields for block in blocks for each in decode_records(block.data)]
+    assert record["reference"] == 123456789012345678901
