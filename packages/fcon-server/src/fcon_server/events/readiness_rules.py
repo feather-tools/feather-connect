@@ -181,7 +181,7 @@ def assessed(
     closing does not waive (`blocking`), and "flow switched off" when it is off (round 3: its
     periods stay waiting, saying why).
     """
-    texts = [*([] if is_closed else waiting_for), *blocking]
+    texts = [*(() if is_closed else waiting_for), *blocking]
     if not is_on:
         return "waiting", [*texts, SWITCHED_OFF]
     return ("waiting", texts) if texts else ("ready", [])
