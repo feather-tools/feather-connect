@@ -111,21 +111,6 @@ def test_a_route_started_gets_each_slices_state_at_the_last_commit(warehouse: Le
     assert starts(warehouse) == [(2, "added")]
 
 
-def test_a_slice_whose_versions_all_expired_still_gets_its_state(switched_off: Ledger):
-    """Retention expired the slice's versions; its snapshot base still holds the records."""
-    switched_off.read_in(an_order(1001))
-    switched_off.run(
-        lambda tx: tx.execute(
-            "UPDATE fcon.version SET state = 'expired' WHERE tenant_id = %(tenant_id)s AND dataset_id = %(id)s",
-            {"id": switched_off.dataset_id},
-        )
-    )
-
-    switch_on(switched_off)
-
-    assert [(row.kind, row.commit_number) for row in shown(switched_off)] == [("starting", 1)]
-
-
 def test_a_route_switched_off_starts_nothing(switched_off: Ledger):
     switched_off.read_in(an_order(1001))
 

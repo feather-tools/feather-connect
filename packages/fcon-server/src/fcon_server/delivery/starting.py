@@ -7,8 +7,8 @@ when absent), which a seal takes before it reads the routes, so a seal either co
 start (and its commit is in the start's) or sees the route (and makes its delivery after it). Then
 the route-and-slice locks, sorted. A restart withdraws the route's open holds, skips its waiting,
 held and failed deliveries ("restarted from the current state") and marks its waiting records
-replaced. Each slice with a sealed version, or one retention expired (its snapshot base holds its
-records), gets a `starting` delivery of its state as of the last commit, pinned (an open one already standing there is the one); a `route_start` row records it.
+replaced. Each slice with a sealed version gets a `starting` delivery of its state as of the last
+commit, pinned (an open one already standing there is the one); a `route_start` row records it.
 A route switched off starts nothing.
 """
 
@@ -51,7 +51,7 @@ class _Slice:
 
 _SEALED_SLICES = """
     SELECT DISTINCT partition_id FROM fcon.version
-    WHERE tenant_id = %(tenant_id)s AND dataset_id = %(dataset_id)s AND state IN ('sealed', 'expired')
+    WHERE tenant_id = %(tenant_id)s AND dataset_id = %(dataset_id)s AND state = 'sealed'
         AND commit_number <= %(commit_number)s
     ORDER BY partition_id
 """

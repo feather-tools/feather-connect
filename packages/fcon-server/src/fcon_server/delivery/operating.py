@@ -14,8 +14,7 @@ route-and-slice lock before it reads, then the delivery's row (the lock order of
 - `replay`: a new delivery of a kept version, refused while a newer delivery of the slice is
   waiting, applying or applied, and for a version lost or expired; it gets the replayed one's lookup pins.
 - `reverse`: applied → reversing, for the delivery of its slice applied last, when no later one
-  is applying or has a block done, its destination can reverse, and retention has left its
-  version's records and the destination's answers; `reverse_again` and
+  is applying or has a block done, and its destination can reverse; `reverse_again` and
   `give_up_reverse` move a stuck reverse, never while a sender holds its lease. The sender ends a
   reverse with `end_reverse`, which puts back what the delivery's cross-references replaced.
 - `mark_lost`: a version lost marks its deliveries lost.
@@ -127,13 +126,11 @@ class _Version:
     state: str
 
 
-# Locked for share: retention expires a version under its row lock, so a replay reads its state
-# only once that ends, and the version cannot expire until the replay's delivery is committed.
-_VERSION = "SELECT number, kind, state FROM fcon.version WHERE tenant_id = %(tenant_id)s AND id = %(id)s FOR SHARE"
+_VERSION = "SELECT number, kind, state FROM fcon.version WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
 
 
 def _version(tx: Transaction, delivery: Delivery) -> _Version | None:
-    """The delivery's version, its row locked for share, or None for one that sends a state."""
+    """The delivery's version, or None for one that sends a state."""
     if delivery.version_id is None:
         return None
     return tx.fetch_one(_Version, _VERSION, {"id": delivery.version_id})
@@ -291,36 +288,6 @@ def _refuse_reverse(tx: Transaction, delivery: Delivery, found: Route) -> None:
             raise OperationRefusedError(f"delivery {clash.id} of the same kind and commit is open")
 
 
-@dataclass(frozen=True)
-class _Gone:
-    """Whether a block of a delivery has lost its recorded answers."""
-
-    is_gone: bool
-
-
-# A block marked done always has its answers (`recording.block_done`): one without them lost
-# them to retention.
-_ANSWERS_GONE = """
-    SELECT EXISTS (
-        SELECT FROM fcon.delivery_block b
-        WHERE b.tenant_id = %(tenant_id)s AND b.delivery_id = %(delivery_id)s AND NOT EXISTS (
-            SELECT FROM fcon.delivery_answer a
-            WHERE a.tenant_id = %(tenant_id)s AND a.delivery_id = %(delivery_id)s AND a.block_number = b.number
-        )
-    ) AS is_gone
-"""
-
-
-def _refuse_expired(tx: Transaction, delivery: Delivery) -> None:
-    """Refuses a reverse retention made impossible: the version's records, or the answers, emptied (decision 9)."""
-    version = _version(tx, delivery)
-    if version is not None and version.state != "sealed":
-        raise OperationRefusedError(f"version {version.number} is {version.state}: its records are gone")
-    gone = tx.fetch_one(_Gone, _ANSWERS_GONE, {"delivery_id": delivery.id})
-    if gone is not None and gone.is_gone:
-        raise OperationRefusedError(f"the destination's answers to delivery {delivery.id} have expired")
-
-
 def reverse(tx: Transaction, delivery_id: UUID, reason: str) -> None:
     """Starts undoing an applied delivery at its destination, saying why: applied → reversing.
 
@@ -328,14 +295,12 @@ def reverse(tx: Transaction, delivery_id: UUID, reason: str) -> None:
 
     Raises `OperationRefusedError` when the destination cannot reverse, when another delivery of
     the slice was applied or reversed after this one, while a later one is applying or has a
-    block done, when an open delivery of its kind stands at its commit, or when retention has
-    emptied its version's records or the destination's answers to it.
+    block done, or when an open delivery of its kind stands at its commit.
     """
     delivery = _locked(tx, delivery_id)
     if delivery.state != "applied":
         raise ledger.StateMoveError(f"a {delivery.state} delivery cannot be reversed")
     _refuse_reverse(tx, delivery, route(tx, delivery.route_id))
-    _refuse_expired(tx, delivery)
     values: dict[str, object] = {"reason": reason}
     if delivery.content == "state":  # its pin went at applied; the reverse reads the state again
         values["pin_id"] = pin(tx, delivery.dataset_id, delivery.commit_number, pin_reason(delivery.id))

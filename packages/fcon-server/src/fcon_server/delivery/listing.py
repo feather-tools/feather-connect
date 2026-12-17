@@ -5,9 +5,8 @@ JSON (the command contract of issue 36). A route is named in full, as the catalo
 slice is shown by its business name (`fcon_sdk.core.partitions`); a version by its number in its
 slice. What a waiting delivery waits behind is computed here, never stored (adversarial review):
 the version of the first earlier delivery of its slice not done for ordering, or one applying. A
-record is followed to its latest answered delivery on the route, or, once its answers have
-expired (retention, events-and-readiness decision 9), to the delivery its cross-reference names;
-what was received and sent is shown only to a caller allowed personal data. A delivery shows what its route's transforms looked
+record is followed to its latest answered delivery on the route; what was received and sent is
+shown only to a caller allowed personal data. A delivery shows what its route's transforms looked
 up: each dataset's version and commit, pinned at its first lookup (route-transforms, decision 4).
 """
 
@@ -289,11 +288,10 @@ class SentAnswer:
 
 @dataclass(frozen=True)
 class Followed:
-    """A record followed on a route to its latest answered delivery: received, sent, answered, which delivery, its state.
+    """A record followed on a route to its latest answered delivery: received, sent, answered, and which delivery.
 
-    `received` and `sent` are None for a caller not allowed personal data; received, sent and
-    answered are None once the answers have expired; all is None for a record never answered on
-    the route.
+    `received` and `sent` are None for a caller not allowed personal data; all is None for a
+    record never answered on the route.
     """
 
     key: str
@@ -301,43 +299,24 @@ class Followed:
     sent: Any
     answer: SentAnswer | None
     delivery_id: UUID | None
-    state: str | None = None
 
 
 @dataclass(frozen=True)
 class _AnswerBlock:
-    """One block of answers of the route, with its delivery's slice, commit and state."""
+    """One block of answers of the route, with its delivery's slice and commit."""
 
     delivery_id: UUID
     partition_id: UUID
     commit_number: int
     data: bytes
-    state: str
 
 
 # Newest first: a later commit, then a later attempt's answers.
 _ANSWERS = """
-    SELECT a.delivery_id, d.partition_id, d.commit_number, a.data, d.state FROM fcon.delivery_answer a
+    SELECT a.delivery_id, d.partition_id, d.commit_number, a.data FROM fcon.delivery_answer a
     JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = a.delivery_id
     WHERE a.tenant_id = %(tenant_id)s AND d.route_id = %(route_id)s
     ORDER BY a.created_at DESC, d.commit_number DESC, d.id DESC, a.block_number DESC
-"""
-
-
-@dataclass(frozen=True)
-class _Taken:
-    """The delivery a record's cross-reference on the route names, and its state."""
-
-    delivery_id: UUID
-    state: str
-
-
-# The delivery that last applied the key on the route, kept after its answers expire.
-_TAKEN = """
-    SELECT x.delivery_id, d.state FROM fcon.cross_reference x
-    JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = x.delivery_id
-    WHERE x.tenant_id = %(tenant_id)s AND x.route_id = %(route_id)s AND x.key = %(key)s
-    ORDER BY x.updated_at DESC, x.applied_commit DESC LIMIT 1
 """
 
 
@@ -346,8 +325,7 @@ def follow(tx: Transaction, name: str, key: str, *, may_see_personal_data: bool)
 
     Last means last sent, not highest commit: a resent record keeps its older commit. It reads the
     route's answer blocks newest first until one holds the key: fine for a developer's command. The
-    record as received is None when its slice can no longer be read at that commit. A record whose
-    answers expired is followed to the delivery its cross-reference names, without them. Raises
+    record as received is None when its slice can no longer be read at that commit. Raises
     `LookupError` for a route the catalog has none of.
     """
     route = _route(tx, name)
@@ -358,17 +336,14 @@ def follow(tx: Transaction, name: str, key: str, *, may_see_personal_data: bool)
         answer = answers[-1]
         shown = SentAnswer(str(answer["outcome"]), answer["dest_id"], answer["reason"])
         if not may_see_personal_data:
-            return Followed(key, None, None, shown, block.delivery_id, block.state)
+            return Followed(key, None, None, shown, block.delivery_id)
         dataset = dataset_of(tx, route.dataset_id)
         try:
             received = content_as_of(tx, dataset, block.partition_id, block.commit_number).get(key)
         except SnapshotError:
             received = None
-        return Followed(key, received, json.loads(str(answer["payload"])), shown, block.delivery_id, block.state)
-    taken = tx.fetch_one(_Taken, _TAKEN, {"route_id": route.id, "key": key})
-    if taken is None:
-        return Followed(key, None, None, None, None)
-    return Followed(key, None, None, None, taken.delivery_id, taken.state)
+        return Followed(key, received, json.loads(str(answer["payload"])), shown, block.delivery_id)
+    return Followed(key, None, None, None, None)
 
 
 @dataclass(frozen=True)

@@ -132,9 +132,7 @@ def test_a_record_followed_shows_what_was_received_sent_and_answered(warehouse: 
 
     followed = warehouse.run(lambda tx: listing.follow(tx, name_of(warehouse), "1001", may_see_personal_data=True))
 
-    assert followed == Followed(
-        "1001", an_order(1001), an_order(1001), SentAnswer("applied", "W-1", None), delivery_id, "applied"
-    )
+    assert followed == Followed("1001", an_order(1001), an_order(1001), SentAnswer("applied", "W-1", None), delivery_id)
 
 
 def test_a_record_followed_by_a_caller_without_personal_data_shows_no_payload(warehouse: Ledger):
@@ -144,18 +142,6 @@ def test_a_record_followed_by_a_caller_without_personal_data_shows_no_payload(wa
     followed = warehouse.run(lambda tx: listing.follow(tx, name_of(warehouse), "1001", may_see_personal_data=False))
 
     assert (followed.received, followed.sent, followed.answer) == (None, None, SentAnswer("applied", "W-1", None))
-
-
-def test_a_record_whose_answers_expired_is_followed_to_its_delivery_without_them(warehouse: Ledger, database_url: str):
-    """Retention empties the answers' days (events-and-readiness, decision 9); the cross-reference stays."""
-    delivery_id = warehouse.seal(an_order(1001))
-    send_all(warehouse, warehouse.started(delivery_id))
-    with psycopg.connect(database_url) as connection:
-        connection.execute("DELETE FROM fcon.delivery_answer WHERE delivery_id = %s", [delivery_id])
-
-    followed = warehouse.run(lambda tx: listing.follow(tx, name_of(warehouse), "1001", may_see_personal_data=True))
-
-    assert followed == Followed("1001", None, None, None, delivery_id, "applied")
 
 
 def test_a_record_never_sent_is_followed_to_nothing(warehouse: Ledger):
