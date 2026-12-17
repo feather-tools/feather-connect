@@ -24,8 +24,10 @@ from fcon_server.data.reading import Read, start_read
 from fcon_server.engine.claims import ClaimedTask, claim
 from fcon_server.engine.errors import LeaseLostError
 from fcon_server.engine.settings import default_settings
-from fcon_server.events.claims import claim_events, still_held
+from fcon_server.events.claims import ClaimedEvent, claim_events, keep_newest, kept_marks, still_held
 from fcon_server.events.inbox import Event, pushed_dataset, store_events
+from fcon_server.events.ordering import EventMark
+from fcon_server.hosting import session
 from fcon_server.hosting.session import ReadEnding
 from fcon_server.store.context import Context
 from fcon_server.store.errors import StoreError
@@ -123,6 +125,17 @@ class Shop:
         with self.store.transaction(self.tenant) as tx:
             store_events(tx, pushed_dataset(tx, f"{self.package}.{dataset}"), list(events))
         self.ready_now()
+
+    def push_only(self, dataset: str, *events: Event) -> None:
+        """Stores the events and makes the queued seal tasks ready to claim at once, leaving events' claims as they are."""
+        with self.store.transaction(self.tenant) as tx:
+            store_events(tx, pushed_dataset(tx, f"{self.package}.{dataset}"), list(events))
+        with psycopg.connect(self.database_url) as connection:
+            connection.execute(
+                "UPDATE fcon.task SET not_before = now() - interval '1 minute'"
+                " WHERE tenant_id = %(tenant_id)s AND state = 'queued'",
+                {"tenant_id": self.tenant.tenant_id},
+            )
 
     def ready_now(self) -> None:
         """Every queued task and waiting event of the tenant may be claimed now."""
@@ -509,6 +522,42 @@ def test_two_seals_of_a_slice_never_claim_the_same_event(shop: Shop):
         taken_second = claim_events(second, partition_id, new_id(), timedelta(minutes=5))
 
     assert not {each.id for each in taken_first} & {each.id for each in taken_second}
+
+
+def test_a_second_seal_of_a_slice_waits_for_the_one_running(shop: Shop, monkeypatch: pytest.MonkeyPatch):
+    shop.push("orders", an_order("evt-1", "paid", sequence=1))
+    first = shop.claimed()
+    hosted = session.run_read
+
+    def overtaken(*args: object) -> ReadEnding:
+        """While the first seal's host runs, a newer event arrives and a second seal of the slice runs."""
+        shop.push_only("orders", an_order("evt-2", "shipped", sequence=2))
+        with monkeypatch.context() as unpatched:
+            unpatched.setattr("fcon_server.hosting.session.run_read", hosted)
+            shop.sealed()
+        return hosted(*args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr("fcon_server.hosting.session.run_read", overtaken)
+    shop.sealed(first)
+    monkeypatch.setattr("fcon_server.hosting.session.run_read", hosted)
+    shop.ready_now()
+
+    shop.sealed()
+
+    assert sealed_records(shop) == [("paid", False), ("shipped", False)]
+
+
+def test_a_keys_mark_never_moves_back(shop: Shop):
+    dataset_id = shop.entry("orders")
+    with shop.store.transaction(shop.tenant) as tx:
+        keep_newest(tx, dataset_id, [a_claimed_event(sequence=2)])
+        keep_newest(tx, dataset_id, [a_claimed_event(sequence=1)])
+
+        assert kept_marks(tx, dataset_id, ["1001"]) == {"1001": EventMark(2, None)}
+
+
+def a_claimed_event(sequence: int) -> ClaimedEvent:
+    return ClaimedEvent(new_id(), TEN, "full", "1001", sequence, None, None, False, 0)
 
 
 def test_another_tenants_seal_never_claims_a_tenants_events(shop: Shop, new_tenant: Callable[[], Context]):

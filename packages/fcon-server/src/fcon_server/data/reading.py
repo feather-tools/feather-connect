@@ -342,6 +342,16 @@ class Read:
             for values in slices:
                 self._open_version(tx, self._partition(tx, values), "complete")
 
+    def open_changes(self, values: Values) -> None:
+        """Opens the read's changes-only version of the slice of `values` now, before anything is read: its read lock.
+
+        An event seal holds its slice this way from before it claims its events, so a second seal
+        of the slice waits (events-and-readiness, decision 4). Raises `ReadInProgressError` when
+        the slice is read already.
+        """
+        with self._store.transaction(self._context) as tx:
+            self._open_version(tx, self._partition(tx, values), "changes_only")
+
     def resume(self, tx: Transaction, versions: Sequence[VersionRow]) -> None:
         """Takes over the claimed open versions of a read whose worker died, renewing their leases.
 

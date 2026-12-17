@@ -284,6 +284,7 @@ def _set_aside(tx: Transaction, dataset_id: UUID, key: str, tries: int) -> None:
     )
 
 
+# A key's mark only moves forward: an event older than the one kept (`ordering.is_older`) leaves it.
 _KEEP_NEWEST = """
     INSERT INTO fcon.inbox_key AS kept (tenant_id, dataset_id, key, newest_sequence, newest_event_time,
         created_at, created_by, updated_at, updated_by, row_version)
@@ -293,12 +294,18 @@ _KEEP_NEWEST = """
     ON CONFLICT (tenant_id, dataset_id, key) DO UPDATE SET newest_sequence = EXCLUDED.newest_sequence,
         newest_event_time = EXCLUDED.newest_event_time, updated_at = EXCLUDED.updated_at,
         updated_by = EXCLUDED.updated_by, row_version = kept.row_version + 1
-    WHERE kept.tenant_id = %(tenant_id)s
+    WHERE kept.tenant_id = %(tenant_id)s AND NOT CASE
+        WHEN EXCLUDED.newest_sequence IS NOT NULL AND kept.newest_sequence IS NOT NULL
+            THEN EXCLUDED.newest_sequence <= kept.newest_sequence
+        WHEN EXCLUDED.newest_event_time IS NOT NULL AND kept.newest_event_time IS NOT NULL
+            THEN EXCLUDED.newest_event_time <= kept.newest_event_time
+        ELSE false
+    END
 """
 
 
 def keep_newest(tx: Transaction, dataset_id: UUID, sent: Sequence[ClaimedEvent]) -> None:
-    """Moves each sealed key's mark to its sealed event's, whether or not the record's content changed."""
+    """Moves each sealed key's mark to its sealed event's, whether or not the record's content changed; never back."""
     if not sent:
         return
     params = {

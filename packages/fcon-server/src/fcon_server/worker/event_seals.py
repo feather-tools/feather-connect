@@ -3,12 +3,14 @@
 The seal task of a pushed slice seals its waiting events, in order:
 
 1. what an earlier attempt of the task left open is cleaned up (a worker that died mid-fetch);
-2. the slice's events are claimed row by row (`fcon_server.events.claims`), with the task's claim
-   token and an expiry of the dataset's `fetch-time-limit` plus a minute; none claimed, the task
-   ends done;
-3. a changes-only read is started under the task's id, and the host is handed the full events'
-   records (each key's newest, unless older than the one kept) or the keys to fetch; its blocks
-   are written fenced by the task's token, as any read's (`hosting.session.run_read`);
+2. a changes-only read is started under the task's id and its version of the slice opened at
+   once: the slice's read lock, so a second seal of the slice waits (tried again, no failure)
+   until this one ends, and a key's events are never sealed out of order;
+3. the slice's events are claimed row by row (`fcon_server.events.claims`), with the task's claim
+   token and an expiry of the dataset's `fetch-time-limit` plus a minute; none claimed, the read
+   is cleaned up and the task ends done; the host is handed the full events' records (each
+   key's newest, unless older than the one kept) or the keys to fetch; its blocks are written
+   fenced by the task's token, as any read's (`hosting.session.run_read`);
 4. one transaction, held to the seal's time limit: the run locked, the claim checked (a lost claim
    rolls it all back), the read sealed (`seal_in`, which makes the deliveries), the events marked,
    each sealed key's mark moved, the task ended done, and the slice's next seal task added while
@@ -23,8 +25,10 @@ and the dataset, never a key or a record.
 import logging
 from dataclasses import dataclass
 from datetime import timedelta
+from typing import cast
 from uuid import UUID
 
+from fcon_sdk.core.partitions import Values
 from fcon_server.catalog.known_settings import Kind, length_of, setting_named
 from fcon_server.connections.for_tasks import TaskValues
 from fcon_server.connections.named import of_slice
@@ -32,7 +36,8 @@ from fcon_server.data import lookups
 from fcon_server.data.lookups import PinnedLookups
 from fcon_server.data.reading import Read, clean_up_in, start_read
 from fcon_server.data.sealing import seal_in
-from fcon_server.engine.attempts import finish
+from fcon_server.data.versions import ReadInProgressError
+from fcon_server.engine.attempts import PassingError, finish, retry
 from fcon_server.engine.errors import LeaseLostError
 from fcon_server.engine.leases import renew
 from fcon_server.engine.runs import lock_run
@@ -154,9 +159,10 @@ def _request(code: HostedCode, partition: PartitionDefinition, claim: _Claim, va
 
 
 def _end_without_events(store: Store, context: Context, task: RunningTask, partition: PartitionDefinition) -> None:
-    """Ends the task done when it claimed no event, adding the slice's next seal task while events of it wait."""
+    """Ends the task done when it claimed no event, its read cleaned up, adding the slice's next seal task while events wait."""
     with store.transaction(context) as tx:
         finish(tx, task.claimed)
+        clean_up_in(tx, task.claimed.id)
         _next_task(tx, partition.dataset_name, _partition_id(task.claimed.partition_id))
 
 
@@ -182,13 +188,19 @@ def run_event_seal(  # noqa: PLR0913  # a hosted task's own arguments, and the s
         log.warning("task %s: given up, its lease is lost; nothing more written", claimed.id)
         return
     _clean_up_orphans(store, context, _partition_id(claimed.partition_id))
+    dataset = dataset_of(partition.dataset_id, partition.definition, partition.package_version_id)
+    read = start_read(store, context, dataset, read_id=claimed.id)
+    try:
+        read.open_changes(cast(Values, partition.values))  # the slice's read lock, before its events are claimed
+    except ReadInProgressError as err:  # another seal of the slice runs: this one waits for it, which is no failure
+        with store.transaction(context) as tx:
+            retry(tx, claimed, task.settings, PassingError(str(err), spends_try=False))
+        return
     claim = _claimed(store, context, task, partition)
     if not claim.events:
         _end_without_events(store, context, task, partition)
         return
-    dataset = dataset_of(partition.dataset_id, partition.definition, partition.package_version_id)
     values = connection_values(store, context, of_slice(partition.definition, partition.values), task.key)
-    read = start_read(store, context, dataset, read_id=claimed.id)
     host.process.lines_logged = 0
     try:
         ending = session.run_read(
