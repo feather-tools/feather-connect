@@ -1,12 +1,12 @@
 # ADR Review Manifest
 
-- Status: proposed
+- Status: completed
 - Review date: 2026-12-17
 
 ## Review Summary
 
 The choices of this change that are hard to undo once events and expiry exist are two new ADRs,
-both **proposed**: the owner decides them. The rest are in `design.md`.
+both **accepted** by the owner (17-Dec-2026, issue 37). The rest are in `design.md`.
 
 ## In-Force ADRs Reviewed
 

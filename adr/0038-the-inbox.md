@@ -1,6 +1,6 @@
 # 0038. Events wait in an inbox split by day, taken once in a table of their own, sealed by their slice's seal task in a host
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-17
 - Decision-makers: the project owner
 - Decided in: issue #37 (issue #31 points 1, 8 and 12, rounds 1 to 3; issue #42 rounds 1 to 3)

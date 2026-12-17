@@ -1,6 +1,6 @@
 # 0039. Retention empties whole days with TRUNCATE, only when nothing in a day is still needed
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-17
 - Decision-makers: the project owner
 - Decided in: issue #37 (issue #31 point 10, rounds 1 and 2; ADRs 0014, 0023 and 0037)
