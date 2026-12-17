@@ -20,7 +20,7 @@ from fcon_cli import catalog as catalog_commands
 from fcon_cli import connections as connection_commands
 from fcon_cli import data as data_commands
 from fcon_cli import deliveries as ledger_commands
-from fcon_cli import delivering, problems, server_commands
+from fcon_cli import delivering, problems, pushing, server_commands
 from fcon_cli import operator_settings as settings_commands
 from fcon_cli import tokens as token_commands
 from fcon_cli import users as user_commands
@@ -242,8 +242,10 @@ def _tokens_command(args: argparse.Namespace) -> None:
 
 
 def _add_data_commands(commands: Any) -> None:
-    """The `fcon data read|versions|record` commands (stored-versions, design decision 12)."""
-    data = commands.add_parser("data", help="read records into a dataset, list its versions, follow a record")
+    """The `fcon data read|versions|record|push` commands (stored-versions, design decision 12; events-and-readiness, 10)."""
+    data = commands.add_parser(
+        "data", help="read records into a dataset, list its versions, follow a record, push events"
+    )
     data_commands = data.add_subparsers(dest="data_command", required=True, metavar="command")
     read = data_commands.add_parser("read", help="read a JSON-lines file into the dataset as one read")
     read.add_argument("dataset", help="the dataset's full name in the catalog")
@@ -266,6 +268,11 @@ def _add_data_commands(commands: Any) -> None:
     record.add_argument("dataset", help="the dataset's full name in the catalog")
     record.add_argument("key", help="the record's key")
     record.add_argument("--as-of", type=int, metavar="N", help="the record as it was at commit N")
+    push = data_commands.add_parser("push", help="push a JSON-lines file of events to a dataset fed by events")
+    push.add_argument("dataset", help="the dataset's full name in the catalog")
+    push.add_argument(
+        "file", type=Path, help='the events, one a line: {"id": ..., "record": {...}} or {"id": ..., "key": ...}'
+    )
     _add_ledger_commands(data_commands)
 
 
@@ -364,6 +371,9 @@ def _data_command(args: argparse.Namespace) -> int:
         return 0
     if args.data_command == "record":
         data_commands.record(settings, args.dataset, args.key, sys.stdout, args.as_of)
+        return 0
+    if args.data_command == "push":
+        pushing.push(settings, args.dataset, args.file, sys.stdout)
         return 0
     fields = tuple(name.strip() for name in args.fields.split(",")) if args.fields else None
     options = data_commands.ReadOptions(

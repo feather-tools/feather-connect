@@ -518,6 +518,24 @@ def line_not_an_object(path: str, number: int) -> Problem:
     return Problem(Level.ERROR, f"line {number} of {path} is not a JSON object.", (_JSON_LINES,))
 
 
+def event_not_readable(path: str, number: int, reason: str) -> Problem:
+    """The problem when a line of the events' file is not an event, or the inbox refuses its event; `reason` says why."""
+    return Problem(
+        Level.ERROR,
+        f"line {number} of {path} is not an event: {reason}.",
+        ('Give one event a line: {"id": "evt-1", "record": {...}} or {"id": "evt-2", "key": "1001"}.',),
+    )
+
+
+def dataset_not_pushed(name: str) -> Problem:
+    """The problem when events are pushed to a dataset that is not fed by events."""
+    return Problem(
+        Level.ERROR,
+        f"the dataset {name} is not fed by events, so it takes none.",
+        ("Push to a dataset declared with change=Events(), or read this one with fcon data read.",),
+    )
+
+
 def record_not_readable(path: str, number: int, reason: str) -> Problem:
     """The problem when the record on a line lacks its key or a field its slice comes from."""
     return Problem(
