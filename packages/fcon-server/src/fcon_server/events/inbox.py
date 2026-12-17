@@ -18,6 +18,7 @@ from typing import Any, Literal, cast
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
+from fcon_sdk.boundary.columns import refuse_hub_names
 from fcon_sdk.core.exact_json import exact_json
 from fcon_sdk.core.keys import record_key
 from fcon_sdk.core.partitions import Field, Scheme, Values, slice_values, values_key
@@ -152,6 +153,7 @@ def _full_key(dataset: PushedDataset, event: Event) -> tuple[str, str]:
     if event.key is not None:
         raise ValueError("a full event's key is its record's key field: give the record only")
     key = record_key(event.record, dataset.key_field)
+    refuse_hub_names(list(event.record))  # the crossing to the host refuses them, so the event never could seal
     try:
         payload = exact_json(event.record)  # decimals as the numbers they spell, never floats (owner, 18-Dec-2026)
     except TypeError, ValueError:
@@ -272,7 +274,13 @@ def store_events(tx: Transaction, dataset: PushedDataset, events: Sequence[Event
         tx.execute(_COUNT_REPEATS, {"dataset_id": dataset.id, "event_ids": ids, "repeats": counts, **stamp})
     ensure_seal_tasks(tx, dataset, sorted({partitions[values_key(each.values)] for each in taken}))
     counts = StoredCounts(taken=len(taken), repeated=sum(repeats.values()))
-    logger.info("events of dataset %s: %d taken, %d repeated", dataset.id, counts.taken, counts.repeated)
+    logger.info(
+        "events of dataset %s of tenant %s: %d taken, %d repeated",
+        dataset.id,
+        tx.tenant_id,
+        counts.taken,
+        counts.repeated,
+    )
     return counts
 
 
@@ -310,14 +318,17 @@ def _arrival_row(each: _Accepted, partitions: Mapping[str, UUID]) -> tuple[objec
 
 
 def _taken(accepted: Sequence[_Accepted], taken_ids: set[str]) -> tuple[list[_Accepted], Counter[str]]:
-    """The events taken now, the first of each id just taken, and how many repeats of each id the call holds."""
+    """The events taken now, the first of each id just taken, and how many repeats of each id the call holds.
+
+    Uses up `taken_ids`, the ids just taken.
+    """
     taken: list[_Accepted] = []
     repeats: Counter[str] = Counter()
     for each in accepted:
         event_id = each.event.event_id
         if event_id in taken_ids:
             taken.append(each)
-            taken_ids = taken_ids - {event_id}
+            taken_ids.discard(event_id)  # in place: a copy per event would make a large call quadratic
         else:
             repeats[event_id] += 1
     return taken, repeats
@@ -364,7 +375,16 @@ _DAYS_RUN = """
     WHERE tenant_id = %(tenant_id)s AND flow_id = %(flow_id)s AND started_by = 'day' AND day = %(day)s
 """
 
-# Once `SEAL_AT` events of the slice wait, its queued seal task may start now (design decision 2).
+# The slice's queued seal task starts no later than `delay` from now, as new events came; and now
+# once `SEAL_AT` events of the slice wait that a seal may claim (design decision 2): events waiting
+# out a failed fetch, or held by a seal, do not count.
+_START_SOONER = """
+    UPDATE fcon.task
+    SET not_before = statement_timestamp() + %(delay)s, updated_at = %(now)s,
+        updated_by = %(engine)s, row_version = row_version + 1
+    WHERE tenant_id = %(tenant_id)s AND id = %(id)s AND state = 'queued'
+        AND not_before > statement_timestamp() + %(delay)s
+"""
 _START_NOW = """
     UPDATE fcon.task
     SET not_before = statement_timestamp(), updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
@@ -373,6 +393,8 @@ _START_NOW = """
             SELECT count(*) FROM (
                 SELECT FROM fcon.inbox_event
                 WHERE tenant_id = %(tenant_id)s AND partition_id = %(partition_id)s AND state = 'waiting'
+                    AND (not_before IS NULL OR not_before <= statement_timestamp())
+                    AND (event_claim_token IS NULL OR claim_expires_at < statement_timestamp())
                 LIMIT %(seal_at)s
             ) AS waiting
         ) >= %(seal_at)s
@@ -391,7 +413,8 @@ def ensure_seal_tasks(
 ) -> None:
     """Makes sure each slice has its hosted seal task, of the first flow by name switched on; none when no flow is on.
 
-    A task added starts `delay` after the database's clock. Called when events are stored, by an
+    A task added starts `delay` after the database's clock; one already queued to start later is
+    brought forward to then. Called when events are stored, by an
     event seal leaving events waiting, and by the sweeper. A switched-off flow's events wait: the
     sweeper adds their tasks once it is on again (issue 42 round 3).
     """
@@ -413,6 +436,7 @@ def ensure_seal_tasks(
         )
         task_id = add_seal_task(tx, task)
         params = {"id": task_id, "partition_id": partition_id, "seal_at": SEAL_AT, "now": tx.now(), "engine": ENGINE}
+        tx.execute(_START_SOONER, params | {"delay": delay})
         tx.execute(_START_NOW, params)
 
 

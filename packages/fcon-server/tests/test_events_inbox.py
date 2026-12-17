@@ -294,6 +294,7 @@ LARGE = "x" * (256 * 1024)
         Event("evt-1", record={"order_id": 1001, "at": datetime(2026, 10, 18, tzinfo=UTC)}),
         Event("evt-1", key="1001"),
         Event("evt-1", record={"order_id": 1001}, key="1001"),
+        Event("evt-1", record={"order_id": 1001, "_fcon_source_key": "1001"}),
     ],
     ids=[
         "empty id",
@@ -305,6 +306,7 @@ LARGE = "x" * (256 * 1024)
         "payload not json",
         "full event without its record",
         "key beside a record",
+        "a field name the hub keeps for itself",
     ],
 )
 def test_a_full_event_that_breaks_a_rule_is_refused(store: Store, tenant: Context, pushed: PushedCatalog, event: Event):
@@ -448,6 +450,47 @@ def test_a_seal_task_waits_while_fewer_events_of_its_slice_wait(store: Store, te
     assert task.starts_in > timedelta(0)
 
 
+def in_back_off(database_url: str, context: Context) -> None:
+    """The tenant's waiting events failed their fetch: none may be claimed for ten minutes."""
+    with psycopg.connect(database_url) as connection:
+        connection.execute(
+            "UPDATE fcon.inbox_event SET not_before = now() + interval '10 minutes'"
+            " WHERE tenant_id = %(tenant_id)s AND state = 'waiting'",
+            {"tenant_id": context.tenant_id},
+        )
+
+
+def test_events_waiting_out_a_failed_fetch_never_start_a_seal_task_at_once(
+    store: Store, tenant: Context, set_setting: SetSetting, database_url: str
+):
+    one_slice = a_pushed_catalog(store, tenant, buckets=1)
+    switched_on(set_setting, tenant, one_slice)
+    store_in(store, tenant, one_slice, *[an_order_event(f"evt-{n}", n) for n in range(SEAL_AT - 1)])
+    in_back_off(database_url, tenant)
+
+    store_in(store, tenant, one_slice, an_order_event("evt-last", SEAL_AT))
+
+    [task] = seal_tasks(store, tenant, one_slice)
+    assert task.starts_in > timedelta(0)
+
+
+def test_a_new_event_brings_its_slices_later_seal_task_forward(
+    store: Store, tenant: Context, pushed: PushedCatalog, set_setting: SetSetting, database_url: str
+):
+    switched_on(set_setting, tenant, pushed)
+    store_in(store, tenant, pushed, an_order_event("evt-1"))
+    with psycopg.connect(database_url) as connection:  # its events wait out a failed fetch
+        connection.execute(
+            "UPDATE fcon.task SET not_before = now() + interval '10 minutes' WHERE tenant_id = %(tenant_id)s",
+            {"tenant_id": tenant.tenant_id},
+        )
+
+    store_in(store, tenant, pushed, an_order_event("evt-2"))
+
+    [task] = seal_tasks(store, tenant, pushed)
+    assert task.starts_in <= timedelta(seconds=2)
+
+
 def test_the_seal_task_is_the_first_switched_on_flows_by_name(store: Store, tenant: Context, set_setting: SetSetting):
     two_flows = a_pushed_catalog(store, tenant, flows=("c-copy", "b-copy", "a-copy"))
     switched_on(set_setting, tenant, two_flows, "c-copy", "b-copy")
@@ -501,3 +544,13 @@ def test_storing_events_is_logged_with_counts_never_a_key_or_payload(
     [line] = [record.getMessage() for record in caplog.records if record.name == "fcon.events"]
     assert "1 taken, 0 repeated" in line
     assert "987654" not in line and "secret-note" not in line
+
+
+def test_storing_events_is_logged_naming_the_tenant(
+    store: Store, tenant: Context, pushed: PushedCatalog, caplog: pytest.LogCaptureFixture
+):
+    with caplog.at_level(logging.INFO, logger="fcon.events"):
+        store_in(store, tenant, pushed, an_order_event("evt-1"))
+
+    [line] = [record.getMessage() for record in caplog.records if record.name == "fcon.events"]
+    assert f"tenant {tenant.tenant_id}" in line

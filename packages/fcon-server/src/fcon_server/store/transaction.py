@@ -180,6 +180,11 @@ class Transaction:
         self._new_id = new_id
         self._slow = slow
 
+    @property
+    def tenant_id(self) -> str:
+        """The tenant every statement is scoped to, for a log line that names it."""
+        return self._context.tenant_id
+
     def execute(self, query: LiteralString, params: Params | None = None) -> None:
         """Runs one statement scoped to the context's tenant, with no rows back."""
         self._run(self._connection.cursor(), query, self._scoped(query, params))
