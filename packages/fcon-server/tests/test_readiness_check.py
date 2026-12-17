@@ -401,6 +401,38 @@ def test_a_firing_queues_behind_a_run_of_the_flow_still_going(shop: Shop, check:
     assert [plan.waiting_reason for plan in shop.plans()] == [None, "predecessor"]
 
 
+def test_a_firing_waits_for_a_run_by_hand_being_started_and_queues_behind_it(
+    shop: Shop, timed_store: Store, check: Callable[[], None]
+):
+    report_waiting_for_orders(shop)
+    shop.read("orders", an_order(1001))
+    check()  # the period's row made, waiting while its flow is off
+    shop.switch_on()
+    locked, release = threading.Event(), threading.Event()
+
+    def start_by_hand() -> None:  # as `dashboard.actions.run_now` does: the flow locked, then its run added
+        with timed_store.transaction(shop.tenant) as tx:
+            tx.execute(
+                "SELECT id FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND id = %(id)s FOR UPDATE",
+                {"id": shop.flow_id},
+            )
+            add_run(tx, NewRun(cast(UUID, shop.flow_id), "hand", start_key="by-hand"))
+            locked.set()
+            release.wait(timeout=10)
+
+    by_hand = threading.Thread(target=start_by_hand)
+    by_hand.start()
+    locked.wait(timeout=10)
+    checking = threading.Thread(target=check)
+    checking.start()
+    checking.join(timeout=1)  # a firing that does not wait for the flow's lock is done by now
+    release.set()
+    by_hand.join()
+    checking.join()
+
+    assert [plan.waiting_reason for plan in shop.plans()] == ["predecessor"]
+
+
 # -- late data -------------------------------------------------------------------------------------
 
 

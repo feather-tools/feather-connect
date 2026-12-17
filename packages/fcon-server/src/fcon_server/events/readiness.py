@@ -204,6 +204,11 @@ _GOING = """
 """
 
 
+# The flow's row, held until the transaction ends, as a start by hand holds it (`dashboard.actions`): two
+# starts of one flow see each other's run before deciding whether to queue behind it (#37 review C13).
+_LOCK_FLOW = "SELECT id FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND id = %(id)s FOR UPDATE"
+
+
 def start_key(starts_at: datetime, split_value: str, firing: int, tries: int) -> str:
     """A firing's run key: `<period start>|<split value>|<firing>|<try>` (decision 7)."""
     return f"{starts_at.isoformat()}|{split_value}|{firing}|{tries}"
@@ -211,6 +216,8 @@ def start_key(starts_at: datetime, split_value: str, firing: int, tries: int) ->
 
 def _fire(tx: Transaction, facts: FlowFacts, key: Key, outcome: Outcome) -> UUID:
     """Adds the firing's run and its plan task, queued behind a run of the flow still going; gives the run's id.
+
+    The flow's row is locked first, so a start by hand at the same time is seen, or sees this one.
 
     Raises `_PeriodMovedError` when the run's key is taken already.
     """
@@ -223,6 +230,7 @@ def _fire(tx: Transaction, facts: FlowFacts, key: Key, outcome: Outcome) -> UUID
         start_key=start_key(starts_at, split_value, outcome.firing, outcome.tries),
         slice=slice_,
     )
+    tx.execute(_LOCK_FLOW, {"id": flow.flow_id})
     going = tx.fetch_all(_Going, _GOING, {"flow_id": flow.flow_id, "slice": Jsonb(slice_ or {})})
     run_id = add_run(tx, run)
     if run_id is None:
