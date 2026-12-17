@@ -12,6 +12,7 @@ import logging
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import cast
 from uuid import UUID
 
@@ -665,3 +666,27 @@ def test_a_seal_failing_after_its_lease_was_lost_writes_nothing_more(
     shop.sealed(task)
 
     assert (version_states(shop, "orders"), claimed_events(shop)) == (["open"], [True])
+
+
+# -- numbers stay exact decimals, never floats (owner, 18-Dec-2026) ----------------------------------------
+
+EXACT = {"order_id": 1001, "total": Decimal("12.10"), "share": Decimal("0.30000000000000004")}
+
+
+def test_an_events_numbers_are_claimed_back_from_the_inbox_as_exact_decimals(shop: Shop):
+    shop.push("orders", Event("evt-1", record=EXACT))
+    task = shop.claimed()
+
+    with shop.store.transaction(shop.tenant) as tx:
+        [claimed] = claim_events(tx, _partition(shop, task), new_id(), timedelta(minutes=5))
+
+    assert claimed.payload == EXACT
+
+
+def test_an_events_numbers_arrive_in_the_sealed_version_exactly_as_sent(shop: Shop):
+    shop.push_and_seal("orders", Event("evt-1", record=EXACT))
+
+    with shop.store.transaction(shop.tenant) as tx:
+        blocks = tx.fetch_all(Data, _SEALED_RECORDS, {"dataset_id": shop.entry("orders")})
+    [record] = [each.fields for block in blocks for each in decode_records(block.data)]
+    assert (record["total"], record["share"]) == (Decimal("12.10"), Decimal("0.30000000000000004"))

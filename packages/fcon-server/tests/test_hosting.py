@@ -18,6 +18,7 @@ import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from uuid import UUID
 
@@ -25,7 +26,7 @@ import pytest
 from server_kit import ScriptedHost, a_delivery
 
 from fcon_sdk.boundary.blocks import CrossingRecord, encode_block
-from fcon_sdk.boundary.event_reads import EventRecord
+from fcon_sdk.boundary.event_reads import EventRecord, events_of
 from fcon_sdk.core.partitions import Field, Scheme
 from fcon_sdk.core.shape import read_shape
 from fcon_sdk.values import Partition
@@ -858,10 +859,21 @@ class TestAnEventSealsRead:
 
         run_read(host, claimed, ENGINE, read, package.request(events=events), CHECKS, NoCustomers())
 
-        assert host.told()[0].header["events"] == [
-            {"key": "1", "record": {"order_id": 1}},
-            {"key": "2", "record": None},
-        ]
+        told = host.told()[0]
+        assert events_of(told.header["events"], told.body) == events
+
+    def test_the_events_numbers_go_to_the_host_as_the_exact_decimals_kept(
+        self, store: Store, tenant: Context, claimed: ClaimedTask, read: Read, package: Package
+    ) -> None:
+        host = ScriptedHost(END)
+        record = {"order_id": 1, "total": Decimal("12.10"), "share": Decimal("0.30000000000000004")}
+
+        run_read(
+            host, claimed, ENGINE, read, package.request(events=(EventRecord("1", record),)), CHECKS, NoCustomers()
+        )
+
+        told = host.told()[0]
+        assert events_of(told.header["events"], told.body) == (EventRecord("1", record),)
 
     def test_the_read_frame_carries_the_keys_to_fetch_and_the_batch_size(
         self, store: Store, tenant: Context, claimed: ClaimedTask, read: Read, package: Package

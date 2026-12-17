@@ -8,7 +8,6 @@ request's tenant. It prints how many events were taken and how many were repeats
 server do the rest. Every refusal is a problem through the error helper, naming the line.
 """
 
-import json
 from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
@@ -18,6 +17,7 @@ from fcon_cli import problems
 from fcon_cli.problems import ProblemError
 from fcon_cli.services import open_store
 from fcon_cli.settings import DatabaseSettings
+from fcon_sdk.core.exact_json import read_exact_json
 from fcon_server.events.inbox import Event, EventRefusedError, NotPushedError, pushed_dataset, store_events
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
@@ -109,7 +109,7 @@ def event_of(line: Line) -> Event:
 def _line(path: Path, number: int, text: str) -> Line:
     """The JSON object on one line of the file; raises ProblemError naming the line when it is not one."""
     try:
-        found: object = json.loads(text)
+        found: object = read_exact_json(text)  # numbers stay exact decimals, never floats (owner, 18-Dec-2026)
     except ValueError:
         found = None
     if not isinstance(found, dict):

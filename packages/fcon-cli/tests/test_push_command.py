@@ -111,6 +111,14 @@ def test_the_events_wait_in_the_inbox(database: str, capsys: pytest.CaptureFixtu
     assert inbox(database, "event_id, key, state") == [("evt-1", "1001", "waiting"), ("evt-2", "1002", "waiting")]
 
 
+def test_an_events_numbers_stay_exact_in_the_inbox(database: str, capsys: pytest.CaptureFixture[str], tmp_path: Path):
+    line = '{"id": "evt-1", "record": {"order_id": 1001, "total": 12.10, "share": 0.30000000000000004}}'
+
+    push(capsys, FULL, a_file(tmp_path, line))
+
+    assert inbox(database, "payload::text") == [('{"share": 0.30000000000000004, "total": 12.10, "order_id": 1001}',)]
+
+
 def test_a_trigger_event_names_its_key(database: str, capsys: pytest.CaptureFixture[str], tmp_path: Path):
     push(capsys, TRIGGER, a_file(tmp_path, '{"id": "evt-1", "key": "1001"}', '{"id": "evt-2", "key": 1002}'))
 

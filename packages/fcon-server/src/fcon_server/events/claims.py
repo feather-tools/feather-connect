@@ -16,9 +16,11 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from typing import cast
 from uuid import UUID
 
 from fcon_sdk.boundary.event_reads import EventRecord
+from fcon_sdk.core.exact_json import read_exact_json
 from fcon_server.engine import ENGINE
 from fcon_server.events.inbox import SEAL_AT
 from fcon_server.events.ordering import EventMark, is_older, newest
@@ -39,9 +41,14 @@ class ClaimedEvent:
     key: str
     sequence: int | None
     event_time: datetime | None
-    payload: dict[str, object] | None
+    payload_text: str | None  # the record's JSON as Postgres keeps it, read by `payload` with no float on the way
     is_deleted: bool
     tries: int
+
+    @property
+    def payload(self) -> dict[str, object] | None:
+        """The event's record, its numbers exact decimals (owner, 18-Dec-2026): never read through a float."""
+        return None if self.payload_text is None else cast(dict[str, object], read_exact_json(self.payload_text))
 
     @property
     def mark(self) -> EventMark:
@@ -66,7 +73,8 @@ _CLAIM = """
         updated_at = %(now)s, updated_by = %(engine)s, row_version = event.row_version + 1
     FROM chosen
     WHERE event.tenant_id = %(tenant_id)s AND event.id = chosen.id AND event.created_at = chosen.created_at
-    RETURNING event.id, event.created_at, event.kind, event.key, event.sequence, event.event_time, event.payload,
+    RETURNING event.id, event.created_at, event.kind, event.key, event.sequence, event.event_time,
+        event.payload::text AS payload_text,
         event.is_deleted, event.tries
 """
 

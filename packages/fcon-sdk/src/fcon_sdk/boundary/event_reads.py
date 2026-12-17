@@ -1,7 +1,8 @@
 """The package host's reads for an event seal (events-and-readiness, design decision 4): events given, or keys fetched.
 
-An event seal's `read` frame carries, instead of a position, either the claimed full events'
-records in the source's order (`events`; an event with no record deletes its key), or the
+An event seal's `read` frame carries, instead of a position, either the claimed full events,
+their keys in `events` and their records in the frame's body as a crossing block, so numbers stay
+exact decimals (an event with no record deletes its key), or the
 distinct keys trigger events named (`fetch`), which the dataset's source fetches in batches of
 `fetch_batch_size`, once per key. A batch that raises is logged, never with its keys, and its
 keys are left unanswered, for the supervisor to try again later. Either way the records go
@@ -14,7 +15,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import batched
 
-from fcon_sdk.boundary.blocks import encode_block
+from fcon_sdk.boundary.blocks import CrossingRecord, decode_block, encode_block
 from fcon_sdk.boundary.context import HostContext, Wire, masked_record
 from fcon_sdk.boundary.crossing import crossing
 from fcon_sdk.boundary.frames import ProtocolError
@@ -33,23 +34,39 @@ class EventRecord:
     record: Record | None
 
 
-def events_of(spelled: JsonValue) -> tuple[EventRecord, ...] | None:
-    """The events a `read` frame's `events` field spells, or None when it has none."""
+def events_of(spelled: JsonValue, body: bytes) -> tuple[EventRecord, ...] | None:
+    """The events a `read` frame gives: its `events` field lists each key and whether it was deleted, in order.
+
+    The records travel in the frame's body as a crossing block, beside their keys, so their
+    numbers stay exact decimals (owner, 18-Dec-2026); a field a record lacks, null in the block,
+    is left out again. None when the frame has no events. Raises `ProtocolError` for events
+    spelled wrong, or a record the body does not hold.
+    """
     if spelled is None:
         return None
     if not isinstance(spelled, list):
         raise ProtocolError("a read's events are a list")
-    return tuple(_event(each) for each in spelled)
+    records = {each.source_key: each.record for each in decode_block(body)}
+    return tuple(_event(each, records) for each in spelled)
 
 
-def _event(spelled: JsonValue) -> EventRecord:
-    """One event as the frame spells it: `{"key": ..., "record": {...} or null}`."""
+def _event(spelled: JsonValue, records: Mapping[str, Mapping[str, object]]) -> EventRecord:
+    """One event as the frame spells it, `{"key": ..., "deleted": true or false}`, with its record from the body."""
     if not isinstance(spelled, dict) or not isinstance(spelled.get("key"), str):
         raise ProtocolError("an event names its key as a text")
-    record = spelled.get("record")
-    if record is not None and not isinstance(record, dict):
-        raise ProtocolError("an event's record is an object, or null for a delete")
-    return EventRecord(str(spelled["key"]), record)
+    key = str(spelled["key"])
+    if spelled.get("deleted") is True:
+        return EventRecord(key, None)
+    if key not in records:
+        raise ProtocolError("the record of an event is not in the frame's body")
+    return EventRecord(key, {name: value for name, value in records[key].items() if value is not None})
+
+
+def events_body(events: Sequence[EventRecord]) -> tuple[list[dict[str, object]], bytes]:
+    """The `events` field and the body of a `read` frame handing these events over: the supervisor's half of `events_of`."""
+    spelled: list[dict[str, object]] = [{"key": each.key, "deleted": each.record is None} for each in events]
+    body = encode_block([CrossingRecord(each.key, each.record) for each in events if each.record is not None])
+    return spelled, body
 
 
 @dataclass

@@ -1,7 +1,7 @@
 """The package host's reads for an event seal (events-and-readiness, design decision 4): `events` and `fetch`.
 
-A `read` frame of a pushed dataset carries, instead of a position, either the events' records in
-order (`events`, a deleted record as no record), or the keys to fetch (`fetch`). Each block names
+A `read` frame of a pushed dataset carries, instead of a position, either the events (`events`:
+their keys in its header, their records in its body, numbers exact), or the keys to fetch (`fetch`). Each block names
 the keys it answers and the keys deleted; the records go through the dataset's transforms as on
 any read. A fetch runs in batches of `fetch_batch_size`; a batch that raises is logged, its keys
 left unanswered. The host is served in this process from frames written ahead, as in `test_host`.
@@ -11,11 +11,13 @@ import io
 import textwrap
 import uuid
 from collections.abc import Callable
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
 from fcon_sdk.boundary.blocks import CrossingRecord, decode_block
+from fcon_sdk.boundary.event_reads import EventRecord, events_body
 from fcon_sdk.boundary.frames import Frame, ProtocolError, read_frame, write_frame
 from fcon_sdk.boundary.host import serve
 
@@ -72,11 +74,18 @@ def read_task(module: Path, **changes: object) -> dict[str, object]:
     return task | changes
 
 
-def host(*frames: dict[str, object]) -> list[Frame]:
+def events_read(module: Path, events: list[EventRecord], **changes: object) -> tuple[dict[str, object], bytes]:
+    """A `read` frame handing these events over: their keys in its header, their records in its body."""
+    spelled, body = events_body(events)
+    return read_task(module, events=spelled, **changes), body
+
+
+def host(*frames: dict[str, object] | tuple[dict[str, object], bytes]) -> list[Frame]:
     """Runs the host on these frames from the supervisor, and gives every frame it sent."""
     incoming = io.BytesIO()
     for frame in frames:
-        write_frame(incoming, frame, b"")
+        header, body = frame if isinstance(frame, tuple) else (frame, b"")
+        write_frame(incoming, header, body)
     incoming.seek(0)
     outgoing = io.BytesIO()
     serve(incoming, outgoing)
@@ -95,23 +104,31 @@ def ending(frames: list[Frame]) -> dict[str, object]:
 
 class TestAnEventsRead:
     def test_each_events_record_crosses_transformed(self, package: WritePackage) -> None:
-        events = [{"key": "1", "record": {"order_id": 1, "status": "paid"}}]
+        events = [EventRecord("1", {"order_id": 1, "status": "paid"})]
 
-        (block,) = blocks(host(read_task(package(PUSHED), events=events), ACK))
+        (block,) = blocks(host(events_read(package(PUSHED), events), ACK))
 
         assert decode_block(block.body) == [CrossingRecord("1", {"order_id": 1, "status": "PAID"})]
 
-    def test_an_event_with_no_record_is_a_delete_of_its_key(self, package: WritePackage) -> None:
-        events = [{"key": "1", "record": {"order_id": 1, "status": "paid"}}, {"key": "2", "record": None}]
+    def test_an_events_numbers_cross_as_the_exact_decimals_sent(self, package: WritePackage) -> None:
+        sent = {"order_id": 1, "status": "paid", "total": Decimal("12.10"), "share": Decimal("0.30000000000000004")}
 
-        (block,) = blocks(host(read_task(package(PUSHED), events=events), ACK))
+        (block,) = blocks(host(events_read(package(PUSHED), [EventRecord("1", sent)]), ACK))
+
+        [crossed] = decode_block(block.body)
+        assert (crossed.record["total"], crossed.record["share"]) == (Decimal("12.10"), Decimal("0.30000000000000004"))
+
+    def test_an_event_with_no_record_is_a_delete_of_its_key(self, package: WritePackage) -> None:
+        events = [EventRecord("1", {"order_id": 1, "status": "paid"}), EventRecord("2", None)]
+
+        (block,) = blocks(host(events_read(package(PUSHED), events), ACK))
 
         assert (block.header["deleted_keys"], block.header["answered"]) == (["2"], ["1", "2"])
 
     def test_the_read_ends_done_once_every_event_crossed(self, package: WritePackage) -> None:
-        events = [{"key": str(key), "record": {"order_id": key, "status": "paid"}} for key in range(250)]
+        events = [EventRecord(str(key), {"order_id": key, "status": "paid"}) for key in range(250)]
 
-        frames = host(read_task(package(PUSHED), events=events), ACK, ACK, ACK)
+        frames = host(events_read(package(PUSHED), events), ACK, ACK, ACK)
 
         assert [len(each.header["answered"]) for each in blocks(frames)] == [100, 100, 50]  # type: ignore[arg-type]
         assert ending(frames)["outcome"] == "done"
@@ -163,8 +180,8 @@ orders = fc.Dataset("orders", source=Shop(), key="order_id", change=fc.Events())
 class TestTheProtocol:
     @pytest.mark.parametrize(
         "events",
-        [{"key": "1"}, [{"record": {}}], [{"key": "1", "record": "paid"}]],
-        ids=["not a list", "no key", "a record not an object"],
+        [{"key": "1"}, [{"deleted": False}], [{"key": "1", "deleted": False}]],
+        ids=["not a list", "no key", "no record in the body"],
     )
     def test_events_spelled_wrong_break_the_protocol(self, package: WritePackage, events: object) -> None:
         with pytest.raises(ProtocolError):
@@ -180,9 +197,9 @@ class TestTheProtocol:
             host(read_task(package(PUSHED), fetch=["1"], fetch_batch_size=1), {"type": "lookup_result"})
 
     def test_a_block_over_the_cap_ends_the_read_lasting(self, package: WritePackage) -> None:
-        events = [{"key": "1", "record": {"order_id": 1, "status": "x" * 2_000}}]
+        events = [EventRecord("1", {"order_id": 1, "status": "x" * 2_000})]
 
-        frames = host(read_task(package(PUSHED), events=events, block_cap=1_000))
+        frames = host(events_read(package(PUSHED), events, block_cap=1_000))
 
         assert ending(frames)["outcome"] == "lasting"
 

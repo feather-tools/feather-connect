@@ -33,7 +33,7 @@ from fcon_sdk import changes as sdk
 from fcon_sdk.boundary.blocks import CrossingRecord, decode_block, encode_block
 from fcon_sdk.boundary.context import masked, masked_record
 from fcon_sdk.boundary.delivering import SentPiece, decode_outcomes, encode_changes
-from fcon_sdk.boundary.event_reads import EventRecord
+from fcon_sdk.boundary.event_reads import EventRecord, events_body
 from fcon_sdk.boundary.frames import BLOCK_CAP, Frame, ProtocolError, StreamEndedError, read_frame, write_frame
 from fcon_sdk.boundary.secrets import Redactor
 from fcon_sdk.changes import ChangeBlock, Outcomes, Status
@@ -472,7 +472,7 @@ def run_read(  # noqa: PLR0913  # what one read task needs: the host, the claim,
     host.redactor = host.redactor.joined(request.secrets.values())
     try:  # the package's log lines are kept however the read ends, even when an error goes on up
         try:
-            session.send("read", **_task(request))
+            session.send("read", _events_body(request), **_task(request))
             ending = _converse(session, request, read.dataset, checks, lookups)
         except LeaseLostError:
             ending = _stopped(session, replace(session.done, outcome="lease_lost", reason="the task's lease was lost"))
@@ -518,13 +518,17 @@ def _task(request: ReadRequest) -> dict[str, object]:
 
 
 def _event_fields(request: ReadRequest) -> dict[str, object]:
-    """An event seal's `read` frame fields: its events, or its keys to fetch and their batch size; none for any other read."""
+    """An event seal's `read` frame fields: its events' keys, or its keys to fetch and their batch size; none for any other read."""
     if request.events is not None:
-        return {"events": [{"key": each.key, "record": None if each.record is None else dict(each.record)}
-                           for each in request.events]}  # fmt: skip
+        return {"events": events_body(request.events)[0]}
     if request.fetch is not None:
         return {"fetch": list(request.fetch), "fetch_batch_size": request.fetch_batch_size}
     return {}
+
+
+def _events_body(request: ReadRequest) -> bytes:
+    """The `read` frame's body: an event seal's events' records as a crossing block, numbers exact; none for any other read."""
+    return b"" if request.events is None else events_body(request.events)[1]
 
 
 def _spelled(partition: Partition) -> dict[str, object]:

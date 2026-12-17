@@ -77,8 +77,8 @@ class ReadTask:
     fetch_batch_size: int = 1
 
     @classmethod
-    def from_header(cls, header: Mapping[str, JsonValue]) -> ReadTask:
-        """The task a `read` frame's header describes."""
+    def from_header(cls, header: Mapping[str, JsonValue], body: bytes = b"") -> ReadTask:
+        """The task a `read` frame's header describes; an event seal's events' records are in its `body`."""
         spelled = cast(dict[str, JsonValue] | None, header.get("partition"))
         return cls(
             package=cast(str, header["package"]),
@@ -90,7 +90,7 @@ class ReadTask:
             settings=cast(dict[str, dict[str, object]], header.get("settings") or {}),
             secrets=cast(dict[str, str], header.get("secrets") or {}),
             block_cap=cast(int, header.get("block_cap") or BLOCK_CAP),
-            events=events_of(header.get("events")),
+            events=events_of(header.get("events"), body),
             fetch=None if header.get("fetch") is None else tuple(cast(list[str], header["fetch"])),
             fetch_batch_size=cast(int, header.get("fetch_batch_size") or 1),
         )
@@ -427,7 +427,7 @@ def _run(frame: Frame, wire: Wire) -> tuple[str, bytes, dict[str, object]] | Non
     Raises `ProtocolError` for a frame that is not a task.
     """
     if frame.type == "read":
-        task = ReadTask.from_header(frame.header)
+        task = ReadTask.from_header(frame.header, frame.body)
         wire.body_cap, wire.redactor = task.block_cap, Redactor(task.secrets.values())
         ending = _run_read(task, wire)
         return None if ending is None else ("end", b"", ending)

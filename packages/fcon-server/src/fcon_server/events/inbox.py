@@ -9,7 +9,6 @@ are the engine's own work, written set-based without an audit record (ADR 0030).
 58's receiver and by `fcon data push`. Its log line names counts, never a key or a payload.
 """
 
-import json
 import logging
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -19,6 +18,7 @@ from typing import Any, Literal, cast
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
+from fcon_sdk.core.exact_json import exact_json
 from fcon_sdk.core.keys import record_key
 from fcon_sdk.core.partitions import Field, Scheme, Values, slice_values, values_key
 from fcon_server.catalog.known_settings import Kind, setting_named
@@ -153,7 +153,7 @@ def _full_key(dataset: PushedDataset, event: Event) -> tuple[str, str]:
         raise ValueError("a full event's key is its record's key field: give the record only")
     key = record_key(event.record, dataset.key_field)
     try:
-        payload = json.dumps(event.record, ensure_ascii=False, separators=(",", ":"))
+        payload = exact_json(event.record)  # decimals as the numbers they spell, never floats (owner, 18-Dec-2026)
     except TypeError, ValueError:
         raise ValueError("the record is not JSON") from None
     if len(payload.encode()) > LARGEST_PAYLOAD:
