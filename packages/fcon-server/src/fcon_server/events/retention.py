@@ -6,9 +6,10 @@ of each table split by day, oldest first:
 - **record blocks**: the day is emptied only when no version with a block in it is still needed;
   `why_kept` says what keeps one. A slice whose snapshot base alone keeps its versions is compacted
   first, so the snapshot no longer reads the day; a slice with work outstanding is not, as that
-  work may need its state at an earlier commit. In the transaction that empties the day, its
-  sealed versions move to expired, each in its own tenant through the store's helper, with its
-  audit record (ADR 0022); the version rows stay.
+  work may need its state at an earlier commit. The transaction that empties the day locks its
+  versions' rows and holds off new pins of their datasets, then checks again; its sealed versions
+  move to expired, each in its own tenant through the store's helper, with its audit record
+  (ADR 0022); the version rows stay.
 - **destinations' answers**: emptied once older than the longest `keep-answers` of the routes with
   answers in it, and none of its deliveries is being reversed.
 - **the inbox**: emptied once no event in it waits and it is older than the longest `keep-events`
@@ -31,7 +32,7 @@ from typing import LiteralString
 from uuid import UUID
 
 from fcon_server.catalog.known_settings import Kind, length_of, setting_named
-from fcon_server.data.snapshot import SnapshotError, compact
+from fcon_server.data.snapshot import SnapshotError, compact, hold_off_pins
 from fcon_server.delivery.routes import dataset_of
 from fcon_server.store.across_tenants import AcrossTenants
 from fcon_server.store.context import Context
@@ -196,6 +197,7 @@ def _empty_record_day(store: Store, job: Context, day: date, now: datetime) -> N
         with store.transaction(job) as tx:
             tx.execute(_LOCK_TIMEOUT)
             _lock(tx, versions)
+            _hold_off_pins(tx, versions)
             versions = tx.fetch_across_tenants(StoredVersion, "retention_day_versions", _bounds(day))
             if any(why_kept(version, now) is not None for version in versions):
                 _log_stuck_routes(day, versions, now)
@@ -250,6 +252,16 @@ def _lock(tx: Transaction, versions: Iterable[StoredVersion]) -> None:
         by_tenant.setdefault(version.tenant_id, []).append(version.id)
     for tenant_id in sorted(by_tenant):
         tx.for_tenant(tenant_id).fetch_all(_Id, _LOCK_VERSIONS, {"ids": by_tenant[tenant_id]})
+
+
+def _hold_off_pins(tx: Transaction, versions: Iterable[StoredVersion]) -> None:
+    """Holds off new pins of the versions' datasets, tenant then dataset, until the day is emptied.
+
+    Taken after the versions' rows, as a replay locks its version before it pins: a pin being
+    taken is waited for, so the last check sees it.
+    """
+    for tenant_id, dataset_id in sorted({(version.tenant_id, version.dataset_id) for version in versions}):
+        hold_off_pins(tx.for_tenant(tenant_id), dataset_id)
 
 
 def _log_stuck_routes(day: date, versions: Iterable[StoredVersion], now: datetime) -> None:

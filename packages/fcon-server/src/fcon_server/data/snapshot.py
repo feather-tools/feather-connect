@@ -447,11 +447,29 @@ def add_pin(store: Store, context: Context, dataset: Dataset, commit_number: int
         return pin(tx, dataset.id, commit_number, reason)
 
 
+PIN_LOCK_CLASS = 39  # the advisory lock class of a dataset's pins (retention, ADR 0039); sealing's is 35
+_PIN_LOCK = """
+    SELECT pg_advisory_xact_lock_shared(%(lock_class)s, hashtext(%(tenant_id)s || ':' || %(dataset_id)s::text))
+"""
+_PINS_LOCK = "SELECT pg_advisory_xact_lock(%(lock_class)s, hashtext(%(tenant_id)s || ':' || %(dataset_id)s::text))"
+
+
+def hold_off_pins(tx: Transaction, dataset_id: UUID) -> None:
+    """Makes new pins of the dataset wait until the caller's transaction ends, after those being taken commit.
+
+    Retention takes it before its last check of a day: a pin being taken is seen, and none is
+    taken until the day is emptied.
+    """
+    tx.execute(_PINS_LOCK, {"lock_class": PIN_LOCK_CLASS, "dataset_id": dataset_id})
+
+
 def pin(tx: Transaction, dataset_id: UUID, commit_number: int, reason: str) -> UUID:
     """Pins the dataset's commit inside the caller's transaction, unchecked, and gives the pin's id.
 
     For a commit the caller knows the dataset has reached, such as a delivery's that a seal gave.
+    Waits while retention holds off the dataset's pins (`hold_off_pins`).
     """
+    tx.execute(_PIN_LOCK, {"lock_class": PIN_LOCK_CLASS, "dataset_id": dataset_id})
     row = tx.insert(SNAPSHOT_PIN, {"dataset_id": dataset_id, "commit_number": commit_number, "reason": reason})
     return cast(UUID, row["id"])
 

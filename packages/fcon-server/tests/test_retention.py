@@ -310,6 +310,17 @@ def test_a_snapshot_pin_at_its_commit_keeps_the_day(shop: Shop, day: datetime):
     assert kept(shop.state())
 
 
+def test_a_snapshot_pin_being_taken_keeps_the_day(shop: Shop, day: datetime):
+    """A pin not yet committed at the day's last check is waited for; the day is never emptied under it."""
+    shop.delivered()
+
+    with shop.store.transaction(shop.tenant) as tx:
+        snapshot.pin(tx, shop.ledger.dataset_id, 1, "a replay of commit 1")
+        retention_at(shop.url, day + LATER)
+
+    assert kept(shop.state())
+
+
 def test_a_snapshot_pin_below_its_commit_keeps_nothing(shop: Shop, day: datetime):
     shop.delivered()
     with shop.store.transaction(shop.tenant) as tx:
