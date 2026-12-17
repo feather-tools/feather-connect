@@ -94,6 +94,20 @@ class WaitingFlow:
         fields = cast(dict[str, Any], self.slices[0].get("values", {}))
         return {self.split: split_value} if self.split in fields else None
 
+    def missing_row(self, split_value: str) -> str | None:
+        """What a period of `split_value` waits for when its run's slice is not a row of the flow's table, else None.
+
+        Such a run could only fail, so the period waits, saying so (#37 review F12).
+        """
+        wanted = self.run_slice(split_value)
+        if wanted is None:
+            return None
+        # Any: each row's `values`, as the catalog wrote them
+        rows = [cast(dict[str, Any], row.get("values", {})) for row in self.slices or []]
+        if any(str(row.get(field)) == value for row in rows for field, value in wanted.items()):
+            return None
+        return f"{self.split} {split_value} to be a row of the flow's table of slices"
+
 
 @dataclass(frozen=True)
 class PeriodRow:

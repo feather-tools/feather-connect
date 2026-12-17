@@ -533,6 +533,19 @@ def test_a_flow_over_a_table_split_by_its_field_runs_the_values_slice(shop: Shop
     assert [run.slice for run in shop.runs()] == [{"shop": "12"}]
 
 
+def test_a_split_value_not_a_row_of_the_flows_table_waits_saying_so(shop: Shop, check: Callable[[], None]):
+    datasets = {"orders": ORDERS_READ_WHOLE}
+    slices = [{"values": {"shop": "12"}, "schedule": None}]
+    shop.record({"datasets": waiting_for(shop.name("orders")), "split": "shop"}, datasets, slices=slices)
+    shop.switch_on()
+    shop.read("orders", an_order(1001, shop=13))
+
+    check()
+
+    shown = (shop.period(DAY, "13").waiting_for, shop.runs())
+    assert shown == (["shop 13 to be a row of the flow's table of slices"], [])
+
+
 def test_a_dataset_named_with_a_route_waits_until_its_deliveries_are_applied(shop: Shop, check: Callable[[], None]):
     route = shop.name("warehouse")
     shop.record({"datasets": waiting_for(shop.name("orders"), route=route)}, {"orders": ORDERS_READ_WHOLE})
