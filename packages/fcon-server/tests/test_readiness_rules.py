@@ -278,6 +278,12 @@ def test_a_closed_period_fires():
     assert decide(Standing("waiting", is_closed=True), Check(waiting=("shop.orders",), is_on=True)).fires
 
 
+def test_a_closed_period_still_waits_for_what_closing_does_not_waive():
+    blocked = Check(waiting=(), is_on=True, blocking=("shop 13 to be a row",))
+
+    assert decide(Standing("waiting", is_closed=True), blocked) == Outcome("waiting", ("shop 13 to be a row",))
+
+
 def test_a_ready_period_held_by_the_interval_stays_ready_saying_so():
     assert decide(Standing(), Check(waiting=(), is_on=True, held=HELD)) == Outcome("ready", (HELD,))
 

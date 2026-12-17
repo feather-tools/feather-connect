@@ -117,12 +117,12 @@ def _check(facts: FlowFacts, key: Key, row: PeriodRow | None) -> Check:
         if not is_read_through(waited, each, period, facts.now, flow.quiet)
     )
     missing_row = flow.missing_row(key[1])
-    waiting += () if missing_row is None else (missing_row,)
+    blocking = () if missing_row is None else (missing_row,)
     fired_at = None if row is None else row.fired_at
     late = () if fired_at is None else tuple(w.late_data for w, each in seen if is_late(each, fired_at=fired_at))
     intervals = [waited.interval for waited in facts.waited]
     held = interval_text(intervals) if held_by_interval(facts.last_fired_at, intervals, facts.now) else None
-    return Check(waiting, flow.setting("on") == "on", late, held)
+    return Check(waiting, flow.setting("on") == "on", late, held, blocking)
 
 
 def _unchanged(row: PeriodRow, outcome: Outcome) -> bool:

@@ -172,13 +172,16 @@ def waiting_text(waited: Waited) -> str:
     return waited.name if waited.route is None else f"{waited.name} to reach {waited.route}"
 
 
-def assessed(waiting_for: Sequence[str], *, is_closed: bool, is_on: bool) -> tuple[Assessed, list[str]]:
+def assessed(
+    waiting_for: Sequence[str], *, is_closed: bool, is_on: bool, blocking: Sequence[str] = ()
+) -> tuple[Assessed, list[str]]:
     """A period not yet fired: ready when nothing is waited for or it is closed, and its flow is on; else waiting.
 
-    Gives the state and what it waits for: the datasets not yet through (none once closed), and
-    "flow switched off" when it is off (round 3: its periods stay waiting, saying why).
+    Gives the state and what it waits for: the datasets not yet through (none once closed), what
+    closing does not waive (`blocking`), and "flow switched off" when it is off (round 3: its
+    periods stay waiting, saying why).
     """
-    texts = [] if is_closed else list(waiting_for)
+    texts = [*([] if is_closed else waiting_for), *blocking]
     if not is_on:
         return "waiting", [*texts, SWITCHED_OFF]
     return ("waiting", texts) if texts else ("ready", [])
@@ -234,13 +237,16 @@ class Check:
     """What a check found for a period: the datasets not through (`waiting`), whether its flow is on.
 
     `late_choices` are the `late-data` of the datasets with data sealed after its firing; `held`
-    the interval's text when the flow fired too recently to fire again, else None.
+    the interval's text when the flow fired too recently to fire again, else None. `blocking` is
+    what closing the period does not waive: its split value not a row of the flow's table of
+    slices, so its run could only fail (#37 adversarial A16).
     """
 
     waiting: tuple[str, ...]
     is_on: bool
     late_choices: tuple[str, ...] = ()
     held: str | None = None
+    blocking: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -271,7 +277,9 @@ def decide(standing: Standing, check: Check) -> Outcome:
         case "warned" | "ignored":
             return _now(standing, standing.state, standing.waiting_for)
         case _:
-            state, texts = assessed(check.waiting, is_closed=standing.is_closed, is_on=check.is_on)
+            state, texts = assessed(
+                check.waiting, is_closed=standing.is_closed, is_on=check.is_on, blocking=check.blocking
+            )
             if state == "waiting":
                 return _now(standing, "waiting", tuple(texts))
             return _fire_unless_held(standing, check, "ready")
