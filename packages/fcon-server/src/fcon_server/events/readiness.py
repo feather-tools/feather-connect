@@ -18,6 +18,7 @@ from uuid import UUID
 
 from psycopg.types.json import Jsonb
 
+from fcon_server.catalog.known_settings import Kind, setting_named
 from fcon_server.engine.leader import LostLeadershipError, check_term
 from fcon_server.engine.runs import NewRun, add_run
 from fcon_server.engine.tasks import NewTask, add_task
@@ -211,6 +212,38 @@ _GOING = """
 _LOCK_FLOW = "SELECT id FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND id = %(id)s FOR UPDATE"
 
 
+@dataclass(frozen=True)
+class _FlowNow:
+    """The flow as it is once locked: its package's version in the code, and its `on` in force (None: the default)."""
+
+    package_version: str
+    on: str | None
+
+
+# Read after the lock, so a switch or a deployment committed since the check's read is seen (#37 review F11).
+_FLOW_NOW = """
+    SELECT version.version AS package_version,
+        coalesce(setting.value, code.definition -> 'settings' ->> 'on') AS on
+    FROM fcon.catalog_entry AS flow
+    JOIN fcon.package_version AS version
+        ON version.tenant_id = %(tenant_id)s AND version.id = flow.package_version_id
+    JOIN fcon.catalog_definition AS code
+        ON code.tenant_id = %(tenant_id)s AND code.package_version_id = flow.package_version_id
+            AND code.entry_id = flow.id
+    LEFT JOIN fcon.operator_setting AS setting
+        ON setting.tenant_id = %(tenant_id)s AND setting.entry_id = flow.id AND setting.setting = 'on'
+            AND setting.value IS NOT NULL
+    WHERE flow.tenant_id = %(tenant_id)s AND flow.id = %(id)s AND flow.is_in_code
+"""
+
+
+def _still_as_read(tx: Transaction, flow: WaitingFlow) -> bool:
+    """Whether the locked flow is still in the code at the version read, and still switched on."""
+    now = tx.fetch_one(_FlowNow, _FLOW_NOW, {"id": flow.flow_id})
+    switch = None if now is None else now.on or setting_named(Kind.FLOW, "on").default
+    return now is not None and now.package_version == flow.package_version and switch == "on"
+
+
 def start_key(starts_at: datetime, split_value: str, firing: int, tries: int) -> str:
     """A firing's run key: `<period start>|<split value>|<firing>|<try>` (decision 7)."""
     return f"{starts_at.isoformat()}|{split_value}|{firing}|{tries}"
@@ -221,7 +254,8 @@ def _fire(tx: Transaction, facts: FlowFacts, key: Key, outcome: Outcome) -> UUID
 
     The flow's row is locked first, so a start by hand at the same time is seen, or sees this one.
 
-    Raises `_PeriodMovedError` when the run's key is taken already.
+    Raises `_PeriodMovedError` when the run's key is taken already, or the flow was switched off or
+    deployed again since its facts were read.
     """
     flow = facts.flow
     starts_at, split_value = key
@@ -233,6 +267,8 @@ def _fire(tx: Transaction, facts: FlowFacts, key: Key, outcome: Outcome) -> UUID
         slice=slice_,
     )
     tx.execute(_LOCK_FLOW, {"id": flow.flow_id})
+    if not _still_as_read(tx, flow):
+        raise _PeriodMovedError
     going = tx.fetch_all(_Going, _GOING, {"flow_id": flow.flow_id, "slice": Jsonb(slice_ or {})})
     run_id = add_run(tx, run)
     if run_id is None:

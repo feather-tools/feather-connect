@@ -340,6 +340,27 @@ def test_a_period_changed_while_checked_is_left_for_the_next_check(
     assert (shop.period().state, shop.runs()) == ("waiting", [])
 
 
+def test_a_flow_switched_off_after_its_facts_were_read_is_not_fired(
+    shop: Shop, check: Callable[[], None], database_url: str, monkeypatch: pytest.MonkeyPatch
+):
+    report_waiting_for_orders(shop)
+    shop.switch_on()
+    shop.read("orders", an_order(1001))
+
+    def read_then_switched_off(tx: Transaction, flow: WaitingFlow, now: datetime) -> FlowFacts:
+        facts = read_facts(tx, flow, now)
+        with psycopg.connect(database_url) as connection:
+            connection.execute("UPDATE fcon.operator_setting SET value = 'off' WHERE entry_id = %s AND setting = 'on'",
+                               (shop.flow_id,))  # fmt: skip
+        return facts
+
+    monkeypatch.setattr(readiness, "read_facts", read_then_switched_off)
+
+    check()
+
+    assert shop.runs() == []
+
+
 def test_a_check_in_a_term_that_has_passed_writes_nothing(shop: Shop, timed_store: Store, term: int, database_url: str):
     report_waiting_for_orders(shop)
     shop.switch_on()
