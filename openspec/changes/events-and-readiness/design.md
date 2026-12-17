@@ -182,7 +182,8 @@ it holds: it gives the period holding its last read, less the look-back, and the
 - **read by change stamp** (`Cursor`): the dataset's last sealed read started at or after the
   period's end plus its look-back (point 11), and it has a slice of that value overlapping the
   period; for a dataset read from a table of slices, every slice of that value whose row is still
-  in the table was read starting at or after the period's end plus its look-back, and a read
+  in the table was read starting at or after the period's end plus its look-back (a row not read
+yet counts as not read), and a read
   task's seal keeps its start on its own slice even when it finds nothing (review round 2);
 - **read whole** (`Full`, or a table of slices): every slice of that value overlapping the
   period has a sealed read that started at or after the period's end, and there is at least one;
@@ -201,7 +202,8 @@ applying, failed or held. Lateness is judged by a read's start time (round 2), s
 own close causes no late firing.
 
 The result is stored per period and split value; a period whose flow is switched off stays
-`waiting`, saying why (round 3). The tick is the "periodic sweep" of point 11; with a tick every
+`waiting`, saying why (round 3), and so does one whose split value is not a row of the flow's
+table of slices (review round 3). The tick is the "periodic sweep" of point 11; with a tick every
 5 s it also stands for "re-checked when a version is sealed or a delivery applied", without a
 second path.
 
@@ -216,7 +218,9 @@ to `fired` at the row version read; a run added with `started_by = 'readiness'` 
 (`insert_engine_work`, `ON CONFLICT DO NOTHING`, convention 13); its plan task added, the flow's row locked first, as a start by hand locks it, then waiting for
 its predecessor when a run of the flow is still going (overlap queues readiness runs, never skips
 them, issue 42 round 1 fix 6). A flow of a table of slices split by its table's field gets the
-run's slice. A process killed before the commit leaves nothing; after it, the next tick finds the
+run's slice. Once the flow is locked, the firing reads the flow again: switched off or at another package
+version, it writes nothing and the next tick decides (review round 3). A process killed before
+the commit leaves nothing; after it, the next tick finds the
 period fired (HC-16).
 
 The dataset's `readiness-interval` is R3.19's "not more often than": a ready period of a flow
