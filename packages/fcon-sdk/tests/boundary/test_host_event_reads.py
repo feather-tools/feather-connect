@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from fcon_sdk.boundary.blocks import CrossingRecord, decode_block
-from fcon_sdk.boundary.event_reads import EventRecord, events_body
+from fcon_sdk.boundary.event_reads import EventRecord, events_body, events_of
 from fcon_sdk.boundary.frames import Frame, ProtocolError, read_frame, write_frame
 from fcon_sdk.boundary.host import serve
 
@@ -125,6 +125,18 @@ class TestAnEventsRead:
 
         assert (block.header["deleted_keys"], block.header["answered"]) == (["2"], ["1", "2"])
 
+    def test_an_events_field_sent_as_null_reaches_the_transforms(self) -> None:
+        spelled, body = events_body([EventRecord("1", {"order_id": 1, "discount": None})])
+
+        assert events_of(spelled, body) == (EventRecord("1", {"order_id": 1, "discount": None}),)  # pyright: ignore[reportArgumentType]  # the frame's JSON
+
+    def test_a_field_another_event_has_stays_missing_from_an_event_without_it(self) -> None:
+        events = [EventRecord("1", {"order_id": 1, "discount": 5}), EventRecord("2", {"order_id": 2})]
+
+        spelled, body = events_body(events)
+
+        assert events_of(spelled, body) == tuple(events)  # pyright: ignore[reportArgumentType]  # the frame's JSON
+
     def test_the_read_ends_done_once_every_event_crossed(self, package: WritePackage) -> None:
         events = [EventRecord(str(key), {"order_id": key, "status": "paid"}) for key in range(250)]
 
@@ -191,6 +203,13 @@ class TestTheProtocol:
     def test_events_spelled_wrong_break_the_protocol(self, package: WritePackage, events: object) -> None:
         with pytest.raises(ProtocolError):
             host(read_task(package(PUSHED), events=events))
+
+    def test_an_events_nulls_spelled_wrong_break_the_protocol(self, package: WritePackage) -> None:
+        header, body = events_read(package(PUSHED), [EventRecord("1", {"order_id": 1, "status": "paid"})])
+        header["events"] = [{"key": "1", "deleted": False, "nulls": "status"}]
+
+        with pytest.raises(ProtocolError, match="nulls"):
+            host((header, body))
 
     def test_a_stop_ends_the_read_with_nothing_more_said(self, package: WritePackage) -> None:
         frames = host(read_task(package(PUSHED), fetch=["1", "2"], fetch_batch_size=1), {"type": "stop"})

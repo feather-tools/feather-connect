@@ -8,6 +8,7 @@ import json
 from datetime import UTC, datetime
 from uuid import UUID
 
+from fcon_sdk.boundary.event_reads import EventRecord, spelled_event
 from fcon_sdk.boundary.frames import BLOCK_CAP, HEADER_CAP
 from fcon_server.events.claims import ClaimedEvent, fitting, in_claim_order
 
@@ -30,6 +31,16 @@ def test_a_claim_hands_over_no_more_keys_than_a_frames_header_holds():
     count = fitting(claimed)
 
     spelled = [{"key": each.key, "deleted": each.is_deleted} for each in claimed[:count]]
+    assert (count < 500, len(json.dumps(spelled)) < HEADER_CAP // 2) == (True, True)
+
+
+def test_a_claim_counts_the_fields_its_events_name_as_null_in_the_frames_header():
+    record = json.dumps({f"field_{number:040d}": None for number in range(100)})
+    claimed = [an_event(number, key=str(number), payload_text=record) for number in range(500)]
+
+    count = fitting(claimed)
+
+    spelled = [spelled_event(EventRecord(each.key, each.payload)) for each in claimed[:count]]
     assert (count < 500, len(json.dumps(spelled)) < HEADER_CAP // 2) == (True, True)
 
 

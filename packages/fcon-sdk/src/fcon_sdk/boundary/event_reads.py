@@ -40,7 +40,8 @@ def events_of(spelled: JsonValue, body: bytes) -> tuple[EventRecord, ...] | None
 
     The records travel in the frame's body as a crossing block, beside their keys, so their
     numbers stay exact decimals (owner, 18-Dec-2026); a field a record lacks, null in the block,
-    is left out again. None when the frame has no events. Raises `ProtocolError` for events
+    is left out again, but for those the event names in `nulls`, which the source sent as null.
+    None when the frame has no events. Raises `ProtocolError` for events
     spelled wrong, or a record the body does not hold.
     """
     if spelled is None:
@@ -52,7 +53,7 @@ def events_of(spelled: JsonValue, body: bytes) -> tuple[EventRecord, ...] | None
 
 
 def _event(spelled: JsonValue, records: Mapping[str, Mapping[str, object]]) -> EventRecord:
-    """One event as the frame spells it, `{"key": ..., "deleted": true or false}`, with its record from the body."""
+    """One event as the frame spells it, `{"key": ..., "deleted": true or false, "nulls": [...]}`, with its record."""
     if not isinstance(spelled, dict) or not isinstance(spelled.get("key"), str):
         raise ProtocolError("an event names its key as a text")
     key = str(spelled["key"])
@@ -60,12 +61,24 @@ def _event(spelled: JsonValue, records: Mapping[str, Mapping[str, object]]) -> E
         return EventRecord(key, None)
     if key not in records:
         raise ProtocolError("the record of an event is not in the frame's body")
-    return EventRecord(key, {name: value for name, value in records[key].items() if value is not None})
+    nulls = spelled.get("nulls", [])
+    if not isinstance(nulls, list):
+        raise ProtocolError("an event's nulls are a list")
+    return EventRecord(key, {name: value for name, value in records[key].items() if value is not None or name in nulls})
+
+
+def spelled_event(event: EventRecord) -> dict[str, object]:
+    """How a `read` frame's header spells an event: its key, whether it was deleted, and its fields sent as null."""
+    spelled: dict[str, object] = {"key": event.key, "deleted": event.record is None}
+    nulls = [name for name, value in (event.record or {}).items() if value is None]
+    if nulls:
+        spelled["nulls"] = nulls
+    return spelled
 
 
 def events_body(events: Sequence[EventRecord]) -> tuple[list[dict[str, object]], bytes]:
     """The `events` field and the body of a `read` frame handing these events over: the supervisor's half of `events_of`."""
-    spelled: list[dict[str, object]] = [{"key": each.key, "deleted": each.record is None} for each in events]
+    spelled = [spelled_event(each) for each in events]
     body = encode_block([CrossingRecord(each.key, each.record) for each in events if each.record is not None])
     return spelled, body
 

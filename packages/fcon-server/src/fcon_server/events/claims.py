@@ -21,7 +21,7 @@ from datetime import datetime, timedelta
 from typing import cast
 from uuid import UUID
 
-from fcon_sdk.boundary.event_reads import EventRecord
+from fcon_sdk.boundary.event_reads import EventRecord, spelled_event
 from fcon_sdk.boundary.frames import BLOCK_CAP, HEADER_CAP
 from fcon_sdk.core.exact_json import read_exact_json
 from fcon_server.engine import ENGINE
@@ -128,11 +128,18 @@ def fitting(claimed: Sequence[ClaimedEvent]) -> int:
     """
     header = body = 0
     for count, each in enumerate(claimed):
-        header += len(json.dumps({"key": each.key, "deleted": each.is_deleted})) + 2
+        header += _header_bytes(each)
         body += len((each.payload_text or "").encode())
         if count and (header > HEADER_SHARE or body > BODY_SHARE):
             return count
     return len(claimed)
+
+
+def _header_bytes(event: ClaimedEvent) -> int:
+    """The bytes a `read` frame's header takes to spell the event, its fields sent as null among them."""
+    may_have_nulls = event.payload_text is not None and "null" in event.payload_text  # else not worth reading
+    record = event.payload if may_have_nulls else {}
+    return len(json.dumps(spelled_event(EventRecord(event.key, None if event.is_deleted else record)))) + 2
 
 
 @dataclass(frozen=True)
