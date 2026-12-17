@@ -605,5 +605,7 @@ def _sealed(tx: Transaction, sealing: _Sealing, version: VersionRow, numbers: tu
         "sealed_at": cast(datetime, tx.stamp()["stamped_at"]),
         "lease_expires_at": None,
         "position": None if sealing.position is None else Jsonb(sealing.position),
+        # when the read started, not when its first record came: late data is judged by it (#37 review C12)
+        "read_started_at": sealing.read_started_at,
     }
     move_state(tx, version, "sealed", values)

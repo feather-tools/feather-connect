@@ -858,3 +858,22 @@ def test_a_slice_sealed_partway_keeps_when_the_read_started_once_the_read_is_sea
     read.seal()
 
     assert slices_read_at(store, tenant, dataset) == [read.started_at, read.started_at]
+
+
+def test_a_sealed_version_keeps_when_its_read_started_not_its_first_record(
+    timed_store: Store, tenant: Context, clock: FixedClock
+):
+    read = start_read(timed_store, tenant, orders())
+    started = clock.at
+    clock.at += timedelta(minutes=5)
+    read.add([an_order(1001)])
+
+    [result] = read.seal()
+
+    with timed_store.transaction(tenant) as tx:
+        row = tx.fetch_one(
+            LastRead,
+            "SELECT read_started_at AS last_read_at FROM fcon.version WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+            {"id": result.version_id},
+        )
+    assert row == LastRead(started)
