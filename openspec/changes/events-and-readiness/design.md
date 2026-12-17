@@ -164,7 +164,8 @@ a dataset it waits for whose `last_read_at` is that recent, and, for a dataset f
 periods holding the time of an event stored that recently), plus every period row not yet fired.
 Each is checked for each split value found in the slices of the datasets it waits for, in any
 period (a new value starts waiting, round 2). Old data read again today is checked again, however
-old its period. A dataset is
+old its period. A slice not cut by time (read by change stamp, unsplit) can't say which periods
+it holds: it gives the period holding its last read, less the look-back, and the one before. A dataset is
 *read through* a period for a split value when:
 
 - **read by change stamp** (`Cursor`): the dataset's last sealed read started at or after the
@@ -213,7 +214,8 @@ after the firing (for a dataset fed by events, an event whose own time, else the
 stored, falls in the period, sealed after the firing) moves to `late`, then as the late dataset's
 `late-data` says: `run-again` fires once more (firing 2, never a third: a period at firing 2
 stays fired), `warn` moves to `warned` with a warning in the log, `ignore` to `ignored`. A lost
-or expired version never takes a period back (round 3).
+or expired version never takes a period back (round 3). Only a version of a slice cut by time, or an event by its own time, is placed in a
+period, so only those make it late. A period put back to ready, or moved to late, fires at the next tick.
 
 ### 8. An operator closes a period, and lists the periods
 
