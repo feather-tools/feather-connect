@@ -94,11 +94,14 @@ claim for every few seconds of events).
 
 The hosted seal task of a slice, in order:
 
-1. **Claim** (its own short transaction): up to `SEAL_AT` waiting events of the slice whose "not
-   before" has passed, or whose claim has expired, ordered by key, sequence, then the order they
-   were stored, `FOR UPDATE SKIP LOCKED` (round 1 fix 4), marked with the task's claim token as
-   the event-claim token and an expiry of the dataset's `fetch-time-limit` plus a minute, by the
-   database's clock. None claimed: the task ends done.
+1. **Claim** (its own short transaction), after the seal has opened its changes-only version of
+   the slice, the slice's read lock, so a second seal of the slice waits: up to `SEAL_AT` waiting
+   events of the slice whose "not before" has passed, or whose claim has expired, no more than
+   fit in one frame of the host protocol, ordered by key, sequence, then the order they were
+   stored, `FOR UPDATE SKIP LOCKED` (round 1 fix 4), marked with the task's claim token as the
+   event-claim token and an expiry of the seal's time limit (or the dataset's `fetch-time-limit`
+   when longer) plus a minute, by the database's clock. None claimed: the read is cleaned up and
+   the task ends done. (Codex review round 1, issue 37.)
 2. **Host** (the read protocol, issue 45): a read is started under the task's id, opening a
    changes-only version of the slice, which is the slice's read lock. The `read` frame carries,
    instead of a position, either the claimed full events' payloads in order (`events`), or the
