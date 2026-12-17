@@ -628,6 +628,19 @@ def test_a_reclaimed_task_takes_back_the_events_its_earlier_attempt_claimed(
     assert ([row.state for row in events(shop)], sealed_records(shop)) == (["done", "done"], [("shipped", False)])
 
 
+def test_a_claim_cut_short_takes_a_keys_events_in_the_order_stored(shop: Shop, monkeypatch: pytest.MonkeyPatch):
+    """Review F3: the numbered event stored second never goes before the unnumbered one stored first."""
+    shop.push("orders", an_order("evt-1", "paid"))
+    shop.push_only("orders", an_order("evt-2", "shipped", sequence=1))
+    task = shop.claimed()
+    monkeypatch.setattr("fcon_server.events.claims.SEAL_AT", 1)
+
+    with shop.store.transaction(shop.tenant) as tx:
+        (taken,) = claim_events(tx, _partition(shop, task), new_id(), timedelta(minutes=5))
+
+    assert taken.sequence is None
+
+
 def test_two_seals_of_a_slice_never_claim_the_same_event(shop: Shop):
     shop.push("orders", an_order("evt-1", "paid"), Event("evt-2", record={"order_id": 1002, "status": "paid"}))
     task = shop.claimed()

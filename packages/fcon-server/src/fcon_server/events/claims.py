@@ -62,14 +62,15 @@ class ClaimedEvent:
 
 
 # Waiting events of the slice whose "not before" has passed and that no live claim holds, in the
-# claim's order (decision 4), locked row by row so two seals never take the same event.
+# claim's order (decision 4), locked row by row so two seals never take the same event. A key's
+# events go in the order stored, so a claim cut short leaves only later-stored ones (review F3).
 _CLAIM = """
     WITH chosen AS (
         SELECT tenant_id, id, created_at FROM fcon.inbox_event
         WHERE tenant_id = %(tenant_id)s AND partition_id = %(partition_id)s AND state = 'waiting'
             AND (not_before IS NULL OR not_before <= statement_timestamp())
             AND (event_claim_token IS NULL OR claim_expires_at < statement_timestamp())
-        ORDER BY key, sequence, created_at, id
+        ORDER BY key, created_at, id
         LIMIT %(seal_at)s
         FOR UPDATE SKIP LOCKED
     )
@@ -87,7 +88,7 @@ _CLAIM = """
 def claim_events(tx: Transaction, partition_id: UUID, token: UUID, expiry: timedelta) -> list[ClaimedEvent]:
     """Claims the slice's events ready to seal, up to `SEAL_AT`, with `token` until `expiry` from the database's clock.
 
-    Gives them in the claim's order: by key, the source's number, then the order stored.
+    Gives them in the claim's order: by key, then the order stored.
     """
     params = {"partition_id": partition_id, "token": token, "expiry": expiry, "seal_at": SEAL_AT}
     claimed = in_claim_order(tx.fetch_all(ClaimedEvent, _CLAIM, params | {"now": tx.now(), "engine": ENGINE}))
@@ -107,13 +108,13 @@ _LET_GO = """
 
 
 def in_claim_order(claimed: Sequence[ClaimedEvent]) -> list[ClaimedEvent]:
-    """The events in the claim's order: by key, the source's number, the time stored, then the id.
+    """The events in the claim's order: by key, the time stored, then the id; never by the source's number.
 
     Events stored by one call share their time; their ids, ordered by time, keep the order stored.
+    So a claim or frame cut short leaves a key only events stored after those taken: the next
+    claim compares them with the mark this one kept, as one claim of them all would (review F3).
     """
-    return sorted(
-        claimed, key=lambda each: (each.key, each.sequence is None, each.sequence or 0, each.created_at, each.id)
-    )
+    return sorted(claimed, key=lambda each: (each.key, each.created_at, each.id))
 
 
 HEADER_SHARE = HEADER_CAP // 2  # bytes of a `read` frame's header its events or keys may take; the rest is the task's

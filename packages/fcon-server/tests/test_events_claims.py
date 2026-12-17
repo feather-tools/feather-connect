@@ -32,6 +32,14 @@ def test_events_stored_together_keep_the_order_stored():
     assert in_claim_order([second, first]) == [first, second]
 
 
+def test_a_keys_events_are_claimed_in_the_order_stored_whatever_their_numbers():
+    """Review F3: a frame's cut then never leaves an earlier-stored event for a later claim."""
+    paid = an_event(1)
+    shipped = an_event(2, sequence=1)
+
+    assert in_claim_order([shipped, paid]) == [paid, shipped]
+
+
 def test_of_a_keys_events_that_cannot_be_compared_the_one_stored_last_counts():
     paid = an_event(1, payload_text='{"status": "paid"}')
     shipped = an_event(2, payload_text='{"status": "shipped"}', sequence=1)
