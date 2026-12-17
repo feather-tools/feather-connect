@@ -189,11 +189,12 @@ class _LastEvent:
 
 @dataclass(frozen=True)
 class _Route:
-    """A route by its full name: its id and the full name of the dataset it carries."""
+    """A route in the code by its full name: its id, the full name of the dataset it carries, and whether it is on."""
 
     id: UUID
     name: str
     dataset: str | None
+    is_on: bool
 
 
 _DATASETS = """
@@ -209,12 +210,17 @@ _DATASETS = """
     WHERE e.tenant_id = %(tenant_id)s AND d.tenant_id = %(tenant_id)s AND e.kind = 'dataset' AND e.name = ANY(%(names)s)
 """
 
+# A route's `on` in force: the operator's, else the code's, else on (`known_settings`).
 _ROUTES = """
-    SELECT e.id, e.name, d.definition ->> 'dataset' AS dataset
+    SELECT e.id, e.name, d.definition ->> 'dataset' AS dataset,
+        coalesce(o.value, d.definition -> 'settings' ->> 'on', 'on') = 'on' AS is_on
     FROM fcon.catalog_entry e
     JOIN fcon.catalog_definition d
         ON d.tenant_id = e.tenant_id AND d.package_version_id = e.package_version_id AND d.entry_id = e.id
-    WHERE e.tenant_id = %(tenant_id)s AND d.tenant_id = %(tenant_id)s AND e.kind = 'route' AND e.name = ANY(%(names)s)
+    LEFT JOIN fcon.operator_setting o
+        ON o.tenant_id = %(tenant_id)s AND o.entry_id = e.id AND o.setting = 'on' AND o.value IS NOT NULL
+    WHERE e.tenant_id = %(tenant_id)s AND d.tenant_id = %(tenant_id)s AND e.kind = 'route' AND e.is_in_code
+        AND e.name = ANY(%(names)s)
 """
 
 # Every slice of the waited datasets, its split value '' when the flow has no split.
@@ -391,12 +397,13 @@ class FlowFacts:
     def _open(self, waited: Waited, slices: list[_Slice]) -> bool:
         """Whether the waited dataset is not yet delivered through its route: a delivery of those slices is open.
 
-        A route not in the catalog, or carrying another dataset, never delivers it: it stays open (review D15).
+        A route not in the code, carrying another dataset, or switched off (it makes no delivery) never
+        delivers it: it stays open (review D15, #37 review C8).
         """
         if waited.route is None:
             return False
         route = self.routes.get(waited.route)
-        if route is None or route.dataset != waited.name:
+        if route is None or route.dataset != waited.name or not route.is_on:
             return True
         return any((route.id, each.id) in self.open_deliveries for each in slices)
 

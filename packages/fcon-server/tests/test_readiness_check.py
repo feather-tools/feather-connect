@@ -527,6 +527,33 @@ def test_a_dataset_named_with_a_route_not_in_the_catalog_waits_naming_it(shop: S
     assert (shop.period().state, shop.period().waiting_for) == ("waiting", [f"{shop.name('orders')} to reach {route}"])
 
 
+def test_a_dataset_named_with_a_switched_off_route_waits_naming_it(shop: Shop, check: Callable[[], None]):
+    route = shop.name("warehouse")
+    shop.record({"datasets": waiting_for(shop.name("orders"), route=route)}, {"orders": ORDERS_READ_WHOLE})
+    shop.switch_on()
+    shop.set("warehouse", "on", "off")
+    shop.read("orders", an_order(1001))  # no delivery made: the route is off
+
+    check()
+
+    assert (shop.period().state, shop.period().waiting_for) == ("waiting", [f"{shop.name('orders')} to reach {route}"])
+
+
+def test_a_dataset_named_with_a_route_no_longer_in_the_code_waits_naming_it(
+    shop: Shop, check: Callable[[], None], database_url: str
+):
+    route = shop.name("warehouse")
+    shop.record({"datasets": waiting_for(shop.name("orders"), route=route)}, {"orders": ORDERS_READ_WHOLE})
+    shop.switch_on()
+    with psycopg.connect(database_url) as connection:
+        connection.execute("UPDATE fcon.catalog_entry SET is_in_code = false WHERE id = %s", (shop.ids["warehouse"],))
+    shop.read("orders", an_order(1001))
+
+    check()
+
+    assert (shop.period().state, shop.period().waiting_for) == ("waiting", [f"{shop.name('orders')} to reach {route}"])
+
+
 def test_a_dataset_named_with_a_route_of_another_dataset_waits_naming_it(shop: Shop, check: Callable[[], None]):
     route, lines = shop.name("warehouse"), shop.name("order-lines")
     datasets = {"orders": ORDERS_READ_WHOLE, "order-lines": ORDERS_READ_WHOLE}
