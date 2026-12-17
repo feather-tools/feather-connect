@@ -3,7 +3,7 @@
 The file is JSON: `package`, `version`, and the lists `flows`, `datasets` and `routes`, each item
 named `<package>.<local name>`. What the code decides is kept in the item as plain data: a
 dataset's source, key, partition fields, change detection and shape; a route's destination,
-write mode and parent. A dataset read from a table of slices lists its rows with their sources
+write mode and parent; what a flow waits for (`ready`). A dataset read from a table of slices lists its rows with their sources
 (`slices`), and its flow lists the rows' slices with their schedules, which the scheduler reads. A source's or destination's own settings are described by its
 `settings_schema` (JSON Schema, a secret by its name only), so the server checks an operator's
 values without importing the code. The code's values of operator settings go under `settings`:
@@ -26,7 +26,7 @@ from typing import cast
 from fcon_sdk.change_detection import Cursor, Events, length_setting
 from fcon_sdk.connectors import Destination, Source, implements
 from fcon_sdk.core.shape import shape_json
-from fcon_sdk.declarations import Dataset, Flow, Route, Slices
+from fcon_sdk.declarations import Dataset, Flow, Ready, Route, Slices
 from fcon_sdk.errors import FlowCodeError
 from fcon_sdk.reading import Declarations
 
@@ -160,8 +160,26 @@ def _route(full: Callable[[str], str], flow: Flow, route: Route) -> Item:
     }
 
 
+def _ready(full: Callable[[str], str], ready: Ready) -> Item:
+    """What a flow waits for, as the catalog keeps it: each dataset and the route it must be delivered through, or None."""
+    return {
+        "datasets": [
+            {"dataset": full(dataset.name), "route": None if route is None else full(route)}
+            for dataset, route in ready.waited_for
+        ],
+        "period": ready.period,
+        "time_zone": ready.time_zone,
+        "split": ready.split,
+        "quiet": None if ready.quiet is None else length_setting(ready.quiet),
+    }
+
+
 def _flow(full: Callable[[str], str], flow: Flow) -> Item:
-    """A flow's catalog item; one over a table lists its rows' slices, each with its own schedule or None."""
+    """A flow's catalog item; one over a table lists its rows' slices, each with its own schedule or None.
+
+    A flow that waits for its datasets has its `ready` item; one that does not has none, so its
+    definitions (and their checksum) are unchanged.
+    """
     item: Item = {
         "name": full(flow.name),
         "dataset": full(flow.dataset.name),
@@ -171,6 +189,8 @@ def _flow(full: Callable[[str], str], flow: Flow) -> Item:
     if flow.table is not None:
         field = flow.table.field
         item["slices"] = [{"values": {field: row.name}, "schedule": row.schedule} for row in flow.table.rows]
+    if flow.when_ready is not None:
+        item["ready"] = _ready(full, flow.when_ready)
     return item
 
 

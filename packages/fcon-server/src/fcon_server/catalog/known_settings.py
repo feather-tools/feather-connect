@@ -217,6 +217,8 @@ SETTINGS: dict[Kind, tuple[Setting, ...]] = {
         # R5.9, as #42 point 5 says: one run for all missed starts, one each (the engine caps it), or none.
         Setting("catch-up", Choice(options=("latest", "each", "none")), "latest"),
         _ALERT_AFTER_FAILURES,
+        # How long a task's log lines are kept (events-and-readiness, decision 9).
+        Setting("keep-logs", _LENGTH_OF_TIME, "30d"),
     ),
     Kind.DATASET: (
         Setting("look-back", _LENGTH_OF_TIME, "0s"),
@@ -233,6 +235,8 @@ SETTINGS: dict[Kind, tuple[Setting, ...]] = {
         Setting("fetch-batch-size", Count(least=1), "100"),
         Setting("fetch-tries", Count(least=1), "6"),
         Setting("fetch-time-limit", _LENGTH_OF_TIME, "30s"),
+        # How long a pushed dataset's events, and the ids taken once, are kept (events-and-readiness, decision 9).
+        Setting("keep-events", _LENGTH_OF_TIME, "7d"),
     ),
     Kind.ROUTE: (
         Setting("on", _SWITCH, "on"),

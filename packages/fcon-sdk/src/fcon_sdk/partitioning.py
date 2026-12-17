@@ -19,8 +19,8 @@ from fcon_sdk.values import is_count
 PUSHED_BUCKETS = 4  # a pushed dataset's buckets by default (#31 round 1, "fewer event versions")
 
 
-def _checked_zone(where: str, time_zone: str) -> str:
-    """The time zone's name, when the time zone database has it."""
+def checked_zone(where: str, time_zone: str) -> str:
+    """The time zone's name, when the time zone database has it; refused with `FlowCodeError` naming `where` otherwise."""
     try:
         ZoneInfo(time_zone)
     except ZoneInfoNotFoundError, ValueError:
@@ -41,7 +41,7 @@ class ByDay:
     time_zone: str = "UTC"
 
     def __post_init__(self) -> None:
-        _checked_zone(f"ByDay({self.field!r})", self.time_zone)
+        checked_zone(f"ByDay({self.field!r})", self.time_zone)
 
     def scheme_field(self) -> Field:
         """The shared core's field for it."""
@@ -56,7 +56,7 @@ class ByMonth:
     time_zone: str = "UTC"
 
     def __post_init__(self) -> None:
-        _checked_zone(f"ByMonth({self.field!r})", self.time_zone)
+        checked_zone(f"ByMonth({self.field!r})", self.time_zone)
 
     def scheme_field(self) -> Field:
         """The shared core's field for it."""

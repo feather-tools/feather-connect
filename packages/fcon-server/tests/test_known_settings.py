@@ -35,6 +35,7 @@ def test_a_datasets_settings_are_listed_in_order():
         "fetch-batch-size",
         "fetch-tries",
         "fetch-time-limit",
+        "keep-events",
     ]
 
 
@@ -50,6 +51,7 @@ def test_a_flows_settings_are_listed_in_order():
         "overlap",
         "catch-up",
         "alert-after-failures",
+        "keep-logs",
     ]
 
 
@@ -80,6 +82,8 @@ def test_a_routes_settings_are_listed_in_order():
         (Kind.FLOW, "schedule", "none"),
         (Kind.FLOW, "time-zone", "UTC"),
         (Kind.DATASET, "keep-versions", "400d"),
+        (Kind.DATASET, "keep-events", "7d"),
+        (Kind.FLOW, "keep-logs", "30d"),
     ],
 )
 def test_a_setting_has_the_products_default(kind: Kind, setting: str, default: str):
