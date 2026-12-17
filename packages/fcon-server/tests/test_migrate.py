@@ -377,3 +377,41 @@ def test_an_upgrade_makes_the_inbox_days_beside_the_record_blocks(empty_database
     days = [name for (name,) in query(empty_database_url, INBOX_DAYS)]
 
     assert (len(days), days[0], days[-1]) == (91, "inbox_event_20261121", "inbox_event_20270219")
+
+
+A_BLOCK = """
+    WITH part AS (
+        INSERT INTO fcon.partition (tenant_id, id, dataset_id, "values", values_key, created_at, created_by,
+            updated_at, updated_by, row_version)
+        VALUES ('default', gen_random_uuid(), gen_random_uuid(), '{}', '{}', %(at)s, 'system:test', %(at)s,
+            'system:test', 1)
+        RETURNING id
+    ), made AS (
+        INSERT INTO fcon.version (tenant_id, id, dataset_id, partition_id, read_id, kind, state, read_started_at,
+            created_at, created_by, updated_at, updated_by, row_version)
+        SELECT 'default', gen_random_uuid(), gen_random_uuid(), part.id, gen_random_uuid(), 'complete', 'open', %(at)s,
+            %(at)s, 'system:test', %(at)s, 'system:test', 1 FROM part
+        RETURNING id
+    )
+    INSERT INTO fcon.record_block (tenant_id, id, created_at, created_by, version_id, number, kind, row_count, data)
+    SELECT 'default', gen_random_uuid(), %(at)s, 'system:test', made.id, 0, 'records', 0, '\\x00' FROM made
+"""
+
+
+def test_an_upgrade_drops_the_empty_days_before_the_clocks_day(empty_database_url: str, folder: Path):
+    """Retention empties a day it no longer needs; the owner's upgrade drops it (ADR 0039)."""
+    upgrade(empty_database_url, FixedClock(NOW), directory=folder)
+
+    upgrade(empty_database_url, FixedClock(NOW + timedelta(days=2)), directory=folder)
+
+    assert query(empty_database_url, RECORD_DAYS)[0] == ("record_block_20261123",)
+
+
+def test_an_upgrade_keeps_a_day_before_the_clocks_day_that_holds_rows(empty_database_url: str, folder: Path):
+    upgrade(empty_database_url, FixedClock(NOW), directory=folder)
+    with psycopg.connect(empty_database_url) as connection:
+        connection.execute(A_BLOCK, {"at": NOW})
+
+    upgrade(empty_database_url, FixedClock(NOW + timedelta(days=2)), directory=folder)
+
+    assert query(empty_database_url, RECORD_DAYS)[:2] == [("record_block_20261121",), ("record_block_20261123",)]

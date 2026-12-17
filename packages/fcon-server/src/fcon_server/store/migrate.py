@@ -13,7 +13,8 @@ command line words them.
   statement, since Postgres runs several sent together in one transaction.
 - Then the audit log's months, through 24 ahead of the clock's (UTC), and
   the days of each table split by day (record blocks, delivery answers, the
-  inbox), through 90 ahead of the clock's (UTC; ADR 0023).
+  inbox), through 90 ahead of the clock's (UTC; ADR 0023), and the empty days before the clock's
+  day dropped: retention empties a day it no longer needs, the owner drops it (ADR 0039).
 - Then the rights (design point 17): an app user other than the owner reads
   and writes every `fcon` table, only reads and adds to `fcon.audit` and its
   months, and empties the days of the tables split by day, never a whole
@@ -43,6 +44,13 @@ DAILY_TABLES = ("record_block", "delivery_answer", "inbox_event")
 _NOISE = re.compile(r"""'(?:[^']|'')*'|"(?:[^"]|"")*"|--[^\n]*|/\*.*?\*/|\$(\w*)\$.*?\$\1\$""", re.DOTALL)
 LOCK_KEY = 0x66636F6E_6462  # "fcondb": the one upgrade at a time
 _OPTIONS = "-c TimeZone=UTC -c application_name=fcon-migration"
+# The days of a table split by day (`parent`, its full name), each named `<table>_YYYYMMDD`, oldest first.
+DAYS_OF = """
+    SELECT child.relname AS name FROM pg_catalog.pg_inherits AS link
+    JOIN pg_catalog.pg_class AS child ON child.oid = link.inhrelid
+    WHERE link.inhparent = %(parent)s::regclass
+    ORDER BY child.relname
+"""
 
 type Connection = psycopg.Connection[tuple[object, ...]]
 
@@ -232,6 +240,23 @@ def _make_days(connection: Connection, now: datetime) -> None:
             )
 
 
+def day_of(table: str, partition: str) -> date:
+    """The day the partition `partition` of the table `table` split by day holds, read from its name `<table>_YYYYMMDD`."""
+    return datetime.strptime(partition.removeprefix(f"{table}_"), "%Y%m%d").replace(tzinfo=UTC).date()
+
+
+def _drop_empty_past_days(connection: Connection, now: datetime) -> None:
+    """Drops each day before the clock's (UTC) of each table split by day that holds no row: retention emptied it."""
+    today = now.astimezone(UTC).date()
+    for table in DAILY_TABLES:
+        for (name,) in connection.execute(DAYS_OF, {"parent": f"fcon.{table}"}).fetchall():
+            day = sql.Identifier("fcon", str(name))
+            if day_of(table, str(name)) >= today:
+                continue
+            if connection.execute(sql.SQL("SELECT EXISTS (SELECT FROM {})").format(day)).fetchone() == (False,):
+                connection.execute(sql.SQL("DROP TABLE {}").format(day))
+
+
 def _grant(connection: Connection, app_user: str) -> None:
     """Gives `app_user` the app's rights, unless it is the owner this connection signs in as.
 
@@ -294,6 +319,7 @@ def upgrade(
             _apply(connection, migration, clock.now())
         _make_audit_months(connection, clock.now())
         _make_days(connection, clock.now())
+        _drop_empty_past_days(connection, clock.now())
         if app_user is not None:
             _grant(connection, app_user)
     return UpgradeResult(applied=tuple(migration.name for migration in waiting))

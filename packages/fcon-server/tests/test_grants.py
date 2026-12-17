@@ -110,3 +110,8 @@ def test_the_app_user_empties_a_day_of_a_table_split_by_day(granted: Connection,
 def test_the_app_user_cannot_empty_a_whole_table(granted: Connection, table: str):
     with pytest.raises(errors.InsufficientPrivilege, match=f"permission denied for table {table}"):
         granted.execute(sql.SQL("TRUNCATE {}").format(sql.Identifier("fcon", table)))
+
+
+def test_the_app_user_cannot_empty_an_audit_month(granted: Connection):
+    with pytest.raises(errors.InsufficientPrivilege, match="permission denied for table audit_2026_11"):
+        granted.execute("TRUNCATE fcon.audit_2026_11")

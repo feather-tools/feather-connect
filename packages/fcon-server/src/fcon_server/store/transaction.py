@@ -14,6 +14,9 @@ The transaction carries the context's tenant and actor.
   who-and-when columns and the row version, and write its audit record in the
   same transaction. `tx.insert_if_absent` is `tx.insert` for what must happen
   once; `tx.refuse` records a change refused for a rule, and writes nothing else.
+- `tx.for_tenant` is the same transaction scoped to another tenant, for work across
+  tenants that commits as one; `tx.empty_day` empties one day of a table split by day
+  (retention, ADR 0039).
 - `tx.insert_engine_work` is `tx.insert_if_absent` without the audit record, for
   the engine's own creation of runs, tasks and readiness periods only (ADR 0030).
 - For set-based bulk writes (ADR 0022), which write no audit record per row:
@@ -33,8 +36,8 @@ import re
 import time
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, replace
+from datetime import date, datetime
 from typing import Any, LiteralString, Protocol
 
 import psycopg
@@ -55,6 +58,7 @@ from fcon_server.store.errors import (
     UnscopedQueryError,
 )
 from fcon_server.store.ids import NewId
+from fcon_server.store.migrate import DAILY_TABLES
 from fcon_server.store.tables import ENGINE_WORK, Table
 
 logger = logging.getLogger("fcon.store")
@@ -209,6 +213,28 @@ class Transaction:
         cursor = self._connection.cursor(row_factory=class_row(row))
         self._run(cursor, query, {**(params or {})})
         return cursor.fetchall()
+
+    def for_tenant(self, tenant_id: str) -> Transaction:
+        """This same transaction, its statements scoped to the tenant `tenant_id`, with the context's actor.
+
+        For work across tenants that must commit as one, the tenant coming from a row a statement
+        of `across_tenants` found: retention expires the versions of every tenant with blocks in a
+        day, then empties the day, in one transaction (ADR 0039).
+        """
+        return Transaction(
+            self._connection, replace(self._context, tenant_id=tenant_id), self._clock, self._new_id, self._slow
+        )
+
+    def empty_day(self, table: str, day: date) -> None:
+        """Empties one day of a table split by day (`TRUNCATE`), every tenant's rows of that day.
+
+        Retention's one statement on a day (ADR 0039); raises `ValueError` for a table not split
+        by day. A day still in use waits for the transaction's `lock_timeout`.
+        """
+        if table not in DAILY_TABLES:
+            raise ValueError(f"only a day of a table split by day is emptied, not one of {table}")
+        query = sql.SQL("TRUNCATE {}").format(sql.Identifier("fcon", f"{table}_{day:%Y%m%d}"))
+        self._run(self._connection.cursor(), query, {})
 
     def stamp(self) -> Row:
         """The who-and-when values for a set-based write: `stamped_at` from the clock, `stamped_by` the actor."""
