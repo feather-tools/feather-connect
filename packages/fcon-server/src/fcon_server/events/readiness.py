@@ -72,10 +72,14 @@ def check_readiness(
 
 
 def _check_flow(store: Store, context: Context, term: int, flow: WaitingFlow) -> None:
-    """Checks each period of one flow, oldest first, each written in a transaction of its own."""
+    """Checks each period of one flow, each written in a transaction of its own.
+
+    Oldest first, but a period trying again after a failed run comes after those that have not,
+    so one whose run keeps failing never holds the others back by the interval (#37 adversarial A6).
+    """
     with store.transaction(context) as tx:
         facts = read_facts(tx, flow, tx.now())
-    for key in facts.periods_to_check():
+    for key in sorted(facts.periods_to_check(), key=lambda key: _tries(facts.rows.get(key)) > 0):
         row = facts.rows.get(key)
         outcome = decide(_standing(row), _check(facts, key, row))
         if row is not None and _unchanged(row, outcome):
@@ -89,6 +93,11 @@ def _check_flow(store: Store, context: Context, term: int, flow: WaitingFlow) ->
             continue
         if outcome.fires:
             facts.last_fired_at = facts.now
+
+
+def _tries(row: PeriodRow | None) -> int:
+    """How many times the period fired again after a failed or cancelled run: none for a new one."""
+    return 0 if row is None else row.tries
 
 
 def _named(key: Key) -> str:

@@ -412,6 +412,29 @@ def test_a_period_whose_run_failed_fires_again_with_a_new_try(shop: Shop, check:
     assert [run.start_key for run in shop.runs()] == [f"{DAY.isoformat()}||1|0", f"{DAY.isoformat()}||1|1"]
 
 
+def test_a_period_never_fired_takes_its_turn_before_one_whose_run_failed(
+    shop: Shop, check: Callable[[], None], clock: FixedClock
+):
+    """A period whose run keeps failing never holds the others back for ever (adversarial A6)."""
+    report_waiting_for_orders(shop)
+    shop.switch_on()
+    shop.set("orders", "readiness-interval", "1h")
+    shop.read("orders", an_order(1001, DAY - timedelta(days=1)), an_order(1002))
+    check()
+    [first] = shop.runs()
+    with shop.store.transaction(shop.tenant) as tx:
+        tx.execute(
+            "UPDATE fcon.run SET state = 'failed' WHERE tenant_id = %(tenant_id)s AND id = %(id)s", {"id": first.id}
+        )
+    check()  # the failed period is ready again, both held by the interval
+    clock.at += timedelta(hours=1)
+
+    check()
+
+    before = (DAY - timedelta(days=1)).isoformat()
+    assert [run.start_key for run in shop.runs()] == [f"{before}||1|0", f"{DAY.isoformat()}||1|0"]
+
+
 def test_a_firing_queues_behind_a_run_of_the_flow_still_going(shop: Shop, check: Callable[[], None]):
     report_waiting_for_orders(shop)
     shop.switch_on()
