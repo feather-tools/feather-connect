@@ -2,8 +2,9 @@
 
 Each step holds the leadership (`fcon_server.engine.leader`): a follower tries to take over, a
 leader ticks (`fcon_server.engine.scheduler`), checks readiness (`fcon_server.events.readiness`)
-and, every 30 seconds, runs the sweeper's three jobs (#43). A leader whose term has passed steps
-down and follows again. The tick, the readiness check and each job fail alone: an error is logged and the loop goes on; the tick already logs and skips an entry
+and, every 30 seconds, runs the sweeper's jobs (#43): reclaiming expired leases, catching missed
+wakes, closing ended day runs, and adding the seal tasks missing for pushed slices whose events
+wait (events-and-readiness, task 3.5). A leader whose term has passed steps down and follows again. The tick, the readiness check and each job fail alone: an error is logged and the loop goes on; the tick already logs and skips an entry
 that fails. A stopping loop's tick stops between entries.
 """
 
