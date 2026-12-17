@@ -303,6 +303,7 @@ class FlowFacts:
     """What the hub recorded for one flow's check: its waited datasets, their slices, events and deliveries.
 
     `ids` maps each waited dataset's full name to its id (none for a name not in the catalog);
+    `unread_rows` each dataset read from a table's field and its rows with no slice yet;
     `rows` holds the flow's period rows by start and split value.
     """
 
@@ -316,6 +317,7 @@ class FlowFacts:
     open_deliveries: set[tuple[UUID, UUID]]
     events: dict[tuple[UUID, datetime, str], _Events]
     last_events: dict[UUID, datetime]
+    unread_rows: dict[UUID, tuple[str, list[str]]] = field(default_factory=dict[UUID, tuple[str, list[str]]])
     rows: dict[Key, PeriodRow] = field(default_factory=dict[Key, PeriodRow])
     last_fired_at: datetime | None = None
 
@@ -378,7 +380,8 @@ class FlowFacts:
         return Seen(
             slices=tuple(
                 SliceSeen(each.split_value, each.starts_at, each.ends_at, each.last_read_at) for each in slices
-            ),
+            )
+            + self._never_read(dataset_id, split_value),
             dataset_last_read_at=self.progress.get(dataset_id),
             events=self._events_seen(dataset_id, key),
             deliveries_open=self._open(waited, slices),
@@ -390,6 +393,18 @@ class FlowFacts:
                 ),
                 default=None,
             ),
+        )
+
+    def _never_read(self, dataset_id: UUID, split_value: str) -> tuple[SliceSeen, ...]:
+        """The dataset's table rows with no slice yet, as slices never read: those of the split value (#37 review F5).
+
+        A row of a table split by another field than the flow's may hold any split value, so it counts for each.
+        """
+        row_field, names = self.unread_rows.get(dataset_id, ("", []))
+        return tuple(
+            SliceSeen(split_value, None, None, None)
+            for name in names
+            if row_field != self.flow.split or name == split_value
         )
 
     def _events_seen(self, dataset_id: UUID, key: Key) -> EventsSeen:
@@ -466,6 +481,12 @@ def read_facts(tx: Transaction, flow: WaitingFlow, now: datetime) -> FlowFacts:
     open_deliveries = {
         (each.route_id, each.partition_id) for each in tx.fetch_all(_Open, _OPEN_DELIVERIES, {"routes": route_ids})
     }
+    read_rows = {(each.dataset_id, str(each.values.get(by_id[each.dataset_id].row_field or ""))) for each in slices}
+    unread_rows = {
+        each.id: (each.row_field, [name for name in each.row_names if (each.id, name) not in read_rows])
+        for each in datasets.values()
+        if each.row_field is not None
+    }
     facts = FlowFacts(
         flow=flow,
         now=now,
@@ -477,6 +498,7 @@ def read_facts(tx: Transaction, flow: WaitingFlow, now: datetime) -> FlowFacts:
         open_deliveries=open_deliveries,
         events=events,
         last_events=last_events,
+        unread_rows=unread_rows,
     )
     starts = sorted({start for start, _ in facts.periods_to_check()})
     rows = tx.fetch_all(PeriodRow, _PERIODS, {"flow_id": flow.flow_id, "starts": starts})

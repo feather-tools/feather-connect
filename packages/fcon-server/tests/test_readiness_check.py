@@ -656,6 +656,23 @@ def test_a_row_taken_out_of_a_table_read_by_change_stamp_is_no_longer_waited_for
     assert shop.period(DAY).state == "fired"
 
 
+def test_a_row_of_a_table_never_read_yet_is_waited_for(shop: Shop, check: Callable[[], None]):
+    table = {"field": "shop", "rows": [{"name": "12", "source": None}, {"name": "13", "source": None}]}
+    by_row = {
+        "key": "order_id",
+        "change": {"kind": "cursor"},
+        "settings": {"readiness-interval": "0s"},
+        "slices": table,
+    }
+    shop.record({"datasets": waiting_for(shop.name("orders"))}, {"orders": by_row})
+    shop.switch_on()
+    shop.read("orders", an_order(1002, shop=12), scheme=Scheme((Field("shop", "value", "shop"),)))  # shop 13 not yet
+
+    check()
+
+    assert shop.period(DAY).waiting_for == [shop.name("orders")]
+
+
 def test_a_dataset_not_in_the_catalog_is_waited_for_by_its_name(shop: Shop, check: Callable[[], None]):
     report_waiting_for_orders(shop)
     with shop.store.transaction(shop.tenant) as tx:
