@@ -40,7 +40,7 @@ from fcon_server.worker.reads import RunningTask
 
 pytestmark = [pytest.mark.database, pytest.mark.usefixtures("empty_queue")]
 
-SEAL_TIME_LIMIT_S = 60.0
+SEAL_TIME_LIMIT_S = 600.0
 TEN = datetime(2026, 10, 18, 10, 0, tzinfo=UTC)
 TEN_FIVE = datetime(2026, 10, 18, 10, 5, tzinfo=UTC)
 
@@ -610,6 +610,34 @@ def test_events_beyond_what_one_frame_carries_are_left_for_the_next_seal(shop: S
     assert (len(taken) < 300, claimed_events(shop).count(True)) == (True, len(taken))
 
 
+@dataclass(frozen=True)
+class Expiry:
+    expires_in: timedelta
+
+
+def test_a_seals_claim_on_its_events_lasts_as_long_as_the_seal_may(shop: Shop, monkeypatch: pytest.MonkeyPatch):
+    shop.push("orders", an_order("evt-1", "paid"))
+    hosted = session.run_read
+    seen: list[timedelta] = []
+
+    def watched(*args: object) -> ReadEnding:
+        with shop.store.transaction(shop.tenant) as tx:
+            found = tx.fetch_one(
+                Expiry,
+                "SELECT claim_expires_at - statement_timestamp() AS expires_in FROM fcon.inbox_event"
+                " WHERE tenant_id = %(tenant_id)s",
+            )
+        assert found is not None
+        seen.append(found.expires_in)
+        return hosted(*args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr("fcon_server.hosting.session.run_read", watched)
+
+    shop.sealed()
+
+    assert seen[0] > timedelta(seconds=SEAL_TIME_LIMIT_S)
+
+
 def test_another_tenants_seal_never_claims_a_tenants_events(shop: Shop, new_tenant: Callable[[], Context]):
     shop.push("orders", an_order("evt-1", "paid"))
     task = shop.claimed()
@@ -632,6 +660,15 @@ def test_no_log_line_holds_a_key_or_a_record(shop: Shop, caplog: pytest.LogCaptu
         True,
         True,
     )
+
+
+def test_a_seals_log_line_names_its_tenant(shop: Shop, caplog: pytest.LogCaptureFixture):
+    caplog.set_level(logging.INFO, logger="fcon.worker")
+
+    shop.push_and_seal("orders", an_order("evt-1", "paid"))
+
+    [line] = [record.getMessage() for record in caplog.records if record.getMessage().startswith("event seal task")]
+    assert f"tenant {shop.tenant.tenant_id}" in line
 
 
 def test_a_seal_leaving_no_event_waiting_adds_no_seal_task(shop: Shop):

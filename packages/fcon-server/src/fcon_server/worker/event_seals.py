@@ -7,7 +7,8 @@ The seal task of a pushed slice seals its waiting events, in order:
    once: the slice's read lock, so a second seal of the slice waits (tried again, no failure)
    until this one ends, and a key's events are never sealed out of order;
 3. the slice's events are claimed row by row (`fcon_server.events.claims`), with the task's claim
-   token and an expiry of the dataset's `fetch-time-limit` plus a minute; none claimed, the read
+   token and an expiry of the seal's time limit (at least the dataset's `fetch-time-limit`) plus
+   a minute; none claimed, the read
    is cleaned up and the task ends done; the host is handed the full events' records (each
    key's newest, unless older than the one kept) or the keys to fetch; its blocks are written
    fenced by the task's token, as any read's (`hosting.session.run_read`);
@@ -18,8 +19,8 @@ The seal task of a pushed slice seals its waiting events, in order:
 
 A read that does not end done is cleaned up and its events given back, in the transaction that
 ends the attempt as a read task's would (`reads.end_attempt`), so a seal that fails for good never
-holds its slice; and each seal first cleans up a read another seal task of its slice left open. Log lines name counts, the task
-and the dataset, never a key or a record.
+holds its slice; and each seal first cleans up a read another seal task of its slice left open.
+Log lines name counts, the task, its tenant and the dataset, never a key or a record.
 """
 
 import logging
@@ -68,7 +69,7 @@ from fcon_server.worker.supervised import limit_time
 
 log = logging.getLogger("fcon.worker")
 
-CLAIM_MARGIN = timedelta(minutes=1)  # an event's claim outlives the fetch's time limit by this much (decision 4)
+CLAIM_MARGIN = timedelta(minutes=1)  # an event's claim outlives the seal's time limit by this much (decision 4)
 
 
 @dataclass(frozen=True)
@@ -124,14 +125,20 @@ class _Claim:
     settings: FetchSettings
 
 
-def _claimed(store: Store, context: Context, task: RunningTask, partition: PartitionDefinition) -> _Claim:
-    """Claims the slice's events, fenced by the task's lease, and decides what goes to the host."""
+def _claimed(
+    store: Store, context: Context, task: RunningTask, partition: PartitionDefinition, seal: timedelta
+) -> _Claim:
+    """Claims the slice's events, fenced by the task's lease, and decides what goes to the host.
+
+    The claim lasts as long as the seal may run, `seal` being its time limit, and at least the
+    dataset's fetch time limit, plus `CLAIM_MARGIN`: no other seal takes the events meanwhile.
+    """
     claimed = task.claimed
     with store.transaction(context) as tx:
         renew(tx, claimed, task.settings)
         settings = fetch_settings(tx, partition.dataset_id)
-        token = claimed.claim_token
-        events = claim_events(tx, _partition_id(claimed.partition_id), token, settings.time_limit + CLAIM_MARGIN)
+        expiry = max(seal, settings.time_limit) + CLAIM_MARGIN
+        events = claim_events(tx, _partition_id(claimed.partition_id), claimed.claim_token, expiry)
         full = [each.key for each in events if each.kind == "full"]
         kept = kept_marks(tx, partition.dataset_id, full)
     return _Claim(events, chosen(events, kept), settings)
@@ -185,7 +192,9 @@ def run_event_seal(  # noqa: PLR0913  # a hosted task's own arguments, and the s
     claimed = task.claimed
     partition = partition_of_task(store, context, claimed)
     if not fenced_clean_up(store, context, task, claimed.id):  # an earlier attempt's read, left by a crash
-        log.warning("task %s: given up, its lease is lost; nothing more written", claimed.id)
+        log.warning(
+            "task %s of tenant %s: given up, its lease is lost; nothing more written", claimed.id, claimed.tenant_id
+        )
         return
     _clean_up_orphans(store, context, _partition_id(claimed.partition_id))
     dataset = dataset_of(partition.dataset_id, partition.definition, partition.package_version_id)
@@ -196,7 +205,7 @@ def run_event_seal(  # noqa: PLR0913  # a hosted task's own arguments, and the s
         with store.transaction(context) as tx:
             retry(tx, claimed, task.settings, PassingError(str(err), spends_try=False))
         return
-    claim = _claimed(store, context, task, partition)
+    claim = _claimed(store, context, task, partition, timedelta(seconds=seal_time_limit_s))
     if not claim.events:
         _end_without_events(store, context, task, partition)
         return
@@ -236,7 +245,11 @@ def _end_unsealed(store: Store, context: Context, task: RunningTask, ending: Rea
     """
     claimed = task.claimed
     if is_given_up(task, ending):
-        log.warning("task %s: given up, nothing more written; the sweeper returns it", claimed.id)
+        log.warning(
+            "task %s of tenant %s: given up, nothing more written; the sweeper returns it",
+            claimed.id,
+            claimed.tenant_id,
+        )
         return
     try:
         with store.transaction(context) as tx:
@@ -247,7 +260,9 @@ def _end_unsealed(store: Store, context: Context, task: RunningTask, ending: Rea
             end_attempt(tx, task, ending)
             _next_task(tx, dataset_name, partition_id)
     except LeaseLostError:
-        log.warning("task %s: given up, its lease is lost; nothing more written", claimed.id)
+        log.warning(
+            "task %s of tenant %s: given up, its lease is lost; nothing more written", claimed.id, claimed.tenant_id
+        )
 
 
 @dataclass(frozen=True)
@@ -277,7 +292,12 @@ def _clean_up_orphans(store: Store, context: Context, partition_id: UUID) -> Non
             clean_up_in(tx, orphan.read_id)
             release_events(tx, partition_id, orphan.claim_token)
     for orphan in found:
-        log.info("seal task %s, which no longer runs, held slice %s open: cleaned up", orphan.read_id, partition_id)
+        log.info(
+            "seal task %s of tenant %s, which no longer runs, held slice %s open: cleaned up",
+            orphan.read_id,
+            context.tenant_id,
+            partition_id,
+        )
 
 
 def _seal(
@@ -310,9 +330,10 @@ def _seal(
         finish(tx, claimed)
         _next_task(tx, partition.dataset_name, partition_id)
     log.info(
-        "event seal task %s of dataset %s: %d events claimed, %d done, %d older than the one kept, "
+        "event seal task %s of tenant %s, dataset %s: %d events claimed, %d done, %d older than the one kept, "
         "%d waiting again, %d set aside",
         claimed.id,
+        claimed.tenant_id,
         partition.dataset_id,
         len(claim.events),
         marked.done,
