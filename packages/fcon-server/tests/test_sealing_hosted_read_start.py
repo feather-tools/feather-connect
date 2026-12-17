@@ -126,3 +126,22 @@ def test_a_hosted_read_that_found_nothing_keeps_when_its_attempt_started_on_its_
     with timed_store.transaction(tenant) as tx:
         found = tx.fetch_all(LastRead, _SLICE, {"id": dataset_id})
     assert found == [LastRead(claimed_at)]
+
+
+def test_a_hosted_read_that_found_nothing_never_moves_its_slices_last_read_back(
+    timed_store: Store, tenant: Context, package: str
+):
+    # A later read of the slice sealed first; this read started before it (adversarial A17).
+    dataset_id, claimed_at = read_then_sealed(timed_store, tenant, package)
+    later = claimed_at + timedelta(days=1)
+    with timed_store.transaction(tenant) as tx:
+        tx.execute(
+            "UPDATE fcon.partition SET last_read_at = %(at)s WHERE tenant_id = %(tenant_id)s AND dataset_id = %(id)s",
+            {"at": later, "id": dataset_id},
+        )
+
+    read_then_sealed(timed_store, tenant, package)
+
+    with timed_store.transaction(tenant) as tx:
+        found = tx.fetch_all(LastRead, _SLICE, {"id": dataset_id})
+    assert found == [LastRead(later)]

@@ -500,10 +500,11 @@ def _has_changes(counts: Counts) -> bool:
 
 @dataclass(frozen=True)
 class _Counter:
-    """A partition's version counter, read under its row lock."""
+    """A partition's version counter and last read, read under its row lock."""
 
     id: UUID
     last_version_number: int
+    last_read_at: datetime | None
     row_version: int
 
 
@@ -511,7 +512,7 @@ class _Counter:
 # the counter is no key, so a route start adding a delivery of the slice (its foreign key takes a
 # key-share lock) never waits for a seal that waits for the start's progress row (a deadlock).
 _COUNTERS = """
-    SELECT id, last_version_number, row_version FROM fcon.partition
+    SELECT id, last_version_number, last_read_at, row_version FROM fcon.partition
     WHERE tenant_id = %(tenant_id)s AND id = ANY(%(ids)s) ORDER BY id FOR NO KEY UPDATE
 """
 
@@ -531,7 +532,7 @@ def _number(tx: Transaction, sealing: _Sealing) -> None:
     of_versions = {version.partition_id: version for version in sealing.versions}
     ids = list(of_versions.keys() | set(sealing.slices_read if sealing.read_through else ()))
     for partition in tx.fetch_all(_Counter, _COUNTERS, {"ids": ids}):
-        values: dict[str, object] = {"last_read_at": sealing.read_started_at} if sealing.read_through else {}
+        values = _slice_read_at(partition, sealing.read_started_at) if sealing.read_through else {}
         version = of_versions.get(partition.id)
         if version is not None and version.id not in unchanged:
             number = partition.last_version_number + 1
@@ -542,9 +543,17 @@ def _number(tx: Transaction, sealing: _Sealing) -> None:
 
 
 def _note_slices(tx: Transaction, partition_ids: Sequence[UUID], read_started_at: datetime) -> None:
-    """Keeps when a read that had no version left to seal started on the slices it read, locked in id order."""
+    """Keeps when a read that had no version left to seal started on the slices it read, locked in id order; it never moves back."""
     for partition in tx.fetch_all(_Counter, _COUNTERS, {"ids": list(partition_ids)}):
-        tx.update(PARTITION, {"id": partition.id}, {"last_read_at": read_started_at}, partition.row_version)
+        if values := _slice_read_at(partition, read_started_at):
+            tx.update(PARTITION, {"id": partition.id}, values, partition.row_version)
+
+
+def _slice_read_at(partition: _Counter, read_started_at: datetime) -> dict[str, object]:
+    """The slice's new last read: the read's start, unless a read that started later was sealed first (#37 A17)."""
+    if partition.last_read_at is None or partition.last_read_at < read_started_at:
+        return {"last_read_at": read_started_at}
+    return {}
 
 
 _PROGRESS = """

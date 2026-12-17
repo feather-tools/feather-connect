@@ -789,6 +789,17 @@ def test_a_read_that_started_earlier_never_moves_the_datasets_last_read_back(sto
     assert progress_read_at(store, tenant, dataset) == later
 
 
+def test_a_read_that_started_earlier_never_moves_a_slices_last_read_back(store: Store, tenant: Context):
+    # The earlier read sealed its first day partway; a later read of that day sealed before it (adversarial A17).
+    dataset = orders()
+    earlier = a_read_sealed_partway(store, tenant, dataset)
+    later = a_read_started_at(store, tenant, dataset, [an_order(1001)])
+
+    earlier.seal()
+
+    assert slices_read_at(store, tenant, dataset) == [later, earlier.started_at]
+
+
 @pytest.fixture
 def clock() -> FixedClock:
     # Tomorrow (UTC): the audit log's partitions are made ahead from today.
