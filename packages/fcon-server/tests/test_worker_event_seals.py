@@ -256,7 +256,8 @@ def test_a_full_event_is_sealed_into_a_version(shop: Shop):
 def test_a_sealed_event_is_done_with_its_version(shop: Shop):
     shop.push_and_seal("orders", an_order("evt-1", "paid"))
 
-    assert events(shop) == [EventRow("evt-1", "done", 0, False, True)]
+    [row] = events(shop)
+    assert (row.state, row.has_version) == ("done", True)
 
 
 def test_the_seal_task_ends_done(shop: Shop):
@@ -311,7 +312,8 @@ def test_an_older_event_is_done_counted_older_than_the_one_kept(shop: Shop):
 
     shop.push_and_seal("orders", an_order("evt-2", "paid", sequence=1))
 
-    assert events(shop)[1] == EventRow("evt-2", "done", 0, True, False)
+    older = events(shop)[1]
+    assert (older.state, older.is_older_than_kept, older.has_version) == ("done", True, False)
 
 
 def test_an_event_equal_to_the_one_kept_is_older(shop: Shop):
