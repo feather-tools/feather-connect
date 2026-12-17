@@ -135,8 +135,15 @@ neither is never older. Equal is older (it adds nothing). Trigger events are una
 fetch the record as it is now. The rows live while the dataset exists, like record state.
 
 A worker dying mid-fetch leaves its read open and its events claimed: the sweeper reclaims the
-task, the next claim of it cleans up the old read (as a read task does) and takes the events
-again once their claim has expired; fetching twice is harmless (round 3 fix 1). A source that is
+task, the next claim of it cleans up the old read (as a read task does, fenced by the task's
+token, also when the host fails) and, holding the slice's read lock, releases the events an
+earlier attempt claimed before claiming again; fetching twice is harmless (round 3 fix 1). When
+the slice already has its next seal task queued, the sweeper cancels the expired one instead, and
+that next seal cleans up (review round 2). A seal claims nothing while every flow of the dataset
+is switched off. Events of one key are compared in the order they were stored. A fetch is given
+`fetch-time-limit` for each batch of keys, in all; past it the host is stopped and each key
+counts a try. A fetched record of a key not asked for is dropped by the host and refused by the
+supervisor; a record the dataset's checks refuse sets aside the key that was asked for. A source that is
 down is the same as a fetch that fails: events wait, counted and visible, never lost (point 12).
 
 Readiness for a trigger dataset is blocked while any of its events waits or failed (round 3).
