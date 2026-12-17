@@ -133,6 +133,7 @@ class SlowProducts(fc.Source):
 
     def read(self, ctx, pos, partition=None):
         """One product a second, then the last block."""
+        ctx.log.info("reading the products")
         for number in range(%(slow_blocks)d):
             if _marker("%(products_done)s").exists():
                 break

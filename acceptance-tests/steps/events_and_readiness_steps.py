@@ -305,12 +305,15 @@ def step_waits_triggered_hourly(context, flow, seconds):
     _report_given(context, report, orders_kind=ep.TRIGGER_EVENTS)
 
 
-@given('orders and order lines are each delivered to the route "{route:Name}" by flows of their own')
-def step_each_delivered(context, route):
+@given('orders are delivered to the route "{route:Name}" by a flow of their own')
+def step_orders_delivered(context, route):
     _warehouse(route)
-    assert _project(context).readiness_lines, "the project declares no order lines"
-    context.world.screen.note("orders-out sends the orders to %s; order-lines-out the lines to %s"
-                              % (dp.WAREHOUSE, ep.LINES_ROUTE))  # fmt: skip
+    context.world.screen.note("%s sends the orders to %s" % (dp.ORDERS_FLOW, dp.WAREHOUSE))
+
+
+@given("the orders of shop {shop:d} of {day:Day} were read")
+def step_orders_of_shop_read(context, shop, day):
+    _read_orders_of(context, day, shop=shop, ids=[order_id + 100 for order_id in ORDERS_OF_A_DAY])
 
 
 @given('"{flow:Name}" is switched off')

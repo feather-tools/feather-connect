@@ -1,7 +1,7 @@
 ## 1. First-time setup — `acceptance-tests/` exists; only what this change adds
 
-- [ ] 1.1 A scenario project (a page object writing it): a package with the shop's orders pushed as full events and, as a second dataset, as trigger events whose source `fetch`es from a fake "shop system" (a folder the scenario owns: records, down or up, a count of asks per key); order lines and products read in batches; the flows "daily-report" and "hourly-report" waiting with `fc.Ready`; the route "warehouse" from the delivery project; recorded with `fcon catalog record`
-- [ ] 1.2 Page objects for `fcon data push` (events as JSON lines), `fcon readiness` (list, close), and the support commands a scenario needs that no command makes: running retention with a clock moved past a keeping time, and stopping the server while it fires
+- [x] 1.1 A scenario project (a page object writing it): a package with the shop's orders pushed as full events and, as a second dataset, as trigger events whose source `fetch`es from a fake "shop system" (a folder the scenario owns: records, down or up, a count of asks per key); order lines and products read in batches; the flows "daily-report" and "hourly-report" waiting with `fc.Ready`; the route "warehouse" from the delivery project; recorded with `fcon catalog record`
+- [x] 1.2 Page objects for `fcon data push` (events as JSON lines), `fcon readiness` (list, close), and the support commands a scenario needs that no command makes: running retention with a clock moved past a keeping time, and stopping the server while it fires
 
 ## 2. Step definitions — one task per group of pending steps; each = fails for the right reason → implement → passes → commit
 

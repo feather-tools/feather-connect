@@ -6,7 +6,6 @@ pages/events_project.py and pages/scenario_engine.py).
 
 Every quoted value is a Name: text with no quote in it."""
 
-import json
 from datetime import UTC, datetime, timedelta
 
 import parse
@@ -16,7 +15,7 @@ from pages import delivery_project as dp
 from pages import event_commands as ec
 from pages import events_project as ep
 from pages import retention as rt
-from pages.data_commands import Order, day_of
+from pages.data_commands import day_of
 
 WITHIN_A_ROUTE_S = 60  # a seal, then a worker's delivery
 # The orders' change times, before now: order 1003 turns up later with a time between the two.
@@ -114,12 +113,20 @@ def step_read_and_delivered(context, ids, shop, day):
     context.deliveries.deliver_to_warehouse()
 
 
-@given("the user has read orders {ids:OrderIds} of shop {shop:d}, ordered on {day:Day}, on a worker that logged its "
-       "read")  # fmt: skip
-def step_read_on_worker(context, ids, shop, day):
-    _project(context).source_holds([json.loads(Order(order_id, shop, day).json_line()) for order_id in ids])
-    context.retention.logged_run = _read_by_worker(context)
-    assert context.retention.log_lines() > 0, "the worker's read logged no line"
+@given('a dataset of the shop\'s products, read whole on a worker, delivered to the route "{route:Name}"')
+def step_products_on_worker(context, route):
+    assert route == dp.WAREHOUSE, "the products go to the scenario's warehouse, not %r" % route
+    _project(context).declare(products=True)
+    _project(context).record_declared()
+    _project(context).let_products_end()  # read whole at once, not slowly
+
+
+@given("the worker logged its read of the products")
+def step_products_read_logged(context):
+    run_id = context.scenario_engine.queue_run(ep.PRODUCTS_FLOW)
+    _ok(context.scenario_engine.run_succeeded(run_id))
+    context.retention.logged_run = run_id
+    assert context.retention.log_lines() > 0, "the worker's read of the products logged no line"
 
 
 @given("the shop sent an event naming order {order_id:d}, which reached the warehouse")
