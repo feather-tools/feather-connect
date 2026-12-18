@@ -149,6 +149,7 @@ class ReadEnding:
     answered: frozenset[str] = (
         frozenset()
     )  # an event seal's keys its blocks answered (events-and-readiness, decision 4)
+    failing_key: str | None = None  # the key of the record that ended the read lasting, when one did
 
 
 LONGEST_REASON = 2_000  # characters of a host's reason that are kept
@@ -160,7 +161,11 @@ def _storable(text: str) -> str:
 
 
 class _Lasting(Exception):
-    """A read that can't go on whatever is tried: its reason becomes the task's lasting error."""
+    """A read that can't go on whatever is tried: its reason becomes the task's lasting error; `key` the record's that did it."""
+
+    def __init__(self, reason: str, key: str | None = None) -> None:
+        super().__init__(reason)
+        self.key = key
 
 
 def lookup_answer(lookups: Lookups, frame: Frame, block_cap: int) -> tuple[str, bytes, dict[str, object]]:
@@ -208,7 +213,7 @@ def _checked(
                 raise ValueError(f"a dataset transform changed the key from {each.source_key} to {key}")
             if reasons := ([] if checks.shape is None else invalid_reasons(checks.shape, each.record)):
                 if checks.fail_version:
-                    raise _Lasting(f"the shape check failed the read: record {key}: {'; '.join(reasons)}")
+                    raise _Lasting(f"the shape check failed the read: record {key}: {'; '.join(reasons)}", key)
                 raise ValueError("; ".join(reasons))
         except ValueError as err:
             set_aside.append(SetAside(_storable(each.source_key if by_source_key else key), _storable(str(err))))
@@ -378,7 +383,7 @@ class _Session:
         refused = self.read.add_block(passing, cursor, cursor, fence)
         self.read.add_deletes(deleted, fence)
         if refused and checks.fail_version:  # a key another store holds is a misfit too (slice-table, decision 2)
-            raise _Lasting(f"the read failed: record {refused[0].key}: {refused[0].reason}")
+            raise _Lasting(f"the read failed: record {refused[0].key}: {refused[0].reason}", refused[0].key)
         set_aside += [SetAside(_storable(each.key), _storable(each.reason)) for each in refused]
         if set_aside and self.asked is not None:  # an event's key and reason can hold personal data: counts only
             _log.warning("task %s set %d records aside in a block", self.claimed.id, len(set_aside))
@@ -420,8 +425,15 @@ class _Session:
             reason=said.reason,
             retry_after=said.retry_after,
             complete=frame.header.get("complete") is True,
+            failing_key=_failing_key(frame, self.redactor),
             calls=self.done.calls + _count(frame.header.get("calls")),
         )
+
+
+def _failing_key(frame: Frame, redactor: Redactor) -> str | None:
+    """The key of the record an `end` frame says failed the read, masked; None when it names none, or not as a text."""
+    key = frame.header.get("key")
+    return _storable(redactor.text(key)) if isinstance(key, str) else None
 
 
 @dataclass(frozen=True)
@@ -516,7 +528,7 @@ def run_read(  # noqa: PLR0913  # what one read task needs: the host, the claim,
                 ),
             )
         except _Lasting as err:
-            ending = _stopped(session, replace(session.done, outcome="lasting", reason=str(err)))
+            ending = _stopped(session, replace(session.done, outcome="lasting", reason=str(err), failing_key=err.key))
         except ProtocolError as err:
             host.stop("protocol")
             ending = replace(session.done, outcome="lasting", reason=f"the package host broke the protocol: {err}")

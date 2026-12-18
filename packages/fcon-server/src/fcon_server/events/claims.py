@@ -10,14 +10,14 @@ plain rule of what goes to the host: for full events, each key's newest event un
 than the one kept for the key (`fcon.inbox_key`, the owner's choice A, 17-Dec-2026); for trigger
 events, each key once. In the seal's transaction, `still_held` checks the claim, `mark_sealed`
 marks the answered events done with their version (none for one older than the one kept, or than its key's one sealed, or whose record did not change) and
-the unanswered ones back to waiting with a growing wait, or set aside once they reach the
-dataset's fetch tries, and those whose record was set aside set aside with its reason; `keep_newest` moves each sealed key's mark, never back. The engine's own
+the unanswered ones back to waiting for the wait of `RETRY_WAITS` their try has come to, or set
+aside once they reach the dataset's fetch tries, or at once after a permanent failure, and those whose record was set aside set aside with its reason; `keep_newest` moves each sealed key's mark, never back. The engine's own
 moves: no audit record (ADR 0030); called by `fcon_server.worker.event_seals`.
 """
 
 import json
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import cast
@@ -32,7 +32,16 @@ from fcon_server.events.ordering import EventMark, is_older, newest
 from fcon_server.store.tables import SET_ASIDE_RECORD
 from fcon_server.store.transaction import Transaction
 
-FIRST_FETCH_WAIT = timedelta(seconds=30)  # a failed fetch waits this long, doubling each try (design decision 4)
+# The waits after a seal's 1st, 2nd... temporary failure (the owner, 18-Dec-2026): a try past the
+# last waits the last; the dataset's `fetch-tries` attempts in all (7 by default: about 17 h 12 min).
+RETRY_WAITS = (
+    timedelta(seconds=30),
+    timedelta(minutes=2),
+    timedelta(minutes=10),
+    timedelta(hours=1),
+    timedelta(hours=4),
+    timedelta(hours=12),
+)
 FETCH_FAILED = "fetch_failed"  # the set-aside record's reason kind for a fetch failed
 INVALID = "invalid"  # and for a record the transforms or the shape check set aside
 
@@ -198,13 +207,17 @@ _RELEASE = """
     SET event_claim_token = NULL, claim_expires_at = NULL,
         updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
     WHERE tenant_id = %(tenant_id)s AND partition_id = %(partition_id)s AND state = 'waiting'
-        AND event_claim_token = %(token)s
+        AND event_claim_token = %(token)s AND NOT key = ANY(%(keeping)s)
 """
 
 
-def release_events(tx: Transaction, partition_id: UUID, token: UUID | None) -> None:
-    """Gives the slice's events claimed with `token` back to waiting, for the next seal to take at once; none for no token."""
-    tx.execute(_RELEASE, {"partition_id": partition_id, "token": token, "now": tx.now(), "engine": ENGINE})
+def release_events(tx: Transaction, partition_id: UUID, token: UUID | None, keeping: Collection[str] = ()) -> None:
+    """Gives the slice's events claimed with `token` back to waiting, for the next seal to take at once; none for no token.
+
+    The events of the keys in `keeping` stay claimed.
+    """
+    params = {"partition_id": partition_id, "token": token, "keeping": sorted(keeping)}
+    tx.execute(_RELEASE, params | {"now": tx.now(), "engine": ENGINE})
 
 
 # Every claim of the slice's events but the seal's own: only the seal holding the slice's read lock
@@ -308,13 +321,16 @@ _INVALID = """
     RETURNING key, state
 """
 
-# An unanswered key's events: tried once more, back to waiting with a wait doubling from the
-# first, or set aside once their tries reach the dataset's fetch tries (round 3 fix 3).
+# An unanswered key's events: tried once more, back to waiting for the schedule's wait of the try
+# (`RETRY_WAITS`, its last past its end) or the source's own when longer, or set aside once their
+# tries reach the dataset's fetch tries; set aside at once after a permanent failure.
 _UNANSWERED = """
     UPDATE fcon.inbox_event
     SET tries = tries + 1, event_claim_token = NULL, claim_expires_at = NULL,
-        state = CASE WHEN tries + 1 >= %(fetch_tries)s THEN 'set_aside' ELSE 'waiting' END,
-        not_before = statement_timestamp() + %(first_wait)s * power(2, tries),
+        state = CASE WHEN %(at_once)s OR tries + 1 >= %(fetch_tries)s THEN 'set_aside' ELSE 'waiting' END,
+        not_before = statement_timestamp()
+            + greatest((%(waits)s::interval[])[least(tries + 1, cardinality(%(waits)s::interval[]))],
+                %(retry_after)s::interval),
         updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
     WHERE tenant_id = %(tenant_id)s AND partition_id = %(partition_id)s AND state = 'waiting'
         AND event_claim_token = %(token)s AND key = ANY(%(unanswered)s)
@@ -342,7 +358,9 @@ class Sealed:
     """A seal's outcome for its claimed events: the dataset and slice, the claim, the version, what went unanswered.
 
     `invalid` are the answered keys whose record was set aside, each with its reason. `failure` is
-    the reason of a seal that failed for good, whose events are all unanswered (adversarial G2).
+    the reason of a seal that failed, whose events are all unanswered (adversarial G2); `retry_after`
+    the wait its source asked for, which they wait when longer than the schedule's; `is_permanent`
+    says the failure is never tried again (the owner, 18-Dec-2026): its events are set aside at once.
     """
 
     dataset_id: UUID
@@ -354,6 +372,8 @@ class Sealed:
     invalid: Mapping[str, str] = field(default_factory=dict[str, str])
     superseded: frozenset[UUID] = field(default_factory=frozenset[UUID])
     failure: str | None = None
+    retry_after: timedelta | None = None
+    is_permanent: bool = False
 
 
 def mark_sealed(tx: Transaction, sealed: Sealed, fetch_tries: int) -> Marked:
@@ -376,14 +396,20 @@ def mark_sealed(tx: Transaction, sealed: Sealed, fetch_tries: int) -> Marked:
     }
     done = tx.fetch_all(_IsOlder, _DONE, params | {"version_id": sealed.version_id})
     invalid = tx.fetch_all(_Moved, _INVALID, params)
-    moved = tx.fetch_all(_Moved, _UNANSWERED, params | {"fetch_tries": fetch_tries, "first_wait": FIRST_FETCH_WAIT})
+    moved = tx.fetch_all(
+        _Moved,
+        _UNANSWERED,
+        params
+        | {
+            "fetch_tries": fetch_tries,
+            "waits": list(RETRY_WAITS),
+            "retry_after": sealed.retry_after,
+            "at_once": sealed.is_permanent,
+        },
+    )
     for key in sorted({each.key for each in invalid}):
         _set_aside(tx, sealed.dataset_id, key, (INVALID, sealed.invalid[key]))
-    tried_out = (
-        (FETCH_FAILED, f"the record could not be fetched in {fetch_tries} tries")
-        if sealed.failure is None
-        else (INVALID, f"the seal failed in {fetch_tries} tries: {sealed.failure}")
-    )
+    tried_out = _reason_set_aside(sealed, fetch_tries)
     for key in sorted({each.key for each in moved if each.state == "set_aside"}):
         _set_aside(tx, sealed.dataset_id, key, tried_out)
     return Marked(
@@ -392,6 +418,15 @@ def mark_sealed(tx: Transaction, sealed: Sealed, fetch_tries: int) -> Marked:
         waiting=sum(each.state == "waiting" for each in moved),
         set_aside=len(invalid) + sum(each.state == "set_aside" for each in moved),
     )
+
+
+def _reason_set_aside(sealed: Sealed, fetch_tries: int) -> tuple[str, str]:
+    """Why an unanswered key's events are set aside: kind and reason, for a fetch failed, a seal failed for good or failing."""
+    if sealed.failure is None:
+        return FETCH_FAILED, f"the record could not be fetched in {fetch_tries} tries"
+    if sealed.is_permanent:
+        return INVALID, sealed.failure
+    return INVALID, f"the seal failed in {fetch_tries} tries: {sealed.failure}"
 
 
 def _set_aside(tx: Transaction, dataset_id: UUID, key: str, why: tuple[str, str]) -> None:

@@ -241,7 +241,7 @@ SETTINGS: dict[Kind, tuple[Setting, ...]] = {
         Setting("keep-records", _LENGTH_OF_TIME, "180d"),
         Setting("keep-versions", _LENGTH_OF_TIME, "180d"),
         Setting("fetch-batch-size", Count(least=1), "100"),
-        Setting("fetch-tries", Count(least=1), "6"),
+        Setting("fetch-tries", Count(least=1), "7"),  # attempts: one, then a try after each of `RETRY_WAITS`
         Setting("fetch-time-limit", _LENGTH_OF_TIME, "30s"),
         # How long a pushed dataset's events, and the ids taken once, are kept (events-and-readiness, decision 9).
         Setting("keep-events", _LENGTH_OF_TIME, "180d"),

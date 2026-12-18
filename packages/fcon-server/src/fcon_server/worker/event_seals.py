@@ -266,7 +266,7 @@ def _end_fetch_over_time(
 ) -> None:
     """Ends done a seal whose fetch ran past its time limit: its read cleaned up, each key's events tried once more.
 
-    As unanswered keys' events: back to waiting with a growing wait, or set aside at the
+    As unanswered keys' events: back to waiting for the schedule's wait, or set aside at the
     dataset's fetch tries. Fenced by the task's token: raises `LeaseLostError`, writing nothing, once lost.
     """
     claimed = task.claimed
@@ -297,14 +297,12 @@ def _end_unsealed(
 ) -> None:
     """Ends a seal whose read did not end done: its read cleaned up and its events given back, then as the ending says.
 
-    A seal failed for good, its host saying so, counts a try on each of its events instead, as a
-    failed fetch does: they wait a growing wait, and are set aside at the dataset's fetch tries, so
-    the same failing events are not sealed again at once, for ever (adversarial G2). So does a host
-    the task crashed: the engine's crash limit fails the task, but its slice's next seal task would
-    take the same events with a fresh limit (adversarial H2). And so does a seal failed for now,
-    which the engine tries again only so often before its slice's next seal task takes the same
-    events with a fresh budget (adversarial I1). A wait that is no failure (another read holding
-    a slice) or a cancel gives the events back untried.
+    A seal failed for good sets its failing key's events aside at once, so they are never sealed
+    again (adversarial G2; the owner, 18-Dec-2026). A host the task crashed, or a seal failed for
+    now, counts a try on each of its events, as a failed fetch does: they wait the schedule's wait,
+    and are set aside at the dataset's fetch tries, as the engine's limits would else be fresh for
+    the slice's next seal task (adversarial H2, I1). A wait that is no failure (another read
+    holding a slice) or a cancel gives the events back untried (`_failed`).
 
     A seal failed for good leaves its slice's next seal task added, so the events it gave back are taken again.
     One that would be queued again while that next one is already queued or waiting is cancelled for it
@@ -328,10 +326,8 @@ def _end_unsealed(
             renew(tx, claimed, task.settings)
             clean_up_in(tx, claimed.id)
             partition_id = _partition_id(claimed.partition_id)
-            if ending.crash is not None:
-                _try_counted(tx, claimed, claimed_for, f"the package host crashed ({ending.crash.kind})")
-            elif ending.outcome == "lasting" or (ending.outcome == "passing" and ending.spends_try):
-                _try_counted(tx, claimed, claimed_for, ending.reason or "")
+            if _is_failure(ending):
+                _failed(tx, claimed, claimed_for, ending)
             else:
                 release_events(tx, partition_id, claimed.claim_token)
             if _would_queue_again(ending) and _has_next_seal(tx, partition_id):
@@ -347,18 +343,44 @@ def _end_unsealed(
         )
 
 
-def _try_counted(
-    tx: Transaction, task: ClaimedTask, claimed_for: tuple[PartitionDefinition, _Claim], failure: str
-) -> None:
-    """Counts a try on each event of a seal that failed or crashed: back to waiting with a growing wait, or set aside.
+def _is_failure(ending: ReadEnding) -> bool:
+    """Whether a seal's ending is a failure of its own: a crash, a lasting error, or a passing one that spends a try.
 
-    The failing record's key is not known, so every event the seal claimed is tried again; one set
-    aside carries the seal's `failure` as its reason.
+    Not a wait for another read holding a slice, nor a cancel: their events go back untried.
+    """
+    return ending.outcome in ("crashed", "lasting") or (ending.outcome == "passing" and ending.spends_try)
+
+
+def _failed(
+    tx: Transaction, task: ClaimedTask, claimed_for: tuple[PartitionDefinition, _Claim], ending: ReadEnding
+) -> None:
+    """Marks the events of a seal that failed or crashed, as the owner decided (18-Dec-2026).
+
+    A permanent failure (a lasting one: `fc.Fail`, a programming error, a misfit failing the
+    version) sets aside at once the events of the key that failed, or every event claimed when
+    that key is not known. A temporary one (`fc.Retry`, any other error, a crash) counts a try on
+    every event claimed: each waits the schedule's wait, or its source's when longer, and is set
+    aside with the failure at the dataset's fetch tries.
     """
     partition, claim = claimed_for
     keys = frozenset(each.key for each in claim.events)
+    is_permanent = ending.outcome == "lasting"
+    if is_permanent and ending.failing_key in keys:
+        keys = frozenset({ending.failing_key})
+    failure = ending.reason or "" if ending.crash is None else f"the package host crashed ({ending.crash.kind})"
     partition_id = _partition_id(task.partition_id)
-    sealed = Sealed(partition.dataset_id, partition_id, task.claim_token, None, keys, frozenset(), failure=failure)
+    release_events(tx, partition_id, task.claim_token, keeping=keys)  # the other keys' events, untried
+    sealed = Sealed(
+        partition.dataset_id,
+        partition_id,
+        task.claim_token,
+        None,
+        keys,
+        frozenset(),
+        failure=failure,
+        retry_after=ending.retry_after,
+        is_permanent=is_permanent,
+    )
     mark_sealed(tx, sealed, claim.settings.tries)
 
 

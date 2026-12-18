@@ -2,7 +2,8 @@
 
 The task claims its slice's waiting events, hands the host the full events' records or the keys to
 fetch, seals what came back, and marks the events: done with their version, back to waiting with
-a growing wait when their fetch failed, or set aside after the dataset's fetch tries. A record's
+the schedule's wait when their fetch or seal failed for now, or set aside after the dataset's fetch
+tries; set aside at once when the seal failed for good (the owner, 18-Dec-2026). A record's
 newest event is kept (the owner's choice A, 17-Dec-2026): an older one is never sealed. The
 package's code runs in a real host; its fetch reads the shop's records from a file the test owns.
 """
@@ -25,7 +26,7 @@ from fcon_server.data.reading import Read, start_read
 from fcon_server.engine.claims import ClaimedTask, claim
 from fcon_server.engine.errors import LeaseLostError
 from fcon_server.engine.settings import default_settings
-from fcon_server.events.claims import ClaimedEvent, claim_events, keep_newest, kept_marks, still_held
+from fcon_server.events.claims import RETRY_WAITS, ClaimedEvent, claim_events, keep_newest, kept_marks, still_held
 from fcon_server.events.inbox import Event, pushed_dataset, store_events
 from fcon_server.events.ordering import EventMark
 from fcon_server.hosting import session
@@ -506,20 +507,73 @@ class Wait:
     wait: timedelta
 
 
-def test_a_failed_fetch_waits_longer_each_try(shop: Shop):
-    shop.holds(None)
-    shop.push_and_seal("fetched", Event("evt-1", key="1001"))
-    shop.ready_now()
+def tried_before(shop: Shop, tries: int) -> None:
+    """The tenant's waiting events have failed `tries` times already."""
+    with psycopg.connect(shop.database_url) as connection:
+        connection.execute(
+            "UPDATE fcon.inbox_event SET tries = %(tries)s WHERE tenant_id = %(tenant_id)s AND state = 'waiting'",
+            {"tenant_id": shop.tenant.tenant_id, "tries": tries},
+        )
 
-    shop.sealed()
 
+def event_wait(shop: Shop) -> timedelta:
+    """How long the tenant's one event waits before it may be claimed again."""
     with shop.store.transaction(shop.tenant) as tx:
         found = tx.fetch_one(
             Wait,
             "SELECT not_before - statement_timestamp() AS wait FROM fcon.inbox_event WHERE tenant_id = %(tenant_id)s",
         )
     assert found is not None
-    assert timedelta(seconds=50) < found.wait <= timedelta(seconds=60)
+    return found.wait
+
+
+def waited_about(wait: timedelta, expected: timedelta) -> bool:
+    """Whether a wait read a moment after it was set is the one expected."""
+    return expected - timedelta(seconds=20) < wait <= expected
+
+
+@pytest.mark.parametrize("tries", range(len(RETRY_WAITS)))
+def test_a_failed_fetch_waits_the_schedules_wait_for_its_try(shop: Shop, tries: int):
+    shop.holds(None)
+    shop.push("fetched", Event("evt-1", key="1001"))
+    tried_before(shop, tries)
+
+    shop.sealed()
+
+    assert waited_about(event_wait(shop), RETRY_WAITS[tries])
+
+
+def test_a_failed_fetch_past_the_schedule_waits_its_last_wait(shop: Shop):
+    shop.set_setting(shop.tenant, shop.entry("fetched"), "fetch-tries", "10")
+    shop.holds(None)
+    shop.push("fetched", Event("evt-1", key="1001"))
+    tried_before(shop, len(RETRY_WAITS) + 1)
+
+    shop.sealed()
+
+    assert waited_about(event_wait(shop), RETRY_WAITS[-1])
+
+
+def test_a_seal_failing_for_now_waits_the_sources_own_wait_when_longer(shop: Shop, monkeypatch: pytest.MonkeyPatch):
+    def source_asking_two_hours(*args: object) -> ReadEnding:
+        """The source is rate-limited: `fc.Retry(after=timedelta(hours=2))`."""
+        return ReadEnding("passing", reason="rate-limited", retry_after=timedelta(hours=2))
+
+    monkeypatch.setattr("fcon_server.hosting.session.run_read", source_asking_two_hours)
+
+    shop.push_and_seal("orders", an_order("evt-1", "paid"))
+
+    assert waited_about(event_wait(shop), timedelta(hours=2))
+
+
+def test_a_failed_fetch_is_set_aside_after_the_schedules_last_wait(shop: Shop):
+    shop.holds(None)
+    shop.push("fetched", Event("evt-1", key="1001"))
+    tried_before(shop, len(RETRY_WAITS))
+
+    shop.sealed()
+
+    assert events(shop, "fetched")[0].state == "set_aside"
 
 
 def test_a_seal_leaving_events_waiting_adds_the_slices_next_seal_task(shop: Shop):
@@ -534,6 +588,13 @@ def test_a_seal_leaving_events_waiting_adds_the_slices_next_seal_task(shop: Shop
 class SetAside:
     key: str
     reason_kind: str
+
+
+def set_aside_keys(shop: Shop) -> list[SetAside]:
+    with shop.store.transaction(shop.tenant) as tx:
+        return tx.fetch_all(
+            SetAside, "SELECT key, reason_kind FROM fcon.set_aside_record WHERE tenant_id = %(tenant_id)s ORDER BY key"
+        )
 
 
 def test_an_event_is_set_aside_as_fetch_failed_after_the_datasets_fetch_tries(shop: Shop):
@@ -691,6 +752,28 @@ def test_a_seal_waiting_for_another_read_gives_its_events_back_untried(shop: Sho
     shop.push_and_seal("orders", an_order("evt-1", "paid"))
 
     assert [(row.state, row.tries) for row in events(shop)] == [("waiting", 0)]
+
+
+def cancelled(*args: object) -> ReadEnding:
+    """A read whose task was cancelled meanwhile."""
+    return ReadEnding("cancelled")
+
+
+def test_a_cancelled_seal_gives_its_events_back_untried(shop: Shop, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr("fcon_server.hosting.session.run_read", cancelled)
+
+    shop.push_and_seal("orders", an_order("evt-1", "paid"))
+
+    assert [(row.state, row.tries) for row in events(shop)] == [("waiting", 0)]
+
+
+def test_a_crashed_seals_events_wait_the_schedules_first_wait(shop: Shop):
+    """The owner, 18-Dec-2026: a crash is temporary."""
+    shop.crashes()
+
+    shop.push_and_seal("fetched", Event("evt-1", key="1001"))
+
+    assert waited_about(event_wait(shop), RETRY_WAITS[0])
 
 
 def test_a_host_crashing_while_its_slices_next_seal_is_queued_ends_the_task_for_it(shop: Shop):
@@ -971,9 +1054,7 @@ def failing_after_a_block(*args: object) -> ReadEnding:
     return ReadEnding("lasting", reason="the package failed the read")
 
 
-def test_a_seal_failed_for_good_cleans_up_its_read_and_gives_its_events_back(
-    shop: Shop, monkeypatch: pytest.MonkeyPatch
-):
+def test_a_seal_failed_for_good_cleans_up_its_read(shop: Shop, monkeypatch: pytest.MonkeyPatch):
     shop.push("orders", an_order("evt-1", "paid"))
     monkeypatch.setattr("fcon_server.hosting.session.run_read", failing_after_a_block)
 
@@ -983,6 +1064,21 @@ def test_a_seal_failed_for_good_cleans_up_its_read_and_gives_its_events_back(
         "failed",
         ["cleaned_up"],
         [False],
+    )
+
+
+def test_a_seal_failed_for_good_sets_its_claimed_events_aside_at_once_with_its_reason(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+):
+    """The owner, 18-Dec-2026: a permanent error (`fc.Fail`, a programming error) is never tried again."""
+    monkeypatch.setattr("fcon_server.hosting.session.run_read", failing_after_a_block)
+
+    shipped = Event("evt-2", record={"order_id": 1002, "status": "shipped"})
+    shop.push_and_seal("orders", an_order("evt-1", "paid"), shipped)
+
+    assert ([row.state for row in events(shop)], set_aside_reasons(shop)) == (
+        ["set_aside", "set_aside"],
+        [Reason("invalid", "the package failed the read"), Reason("invalid", "the package failed the read")],
     )
 
 
@@ -998,50 +1094,61 @@ def test_after_a_seal_failed_for_good_a_new_event_of_its_slice_seals(shop: Shop,
 
 
 def a_misfit_failing_its_version(shop: Shop) -> ClaimedTask:
-    """A seal of the strict dataset, whose misfit fails the version: its record's status is not text."""
-    shop.set_setting(shop.tenant, shop.entry("strict-copy"), "on", "on")
-    return shop.push_and_seal("strict", Event("evt-1", record={"order_id": 1001, "status": 5}))
-
-
-def test_a_seal_failing_its_version_leaves_the_slices_next_seal_waiting_a_try(shop: Shop):
-    """Adversarial G2: the same failing events are not sealed again at once, for ever."""
-    a_misfit_failing_its_version(shop)
-
-    with shop.store.transaction(shop.tenant) as tx:
-        found = tx.fetch_one(
-            Wait,
-            "SELECT not_before - statement_timestamp() AS wait FROM fcon.task"
-            " WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND state = 'queued'",
-        )
-    assert found is not None
-    assert found.wait > timedelta(seconds=20)
-
-
-def a_keys_event_delayed_by_a_failing_seal(shop: Shop) -> None:
-    """Order 1001's unmarked event waits a try: a misfit of order 1002 failed the seal they shared."""
+    """A seal of the strict dataset, whose misfit fails the version: order 1002's status is not text."""
     shop.set_setting(shop.tenant, shop.entry("strict-copy"), "on", "on")
     paid = Event("evt-1", record={"order_id": 1001, "status": "paid"})
-    shop.push_and_seal("strict", paid, Event("evt-2", record={"order_id": 1002, "status": 5}))
+    return shop.push_and_seal("strict", paid, Event("evt-2", record={"order_id": 1002, "status": 5}))
+
+
+def test_a_misfit_failing_its_version_sets_its_keys_events_aside_at_once(shop: Shop):
+    a_misfit_failing_its_version(shop)
+
+    assert ([(row.event_id, row.state, row.tries) for row in events(shop, "strict")], set_aside_keys(shop)) == (
+        [("evt-1", "waiting", 0), ("evt-2", "set_aside", 1)],
+        [SetAside("1002", "invalid")],
+    )
+
+
+def test_a_misfit_failing_its_version_is_set_aside_with_the_shape_checks_reason(shop: Shop):
+    a_misfit_failing_its_version(shop)
+
+    [found] = set_aside_reasons(shop)
+    assert "the shape check failed" in found.reason
+
+
+def test_a_misfit_failing_its_version_leaves_the_other_keys_events_to_the_next_seal(shop: Shop):
+    a_misfit_failing_its_version(shop)
+    shop.ready_now()
+
+    shop.sealed()
+
+    assert [(row.event_id, row.state) for row in events(shop, "strict")] == [("evt-1", "done"), ("evt-2", "set_aside")]
+
+
+def a_keys_event_delayed_by_a_failing_fetch(shop: Shop) -> None:
+    """Order 1001's event waits a try: the shop's system is down."""
+    shop.holds(None)
+    shop.push_and_seal("fetched", Event("evt-1", key="1001"))
 
 
 def test_a_keys_newer_event_waits_while_an_earlier_one_of_its_key_waits_a_try(shop: Shop):
     """Adversarial H1: sealed now, the earlier event's retry would seal its older record over it."""
-    a_keys_event_delayed_by_a_failing_seal(shop)
-    shop.push_only("strict", Event("evt-3", record={"order_id": 1001, "status": "shipped"}))
+    a_keys_event_delayed_by_a_failing_fetch(shop)
+    shop.holds({"1001": {"order_id": 1001, "status": "paid"}})
+    shop.push_only("fetched", Event("evt-2", key="1001"))
 
     shop.sealed()
 
-    assert [(row.event_id, row.state) for row in events(shop, "strict")] == [
-        ("evt-1", "waiting"),
-        ("evt-2", "waiting"),
-        ("evt-3", "waiting"),
+    assert [(row.event_id, row.state, row.tries) for row in events(shop, "fetched")] == [
+        ("evt-1", "waiting", 1),
+        ("evt-2", "waiting", 0),
     ]
 
 
 def test_a_keys_newer_event_leaves_the_slices_next_seal_waiting_out_the_earlier_ones_try(shop: Shop):
     """Adversarial H1: the slice is not sealed every few seconds while its events cannot be taken."""
-    a_keys_event_delayed_by_a_failing_seal(shop)
-    shop.push_only("strict", Event("evt-3", record={"order_id": 1001, "status": "shipped"}))
+    a_keys_event_delayed_by_a_failing_fetch(shop)
+    shop.push_only("fetched", Event("evt-2", key="1001"))
 
     shop.sealed()
 
@@ -1061,21 +1168,11 @@ class Reason:
     reason: str
 
 
-def test_an_event_failing_its_version_is_set_aside_with_the_seals_failure_after_the_fetch_tries(shop: Shop):
-    shop.set_setting(shop.tenant, shop.entry("strict"), "fetch-tries", "1")
-
-    a_misfit_failing_its_version(shop)
-
+def set_aside_reasons(shop: Shop) -> list[Reason]:
     with shop.store.transaction(shop.tenant) as tx:
-        found = tx.fetch_one(
-            Reason, "SELECT reason_kind, reason FROM fcon.set_aside_record WHERE tenant_id = %(tenant_id)s"
+        return tx.fetch_all(
+            Reason, "SELECT reason_kind, reason FROM fcon.set_aside_record WHERE tenant_id = %(tenant_id)s ORDER BY key"
         )
-    assert found is not None
-    assert (events(shop, "strict")[0].state, found.reason_kind, "the shape check failed" in found.reason) == (
-        "set_aside",
-        "invalid",
-        True,
-    )
 
 
 def test_a_read_left_open_by_a_failed_seal_task_is_cleaned_up_by_the_next_seal_of_its_slice(
