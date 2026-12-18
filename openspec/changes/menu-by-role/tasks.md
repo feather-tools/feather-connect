@@ -1,0 +1,21 @@
+## 1. First-time setup
+
+Skipped: `acceptance-tests/` already exists.
+
+## 2. Step definitions — one task per pending step; each = fails for the right reason → implement → passes → commit
+
+- [ ] 2.1 dashboard-basics: `Given the user is signed in as "ann", <role>` for every role, widening today's administrator-only step — red → green → commit
+- [ ] 2.2 dashboard-basics: `Then the menu shows <items>` — the menu becomes groups whose items each name the action they need, shown through `Who.may()` (design decision 1) — red → green → commit
+- [ ] 2.3 dashboard-basics: `And the menu does not show <items>` — a hidden group is not in the page at all — red → green → commit
+- [ ] 2.4 dashboard-basics: `Given the user is signed in as "ann", an operator with the approver grant` — `Who` learns the grant, read fresh with the role, and `Who.may("decide holds")` needs both (design decision 2) — red → green → commit
+- [ ] 2.5 dashboard-basics: `Then the menu shows <item> as not available yet, planned for <release>` — red → green → commit
+- [ ] 2.6 dashboard-basics: `And choosing <item> leaves the user on the same page` — red → green → commit
+
+## 3. Completion
+
+- [ ] 3.1 `docs/requirements.md` § 7: R10.2 names #114 (convention 18)
+- [ ] 3.2 Run the full suite: every scenario passes, zero pending/undefined steps, HTML report generated
+- [ ] 3.3 The end-of-change checks are clean (`outside-in-tdd` § Reconcile, Python column): ruff, pyright strict, 100% inner coverage, vulture, deptry per package
+- [ ] 3.4 `openspec validate menu-by-role --type change` passes (without `--strict`, whose scenario check cannot read fenced Gherkin)
+- [ ] 3.5 The independent verifier checks issue #114's checklist against the real UI at 1280 px, with keyboard use and the accessibility check (the UI route)
+- [ ] 3.6 Review videos recorded and watched by the owner; specs synced and the change archived as the branch's last commit
