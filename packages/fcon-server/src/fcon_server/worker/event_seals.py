@@ -314,9 +314,11 @@ def _end_unsealed(store: Store, context: Context, task: RunningTask, ending: Rea
             release_events(tx, partition_id, claimed.claim_token)
             if _would_queue_again(ending) and _has_next_seal(tx, partition_id):
                 finish_cancelled(tx, claimed)  # the slice's next seal takes its events, as the sweeper does
+                _next_task(tx, dataset_name, partition_id)
             else:
                 end_attempt(tx, task, ending)
-            _next_task(tx, dataset_name, partition_id)
+                if not _has_next_seal(tx, partition_id):  # one queued again keeps its retry wait (adversarial B4)
+                    _next_task(tx, dataset_name, partition_id)
     except LeaseLostError:
         log.warning(
             "task %s of tenant %s: given up, its lease is lost; nothing more written", claimed.id, claimed.tenant_id

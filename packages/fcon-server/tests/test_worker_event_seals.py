@@ -596,6 +596,23 @@ def test_a_host_crashing_mid_fetch_leaves_its_events_waiting_and_the_task_tried_
     assert (task_state(shop, task.id), events(shop, "fetched")[0].state) == ("queued", "waiting")
 
 
+def test_a_host_crashing_leaves_the_task_waiting_out_the_engines_retry_wait(shop: Shop):
+    shop.crashes()
+    shop.push("fetched", Event("evt-1", key="1001"))
+
+    task = shop.sealed()
+
+    with shop.store.transaction(shop.tenant) as tx:
+        found = tx.fetch_one(
+            Wait,
+            "SELECT not_before - statement_timestamp() AS wait FROM fcon.task"
+            " WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+            {"id": task.id},
+        )
+    assert found is not None
+    assert found.wait > timedelta(seconds=20)
+
+
 def test_a_host_crashing_while_its_slices_next_seal_is_queued_ends_the_task_for_it(shop: Shop):
     """Review F10: queued again, it would be a second open seal of its slice; the next one takes its events."""
     shop.crashes()
