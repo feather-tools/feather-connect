@@ -10,6 +10,7 @@ Reads only: `fcon_server.events.readiness` writes.
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from functools import cached_property
 from typing import Any, cast
 from uuid import UUID
 
@@ -377,6 +378,14 @@ class FlowFacts:
         latest = self.period(last_read_at - look_back)
         return [self.period(latest.starts_at - timedelta(seconds=1)), latest]
 
+    @cached_property
+    def _slices_by_value(self) -> dict[tuple[UUID, str], list[_Slice]]:
+        """The slices by dataset and split value, so each period finds its own without scanning all (#37 adversarial B10)."""
+        found: dict[tuple[UUID, str], list[_Slice]] = {}
+        for each in self.slices:
+            found.setdefault((each.dataset_id, each.split_value), []).append(each)
+        return found
+
     def seen(self, waited: Waited, key: Key) -> Seen:
         """What was recorded of `waited` for the period starting at `key`'s start, and `key`'s split value."""
         dataset_id = self.ids.get(waited.name)
@@ -384,13 +393,8 @@ class FlowFacts:
             return Seen()
         starts_at, split_value = key
         period = self.period(starts_at)
-        slices = [
-            each
-            for each in self.slices
-            if each.dataset_id == dataset_id
-            and each.split_value == split_value
-            and period.overlaps(each.starts_at, each.ends_at)
-        ]
+        of_value = self._slices_by_value.get((dataset_id, split_value), [])
+        slices = [each for each in of_value if period.overlaps(each.starts_at, each.ends_at)]
         return Seen(
             slices=tuple(
                 SliceSeen(each.split_value, each.starts_at, each.ends_at, each.last_read_at) for each in slices

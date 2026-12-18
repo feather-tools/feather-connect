@@ -361,6 +361,36 @@ def test_a_flow_switched_off_after_its_facts_were_read_is_not_fired(
     assert shop.runs() == []
 
 
+class ScanCounted(list[Any]):
+    """A list that counts how many times it is scanned."""
+
+    scans = 0
+
+    def __iter__(self) -> Iterator[Any]:
+        ScanCounted.scans += 1
+        return super().__iter__()
+
+
+def test_a_check_scans_the_slices_a_fixed_number_of_times_however_many_periods(
+    shop: Shop, check: Callable[[], None], monkeypatch: pytest.MonkeyPatch
+):
+    """Not once per period and split value: a year of slices would take the tick for ever (adversarial B10)."""
+    report_waiting_for_orders(shop)
+    shop.read("orders", *(an_order(1000 + day, DAY - timedelta(days=day)) for day in range(6)))
+
+    def read_then_counted(tx: Transaction, flow: WaitingFlow, now: datetime) -> FlowFacts:
+        facts = read_facts(tx, flow, now)
+        facts.slices = ScanCounted(facts.slices)
+        return facts
+
+    monkeypatch.setattr(readiness, "read_facts", read_then_counted)
+    ScanCounted.scans = 0
+
+    check()
+
+    assert (len(shop.periods()), ScanCounted.scans) == (6, 2)
+
+
 def test_a_check_in_a_term_that_has_passed_writes_nothing(shop: Shop, timed_store: Store, term: int, database_url: str):
     report_waiting_for_orders(shop)
     shop.switch_on()
