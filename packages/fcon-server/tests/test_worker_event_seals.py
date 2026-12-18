@@ -85,6 +85,8 @@ def checked(change, ctx):
     # An order whose status is "broken" cannot be taken.
     if change.record.get("status") == "broken":
         raise ValueError("the status is broken")
+    if change.record.get("status") == "skipped":
+        return fc.Skip
     if change.record.get("status") == "rekeyed":  # a slip: the record's key changed
         return fc.SourceChange(change.key, {**change.record, "order_id": 9999})
     return change
@@ -355,6 +357,17 @@ def test_an_event_whose_record_a_transform_gave_another_key_is_set_aside(shop: S
     shop.push_and_seal("orders", an_order("evt-1", "rekeyed"))
 
     assert (events(shop)[0].state, sealed_records(shop)) == ("set_aside", [])
+
+
+def test_an_event_whose_transform_skips_is_done_without_another_keys_version(shop: Shop):
+    shop.push_and_seal(
+        "orders", an_order("evt-1", "skipped"), Event("evt-2", record={"order_id": 1002, "status": "paid"})
+    )
+
+    assert [(each.event_id, each.state, each.has_version) for each in events(shop)] == [
+        ("evt-1", "done", False),
+        ("evt-2", "done", True),
+    ]
 
 
 def test_an_event_set_aside_keeps_no_mark(shop: Shop):

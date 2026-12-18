@@ -8,7 +8,7 @@ that one `read` frame can carry (`fitting`) and letting the rest go.
 plain rule of what goes to the host: for full events, each key's newest event unless it is older
 than the one kept for the key (`fcon.inbox_key`, the owner's choice A, 17-Dec-2026); for trigger
 events, each key once. In the seal's transaction, `still_held` checks the claim, `mark_sealed`
-marks the answered events done with their version (none for one older than the one kept, or than its key's one sealed) and
+marks the answered events done with their version (none for one older than the one kept, or than its key's one sealed, or whose record did not change) and
 the unanswered ones back to waiting with a growing wait, or set aside once they reach the
 dataset's fetch tries, and those whose record was set aside set aside with its reason; `keep_newest` moves each sealed key's mark, never back. The engine's own
 moves: no audit record (ADR 0030); called by `fcon_server.worker.event_seals`.
@@ -269,10 +269,15 @@ class Marked:
     set_aside: int
 
 
+# An event gets the version only when its key's record changed in it: one skipped or unchanged
+# is done without (adversarial B2).
 _DONE = """
-    UPDATE fcon.inbox_event
+    UPDATE fcon.inbox_event AS e
     SET state = 'done', is_older_than_kept = id = ANY(%(older)s),
-        version_id = CASE WHEN id = ANY(%(older)s) OR id = ANY(%(superseded)s) THEN NULL ELSE %(version_id)s::uuid END,
+        version_id = CASE WHEN id = ANY(%(older)s) OR id = ANY(%(superseded)s) OR NOT EXISTS (
+            SELECT FROM fcon.record_state s WHERE s.tenant_id = %(tenant_id)s AND s.dataset_id = %(dataset_id)s
+                AND s.key = e.key AND s.changed_version_id = %(version_id)s::uuid
+        ) THEN NULL ELSE %(version_id)s::uuid END,
         event_claim_token = NULL, claim_expires_at = NULL,
         updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
     WHERE tenant_id = %(tenant_id)s AND partition_id = %(partition_id)s AND state = 'waiting'
@@ -347,6 +352,7 @@ def mark_sealed(tx: Transaction, sealed: Sealed, fetch_tries: int) -> Marked:
     set aside at once.
     """
     params = {
+        "dataset_id": sealed.dataset_id,
         "partition_id": sealed.partition_id,
         "token": sealed.token,
         "unanswered": sorted(sealed.unanswered),
