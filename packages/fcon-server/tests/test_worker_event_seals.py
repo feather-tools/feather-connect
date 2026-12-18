@@ -95,6 +95,9 @@ def checked(change, ctx):
 orders_flow = fc.Flow("orders-copy", orders, to=[MemoryDestination("orders-copy-destination")])
 fetched = fc.Dataset("fetched", source=ShopSystem(), key="order_id", change=fc.Events())
 fetched_flow = fc.Flow("fetched-copy", fetched, to=[MemoryDestination("fetched-copy-destination")])
+strict = fc.Dataset("strict", source=Shop(), key="order_id", change=fc.Events(),
+                    shape={"order_id": int, "status": str}, on_invalid="fail_version")
+strict_flow = fc.Flow("strict-copy", strict, to=[MemoryDestination("strict-copy-destination")])
 """
 
 
@@ -933,6 +936,49 @@ def test_after_a_seal_failed_for_good_a_new_event_of_its_slice_seals(shop: Shop,
     shop.push_and_seal("orders", an_order("evt-2", "shipped", sequence=2))
 
     assert sealed_records(shop) == [("shipped", False)]
+
+
+def a_misfit_failing_its_version(shop: Shop) -> ClaimedTask:
+    """A seal of the strict dataset, whose misfit fails the version: its record's status is not text."""
+    shop.set_setting(shop.tenant, shop.entry("strict-copy"), "on", "on")
+    return shop.push_and_seal("strict", Event("evt-1", record={"order_id": 1001, "status": 5}))
+
+
+def test_a_seal_failing_its_version_leaves_the_slices_next_seal_waiting_a_try(shop: Shop):
+    """Adversarial G2: the same failing events are not sealed again at once, for ever."""
+    a_misfit_failing_its_version(shop)
+
+    with shop.store.transaction(shop.tenant) as tx:
+        found = tx.fetch_one(
+            Wait,
+            "SELECT not_before - statement_timestamp() AS wait FROM fcon.task"
+            " WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND state = 'queued'",
+        )
+    assert found is not None
+    assert found.wait > timedelta(seconds=20)
+
+
+@dataclass(frozen=True)
+class Reason:
+    reason_kind: str
+    reason: str
+
+
+def test_an_event_failing_its_version_is_set_aside_with_the_seals_failure_after_the_fetch_tries(shop: Shop):
+    shop.set_setting(shop.tenant, shop.entry("strict"), "fetch-tries", "1")
+
+    a_misfit_failing_its_version(shop)
+
+    with shop.store.transaction(shop.tenant) as tx:
+        found = tx.fetch_one(
+            Reason, "SELECT reason_kind, reason FROM fcon.set_aside_record WHERE tenant_id = %(tenant_id)s"
+        )
+    assert found is not None
+    assert (events(shop, "strict")[0].state, found.reason_kind, "the shape check failed" in found.reason) == (
+        "set_aside",
+        "invalid",
+        True,
+    )
 
 
 def test_a_read_left_open_by_a_failed_seal_task_is_cleaned_up_by_the_next_seal_of_its_slice(

@@ -42,6 +42,7 @@ from fcon_server.data.reading import Read, clean_up_in, start_read
 from fcon_server.data.sealing import seal_in
 from fcon_server.data.versions import ReadInProgressError
 from fcon_server.engine.attempts import PassingError, finish, finish_cancelled, retry
+from fcon_server.engine.claims import ClaimedTask
 from fcon_server.engine.errors import LeaseLostError
 from fcon_server.engine.leases import renew
 from fcon_server.engine.runs import lock_run
@@ -242,7 +243,7 @@ def run_event_seal(  # noqa: PLR0913  # a hosted task's own arguments, and the s
         _end_fetch_over_time(store, context, task, partition, claim)
         return
     if ending.outcome != "done":
-        _end_unsealed(store, context, task, ending, partition.dataset_name)
+        _end_unsealed(store, context, task, ending, (partition, claim))
         return
     _seal(store, context, task, (partition, claim, read, ending), seal_time_limit_s)
 
@@ -287,8 +288,18 @@ def _end_fetch_over_time(
     )
 
 
-def _end_unsealed(store: Store, context: Context, task: RunningTask, ending: ReadEnding, dataset_name: str) -> None:
+def _end_unsealed(
+    store: Store,
+    context: Context,
+    task: RunningTask,
+    ending: ReadEnding,
+    claimed_for: tuple[PartitionDefinition, _Claim],
+) -> None:
     """Ends a seal whose read did not end done: its read cleaned up and its events given back, then as the ending says.
+
+    A seal failed for good, its host saying so, counts a try on each of its events instead, as a
+    failed fetch does: they wait a growing wait, and are set aside at the dataset's fetch tries, so
+    the same failing events are not sealed again at once, for ever (adversarial G2).
 
     A seal failed for good leaves its slice's next seal task added, so the events it gave back are taken again.
     One that would be queued again while that next one is already queued or waiting is cancelled for it
@@ -299,6 +310,7 @@ def _end_unsealed(store: Store, context: Context, task: RunningTask, ending: Rea
     the sweeper returns the task, and its next claim cleans up.
     """
     claimed = task.claimed
+    dataset_name = claimed_for[0].dataset_name
     if is_given_up(task, ending):
         log.warning(
             "task %s of tenant %s: given up, nothing more written; the sweeper returns it",
@@ -311,7 +323,10 @@ def _end_unsealed(store: Store, context: Context, task: RunningTask, ending: Rea
             renew(tx, claimed, task.settings)
             clean_up_in(tx, claimed.id)
             partition_id = _partition_id(claimed.partition_id)
-            release_events(tx, partition_id, claimed.claim_token)
+            if ending.crash is None and ending.outcome == "lasting":
+                _try_counted(tx, claimed, claimed_for, ending.reason or "")
+            else:
+                release_events(tx, partition_id, claimed.claim_token)
             if _would_queue_again(ending) and _has_next_seal(tx, partition_id):
                 finish_cancelled(tx, claimed)  # the slice's next seal takes its events, as the sweeper does
                 _next_task(tx, dataset_name, partition_id)
@@ -323,6 +338,21 @@ def _end_unsealed(store: Store, context: Context, task: RunningTask, ending: Rea
         log.warning(
             "task %s of tenant %s: given up, its lease is lost; nothing more written", claimed.id, claimed.tenant_id
         )
+
+
+def _try_counted(
+    tx: Transaction, task: ClaimedTask, claimed_for: tuple[PartitionDefinition, _Claim], failure: str
+) -> None:
+    """Counts a try on each event of a seal that failed for good: back to waiting with a growing wait, or set aside.
+
+    The failing record's key is not known, so every event the seal claimed is tried again; one set
+    aside carries the seal's `failure` as its reason.
+    """
+    partition, claim = claimed_for
+    keys = frozenset(each.key for each in claim.events)
+    partition_id = _partition_id(task.partition_id)
+    sealed = Sealed(partition.dataset_id, partition_id, task.claim_token, None, keys, frozenset(), failure=failure)
+    mark_sealed(tx, sealed, claim.settings.tries)
 
 
 def _would_queue_again(ending: ReadEnding) -> bool:

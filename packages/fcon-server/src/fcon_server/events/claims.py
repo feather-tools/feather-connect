@@ -331,7 +331,8 @@ class _Moved:
 class Sealed:
     """A seal's outcome for its claimed events: the dataset and slice, the claim, the version, what went unanswered.
 
-    `invalid` are the answered keys whose record was set aside, each with its reason.
+    `invalid` are the answered keys whose record was set aside, each with its reason. `failure` is
+    the reason of a seal that failed for good, whose events are all unanswered (adversarial G2).
     """
 
     dataset_id: UUID
@@ -342,14 +343,15 @@ class Sealed:
     older: frozenset[UUID]
     invalid: Mapping[str, str] = field(default_factory=dict[str, str])
     superseded: frozenset[UUID] = field(default_factory=frozenset[UUID])
+    failure: str | None = None
 
 
 def mark_sealed(tx: Transaction, sealed: Sealed, fetch_tries: int) -> Marked:
     """Marks the seal's claimed events, in its transaction: answered ones done, unanswered ones tried again or set aside.
 
     A key set aside gets one open set-aside record for every route of the dataset: `fetch_failed`,
-    or `invalid` with its reason for an answered key whose record was set aside, whose events are
-    set aside at once.
+    or `invalid` with the seal's failure when it failed for good, or `invalid` with its reason for an
+    answered key whose record was set aside, whose events are set aside at once.
     """
     params = {
         "dataset_id": sealed.dataset_id,
@@ -367,10 +369,13 @@ def mark_sealed(tx: Transaction, sealed: Sealed, fetch_tries: int) -> Marked:
     moved = tx.fetch_all(_Moved, _UNANSWERED, params | {"fetch_tries": fetch_tries, "first_wait": FIRST_FETCH_WAIT})
     for key in sorted({each.key for each in invalid}):
         _set_aside(tx, sealed.dataset_id, key, (INVALID, sealed.invalid[key]))
+    tried_out = (
+        (FETCH_FAILED, f"the record could not be fetched in {fetch_tries} tries")
+        if sealed.failure is None
+        else (INVALID, f"the seal failed in {fetch_tries} tries: {sealed.failure}")
+    )
     for key in sorted({each.key for each in moved if each.state == "set_aside"}):
-        _set_aside(
-            tx, sealed.dataset_id, key, (FETCH_FAILED, f"the record could not be fetched in {fetch_tries} tries")
-        )
+        _set_aside(tx, sealed.dataset_id, key, tried_out)
     return Marked(
         done=sum(not each.is_older for each in done),
         older=sum(each.is_older for each in done),
