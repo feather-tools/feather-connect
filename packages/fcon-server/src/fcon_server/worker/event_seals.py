@@ -301,7 +301,10 @@ def _end_unsealed(
     failed fetch does: they wait a growing wait, and are set aside at the dataset's fetch tries, so
     the same failing events are not sealed again at once, for ever (adversarial G2). So does a host
     the task crashed: the engine's crash limit fails the task, but its slice's next seal task would
-    take the same events with a fresh limit (adversarial H2).
+    take the same events with a fresh limit (adversarial H2). And so does a seal failed for now,
+    which the engine tries again only so often before its slice's next seal task takes the same
+    events with a fresh budget (adversarial I1). A wait that is no failure (another read holding
+    a slice) or a cancel gives the events back untried.
 
     A seal failed for good leaves its slice's next seal task added, so the events it gave back are taken again.
     One that would be queued again while that next one is already queued or waiting is cancelled for it
@@ -327,7 +330,7 @@ def _end_unsealed(
             partition_id = _partition_id(claimed.partition_id)
             if ending.crash is not None:
                 _try_counted(tx, claimed, claimed_for, f"the package host crashed ({ending.crash.kind})")
-            elif ending.outcome == "lasting":
+            elif ending.outcome == "lasting" or (ending.outcome == "passing" and ending.spends_try):
                 _try_counted(tx, claimed, claimed_for, ending.reason or "")
             else:
                 release_events(tx, partition_id, claimed.claim_token)
@@ -347,7 +350,7 @@ def _end_unsealed(
 def _try_counted(
     tx: Transaction, task: ClaimedTask, claimed_for: tuple[PartitionDefinition, _Claim], failure: str
 ) -> None:
-    """Counts a try on each event of a seal that failed for good: back to waiting with a growing wait, or set aside.
+    """Counts a try on each event of a seal that failed or crashed: back to waiting with a growing wait, or set aside.
 
     The failing record's key is not known, so every event the seal claimed is tried again; one set
     aside carries the seal's `failure` as its reason.

@@ -653,6 +653,46 @@ def test_an_event_whose_host_crashes_is_set_aside_as_invalid_after_the_datasets_
     )
 
 
+def failing_for_now(*args: object) -> ReadEnding:
+    """A read the host ends passing: the package could not go on, for now, by a fault of the task."""
+    return ReadEnding("passing", reason="the record has a field the product keeps for itself")
+
+
+def test_an_event_whose_seal_keeps_failing_for_now_is_set_aside_after_the_datasets_fetch_tries(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+):
+    """Adversarial I1: else the slice's replacement seal tasks fail on it for ever, each with a fresh retry budget."""
+    shop.set_setting(shop.tenant, shop.entry("orders"), "fetch-tries", "1")
+    monkeypatch.setattr("fcon_server.hosting.session.run_read", failing_for_now)
+
+    shop.push_and_seal("orders", an_order("evt-1", "paid"))
+
+    with shop.store.transaction(shop.tenant) as tx:
+        found = tx.fetch_one(
+            Reason, "SELECT reason_kind, reason FROM fcon.set_aside_record WHERE tenant_id = %(tenant_id)s"
+        )
+    assert found is not None
+    assert (events(shop)[0].state, found.reason_kind, "the product keeps for itself" in found.reason) == (
+        "set_aside",
+        "invalid",
+        True,
+    )
+
+
+def waiting_for_another_read(*args: object) -> ReadEnding:
+    """A read that waits for another read holding a slice: no failure."""
+    return ReadEnding("passing", reason="another read holds a slice of the dataset", spends_try=False)
+
+
+def test_a_seal_waiting_for_another_read_gives_its_events_back_untried(shop: Shop, monkeypatch: pytest.MonkeyPatch):
+    shop.set_setting(shop.tenant, shop.entry("orders"), "fetch-tries", "1")
+    monkeypatch.setattr("fcon_server.hosting.session.run_read", waiting_for_another_read)
+
+    shop.push_and_seal("orders", an_order("evt-1", "paid"))
+
+    assert [(row.state, row.tries) for row in events(shop)] == [("waiting", 0)]
+
+
 def test_a_host_crashing_while_its_slices_next_seal_is_queued_ends_the_task_for_it(shop: Shop):
     """Review F10: queued again, it would be a second open seal of its slice; the next one takes its events."""
     shop.crashes()
