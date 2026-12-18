@@ -958,6 +958,44 @@ def test_a_seal_failing_its_version_leaves_the_slices_next_seal_waiting_a_try(sh
     assert found.wait > timedelta(seconds=20)
 
 
+def a_keys_event_delayed_by_a_failing_seal(shop: Shop) -> None:
+    """Order 1001's unmarked event waits a try: a misfit of order 1002 failed the seal they shared."""
+    shop.set_setting(shop.tenant, shop.entry("strict-copy"), "on", "on")
+    paid = Event("evt-1", record={"order_id": 1001, "status": "paid"})
+    shop.push_and_seal("strict", paid, Event("evt-2", record={"order_id": 1002, "status": 5}))
+
+
+def test_a_keys_newer_event_waits_while_an_earlier_one_of_its_key_waits_a_try(shop: Shop):
+    """Adversarial H1: sealed now, the earlier event's retry would seal its older record over it."""
+    a_keys_event_delayed_by_a_failing_seal(shop)
+    shop.push_only("strict", Event("evt-3", record={"order_id": 1001, "status": "shipped"}))
+
+    shop.sealed()
+
+    assert [(row.event_id, row.state) for row in events(shop, "strict")] == [
+        ("evt-1", "waiting"),
+        ("evt-2", "waiting"),
+        ("evt-3", "waiting"),
+    ]
+
+
+def test_a_keys_newer_event_leaves_the_slices_next_seal_waiting_out_the_earlier_ones_try(shop: Shop):
+    """Adversarial H1: the slice is not sealed every few seconds while its events cannot be taken."""
+    a_keys_event_delayed_by_a_failing_seal(shop)
+    shop.push_only("strict", Event("evt-3", record={"order_id": 1001, "status": "shipped"}))
+
+    shop.sealed()
+
+    with shop.store.transaction(shop.tenant) as tx:
+        found = tx.fetch_one(
+            Wait,
+            "SELECT not_before - statement_timestamp() AS wait FROM fcon.task"
+            " WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND state = 'queued'",
+        )
+    assert found is not None
+    assert found.wait > timedelta(seconds=20)
+
+
 @dataclass(frozen=True)
 class Reason:
     reason_kind: str

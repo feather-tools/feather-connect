@@ -2,7 +2,8 @@
 
 `claim_events` claims up to `SEAL_AT` waiting events of a slice row by row (`FOR UPDATE SKIP
 LOCKED`), with the seal task's claim token and an expiry by the database's clock, keeping those
-that one `read` frame can carry (`fitting`) and letting the rest go.
+that one `read` frame can carry (`fitting`) and letting the rest go; none of a key while an
+earlier-stored event of it waits a try, so a key's events seal in the order stored.
 `release_events` gives a seal's events back when it ends without sealing them, and
 `release_earlier_claims` those an earlier attempt left claimed. `chosen` is the
 plain rule of what goes to the host: for full events, each key's newest event unless it is older
@@ -63,13 +64,22 @@ class ClaimedEvent:
 
 # Waiting events of the slice whose "not before" has passed and that no live claim holds, in the
 # claim's order (decision 4), locked row by row so two seals never take the same event. A key's
-# events go in the order stored, so a claim cut short leaves only later-stored ones (review F3).
+# events go in the order stored, so a claim cut short leaves only later-stored ones (review F3);
+# and none is taken while an earlier-stored one of its key waits a try, which would else be sealed
+# over it when its wait ends (adversarial H1).
 _CLAIM = """
     WITH chosen AS (
-        SELECT tenant_id, id, created_at FROM fcon.inbox_event
+        SELECT tenant_id, id, created_at FROM fcon.inbox_event AS event
         WHERE tenant_id = %(tenant_id)s AND partition_id = %(partition_id)s AND state = 'waiting'
             AND (not_before IS NULL OR not_before <= statement_timestamp())
             AND (event_claim_token IS NULL OR claim_expires_at < statement_timestamp())
+            AND NOT EXISTS (
+                SELECT FROM fcon.inbox_event AS earlier
+                WHERE earlier.tenant_id = %(tenant_id)s AND earlier.partition_id = %(partition_id)s
+                    AND earlier.state = 'waiting' AND earlier.key = event.key
+                    AND earlier.not_before > statement_timestamp()
+                    AND (earlier.created_at, earlier.id) < (event.created_at, event.id)
+            )
         ORDER BY key, created_at, id
         LIMIT %(seal_at)s
         FOR UPDATE SKIP LOCKED
@@ -442,14 +452,19 @@ class _Wait:
     wait: timedelta | None
 
 
-# The time each waiting event may be claimed again: its "not before" and its live claim's expiry.
+# The time each waiting event may be claimed again: its live claim's expiry, and the latest "not
+# before" of its key's events stored up to it, its own included, as the claim waits for those (H1).
 _NEXT_WAIT = """
     SELECT greatest(min(greatest(
-            coalesce(not_before, '-infinity'::timestamptz),
+            coalesce(key_not_before, '-infinity'::timestamptz),
             CASE WHEN event_claim_token IS NULL THEN '-infinity'::timestamptz ELSE claim_expires_at END
         )) - statement_timestamp(), interval '0') AS wait
-    FROM fcon.inbox_event
-    WHERE tenant_id = %(tenant_id)s AND partition_id = %(partition_id)s AND state = 'waiting'
+    FROM (
+        SELECT event_claim_token, claim_expires_at,
+            max(not_before) OVER (PARTITION BY key ORDER BY created_at, id) AS key_not_before
+        FROM fcon.inbox_event
+        WHERE tenant_id = %(tenant_id)s AND partition_id = %(partition_id)s AND state = 'waiting'
+    ) AS waiting
     HAVING count(*) > 0
 """
 
