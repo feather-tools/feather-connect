@@ -204,14 +204,16 @@ yet counts as not read), and a read
 `fcon.partition.last_read_at`, written by a read's last seal on every slice it sealed, version
 stored or not (a seal partway through a changes-only read writes none): a read that finds
 nothing new still proves the slice was read through (a version with no change is not stored).
-A slice's last read never moves back, as the dataset's never does.
+A slice's last read never moves back, as the dataset's never does. A seal that found nothing
+writes its slices before the dataset's progress, the lock order of a seal that stores a version.
 The sealed version keeps the read's start, not its first record's time. *Delivered through* to a
 route adds: the route is in the code and switched on, and no delivery of those slices to that route is waiting,
 applying, failed or held. Lateness is judged by a read's start time (round 2), so an operator's
 own close causes no late firing.
 
 The result is stored per period and split value; a period whose flow is switched off stays
-`waiting`, saying why (round 3), and so does one whose split value is not a row of the flow's
+`waiting`, saying why (round 3), as does one whose flow is paused (`paused-until`), until the
+pause ends (closing does not waive it), and so does one whose split value is not a row of the flow's
 table of slices (review round 3). The tick is the "periodic sweep" of point 11; with a tick every
 5 s it also stands for "re-checked when a version is sealed or a delivery applied", without a
 second path.
@@ -236,7 +238,8 @@ The dataset's `readiness-interval` is R3.19's "not more often than": a ready per
 whose last firing is younger than the longest interval among the datasets it waits for stays
 `ready`, saying so. A firing's run that fails or is cancelled puts its period back to `ready`
 with `tries + 1`, so it fires again with a new key; such a period is checked after the periods
-that have not failed, so a run that keeps failing never holds the others back by the interval.
+that have not failed, and those trying again take turns, the one fired longest ago first, so a
+run that keeps failing never holds the others back by the interval.
 
 **Late data** (point 11, round 2): a fired period with a version sealed for it whose read started
 after the firing (for a dataset fed by events, an event whose own time, else the time it was
