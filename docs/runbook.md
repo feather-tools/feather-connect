@@ -192,7 +192,8 @@ have been compacted away since. Its lookup then fails the delivery, never readin
 
 Each pushed event is kept at once and sealed a few seconds later by its slice's seal task, on a
 worker that hosts the package. Events that only name a record wait while their source can't be
-fetched, and are tried again with a growing wait.
+fetched, and are tried again after 30 s, 2 min, 10 min, 1 h, 4 h and 12 h (or after the wait the
+source asks for, when longer).
 
 - **First checks:** the worker's log line for each seal names the slice, the events taken, the
   keys fetched, failed and set aside. `fcon workers` shows whether a worker hosts the package's
@@ -201,7 +202,10 @@ fetched, and are tried again with a growing wait.
 - **What to do:** start a worker hosting the version, or fix the source (its address, its
   secret). Events whose fetch failed past the dataset's `fetch-tries` are set aside as "fetch
   failed": `fcon data set-aside <route>` lists them. Raise `fetch-tries` or `fetch-time-limit`
-  with `fcon settings` if the source is slow but healthy.
+  with `fcon settings` if the source is slow but healthy. With the default of 7 attempts, an
+  event is set aside about 17 h after its first failure. A seal that fails for good (`fc.Fail`, a
+  programming error, or a record breaking a `fail_version` dataset's shape) sets the failing
+  record's events aside at once as "invalid", with the reason; the other events seal normally.
 - **When to escalate:** events waiting while a hosting worker is alive and its log shows no seal,
   or seals that fail with an error naming the product.
 

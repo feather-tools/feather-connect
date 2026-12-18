@@ -128,8 +128,10 @@ The hosted seal task of a slice, in order:
    (`seal_in`, which takes the sealing lock and makes the deliveries; a version with no change is
    not stored, round 3); each claimed event whose key was answered marked `done` with its
    version; each event whose key went unanswered back to `waiting` with `tries + 1` and a "not
-   before" doubling from 30 s, or `set_aside` with a set-aside record `fetch_failed` once it
-   reached the dataset's `fetch-tries` (round 3 fix 3); the task ended done; and, if events of
+   before" of the schedule's wait for that try: 30 s, 2 min, 10 min, 1 h, 4 h, then 12 h for
+   every later try (`RETRY_WAITS`, the owner, 18-Dec-2026); or `set_aside` with a set-aside
+   record `fetch_failed` once its tries reach the dataset's `fetch-tries` (7 by default: about
+   17 h 12 min after the first failure); the task ended done; and, if events of
    the slice still wait, the slice's next seal task added (decision 2). Events are marked only in
    this transaction (round 3 fix 1).
 
@@ -157,13 +159,18 @@ one counts, after events older than the kept mark are left out. A fetch's record
 kept only for keys its batch asked for. A fetch is given
 `fetch-time-limit` for each batch of keys, in all, and the worker's seal time limit does not cut
 it short (a seal of full events keeps the seal's limit); past it the host is stopped and each key
-counts a try. A seal that fails for good, its host saying so (a misfit under `fail_version`),
-counts a try on every event it claimed in the same way, and at `fetch-tries` sets them aside with
-the reason kind `invalid` and the seal's failure as the reason (adversarial round 3). A host crash the task
-caused counts a try the same way, the reason saying the host crashed, and so does a seal ending
-passing (adversarial round 5): the engine bounds one task's retries, but the slice's next seal
-would take the same events with a fresh budget. A wait that is no failure (another read holding a
-slice), a cancel, or a host stopped for no fault of the task gives the events back untried. A seal never claims a key's
+counts a try. How a seal's failure is retried depends on whether it is temporary or
+permanent (the owner, 18-Dec-2026). Temporary failures are `fc.Retry`, any other error (the
+host's "passing" ending) and a host crash the task caused: each counts a try on every event the
+seal claimed, which waits the schedule's wait, or the wait the source asked for when longer, and
+at `fetch-tries` is set aside as `invalid`, "the seal failed in N tries: <last reason>"; the
+engine bounds one task's retries, but the slice's next seal would take the same events with a
+fresh budget. Permanent failures are `fc.Fail`, a programming error, and a misfit under
+`on_invalid="fail_version"`: never retried, the failing key's events are set aside at once as
+`invalid` with the failure as the reason (the host's end frame names a misfit's key; when the key
+is not known, every claimed event is), and the claim's other events go back untried and seal on
+the next seal. A wait that is no failure (another read holding a slice), a cancel, or a host
+stopped for no fault of the task gives the events back untried. A seal never claims a key's
 event while an earlier-stored event of that key waits a try, so a key's events seal in the order
 stored even across retry waits; the slice's next seal waits until its first claimable event is
 ready (adversarial round 4). A fetched
