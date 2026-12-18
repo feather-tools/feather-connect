@@ -634,6 +634,25 @@ def test_a_new_event_leaves_a_crashed_seal_waiting_out_the_engines_retry_wait(sh
     assert found.wait > timedelta(seconds=20)
 
 
+def test_an_event_whose_host_crashes_is_set_aside_as_invalid_after_the_datasets_fetch_tries(shop: Shop):
+    """Adversarial H2: else the slice's replacement seal tasks crash on it for ever, each with a fresh crash budget."""
+    shop.set_setting(shop.tenant, shop.entry("fetched"), "fetch-tries", "1")
+    shop.crashes()
+
+    shop.push_and_seal("fetched", Event("evt-1", key="1001"))
+
+    with shop.store.transaction(shop.tenant) as tx:
+        found = tx.fetch_one(
+            Reason, "SELECT reason_kind, reason FROM fcon.set_aside_record WHERE tenant_id = %(tenant_id)s"
+        )
+    assert found is not None
+    assert (events(shop, "fetched")[0].state, found.reason_kind, "the package host crashed" in found.reason) == (
+        "set_aside",
+        "invalid",
+        True,
+    )
+
+
 def test_a_host_crashing_while_its_slices_next_seal_is_queued_ends_the_task_for_it(shop: Shop):
     """Review F10: queued again, it would be a second open seal of its slice; the next one takes its events."""
     shop.crashes()

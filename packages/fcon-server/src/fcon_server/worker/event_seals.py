@@ -299,7 +299,9 @@ def _end_unsealed(
 
     A seal failed for good, its host saying so, counts a try on each of its events instead, as a
     failed fetch does: they wait a growing wait, and are set aside at the dataset's fetch tries, so
-    the same failing events are not sealed again at once, for ever (adversarial G2).
+    the same failing events are not sealed again at once, for ever (adversarial G2). So does a host
+    the task crashed: the engine's crash limit fails the task, but its slice's next seal task would
+    take the same events with a fresh limit (adversarial H2).
 
     A seal failed for good leaves its slice's next seal task added, so the events it gave back are taken again.
     One that would be queued again while that next one is already queued or waiting is cancelled for it
@@ -323,7 +325,9 @@ def _end_unsealed(
             renew(tx, claimed, task.settings)
             clean_up_in(tx, claimed.id)
             partition_id = _partition_id(claimed.partition_id)
-            if ending.crash is None and ending.outcome == "lasting":
+            if ending.crash is not None:
+                _try_counted(tx, claimed, claimed_for, f"the package host crashed ({ending.crash.kind})")
+            elif ending.outcome == "lasting":
                 _try_counted(tx, claimed, claimed_for, ending.reason or "")
             else:
                 release_events(tx, partition_id, claimed.claim_token)
