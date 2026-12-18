@@ -37,8 +37,9 @@ shared web client (#46, #88); installing packages into hosts (#64); templates (#
 
 ### 1. The kit is a package object of plain declarations in `fcon_sdk.kit`
 
-`ConnectorPackage(name, connection=<Settings class>, capabilities=Capabilities(...),
-streams=[Stream(...)], operations=[Operation(...)], check=<function>)`. A `Stream` names its
+`ConnectorPackage(name, system="Till", connection=<Settings class>, capabilities=Capabilities(...),
+streams=[Stream(...)], operations=[Operation(...)], check=<function>)`; `name` is the
+distribution's, and the package shows as "Connector for <system>". A `Stream` names its
 `Source` class, key, change detection, optional shape, default options and the options a flow may
 override; an `Operation` its `Destination` class, key, optional shape, defaults and overridable
 options. `Capabilities` holds read modes, `repeat_safe`, `deletes` and call limits per minute
@@ -57,7 +58,10 @@ chose, and a flow can't hold a credential.
 `package.stream(name, connection=..., **options)` checks the options against the stream's
 overridable ones (else `option-not-overridable`, listing the allowed), builds the class with the
 defaults and options, and sets `connection`, `settings` (the package's connection class) and a
-`binding` (package, version, kind, name, side, own or built on). `operation(...)` likewise. A
+`binding` (package, version, kind, name, side, own or built on). `operation(...)` likewise; its
+class is built with the operation's name first, as a `Destination` is built with its name, so a
+route through it is named after the operation. A connector's `settings` is therefore an instance
+attribute, no longer a `ClassVar`, and the catalog reads it from the instance. A
 `Dataset` whose source has a binding takes the stream's key, change and shape when it gives none;
 the rest of `Dataset` and `Route` is unchanged. Rejected: new `StreamDataset` and `OperationRoute`
 types (two ways to declare one thing).
