@@ -24,7 +24,7 @@ from fcon_sdk.boundary.context import HostContext, Wire, masked_record
 from fcon_sdk.boundary.crossing import crossing
 from fcon_sdk.boundary.endings import ended
 from fcon_sdk.boundary.frames import ProtocolError
-from fcon_sdk.changes import Fail, Record
+from fcon_sdk.changes import Fail, Record, Retry
 from fcon_sdk.declarations import Dataset
 from fcon_sdk.values import JsonValue
 
@@ -131,8 +131,13 @@ def _fetched(dataset: Dataset, keys: Sequence[str], batch_size: int, ctx: HostCo
 
 
 def _failed(batch: list[str], err: Exception, ctx: HostContext) -> _Answer:
-    """The block of a batch whose fetch raised `err`: none of its keys answered, all named as failed, and a log line."""
+    """The block of a batch whose fetch raised `err`: none of its keys answered, all named as failed, and a log line.
+
+    Its reason is the source's own for `Retry` and `Fail`, else the error's type and message in one line.
+    """
     failed = ended(err, "the source asked to try again") | {"keys": batch}
+    if not isinstance(err, Retry | Fail):  # kept on its keys' set-aside record: the error's line, not a traceback
+        failed["reason"] = f"{type(err).__name__}: {err}"
     if failed["outcome"] == "lasting":
         ctx.log.warning("a fetch of %d keys failed for good; they are set aside: %s", len(batch), type(err).__name__)
     else:

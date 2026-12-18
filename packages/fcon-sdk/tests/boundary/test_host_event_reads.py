@@ -229,6 +229,18 @@ class TestAFetchRead:
 
         assert failure(block)[0] == "passing"
 
+    @pytest.mark.parametrize(
+        ("key", "reason"),
+        [("13", "ConnectionError: the shop is down"), ("18", "TypeError: a bug in the source")],
+        ids=["unknown", "programming"],
+    )
+    def test_a_batch_failing_with_an_error_names_it_in_one_line(
+        self, package: WritePackage, key: str, reason: str
+    ) -> None:
+        (block,) = blocks(host(read_task(package(PUSHED), fetch=[key], fetch_batch_size=10), ACK))
+
+        assert failure(block)[1] == reason
+
     def test_a_batch_asking_to_retry_failed_for_now_with_its_reason(self, package: WritePackage) -> None:
         (block,) = blocks(host(read_task(package(PUSHED), fetch=["20"], fetch_batch_size=10), ACK))
 
