@@ -393,7 +393,8 @@ _DAYS_RUN = """
 
 # The slice's queued seal task starts no later than `delay` from now, as new events came; and now
 # once `SEAL_AT` events of the slice wait that a seal may claim (design decision 2): events waiting
-# out a failed fetch, or held by a seal, do not count. A task with an attempt already ended waits
+# out a failed fetch, held by a seal, or behind an earlier-stored one of their key waiting a try
+# (the claim's rule, adversarial I2), do not count. A task with an attempt already ended waits
 # out the engine's retry wait, which new events never shorten (adversarial G1).
 _START_SOONER = """
     UPDATE fcon.task
@@ -411,10 +412,17 @@ _START_NOW = """
     WHERE tenant_id = %(tenant_id)s AND id = %(id)s AND state = 'queued' AND not_before > statement_timestamp()
         AND (
             SELECT count(*) FROM (
-                SELECT FROM fcon.inbox_event
+                SELECT FROM fcon.inbox_event AS event
                 WHERE tenant_id = %(tenant_id)s AND partition_id = %(partition_id)s AND state = 'waiting'
                     AND (not_before IS NULL OR not_before <= statement_timestamp())
                     AND (event_claim_token IS NULL OR claim_expires_at < statement_timestamp())
+                    AND NOT EXISTS (
+                        SELECT FROM fcon.inbox_event AS earlier
+                        WHERE earlier.tenant_id = %(tenant_id)s AND earlier.partition_id = %(partition_id)s
+                            AND earlier.state = 'waiting' AND earlier.key = event.key
+                            AND earlier.not_before > statement_timestamp()
+                            AND (earlier.created_at, earlier.id) < (event.created_at, event.id)
+                    )
                 LIMIT %(seal_at)s
             ) AS waiting
         ) >= %(seal_at)s
