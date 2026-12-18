@@ -284,7 +284,7 @@ def broken(change, ctx):
 
         assert [each.record["store"] for each in decode_block(block.body)] == ["store-01", "store-01"]
 
-    def test_a_shape_check_asked_to_fail_the_version_fails_the_read(self, package: WritePackage) -> None:
+    def test_a_shape_check_asked_to_fail_the_version_fails_the_read_naming_the_key(self, package: WritePackage) -> None:
         module = package(
             PACKAGE.replace(
                 'shape={"order_id": int, "amount": int}', 'shape={"amount": int}, on_invalid="fail_version"'
@@ -295,6 +295,7 @@ def broken(change, ctx):
             "type": "end",
             "outcome": "lasting",
             "reason": "the shape check failed the read: record 2: amount is a text, not a whole number",
+            "key": "2",
         }
 
     def test_a_block_over_the_cap_fails_the_read_naming_the_fix(self, package: WritePackage) -> None:

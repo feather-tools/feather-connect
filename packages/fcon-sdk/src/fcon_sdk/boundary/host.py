@@ -29,7 +29,7 @@ from typing import IO, cast
 
 from fcon_sdk.boundary.blocks import encode_block
 from fcon_sdk.boundary.context import HostContext, Wire, cut, masked, masked_record
-from fcon_sdk.boundary.crossing import crossing
+from fcon_sdk.boundary.crossing import RecordFailed, crossing
 from fcon_sdk.boundary.delivering import decode_changes, encode_outcomes
 from fcon_sdk.boundary.event_reads import EventRecord, events_of, read_events, read_fetched
 from fcon_sdk.boundary.frames import BLOCK_CAP, Frame, ProtocolError, read_frame
@@ -285,13 +285,16 @@ def _run_read(task: ReadTask, wire: Wire) -> dict[str, object] | None:
 def _ended(err: Exception, asked: str) -> dict[str, object]:
     """How a task its package's error stopped ended, as the `end` frame's fields.
 
-    `Retry` is passing with its wait (`asked` its reason when it gives none); `Fail`, a package
+    `Retry` is passing with its wait (`asked` its reason when it gives none); `Fail` (naming the
+    record's key for a `RecordFailed`), a package
     that cannot be used and a programming error are lasting; any other error is passing (#49
     round 2 fix 1). A traceback is the reason of the last two.
     """
     if isinstance(err, Retry):
         wait = None if err.after is None else err.after.total_seconds()
         return {"outcome": "passing", "reason": err.reason or asked, "retry_after_s": wait}
+    if isinstance(err, RecordFailed):
+        return {"outcome": "lasting", "reason": err.reason, "key": err.key}
     if isinstance(err, Fail):
         return {"outcome": "lasting", "reason": err.reason}
     if isinstance(err, FlowCodeError):
