@@ -152,6 +152,11 @@ def step_fetch_tries(context, count):
     _engine(context).set_dataset(dp.ORDERS, "fetch tries", str(count))
 
 
+@given("the operator has set the retry time of orders to {seconds:d} seconds")
+def step_retry_time(context, seconds):
+    _engine(context).set_dataset(dp.ORDERS, "retry time", "%ds" % seconds)
+
+
 @given('the operator has set the {setting:ReadinessSetting} of orders to "{value:Name}"')
 def step_orders_setting(context, setting, value):
     _engine(context).set_dataset(dp.ORDERS, setting, value)

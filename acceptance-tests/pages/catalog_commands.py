@@ -38,8 +38,9 @@ REFUSED_EXIT = 2
 # The setting a scenario's words name, as the commands name it.
 SETTING_NAMES = {"look-back": "look-back", "batch size": "batch-size", "number of tries": "tries", "key": "key",
                  "schedule": "schedule", "switch": "on", "pause's end": "paused-until",
-                 # events-and-readiness: a dataset's fetch tries, late data and readiness interval
-                 "fetch tries": "fetch-tries", "late data": "late-data", "readiness interval": "readiness-interval"}
+                 # events-and-readiness: a dataset's fetch tries, retry time, late data and readiness interval
+                 "fetch tries": "fetch-tries", "retry time": "retry-for", "late data": "late-data",
+                 "readiness interval": "readiness-interval"}
 # Who a scenario says set a value, as the SET BY column says it.
 SET_BY = {"the operator": "operator", "the code": "code", "the product's default": "default"}
 OPERATOR = "operator"

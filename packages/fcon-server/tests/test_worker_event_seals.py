@@ -2,8 +2,9 @@
 
 The task claims its slice's waiting events, hands the host the full events' records or the keys to
 fetch, seals what came back, and marks the events: done with their version, back to waiting with
-the schedule's wait when their fetch or seal failed for now, or set aside after the dataset's fetch
-tries; set aside at once when the seal failed for good (the owner, 18-Dec-2026). A record's
+the schedule's wait, at most an hour, when their fetch or seal failed for now, set aside once the
+dataset's `retry-for` has passed (after a host's crash, its fetch tries); set aside at once when the
+seal, or their fetch batch, failed for good (the owner, 18-Dec-2026). A record's
 newest event is kept (the owner's choice A, 17-Dec-2026): an older one is never sealed. The
 package's code runs in a real host; its fetch reads the shop's records from a file the test owns.
 """
@@ -556,15 +557,15 @@ def test_a_failed_fetch_waits_the_schedules_wait_for_its_try(shop: Shop, tries: 
     assert waited_about(event_wait(shop), RETRY_WAITS[tries])
 
 
-def test_a_failed_fetch_past_the_schedule_waits_its_last_wait(shop: Shop):
-    shop.set_setting(shop.tenant, shop.entry("fetched"), "fetch-tries", "10")
+def test_a_failed_fetch_waits_at_most_an_hour(shop: Shop):
+    """The owner, 18-Dec-2026: the growing wait is capped at 1 hour."""
     shop.holds(None)
     shop.push("fetched", Event("evt-1", key="1001"))
-    tried_before(shop, len(RETRY_WAITS) + 1)
+    tried_before(shop, 20)
 
     shop.sealed()
 
-    assert waited_about(event_wait(shop), RETRY_WAITS[-1])
+    assert waited_about(event_wait(shop), timedelta(hours=1))
 
 
 def test_a_seal_failing_for_now_waits_the_sources_own_wait_when_longer(shop: Shop, monkeypatch: pytest.MonkeyPatch):
@@ -579,14 +580,15 @@ def test_a_seal_failing_for_now_waits_the_sources_own_wait_when_longer(shop: Sho
     assert waited_about(event_wait(shop), timedelta(hours=2))
 
 
-def test_a_failed_fetch_is_set_aside_after_the_schedules_last_wait(shop: Shop):
+def test_a_failed_fetch_keeps_waiting_past_the_datasets_fetch_tries(shop: Shop):
+    """The owner, 18-Dec-2026: a temporary failure is bounded by `retry-for`, not by `fetch-tries`."""
     shop.holds(None)
     shop.push("fetched", Event("evt-1", key="1001"))
-    tried_before(shop, len(RETRY_WAITS))
+    tried_before(shop, 20)
 
     shop.sealed()
 
-    assert events(shop, "fetched")[0].state == "set_aside"
+    assert events(shop, "fetched")[0].state == "waiting"
 
 
 def test_a_seal_leaving_events_waiting_adds_the_slices_next_seal_task(shop: Shop):
@@ -610,8 +612,8 @@ def set_aside_keys(shop: Shop) -> list[SetAside]:
         )
 
 
-def test_an_event_is_set_aside_as_fetch_failed_after_the_datasets_fetch_tries(shop: Shop):
-    shop.set_setting(shop.tenant, shop.entry("fetched"), "fetch-tries", "1")
+def test_an_event_is_set_aside_as_fetch_failed_once_the_datasets_retry_for_has_passed(shop: Shop):
+    shop.set_setting(shop.tenant, shop.entry("fetched"), "retry-for", "0s")
     shop.holds(None)
 
     shop.push_and_seal("fetched", Event("evt-1", key="1001"))
@@ -622,6 +624,17 @@ def test_an_event_is_set_aside_as_fetch_failed_after_the_datasets_fetch_tries(sh
             "SELECT key, reason_kind FROM fcon.set_aside_record WHERE tenant_id = %(tenant_id)s",
         )
     assert (events(shop, "fetched")[0].state, set_aside) == ("set_aside", [SetAside("1001", "fetch_failed")])
+
+
+def test_a_fetch_set_aside_once_its_retry_for_has_passed_gives_the_last_reason(shop: Shop):
+    shop.set_setting(shop.tenant, shop.entry("fetched"), "retry-for", "0s")
+    shop.holds({"1001": "busy"})  # type: ignore[dict-item]  # a word in place of a record names a failure
+
+    shop.push_and_seal("fetched", Event("evt-1", key="1001"))
+
+    assert set_aside_reasons(shop) == [
+        Reason("fetch_failed", "the record could not be fetched for 0s: the shop's system is busy")
+    ]
 
 
 def fetched_in_batches_of_one(shop: Shop, holds: dict[str, object]) -> None:
@@ -808,11 +821,31 @@ def failing_for_now(*args: object) -> ReadEnding:
     return ReadEnding("passing", reason="the record has a field the product keeps for itself")
 
 
-def test_an_event_whose_seal_keeps_failing_for_now_is_set_aside_after_the_datasets_fetch_tries(
+def test_a_crash_is_never_set_aside_for_its_retry_for_before_its_fetch_tries(shop: Shop):
+    shop.set_setting(shop.tenant, shop.entry("fetched"), "retry-for", "0s")
+    shop.crashes()
+
+    shop.push_and_seal("fetched", Event("evt-1", key="1001"))
+
+    assert events(shop, "fetched")[0].state == "waiting"
+
+
+def test_a_seal_failing_for_now_keeps_waiting_past_the_datasets_fetch_tries(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+):
+    shop.set_setting(shop.tenant, shop.entry("orders"), "fetch-tries", "1")
+    monkeypatch.setattr("fcon_server.hosting.session.run_read", failing_for_now)
+
+    shop.push_and_seal("orders", an_order("evt-1", "paid"))
+
+    assert events(shop)[0].state == "waiting"
+
+
+def test_an_event_whose_seal_keeps_failing_for_now_is_set_aside_once_its_retry_for_has_passed(
     shop: Shop, monkeypatch: pytest.MonkeyPatch
 ):
     """Adversarial I1: else the slice's replacement seal tasks fail on it for ever, each with a fresh retry budget."""
-    shop.set_setting(shop.tenant, shop.entry("orders"), "fetch-tries", "1")
+    shop.set_setting(shop.tenant, shop.entry("orders"), "retry-for", "0s")
     monkeypatch.setattr("fcon_server.hosting.session.run_read", failing_for_now)
 
     shop.push_and_seal("orders", an_order("evt-1", "paid"))

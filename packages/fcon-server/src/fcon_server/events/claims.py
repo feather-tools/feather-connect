@@ -11,8 +11,9 @@ than the one kept for the key (`fcon.inbox_key`, the owner's choice A, 17-Dec-20
 events, each key once. In the seal's transaction, `still_held` checks the claim, `mark_sealed`
 marks the answered events done with their version (none for one older than the one kept, or than its key's one sealed, or whose record did not change) and
 the unanswered ones back to waiting for the wait of `RETRY_WAITS` their try has come to, or set
-aside once they reach the dataset's fetch tries, or at once after a permanent failure (of the seal, or of
-their fetch batch), and those whose record was set aside set aside with its reason; `keep_newest` moves each sealed key's mark, never back. The engine's own
+aside: after a temporary failure once the dataset's `retry-for` has passed since they were stored,
+after a host's crash once they reach the dataset's fetch tries, and at once after a permanent
+failure (of the seal, or of their fetch batch); and those whose record was set aside set aside with its reason; `keep_newest` moves each sealed key's mark, never back. The engine's own
 moves: no audit record (ADR 0030); called by `fcon_server.worker.event_seals`.
 """
 
@@ -27,22 +28,16 @@ from uuid import UUID
 from fcon_sdk.boundary.event_reads import EventRecord, spelled_event
 from fcon_sdk.boundary.frames import BLOCK_CAP, HEADER_CAP
 from fcon_sdk.core.exact_json import read_exact_json
+from fcon_server.catalog.known_settings import length_of
 from fcon_server.engine import ENGINE
 from fcon_server.events.inbox import SEAL_AT
 from fcon_server.events.ordering import EventMark, is_older, newest
 from fcon_server.store.tables import SET_ASIDE_RECORD
 from fcon_server.store.transaction import Transaction
 
-# The waits after a seal's 1st, 2nd... temporary failure (the owner, 18-Dec-2026): a try past the
-# last waits the last; the dataset's `fetch-tries` attempts in all (7 by default: about 17 h 12 min).
-RETRY_WAITS = (
-    timedelta(seconds=30),
-    timedelta(minutes=2),
-    timedelta(minutes=10),
-    timedelta(hours=1),
-    timedelta(hours=4),
-    timedelta(hours=12),
-)
+# The waits after a seal's 1st, 2nd... failure for now (the owner, 18-Dec-2026): every try past the
+# last waits the last, 1 hour, until the dataset's `retry-for` has passed (a crash: its `fetch-tries`).
+RETRY_WAITS = (timedelta(seconds=30), timedelta(minutes=2), timedelta(minutes=10), timedelta(hours=1))
 FETCH_FAILED = "fetch_failed"  # the set-aside record's reason kind for a fetch failed
 INVALID = "invalid"  # and for a record the transforms or the shape check set aside
 
@@ -324,12 +319,15 @@ _INVALID = """
 
 # An unanswered key's events: tried once more, back to waiting for the schedule's wait of the try
 # (`RETRY_WAITS`, its last past its end) or the source's own when longer, the seal's or the key's
-# fetch batch's, or set aside once their tries reach the dataset's fetch tries; set aside at once
-# after a permanent failure, the seal's or the key's fetch batch's.
+# fetch batch's; set aside once the dataset's `retry-for` has passed since they were stored, or,
+# after a host's crash, once their tries reach the dataset's fetch tries; set aside at once after
+# a permanent failure, the seal's or the key's fetch batch's.
 _UNANSWERED = """
     UPDATE fcon.inbox_event
     SET tries = tries + 1, event_claim_token = NULL, claim_expires_at = NULL,
-        state = CASE WHEN %(at_once)s OR key = ANY(%(for_good)s) OR tries + 1 >= %(fetch_tries)s
+        state = CASE WHEN %(at_once)s OR key = ANY(%(for_good)s)
+                OR (%(is_crash)s AND tries + 1 >= %(fetch_tries)s)
+                OR (NOT %(is_crash)s AND created_at <= %(now)s - %(retry_for)s::interval)
             THEN 'set_aside' ELSE 'waiting' END,
         not_before = statement_timestamp()
             + greatest((%(waits)s::interval[])[least(tries + 1, cardinality(%(waits)s::interval[]))],
@@ -367,10 +365,12 @@ class Sealed:
     `invalid` are the answered keys whose record was set aside, each with its reason. `failure` is
     the reason of a seal that failed, whose events are all unanswered (adversarial G2); `retry_after`
     the wait its source asked for, which they wait when longer than the schedule's; `is_permanent`
-    says the failure is never tried again (the owner, 18-Dec-2026): its events are set aside at once.
+    says the failure is never tried again (the owner, 18-Dec-2026): its events are set aside at once;
+    `is_crash` that the package host crashed, its events bounded by the dataset's fetch tries.
     `failed_for_good` are the unanswered keys whose fetch batch failed for good, each with its
-    reason, set aside at once too; `fetch_waits` the unanswered keys whose fetch batch failed for
-    now asking for a wait, which they wait when longer than the schedule's.
+    reason, set aside at once too; `failed_for_now` those whose batch failed for now, with its
+    reason; `fetch_waits` those whose batch asked for a wait, which they wait when longer than the
+    schedule's.
     """
 
     dataset_id: UUID
@@ -384,11 +384,13 @@ class Sealed:
     failure: str | None = None
     retry_after: timedelta | None = None
     is_permanent: bool = False
+    is_crash: bool = False
     failed_for_good: Mapping[str, str] = field(default_factory=dict[str, str])
+    failed_for_now: Mapping[str, str] = field(default_factory=dict[str, str])
     fetch_waits: Mapping[str, timedelta] = field(default_factory=dict[str, timedelta])
 
 
-def mark_sealed(tx: Transaction, sealed: Sealed, fetch_tries: int) -> Marked:
+def mark_sealed(tx: Transaction, sealed: Sealed, fetch_tries: int, retry_for: str) -> Marked:
     """Marks the seal's claimed events, in its transaction: answered ones done, unanswered ones tried again or set aside.
 
     A key set aside gets one open set-aside record for every route of the dataset: `fetch_failed`
@@ -414,6 +416,8 @@ def mark_sealed(tx: Transaction, sealed: Sealed, fetch_tries: int) -> Marked:
         params
         | {
             "fetch_tries": fetch_tries,
+            "retry_for": length_of(retry_for),
+            "is_crash": sealed.is_crash,
             "waits": list(RETRY_WAITS),
             "retry_after": sealed.retry_after,
             "at_once": sealed.is_permanent,
@@ -424,9 +428,8 @@ def mark_sealed(tx: Transaction, sealed: Sealed, fetch_tries: int) -> Marked:
     )
     for key in sorted({each.key for each in invalid}):
         _set_aside(tx, sealed.dataset_id, key, (INVALID, sealed.invalid[key]))
-    tried_out = _reason_set_aside(sealed, fetch_tries)
     for key in sorted({each.key for each in moved if each.state == "set_aside"}):
-        _set_aside(tx, sealed.dataset_id, key, _fetch_failed_for_good(sealed, key) or tried_out)
+        _set_aside(tx, sealed.dataset_id, key, _reason_set_aside(sealed, key, fetch_tries, retry_for))
     return Marked(
         done=sum(not each.is_older for each in done),
         older=sum(each.is_older for each in done),
@@ -435,21 +438,21 @@ def mark_sealed(tx: Transaction, sealed: Sealed, fetch_tries: int) -> Marked:
     )
 
 
-def _fetch_failed_for_good(sealed: Sealed, key: str) -> tuple[str, str] | None:
-    """Why a key whose fetch batch failed for good is set aside, None for any other key."""
-    reason = sealed.failed_for_good.get(key)
-    if reason is None:
-        return None
-    return FETCH_FAILED, f"the record could not be fetched, it failed for good: {reason}"
+def _reason_set_aside(sealed: Sealed, key: str, fetch_tries: int, retry_for: str) -> tuple[str, str]:
+    """Why an unanswered key's events are set aside: kind and reason, for a fetch or a seal, failed for good or for now.
 
-
-def _reason_set_aside(sealed: Sealed, fetch_tries: int) -> tuple[str, str]:
-    """Why an unanswered key's events are set aside: kind and reason, for a fetch failed, a seal failed for good or failing."""
+    The reason is the last failure's: its fetch batch's, or the seal's.
+    """
+    if key in sealed.failed_for_good:
+        return FETCH_FAILED, f"the record could not be fetched, it failed for good: {sealed.failed_for_good[key]}"
     if sealed.failure is None:
-        return FETCH_FAILED, f"the record could not be fetched in {fetch_tries} tries"
+        last = sealed.failed_for_now.get(key)
+        return FETCH_FAILED, f"the record could not be fetched for {retry_for}" + ("" if last is None else f": {last}")
     if sealed.is_permanent:
         return INVALID, sealed.failure
-    return INVALID, f"the seal failed in {fetch_tries} tries: {sealed.failure}"
+    if sealed.is_crash:
+        return INVALID, f"the seal failed in {fetch_tries} tries: {sealed.failure}"
+    return INVALID, f"the seal failed for {retry_for}: {sealed.failure}"
 
 
 def _set_aside(tx: Transaction, dataset_id: UUID, key: str, why: tuple[str, str]) -> None:

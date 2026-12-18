@@ -35,6 +35,7 @@ def test_a_datasets_settings_are_listed_in_order():
         "fetch-batch-size",
         "fetch-tries",
         "fetch-time-limit",
+        "retry-for",
         "keep-events",
     ]
 
@@ -79,6 +80,7 @@ def test_a_routes_settings_are_listed_in_order():
         (Kind.ROUTE, "on", "on"),
         (Kind.DATASET, "tries", "6"),
         (Kind.DATASET, "look-back", "0s"),
+        (Kind.DATASET, "retry-for", "7d"),  # temporary failures retry for a week (owner, 18-Dec-2026)
         (Kind.FLOW, "schedule", "none"),
         (Kind.FLOW, "time-zone", "UTC"),
         # Every keep time is 180 days until retention (#126) acts on them (owner, 18-Dec-2026).

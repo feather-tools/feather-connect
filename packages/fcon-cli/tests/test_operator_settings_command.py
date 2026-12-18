@@ -22,7 +22,7 @@ ORDERS = "shop-flows.orders"
 DATASET_SETTINGS = (
     "  A dataset's settings: look-back, full-comparison-schedule, batch-size, tries, time-limit, readiness-interval,"
     " late-data, schema-changes, alert-when-stale-after, keep-records, keep-versions, fetch-batch-size, fetch-tries,"
-    " fetch-time-limit, keep-events"
+    " fetch-time-limit, retry-for, keep-events"
 )
 NEEDS_A_REASON = [
     "error: shop-flows.orders was not changed: a protected environment needs a reason for every change.",
@@ -111,7 +111,7 @@ def test_show_gives_each_rows_schedule_of_a_flow_over_a_table(database: str, cap
 
 
 def test_show_lists_every_setting_of_the_kind(database: str, capsys: pytest.CaptureFixture[str]):
-    assert len(run(capsys, "show", ORDERS)[1].splitlines()) == 2 + 15
+    assert len(run(capsys, "show", ORDERS)[1].splitlines()) == 2 + 16
 
 
 def test_show_says_an_entry_is_no_longer_in_the_code(database: str, capsys: pytest.CaptureFixture[str]):

@@ -82,11 +82,15 @@ CLAIM_MARGIN = timedelta(minutes=1)  # an event's claim outlives the seal's time
 
 @dataclass(frozen=True)
 class FetchSettings:
-    """The dataset's fetch settings in force: keys per batch, tries before a record is set aside, the time limit."""
+    """The dataset's fetch settings in force: keys per batch, tries of crashes, the time limit, how long to retry.
+
+    `retry_for` stays as the setting spells it, such as `7d`, for the reason of a record set aside.
+    """
 
     batch_size: int
     tries: int
     time_limit: timedelta
+    retry_for: str
 
 
 @dataclass(frozen=True)
@@ -120,7 +124,10 @@ def fetch_settings(tx: Transaction, dataset_id: UUID) -> FetchSettings:
         return chosen_values.get(name, setting_named(Kind.DATASET, name).default)
 
     return FetchSettings(
-        int(value("fetch-batch-size")), int(value("fetch-tries")), length_of(value("fetch-time-limit"))
+        int(value("fetch-batch-size")),
+        int(value("fetch-tries")),
+        length_of(value("fetch-time-limit")),
+        value("retry-for"),
     )
 
 
@@ -269,8 +276,8 @@ def _end_fetch_over_time(
 ) -> None:
     """Ends done a seal whose fetch ran past its time limit: its read cleaned up, each key's events tried once more.
 
-    As unanswered keys' events: back to waiting for the schedule's wait, or set aside at the
-    dataset's fetch tries. Fenced by the task's token: raises `LeaseLostError`, writing nothing, once lost.
+    As unanswered keys' events: back to waiting for the schedule's wait, or set aside once the
+    dataset's `retry-for` has passed. Fenced by the task's token: raises `LeaseLostError`, writing nothing, once lost.
     """
     claimed = task.claimed
     partition_id = _partition_id(claimed.partition_id)
@@ -279,7 +286,7 @@ def _end_fetch_over_time(
         renew(tx, claimed, task.settings)
         clean_up_in(tx, claimed.id)
         sealed = Sealed(partition.dataset_id, partition_id, claimed.claim_token, None, unanswered, frozenset())
-        mark_sealed(tx, sealed, claim.settings.tries)
+        mark_sealed(tx, sealed, claim.settings.tries, claim.settings.retry_for)
         finish(tx, claimed)
         _next_task(tx, partition.dataset_name, partition_id)
     log.warning(
@@ -303,8 +310,9 @@ def _end_unsealed(
     A seal failed for good sets its failing key's events aside at once, so they are never sealed
     again (adversarial G2; the owner, 18-Dec-2026). A host the task crashed, or a seal failed for
     now, counts a try on each of its events, as a failed fetch does: they wait the schedule's wait,
-    and are set aside at the dataset's fetch tries, as the engine's limits would else be fresh for
-    the slice's next seal task (adversarial H2, I1). A wait that is no failure (another read
+    and are set aside at the dataset's fetch tries after a crash, or once its `retry-for` has passed
+    after a failure for now, as the engine's limits would else be fresh for the slice's next seal
+    task (adversarial H2, I1). A wait that is no failure (another read
     holding a slice) or a cancel gives the events back untried (`_failed`).
 
     A seal failed for good leaves its slice's next seal task added, so the events it gave back are taken again.
@@ -363,7 +371,8 @@ def _failed(
     version) sets aside at once the events of the key that failed, or every event claimed when
     that key is not known. A temporary one (`fc.Retry`, any other error, a crash) counts a try on
     every event claimed: each waits the schedule's wait, or its source's when longer, and is set
-    aside with the failure at the dataset's fetch tries.
+    aside with the failure once the dataset's `retry-for` has passed, or, after a crash, at its
+    fetch tries.
     """
     partition, claim = claimed_for
     keys = frozenset(each.key for each in claim.events)
@@ -383,8 +392,9 @@ def _failed(
         failure=failure,
         retry_after=ending.retry_after,
         is_permanent=is_permanent,
+        is_crash=ending.crash is not None,
     )
-    mark_sealed(tx, sealed, claim.settings.tries)
+    mark_sealed(tx, sealed, claim.settings.tries, claim.settings.retry_for)
 
 
 def _would_queue_again(ending: ReadEnding) -> bool:
@@ -481,9 +491,10 @@ def _seal(
             invalid,
             claim.chosen.superseded,
             failed_for_good={key: each.reason or "" for key, each in failed if each.is_permanent},
+            failed_for_now={key: each.reason or "" for key, each in failed if not each.is_permanent},
             fetch_waits={key: each.retry_after for key, each in failed if each.retry_after is not None},
         )
-        marked = mark_sealed(tx, sealed, claim.settings.tries)
+        marked = mark_sealed(tx, sealed, claim.settings.tries, claim.settings.retry_for)
         kept = [each for each in claim.chosen.sent if each.key not in unanswered and each.key not in invalid]
         keep_newest(tx, partition.dataset_id, kept)
         finish(tx, claimed)
