@@ -68,7 +68,9 @@ the dataset's flow (the first flow by name that is switched on; issue 42 round 3
 flow's events wait, and the sweeper adds their task once it is on again) in the flow's day's run
 (`add_run` with `started_by = 'day'`, the run's key making it once). The task's "not before" is
 the database's clock plus `SEAL_EVERY` (2 s), so a few seconds of events seal together; once
-`SEAL_AT` (500) events of the slice wait, it is moved to now (round 1, "fewer event versions").
+`SEAL_AT` (500) events of the slice wait, it is moved to now (round 1, "fewer event versions");
+only events a seal may claim count, not those behind an earlier event of their key that waits a
+try.
 A seal task queued again after a failure keeps the engine's retry wait (new events bring a
 queued seal forward only while it has no ended attempt), and a retry by hand is
 refused while the slice has its next seal queued; `fcon workers` names a package version a
@@ -158,7 +160,10 @@ it short (a seal of full events keeps the seal's limit); past it the host is sto
 counts a try. A seal that fails for good, its host saying so (a misfit under `fail_version`),
 counts a try on every event it claimed in the same way, and at `fetch-tries` sets them aside with
 the reason kind `invalid` and the seal's failure as the reason (adversarial round 3). A host crash the task
-caused counts a try the same way, the reason saying the host crashed. A seal never claims a key's
+caused counts a try the same way, the reason saying the host crashed, and so does a seal ending
+passing (adversarial round 5): the engine bounds one task's retries, but the slice's next seal
+would take the same events with a fresh budget. A wait that is no failure (another read holding a
+slice), a cancel, or a host stopped for no fault of the task gives the events back untried. A seal never claims a key's
 event while an earlier-stored event of that key waits a try, so a key's events seal in the order
 stored even across retry waits; the slice's next seal waits until its first claimable event is
 ready (adversarial round 4). A fetched
