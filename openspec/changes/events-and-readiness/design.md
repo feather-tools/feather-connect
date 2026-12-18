@@ -43,7 +43,8 @@ it only names the key; round 3 fix 5), the record's key, the source's own `seque
 numbers its events, the payload (JSON; none for a trigger; a full event may say the record was
 deleted), and the CloudEvents-style envelope kept apart from the record (`event_id`, `source`,
 `type`, `event_time`, `subject`, `correlation_id`; the M2/M3 rows of issue 31's "room left").
-Its state is `waiting`, `done` (sealed into a version, or found unchanged) or `set_aside`; a
+Its state is `waiting`, `done` (sealed into a version, or found unchanged; it names the version only
+when its key's record changed in it, so a skipped one names none) or `set_aside`; a
 claim adds a token and an expiry; a fetch that failed adds `tries` and a "not before". The table
 is split by day on `created_at` like the record blocks (ADR 0023), so retention (issue 126) can
 empty it a day at a time.
@@ -68,6 +69,9 @@ flow's events wait, and the sweeper adds their task once it is on again) in the 
 (`add_run` with `started_by = 'day'`, the run's key making it once). The task's "not before" is
 the database's clock plus `SEAL_EVERY` (2 s), so a few seconds of events seal together; once
 `SEAL_AT` (500) events of the slice wait, it is moved to now (round 1, "fewer event versions").
+A seal task queued again after a failure keeps the engine's retry wait, and a retry by hand is
+refused while the slice has its next seal queued; `fcon workers` names a package version a
+queued seal needs and no worker hosts (adversarial round 2).
 Q-18's 200 ms is one such transaction.
 
 Checked at the edge: an event id is 1 to 200 characters, a key 1 to 200, a payload at most
@@ -313,5 +317,7 @@ release's sweeper adds their tasks again.
 - **A replayed event taken twice**: decision 1's taken-once row. Proven by the repeat tests.
 - **An operator closing a period to start a flow early** (a user with less permission): closing
   is the operator's right and audited with who and why. Proven by the audit test.
-- **Secrets and personal data in logs**: log lines name counts, slices and event ids, never a
+- **Secrets and personal data in logs**: an event seal's set-aside warning names the task and a
+  count, never a key or a reason (those are in the set-aside record); log lines name counts,
+  slices and event ids, never a
   payload or a key's record. Proven by a log test.
