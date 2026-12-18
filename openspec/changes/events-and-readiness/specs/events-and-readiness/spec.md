@@ -107,16 +107,27 @@ And once the shop's system is back, holding order 1001, status "paid", the wareh
 ```
 
 ### Requirement: Events that cannot be fetched are set aside
-The system SHALL set aside an event's record as "fetch failed" once its fetch has failed as many times as the dataset's fetch tries.
+The system SHALL set aside an event's record as "fetch failed" once its fetch has kept failing for the dataset's retry time, or at once when its fetch fails for good.
 
 #### Scenario: Order 1001 is set aside when the shop's system stays down
 
 ```gherkin
 Given a dataset of orders whose events only name the order, delivered to the route "warehouse"
-And the operator has set the fetch tries of orders to 1
+And the operator has set the retry time of orders to 0 seconds
 And the shop's system is down
 When the shop sends an event naming order 1001
 Then within 30 seconds order 1001 is set aside, saying the fetch failed
+And the inbox shows no event of orders waiting
+```
+
+#### Scenario: Order 1001 is set aside at once when the shop's system refuses it for good
+
+```gherkin
+Given a dataset of orders whose events only name the order, delivered to the route "warehouse"
+And the shop's system refuses order 1001 for good
+When the shop sends an event naming order 1001
+Then within 30 seconds order 1001 is set aside, saying the fetch failed
+And the shop's system was asked for order 1001 once
 And the inbox shows no event of orders waiting
 ```
 

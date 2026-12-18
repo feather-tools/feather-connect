@@ -117,7 +117,9 @@ The hosted seal task of a slice, in order:
    instead of a position, either the claimed full events' payloads in order (`events`), or the
    distinct keys of the trigger events (`fetch`). The host runs the source's `fetch` in batches of
    `fetch-batch-size`, once per key however many events named it (point 12); a batch that raises
-   is logged and its keys left unanswered; a key fetched as `Deleted(key)` is a delete. Then the
+   is logged and its keys left unanswered, its block naming them with how the error ended it, as
+   a task's `end` frame would: for good (`fc.Fail`, a programming error) or for now (`fc.Retry`,
+   with its wait if it gives one, or any other error); a key fetched as `Deleted(key)` is a delete. Then the
    dataset's transforms and shape check run as on any read, and blocks come back as on any read,
    written fenced by the task's token. A key's last copy counts (R3.22), so a key's events in the
    source's order leave its last one (R3.7). Since the events were claimed before the fetch
@@ -128,10 +130,12 @@ The hosted seal task of a slice, in order:
    (`seal_in`, which takes the sealing lock and makes the deliveries; a version with no change is
    not stored, round 3); each claimed event whose key was answered marked `done` with its
    version; each event whose key went unanswered back to `waiting` with `tries + 1` and a "not
-   before" of the schedule's wait for that try: 30 s, 2 min, 10 min, 1 h, 4 h, then 12 h for
-   every later try (`RETRY_WAITS`, the owner, 18-Dec-2026); or `set_aside` with a set-aside
-   record `fetch_failed` once its tries reach the dataset's `fetch-tries` (7 by default: about
-   17 h 12 min after the first failure); the task ended done; and, if events of
+   before" of the schedule's wait for that try: 30 s, 2 min, 10 min, then 1 h for every later
+   try (`RETRY_WAITS`, the owner, 18-Dec-2026), or the wait its fetch batch's
+   `fc.Retry(after=...)` asked for when longer; or `set_aside` with a set-aside record
+   `fetch_failed`, giving the last reason, once the dataset's `retry-for` (7 days by default)
+   has passed since the event was stored; an event whose fetch batch failed for good is set
+   aside at once, `fetch_failed`, with the reason; the task ended done; and, if events of
    the slice still wait, the slice's next seal task added (decision 2). Events are marked only in
    this transaction (round 3 fix 1).
 
@@ -159,17 +163,22 @@ one counts, after events older than the kept mark are left out. A fetch's record
 kept only for keys its batch asked for. A fetch is given
 `fetch-time-limit` for each batch of keys, in all, and the worker's seal time limit does not cut
 it short (a seal of full events keeps the seal's limit); past it the host is stopped and each key
-counts a try. How a seal's failure is retried depends on whether it is temporary or
-permanent (the owner, 18-Dec-2026). Temporary failures are `fc.Retry`, any other error (the
-host's "passing" ending) and a host crash the task caused: each counts a try on every event the
-seal claimed, which waits the schedule's wait, or the wait the source asked for when longer, and
-at `fetch-tries` is set aside as `invalid`, "the seal failed in N tries: <last reason>"; the
-engine bounds one task's retries, but the slice's next seal would take the same events with a
-fresh budget. Permanent failures are `fc.Fail`, a programming error, and a misfit under
-`on_invalid="fail_version"`: never retried, the failing key's events are set aside at once as
-`invalid` with the failure as the reason (the host's end frame names a misfit's key; when the key
-is not known, every claimed event is), and the claim's other events go back untried and seal on
-the next seal. A wait that is no failure (another read holding a slice), a cancel, or a host
+counts a try. How a failure is retried depends on whether it is temporary or permanent (the
+owner, 18-Dec-2026). Temporary failures are `fc.Retry`, any other error (the host's "passing"
+ending, of the seal or of a fetch batch), and a key the fetch left unanswered or ran out of time
+on: each counts a try on its events, which wait the schedule's wait, at most 1 h, or the wait the
+source asked for when longer, and are never set aside by their tries: once the dataset's
+`retry-for` (7 days by default) has passed since an event was stored, its next failure sets it
+aside with the last reason, `fetch_failed` for a fetch, `invalid` for a seal. A host crash the
+task caused counts a try the same way and is set aside as `invalid` at the dataset's
+`fetch-tries` (7 by default, about 3 h 12 min); the engine bounds one task's retries, but the
+slice's next seal would take the same events with a fresh budget. Permanent failures are
+`fc.Fail`, a programming error, and a misfit under `on_invalid="fail_version"`: never retried. In
+a fetch, the failing batch's keys are set aside at once as `fetch_failed` and the other batches
+seal; in the seal, the failing key's events are set aside at once as `invalid` with the failure
+as the reason (the host's end frame names a misfit's key; when the key is not known, every
+claimed event is), and the claim's other events go back untried and seal on the next seal. A
+slice waiting more than about an hour is for the alerts of #127. A wait that is no failure (another read holding a slice), a cancel, or a host
 stopped for no fault of the task gives the events back untried. A seal never claims a key's
 event while an earlier-stored event of that key waits a try, so a key's events seal in the order
 stored even across retry waits; the slice's next seal waits until its first claimable event is
