@@ -1,6 +1,6 @@
 # 0041. Connector packages: named streams and operations in their own distributions, found by entry point, with read and write sides
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-18
 - Decision-makers: the project owner
 - Decided in: issue #118 (`openspec/changes/connector-packages`)
