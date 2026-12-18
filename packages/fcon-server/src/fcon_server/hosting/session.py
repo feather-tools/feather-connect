@@ -380,7 +380,9 @@ class _Session:
         if refused and checks.fail_version:  # a key another store holds is a misfit too (slice-table, decision 2)
             raise _Lasting(f"the read failed: record {refused[0].key}: {refused[0].reason}")
         set_aside += [SetAside(_storable(each.key), _storable(each.reason)) for each in refused]
-        if set_aside:  # one line per block, so a source whose every record misfits can't flood the log
+        if set_aside and self.asked is not None:  # an event's key and reason can hold personal data: counts only
+            _log.warning("task %s set %d records aside in a block", self.claimed.id, len(set_aside))
+        elif set_aside:  # one line per block, so a source whose every record misfits can't flood the log
             first = set_aside[0]
             _log.warning(
                 "task %s set %d records aside in a block; the first: key %s, %s",

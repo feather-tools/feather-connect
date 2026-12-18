@@ -769,6 +769,14 @@ def test_no_log_line_holds_a_key_or_a_record(shop: Shop, caplog: pytest.LogCaptu
     )
 
 
+def test_no_log_line_holds_a_set_aside_events_key_or_reason(shop: Shop, caplog: pytest.LogCaptureFixture):
+    caplog.set_level(logging.DEBUG)
+
+    shop.push_and_seal("orders", Event("evt-1", record={"order_id": 98767, "status": "broken"}))
+
+    assert ("98767" not in caplog.text, "the status is broken" not in caplog.text) == (True, True)
+
+
 def test_a_seals_log_line_names_its_tenant(shop: Shop, caplog: pytest.LogCaptureFixture):
     caplog.set_level(logging.INFO, logger="fcon.worker")
 
