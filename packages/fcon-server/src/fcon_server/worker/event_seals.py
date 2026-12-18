@@ -367,7 +367,7 @@ def _failed(
     is_permanent = ending.outcome == "lasting"
     if is_permanent and ending.failing_key in keys:
         keys = frozenset({ending.failing_key})
-    failure = ending.reason or "" if ending.crash is None else f"the package host crashed ({ending.crash.kind})"
+    failure = (ending.reason or "") if ending.crash is None else f"the package host crashed ({ending.crash.kind})"
     partition_id = _partition_id(task.partition_id)
     release_events(tx, partition_id, task.claim_token, keeping=keys)  # the other keys' events, untried
     sealed = Sealed(
