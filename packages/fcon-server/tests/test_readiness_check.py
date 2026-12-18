@@ -435,6 +435,39 @@ def test_a_period_never_fired_takes_its_turn_before_one_whose_run_failed(
     assert [run.start_key for run in shop.runs()] == [f"{before}||1|0", f"{DAY.isoformat()}||1|0"]
 
 
+def fail_runs(shop: Shop) -> None:
+    with shop.store.transaction(shop.tenant) as tx:
+        tx.execute(
+            "UPDATE fcon.run SET state = 'failed' WHERE tenant_id = %(tenant_id)s AND flow_id = %(flow_id)s",
+            {"flow_id": shop.flow_id},
+        )
+
+
+def test_of_two_periods_whose_runs_keep_failing_the_one_fired_longest_ago_goes_first(
+    shop: Shop, check: Callable[[], None], clock: FixedClock
+):
+    """One failing period never starves another that fails too (adversarial B1)."""
+    report_waiting_for_orders(shop)
+    shop.switch_on()
+    shop.set("orders", "readiness-interval", "1h")
+    shop.read("orders", an_order(1001, DAY - timedelta(days=1)), an_order(1002))
+    check()  # the day before fires
+    for _ in range(2):  # the day fires, then the day before again: the day's failure is now the older
+        fail_runs(shop)
+        check()
+        clock.at += timedelta(hours=1)
+        check()
+    fail_runs(shop)
+    check()
+    clock.at += timedelta(hours=1)
+
+    check()
+
+    before, day = (DAY - timedelta(days=1)).isoformat(), DAY.isoformat()
+    fired = [run.start_key for run in shop.runs()]
+    assert sorted(fired) == sorted([f"{before}||1|0", f"{day}||1|0", f"{before}||1|1", f"{day}||1|1"])
+
+
 def test_a_firing_queues_behind_a_run_of_the_flow_still_going(shop: Shop, check: Callable[[], None]):
     report_waiting_for_orders(shop)
     shop.switch_on()

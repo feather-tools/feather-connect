@@ -75,11 +75,12 @@ def _check_flow(store: Store, context: Context, term: int, flow: WaitingFlow) ->
     """Checks each period of one flow, each written in a transaction of its own.
 
     Oldest first, but a period trying again after a failed run comes after those that have not,
-    so one whose run keeps failing never holds the others back by the interval (#37 adversarial A6).
+    so one whose run keeps failing never holds the others back by the interval (#37 adversarial A6);
+    those trying again take turns, the one fired longest ago first (#37 adversarial B1).
     """
     with store.transaction(context) as tx:
         facts = read_facts(tx, flow, tx.now())
-    for key in sorted(facts.periods_to_check(), key=lambda key: _tries(facts.rows.get(key)) > 0):
+    for key in sorted(facts.periods_to_check(), key=lambda key: _turn(facts.rows.get(key), facts.now)):
         row = facts.rows.get(key)
         outcome = decide(_standing(row), _check(facts, key, row))
         if row is not None and _unchanged(row, outcome):
@@ -95,9 +96,11 @@ def _check_flow(store: Store, context: Context, term: int, flow: WaitingFlow) ->
             facts.last_fired_at = facts.now
 
 
-def _tries(row: PeriodRow | None) -> int:
-    """How many times the period fired again after a failed or cancelled run: none for a new one."""
-    return 0 if row is None else row.tries
+def _turn(row: PeriodRow | None, now: datetime) -> tuple[bool, datetime]:
+    """Where the period comes in the check: after those not trying again, if it is; then by its last firing."""
+    if row is None or row.tries == 0 or row.fired_at is None:
+        return False, now
+    return True, row.fired_at
 
 
 def _named(key: Key) -> str:
