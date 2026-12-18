@@ -278,8 +278,9 @@ def _seal(tx: Transaction, dataset: Dataset, read_id: UUID, position: object, en
     slices_read = _slices_read(tx, read_id, ending)
     if not versions:
         if said is not None and ending.read_through:  # a read that found nothing still read the dataset through
-            _note_read(tx, dataset.id, said)
+            # slices then progress, as a seal that stores a version locks them: never a deadlock (#37 adversarial B7)
             _note_slices(tx, slices_read, said)
+            _note_read(tx, dataset.id, said)
         return []
     if position is None:
         position = next((version.position for version in versions if version.position is not None), None)

@@ -9,9 +9,11 @@ import threading
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import UUID
 
+import psycopg
 import pytest
 
 from fcon_sdk.core.partitions import Field, Scheme
@@ -227,6 +229,50 @@ def test_a_seal_waits_for_a_lower_commit_number_to_be_committed(store: Store, te
 @dataclass(frozen=True)
 class Count:
     count: int
+
+
+def lock_slice_row(partition_id: UUID) -> Callable[[Transaction], None]:
+    def lock(tx: Transaction) -> None:
+        tx.execute(
+            "SELECT id FROM fcon.partition WHERE tenant_id = %(tenant_id)s AND id = %(id)s FOR NO KEY UPDATE",
+            {"id": partition_id},
+        )
+
+    return lock
+
+
+def is_progress_free(database_url: str, dataset: Dataset) -> bool:
+    with psycopg.connect(database_url) as connection:
+        try:
+            connection.execute(
+                "SELECT 1 FROM fcon.dataset_progress WHERE dataset_id = %s FOR UPDATE NOWAIT", (dataset.id,)
+            )
+        except psycopg.errors.LockNotAvailable:
+            return False
+    return True
+
+
+def test_a_seal_that_found_nothing_locks_its_slices_before_the_datasets_progress(
+    store: Store, tenant: Context, database_url: str
+):
+    """In the same order as a seal that stores a version, so the two never deadlock (adversarial B7)."""
+    dataset = orders()
+    a_read(store, tenant, dataset, 1001).seal()  # the dataset's progress row exists
+    partition_id = partition_of(store, tenant, dataset, "2026-10-18")
+
+    def seal_nothing() -> None:
+        with store.transaction(tenant) as tx:
+            sealing.seal_in(tx, dataset, new_id(), started_at=datetime.now(UTC), slices_read=[partition_id])
+
+    with held(store, tenant, lock_slice_row(partition_id)):
+        seal = threading.Thread(target=seal_nothing)
+        seal.start()
+        seal.join(WAIT_S)
+        assert seal.is_alive()
+        free = is_progress_free(database_url, dataset)
+    seal.join(MOST_S)
+
+    assert free
 
 
 def test_a_seal_that_fails_leaves_its_version_open(store: Store, tenant: Context, monkeypatch: pytest.MonkeyPatch):
