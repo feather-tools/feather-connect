@@ -69,7 +69,8 @@ flow's events wait, and the sweeper adds their task once it is on again) in the 
 (`add_run` with `started_by = 'day'`, the run's key making it once). The task's "not before" is
 the database's clock plus `SEAL_EVERY` (2 s), so a few seconds of events seal together; once
 `SEAL_AT` (500) events of the slice wait, it is moved to now (round 1, "fewer event versions").
-A seal task queued again after a failure keeps the engine's retry wait, and a retry by hand is
+A seal task queued again after a failure keeps the engine's retry wait (new events bring a
+queued seal forward only while it has no ended attempt), and a retry by hand is
 refused while the slice has its next seal queued; `fcon workers` names a package version a
 queued seal needs and no worker hosts (adversarial round 2).
 Q-18's 200 ms is one such transaction.
@@ -154,7 +155,10 @@ one counts, after events older than the kept mark are left out. A fetch's record
 kept only for keys its batch asked for. A fetch is given
 `fetch-time-limit` for each batch of keys, in all, and the worker's seal time limit does not cut
 it short (a seal of full events keeps the seal's limit); past it the host is stopped and each key
-counts a try. A fetched record of a key not asked for is dropped by the host and refused by the
+counts a try. A seal that fails for good, its host saying so (a misfit under `fail_version`),
+counts a try on every event it claimed in the same way, and at `fetch-tries` sets them aside with
+the reason kind `invalid` and the seal's failure as the reason (adversarial round 3). A fetched
+record of a key not asked for is dropped by the host and refused by the
 supervisor; a record the dataset's checks refuse sets aside the key that was asked for. A source that is
 down is the same as a fetch that fails: events wait, counted and visible, never lost (point 12).
 
