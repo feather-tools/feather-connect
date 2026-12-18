@@ -122,6 +122,13 @@ class UserCommands:
             self.add_administrator(name, SAMPLE_PASSWORD)
         return name, self.passwords[name]
 
+    def with_role(self, name, role):
+        """(name, password) of a user of that role the scenario can sign in as:
+        added now, the sample password their own, unless the scenario added them."""
+        if name not in self.passwords:
+            self.add_with_own_password(name, role, SAMPLE_PASSWORD)
+        return name, self.passwords[name]
+
     def new_user(self):
         """(name, password) of a user whose password was given them and works
         once: added now, unless the scenario added them."""

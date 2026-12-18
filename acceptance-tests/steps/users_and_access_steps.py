@@ -230,6 +230,27 @@ def step_signed_in_as(context, name):
     _signed_in(context, name)
 
 
+def _signed_in_with_role(context, name, role):
+    """The user's browser, signed in as `name`, added first with `role` unless the scenario added them."""
+    context.user_commands.with_role(name, role)
+    _signed_in(context, name)
+
+
+@given('the user is signed in as "{name}", a viewer')
+def step_signed_in_as_viewer(context, name):
+    _signed_in_with_role(context, name, "viewer")
+
+
+@given('the user is signed in as "{name}", an operator')
+def step_signed_in_as_operator(context, name):
+    _signed_in_with_role(context, name, "operator")
+
+
+@given('the user is signed in as "{name}", a developer')
+def step_signed_in_as_developer(context, name):
+    _signed_in_with_role(context, name, "developer")
+
+
 @given('"{name}" is an operator with the password "{password}"')
 def step_operator_with_own_password(context, name, password):
     context.user_commands.add_with_own_password(name, "operator", password)
