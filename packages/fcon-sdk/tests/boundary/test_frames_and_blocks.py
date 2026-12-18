@@ -105,6 +105,21 @@ class TestCrossingBlocks:
 
         assert (back.source_key, back.record["order_id"]) == ("1001", 9999)
 
+    @pytest.mark.parametrize("number", [2**63, -(2**63) - 1, 123456789012345678901], ids=["above", "below", "far"])
+    def test_a_whole_number_past_64_bits_crosses_exactly(self, number: int) -> None:
+        records = [CrossingRecord("1001", {"reference": 7}), CrossingRecord("1002", {"reference": number})]
+
+        assert decode_block(encode_block(records)) == records
+
+    @pytest.mark.parametrize("number", ["1" * 77, "0." + "1" * 77, "1E+80"], ids=["digits", "places", "exponent"])
+    def test_a_decimal_past_what_a_typed_column_holds_crosses_exactly(self, number: str) -> None:
+        records = [
+            CrossingRecord("1001", {"amount": Decimal(number)}),
+            CrossingRecord("1002", {"amount": Decimal(number)}),
+        ]
+
+        assert decode_block(encode_block(records)) == records
+
     def test_no_records_make_an_empty_body(self) -> None:
         assert encode_block([]) == b""
         assert decode_block(b"") == []

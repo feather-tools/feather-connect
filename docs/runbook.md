@@ -188,6 +188,44 @@ have been compacted away since. Its lookup then fails the delivery, never readin
 - **When to escalate:** the same failure on a delivery that is not a replay: its pin should
   have kept the state, so it goes to the developers with the attempt's output.
 
+### Events pile up in the inbox
+
+Each pushed event is kept at once and sealed a few seconds later by its slice's seal task, on a
+worker that hosts the package. Events that only name a record wait while their source can't be
+fetched, and are tried again after 30 s, 2 min, 10 min, then every hour (or after the wait the
+source asks for, when longer), for the dataset's `retry-for` (7 days by default, counted from
+when the event was stored).
+
+- **First checks:** the worker's log line for each seal names the slice, the events taken, the
+  keys fetched, failed and set aside. `fcon workers` shows whether a worker hosts the package's
+  version and how much work waits. Waiting events of a switched-off flow are expected: they wait
+  until it is on again.
+- **What to do:** start a worker hosting the version, or fix the source (its address, its
+  secret). Events still failing once `retry-for` has passed are set aside as "fetch failed" with
+  the last reason: `fcon data set-aside <route>` lists them. Raise `retry-for` or
+  `fetch-time-limit` with `fcon settings` if the source is slow but healthy. A fetch or seal that
+  fails for good (`fc.Fail`, a programming error, or a record breaking a `fail_version`
+  dataset's shape) sets the failing record's events aside at once, "fetch failed" for a fetch
+  and "invalid" for a seal, with the reason; the other events seal normally. A host that keeps
+  crashing on an event sets it aside as "invalid" after `fetch-tries` attempts (7, about 3 h).
+- **When to escalate:** events waiting while a hosting worker is alive and its log shows no seal,
+  or seals that fail with an error naming the product.
+
+### A period of a waiting flow stays waiting
+
+A flow that waits for its data (`fc.Ready`) starts once per period and value of its split field,
+when every dataset it names is read through the period, or delivered through it to a route.
+
+- **First checks:** `fcon readiness <flow>` lists the periods with their state and what each
+  waits for: a dataset not yet read through, a route not yet applied, "switched off", or the
+  readiness interval. A dataset fed by events also waits for its quiet time and for its events
+  still in the inbox.
+- **What to do:** read the missing dataset, or fix the route the period waits for. A period that
+  will get no more data (a shop closed for the day) is closed by hand:
+  `fcon readiness close <flow> <period start> [--split <value>] --reason "..."`, audited.
+- **When to escalate:** a period whose datasets were read after its end and still waits: send
+  `fcon readiness <flow> --json` to the developers.
+
 ## Alerts
 
 None yet. Each alert a change adds gets an entry here: what it means, who is affected, first

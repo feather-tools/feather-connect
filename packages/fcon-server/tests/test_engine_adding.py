@@ -6,7 +6,7 @@ a run started by hand does (decision 3, ADR 0030).
 """
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -286,3 +286,61 @@ def test_a_task_the_engine_adds_is_created_by_the_contexts_actor_at_the_stores_t
     with fixed.transaction(tenant) as tx:
         stamps = tx.fetch_one(Stamps, STAMPS, {"id": task_id})
     assert stamps == Stamps(at, tenant.actor, at, tenant.actor, 1)
+
+
+# -- a hosted seal, and a task added to start later (events-and-readiness, design decisions 2 and 3) --
+
+
+@dataclass(frozen=True)
+class Hosting:
+    is_hosted: bool
+    starts_in: timedelta
+
+
+HOSTING = """
+    SELECT is_hosted, not_before - transaction_timestamp() AS starts_in
+    FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s
+"""
+
+
+def hosting(store: Store, tenant: Context, task: NewTask, add: Callable[..., UUID | None] = add_task) -> Hosting | None:
+    """Adds `task` and gives, read in the same transaction, whether it is hosted and how long until it may start."""
+    with store.transaction(tenant) as tx:
+        task_id = add(tx, task)
+        return tx.fetch_one(Hosting, HOSTING, {"id": task_id})
+
+
+def test_a_task_is_not_hosted_unless_asked(
+    store: Store, tenant: Context, flow_id: UUID, run_id: UUID, new_partition: Callable[[Context], UUID]
+):
+    found = hosting(store, tenant, seal_task(run_id, flow_id, new_partition(tenant)))
+
+    assert found is not None and not found.is_hosted
+
+
+def test_a_seal_task_asked_to_be_hosted_is_hosted(
+    store: Store, tenant: Context, flow_id: UUID, run_id: UUID, new_partition: Callable[[Context], UUID]
+):
+    task = replace(seal_task(run_id, flow_id, new_partition(tenant)), is_hosted=True)
+
+    found = hosting(store, tenant, task, add_seal_task)
+
+    assert found is not None and found.is_hosted
+
+
+def test_a_task_may_start_at_once_by_the_databases_clock(
+    store: Store, tenant: Context, flow_id: UUID, run_id: UUID, new_partition: Callable[[Context], UUID]
+):
+    found = hosting(store, tenant, seal_task(run_id, flow_id, new_partition(tenant)))
+
+    assert found is not None and timedelta(0) <= found.starts_in < timedelta(seconds=1)
+
+
+def test_a_task_with_a_delay_starts_that_long_after_the_databases_clock(
+    store: Store, tenant: Context, flow_id: UUID, run_id: UUID, new_partition: Callable[[Context], UUID]
+):
+    task = replace(seal_task(run_id, flow_id, new_partition(tenant)), delay=timedelta(seconds=2))
+
+    found = hosting(store, tenant, task, add_seal_task)
+
+    assert found is not None and timedelta(seconds=2) <= found.starts_in < timedelta(seconds=3)

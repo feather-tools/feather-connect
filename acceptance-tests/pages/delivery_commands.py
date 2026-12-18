@@ -221,6 +221,20 @@ class DeliveryCommands:
     def retry(self, version, route=WAREHOUSE):
         return self._data(RETRY, self.delivery_id(version, route=route))
 
+    def until_failed(self, version, within_s, route=WAREHOUSE):
+        """Waits, within_s, until a worker has failed the delivery of that version."""
+        deadline = time.monotonic() + within_s
+        while self.delivery(version, route=route)[0].get("state") != FAILED:
+            if time.monotonic() > deadline:
+                raise AssertionError("the delivery of version %d did not fail within %d s; %s"
+                                     % (version, within_s, self.delivery(version, route=route)[1]))  # fmt: skip
+            time.sleep(1)
+
+    def retry_once_failed(self, version, within_s, route=WAREHOUSE):
+        """Waits, within_s, until a worker has failed the delivery of that version, then sends it again."""
+        self.until_failed(version, within_s, route)
+        self.ended_well(self.retry(version, route))
+
     def skip(self, version, reason):
         return self._data(SKIP, self.delivery_id(version), REASON_FLAG, reason)
 

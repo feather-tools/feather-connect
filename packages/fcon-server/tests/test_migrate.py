@@ -362,3 +362,18 @@ def test_an_upgrade_makes_the_delivery_answer_days_beside_the_record_blocks(empt
     days = [name for (name,) in query(empty_database_url, ANSWER_DAYS)]
 
     assert (len(days), days[0], days[-1]) == (91, "delivery_answer_20261121", "delivery_answer_20270219")
+
+
+INBOX_DAYS = """
+    SELECT child.relname::text FROM pg_inherits
+    JOIN pg_class child ON child.oid = pg_inherits.inhrelid
+    WHERE pg_inherits.inhparent = 'fcon.inbox_event'::regclass ORDER BY 1
+"""
+
+
+def test_an_upgrade_makes_the_inbox_days_beside_the_record_blocks(empty_database_url: str, folder: Path):
+    upgrade(empty_database_url, FixedClock(NOW), directory=folder)
+
+    days = [name for (name,) in query(empty_database_url, INBOX_DAYS)]
+
+    assert (len(days), days[0], days[-1]) == (91, "inbox_event_20261121", "inbox_event_20270219")

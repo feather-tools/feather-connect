@@ -33,6 +33,7 @@ from fcon_sdk import changes as sdk
 from fcon_sdk.boundary.blocks import CrossingRecord, decode_block, encode_block
 from fcon_sdk.boundary.context import masked, masked_record
 from fcon_sdk.boundary.delivering import SentPiece, decode_outcomes, encode_changes
+from fcon_sdk.boundary.event_reads import EventRecord, events_body
 from fcon_sdk.boundary.frames import BLOCK_CAP, Frame, ProtocolError, StreamEndedError, read_frame, write_frame
 from fcon_sdk.boundary.secrets import Redactor
 from fcon_sdk.changes import ChangeBlock, Outcomes, Status
@@ -56,6 +57,7 @@ type Outcome = Literal["done", "cancelled", "passing", "lasting", "lease_lost", 
 _log = logging.getLogger("fcon.hosting")
 DECODED_PER_BODY = 4  # a block may hold this many times its body's cap once read (room for typed columns)
 _OUTCOMES = frozenset({"done", "cancelled", "passing", "lasting"})
+_FAILED_OUTCOMES = frozenset({"passing", "lasting"})  # how a fetch batch that raised ended: for now, or for good
 _LONGEST_WAIT_S = 366 * 24 * 3600  # a wait a host may ask for: a year; the engine caps it far lower anyway
 KEPT_SET_ASIDE = 1_000  # set-aside records a read's ending keeps; the rest are counted (#76)
 LOGGED_LINES = 10_000  # lines a task's package may log; the rest are dropped, saying so once (#76)
@@ -111,6 +113,10 @@ class ReadRequest:
     secrets: Mapping[str, str] = field(default_factory=dict[str, str], repr=False)
     block_cap: int = BLOCK_CAP
     partition: Partition | None = None  # a slice, for a `Full()` read split by slice; None for the whole dataset
+    # An event seal's read (events-and-readiness, decision 4): the full events given, or the keys to fetch.
+    events: tuple[EventRecord, ...] | None = None
+    fetch: tuple[str, ...] | None = None
+    fetch_batch_size: int = 1
 
 
 @dataclass(frozen=True)
@@ -119,6 +125,20 @@ class DatasetChecks:
 
     shape: Shape | None = None
     fail_version: bool = False
+
+
+@dataclass(frozen=True)
+class FailedFetch:
+    """An event seal's fetch batch that raised: its keys, whether for good, the reason masked, the wait its source asked for.
+
+    For good, its keys are set aside at once; for now, they wait the schedule's wait, or this one
+    when longer (the owner, 18-Dec-2026).
+    """
+
+    keys: frozenset[str]
+    is_permanent: bool
+    reason: str | None
+    retry_after: timedelta | None
 
 
 @dataclass(frozen=True)
@@ -141,6 +161,11 @@ class ReadEnding:
     set_aside: tuple[SetAside, ...] = ()
     set_aside_count: int = 0
     spends_try: bool = True  # False for a passing end that only waits for another read (no failure)
+    answered: frozenset[str] = (
+        frozenset()
+    )  # an event seal's keys its blocks answered (events-and-readiness, decision 4)
+    failing_key: str | None = None  # the key of the record that ended the read lasting, when one did
+    failed_fetches: tuple[FailedFetch, ...] = ()  # an event seal's fetch batches that raised
 
 
 LONGEST_REASON = 2_000  # characters of a host's reason that are kept
@@ -152,7 +177,11 @@ def _storable(text: str) -> str:
 
 
 class _Lasting(Exception):
-    """A read that can't go on whatever is tried: its reason becomes the task's lasting error."""
+    """A read that can't go on whatever is tried: its reason becomes the task's lasting error; `key` the record's that did it."""
+
+    def __init__(self, reason: str, key: str | None = None) -> None:
+        super().__init__(reason)
+        self.key = key
 
 
 def lookup_answer(lookups: Lookups, frame: Frame, block_cap: int) -> tuple[str, bytes, dict[str, object]]:
@@ -176,13 +205,14 @@ def lookup_answer(lookups: Lookups, frame: Frame, block_cap: int) -> tuple[str, 
 
 
 def _checked(
-    dataset: Dataset, checks: DatasetChecks, records: Sequence[CrossingRecord]
+    dataset: Dataset, checks: DatasetChecks, records: Sequence[CrossingRecord], *, by_source_key: bool = False
 ) -> tuple[list[dict[str, object]], list[SetAside]]:
     """The block's records that pass the second checks, and those set aside with their reasons.
 
     The host's reason sets a record aside as it is; then the key, its slice's fields, the key
-    unchanged from the source's (#49 round 6) and the shape. Raises `_Lasting` for a misfit
-    when the dataset asks a misfit to fail the read.
+    unchanged from the source's (#49 round 6) and the shape. A record is set aside under its
+    key, or `by_source_key` under the key it was read with: an event seal's, which marks the
+    events of that key. Raises `_Lasting` for a misfit when the dataset asks a misfit to fail the read.
     """
     passing: list[dict[str, object]] = []
     set_aside: list[SetAside] = []
@@ -199,10 +229,10 @@ def _checked(
                 raise ValueError(f"a dataset transform changed the key from {each.source_key} to {key}")
             if reasons := ([] if checks.shape is None else invalid_reasons(checks.shape, each.record)):
                 if checks.fail_version:
-                    raise _Lasting(f"the shape check failed the read: record {key}: {'; '.join(reasons)}")
+                    raise _Lasting(f"the shape check failed the read: record {key}: {'; '.join(reasons)}", key)
                 raise ValueError("; ".join(reasons))
         except ValueError as err:
-            set_aside.append(SetAside(_storable(key), _storable(str(err))))
+            set_aside.append(SetAside(_storable(each.source_key if by_source_key else key), _storable(str(err))))
             continue
         passing.append(dict(each.record))
     return passing, set_aside
@@ -285,6 +315,35 @@ class PackageLog:
             self.keeping_failed = True
 
 
+def _keys(frame: Frame, name: str) -> list[str]:
+    """The keys a block's header lists under `name`, none when it has none; raises `ProtocolError` for a list not of texts."""
+    keys = frame.header.get(name) or []
+    if not isinstance(keys, list) or not all(isinstance(key, str) for key in keys):
+        raise ProtocolError(f"a block's {name} must be a list of texts")
+    return cast(list[str], keys)
+
+
+def _asked_keys(request: ReadRequest) -> frozenset[str] | None:
+    """The keys an event seal's read asks about, the events' or the keys to fetch; None for any other read."""
+    if request.events is None and request.fetch is None:
+        return None
+    return frozenset(each.key for each in request.events or ()) | frozenset(request.fetch or ())
+
+
+def _check_asked(asked: frozenset[str] | None, keys: Sequence[str]) -> None:
+    """Raises `ProtocolError` for a block naming keys deleted, answered or read that its read did not ask about.
+
+    Only an event seal's read names such keys, and only its own (a forged delete could remove an
+    unrelated record). The key is not named: a reason is kept and logged.
+    """
+    if not keys:
+        return
+    if asked is None:
+        raise ProtocolError("only an event seal's read names keys deleted or answered")
+    if not asked.issuperset(keys):
+        raise ProtocolError("a block names a key deleted, answered or read that the read did not ask about")
+
+
 class _Session:
     """The supervisor's half of one read task: its host, its read, its claim, and what it has done so far."""
 
@@ -305,6 +364,7 @@ class _Session:
         self.done = ReadEnding("done")
         self.redactor = Redactor(request.secrets.values())
         self.package_log = PackageLog(claimed, self.redactor, keeper)
+        self.asked = _asked_keys(request)
 
     def send(self, kind: str, body: bytes = b"", /, **fields: object) -> None:
         """Sends the host one frame."""
@@ -313,15 +373,19 @@ class _Session:
     def write_block(self, dataset: Dataset, checks: DatasetChecks, frame: Frame) -> None:
         """Checks a block again and writes what passes, fenced by the task's lease; answers the host with the cancel flag.
 
-        Raises `LeaseLostError` (nothing written), `_Lasting`, and `ProtocolError` for a block
-        that does not decode.
+        An event seal's block also names the keys it deletes, written as deletes, and the keys it
+        answers, kept on the ending (events-and-readiness, decision 4), with the fetch batch that
+        raised, when one did (`FailedFetch`), and its records, each of a key its read asked about. Raises `LeaseLostError` (nothing written), `_Lasting`, and `ProtocolError` for a
+        block that does not decode or names, or holds a record of, a key its read did not ask about.
         """
         if frame.header.get("deletes"):
             raise _Lasting("the source reported deletes; storing them from a read is not built yet")
         records = [
             masked_record(self.redactor, each) for each in decode_block(frame.body, DECODED_PER_BODY * self.block_cap)
         ]
-        passing, set_aside = _checked(dataset, checks, records)
+        if self.asked is not None:  # an event seal's record of a key not asked for would overwrite an unrelated one
+            _check_asked(self.asked, [each.source_key for each in records])
+        passing, set_aside = _checked(dataset, checks, records, by_source_key=self.asked is not None)
         cancel: list[bool] = []
 
         def fence(tx: Transaction) -> None:
@@ -330,11 +394,17 @@ class _Session:
         cursor = frame.header.get("cursor")
         if "\\u0000" in json.dumps(cursor):
             raise _Lasting("the read cursor holds a NUL character, which the store cannot keep")
+        deleted, answered = _keys(frame, "deleted_keys"), _keys(frame, "answered")
+        failed = _failed_fetch(frame, self.redactor)
+        _check_asked(self.asked, deleted + answered + sorted(failed.keys if failed else ()))
         refused = self.read.add_block(passing, cursor, cursor, fence)
+        self.read.add_deletes(deleted, fence)
         if refused and checks.fail_version:  # a key another store holds is a misfit too (slice-table, decision 2)
-            raise _Lasting(f"the read failed: record {refused[0].key}: {refused[0].reason}")
+            raise _Lasting(f"the read failed: record {refused[0].key}: {refused[0].reason}", refused[0].key)
         set_aside += [SetAside(_storable(each.key), _storable(each.reason)) for each in refused]
-        if set_aside:  # one line per block, so a source whose every record misfits can't flood the log
+        if set_aside and self.asked is not None:  # an event's key and reason can hold personal data: counts only
+            _log.warning("task %s set %d records aside in a block", self.claimed.id, len(set_aside))
+        elif set_aside:  # one line per block, so a source whose every record misfits can't flood the log
             first = set_aside[0]
             _log.warning(
                 "task %s set %d records aside in a block; the first: key %s, %s",
@@ -350,6 +420,8 @@ class _Session:
             calls=self.done.calls + _count(frame.header.get("calls")),
             set_aside=(self.done.set_aside + tuple(set_aside))[:KEPT_SET_ASIDE],
             set_aside_count=self.done.set_aside_count + len(set_aside),
+            answered=self.done.answered | set(answered),
+            failed_fetches=self.done.failed_fetches + ((failed,) if failed else ()),
         )
         self.send("ack", cancel=cancel[0])
 
@@ -371,8 +443,31 @@ class _Session:
             reason=said.reason,
             retry_after=said.retry_after,
             complete=frame.header.get("complete") is True,
+            failing_key=_failing_key(frame, self.redactor),
             calls=self.done.calls + _count(frame.header.get("calls")),
         )
+
+
+def _failed_fetch(frame: Frame, redactor: Redactor) -> FailedFetch | None:
+    """The fetch batch a block says raised, its `failed` field; None when it names none.
+
+    Spelled as a task's end (`_said_end`), passing or lasting, with the batch's keys. Raises
+    `ProtocolError` for one spelled wrong.
+    """
+    failed = frame.header.get("failed")
+    if failed is None:
+        return None
+    if not isinstance(failed, dict):
+        raise ProtocolError("a block's failed batch must be an object")
+    said = _said_end(Frame(failed), _FAILED_OUTCOMES, "fetch batch", redactor)
+    keys = _keys(Frame(failed), "keys")
+    return FailedFetch(frozenset(keys), said.outcome == "lasting", said.reason, said.retry_after)
+
+
+def _failing_key(frame: Frame, redactor: Redactor) -> str | None:
+    """The key of the record an `end` frame says failed the read, masked; None when it names none, or not as a text."""
+    key = frame.header.get("key")
+    return _storable(redactor.text(key)) if isinstance(key, str) else None
 
 
 @dataclass(frozen=True)
@@ -452,7 +547,7 @@ def run_read(  # noqa: PLR0913  # what one read task needs: the host, the claim,
     host.redactor = host.redactor.joined(request.secrets.values())
     try:  # the package's log lines are kept however the read ends, even when an error goes on up
         try:
-            session.send("read", **_task(request))
+            session.send("read", _events_body(request), **_task(request))
             ending = _converse(session, request, read.dataset, checks, lookups)
         except LeaseLostError:
             ending = _stopped(session, replace(session.done, outcome="lease_lost", reason="the task's lease was lost"))
@@ -467,7 +562,7 @@ def run_read(  # noqa: PLR0913  # what one read task needs: the host, the claim,
                 ),
             )
         except _Lasting as err:
-            ending = _stopped(session, replace(session.done, outcome="lasting", reason=str(err)))
+            ending = _stopped(session, replace(session.done, outcome="lasting", reason=str(err), failing_key=err.key))
         except ProtocolError as err:
             host.stop("protocol")
             ending = replace(session.done, outcome="lasting", reason=f"the package host broke the protocol: {err}")
@@ -493,7 +588,22 @@ def _task(request: ReadRequest) -> dict[str, object]:
         "secrets": dict(request.secrets),
         "block_cap": request.block_cap,
         "partition": None if request.partition is None else _spelled(request.partition),
+        **_event_fields(request),
     }
+
+
+def _event_fields(request: ReadRequest) -> dict[str, object]:
+    """An event seal's `read` frame fields: its events' keys, or its keys to fetch and their batch size; none for any other read."""
+    if request.events is not None:
+        return {"events": events_body(request.events)[0]}
+    if request.fetch is not None:
+        return {"fetch": list(request.fetch), "fetch_batch_size": request.fetch_batch_size}
+    return {}
+
+
+def _events_body(request: ReadRequest) -> bytes:
+    """The `read` frame's body: an event seal's events' records as a crossing block, numbers exact; none for any other read."""
+    return b"" if request.events is None else events_body(request.events)[1]
 
 
 def _spelled(partition: Partition) -> dict[str, object]:

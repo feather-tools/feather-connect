@@ -429,12 +429,17 @@ class World:
         """Stops the product the scenario started (start_own_product) and starts
         it again, at the same address, with the settings named now and the same
         database; its log is a new one."""
+        self.stop_own_product()
+        self.start_own_product(on_run_database=self._own_product_database == stack.run_database_url())
+
+    def stop_own_product(self):
+        """Stops the product the scenario started (start_own_product), its whole process tree at once;
+        start_own_product starts it again at the same address."""
         if self.scenario_server is None:
             raise RuntimeError("the scenario started no product of its own")
         self._servers.remove(self.scenario_server)
         stack.stop(self.scenario_server)
         self.scenario_server = None
-        self.start_own_product(on_run_database=self._own_product_database == stack.run_database_url())
 
     def scenario_server_still_running(self):
         """The server started on the scenario's own database has not stopped

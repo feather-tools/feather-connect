@@ -1,4 +1,6 @@
-"""The sweeper's jobs (engine-core tasks 8.1 to 8.3; #42 round 3): backstops for a worker that died or a wake missed, and closing days.
+"""The sweeper's jobs (engine-core tasks 8.1 to 8.3; #42 round 3): backstops for a worker that died or a wake missed, closing days.
+
+And adding the seal tasks missing for pushed slices whose events wait (events-and-readiness, task 3.5).
 
 The scheduler's leader (#44) runs each job now and then. A job scans every tenant through the
 store's one way across tenants (`across_tenants`, ADR 0030), then writes each row it found in a
@@ -19,6 +21,7 @@ from zoneinfo import ZoneInfoNotFoundError
 
 from fcon_server.engine import ENGINE
 from fcon_server.engine.runs import close_day_run, finish_run, lock_run, run_held_open
+from fcon_server.events.inbox import NotPushedError, ensure_seal_tasks, pushed_dataset
 from fcon_server.store.across_tenants import AcrossTenants
 from fcon_server.store.context import Context
 from fcon_server.store.errors import StoreError
@@ -31,7 +34,8 @@ CLAIMS_BEFORE_FAILING = 3  # claims with no recorded end before a task fails (#4
 # What one row's write can fail with: the store's errors, which every database error becomes, and
 # a day's run's time zone the database takes but Python doesn't know (a bad one raises ValueError).
 # Anything else is a bug, and stops the sweep.
-_ROW_ERRORS = (StoreError, ValueError, ZoneInfoNotFoundError)
+# A pushed dataset no longer in the catalog, or no longer fed by events, raises LookupError or NotPushedError.
+_ROW_ERRORS = (StoreError, ValueError, ZoneInfoNotFoundError, LookupError, NotPushedError)
 
 
 @dataclass(frozen=True)
@@ -43,6 +47,14 @@ class _ExpiredLease:
     kind: str
     run_id: UUID | None
     claim_token: UUID = field(repr=False)  # never in a log line (design § Threats)
+
+
+@dataclass(frozen=True)
+class _Reclaimed:
+    """A reclaimed task's new state, and whether its cancel was asked for."""
+
+    state: str
+    is_cancel_requested: bool
 
 
 @dataclass(frozen=True)
@@ -73,18 +85,26 @@ class _Moved:
 # Fenced by the scanned token and rechecked as still expired, so a task finished, or claimed
 # again, since the scan is left as it is. A task whose cancel was asked for is cancelled, as its
 # worker would have ended it. The claim count is kept: it is what fails a task that kills its
-# worker every time.
+# worker every time. An event seal (hosted) whose slice has its next seal task queued or waiting
+# is cancelled for it: a slice has one of those at a time, and the next one cleans up what this
+# one left open and takes its events (`worker.event_seals`), so neither waits for the other. A
+# batch seal never is: it seals only its own run's reads, which the next one would never seal.
 _RECLAIM = """
-    UPDATE fcon.task
+    UPDATE fcon.task AS task
     SET state = CASE
             WHEN is_cancel_requested THEN 'cancelled'
             WHEN claim_count >= %(claims_before_failing)s THEN 'failed'
+            WHEN kind = 'seal' AND is_hosted AND EXISTS (
+                SELECT FROM fcon.task AS next
+                WHERE next.tenant_id = %(tenant_id)s AND next.partition_id = task.partition_id
+                    AND next.kind = 'seal' AND next.state IN ('queued', 'waiting')
+            ) THEN 'cancelled'
             ELSE 'queued'
         END,
         updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
     WHERE tenant_id = %(tenant_id)s AND id = %(id)s AND state = 'claimed' AND claim_token = %(claim_token)s
         AND lease_ends_at < statement_timestamp()
-    RETURNING state
+    RETURNING state, is_cancel_requested
 """
 
 # The missed wakes, each rechecking its scan's condition (`across_tenants`) in the task's tenant,
@@ -166,7 +186,8 @@ def _engine_move(tx: Transaction, statement: LiteralString, **params: object) ->
 def reclaim_expired_leases(store: Store, sweeper: Context) -> None:
     """Puts every claimed task whose lease has ended back in the queue, or fails it at its third claim with no end.
 
-    A task whose cancel was asked for is cancelled instead.
+    A task whose cancel was asked for is cancelled instead, and so is an event seal whose slice has
+    its next seal task queued or waiting, which takes its work over.
 
     `sweeper` is the sweep's context: the scan runs in it, and each task's reclaim in it with the
     task's tenant. A lost lease spends no try and writes no attempt (#42 round 3).
@@ -183,15 +204,17 @@ def _reclaim(tx: Transaction, lease: _ExpiredLease) -> None:
     if run_id is not None:
         lock_run(tx, run_id)
     params = {"id": lease.id, "claim_token": lease.claim_token, "claims_before_failing": CLAIMS_BEFORE_FAILING}
-    reclaimed = _engine_move(tx, _RECLAIM, **params)
+    reclaimed = tx.fetch_one(_Reclaimed, _RECLAIM, params | {"now": tx.now(), "engine": ENGINE})
     if reclaimed is None:
         return
     named = (lease.tenant_id, lease.kind, lease.id, lease.run_id)
     if reclaimed.state == "queued":
         logger.info("tenant %s: %s task %s of run %s: lease expired, queued again", *named)
         return
-    if reclaimed.state == "cancelled":
+    if reclaimed.state == "cancelled" and reclaimed.is_cancel_requested:
         logger.info("tenant %s: %s task %s of run %s: lease expired, cancelled as asked", *named)
+    elif reclaimed.state == "cancelled":
+        logger.info("tenant %s: %s task %s of run %s: lease expired, cancelled for its slice's next seal", *named)
     else:
         logger.warning(
             "tenant %s: %s task %s of run %s: lease expired, failed after %d claims with no recorded end",
@@ -231,3 +254,26 @@ def close_ended_day_runs(store: Store, sweeper: Context) -> None:
             _in_tenant(store, sweeper, run.tenant_id) as tx,
         ):
             close_day_run(tx, run.id)
+
+
+@dataclass(frozen=True)
+class _WaitingSlice:
+    """A pushed slice with events ready to seal and no seal task open, as the scan found it."""
+
+    tenant_id: str
+    dataset_name: str
+    partition_id: UUID
+
+
+def add_missing_seal_tasks(store: Store, sweeper: Context) -> None:
+    """Adds the seal task of every pushed slice whose events wait with none open, when its flow is on.
+
+    A switched-off flow's events wait with no task (issue 42 round 3); once it is on again, this
+    adds their task. It is also the backstop for a seal task lost while events still wait.
+    `sweeper` is the sweep's context, as for the reclaim.
+    """
+    for found in _scan(store, sweeper, _WaitingSlice, "missing_seal_tasks"):
+        row = f"tenant {found.tenant_id}: slice {found.partition_id} of {found.dataset_name}"
+        with _logged_and_skipped(row), _in_tenant(store, sweeper, found.tenant_id) as tx:
+            ensure_seal_tasks(tx, pushed_dataset(tx, found.dataset_name), [found.partition_id])
+        logger.info("%s: events waiting with no seal task; its seal task is added while its flow is on", row)

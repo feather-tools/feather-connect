@@ -144,7 +144,8 @@ weekly as a report, the Windows and macOS tests do not block, Dependabot propose
     The exceptions are the bulk data rows that sealing and compaction write set-based (record
     state, record and snapshot blocks): stamped through `tx.stamp()`, audited once per sealed
     version (ADR 0022); task log lines, written set-based by the worker, never audited (ADR
-    0037); and the engine's own moves, without an audit record, and its claim's
+    0037); inbox events, written set-based when they are stored, never audited (ADR 0038; the
+    owner, 18-Dec-2026); and the engine's own moves, without an audit record, and its claim's
     index, not led by `tenant_id` (ADR 0030). Record state's last-changed version is a plain id,
     unindexed, so its updates stay HOT (ADR 0020). Checked by review.
 15. Migrations expand, then contract: a migration only adds (tables, columns that are optional or

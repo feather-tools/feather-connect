@@ -8,12 +8,13 @@ import logging
 import time
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from psycopg.types.json import Jsonb
 
 from fcon_server.app import build_app, create_app
 from fcon_server.engine.leader import Leadership, scheduling
@@ -24,12 +25,19 @@ from fcon_server.signing import SecretKeys
 from fcon_server.store.clock import SystemClock
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
-from fcon_server.store.tables import OPERATOR_SETTING
+from fcon_server.store.tables import (
+    CATALOG_DEFINITION,
+    CATALOG_ENTRY,
+    OPERATOR_SETTING,
+    PACKAGE_VERSION,
+    READINESS_PERIOD,
+)
 from fcon_server.store.transaction import Store
 
 pytestmark = pytest.mark.database
 
 KEYS = SecretKeys("a-test-secret-key-of-32-characters-or-more")
+DAY = datetime(2026, 12, 7, tzinfo=UTC)
 LOOP = Context(tenant_id="default", actor="system:scheduler", request_id="test-loop")
 
 
@@ -170,6 +178,33 @@ def test_a_leader_whose_term_has_passed_steps_down(
     assert leadership.hold() == (term or 0) + 2
 
 
+def test_a_leader_checks_readiness(
+    store: Store, tenant: Context, leaderships: Callable[[str], Leadership], database_url: str
+):
+    """A period row of a flow that waits, made by an operator's close, is checked on the leader's step."""
+    package = f"shop-{new_id().hex[:6]}"
+    with store.transaction(tenant) as tx:
+        version = tx.insert(PACKAGE_VERSION, {"package": package, "version": "1.0", "checksum": "0" * 64})
+        values = {"kind": "flow", "name": f"{package}.report", "package": package, "package_version_id": version["id"]}
+        flow = tx.insert(CATALOG_ENTRY, values | {"is_in_code": True})
+        ready = {"datasets": [{"dataset": "elsewhere.orders", "route": None}], "period": "day", "time_zone": "UTC"}
+        definition = {"name": f"{package}.report", "dataset": "elsewhere.orders", "ready": ready}
+        entry = {"package_version_id": version["id"], "entry_id": flow["id"], "name": f"{package}.report"}
+        tx.insert(CATALOG_DEFINITION, entry | {"definition": Jsonb(definition)})
+        tx.insert(READINESS_PERIOD, {"flow_id": flow["id"], "starts_at": DAY, "ends_at": DAY + timedelta(days=1),
+                                     "state": "waiting"})  # fmt: skip
+
+    try:
+        SchedulerLoop(store, leaderships("host-a:1"), LOOP).step()
+    finally:
+        with psycopg.connect(database_url) as connection:
+            connection.execute("UPDATE fcon.catalog_entry SET is_in_code = false WHERE id = %s", [flow["id"]])
+
+    with psycopg.connect(database_url) as connection:
+        row = connection.execute("SELECT waiting_for FROM fcon.readiness_period WHERE flow_id = %s", [flow["id"]])
+        assert row.fetchone() == (["elsewhere.orders", "flow switched off"],)
+
+
 class Broken:
     """Connections that cannot be had: a bug, not the store's error."""
 
@@ -187,6 +222,18 @@ def test_an_error_that_is_not_the_stores_is_logged_and_the_loop_goes_on(
         loop.step()
 
     assert caplog.text.count("the scheduler's tick failed; it goes on at the next tick") == 2
+
+
+def test_the_readiness_check_fails_alone_and_the_loop_goes_on(
+    leaderships: Callable[[str], Leadership], caplog: pytest.LogCaptureFixture
+):
+    loop = SchedulerLoop(Store(Broken(), SystemClock(), new_id), leaderships("host-a:1"), LOOP)
+
+    with caplog.at_level(logging.ERROR, logger="fcon.scheduler"):
+        loop.step()
+        loop.step()
+
+    assert caplog.text.count("the readiness check failed; it goes on at the next tick") == 2
 
 
 def wait_until(condition: Callable[[], bool]) -> bool:
@@ -253,7 +300,7 @@ def test_each_sweeper_job_runs_whatever_the_tick_and_the_other_jobs_did(
     failed = [record.getMessage() for record in caplog.records if "sweeper's job" in record.getMessage()]
     assert failed == [
         f"the sweeper's job {job} failed; it runs again in 30 s"
-        for job in ("reclaim_expired_leases", "catch_missed_wakes", "close_ended_day_runs")
+        for job in ("reclaim_expired_leases", "catch_missed_wakes", "close_ended_day_runs", "add_missing_seal_tasks")
     ]
 
 

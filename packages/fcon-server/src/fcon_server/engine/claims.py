@@ -37,6 +37,7 @@ class ClaimedTask:
     tries_spent: int
     lease_ends_at: datetime
     claimed_at: datetime
+    is_hosted: bool = False  # a seal of a pushed slice, run in its package's host (events-and-readiness, decision 3)
 
 
 def claim(
@@ -51,8 +52,9 @@ def claim(
     none of a flow with `settings.cap_per_flow` tasks claimed. The claim gets a new token and a
     lease of `settings.lease` from the database's clock. A worker gives the (package, version)
     pairs it `hosted`, so it claims read and deliver tasks only of those (engine-workers, design
-    decision 5), and plan and seal tasks whatever it hosts (engine-tasks, decision 1); and the
-    `kinds` it runs.
+    decision 5), and plan and seal tasks whatever it hosts (engine-tasks, decision 1), but for a
+    hosted seal task, taken as a read task is (events-and-readiness, decision 3); and the `kinds`
+    it runs.
     """
     params = {
         "packages": None if hosted is None else [package for package, _ in hosted],

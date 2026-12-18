@@ -22,6 +22,10 @@ command's caller is its token, `token:<id>`: a command refused for its role is
 a `refused` record against the tenant (`fcon.tenant`) whose reason names the
 action; a retry is an `update` of `fcon.task`, its `row_key` the task's id,
 with the reason given.
+
+An operator closing a readiness period (events-and-readiness design decision 8) is an
+`insert` or `update` of `fcon.readiness_period` by `system:cli`, its `after` holding the
+period's start, its split value and `is_closed` true, with the reason given.
 """
 
 import json
@@ -42,6 +46,7 @@ TENANT_TABLE = "fcon.tenant"
 TASK_TABLE = "fcon.task"
 BY_A_TOKEN = "token:"
 NOT_ALLOWED_TO_RETRY = "not allowed to retry tasks"
+PERIOD_TABLE = "fcon.readiness_period"
 # Every browser of the run is on this machine and talks to 127.0.0.1.
 USER_ADDRESS = "127.0.0.1"
 # The fields of a record a password could hide in.
@@ -179,3 +184,18 @@ class AuditLog:
         ]  # fmt: skip
         return None if retried else "no retry of the task %s with the reason %r; %s" % (
             task_id, reason, self._show(records))  # fmt: skip
+
+    def period_close_problems(self, day, split, reason):
+        """Why the log does not hold the command line closing the period of that day and split value, with
+        `reason`, if it does not."""
+        records = self.records()
+        closed = [
+            r for r in records
+            if r.get("table_name") == PERIOD_TABLE and r.get("action") in SETTING_CHANGES
+            and isinstance(r.get("after"), dict) and r["after"].get("is_closed") is True
+            and str(r["after"].get("split_value")) == str(split)
+            and str(r["after"].get("starts_at", "")).startswith(day.isoformat())
+            and r.get("created_by") == BY_THE_COMMAND_LINE and r.get("reason") == reason
+        ]  # fmt: skip
+        return None if closed else "no close of the period %s (%s) by %s with the reason %r; %s" % (
+            day, split, BY_THE_COMMAND_LINE, reason, self._show(records))  # fmt: skip

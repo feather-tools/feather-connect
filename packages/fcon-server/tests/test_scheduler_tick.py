@@ -776,13 +776,28 @@ def test_a_run_a_worker_starts_while_the_tick_decides_is_still_cancelled(
     ]
 
 
+def test_a_flow_that_waits_for_its_data_is_no_entry_whatever_its_schedule(
+    store: Store, timed_store: Store, scheduler: Context, tenant: Context, scheduled_flow: ScheduledFlow
+):
+    """Its runs start when its period is ready, never on a schedule, an operator's or a row's (review D19)."""
+    flow_id = scheduled_flow("0 6 * * *")
+    with_rows(store, tenant, flow_id, ("store-01", "5 * * * *"), ready={"datasets": [], "period": "day"})
+
+    assert entries_of(timed_store, scheduler, tenant) == []
+
+
 # -- a flow over a table of slices (issue 94, design decision 5) -----------------------------------------
 
 
 def with_rows(
-    store: Store, tenant: Context, flow_id: UUID, *rows: tuple[str, str | None], flow_schedule: str | None = None
+    store: Store,
+    tenant: Context,
+    flow_id: UUID,
+    *rows: tuple[str, str | None],
+    flow_schedule: str | None = None,
+    ready: dict[str, object] | None = None,
 ) -> None:
-    """Gives the flow's definition a row per (store, schedule), and the code's flow schedule when given."""
+    """Gives the flow's definition a row per (store, schedule), the code's flow schedule and its `ready` when given."""
     with store.transaction(tenant) as tx:
         version = tx.fetch_one(
             VersionId,
@@ -799,6 +814,7 @@ def with_rows(
                 "name": "flows.sales",
                 "definition": Jsonb(
                     {"settings": {} if flow_schedule is None else {"schedule": flow_schedule}, "slices": slices}
+                    | ({} if ready is None else {"ready": ready})
                 ),
             },
         )

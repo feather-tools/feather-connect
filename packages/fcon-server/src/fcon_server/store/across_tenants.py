@@ -1,11 +1,13 @@
 """The only statements that run across tenants (engine-core design decision 2, ADR 0030), by name.
 
-The engine's claim, the sweeper's scans, the scheduler's scan of scheduled flows (ADR 0035) and
-a worker's claim of a connection's test (run-actions, design decision 3) serve every tenant, so
-they can't be scoped to one.
+The engine's claim, the sweeper's scans, the scheduler's scan of scheduled flows (ADR 0035), the
+leader's scan of the flows that wait for their data (events-and-readiness, decision 6) and a
+worker's claim of a connection's test (run-actions, design decision 3) serve every tenant, so they
+can't be scoped to one.
 `Transaction.fetch_across_tenants` runs a statement named here and refuses anything else; each
 row it gives carries its tenant, and every later statement runs in a context built from it.
-Their callers are in `fcon_server.engine`, and the test's claim in `fcon_server.worker`.
+Their callers are in `fcon_server.engine`, the readiness check's in `fcon_server.events`, and the
+test's claim in `fcon_server.worker`.
 """
 
 from collections.abc import Mapping
@@ -19,6 +21,8 @@ type AcrossTenants = Literal[
     "ended_day_runs",
     "scheduled_flows",
     "connection_test_claim",
+    "readiness_flows",
+    "missing_seal_tasks",
 ]
 
 # The engine's claim (`fcon_server.engine.claims`, design decision 6). Each (tenant, flow)'s
@@ -32,8 +36,9 @@ type AcrossTenants = Literal[
 # A worker's claim takes read and deliver tasks only of the package versions it hosts, given as
 # two lists of equal length, `packages` and `versions`, the package being the task's flow's
 # (engine-workers, decision 5); both null, any task. Plan and seal tasks run no package code, so
-# any worker takes them, one hosting nothing included (engine-tasks, decision 1). It takes only
-# the `kinds` it runs, null for every kind.
+# any worker takes them, one hosting nothing included (engine-tasks, decision 1); but a hosted
+# seal task, of a pushed slice, runs in its package's host, so it is taken as a read task is
+# (events-and-readiness, decision 3). It takes only the `kinds` it runs, null for every kind.
 # Params: claim_token, lease, cap_per_flow, now, engine, packages, versions, kinds.
 _CLAIM = """
     WITH claimed_per_flow AS (
@@ -63,7 +68,7 @@ _CLAIM = """
             AND (%(kinds)s::text[] IS NULL OR task.kind = ANY(%(kinds)s::text[]))
             AND (
                 %(packages)s::text[] IS NULL
-                OR task.kind IN ('plan', 'seal')
+                OR (task.kind IN ('plan', 'seal') AND NOT task.is_hosted)
                 OR EXISTS (
                     SELECT FROM fcon.catalog_entry AS flow
                     WHERE flow.tenant_id = task.tenant_id AND flow.id = task.flow_id
@@ -99,7 +104,7 @@ _CLAIM = """
     WHERE task.tenant_id = chosen.tenant_id AND task.id = chosen.id
     RETURNING task.tenant_id, task.id, task.kind, task.run_id, task.flow_id, task.package_version,
         task.partition_id, task.delivery_id, task.interval_at, task.claim_token, task.claim_count,
-        task.tries_spent, task.lease_ends_at, statement_timestamp() AS claimed_at
+        task.tries_spent, task.lease_ends_at, statement_timestamp() AS claimed_at, task.is_hosted
 """
 
 # The sweeper's scan for claimed tasks whose lease ended by the database's clock (ADR 0029):
@@ -158,6 +163,7 @@ _ENDED_DAY_RUNS = """
 # missing. A flow over a table of slices gives an entry per row (#94, design decision 5), its
 # `slice` the row's values and its schedule the row's own over the code's flow value, an
 # operator's over both; any other flow one entry, with no slice. A flow switched off is kept, so each of its starts is recorded as skipped.
+# A flow that waits for its data (its definition's `ready`) is never an entry, whatever its schedule.
 # Params: none.
 _SCHEDULED_FLOWS = """
     SELECT tenant_id, flow_id, package_version, chosen, slice
@@ -184,7 +190,8 @@ _SCHEDULED_FLOWS = """
         LEFT JOIN LATERAL jsonb_array_elements(
             CASE WHEN jsonb_typeof(code.definition -> 'slices') = 'array' THEN code.definition -> 'slices' END
         ) WITH ORDINALITY AS row_ (value, ordinality) ON true
-        WHERE flow.kind = 'flow' AND flow.is_in_code
+        -- A flow that waits for its data runs when its period is ready, never on a schedule (review D19).
+        WHERE flow.kind = 'flow' AND flow.is_in_code AND jsonb_typeof(code.definition -> 'ready') IS DISTINCT FROM 'object'
     ) AS flows
     WHERE coalesce(chosen ->> 'schedule', 'none') <> 'none'
     ORDER BY tenant_id, flow_id, ordinality
@@ -216,6 +223,46 @@ _CONNECTION_TEST_CLAIM = """
         request.created_by, request.row_version
 """
 
+# The leader's readiness check (events-and-readiness, design decision 6): each tenant's flows in the
+# code that wait for their data (their current definition's `ready` item), with their package
+# version, their table of slices when they have one, and their chosen settings, the code's with the
+# operator's over them. A read of the catalog only. Params: none.
+_READINESS_FLOWS = """
+    SELECT flow.tenant_id, flow.id AS flow_id, flow.name, version.version AS package_version,
+        code.definition -> 'ready' AS ready, code.definition -> 'slices' AS slices,
+        coalesce(code.definition -> 'settings', '{}'::jsonb) || coalesce(operator.chosen, '{}'::jsonb) AS chosen
+    FROM fcon.catalog_entry AS flow
+    JOIN fcon.package_version AS version
+        ON version.tenant_id = flow.tenant_id AND version.id = flow.package_version_id
+    JOIN fcon.catalog_definition AS code
+        ON code.tenant_id = flow.tenant_id AND code.package_version_id = flow.package_version_id
+            AND code.entry_id = flow.id
+    LEFT JOIN LATERAL (
+        SELECT jsonb_object_agg(setting.setting, setting.value) AS chosen
+        FROM fcon.operator_setting AS setting
+        WHERE setting.tenant_id = flow.tenant_id AND setting.entry_id = flow.id AND setting.value IS NOT NULL
+    ) AS operator ON true
+    WHERE flow.kind = 'flow' AND flow.is_in_code AND jsonb_typeof(code.definition -> 'ready') = 'object'
+    ORDER BY flow.tenant_id, flow.id
+"""
+
+# The sweeper's scan for pushed slices with events ready to seal and no seal task open
+# (events-and-readiness, task 3.5): a flow switched on again, or a seal task lost. Each slice once,
+# with its dataset's full name. Params: none.
+_MISSING_SEAL_TASKS = """
+    SELECT DISTINCT event.tenant_id, dataset.name AS dataset_name, event.partition_id
+    FROM fcon.inbox_event AS event
+    JOIN fcon.catalog_entry AS dataset ON dataset.tenant_id = event.tenant_id AND dataset.id = event.dataset_id
+    WHERE event.state = 'waiting'
+        AND (event.not_before IS NULL OR event.not_before <= statement_timestamp())
+        AND (event.event_claim_token IS NULL OR event.claim_expires_at < statement_timestamp())
+        AND NOT EXISTS (
+            SELECT FROM fcon.task AS task
+            WHERE task.tenant_id = event.tenant_id AND task.kind = 'seal' AND task.partition_id = event.partition_id
+                AND task.state IN ('queued', 'waiting', 'claimed')
+        )
+"""
+
 STATEMENTS: Mapping[AcrossTenants, LiteralString] = {
     "claim": _CLAIM,
     "expired_leases": _EXPIRED_LEASES,
@@ -224,4 +271,6 @@ STATEMENTS: Mapping[AcrossTenants, LiteralString] = {
     "ended_day_runs": _ENDED_DAY_RUNS,
     "scheduled_flows": _SCHEDULED_FLOWS,
     "connection_test_claim": _CONNECTION_TEST_CLAIM,
+    "readiness_flows": _READINESS_FLOWS,
+    "missing_seal_tasks": _MISSING_SEAL_TASKS,
 }

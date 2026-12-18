@@ -108,6 +108,33 @@ entry per row, on the row's schedule or the flow's: each row's runs name its sli
 (`fcon.run.slice`), are keyed by flow, slice and time, and resume, overlap and queue apart from
 the other rows'.
 
+## Events and readiness
+
+**Events** (#37, ADR 0038) are pushed into a dataset declared with `fc.Events()`. Storing them
+(`fcon_server.events.inbox`, called by `fcon data push` until #58's receiver) is one short
+transaction: each event's id is taken once in `fcon.inbox_event_id` (a repeat is counted, not
+stored), the event lands in `fcon.inbox_event`, split by day, in the slice its key's hash names,
+and that slice gets its seal task in the flow's day's run, due a few seconds later or at once
+when many wait. That seal task is *hosted* (`task.is_hosted`): a worker hosting the package
+claims the slice's events row by row, sends their records (or, for events that only name a
+record, the keys to `fetch`, once per key) to the host, which runs the dataset's transforms and
+shape check as on any read, and seals what comes back in one transaction that marks the events
+done. A full event older than the newest one kept for its key (`fcon.inbox_key`) is done without
+being sealed. Keys the fetch could not answer wait with a growing wait, then are set aside. Numbers
+stay exact decimals from the pushed file to the version.
+
+**Readiness** (`fcon_server.events.readiness`): a flow declared with `when_ready=fc.Ready(...)`
+waits for its datasets to be read through a period (an hour or a day, in a time zone), or
+delivered through it to a route, per value of a split field. On each tick the scheduler's leader
+checks the periods holding data read or pushed in the last 7 days, stores each one's state and
+what it waits for in `fcon.readiness_period`, and fires a ready one by adding a run started by
+`readiness`, keyed by period, split value, firing and try, in the same transaction that marks it
+fired. Late data fires once more, or is warned about or ignored. `fcon readiness` lists and
+closes periods.
+
+Nothing expires yet: retention, emptying whole days (ADR 0039), is #126. The keeping times
+default to 180 days.
+
 ## The host boundary: package code apart from the database
 
 A package's code runs in a **package host**, a process started as `python -m fcon_sdk.boundary`
