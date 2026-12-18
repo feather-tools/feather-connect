@@ -19,21 +19,29 @@ from fcon_server.store.transaction import Transaction
 
 @dataclass(frozen=True)
 class _Task:
-    """A task's state, kind, run, delivery and row version, as an operator's action reads it."""
+    """A task's state, kind, run, delivery, slice and row version, as an operator's action reads it."""
 
     state: str
     kind: str
     run_id: UUID | None
     delivery_id: UUID | None
+    partition_id: UUID | None
     row_version: int
 
 
 _TASK = """
-    SELECT state, kind, run_id, delivery_id, row_version FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s
+    SELECT state, kind, run_id, delivery_id, partition_id, row_version FROM fcon.task
+    WHERE tenant_id = %(tenant_id)s AND id = %(id)s
 """
 _OPEN_OF_DELIVERY = """
     SELECT 1 AS found FROM fcon.task
     WHERE tenant_id = %(tenant_id)s AND delivery_id = %(delivery_id)s AND state IN ('queued', 'claimed', 'waiting')
+"""
+# A slice has one seal task queued or waiting at a time (index `task_seal_open`).
+_NEXT_SEAL_OF_SLICE = """
+    SELECT 1 AS found FROM fcon.task
+    WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND partition_id = %(partition_id)s
+        AND state IN ('queued', 'waiting')
 """
 
 
@@ -87,8 +95,9 @@ def retry_task(tx: Transaction, task_id: UUID, row_version: int) -> None:
     its host crashes (engine-workers, design decision 4).
 
     A failed run is final (#42 round 3 fix 5): its plan, read and seal tasks are retried by a new
-    run started by hand. Raises `StateMoveError` for any other task, or a deliver task whose
-    delivery has an open task already (one per delivery), `NotFoundError` for none, and
+    run started by hand. Raises `StateMoveError` for any other task, a deliver task whose
+    delivery has an open task already (one per delivery), or a seal task whose slice has its next
+    seal task queued or waiting (one per slice), `NotFoundError` for none, and
     `ChangedBySomeoneElseError` when it is no longer at `row_version`.
     """
     task = _read_task(tx, task_id, row_version)
@@ -99,6 +108,8 @@ def retry_task(tx: Transaction, task_id: UUID, row_version: int) -> None:
         )
     if task.delivery_id is not None and tx.fetch_one(_Found, _OPEN_OF_DELIVERY, {"delivery_id": task.delivery_id}):
         raise StateMoveError("the delivery has an open task already")  # `fcon data retry <delivery>` added one
+    if task.kind == "seal" and tx.fetch_one(_Found, _NEXT_SEAL_OF_SLICE, {"partition_id": task.partition_id}):
+        raise StateMoveError("the slice has its next seal task queued already")  # it takes the slice's events
     tx.update(
         TASK,
         {"id": task_id},

@@ -266,6 +266,27 @@ def test_a_failed_seal_task_of_an_open_days_run_is_requeued(
     assert read(store, tenant, task_id).state == "queued"
 
 
+def test_a_failed_seal_task_whose_slice_has_its_next_seal_queued_is_refused(
+    store: Store,
+    tenant: Context,
+    flow_id: UUID,
+    force_task: ForceTask,
+    force_run: ForceTask,
+    new_partition: Callable[[Context], UUID],
+):
+    run_id = a_run(store, tenant, flow_id, "day")
+    force_run(tenant, run_id, state="running")
+    partition_id = new_partition(tenant)
+    task_id = failed_seal_task(store, tenant, run_id, partition_id, force_task, flow_id)
+    with store.transaction(tenant) as tx:  # the slice's next seal, added when this one failed
+        add_task(
+            tx, NewTask(kind="seal", flow_id=flow_id, package_version="1.0.0", run_id=run_id, partition_id=partition_id)
+        )
+
+    with pytest.raises(StateMoveError, match="the slice has its next seal task queued already"):
+        retry_by_hand(store, tenant, task_id)
+
+
 def test_a_retry_by_hand_starts_the_tasks_tries_again(
     store: Store, tenant: Context, flow_id: UUID, force_task: ForceTask
 ):
