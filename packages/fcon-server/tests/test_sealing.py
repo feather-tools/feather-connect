@@ -824,6 +824,30 @@ def test_a_read_that_found_nothing_keeps_when_it_started_on_the_datasets_progres
     assert progress_read_at(timed_store, tenant, dataset) == started
 
 
+def test_a_read_that_found_nothing_and_started_earlier_never_moves_the_datasets_last_read_back(
+    timed_store: Store, tenant: Context, clock: FixedClock
+):
+    dataset = orders()
+    earlier = start_read(timed_store, tenant, dataset)
+    clock.at += timedelta(minutes=5)
+    later = start_read(timed_store, tenant, dataset)
+    later.seal()
+
+    earlier.seal()
+
+    assert progress_read_at(timed_store, tenant, dataset) == clock.at
+
+
+def test_a_seal_of_a_read_nobody_says_the_start_of_keeps_no_last_read(store: Store, tenant: Context):
+    dataset = orders()
+    start_read(store, tenant, dataset)
+
+    with store.transaction(tenant) as tx:
+        sealing.seal_in(tx, dataset, new_id())
+
+    assert progress_read_at(store, tenant, dataset) is None
+
+
 def test_a_slow_read_is_dated_by_its_start_not_its_first_block(timed_store: Store, tenant: Context, clock: FixedClock):
     dataset = orders()
     read = start_read(timed_store, tenant, dataset)
