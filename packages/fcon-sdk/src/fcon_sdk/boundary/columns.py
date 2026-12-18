@@ -25,17 +25,27 @@ JSON_TEXT = {b"fcon.json": b"1"}  # field metadata: the column holds each value 
 _SIMPLE = (bool, int, float, str, datetime, date)
 _PLAIN = frozenset({bool, int, float, str, date})  # simple types with nothing more to compare
 _INT64 = range(-(2**63), 2**63)  # whole numbers an Arrow column holds; one past them is JSON text
+_DECIMAL_DIGITS = 76  # the most digits an Arrow decimal column holds; one past them is JSON text
 
 
 def _type_of(value: object) -> object:
     """What decides whether two values share a typed column: their type, and a decimal's places."""
     if isinstance(value, Decimal):
-        return (Decimal, value.as_tuple().exponent)
+        return (Decimal, value.as_tuple().exponent) if _digits(value) <= _DECIMAL_DIGITS else None
     if isinstance(value, datetime):
         return (datetime, value.tzinfo is None)
     if type(value) is int and value not in _INT64:
         return None
     return type(value) if isinstance(value, _SIMPLE) else None
+
+
+def _digits(value: Decimal) -> int:
+    """How many digits a decimal column needs for the value: its digits, with the zeros its exponent adds."""
+    sign_digits_exponent = value.as_tuple()
+    exponent = sign_digits_exponent.exponent
+    exponent = exponent if isinstance(exponent, int) else 0  # not a number or infinite: Arrow refuses it as before
+    digits = len(sign_digits_exponent.digits)
+    return digits + exponent if exponent >= 0 else max(digits, -exponent)
 
 
 def _is_typed(values: list[Any]) -> bool:
