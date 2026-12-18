@@ -7,18 +7,22 @@ changes and answers with an outcome per change; one without bulk writes implemen
 (a connection's, a table's), never a password, and connects nowhere until the hub calls it. Its
 `settings` class says what an operator can set for it; its `connection` names the outside system
 whose values an operator sets on the server, and its optional `test` signs in to it
-(connection-secrets decisions 1 and 6).
+(connection-secrets decisions 1 and 6). One made from a connector package's stream or operation
+carries its `binding` (ADR 0041).
 """
 
 import re
 from collections.abc import Iterator, Sequence
 from datetime import datetime, timedelta
 from logging import Logger
-from typing import ClassVar, Literal, Protocol
+from typing import TYPE_CHECKING, ClassVar, Literal, Protocol
 
 from fcon_sdk.changes import Block, Change, ChangeBlock, Outcome, Outcomes, Record
 from fcon_sdk.settings import Secret, Settings
 from fcon_sdk.values import Partition, Position
+
+if TYPE_CHECKING:
+    from fcon_sdk.kit.package import Binding
 
 type RepeatSafe = Literal["update_by_key", "same_transaction", "idempotency_key", "external_id", "search_first"]
 type Deletes = Literal["apply", "skip", "soft"]
@@ -74,11 +78,14 @@ class _Connector:
     """What sources and destinations share: their settings, their connection, a test, and how they describe themselves.
 
     `connection` is set as a class attribute or by `__init__`: a name of lowercase letters,
-    digits and `-`, such as erp-prices, which the catalog checks.
+    digits and `-`, such as erp-prices, which the catalog checks. A connector made from a
+    connector package's stream or operation (`fcon_sdk.kit`) has its `binding`, and its
+    `settings` and `connection` set by the package (ADR 0041); any other has none.
     """
 
-    settings: ClassVar[type[Settings] | None] = None
+    settings: type[Settings] | None = None
     connection: str | None = None
+    binding: Binding | None = None
 
     def test(self, ctx: Context) -> None:
         """Signs in to the connection with `ctx.settings` and returns, or raises with the reason it could not (optional)."""

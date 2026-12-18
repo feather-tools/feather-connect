@@ -1,0 +1,98 @@
+"""Declaring a connector package: its capabilities, streams and operations, checked when they are made (ADR 0041; design decision 1)."""
+
+from collections.abc import Callable
+from typing import Any
+
+import pytest
+
+import fcon_sdk as fc
+from fcon_sdk.kit import Capabilities, ConnectorPackage, Operation, Stream
+
+from .conftest import TILL, Invoices, Prices, TillConnection
+
+
+def refusal(make: Callable[[], object]) -> fc.FlowCodeError:
+    with pytest.raises(fc.FlowCodeError) as refused:
+        make()
+    return refused.value
+
+
+def test_a_package_is_shown_as_the_connector_for_its_system(till: ConnectorPackage):
+    assert till.display_name == "Connector for Till"
+
+
+@pytest.mark.parametrize(
+    ("given", "code"),
+    [
+        ({"read_modes": ("cursor", "pages")}, "bad-read-mode"),
+        ({"repeat_safe": "hope"}, "bad-repeat-safe"),
+        ({"deletes": "shred"}, "bad-deletes"),
+        ({"calls_per_minute": 0}, "bad-call-limit"),
+        ({"calls_per_day": True}, "bad-call-limit"),
+    ],
+    ids=["read-mode", "repeat-safe", "deletes", "calls-per-minute", "calls-per-day"],
+)
+def test_a_capability_the_kit_does_not_know_is_refused(given: dict[str, Any], code: str):
+    assert refusal(lambda: Capabilities(**given)).code == code
+
+
+def test_capabilities_say_how_the_package_reads_and_writes():
+    capabilities = Capabilities(read_modes=("cursor", "full"), repeat_safe="update_by_key", calls_per_day=10_000)
+
+    assert (capabilities.read_modes, capabilities.deletes, capabilities.calls_per_minute) == (
+        ("cursor", "full"),
+        "apply",
+        None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("make", "code"),
+    [
+        (lambda: Stream("Invoices!", Invoices, key="invoice_id", change=fc.Full()), "bad-name"),
+        (
+            lambda: Stream("invoices", Invoices(), key="invoice_id", change=fc.Full()),  # pyright: ignore[reportArgumentType] - what the test gives
+            "not-a-source-class",
+        ),
+        (
+            lambda: Stream("invoices", Prices, key="invoice_id", change=fc.Full()),  # pyright: ignore[reportArgumentType] - what the test gives
+            "not-a-source-class",
+        ),
+        (lambda: Stream("invoices", Invoices, change=fc.Full()), "stream-without-key"),
+        (lambda: Stream("invoices", Invoices, key="invoice_id"), "stream-without-change"),
+        (lambda: Stream("invoices", Invoices, key="id", change=fc.Full(), shape={"id": set}), "bad-shape"),
+        (
+            lambda: Operation("prices", Invoices, key="sku"),  # pyright: ignore[reportArgumentType] - what the test gives
+            "not-a-destination-class",
+        ),
+        (lambda: Operation("prices", Prices), "operation-without-key"),
+    ],
+    ids=["name", "instance", "destination", "key", "change", "shape", "operation-class", "operation-key"],
+)
+def test_a_stream_or_operation_that_cannot_be_used_is_refused(make: Callable[[], object], code: str):
+    assert refusal(make).code == code
+
+
+def test_a_stream_built_on_another_needs_neither_key_nor_change():
+    stream = Stream("invoices", Invoices, based_on="invoices")
+
+    assert (stream.key, stream.change) == (None, None)
+
+
+@pytest.mark.parametrize(
+    ("given", "code"),
+    [
+        ({"name": "Till Connector"}, "bad-package-name"),
+        ({"connection": dict}, "connection-not-settings"),
+        (
+            {"streams": [Stream("invoices", Invoices, key="id", change=fc.Full())] * 2},
+            "stream-named-twice",
+        ),
+        ({"operations": [Operation("prices", Prices, key="sku")] * 2}, "operation-named-twice"),
+    ],
+    ids=["name", "connection", "streams", "operations"],
+)
+def test_a_package_that_cannot_be_bound_is_refused(given: dict[str, Any], code: str):
+    declared: dict[str, Any] = {"name": TILL, "system": "Till", "connection": TillConnection} | given
+
+    assert refusal(lambda: ConnectorPackage(**declared)).code == code
