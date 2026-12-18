@@ -15,7 +15,7 @@ from typing import Literal, cast
 
 from fcon_sdk.change_detection import ChangeDetection, Cursor, Events, Full
 from fcon_sdk.connectors import DELETES, REPEAT_SAFE, Deletes, Destination, RepeatSafe, Source
-from fcon_sdk.core.shape import read_shape
+from fcon_sdk.core.shape import read_shape, shape_json
 from fcon_sdk.declarations import check_name
 from fcon_sdk.errors import FlowCodeError
 from fcon_sdk.values import is_count
@@ -65,6 +65,16 @@ class Capabilities:
                     f"a call limit of {limit!r} is not a whole number from 1 up",
                     "Give the other system's limit, such as calls_per_minute=100, or None for none.",
                 )
+
+    def as_json(self) -> dict[str, object]:
+        """The capabilities as the catalog keeps them."""
+        return {
+            "read_modes": list(self.read_modes),
+            "repeat_safe": self.repeat_safe,
+            "deletes": self.deletes,
+            "calls_per_minute": self.calls_per_minute,
+            "calls_per_day": self.calls_per_day,
+        }
 
 
 def _check_part(kind: str, part: Stream | Operation, base: type) -> None:
@@ -142,6 +152,16 @@ class Stream:
             defaults={**base.defaults, **self.defaults},
         )
 
+    def as_json(self) -> dict[str, object]:
+        """The stream as the catalog lists it among its package's."""
+        return {
+            "name": self.name,
+            "key": self.key,
+            "change": None if self.change is None else self.change.as_json(),
+            "shape": _shape_json(self.shape),
+            "overridable": list(self.overridable),
+        }
+
 
 @dataclass(frozen=True)
 class Operation:
@@ -175,3 +195,19 @@ class Operation:
             shape=self.shape if self.shape is not None else base.shape,
             defaults={**base.defaults, **self.defaults},
         )
+
+    def as_json(self) -> dict[str, object]:
+        """The operation as the catalog lists it among its package's, with how its writes are safe to repeat."""
+        return {
+            "name": self.name,
+            "key": self.key,
+            "shape": _shape_json(self.shape),
+            "repeat_safe": self.destination.repeat_safe,
+            "deletes": self.destination.deletes,
+            "overridable": list(self.overridable),
+        }
+
+
+def _shape_json(shape: Mapping[str, object] | None) -> dict[str, dict[str, object]] | None:
+    """A declared shape as the catalog keeps it, or None."""
+    return None if shape is None else shape_json(read_shape(shape))
