@@ -157,7 +157,11 @@ kept only for keys its batch asked for. A fetch is given
 it short (a seal of full events keeps the seal's limit); past it the host is stopped and each key
 counts a try. A seal that fails for good, its host saying so (a misfit under `fail_version`),
 counts a try on every event it claimed in the same way, and at `fetch-tries` sets them aside with
-the reason kind `invalid` and the seal's failure as the reason (adversarial round 3). A fetched
+the reason kind `invalid` and the seal's failure as the reason (adversarial round 3). A host crash the task
+caused counts a try the same way, the reason saying the host crashed. A seal never claims a key's
+event while an earlier-stored event of that key waits a try, so a key's events seal in the order
+stored even across retry waits; the slice's next seal waits until its first claimable event is
+ready (adversarial round 4). A fetched
 record of a key not asked for is dropped by the host and refused by the
 supervisor; a record the dataset's checks refuse sets aside the key that was asked for. A source that is
 down is the same as a fetch that fails: events wait, counted and visible, never lost (point 12).
