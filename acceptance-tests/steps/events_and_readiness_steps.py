@@ -142,6 +142,11 @@ def step_shop_down(context):
     _project(context).shop_down()
 
 
+@given("the shop's system refuses order {order_id:d} for good")
+def step_shop_refuses(context, order_id):
+    _project(context).shop_refuses(order_id)
+
+
 @given("the operator has set the fetch tries of orders to {count:d}")
 def step_fetch_tries(context, count):
     _engine(context).set_dataset(dp.ORDERS, "fetch tries", str(count))

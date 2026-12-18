@@ -55,6 +55,8 @@ SHOP_SYSTEM = "shop-system.json"  # {"1001": {"order_id": 1001, "status": "paid"
 ASKS = "asks.json"  # {"1001": 1}: how many times the shop system was asked for each order
 SHOP_DOWN = "shop-down"
 SHOP_UNREACHABLE = "the shop's system could not be reached"
+SHOP_REFUSES = "shop-refuses-"  # with an order's number: the shop's system refuses that order for good
+SHOP_REFUSAL = "the order is archived"
 PRODUCTS_DONE = "products-done"
 SLOW_PRODUCT_BLOCKS = 300  # a block a second: five minutes, unless the scenario lets it end
 POLL_S = 1.0
@@ -89,10 +91,12 @@ class ShopSystem(fc.Source):
     """The shop's system: fetches an order as it is now; an order it no longer has is deleted."""
 
     def fetch(self, ctx, keys):
-        """The current order of each key, or Deleted(key); fails while the shop's system is down."""
+        """The current order of each key, or Deleted(key); fails while the shop's system is down, for good if it refuses one."""
         _count_asks(keys)
         if _marker("%(shop_down)s").exists():
             raise ConnectionError("%(shop_unreachable)s")
+        if any(_marker("%(shop_refuses)s" + key).exists() for key in keys):
+            raise fc.Fail("%(shop_refusal)s")
         held = _shop_records()
         found = [held[key] for key in keys if key in held]
         yield fc.Block(found, deletes=[fc.Deleted(key) for key in keys if key not in held], last=True)
@@ -198,7 +202,8 @@ class EventsProject(dp.DeliveryProject):
     def _names(self):
         return {
             **super()._names(), "shop_system": SHOP_SYSTEM, "asks": ASKS, "shop_down": SHOP_DOWN,
-            "shop_unreachable": SHOP_UNREACHABLE, "change_field": CHANGE_FIELD, "look_back_hours": self.look_back_hours,
+            "shop_unreachable": SHOP_UNREACHABLE, "shop_refuses": SHOP_REFUSES, "shop_refusal": SHOP_REFUSAL,
+            "change_field": CHANGE_FIELD, "look_back_hours": self.look_back_hours,
             "order_lines": ORDER_LINES, "line_key": LINE_KEY, "lines_route": LINES_ROUTE, "lines_flow": LINES_FLOW,
             "products": PRODUCTS,
             "products_flow": PRODUCTS_FLOW, "products_route": PRODUCTS_ROUTE, "products_done": PRODUCTS_DONE,
@@ -291,6 +296,11 @@ class EventsProject(dp.DeliveryProject):
     def shop_down(self):
         self._put(SHOP_DOWN)
         self.world.screen.note("the shop's system is down")
+
+    def shop_refuses(self, order_id):
+        """The shop's system refuses the order for good from now on: its fetch raises `fc.Fail`."""
+        self._put(SHOP_REFUSES + str(order_id))
+        self.world.screen.note("the shop's system refuses order %s for good" % order_id)
 
     def shop_back(self):
         self._take(SHOP_DOWN)

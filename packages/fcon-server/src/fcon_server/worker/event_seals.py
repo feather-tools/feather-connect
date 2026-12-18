@@ -21,8 +21,11 @@ The seal task of a pushed slice seals its waiting events, in order:
 A read that does not end done is cleaned up and its events given back, in the transaction that
 ends the attempt as a read task's would (`reads.end_attempt`), so a seal that fails for good never
 holds its slice; and each seal first cleans up a read another seal task of its slice left open.
-A fetch is stopped past the dataset's `fetch-time-limit` for each batch of keys: the seal then
-ends done, each key's events tried once more, as a key left unanswered.
+A fetch batch that raised leaves its keys unanswered: set aside at once when it failed for good
+(`fc.Fail`, a programming error), else tried once more, waiting the schedule's wait or the
+source's `fc.Retry(after=...)` when longer (the owner, 18-Dec-2026). A fetch is stopped past the
+dataset's `fetch-time-limit` for each batch of keys: the seal then ends done, each key's events
+tried once more, as a key left unanswered.
 Log lines name counts, the task, its tenant and the dataset, never a key or a record.
 """
 
@@ -460,6 +463,7 @@ def _seal(
     asked = set(claim.chosen.fetch or ()) | {each.key for each in claim.chosen.sent}  # the keys the host was given
     unanswered = frozenset(asked - ending.answered)
     invalid = {each.key: each.reason for each in ending.set_aside if each.key in asked - unanswered}
+    failed = [(key, each) for each in ending.failed_fetches for key in each.keys]  # keys of fetch batches that raised
     with store.transaction(context) as tx:
         limit_time(tx, time_limit_s)
         lock_run(tx, _run_of(claimed.run_id))
@@ -476,6 +480,8 @@ def _seal(
             claim.chosen.older,
             invalid,
             claim.chosen.superseded,
+            failed_for_good={key: each.reason or "" for key, each in failed if each.is_permanent},
+            fetch_waits={key: each.retry_after for key, each in failed if each.retry_after is not None},
         )
         marked = mark_sealed(tx, sealed, claim.settings.tries)
         kept = [each for each in claim.chosen.sent if each.key not in unanswered and each.key not in invalid]

@@ -21,7 +21,6 @@ values, and ends `ok`, `failed` with the reason masked, or `no_test` for a conne
 
 import os
 import sys
-import traceback
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -29,8 +28,9 @@ from typing import IO, cast
 
 from fcon_sdk.boundary.blocks import encode_block
 from fcon_sdk.boundary.context import HostContext, Wire, cut, masked, masked_record
-from fcon_sdk.boundary.crossing import RecordFailed, crossing
+from fcon_sdk.boundary.crossing import crossing
 from fcon_sdk.boundary.delivering import decode_changes, encode_outcomes
+from fcon_sdk.boundary.endings import ended
 from fcon_sdk.boundary.event_reads import EventRecord, events_of, read_events, read_fetched
 from fcon_sdk.boundary.frames import BLOCK_CAP, Frame, ProtocolError, read_frame
 from fcon_sdk.boundary.secrets import Redactor
@@ -43,14 +43,12 @@ from fcon_sdk.changes import (
     Outcome,
     Outcomes,
     Record,
-    Retry,
 )
 from fcon_sdk.connectors import Destination, Source, implements
 from fcon_sdk.contract import check_contract
 from fcon_sdk.core.route_pieces import RouteShaping, shaped_block, skipped_keys
 from fcon_sdk.core.sending import outcomes_of
 from fcon_sdk.declarations import Dataset, Route
-from fcon_sdk.engine.delivering import PROGRAMMING_ERRORS
 from fcon_sdk.errors import FlowCodeError
 from fcon_sdk.reading import import_declarations
 from fcon_sdk.settings import Settings
@@ -278,29 +276,8 @@ def _run_read(task: ReadTask, wire: Wire) -> dict[str, object] | None:
             return None if ending is None else ending | {"calls": ctx.http.take_calls()}
     except ProtocolError, MemoryError:  # a broken wire, or no memory left, ends the host (never an `end` frame)
         raise
-    except Exception as err:  # noqa: BLE001  # every error of the package's classed, as `_ended` says
-        return _ended(err, "the source asked to try again")
-
-
-def _ended(err: Exception, asked: str) -> dict[str, object]:
-    """How a task its package's error stopped ended, as the `end` frame's fields.
-
-    `Retry` is passing with its wait (`asked` its reason when it gives none); `Fail` (naming the
-    record's key for a `RecordFailed`), a package
-    that cannot be used and a programming error are lasting; any other error is passing (#49
-    round 2 fix 1). A traceback is the reason of the last two.
-    """
-    if isinstance(err, Retry):
-        wait = None if err.after is None else err.after.total_seconds()
-        return {"outcome": "passing", "reason": err.reason or asked, "retry_after_s": wait}
-    if isinstance(err, RecordFailed):
-        return {"outcome": "lasting", "reason": err.reason, "key": err.key}
-    if isinstance(err, Fail):
-        return {"outcome": "lasting", "reason": err.reason}
-    if isinstance(err, FlowCodeError):
-        return {"outcome": "lasting", "reason": f"{err.code}: {err}"}
-    traceback_text = "".join(traceback.format_exception(err)).strip()
-    return {"outcome": "lasting" if isinstance(err, PROGRAMMING_ERRORS) else "passing", "reason": traceback_text}
+    except Exception as err:  # noqa: BLE001  # every error of the package's classed, as `ended` says
+        return ended(err, "the source asked to try again")
 
 
 def _route(task: DeliverTask) -> tuple[Route, RouteShaping]:
@@ -417,8 +394,8 @@ def _run_deliver(task: DeliverTask, body: bytes, wire: Wire) -> tuple[str, bytes
             outcomes = outcomes_of(route.connector, ctx, sent, reversing=task.reverse)
     except ProtocolError, MemoryError:  # a broken wire, or no memory left, ends the host (never an `end` frame)
         raise
-    except Exception as err:  # noqa: BLE001  # every error of the package's classed, as `_ended` says
-        return "end", b"", _ended(err, "the destination asked to try again")
+    except Exception as err:  # noqa: BLE001  # every error of the package's classed, as `ended` says
+        return "end", b"", ended(err, "the destination asked to try again")
     pieces = _masked_pieces(wire.redactor, sent.changes)
     skipped = skipped_keys(block, sent)  # keys the supervisor sent: echoed as they came, to be matched
     return "outcomes", encode_outcomes(pieces, _masked_outcomes(wire.redactor, outcomes), skipped), {}

@@ -11,7 +11,8 @@ than the one kept for the key (`fcon.inbox_key`, the owner's choice A, 17-Dec-20
 events, each key once. In the seal's transaction, `still_held` checks the claim, `mark_sealed`
 marks the answered events done with their version (none for one older than the one kept, or than its key's one sealed, or whose record did not change) and
 the unanswered ones back to waiting for the wait of `RETRY_WAITS` their try has come to, or set
-aside once they reach the dataset's fetch tries, or at once after a permanent failure, and those whose record was set aside set aside with its reason; `keep_newest` moves each sealed key's mark, never back. The engine's own
+aside once they reach the dataset's fetch tries, or at once after a permanent failure (of the seal, or of
+their fetch batch), and those whose record was set aside set aside with its reason; `keep_newest` moves each sealed key's mark, never back. The engine's own
 moves: no audit record (ADR 0030); called by `fcon_server.worker.event_seals`.
 """
 
@@ -322,15 +323,21 @@ _INVALID = """
 """
 
 # An unanswered key's events: tried once more, back to waiting for the schedule's wait of the try
-# (`RETRY_WAITS`, its last past its end) or the source's own when longer, or set aside once their
-# tries reach the dataset's fetch tries; set aside at once after a permanent failure.
+# (`RETRY_WAITS`, its last past its end) or the source's own when longer, the seal's or the key's
+# fetch batch's, or set aside once their tries reach the dataset's fetch tries; set aside at once
+# after a permanent failure, the seal's or the key's fetch batch's.
 _UNANSWERED = """
     UPDATE fcon.inbox_event
     SET tries = tries + 1, event_claim_token = NULL, claim_expires_at = NULL,
-        state = CASE WHEN %(at_once)s OR tries + 1 >= %(fetch_tries)s THEN 'set_aside' ELSE 'waiting' END,
+        state = CASE WHEN %(at_once)s OR key = ANY(%(for_good)s) OR tries + 1 >= %(fetch_tries)s
+            THEN 'set_aside' ELSE 'waiting' END,
         not_before = statement_timestamp()
             + greatest((%(waits)s::interval[])[least(tries + 1, cardinality(%(waits)s::interval[]))],
-                %(retry_after)s::interval),
+                %(retry_after)s::interval, (
+                    SELECT asked.wait FROM unnest(%(asked_keys)s::text[], %(asked_waits)s::interval[])
+                        AS asked (key, wait)
+                    WHERE asked.key = inbox_event.key
+                )),
         updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
     WHERE tenant_id = %(tenant_id)s AND partition_id = %(partition_id)s AND state = 'waiting'
         AND event_claim_token = %(token)s AND key = ANY(%(unanswered)s)
@@ -361,6 +368,9 @@ class Sealed:
     the reason of a seal that failed, whose events are all unanswered (adversarial G2); `retry_after`
     the wait its source asked for, which they wait when longer than the schedule's; `is_permanent`
     says the failure is never tried again (the owner, 18-Dec-2026): its events are set aside at once.
+    `failed_for_good` are the unanswered keys whose fetch batch failed for good, each with its
+    reason, set aside at once too; `fetch_waits` the unanswered keys whose fetch batch failed for
+    now asking for a wait, which they wait when longer than the schedule's.
     """
 
     dataset_id: UUID
@@ -374,13 +384,15 @@ class Sealed:
     failure: str | None = None
     retry_after: timedelta | None = None
     is_permanent: bool = False
+    failed_for_good: Mapping[str, str] = field(default_factory=dict[str, str])
+    fetch_waits: Mapping[str, timedelta] = field(default_factory=dict[str, timedelta])
 
 
 def mark_sealed(tx: Transaction, sealed: Sealed, fetch_tries: int) -> Marked:
     """Marks the seal's claimed events, in its transaction: answered ones done, unanswered ones tried again or set aside.
 
-    A key set aside gets one open set-aside record for every route of the dataset: `fetch_failed`,
-    or `invalid` with the seal's failure when it failed for good, or `invalid` with its reason for an
+    A key set aside gets one open set-aside record for every route of the dataset: `fetch_failed`
+    (saying so when its fetch batch failed for good), or `invalid` with the seal's failure when it failed for good, or `invalid` with its reason for an
     answered key whose record was set aside, whose events are set aside at once.
     """
     params = {
@@ -405,19 +417,30 @@ def mark_sealed(tx: Transaction, sealed: Sealed, fetch_tries: int) -> Marked:
             "waits": list(RETRY_WAITS),
             "retry_after": sealed.retry_after,
             "at_once": sealed.is_permanent,
+            "for_good": sorted(sealed.failed_for_good),
+            "asked_keys": list(sealed.fetch_waits),
+            "asked_waits": list(sealed.fetch_waits.values()),
         },
     )
     for key in sorted({each.key for each in invalid}):
         _set_aside(tx, sealed.dataset_id, key, (INVALID, sealed.invalid[key]))
     tried_out = _reason_set_aside(sealed, fetch_tries)
     for key in sorted({each.key for each in moved if each.state == "set_aside"}):
-        _set_aside(tx, sealed.dataset_id, key, tried_out)
+        _set_aside(tx, sealed.dataset_id, key, _fetch_failed_for_good(sealed, key) or tried_out)
     return Marked(
         done=sum(not each.is_older for each in done),
         older=sum(each.is_older for each in done),
         waiting=sum(each.state == "waiting" for each in moved),
         set_aside=len(invalid) + sum(each.state == "set_aside" for each in moved),
     )
+
+
+def _fetch_failed_for_good(sealed: Sealed, key: str) -> tuple[str, str] | None:
+    """Why a key whose fetch batch failed for good is set aside, None for any other key."""
+    reason = sealed.failed_for_good.get(key)
+    if reason is None:
+        return None
+    return FETCH_FAILED, f"the record could not be fetched, it failed for good: {reason}"
 
 
 def _reason_set_aside(sealed: Sealed, fetch_tries: int) -> tuple[str, str]:

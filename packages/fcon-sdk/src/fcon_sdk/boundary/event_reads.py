@@ -5,8 +5,11 @@ their keys in `events` and their records in the frame's body as a crossing block
 exact decimals (an event with no record deletes its key), or the
 distinct keys trigger events named (`fetch`), which the dataset's source fetches in batches of
 `fetch_batch_size`, once per key. A batch that raises is logged, never with its keys, and its
-keys are left unanswered, for the supervisor to try again later; so is a key the source neither
-returned nor said was deleted, and a record of a key not asked for is left out. Either way the records go
+keys are left unanswered; its block names them under `failed`, with how the error ended it as a
+task's `end` frame would (`endings.ended`): for good (`fc.Fail`, a programming error), its keys
+set aside at once, or for now, its keys tried again on the schedule, or after the source's wait
+when longer (the owner, 18-Dec-2026). A key the source neither returned nor said was deleted is
+left unanswered too, and a record of a key not asked for is left out. Either way the records go
 through the dataset's transforms and shape check (`crossing`), and each block's header names
 the keys it answers (`answered`) and those deleted (`deleted_keys`). The host waits for the
 supervisor's answer after each block, as on any read. Called by `host.py`.
@@ -19,6 +22,7 @@ from itertools import batched
 from fcon_sdk.boundary.blocks import CrossingRecord, decode_block, encode_block
 from fcon_sdk.boundary.context import HostContext, Wire, masked_record
 from fcon_sdk.boundary.crossing import crossing
+from fcon_sdk.boundary.endings import ended
 from fcon_sdk.boundary.frames import ProtocolError
 from fcon_sdk.changes import Fail, Record
 from fcon_sdk.declarations import Dataset
@@ -85,11 +89,12 @@ def events_body(events: Sequence[EventRecord]) -> tuple[list[dict[str, object]],
 
 @dataclass
 class _Answer:
-    """What one block answers: the records crossing, the keys deleted, the keys answered."""
+    """What one block answers: the records crossing, the keys deleted, the keys answered, its batch's failure if any."""
 
     records: list[Record] = field(default_factory=list[Record])
     deleted_keys: list[str] = field(default_factory=list[str])
     answered: list[str] = field(default_factory=list[str])
+    failed: dict[str, object] | None = None  # the failing batch's keys, and how its error ended it
 
 
 def _given(events: Sequence[EventRecord]) -> Iterator[_Answer]:
@@ -105,7 +110,7 @@ def _given(events: Sequence[EventRecord]) -> Iterator[_Answer]:
 
 
 def _fetched(dataset: Dataset, keys: Sequence[str], batch_size: int, ctx: HostContext) -> Iterator[_Answer]:
-    """A block per batch of keys, as the source fetched them; a batch that raises answers none of its keys."""
+    """A block per batch of keys, as the source fetched them; a batch that raises answers none, naming them as failed."""
     source = dataset.source_of(None)
     for batch in batched(keys, batch_size, strict=False):
         answer = _Answer()
@@ -115,17 +120,24 @@ def _fetched(dataset: Dataset, keys: Sequence[str], batch_size: int, ctx: HostCo
                 answer.deleted_keys += [each.key for each in block.deletes]
         except MemoryError, ProtocolError:
             raise
-        except Exception as err:  # noqa: BLE001  # a failing batch is the source's: its keys wait (point 12)
-            ctx.log.warning(
-                "a fetch of %d keys failed; they are fetched again later: %s", len(batch), type(err).__name__
-            )
-            yield _Answer()
+        except Exception as err:  # noqa: BLE001  # a failing batch is the source's: classed, as `ended` says
+            yield _failed(list(batch), err, ctx)
             continue
         answer.records = _asked_for(dataset, batch, answer.records, ctx)
         # A delete of a key another batch asked about is not this batch's answer.
         answer.deleted_keys = [key for key in answer.deleted_keys if key in batch]
         answer.answered = _answered(dataset, batch, answer)
         yield answer
+
+
+def _failed(batch: list[str], err: Exception, ctx: HostContext) -> _Answer:
+    """The block of a batch whose fetch raised `err`: none of its keys answered, all named as failed, and a log line."""
+    failed = ended(err, "the source asked to try again") | {"keys": batch}
+    if failed["outcome"] == "lasting":
+        ctx.log.warning("a fetch of %d keys failed for good; they are set aside: %s", len(batch), type(err).__name__)
+    else:
+        ctx.log.warning("a fetch of %d keys failed; they are fetched again later: %s", len(batch), type(err).__name__)
+    return _Answer(failed=failed)
 
 
 def _asked_for(dataset: Dataset, batch: Sequence[str], records: list[Record], ctx: HostContext) -> list[Record]:
@@ -178,6 +190,7 @@ def _sent(
             deletes=0,
             deleted_keys=answer.deleted_keys,
             answered=answer.answered,
+            failed=answer.failed,
             last=number == blocks,
             read=len(answer.records),
             calls=ctx.http.take_calls(),

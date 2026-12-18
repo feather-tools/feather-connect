@@ -4,7 +4,8 @@ A `read` frame of a pushed dataset carries, instead of a position, either the ev
 their keys in its header, their records in its body, numbers exact), or the keys to fetch (`fetch`). Each block names
 the keys it answers and the keys deleted; the records go through the dataset's transforms as on
 any read. A fetch runs in batches of `fetch_batch_size`; a batch that raises is logged, its keys
-left unanswered. The host is served in this process from frames written ahead, as in `test_host`.
+left unanswered, and its block says which kind of failure it was (`failed`: for good, or for now
+with the source's wait). The host is served in this process from frames written ahead, as in `test_host`.
 """
 
 import io
@@ -13,6 +14,7 @@ import uuid
 from collections.abc import Callable
 from decimal import Decimal
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -24,6 +26,7 @@ from fcon_sdk.boundary.host import serve
 PUSHED = """
 import json
 import pathlib
+from datetime import timedelta
 import fcon_sdk as fc
 
 ASKED = pathlib.Path(__file__).with_suffix(".asked")
@@ -34,6 +37,14 @@ class Shop(fc.Source):
         ASKED.write_text(json.dumps(asked + [list(keys)]))
         if "13" in keys:
             raise ConnectionError("the shop is down")
+        if "17" in keys:
+            raise fc.Fail("the order is archived")
+        if "18" in keys:
+            raise TypeError("a bug in the source")
+        if "19" in keys:
+            raise fc.Retry(after=timedelta(hours=2))
+        if "20" in keys:
+            raise fc.Retry(reason="the shop is busy")
         unasked = [{"order_id": 99, "status": "paid"}] if "16" in keys else []
         yield fc.Block([{"order_id": int(key), "status": "paid"} for key in keys if key not in ("12", "15")] + unasked,
                        deletes=[fc.Deleted(key) for key in keys if key == "12"]
@@ -192,6 +203,59 @@ class TestAFetchRead:
 
         (log,) = [frame for frame in frames if frame.type == "log"]
         assert log.header["message"] == "a fetch of 1 keys failed; they are fetched again later: ConnectionError"
+
+    def test_a_batch_that_fetched_names_no_failure(self, package: WritePackage) -> None:
+        (block,) = blocks(host(read_task(package(PUSHED), fetch=["1"], fetch_batch_size=10), ACK))
+
+        assert block.header["failed"] is None
+
+    def test_a_batch_that_raises_names_its_keys_as_failed(self, package: WritePackage) -> None:
+        frames = host(read_task(package(PUSHED), fetch=["13", "14", "1"], fetch_batch_size=2), ACK, ACK)
+
+        assert [failed_keys(each) for each in blocks(frames)] == [["13", "14"], None]
+
+    def test_a_batch_failing_with_fail_failed_for_good_with_its_reason(self, package: WritePackage) -> None:
+        (block,) = blocks(host(read_task(package(PUSHED), fetch=["17"], fetch_batch_size=10), ACK))
+
+        assert failure(block) == ("lasting", "the order is archived")
+
+    def test_a_batch_failing_with_a_programming_error_failed_for_good(self, package: WritePackage) -> None:
+        (block,) = blocks(host(read_task(package(PUSHED), fetch=["18"], fetch_batch_size=10), ACK))
+
+        assert failure(block)[0] == "lasting"
+
+    def test_a_batch_failing_with_an_unknown_error_failed_for_now(self, package: WritePackage) -> None:
+        (block,) = blocks(host(read_task(package(PUSHED), fetch=["13"], fetch_batch_size=10), ACK))
+
+        assert failure(block)[0] == "passing"
+
+    def test_a_batch_asking_to_retry_failed_for_now_with_its_reason(self, package: WritePackage) -> None:
+        (block,) = blocks(host(read_task(package(PUSHED), fetch=["20"], fetch_batch_size=10), ACK))
+
+        assert failure(block) == ("passing", "the shop is busy")
+
+    def test_a_batch_asking_to_retry_after_a_wait_names_the_wait(self, package: WritePackage) -> None:
+        (block,) = blocks(host(read_task(package(PUSHED), fetch=["19"], fetch_batch_size=10), ACK))
+
+        assert cast(dict[str, object], block.header["failed"])["retry_after_s"] == 7200
+
+    def test_a_batch_failing_for_good_is_logged_as_set_aside(self, package: WritePackage) -> None:
+        frames = host(read_task(package(PUSHED), fetch=["17"], fetch_batch_size=2), ACK)
+
+        (log,) = [frame for frame in frames if frame.type == "log"]
+        assert log.header["message"] == "a fetch of 1 keys failed for good; they are set aside: Fail"
+
+
+def failed_keys(block: Frame) -> object:
+    """The keys a block names as its batch's that failed, None when its batch fetched."""
+    failed = block.header["failed"]
+    return None if failed is None else cast(dict[str, object], failed)["keys"]
+
+
+def failure(block: Frame) -> tuple[object, object]:
+    """The outcome and reason a block gives its failing batch."""
+    failed = cast(dict[str, object], block.header["failed"])
+    return failed["outcome"], failed["reason"]
 
 
 OUT_OF_MEMORY = """

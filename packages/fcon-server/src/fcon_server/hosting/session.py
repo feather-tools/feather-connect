@@ -57,6 +57,7 @@ type Outcome = Literal["done", "cancelled", "passing", "lasting", "lease_lost", 
 _log = logging.getLogger("fcon.hosting")
 DECODED_PER_BODY = 4  # a block may hold this many times its body's cap once read (room for typed columns)
 _OUTCOMES = frozenset({"done", "cancelled", "passing", "lasting"})
+_FAILED_OUTCOMES = frozenset({"passing", "lasting"})  # how a fetch batch that raised ended: for now, or for good
 _LONGEST_WAIT_S = 366 * 24 * 3600  # a wait a host may ask for: a year; the engine caps it far lower anyway
 KEPT_SET_ASIDE = 1_000  # set-aside records a read's ending keeps; the rest are counted (#76)
 LOGGED_LINES = 10_000  # lines a task's package may log; the rest are dropped, saying so once (#76)
@@ -127,6 +128,20 @@ class DatasetChecks:
 
 
 @dataclass(frozen=True)
+class FailedFetch:
+    """An event seal's fetch batch that raised: its keys, whether for good, the reason masked, the wait its source asked for.
+
+    For good, its keys are set aside at once; for now, they wait the schedule's wait, or this one
+    when longer (the owner, 18-Dec-2026).
+    """
+
+    keys: frozenset[str]
+    is_permanent: bool
+    reason: str | None
+    retry_after: timedelta | None
+
+
+@dataclass(frozen=True)
 class ReadEnding:
     """How a read task ended, with what it did: its blocks and records written, its set-aside records, its counted calls.
 
@@ -150,6 +165,7 @@ class ReadEnding:
         frozenset()
     )  # an event seal's keys its blocks answered (events-and-readiness, decision 4)
     failing_key: str | None = None  # the key of the record that ended the read lasting, when one did
+    failed_fetches: tuple[FailedFetch, ...] = ()  # an event seal's fetch batches that raised
 
 
 LONGEST_REASON = 2_000  # characters of a host's reason that are kept
@@ -358,8 +374,8 @@ class _Session:
         """Checks a block again and writes what passes, fenced by the task's lease; answers the host with the cancel flag.
 
         An event seal's block also names the keys it deletes, written as deletes, and the keys it
-        answers, kept on the ending (events-and-readiness, decision 4), and its records, each of a
-        key its read asked about. Raises `LeaseLostError` (nothing written), `_Lasting`, and `ProtocolError` for a
+        answers, kept on the ending (events-and-readiness, decision 4), with the fetch batch that
+        raised, when one did (`FailedFetch`), and its records, each of a key its read asked about. Raises `LeaseLostError` (nothing written), `_Lasting`, and `ProtocolError` for a
         block that does not decode or names, or holds a record of, a key its read did not ask about.
         """
         if frame.header.get("deletes"):
@@ -379,7 +395,8 @@ class _Session:
         if "\\u0000" in json.dumps(cursor):
             raise _Lasting("the read cursor holds a NUL character, which the store cannot keep")
         deleted, answered = _keys(frame, "deleted_keys"), _keys(frame, "answered")
-        _check_asked(self.asked, deleted + answered)
+        failed = _failed_fetch(frame, self.redactor)
+        _check_asked(self.asked, deleted + answered + sorted(failed.keys if failed else ()))
         refused = self.read.add_block(passing, cursor, cursor, fence)
         self.read.add_deletes(deleted, fence)
         if refused and checks.fail_version:  # a key another store holds is a misfit too (slice-table, decision 2)
@@ -404,6 +421,7 @@ class _Session:
             set_aside=(self.done.set_aside + tuple(set_aside))[:KEPT_SET_ASIDE],
             set_aside_count=self.done.set_aside_count + len(set_aside),
             answered=self.done.answered | set(answered),
+            failed_fetches=self.done.failed_fetches + ((failed,) if failed else ()),
         )
         self.send("ack", cancel=cancel[0])
 
@@ -428,6 +446,22 @@ class _Session:
             failing_key=_failing_key(frame, self.redactor),
             calls=self.done.calls + _count(frame.header.get("calls")),
         )
+
+
+def _failed_fetch(frame: Frame, redactor: Redactor) -> FailedFetch | None:
+    """The fetch batch a block says raised, its `failed` field; None when it names none.
+
+    Spelled as a task's end (`_said_end`), passing or lasting, with the batch's keys. Raises
+    `ProtocolError` for one spelled wrong.
+    """
+    failed = frame.header.get("failed")
+    if failed is None:
+        return None
+    if not isinstance(failed, dict):
+        raise ProtocolError("a block's failed batch must be an object")
+    said = _said_end(Frame(failed), _FAILED_OUTCOMES, "fetch batch", redactor)
+    keys = _keys(Frame(failed), "keys")
+    return FailedFetch(frozenset(keys), said.outcome == "lasting", said.reason, said.retry_after)
 
 
 def _failing_key(frame: Frame, redactor: Redactor) -> str | None:

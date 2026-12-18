@@ -47,6 +47,7 @@ TEN = datetime(2026, 10, 18, 10, 0, tzinfo=UTC)
 TEN_FIVE = datetime(2026, 10, 18, 10, 5, tzinfo=UTC)
 
 CODE = """
+import datetime
 import json
 import os
 import pathlib
@@ -63,8 +64,17 @@ class Shop(fc.Source):
     pass
 
 
+FAILURES = {  # what the shop's system raises for an order shop.json holds as one of these words
+    "archived": fc.Fail("the order is archived"),
+    "bug": TypeError("a bug in the fetch"),
+    "busy-2h": fc.Retry(after=datetime.timedelta(hours=2)),
+    "busy": fc.Retry(reason="the shop's system is busy"),
+}
+
+
 class ShopSystem(fc.Source):
-    # The shop's system: an order as it is now, from shop.json; down without it; a process exit with the marker crash.
+    # The shop's system: an order as it is now, from shop.json, or the failure it names; down without it;
+    # a process exit with the marker crash.
 
     def fetch(self, ctx, keys):
         if (HERE / "crash").exists():
@@ -74,6 +84,9 @@ class ShopSystem(fc.Source):
         if not (HERE / "shop.json").exists():
             raise ConnectionError("the shop's system is down")
         held = json.loads((HERE / "shop.json").read_text())
+        for key in keys:
+            if isinstance(held.get(key), str):
+                raise FAILURES[held[key]]
         yield fc.Block([held[key] for key in keys if key in held],
                        deletes=[fc.Deleted(key) for key in keys if key not in held], last=True)
 
@@ -609,6 +622,82 @@ def test_an_event_is_set_aside_as_fetch_failed_after_the_datasets_fetch_tries(sh
             "SELECT key, reason_kind FROM fcon.set_aside_record WHERE tenant_id = %(tenant_id)s",
         )
     assert (events(shop, "fetched")[0].state, set_aside) == ("set_aside", [SetAside("1001", "fetch_failed")])
+
+
+def fetched_in_batches_of_one(shop: Shop, holds: dict[str, object]) -> None:
+    """Orders 1001 and 1002 fetched one per batch, from a shop's system holding these."""
+    shop.set_setting(shop.tenant, shop.entry("fetched"), "fetch-batch-size", "1")
+    shop.holds(holds)  # type: ignore[arg-type]  # a word in place of a record names a failure
+    shop.push_and_seal("fetched", Event("evt-1", key="1001"), Event("evt-2", key="1002"))
+
+
+def test_a_fetch_failing_for_good_sets_its_batchs_keys_aside_at_once(shop: Shop):
+    """The owner, 18-Dec-2026: `fc.Fail` in a fetch is never tried again."""
+    fetched_in_batches_of_one(shop, {"1001": "archived", "1002": {"order_id": 1002, "status": "paid"}})
+
+    assert (events(shop, "fetched")[0], set_aside_keys(shop)) == (
+        EventRow("evt-1", "set_aside", 1, False, False),
+        [SetAside("1001", "fetch_failed")],
+    )
+
+
+def test_a_fetch_failing_for_good_leaves_the_other_batches_keys_sealed(shop: Shop):
+    fetched_in_batches_of_one(shop, {"1001": "archived", "1002": {"order_id": 1002, "status": "paid"}})
+
+    assert (events(shop, "fetched")[1].state, sealed_records(shop, "fetched")) == ("done", [("paid", False)])
+
+
+def test_a_fetch_failing_for_good_is_set_aside_saying_so_with_its_reason(shop: Shop):
+    fetched_in_batches_of_one(shop, {"1001": "archived", "1002": {"order_id": 1002, "status": "paid"}})
+
+    assert set_aside_reasons(shop) == [
+        Reason("fetch_failed", "the record could not be fetched, it failed for good: the order is archived")
+    ]
+
+
+def test_a_fetch_failing_with_a_programming_error_sets_its_batchs_keys_aside_at_once(shop: Shop):
+    fetched_in_batches_of_one(shop, {"1001": "bug", "1002": {"order_id": 1002, "status": "paid"}})
+
+    assert ([row.state for row in events(shop, "fetched")], set_aside_keys(shop)) == (
+        ["set_aside", "done"],
+        [SetAside("1001", "fetch_failed")],
+    )
+
+
+def test_a_fetch_asking_to_retry_after_a_wait_waits_it_when_longer_than_the_schedules(shop: Shop):
+    shop.holds({"1001": "busy-2h"})  # type: ignore[dict-item]  # a word in place of a record names a failure
+
+    shop.push_and_seal("fetched", Event("evt-1", key="1001"))
+
+    assert waited_about(event_wait(shop), timedelta(hours=2))
+
+
+def test_a_fetch_asking_to_retry_without_a_wait_waits_the_schedules(shop: Shop):
+    shop.holds({"1001": "busy"})  # type: ignore[dict-item]  # a word in place of a record names a failure
+
+    shop.push_and_seal("fetched", Event("evt-1", key="1001"))
+
+    assert (events(shop, "fetched")[0].state, waited_about(event_wait(shop), RETRY_WAITS[0])) == ("waiting", True)
+
+
+def test_a_fetch_asking_to_retry_waits_only_its_own_batchs_keys_longer(shop: Shop):
+    fetched_in_batches_of_one(shop, {"1001": "busy-2h", "1002": "busy"})
+
+    assert [
+        waited_about(each, wait)
+        for each, wait in zip(event_waits(shop), (timedelta(hours=2), RETRY_WAITS[0]), strict=True)
+    ] == [True, True]
+
+
+def event_waits(shop: Shop) -> list[timedelta]:
+    """How long each of the tenant's events waits before it may be claimed again, by event id."""
+    with shop.store.transaction(shop.tenant) as tx:
+        found = tx.fetch_all(
+            Wait,
+            "SELECT not_before - statement_timestamp() AS wait FROM fcon.inbox_event WHERE tenant_id = %(tenant_id)s"
+            " ORDER BY event_id",
+        )
+    return [each.wait for each in found]
 
 
 # -- claims, crashes and tenants ----------------------------------------------------------------------------

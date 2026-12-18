@@ -39,7 +39,7 @@ from fcon_server.engine.settings import default_settings
 from fcon_server.engine.tasks import NewTask, add_task
 from fcon_server.hosting import process, session
 from fcon_server.hosting.process import Crash, HostProcess, StopReason, crash_of, host_environment, start_host
-from fcon_server.hosting.session import DatasetChecks, ReadRequest, run_read
+from fcon_server.hosting.session import DatasetChecks, FailedFetch, ReadRequest, run_read
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
 from fcon_server.store.transaction import Store
@@ -896,6 +896,40 @@ class TestAnEventSealsRead:
 
         assert ending.answered == frozenset({"1", "2", "3"})
 
+    def test_a_batch_failed_for_good_is_kept_on_the_ending(
+        self, claimed: ClaimedTask, read: Read, package: Package
+    ) -> None:
+        failed = {"keys": ["1", "2"], "outcome": "lasting", "reason": "the order is archived"}
+        host = ScriptedHost(block(failed=failed, last=False), block(answered=["3"]), END)
+
+        ending = run_read(host, claimed, ENGINE, read, package.request(fetch=("1", "2", "3")), CHECKS, NoCustomers())
+
+        assert ending.failed_fetches == (FailedFetch(frozenset({"1", "2"}), True, "the order is archived", None),)
+
+    def test_the_wait_a_batch_failed_for_now_asked_for_is_kept_on_the_ending(
+        self, claimed: ClaimedTask, read: Read, package: Package
+    ) -> None:
+        failed = {"keys": ["1"], "outcome": "passing", "reason": "busy", "retry_after_s": 7200}
+        host = ScriptedHost(block(failed=failed), END)
+
+        ending = run_read(host, claimed, ENGINE, read, package.request(fetch=("1",)), CHECKS, NoCustomers())
+
+        assert ending.failed_fetches == (FailedFetch(frozenset({"1"}), False, "busy", timedelta(hours=2)),)
+
+    @pytest.mark.parametrize(
+        "failed",
+        ["1", {"keys": "1", "outcome": "passing"}, {"keys": ["1"], "outcome": "done"}],
+        ids=["not an object", "keys not a list", "an outcome no batch has"],
+    )
+    def test_a_failed_batch_spelled_wrong_breaks_the_protocol(
+        self, claimed: ClaimedTask, read: Read, package: Package, failed: object
+    ) -> None:
+        host = ScriptedHost(block(failed=failed), END)
+
+        ending = run_read(host, claimed, ENGINE, read, package.request(fetch=("1",)), CHECKS, NoCustomers())
+
+        assert (ending.outcome, host.stopped_for) == ("lasting", "protocol")
+
     def test_the_keys_a_block_deletes_are_written_as_deletes(
         self, store: Store, tenant: Context, claimed: ClaimedTask, package: Package
     ) -> None:
@@ -934,12 +968,14 @@ class TestAnEventSealsRead:
             ({}, {"answered": ["1"]}),
             ({"fetch": ("1",)}, {"deleted_keys": ["2"], "answered": ["1"]}),
             ({"events": (EventRecord("1", None),)}, {"answered": ["2"]}),
+            ({"fetch": ("1",)}, {"failed": {"keys": ["2"], "outcome": "passing", "reason": "busy"}}),
         ],
         ids=[
             "deletes on a read of a position",
             "answers on a read of a position",
             "a delete not asked",
             "an answer not asked",
+            "a failed key not asked",
         ],
     )
     def test_keys_the_read_did_not_ask_for_break_the_protocol(
