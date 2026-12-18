@@ -33,6 +33,8 @@ None.
 
 - `dashboard-basics`: every page's menu shows only the groups the person's role allows, and items
   not built yet are greyed with their milestone.
+- `connections`: says plainly that a developer, like an operator and an administrator, may open the
+  Connections pages, as the server already allows (the menu shows them to a developer).
 
 ## Impact
 
