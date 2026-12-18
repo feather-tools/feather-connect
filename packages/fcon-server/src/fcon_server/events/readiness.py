@@ -18,7 +18,7 @@ from uuid import UUID
 
 from psycopg.types.json import Jsonb
 
-from fcon_server.catalog.known_settings import Kind, setting_named
+from fcon_server.catalog.known_settings import NONE, Kind, setting_named
 from fcon_server.engine.leader import LostLeadershipError, check_term
 from fcon_server.engine.runs import NewRun, add_run
 from fcon_server.engine.tasks import NewTask, add_task
@@ -128,13 +128,23 @@ def _check(facts: FlowFacts, key: Key, row: PeriodRow | None) -> Check:
         for waited, each in seen
         if not is_read_through(waited, each, period, facts.now, flow.quiet)
     )
-    missing_row = flow.missing_row(key[1])
-    blocking = () if missing_row is None else (missing_row,)
+    blocking = tuple(each for each in (flow.missing_row(key[1]), _paused(flow, facts.now)) if each is not None)
     fired_at = None if row is None else row.fired_at
     late = () if fired_at is None else tuple(w.late_data for w, each in seen if is_late(each, fired_at=fired_at))
     intervals = [waited.interval for waited in facts.waited]
     held = interval_text(intervals) if held_by_interval(facts.last_fired_at, intervals, facts.now) else None
     return Check(waiting, flow.setting("on") == "on", late, held, blocking)
+
+
+def _paused(flow: WaitingFlow, now: datetime) -> str | None:
+    """What a period waits for while its flow's timed pause lasts, as the scheduler reads the pause; else None.
+
+    A pause that can't be read raises `ValueError`: the flow is left for the next tick (#37 adversarial B6).
+    """
+    until = flow.setting("paused-until")
+    if until == NONE or datetime.fromisoformat(until) <= now:
+        return None
+    return f"flow paused until {until}"
 
 
 def _unchanged(row: PeriodRow, outcome: Outcome) -> bool:

@@ -383,6 +383,23 @@ def test_a_period_of_a_switched_off_flow_waits_saying_so(shop: Shop, check: Call
     assert (shop.period().state, shop.period().waiting_for, shop.runs()) == ("waiting", ["flow switched off"], [])
 
 
+def test_a_period_of_a_paused_flow_waits_until_the_pause_ends(shop: Shop, check: Callable[[], None], clock: FixedClock):
+    """A flow's timed pause holds its periods back as its schedule's starts are (adversarial B6)."""
+    report_waiting_for_orders(shop)
+    shop.switch_on()
+    until = (NOW + timedelta(hours=2)).isoformat(timespec="seconds")
+    shop.set("report", "paused-until", until)
+    shop.read("orders", an_order(1001))
+
+    check()
+    paused = (shop.period().state, shop.period().waiting_for, shop.runs())
+    clock.at += timedelta(hours=2)
+    check()
+
+    assert paused == ("waiting", [f"flow paused until {until}"], [])
+    assert shop.period().state == "fired"
+
+
 def test_a_second_ready_period_waits_for_the_readiness_interval(shop: Shop, check: Callable[[], None]):
     report_waiting_for_orders(shop)
     shop.switch_on()
