@@ -16,7 +16,7 @@ from server_kit import Ledger, a_catalog, an_order
 
 from fcon_server.engine.leader import Leadership, Scheduling
 from fcon_server.engine.runs import NewRun, add_run
-from fcon_server.engine.tasks import NewTask, add_task
+from fcon_server.engine.tasks import NewTask, TaskKind, add_task
 from fcon_server.store.clock import FixedClock
 from fcon_server.store.context import Context
 from fcon_server.store.tables import CATALOG_ENTRY, PACKAGE_VERSION
@@ -34,7 +34,7 @@ def viewer(context: Context) -> Caller:
     return Caller(context, Role.VIEWER)
 
 
-def _queue(store: Store, context: Context, hosted: Hosted, partition_id: UUID, task: tuple[str, bool]) -> None:
+def _queue(store: Store, context: Context, hosted: Hosted, partition_id: UUID, task: tuple[TaskKind, bool]) -> None:
     """Records the package version with one flow, and queues a run of it with a task of `task`'s kind, hosted or not."""
     with store.transaction(context) as tx:
         version = tx.insert(PACKAGE_VERSION, {**asdict(hosted), "checksum": "0" * 64})
