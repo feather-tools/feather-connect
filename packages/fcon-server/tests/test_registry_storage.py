@@ -120,7 +120,7 @@ def test_a_chunked_file_seeks_from_where_it_is():
 def test_a_chunked_file_refuses_a_place_before_its_start():
     opened, _ = a_chunked_file(b"0123456789")
 
-    with pytest.raises(ValueError, match="before the file's start"):
+    with pytest.raises(OSError, match="before the file's start"):
         opened.seek(-1)
 
 

@@ -10,6 +10,7 @@ the one expected; nothing reads an incomplete file, and the sweeper removes one 
 Files are kept per tenant, keyed by their SHA-256.
 """
 
+import errno
 import hashlib
 import io
 from collections.abc import Buffer, Callable, Iterable, Iterator
@@ -144,14 +145,15 @@ class ChunkedFile(io.RawIOBase):
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
         """Moves to `offset` from the start, the current place or the end, as `whence` says; gives the new place.
 
-        Raises `ValueError` for a place before the start or an unknown `whence`.
+        Raises `OSError` for a place before the start, as a file on disk does (`zipfile` counts on
+        it), and `ValueError` for an unknown `whence`.
         """
         starts = {io.SEEK_SET: 0, io.SEEK_CUR: self._position, io.SEEK_END: self._size}
         if whence not in starts:
             raise ValueError(f"whence is 0, 1 or 2, not {whence}")
         place = starts[whence] + offset
         if place < 0:
-            raise ValueError("a place before the file's start")
+            raise OSError(errno.EINVAL, "a place before the file's start")
         self._position = place
         return place
 
