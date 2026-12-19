@@ -6,12 +6,15 @@ of texts, addresses and form fields, so the templates only print. A setting's so
 it and when (design decision 4). A form opens in its row by address, `?edit=<setting>` or
 `?secret=<name>`, and posts the version the page read (decisions 1 and 2). No view holds a
 secret's value: the secret's form has no value to put back. The page's last test and its Test
-connection, or "Testing…" while a test asked for is not done (run-actions, design decision 4).
+connection, or "Testing…" while a test asked for is not done (run-actions, design decision 4);
+under it, a connector package's self-check's lines in words, as `fcon connections show` says them
+(connector-packages, design decision 5).
 """
 
 from dataclasses import dataclass
 from urllib.parse import quote
 
+from fcon_server.connections.self_check import line_text
 from fcon_server.connections.viewing import LastTest, ShownConnection, ShownSecret, ShownSetting, Source
 from fcon_server.run_views import CONNECTIONS_PATH, Link, Shell, Who, address, shell, when
 
@@ -174,8 +177,10 @@ class SecretLine:
 class ConnectionView:
     """A connection's page: what uses it, its settings and secrets, the notice or refusal of the last change, its last test.
 
-    `test_action` is where Test connection posts, None for a connection the code no longer names;
-    `is_testing` says a test asked for is not done, so the page shows "Testing…" and refreshes itself.
+    `test_lines` are the last test's self-check's lines in words, one per side, stream, operation
+    and warning; none for a test that was no self-check. `test_action` is where Test connection
+    posts, None for a connection the code no longer names; `is_testing` says a test asked for is
+    not done, so the page shows "Testing…" and refreshes itself.
     """
 
     shell: Shell
@@ -185,6 +190,7 @@ class ConnectionView:
     notice: str | None
     alert: str | None
     last_test: str
+    test_lines: tuple[str, ...]
     test_action: str | None
     is_testing: bool
 
@@ -243,6 +249,11 @@ def _notice(connection: ShownConnection, changed: str) -> str | None:
     return f"Saved the change to {changed}." if changed in names else None
 
 
+def _test_lines(test: LastTest | None) -> tuple[str, ...]:
+    """The last test's self-check's lines in words; none without a test, or for a test that was no self-check."""
+    return () if test is None else tuple(line_text(each) for each in test.lines)
+
+
 def connection_view(who: Who, connection: ShownConnection, asked: Asked, refused: str | None = None) -> ConnectionView:
     """A connection's page for `who`, its forms opened as `asked`, with the text of a refused change if any."""
     name = connection.name
@@ -261,6 +272,7 @@ def connection_view(who: Who, connection: ShownConnection, asked: Asked, refused
         notice=_notice(connection, asked.changed),
         alert=refused,
         last_test=last_test_text(connection.last_test),
+        test_lines=_test_lines(connection.last_test),
         test_action=test_path(name) if connection.is_in_code else None,
         is_testing=connection.is_testing,
     )

@@ -6,6 +6,7 @@ with the version it read; the notice after a change; never a secret's value.
 
 from datetime import UTC, datetime
 
+from fcon_sdk.boundary.self_check import CheckLine
 from fcon_server.connection_views import (
     Asked,
     connection_view,
@@ -240,3 +241,22 @@ def test_an_operator_s_value_without_a_code_default_cannot_be_cleared() -> None:
     required = a_setting("client_id", "trial-client", Source.OPERATOR, 1, has_default=False)
 
     assert connection_view(WHO, a_connection((required,)), Asked()).settings[0].clear is None
+
+
+def test_the_page_says_each_line_of_the_last_test() -> None:
+    lines = (
+        CheckLine("side", "read", "failed", "the ERP refused the key"),
+        CheckLine("stream", "invoices", "not_tried", "the read side could not sign in"),
+        CheckLine("side", "write", "ok"),
+    )
+    shown = a_connection(last_test=LastTest(False, "read side: the ERP refused the key", "user:42", AT, lines))
+
+    assert connection_view(WHO, shown, Asked()).test_lines == (
+        "read side: failed, the ERP refused the key",
+        "stream invoices: not tried, the read side could not sign in",
+        "write side: ok, signed in",
+    )
+
+
+def test_a_connection_never_tested_shows_no_line() -> None:
+    assert connection_view(WHO, a_connection(), Asked()).test_lines == ()

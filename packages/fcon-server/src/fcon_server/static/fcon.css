@@ -513,6 +513,11 @@ table.compact {
   color: var(--muted);
 }
 
+/* The last test's self-check's lines: a reason may be one long word, such as an address. */
+.test-lines li {
+  overflow-wrap: anywhere;
+}
+
 .notice {
   padding: 0.75rem 1rem;
   background: var(--ok-bg);

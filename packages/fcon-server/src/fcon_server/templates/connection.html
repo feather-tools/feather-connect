@@ -9,6 +9,9 @@
 <p class="used-by">Used by {{ view.used_by }}</p>
 <div class="test">
 <p class="last-test">Last test: {{ view.last_test }}</p>
+{% if view.test_lines %}<ul class="test-lines">
+{% for line in view.test_lines %}<li>{{ line }}</li>
+{% endfor %}</ul>{% endif %}
 {% if view.is_testing %}<p class="testing-now" role="status">Testing…</p>
 {% elif view.test_action %}<form class="test" method="post" action="{{ view.test_action }}">
 {{ csrf_field() }}
