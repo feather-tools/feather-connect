@@ -31,6 +31,7 @@ from pages.run_monitoring import RunMonitoring
 from pages.server_commands import ServerCommands
 from pages.scheduling import Scheduling
 from pages.server_log import ServerLog
+from pages.sidebar import Sidebar
 from pages.sign_in_page import SignInPage
 from pages.standard_setup import StandardSetup
 from pages.terminal import Terminal
@@ -91,6 +92,7 @@ def before_scenario(context, scenario):
     context.sign_in_page = SignInPage(context.world)
     context.not_found_page = NotFoundPage(context.world)
     context.overview = OverviewPage(context.world)
+    context.sidebar = Sidebar(context.world)
     context.choose_password = ChoosePasswordPage(context.world)
     context.form_expired = FormExpiredPage(context.world)
     context.another_site = AnotherSite(context.world)
