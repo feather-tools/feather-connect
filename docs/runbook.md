@@ -120,8 +120,9 @@ not build the feature. A change that adds an alert adds its entry here (`change-
   to the write side's: "warning: writes are not separated from reads: both sides use the same
   credentials". The test still passes. It is a choice the operator may make when the other system
   offers only one key, but then a read could change data with the credentials it holds.
-- **First checks:** `fcon connections show <name>`, or the connection's page, shows the last test's lines; ask who looks
-  after the other system whether it can give a user that can only read.
+- **First checks:** `fcon connections show <name>`, or the connection's page, shows the last
+  test's lines; ask who looks after the other system whether it can give a user that can only
+  read.
 - **What to do:** where it can, give the read side a key of its own with display-only rights
   (`fcon connections set-secret <name> read.<secret> --reason "..."`) and test again. Where it
   cannot, leave it, and say so in the reason of the change.
