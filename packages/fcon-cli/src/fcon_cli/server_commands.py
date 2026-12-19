@@ -1,10 +1,11 @@
-"""The server commands `fcon status`, `fcon runs`, `fcon retry` and `fcon holds` (server-commands, design decisions 4 to 6; ADR 0032).
+"""The server commands `fcon status`, `fcon runs`, `fcon retry`, `fcon holds` and `fcon publish` (server-commands, 4 to 6).
 
 Each reaches the server `--env` names (`fcon_cli.environments`) through its API
 (`fcon_cli.api_client`), and answers as the project commands do: a report, as text or `--json`
 (`docs/server-commands.md`), exit code 0 when fine and 2 for a problem a person fixes (no address
 or token, a server out of reach, a token refused, not allowed, no reason in a protected
 environment, an answer not of the API's shape). The rules are the server's; this module asks and prints.
+`fcon publish` (package-registry, design decision 3) is in `fcon_cli.publishing`. ADR 0032.
 """
 
 import argparse
@@ -20,9 +21,10 @@ from uuid import UUID
 from fcon_cli.api_client import call, unexpected_answer
 from fcon_cli.environments import Environment, environment
 from fcon_cli.project.findings import Report, UsedWronglyError
+from fcon_cli.publishing import publish
 from fcon_cli.table import print_table
 
-COMMANDS = ("status", "runs", "retry", "holds")
+COMMANDS = ("status", "runs", "retry", "holds", "publish")
 JSON_HELP = "answer with one JSON object (docs/server-commands.md)"
 ENV_HELP = "the environment's name: its address and token are FCON_ENV_<NAME>_URL and _TOKEN, or in fcon.local.toml"
 MOST_RUNS = 100
@@ -38,7 +40,7 @@ def _limit(text: str) -> int:
 
 
 def add_parsers(commands: Any) -> None:
-    """Adds `status`, `runs`, `retry` and `holds` to the command line's subcommands."""
+    """Adds `status`, `runs`, `retry`, `holds` and `publish` to the command line's subcommands."""
     commands.add_parser("status", help="an environment's status: its workers, and each flow's last run")
     runs = commands.add_parser("runs", help="an environment's latest runs, newest first, with their failed tasks")
     runs.add_argument("--flow", help="only the runs of this flow, by its full name")
@@ -50,6 +52,10 @@ def add_parsers(commands: Any) -> None:
     holds.add_argument("decision", nargs="?", choices=("approve", "reject"), help="approve or reject the hold")
     holds.add_argument("hold", nargs="?", type=UUID, help="the hold's id, as fcon holds shows it")
     holds.add_argument("--reason", help="why (needed to decide)")
+    publishing = commands.add_parser(
+        "publish", help="publish a package file to an environment's registry (an operator's or a publishing token)"
+    )
+    publishing.add_argument("file", type=Path, help="the package file fcon build wrote: dist/<package>-<version>.fcon")
     for name in COMMANDS:
         commands.choices[name].add_argument("--env", required=True, help=ENV_HELP)
         commands.choices[name].add_argument("--json", action="store_true", help=JSON_HELP)
@@ -151,6 +157,8 @@ def run_command(args: argparse.Namespace, *, cwd: Path, environ: Mapping[str, st
                     runs(env, report, args.flow, args.limit)
                 case "holds":
                     holds(env, report, args.decision, args.hold, args.reason)
+                case "publish":
+                    publish(env, report, cwd / args.file, str(args.file))
                 case _:
                     retry(env, report, args.task, args.reason)
         except KeyError, TypeError, ValueError:  # an answer of another shape: a key missing, a type or a time wrong

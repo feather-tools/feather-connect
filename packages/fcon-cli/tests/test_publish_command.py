@@ -12,6 +12,7 @@ import hashlib
 import json
 import secrets
 import threading
+import zipfile
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -30,11 +31,10 @@ type Fcon = Callable[..., tuple[int, str]]
 class FakeApi(ThreadingHTTPServer):
     """An API answering every PUT with `status` and `answer`, recording each path, its headers and its body's hash."""
 
-    status = 200
-    answer: dict[str, Any] = {}  # noqa: RUF012 - each test sets its own
-
     def __init__(self) -> None:
         super().__init__(("127.0.0.1", 0), Handler)
+        self.status = 200
+        self.answer: dict[str, Any] = {}
         self.put: list[tuple[str, dict[str, str], str]] = []
 
 
@@ -165,8 +165,19 @@ def test_a_refusal_says_the_servers_problem_and_fix(api: FakeApi, fcon: Fcon, tm
     )
 
 
+def with_manifest(path: Path, **changed: object) -> None:
+    """Writes the package file at `path` again with its manifest's fields `changed`, as no fcon build would."""
+    with zipfile.ZipFile(path) as archive:
+        members = {name: archive.read(name) for name in archive.namelist()}
+    members["manifest.json"] = json.dumps(json.loads(members["manifest.json"]) | changed).encode()
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, content in members.items():
+            archive.writestr(name, content)
+
+
 def test_a_file_whose_description_is_refused_is_not_sent(api: FakeApi, fcon: Fcon, tmp_path: Path):
-    file = a_package_file(tmp_path, version="1.3 beta")
+    file = a_package_file(tmp_path)
+    with_manifest(file.path, version="1.3 beta")
 
     code, output = fcon("publish", str(file.path), "--env", "staging", "--json")
 
