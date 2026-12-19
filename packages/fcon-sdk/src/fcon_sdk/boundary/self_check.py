@@ -15,12 +15,14 @@ makes one line per side, stream and operation, in that order:
 
 A stream or operation whose side is not configured is not configured; one whose side could not
 sign in is not tried. Each line runs on a thread of its own, within `LINE_TIME_LIMIT_S`; past it
-the line failed, and the rest go on. The self-check never calls a destination's `write`. It is
+the line failed, and the rest go on. The whole check ends within `CHECK_TIME_LIMIT_S`: a line
+still running then failed, and the lines not started are not tried. The self-check never calls a destination's `write`. It is
 OK unless a line failed. Reasons are cut to a header's text; the wire masks every secret of both
 sides in what it sends. The server keeps the lines with the connection's test.
 """
 
 import threading
+import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from importlib.metadata import entry_points
@@ -43,11 +45,15 @@ PARTS: tuple[Part, ...] = ("side", "stream", "operation", "warning")  # a warnin
 LINE_OUTCOMES: tuple[LineOutcome, ...] = ("ok", "failed", "not_tried", "not_configured", "warning")
 SIDES = ("read", "write")
 ENTRY_POINTS = "fcon.connectors"  # the group a connector package registers its package object under (ADR 0041)
-LINE_TIME_LIMIT_S = 15.0  # one line of a self-check; the whole check is stopped by the supervisor's own limit
+LINE_TIME_LIMIT_S = 15.0  # one line of a self-check
+# The whole self-check: inside the supervisor's 60 s for a connection's test (hosting/session.py), so its lines come back.
+CHECK_TIME_LIMIT_S = 50.0
 
 NO_SIGN_IN_CHECK = "the package has no sign-in check"
 CANT_CHECK_WITHOUT_WRITING = "it can't be checked without writing"
 ENDED_WITHOUT_RETURNING = "it ended without returning"
+OUT_OF_TIME = "the self-check ran out of time"
+CUT_SHORT = "no answer before the self-check ran out of time"
 
 
 @dataclass(frozen=True)
@@ -148,17 +154,30 @@ def _reason(err: Exception) -> str:
     return f"{type(err).__name__}: {err}"
 
 
-def _timed(work: Callable[[Context], None], settings: Settings, name: str, wire: Wire) -> str | None:
-    """Runs `work(ctx)` on a thread within `LINE_TIME_LIMIT_S`: None when it returned, else why it did not.
+@dataclass(frozen=True)
+class _Run:
+    """What every line of one self-check shares: the wire, and when the whole check must end, on the monotonic clock."""
+
+    wire: Wire
+    ends_at: float
+
+    def time_left_s(self) -> float:
+        """The seconds left before the whole check must end; zero or less once it is past."""
+        return self.ends_at - time.monotonic()
+
+
+def _timed(work: Callable[[Context], None], settings: Settings, name: str, run: _Run) -> str | None:
+    """Runs `work(ctx)` on a thread within `LINE_TIME_LIMIT_S` and the check's time left: None when it returned, else why not.
 
     Its context's log lines reach the supervisor only while it runs: past the limit the line is
     failed, its log handler taken off, and the thread left to end on its own. A thread that ended
     neither returning nor raising an `Exception` (package code raised `SystemExit`, say) failed.
     """
     ended: list[str | None] = []  # None once the work returned, else why it failed; empty when it did neither
-    with HostContext(settings, name, wire) as ctx:
+    limit_s = min(LINE_TIME_LIMIT_S, run.time_left_s())
+    with HostContext(settings, name, run.wire) as ctx:
 
-        def run() -> None:
+        def attempt() -> None:
             try:
                 work(ctx)
             except Exception as err:  # noqa: BLE001  # any error of the package's is the line's failure
@@ -166,11 +185,11 @@ def _timed(work: Callable[[Context], None], settings: Settings, name: str, wire:
             else:
                 ended.append(None)
 
-        thread = threading.Thread(target=run, name=f"fcon-check-{name}", daemon=True)
+        thread = threading.Thread(target=attempt, name=f"fcon-check-{name}", daemon=True)
         thread.start()
-        thread.join(LINE_TIME_LIMIT_S)
+        thread.join(limit_s)
         if thread.is_alive():
-            return f"no answer within {LINE_TIME_LIMIT_S:g} s"
+            return CUT_SHORT if limit_s < LINE_TIME_LIMIT_S else f"no answer within {LINE_TIME_LIMIT_S:g} s"
     return ended[0] if ended else ENDED_WITHOUT_RETURNING
 
 
@@ -197,8 +216,8 @@ class _Side:
     settings: Settings | None
 
 
-def _side(package: ConnectorPackage, side: str, values: SideValues, wire: Wire) -> _Side:
-    """The side's line: not configured, failed to resolve or sign in, not tried, or signed in."""
+def _side(package: ConnectorPackage, side: str, values: SideValues, run: _Run) -> _Side:
+    """The side's line: not configured, failed to resolve or sign in, not tried (no sign-in check, or no time), or signed in."""
     if not is_side_set(values.settings, values.secrets):
         return _Side(CheckLine("side", side, "not_configured"), None)
     try:
@@ -211,32 +230,40 @@ def _side(package: ConnectorPackage, side: str, values: SideValues, wire: Wire) 
         return _Side(CheckLine("side", side, "failed", cut(_reason(err))), None)
     if package.check is None:
         return _Side(CheckLine("side", side, "not_tried", NO_SIGN_IN_CHECK), settings)
-    failed = _timed(package.check, settings, f"{side}-side", wire)
+    if run.time_left_s() <= 0:
+        return _Side(CheckLine("side", side, "not_tried", OUT_OF_TIME), None)
+    failed = _timed(package.check, settings, f"{side}-side", run)
     if failed is not None:
         return _Side(CheckLine("side", side, "failed", failed), None)
     return _Side(CheckLine("side", side, "ok"), settings)
 
 
-def _part(  # noqa: PLR0913  # the part, its name and side, the side's state, its check and the wire
-    part: Part, name: str, side_name: str, side: _Side, work: Callable[[Context], None] | None, wire: Wire
+def _part(  # noqa: PLR0913  # the part, its name and side, the side's state, its check and the check's run
+    part: Part, name: str, side_name: str, side: _Side, work: Callable[[Context], None] | None, run: _Run
 ) -> CheckLine:
-    """A stream's or operation's line, tried with its side's settings unless the side or the part rules it out."""
+    """A stream's or operation's line, tried with its side's settings unless the side, the part or the time rules it out."""
     if side.line.outcome == "not_configured":
         return CheckLine(part, name, "not_configured", f"the {side_name} side is not set")
     if work is None:
         return CheckLine(part, name, "not_tried", CANT_CHECK_WITHOUT_WRITING)
+    if run.time_left_s() <= 0:
+        return CheckLine(part, name, "not_tried", OUT_OF_TIME)
     if side.settings is None:
         return CheckLine(part, name, "not_tried", f"the {side_name} side could not sign in")
-    failed = _timed(work, side.settings, f"{part}-{name}", wire)
+    failed = _timed(work, side.settings, f"{part}-{name}", run)
     return CheckLine(part, name, "ok") if failed is None else CheckLine(part, name, "failed", failed)
 
 
 def check_lines(package: ConnectorPackage, sides: Mapping[str, SideValues], wire: Wire) -> list[CheckLine]:
-    """Every line of the package's self-check with these sides' values: the sides, then each stream, then each operation."""
-    read, write = (_side(package, side, sides[side], wire) for side in SIDES)
-    streams = [_part("stream", each.name, "read", read, _first_block(each), wire) for each in package.streams]
+    """Every line of the package's self-check with these sides' values: the sides, then each stream, then each operation.
+
+    The check ends within `CHECK_TIME_LIMIT_S` from now.
+    """
+    run = _Run(wire, time.monotonic() + CHECK_TIME_LIMIT_S)
+    read, write = (_side(package, side, sides[side], run) for side in SIDES)
+    streams = [_part("stream", each.name, "read", read, _first_block(each), run) for each in package.streams]
     operations: Sequence[Operation] = package.operations
-    writes = [_part("operation", each.name, "write", write, each.check_write, wire) for each in operations]
+    writes = [_part("operation", each.name, "write", write, each.check_write, run) for each in operations]
     return [read.line, write.line, *streams, *writes]
 
 

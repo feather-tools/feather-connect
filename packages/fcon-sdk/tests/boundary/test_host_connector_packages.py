@@ -353,6 +353,35 @@ class TestTheSelfCheck:
             CheckLine("side", "write", "ok"),
         ]
 
+    def test_lines_not_started_by_the_checks_time_limit_are_not_tried(
+        self, install: Install, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        installed = install()
+        monkeypatch.setattr(self_check, "CHECK_TIME_LIMIT_S", 0.2)
+        try:
+            frames = host(check_task(side(ACCEPTED, region="hangs"), side(OTHER_KEY)))
+        finally:
+            installed.module.RELEASE.set()
+
+        assert [line(frames, "side", "write"), line(frames, "operation", "prices")] == [
+            CheckLine("side", "write", "not_tried", "the self-check ran out of time"),
+            CheckLine("operation", "prices", "not_tried", "the self-check ran out of time"),
+        ]
+
+    def test_a_line_still_running_at_the_checks_time_limit_fails(
+        self, install: Install, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        installed = install()
+        monkeypatch.setattr(self_check, "CHECK_TIME_LIMIT_S", 0.2)
+        try:
+            frames = host(check_task(side(ACCEPTED, region="hangs"), None))
+        finally:
+            installed.module.RELEASE.set()
+
+        assert line(frames, "side", "read") == CheckLine(
+            "side", "read", "failed", "no answer before the self-check ran out of time"
+        )
+
     # SystemExit ends the line's thread unhandled, as it would in the host.
     @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
     def test_a_line_whose_code_ends_its_thread_without_an_error_fails(self, install: Install) -> None:
