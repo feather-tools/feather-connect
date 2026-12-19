@@ -4,7 +4,7 @@ A check with an error builds nothing. Otherwise `uv build --wheel` builds the wh
 project's `pyproject.toml`; `uv lock` and `uv export --format pylock.toml` pin every library the
 package uses, and the flow library's `fcon_sdk.package_file` reads that lock (each library needs
 a Linux wheel for both processor families) and writes `dist/<package>-<version>.fcon`, the file
-`fcon publish` sends. The catalog file `dist/<package>-<version>.catalog.json` is still written,
+`fcon publish` sends; with `--bundle` it carries the libraries' wheels too (`bundle`). The catalog file `dist/<package>-<version>.catalog.json` is still written,
 for `fcon catalog record`. Everything is made in a scratch folder and moved into `dist/` only when
 all of it succeeded, so a build that fails leaves `dist/` as it was. Signing is #69's.
 """
@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import cast
 
 from fcon_cli.problems import Level
+from fcon_cli.project.bundle import BundleError, Download, download_libraries, fetch_wheel
 from fcon_cli.project.check import check_into
 from fcon_cli.project.findings import Finding, Report
 from fcon_cli.project.layout import PYPROJECT, Project, as_table
@@ -41,12 +42,17 @@ class _NotBuilt(Exception):
 
 @dataclass(frozen=True)
 class _Steps:
-    """What every step of one build needs: the project, uv's path, the runner, and the scratch folder."""
+    """What every step of one build needs: the project, uv's path, the runner, the scratch folder, and how to bundle.
+
+    `download` fetches a library's wheel when `bundle` is set.
+    """
 
     project: Project
     uv: str
     runner: Runner
     scratch: Path
+    bundle: bool
+    download: Download
 
     def run_uv(self, *arguments: str) -> subprocess.CompletedProcess[str]:
         """Runs uv with `arguments` in the project's folder, its output captured."""
@@ -122,9 +128,7 @@ def _lock(steps: _Steps) -> str:
 
 
 def _refused(err: PackageFileError, package_file: str) -> _NotBuilt:
-    """The build's failure for a lock or a package file the flow library refuses, with its problem and fix."""
-    if err.check == "lock":
-        return _NotBuilt(Finding(Level.ERROR, "lock-refused", LOCK, err.problem, err.fix))
+    """The build's failure for a package file the flow library refuses to write, with its problem and fix."""
     where = PYPROJECT if err.check == "description" else package_file
     return _NotBuilt(Finding(Level.ERROR, "package-file-refused", where, err.problem, err.fix))
 
@@ -146,6 +150,25 @@ def _summary(project: Project) -> str:
     )
 
 
+def _bundled(steps: _Steps, lock: str) -> list[Path]:
+    """The libraries' wheels to put in the file: none, or with `--bundle` each one downloaded and checked.
+
+    Raises `_NotBuilt` for a lock the flow library refuses, or a wheel that can't be bundled.
+    """
+    try:
+        libraries = parse_lock(lock)
+    except PackageFileError as err:
+        raise _NotBuilt(Finding(Level.ERROR, "lock-refused", LOCK, err.problem, err.fix)) from None
+    if not steps.bundle:
+        return []
+    folder = steps.scratch / "libraries"
+    folder.mkdir()
+    try:
+        return download_libraries(libraries, folder, steps.download)
+    except BundleError as err:
+        raise _NotBuilt(Finding(Level.ERROR, "bundle-failed", f"library {err.library}", err.problem, err.fix)) from None
+
+
 def _package_file(steps: _Steps, declared: Declarations, wheel: Path) -> tuple[Path, str]:
     """Writes the package file into the scratch folder: its path and checksum; raises `_NotBuilt` for a refusal."""
     project = steps.project
@@ -156,13 +179,13 @@ def _package_file(steps: _Steps, declared: Declarations, wheel: Path) -> tuple[P
         summary=_summary(project),
         contract=cast(int, project.project_file.get("contract", CONTRACT)),  # the check found it supported
         wheel=wheel.name,
-        bundled=False,
+        bundled=steps.bundle,
         catalog=catalog_definitions(declared, package=project.package, version=project.version),
     )
     lock = _lock(steps)
+    libraries = _bundled(steps, lock)
     try:
-        parse_lock(lock)
-        return path, write_package_file(path, manifest, lock, wheel)
+        return path, write_package_file(path, manifest, lock, wheel, libraries)
     except PackageFileError as err:
         raise _refused(err, f"dist/{path.name}") from None
 
@@ -177,9 +200,12 @@ def _into_dist(project: Project, declared: Declarations, made: list[Path]) -> li
     return [each.relative_to(project.root).as_posix() for each in (moved[0], catalog, *moved[1:])]
 
 
-def build(start: Path, runner: Runner = subprocess.run) -> Report:
+def build(
+    start: Path, runner: Runner = subprocess.run, *, bundle: bool = False, download: Download = fetch_wheel
+) -> Report:
     """`fcon build`: checks the project found from `start`, then builds its wheel, catalog file and package file.
 
+    With `bundle`, the package file carries every library's Linux wheels, fetched with `download`.
     Raises `UsedWronglyError` when there is no project here.
     """
     report = Report("build")
@@ -190,7 +216,7 @@ def build(start: Path, runner: Runner = subprocess.run) -> Report:
         return report
     try:
         with tempfile.TemporaryDirectory(prefix="fcon-build-") as scratch:
-            steps = _Steps(project, _uv(), runner, Path(scratch))
+            steps = _Steps(project, _uv(), runner, Path(scratch), bundle, download)
             wheel = _wheel(steps)
             package_file, checksum = _package_file(steps, declared, wheel)
             files = _into_dist(project, declared, [wheel, package_file])

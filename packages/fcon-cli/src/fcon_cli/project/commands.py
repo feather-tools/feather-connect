@@ -35,7 +35,14 @@ def add_parsers(commands: Any) -> None:
     run_parser = commands.add_parser("run", help="run a flow once on this machine, in memory, with fcon.local.toml")
     run_parser.add_argument("flow", help="the flow's name, such as orders-sync")
     commands.add_parser("test", help="run the project's tests with pytest; other arguments go to pytest")
-    commands.add_parser("build", help="check the project, then build its wheel and catalog file into dist/")
+    build_parser = commands.add_parser(
+        "build", help="check the project, then build its package file, wheel and catalog file into dist/"
+    )
+    build_parser.add_argument(
+        "--bundle",
+        action="store_true",
+        help="carry every library's wheels in the package file, for a server that reaches no package index",
+    )
     for name in COMMANDS:
         commands.choices[name].add_argument("--json", action="store_true", help=JSON_HELP)
 
@@ -52,7 +59,7 @@ def _report(args: argparse.Namespace, pytest_args: Sequence[str], cwd: Path, env
         case "test":
             return run_tests(cwd, pytest_args, as_json=args.json)
         case _:
-            return build(cwd)
+            return build(cwd, bundle=args.bundle)
 
 
 def run_command(

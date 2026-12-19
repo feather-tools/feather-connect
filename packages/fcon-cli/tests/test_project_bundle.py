@@ -34,7 +34,7 @@ def serve() -> Iterator[Callable[[Answer], str]]:
 
     def start(answer: Answer) -> str:
         server = ThreadingHTTPServer(("127.0.0.1", 0), answering(answer))
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         thread.start()
         servers.append((server, thread))
         return f"http://127.0.0.1:{server.server_address[1]}"
@@ -108,10 +108,11 @@ def test_an_error_answer_is_named(serve: Callable[[Answer], str], tmp_path: Path
     assert str(raised.value) == "it answered 404"
 
 
-def test_a_server_that_cannot_be_reached_is_named(tmp_path: Path) -> None:
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_a_server_that_cannot_be_reached_is_named(tmp_path: Path, scheme: str) -> None:
     with socket.socket() as closed:
         closed.bind(("127.0.0.1", 0))
         port = closed.getsockname()[1]  # nothing listens on it once the socket is closed
     with pytest.raises(DownloadError) as raised:
-        fetch_wheel(f"http://127.0.0.1:{port}/tidy.whl", tmp_path / "tidy.whl", None)
+        fetch_wheel(f"{scheme}://127.0.0.1:{port}/tidy.whl", tmp_path / "tidy.whl", None)
     assert str(raised.value) == "it could not be reached"
