@@ -1,8 +1,9 @@
 """Steps of the dashboard's menu (dashboard-basics): which items it shows each person.
 
 An item list is "runs, connections, flows": names joined by ", ". These steps
-use regular expressions so that a list never swallows a longer sentence about
-one item, such as "the menu shows flows as not available yet, ..."."""
+use regular expressions, which behave matches against the whole sentence, so
+that a list never swallows a longer sentence about one item, such as "the menu
+shows flows as not available yet, ..."."""
 
 from behave import then, use_step_matcher
 
@@ -16,7 +17,7 @@ def _names(items):
     return items.split(", ")
 
 
-@then(r"the menu shows " + ITEM_LIST + r"$")
+@then(r"the menu shows " + ITEM_LIST)
 def step_menu_shows(context, items):
     missing = context.sidebar.missing(_names(items))
     assert not missing, "the menu does not show %s; it shows %s" % (missing, context.sidebar.shown())
