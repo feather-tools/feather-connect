@@ -36,6 +36,8 @@ Postgres (ADR 0015). In short:
    keyed by SHA-256, each kept once per tenant. A publish writes in small transactions to a
    version marked incomplete; a sweeper removes one left for a day. Libraries come only from the
    environment's configured indexes, at the lock's hashes; addresses in the lock are ignored.
+   A file's chunks are written set-based and never audited (the audit log would otherwise hold
+   the code); the file's row and the version's are audited.
 3. Publish and install are two steps. Publishing checks the size, checksum, description,
    contract version and lock, and reads only the manifest, never the code. Installing runs on a
    worker, which builds the environment offline and loads the package in a host; its answer is
