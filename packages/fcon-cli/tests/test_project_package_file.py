@@ -9,10 +9,15 @@ from a server on 127.0.0.1 that each test starts.
 import hashlib
 import json
 import subprocess
+import threading
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, cast
+
+import pytest
 
 from fcon_cli.project.build import build
 from fcon_sdk.package_file import read_lock, read_manifest
@@ -155,3 +160,82 @@ def test_an_old_wheel_in_dist_is_not_taken_for_the_new_one(project: Path) -> Non
     with zipfile.ZipFile(project / "dist/shop-flows-0.1.0.fcon") as archive:
         assert read_manifest(archive).wheel == "shop_flows-0.1.0-py3-none-any.whl"
     assert cast(list[str], report.data["files"])[0] == "dist/shop_flows-0.1.0-py3-none-any.whl"
+
+
+class Quiet(SimpleHTTPRequestHandler):
+    def log_message(self, format: str, *args: object) -> None:
+        return
+
+
+@pytest.fixture
+def index(tmp_path: Path) -> Iterator[tuple[str, Path]]:
+    """A server of the files in a folder, on 127.0.0.1: its address and the folder."""
+    folder = tmp_path / "wheels"
+    folder.mkdir()
+    server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Quiet, directory=str(folder)))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{server.server_address[1]}", folder
+    server.shutdown()
+    thread.join()
+    server.server_close()
+
+
+def serving(folder: Path, wheels: dict[str, bytes]) -> None:
+    for filename, content in wheels.items():
+        (folder / filename).write_bytes(content)
+
+
+def test_the_libraries_travel_in_the_file(project: Path, index: tuple[str, Path]) -> None:
+    address, folder = index
+    serving(folder, TIDY_DATES | COLUMNAR)
+    lock = HEADER + locked("tidy-dates", "2.1", TIDY_DATES, address) + locked("columnar", "26.0.1", COLUMNAR, address)
+    report = build(project, runner=uv_answering(lock), bundle=True)
+    assert report.ok, report.findings
+    with zipfile.ZipFile(project / "dist/shop-flows-0.1.0.fcon") as archive:
+        assert read_manifest(archive).bundled is True
+        carried = {name: archive.read(name) for name in archive.namelist() if name.startswith("libraries/")}
+    assert carried == {
+        "libraries/tidy_dates-2.1-py3-none-any.whl": b"the tidy-dates wheel",
+        "libraries/columnar-26.0.1-cp314-cp314-manylinux_2_28_x86_64.whl": b"columnar for x86-64",
+        "libraries/columnar-26.0.1-cp314-cp314-manylinux_2_28_aarch64.whl": b"columnar for ARM",
+    }
+
+
+def test_a_library_whose_download_differs_from_the_lock_is_named(project: Path, index: tuple[str, Path]) -> None:
+    address, folder = index
+    serving(folder, {"tidy_dates-2.1-py3-none-any.whl": b"another tidy-dates"})
+    report = build(project, runner=uv_answering(HEADER + locked("tidy-dates", "2.1", TIDY_DATES, address)), bundle=True)
+    [finding] = report.findings
+    assert (finding.code, finding.where) == ("bundle-failed", "library tidy-dates")
+    assert finding.message == (
+        "the wheel tidy_dates-2.1-py3-none-any.whl of the library tidy-dates downloaded from 127.0.0.1 "
+        "does not match the lock's hash"
+    )
+    assert not (project / "dist").exists()
+
+
+def test_a_library_with_no_address_cannot_be_bundled(project: Path) -> None:
+    report = build(project, runner=uv_answering(HEADER + locked("tidy-dates", "2.1", TIDY_DATES)), bundle=True)
+    [finding] = report.findings
+    assert (finding.code, finding.where) == ("bundle-failed", "library tidy-dates")
+    assert (
+        finding.message
+        == "the lock gives no address for the wheel tidy_dates-2.1-py3-none-any.whl, so it can't be bundled"
+    )
+
+
+def test_a_library_the_server_does_not_have_is_named(project: Path, index: tuple[str, Path]) -> None:
+    address, _ = index
+    report = build(project, runner=uv_answering(HEADER + locked("tidy-dates", "2.1", TIDY_DATES, address)), bundle=True)
+    [finding] = report.findings
+    assert finding.message == (
+        "the wheel tidy_dates-2.1-py3-none-any.whl of the library tidy-dates could not be downloaded "
+        "from 127.0.0.1: it answered 404"
+    )
+
+
+def test_the_bundle_option_is_taken_on_the_command_line(project: Path, fcon: Fcon) -> None:
+    (project / "fcon.toml").write_text("", encoding="utf-8")
+    code, output = fcon("build", "--bundle")
+    assert code == 1 and "nothing was built: the check fails." in output
