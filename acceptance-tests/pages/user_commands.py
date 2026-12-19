@@ -20,6 +20,7 @@ SET_ROLE = "set-role"
 LIST = "list"
 ADMIN_FLAG = "--admin"
 ROLE_FLAG = "--role"
+APPROVER_FLAG = "--approver"  # the approver grant: may decide held deliveries
 DATABASE_SETTING = "FCON_DATABASE_URL"
 # What `fcon users add` says when the password it was given works only once.
 WORKS_ONCE = "Their password works for one sign-in; then they choose their own."
@@ -106,12 +107,12 @@ class UserCommands:
         self.given_passwords[name] = password
         return result
 
-    def add_with_own_password(self, name, role, password):
-        """As setup: a user of that role who has already chosen `password`,
-        their own: given a password from the command line, then signed in
-        with it once to choose theirs."""
+    def add_with_own_password(self, name, role, password, extra=()):
+        """As setup: a user of that role (with any extra flags of `fcon users add`)
+        who has already chosen `password`, their own: given a password from the
+        command line, then signed in with it once to choose theirs."""
         given = "given-%s" % password
-        self.add_with_given_password(name, role, given)
+        self.add_with_given_password(name, role, given, extra=extra)
         self.world.choose_own_password(name, given, password)
         self.passwords[name] = password
 
@@ -122,11 +123,13 @@ class UserCommands:
             self.add_administrator(name, SAMPLE_PASSWORD)
         return name, self.passwords[name]
 
-    def with_role(self, name, role):
-        """(name, password) of a user of that role the scenario can sign in as:
-        added now, the sample password their own, unless the scenario added them."""
+    def with_role(self, name, role, approver=False):
+        """(name, password) of a user of that role (and the approver grant, when
+        asked) the scenario can sign in as: added now, the sample password their
+        own, unless the scenario added them."""
         if name not in self.passwords:
-            self.add_with_own_password(name, role, SAMPLE_PASSWORD)
+            extra = [APPROVER_FLAG] if approver else []
+            self.add_with_own_password(name, role, SAMPLE_PASSWORD, extra=extra)
         return name, self.passwords[name]
 
     def new_user(self):

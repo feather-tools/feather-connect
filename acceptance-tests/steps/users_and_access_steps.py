@@ -230,9 +230,10 @@ def step_signed_in_as(context, name):
     _signed_in(context, name)
 
 
-def _signed_in_with_role(context, name, role):
-    """The user's browser, signed in as `name`, added first with `role` unless the scenario added them."""
-    context.user_commands.with_role(name, role)
+def _signed_in_with_role(context, name, role, approver=False):
+    """The user's browser, signed in as `name`, added first with `role` (and the
+    approver grant, when asked) unless the scenario added them."""
+    context.user_commands.with_role(name, role, approver=approver)
     _signed_in(context, name)
 
 
@@ -244,6 +245,11 @@ def step_signed_in_as_viewer(context, name):
 @given('the user is signed in as "{name}", an operator')
 def step_signed_in_as_operator(context, name):
     _signed_in_with_role(context, name, "operator")
+
+
+@given('the user is signed in as "{name}", an operator with the approver grant')
+def step_signed_in_as_approving_operator(context, name):
+    _signed_in_with_role(context, name, "operator", approver=True)
 
 
 @given('the user is signed in as "{name}", a developer')
