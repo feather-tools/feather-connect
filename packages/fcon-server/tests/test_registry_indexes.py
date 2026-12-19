@@ -262,7 +262,11 @@ def test_an_index_never_shows_its_password_in_its_repr():
     assert "hunter2" not in repr(PackageIndex("https://x.example.com/simple/", "ci", "hunter2"))
 
 
-@pytest.mark.parametrize("name", ["//10.0.0.1:8443/x", "/admin"], ids=["another-host", "another-path"])
+@pytest.mark.parametrize(
+    "name",
+    ["//10.0.0.1:8443/x", "/admin", "tidy?x", "tidy#x"],
+    ids=["another-host", "another-path", "a-query", "a-fragment"],
+)
 def test_a_library_name_that_would_leave_the_index_is_never_asked_for(team_index: Index, name: str):
     with pytest.raises(IndexUnreachableError, match="would lead to a page outside it"):
         find_wheel([PackageIndex(team_index.url, "ci", "hunter2")], name, LOCKED, FETCHING)
@@ -332,7 +336,16 @@ def test_an_index_and_a_file_on_public_addresses_are_asked():
     assert asked == [INDEX + "tidy-dates/", FILE]
 
 
-PRIVATE = ["10.0.0.5", "127.0.0.1", "169.254.169.254", "0.0.0.0", "240.0.0.1", "::1", "fd00::1", "::ffff:10.0.0.5"]
+PRIVATE = [
+    "10.0.0.5",
+    "127.0.0.1",
+    "169.254.169.254",
+    "0.0.0.0",  # noqa: S104  # an address refused, not one bound
+    "240.0.0.1",
+    "::1",
+    "fd00::1",
+    "::ffff:10.0.0.5",
+]
 PRIVATE_IDS = ["private", "loopback", "link-local", "unspecified", "reserved", "loopback-v6", "private-v6", "mapped-v4"]
 
 
@@ -392,3 +405,8 @@ def test_an_address_is_public_unless_it_is_private_or_reserved(address: str, pub
 
 def test_a_host_is_resolved_to_its_addresses():
     assert "127.0.0.1" in resolve_host("127.0.0.1")
+
+
+def test_a_host_that_resolves_to_no_address_is_refused():
+    with pytest.raises(IndexUnreachableError, match="private or reserved network"):
+        find_wheel([PackageIndex(INDEX)], "tidy-dates", LOCKED, Fetching(canned_opener([]), resolve=lambda host: ()))

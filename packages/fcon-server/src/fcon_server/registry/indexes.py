@@ -6,18 +6,25 @@ download address is the one the index gives (resolved against the page's), never
 so an index can't be bypassed (#64 round 1). A file the index lists with another SHA-256 is
 refused; the bytes fetched are hashed again by the storage before they are kept. Only HTTPS, or
 plain HTTP to this machine's loopback addresses for a test or the acceptance suite; no redirect
-is followed; every call has a timeout and every answer a size cap. The index's username and
-password go only to the index's own host, and are never logged or shown. Standard library
-`urllib` only; the opener is passed in, so a test serves an index on 127.0.0.1.
+is followed; every call has a timeout and every answer a size cap. A library's page is asked
+for by its normalised name (PEP 503), and only when that gives a page on the index's own scheme,
+host and port, under its path. Before a page or a file is asked, its host is resolved, and one
+with any private, loopback, link-local or reserved address is refused, so an index can't point
+the server at its own network; an index on this machine's loopback is exempt, for tests. The
+index's username and password go only to the index's own host, and are never logged or shown.
+Standard library `urllib` only; the opener and the resolver are passed in, so a test serves an
+index on 127.0.0.1.
 """
 
 import base64
 import http.client
+import ipaddress
 import json
 import re
+import socket
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from email.message import Message
 from html.parser import HTMLParser
@@ -98,6 +105,7 @@ class Answer(Protocol):
 
 
 type Opener = Callable[[urllib.request.Request, float], Answer]
+type Resolver = Callable[[str], Iterable[str]]
 
 
 class _NoRedirects(urllib.request.HTTPRedirectHandler):
@@ -130,13 +138,19 @@ def index_opener(proxies: dict[str, str] | None = None) -> Opener:
     return open_
 
 
+def resolve_host(host: str) -> tuple[str, ...]:
+    """The addresses `host` resolves to, as the system's resolver gives them; raises `OSError` when it gives none."""
+    return tuple(str(info[4][0]) for info in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM))
+
+
 @dataclass(frozen=True)
 class Fetching:
-    """How indexes are asked: the opener, the timeout of each call, and the cap on a library's page."""
+    """How indexes are asked: the opener, the timeout of each call, the cap on a library's page, and the resolver."""
 
     opener: Opener
     timeout_s: float = TIMEOUT_S
     most_page_bytes: int = MOST_PAGE_BYTES
+    resolve: Resolver = resolve_host
 
 
 @dataclass(frozen=True)
@@ -160,6 +174,31 @@ def is_allowed_address(url: str) -> bool:
     """Whether `url` may be asked: HTTPS anywhere, or plain HTTP to this machine's loopback addresses."""
     parts = urlsplit(url)
     return parts.scheme == "https" or (parts.scheme == "http" and parts.hostname in _LOOPBACK)
+
+
+def is_public_address(address: str) -> bool:
+    """Whether the IP `address` is on the public internet: not private, loopback, link-local, reserved or the like.
+
+    An IPv6 address carrying an IPv4 one is judged by the IPv4 one; a zone (`%eth0`) is ignored.
+    """
+    found = ipaddress.ip_address(address.partition("%")[0])
+    if isinstance(found, ipaddress.IPv6Address) and found.ipv4_mapped is not None:
+        found = found.ipv4_mapped
+    return found.is_global and not found.is_multicast
+
+
+def _check_public(url: str, index: PackageIndex, fetching: Fetching) -> None:
+    """Refuses `url` when its host resolves to an address off the public internet, unless the index is on loopback.
+
+    Raises `IndexUnreachableError`, naming the index, for such a host, and `OSError` for one that
+    does not resolve, which the caller reports as it reports the index out of reach.
+    """
+    if urlsplit(index.url).hostname in _LOOPBACK:
+        return
+    host = urlsplit(url).hostname or ""
+    addresses = tuple(fetching.resolve(host))
+    if not addresses or not all(is_public_address(each) for each in addresses):
+        raise IndexUnreachableError(index.url, f"{host} is on a private or reserved network")
 
 
 def project_name(library: str) -> str:
@@ -261,6 +300,20 @@ def _read_capped(answer: Answer, most_bytes: int, url: str) -> bytes:
     return body
 
 
+def _page_url(index: PackageIndex, library: str) -> str:
+    """The address of the library's page on the index, by its normalised name (PEP 503).
+
+    Raises `IndexUnreachableError` when that address is not on the index's scheme, host and port,
+    under its path: a name the lock check let through can still never send the index's password elsewhere.
+    """
+    base = index.url if index.url.endswith("/") else index.url + "/"
+    page_url = urljoin(base, project_name(library) + "/")
+    page, root = urlsplit(page_url), urlsplit(base)
+    if page[:2] != root[:2] or not page.path.startswith(root.path) or page.query or page.fragment:
+        raise IndexUnreachableError(index.url, f"the library's name {library} would lead to a page outside it")
+    return page_url
+
+
 def _listed_files(index: PackageIndex, library: str, fetching: Fetching) -> list[_Listed]:
     """The files the index lists for `library`; none when it has no page for it (404).
 
@@ -269,8 +322,9 @@ def _listed_files(index: PackageIndex, library: str, fetching: Fetching) -> list
     """
     if not is_allowed_address(index.url):
         raise IndexUnreachableError(index.url, "its address is not over HTTPS")
-    page_url = urljoin(index.url if index.url.endswith("/") else index.url + "/", project_name(library) + "/")
+    page_url = _page_url(index, library)
     try:
+        _check_public(page_url, index, fetching)
         with fetching.opener(_request(page_url, index, _ACCEPT), fetching.timeout_s) as answer:
             body = _read_capped(answer, fetching.most_page_bytes, index.url)
             content_type = answer.headers.get_content_type()
@@ -311,6 +365,7 @@ def download(found: FoundWheel, fetching: Fetching) -> Iterator[bytes]:
     index, when the file can't be fetched.
     """
     try:
+        _check_public(found.url, found.index, fetching)
         with fetching.opener(_request(found.url, found.index, "*/*"), fetching.timeout_s) as answer:
             while chunk := answer.read(READ_BYTES):
                 yield chunk
