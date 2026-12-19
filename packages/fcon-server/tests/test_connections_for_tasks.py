@@ -8,28 +8,35 @@ names, opened; a secret that cannot be opened is left out with a warning on `fco
 import logging
 from collections.abc import Callable
 
+import psycopg
 import pytest
 from connections_kit import (
     API_KEY,
     ERP,
+    INVOICES,
     KEY_TEXT,
     OTHER_BASE_ADDRESS,
     OTHER_KEY_TEXT,
+    READ_KEY,
     SECRET_VALUE,
+    TILL,
     WRITE_KEY,
+    WRITE_KEY_VALUE,
     ErpSettings,
     ErpWriteSettings,
     developer,
     operator,
     shop,
+    till_shop,
 )
 
 from fcon_server.catalog.recording import record
 from fcon_server.connections.changing import Target, clear_setting, set_secret, set_setting
 from fcon_server.connections.for_tasks import TaskValues, task_values
-from fcon_server.connections.sealing import EncryptionKey
+from fcon_server.connections.sealing import EncryptionKey, Place
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store
+from fcon_server.worker.handing import connection_values
 
 pytestmark = pytest.mark.database
 
@@ -164,3 +171,52 @@ def test_task_values_never_show_a_secret_in_their_repr():
     values = TaskValues({"environment": {}}, {API_KEY: SECRET_VALUE})
 
     assert SECRET_VALUE not in repr(values)
+
+
+@pytest.fixture
+def till(store: Store, tenant: Context) -> Context:
+    """A tenant where shop-flows 1.0 has been recorded, reading and writing through the till package's connection."""
+    record(store, developer(tenant), till_shop())
+    return tenant
+
+
+def test_a_side_gets_its_own_settings_without_the_prefix(store: Store, till: Context):
+    set_setting(store, operator(till), Target(TILL, "read.base_address"), TEST_ADDRESS)
+    set_setting(store, operator(till), Target(TILL, "write.base_address"), OTHER_BASE_ADDRESS)
+
+    values = task_values(store, till, TILL, ErpSettings.schema(), KEY, side="read")
+
+    assert values.settings == {"environment": {"base_address": TEST_ADDRESS}}
+
+
+def test_a_side_gets_its_own_secrets_without_the_prefix(store: Store, till: Context):
+    set_secret(store, operator(till), Target(TILL, f"read.{API_KEY}"), READ_KEY, key=KEY)
+    set_secret(store, operator(till), Target(TILL, f"write.{API_KEY}"), WRITE_KEY_VALUE, key=KEY)
+
+    assert task_values(store, till, TILL, ErpSettings.schema(), KEY, side="write").secrets == {API_KEY: WRITE_KEY_VALUE}
+
+
+def test_a_read_is_never_given_the_write_sides_secret(store: Store, till: Context):
+    set_secret(store, operator(till), Target(TILL, f"write.{API_KEY}"), WRITE_KEY_VALUE, key=KEY)
+
+    assert task_values(store, till, TILL, ErpSettings.schema(), KEY, side="read") == TaskValues({"environment": {}}, {})
+
+
+def test_a_sides_secret_is_sealed_under_its_sides_name(store: Store, till: Context, database_url: str):
+    set_secret(store, operator(till), Target(TILL, f"read.{API_KEY}"), READ_KEY, key=KEY)
+    with psycopg.connect(database_url) as connection:
+        row = connection.execute(
+            "SELECT sealed, key_id FROM fcon.connection_secret WHERE tenant_id = %s AND secret = %s",
+            (till.tenant_id, f"read.{API_KEY}"),
+        ).fetchone()
+    assert row is not None
+
+    assert KEY.open(bytes(row[0]), row[1], Place(till.tenant_id, TILL, f"read.{API_KEY}")) == READ_KEY
+
+
+def test_a_task_of_a_packages_stream_is_handed_its_read_side(store: Store, till: Context):
+    set_secret(store, operator(till), Target(TILL, f"read.{API_KEY}"), READ_KEY, key=KEY)
+    set_secret(store, operator(till), Target(TILL, f"write.{API_KEY}"), WRITE_KEY_VALUE, key=KEY)
+    invoices = next(each.body for each in till_shop().definitions if each.name == INVOICES)
+
+    assert connection_values(store, till, invoices, KEY).secrets == {API_KEY: READ_KEY}

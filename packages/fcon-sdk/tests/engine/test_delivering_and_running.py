@@ -73,7 +73,7 @@ class CrmSettings(fc.Settings):
 class Crm(MemoryDestination):
     """A destination that notes its batch size and the time it wrote."""
 
-    settings: ClassVar[type[fc.Settings] | None] = CrmSettings
+    settings = CrmSettings
 
     def __init__(self, name: str) -> None:
         super().__init__(name)
@@ -202,7 +202,7 @@ class NeedsToken(fc.Settings):
 class LockedCrm(MemoryDestination):
     """A destination whose settings need a secret."""
 
-    settings: ClassVar[type[fc.Settings] | None] = NeedsToken
+    settings = NeedsToken
 
 
 def test_a_destinations_settings_error_stops_the_run_before_anything_is_read() -> None:

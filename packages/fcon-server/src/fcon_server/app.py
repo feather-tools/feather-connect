@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from starlette.types import ASGIApp
 
-from fcon_server import connection_pages, health, pages, run_pages
+from fcon_server import connection_pages, connector_pages, health, pages, run_pages
 from fcon_server.api import routes as api
 from fcon_server.api.environment import Environment
 from fcon_server.connections.sealing import EncryptionKey
@@ -143,6 +143,7 @@ def build_app(  # noqa: PLR0913  # keyword-only settings with defaults: each cal
     app.include_router(run_pages.router())
     app.include_router(run_pages.actions_router())
     app.include_router(connection_pages.router())
+    app.include_router(connector_pages.router())
     app.include_router(api.router(app.state.environment))
     app.mount(pages.STATIC_PATH, StaticFiles(directory=pages.STATIC_DIRECTORY))
     pages.install_error_pages(app)

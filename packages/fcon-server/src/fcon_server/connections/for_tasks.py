@@ -6,7 +6,10 @@ fields as the environment's layer, and the secrets the schema names, opened with
 key (`fcon_sdk.boundary.secrets.secrets_for_task`). Another connector's fields would be refused by
 the host as unknown, so they are left out. A secret that cannot be opened (no key, another key,
 a broken value) is left out with a warning on `fcon.worker` naming the connection and secret;
-the host then ends the task saying the secret has no value. Never logs a value.
+the host then ends the task saying the secret has no value. A connector package's connection
+gives a task only its connector's side's values, kept as `<side>.<name>` and handed with the
+prefix taken off, so the host resolves them as any connector's: a read never holds the write
+side's credentials (connector-packages, design decision 4). Never logs a value.
 """
 
 import logging
@@ -15,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any, cast
 
 from fcon_sdk.boundary.secrets import secrets_for_task
+from fcon_server.connections.named import side_name
 from fcon_server.connections.sealing import CannotOpenError, EncryptionKey, Place
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store
@@ -75,21 +79,27 @@ def _opened(context: Context, connection: str, sealed: list[_Sealed], key: Encry
     return opened
 
 
-def task_values(
+def task_values(  # noqa: PLR0913  # the store and context, the connection, its connector's schema and side, the key
     store: Store,
     context: Context,
     connection: str,
     settings_schema: Mapping[str, Any] | None,
     key: EncryptionKey | None,
+    side: str | None = None,
 ) -> TaskValues:
-    """The values of `connection` a task whose connector has `settings_schema` gets, in the context's tenant."""
+    """The values of `connection` a task whose connector has `settings_schema` gets, in the context's tenant.
+
+    With a `side`, only that side's values, each under its name in the connector's schema.
+    """
     properties = cast(Mapping[str, Mapping[str, Any]], (settings_schema or {}).get("properties", {}))
-    plain = {name for name, schema in properties.items() if "x-fcon-secret" not in schema}
-    named = {str(schema["x-fcon-secret"]) for schema in properties.values() if "x-fcon-secret" in schema}
+    plain = {side_name(side, name): name for name, schema in properties.items() if "x-fcon-secret" not in schema}
+    secrets = [str(schema["x-fcon-secret"]) for schema in properties.values() if "x-fcon-secret" in schema]
+    named = {side_name(side, secret): secret for secret in secrets}
     with store.transaction(context) as tx:
         values = tx.fetch_all(_Value, _VALUES, {"connection": connection})
         sealed = tx.fetch_all(_Sealed, _SEALED, {"connection": connection})
-    environment = {row.setting: row.value for row in values if row.setting in plain}
+    environment = {plain[row.setting]: row.value for row in values if row.setting in plain}
     # Only the schema's secrets are opened, so no other connector's secret is warned about.
     opened = _opened(context, connection, [row for row in sealed if row.secret in named], key)
-    return TaskValues({"environment": environment}, secrets_for_task(settings_schema, opened))
+    by_schema = {named[secret]: value for secret, value in opened.items()}
+    return TaskValues({"environment": environment}, secrets_for_task(settings_schema, by_schema))

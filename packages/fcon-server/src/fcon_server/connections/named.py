@@ -7,7 +7,10 @@ slices (#94) has no source of its own: each row's source is its store's connecto
 takes its row's (`of_slice`) and the dataset is one use per row (`uses`). A connection's fields are the union of those connectors' `settings_schema`
 properties, by name, the first entry by name winning when two describe one: a plain setting by
 its property's name, a secret by its secret's name (`x-fcon-secret`), the name the host resolves
-it by. Reads the catalog only; never writes.
+it by. A connector bound from a connector package's stream or operation has a `side`; its
+connection has a read side and a write side, each with every field of the package's connection,
+named `<side>.<name>` (`read.api-key`), so the tables, the sealing and the audit keep them
+unchanged (connector-packages, design decision 4; ADR 0041). Reads the catalog only; never writes.
 """
 
 from collections.abc import Iterable, Mapping
@@ -17,6 +20,8 @@ from typing import Any, cast
 from fcon_server.store.transaction import Transaction
 
 type Schema = Mapping[str, Any]
+
+SIDES = ("read", "write")  # a connector package's connection's sides: its streams read, its operations write
 
 
 @dataclass(frozen=True)
@@ -109,10 +114,42 @@ def uses(name: str, definition: Schema) -> list[Use]:
     return [Use(f"{name} ({row})", of_slice(definition, {field: row}), {field: row}) for row in rows]
 
 
+def side_of(connector: Schema) -> str | None:
+    """The connection's side a connector uses, read or write; None for one bound from no connector package."""
+    side = connector.get("side")
+    return side if side in SIDES else None
+
+
+def connector_package_of(connector: Schema) -> str | None:
+    """The connector package a connector was bound from, by its distribution's name; None for one of no package."""
+    binding = connector.get("binding")
+    package = cast(Schema, binding).get("package") if isinstance(binding, Mapping) else None
+    return package if isinstance(package, str) else None
+
+
+def side_name(side: str | None, name: str) -> str:
+    """A field's name on the server: `<side>.<name>` for a side's, the name itself for a connection without sides."""
+    return name if side is None else f"{side}.{name}"
+
+
 def _properties(connector: Schema) -> Mapping[str, Schema]:
     """The properties of a connector's settings schema, none when it has no settings."""
     schema = cast(Schema | None, connector.get("settings_schema")) or {}
     return cast(Mapping[str, Schema], schema.get("properties", {}))
+
+
+def _fields(connector: Schema) -> tuple[dict[str, Schema], dict[str, str]]:
+    """The connector's plain settings (name to property) and secrets (secret's name to property's), on each side it has."""
+    settings: dict[str, Schema] = {}
+    secrets: dict[str, str] = {}
+    sides = SIDES if side_of(connector) is not None else (None,)
+    for side in sides:
+        for field, property_schema in _properties(connector).items():
+            if "x-fcon-secret" in property_schema:
+                secrets[side_name(side, str(property_schema["x-fcon-secret"]))] = side_name(side, field)
+            else:
+                settings[side_name(side, field)] = property_schema
+    return settings, secrets
 
 
 def merged(entries: Iterable[tuple[str, Schema]]) -> dict[str, NamedConnection]:
@@ -126,13 +163,7 @@ def merged(entries: Iterable[tuple[str, Schema]]) -> dict[str, NamedConnection]:
         name = connection_of(definition)
         if connector is None or name is None:
             continue
-        settings: dict[str, Schema] = {}
-        secrets: dict[str, str] = {}
-        for field, property_schema in _properties(connector).items():
-            if "x-fcon-secret" in property_schema:
-                secrets[str(property_schema["x-fcon-secret"])] = field
-            else:
-                settings[field] = property_schema
+        settings, secrets = _fields(connector)
         before = found.get(name, NamedConnection(name, (), {}, {}))
         found[name] = NamedConnection(
             name, (*before.users, user), {**settings, **before.settings}, {**secrets, **before.secrets}

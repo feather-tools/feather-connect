@@ -1,6 +1,7 @@
-# The uv workspace: the three packages under packages/, one lock file, one
-# environment for development. acceptance-tests/ is a project of its own and
-# is not a member: it never imports the product's code.
+# The uv workspace: the product's three packages under packages/, the connector
+# and template packages under packages/connectors/ and packages/templates/
+# (ADR 0041), one lock file, one environment for development. acceptance-tests/
+# is a project of its own and is not a member: it never imports the product's code.
 [project]
 name = "fcon-workspace"
 version = "0"
@@ -11,7 +12,7 @@ dependencies = ["fcon-sdk", "fcon-server", "fcon-cli"]
 package = false
 
 [tool.uv.workspace]
-members = ["packages/*"]
+members = ["packages/fcon-*", "packages/connectors/*", "packages/templates/*"]
 
 [tool.uv.sources]
 fcon-sdk = { workspace = true }

@@ -1,0 +1,25 @@
+{#- The Connectors page: every connector package the recorded code uses, its version, how many streams and
+    operations it has, the flow packages that use it (connector-packages, design decision 8). -#}
+{% extends "app.html" %}
+{% block content %}
+{% if view.lines %}
+<table class="compact">
+<caption class="visually-hidden">Connector packages</caption>
+<thead><tr><th scope="col">Connector</th><th scope="col">Version</th><th scope="col">Streams</th><th scope="col">Operations</th><th scope="col">Used by</th></tr></thead>
+<tbody>
+{% for line in view.lines %}
+<tr>
+<th scope="row"><a href="{{ line.href }}">{{ line.name }}</a></th>
+<td>{{ line.version }}</td>
+<td>{{ line.streams }}</td>
+<td>{{ line.operations }}</td>
+<td>{{ line.used_by }}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}
+<p>{{ view.empty }}</p>
+<p class="used-by">To list them from the command line: <code>{{ view.command }}</code></p>
+{% endif %}
+{% endblock %}

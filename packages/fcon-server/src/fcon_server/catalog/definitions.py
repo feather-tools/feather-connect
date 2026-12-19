@@ -3,7 +3,10 @@
 A definitions file is JSON: `package`, `version`, and the lists `flows`, `datasets` and `routes`,
 each item an object with a `name`, optionally `renamed_from` and `settings` (the code's values
 of operator settings). Everything else in an item is what the code decides; it is kept whole,
-never read. Names, the version and every code value are checked here, at the edge; the code's
+never read. The optional list `connector_packages` names the connector packages the code binds,
+with their versions and what they offer (connector-packages, design decision 6); it is kept
+whole, and only a file that has one counts it in its checksum, so other files' checksums stay
+as they were. Names, the version and every code value are checked here, at the edge; the code's
 values are kept in their canonical spelling. The checksum is the SHA-256 of one canonical JSON
 spelling, so the same definitions always have the same one.
 
@@ -27,7 +30,8 @@ from fcon_server.catalog.known_settings import (
 
 LARGEST = 1_000_000  # bytes in a definitions file
 GROUPS = {"flows": Kind.FLOW, "datasets": Kind.DATASET, "routes": Kind.ROUTE}
-_KEYS = {"package", "version", *GROUPS}
+CONNECTOR_PACKAGES = "connector_packages"
+_KEYS = {"package", "version", *GROUPS, CONNECTOR_PACKAGES}
 _PACKAGE = re.compile(r"[a-z][a-z0-9-]{0,63}")
 _LOCAL_NAME = re.compile(r"[a-z][a-z0-9_-]{0,63}")
 _LONGEST_VERSION = 64
@@ -76,6 +80,7 @@ class PackageDefinitions:
     version: str
     definitions: tuple[Definition, ...]
     checksum: str
+    connector_packages: tuple[JsonObject, ...] = ()
 
 
 def _shown(value: object) -> str:
@@ -120,9 +125,8 @@ def _package(top: JsonObject) -> str:
     return package
 
 
-def _version(top: JsonObject) -> str:
-    """The version, checked: 1 to 64 printable characters, no spaces."""
-    version = top.get("version")
+def _checked_version(version: object) -> str:
+    """A version, checked: 1 to 64 printable characters, no spaces; a package version's or a connector package's."""
     if (
         not isinstance(version, str)
         or not 1 <= len(version) <= _LONGEST_VERSION
@@ -133,6 +137,11 @@ def _version(top: JsonObject) -> str:
             f"the version {_shown(version)} is not a version", "A version is 1 to 64 printable characters, no spaces."
         )
     return version
+
+
+def _version(top: JsonObject) -> str:
+    """The package version's version, checked."""
+    return _checked_version(top.get("version"))
 
 
 def _is_name_of(package: str, name: object) -> bool:
@@ -202,6 +211,37 @@ def _items(top: JsonObject, group: str) -> list[JsonObject]:
     return items
 
 
+def _connector_package(item: JsonObject) -> JsonObject:
+    """A connector package the code binds, kept whole once its name and version are checked."""
+    name = item.get("name")
+    if not isinstance(name, str) or not _PACKAGE.fullmatch(name):
+        raise NotDefinitionsError(
+            f"the connector package name {_shown(name)} is not a package's name",
+            "Give each connector package its distribution's name: a letter, then up to 63 of a-z, 0-9 and -.",
+        )
+    _checked_version(item.get("version"))
+    return item
+
+
+def _connector_packages(top: JsonObject) -> tuple[JsonObject, ...]:
+    """The connector packages the code binds, each kept whole, once each; none when the file lists none."""
+    given = top.get(CONNECTOR_PACKAGES, [])
+    items = cast(list[object], given) if isinstance(given, list) else None
+    packages = [_as_object(each) for each in items or []]
+    if items is None or None in packages:
+        raise NotDefinitionsError(
+            f"{CONNECTOR_PACKAGES} is not a list of objects",
+            f"Give {CONNECTOR_PACKAGES} as a list of objects, one per connector package the code uses.",
+        )
+    checked = [_connector_package(each) for each in cast(list[JsonObject], packages)]
+    names = [each["name"] for each in checked]
+    if twice := next((name for name in names if names.count(name) > 1), None):
+        raise NotDefinitionsError(
+            f"the connector package {twice} is listed twice", "List each connector package the code uses once."
+        )
+    return tuple(checked)
+
+
 def _check_names(definitions: list[Definition]) -> None:
     """Refuses a name declared twice, and a rename whose old name this version still declares."""
     declared: set[str] = set()
@@ -224,14 +264,20 @@ def _too_deep() -> NotDefinitionsError:
     return NotDefinitionsError("it is nested too deep to read", _THE_SHAPE)
 
 
-def _checksum(package: str, version: str, definitions: list[Definition]) -> str:
+def _checksum(
+    package: str, version: str, definitions: list[Definition], connector_packages: tuple[JsonObject, ...]
+) -> str:
     """The SHA-256 of the definitions in one canonical JSON spelling: keys sorted, no spaces.
 
-    Raises `NotDefinitionsError` for definitions nested too deep to spell.
+    The connector packages count only when there are some, so a file without them keeps the
+    checksum it had before they were written. Raises `NotDefinitionsError` for definitions
+    nested too deep to spell.
     """
     canonical: JsonObject = {"package": package, "version": version}
     for group, kind in GROUPS.items():
         canonical[group] = [each.body for each in definitions if each.kind is kind]
+    if connector_packages:
+        canonical[CONNECTOR_PACKAGES] = list(connector_packages)
     try:
         spelled = json.dumps(canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     except RecursionError:  # what the code decides is kept whole, however deep
@@ -251,9 +297,11 @@ def read_definitions(data: object) -> PackageDefinitions:
     if unknown := sorted(set(top) - _KEYS):
         raise NotDefinitionsError(
             f"it has an unknown key {_shown(unknown[0])}",
-            "A definitions file has package, version, flows, datasets and routes, nothing else.",
+            "A definitions file has package, version, flows, datasets, routes and connector_packages, nothing else.",
         )
     package, version = _package(top), _version(top)
     definitions = [_definition(package, kind, item) for group, kind in GROUPS.items() for item in _items(top, group)]
     _check_names(definitions)
-    return PackageDefinitions(package, version, tuple(definitions), _checksum(package, version, definitions))
+    packages = _connector_packages(top)
+    checksum = _checksum(package, version, definitions, packages)
+    return PackageDefinitions(package, version, tuple(definitions), checksum, packages)

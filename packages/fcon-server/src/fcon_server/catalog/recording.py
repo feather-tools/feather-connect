@@ -11,6 +11,8 @@ packages record in parallel and a package version is either all in the catalog o
 3. Each definition is copied for this package version, and every entry of the package moves to
    it, or is marked no longer in the code. The operator's values of such entries stay, flagged:
    logged as a warning, and given back to say.
+4. Each connector package the code binds is stored with the package version, whole
+   (connector-packages, design decision 6).
 
 A route new to its dataset (a new entry, one whose definition names another dataset, or one back
 in the code) starts from the dataset's current state, in the same transaction
@@ -30,7 +32,7 @@ from psycopg.types.json import Jsonb
 from fcon_server.catalog.definitions import Definition, PackageDefinitions
 from fcon_server.catalog.known_settings import Kind
 from fcon_server.delivery.starting import start_route
-from fcon_server.store.tables import CATALOG_DEFINITION, CATALOG_ENTRY, PACKAGE_VERSION
+from fcon_server.store.tables import CATALOG_DEFINITION, CATALOG_ENTRY, CONNECTOR_PACKAGE_USE, PACKAGE_VERSION
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Action, Caller, require
 
@@ -260,6 +262,9 @@ def _record(tx: Transaction, definitions: PackageDefinitions) -> Recorded:
     for definition in definitions.definitions:
         recording.declare(definition)
     recording.retire_the_rest()
+    for used in definitions.connector_packages:
+        values = {"name": used["name"], "version": used["version"], "description": Jsonb(used)}
+        tx.insert(CONNECTOR_PACKAGE_USE, {"package_version_id": key["id"], **values})
     for route_id in recording.new_routes:
         start_route(tx, route_id, "added")
     flagged = recording.flagged()

@@ -4,6 +4,11 @@ on the package "shop-flows" whose dataset reads through the connection
 "erp-prices" (pages/connection_project.py), and what a run of its flow gets
 (pages/workers.py).
 
+Testing a connection and a run of the flow that reads are shared with the
+steps of a connector package's connection (connection_sides_steps.py): given
+the till's connection or the dataset "shop-flows.invoices", they go to the
+connector packages' project (pages/connector_project.py).
+
 Five step texts are shared with catalog-and-settings: '"shop-flows 1.0" has
 been recorded', 'the operator has set the ... of ... to ...', 'the operator
 sets the ... of ... to ..., giving the reason ...' and '..., giving no
@@ -19,6 +24,7 @@ from behave import given, register_type, then, when
 
 from pages import connection_commands as cc
 from pages import connection_project as cp
+from pages import connector_packages as cpk
 
 
 @parse.with_pattern(r'[^"]+')
@@ -181,7 +187,10 @@ def step_second_sets(context, value):
 
 @when('the operator tests the connection "{name:CText}"')
 def step_tests(context, name):
-    context.connections.test(name)
+    if context.connector_project.is_connection(name):
+        context.connector_project.test()
+    else:
+        context.connections.test(name)
 
 
 @when("someone reads every table of the database")
@@ -191,6 +200,9 @@ def step_reads_every_table(context):
 
 @when('a run of the flow that reads "{dataset:CText}" ends')
 def step_run_ends(context, dataset):
+    if dataset == context.connector_project.full_name(cpk.INVOICES):
+        context.connector_project.run_read()
+        return
     assert dataset == context.connection_project.dataset, "the suite's dataset is %s" % context.connection_project.dataset
     _ok(context.connections.run_the_read())
 

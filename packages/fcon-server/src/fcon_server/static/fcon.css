@@ -513,6 +513,11 @@ table.compact {
   color: var(--muted);
 }
 
+/* The last test's self-check's lines: a reason may be one long word, such as an address. */
+.test-lines li {
+  overflow-wrap: anywhere;
+}
+
 .notice {
   padding: 0.75rem 1rem;
   background: var(--ok-bg);
@@ -544,4 +549,12 @@ table.compact {
 .secret-set {
   background: var(--ok-bg);
   color: var(--ok-text);
+}
+
+/* The Connectors pages: a package's "About", each row headed by its label. */
+
+.about th[scope="row"] {
+  width: 10rem;
+  color: var(--muted);
+  font-weight: 600;
 }

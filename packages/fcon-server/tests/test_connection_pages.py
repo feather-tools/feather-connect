@@ -16,8 +16,10 @@ from bs4 import BeautifulSoup, Tag
 from connections_kit import API_KEY, CODE_BASE_ADDRESS, ERP, ERP_ORDERS, KEY_TEXT, SECRET_VALUE, developer, shop
 from fastapi.testclient import TestClient
 
+from fcon_sdk.boundary.self_check import CheckLine
 from fcon_server.app import create_app
 from fcon_server.catalog.recording import record
+from fcon_server.connections.changing import record_test
 from fcon_server.connections.sealing import EncryptionKey
 from fcon_server.gate import FORM_TOKEN_FIELD
 from fcon_server.signing import SecretKeys
@@ -306,6 +308,17 @@ def test_the_page_shows_the_last_test_and_test_connection(operator: TestClient) 
     assert words(shown, ".last-test") == ["Last test: No test yet"]
     assert words(shown, "form.test button") == ["Test connection"]
     assert shown.select("meta[http-equiv=refresh]") == []
+
+
+def test_the_page_shows_each_line_of_the_last_test(operator: TestClient, site: Site) -> None:
+    store = Store(OneConnectionEach(site.url, "fcon-test"), SystemClock(), new_id)
+    context = Context(tenant_id=request_tenant(), actor="system:test", request_id="test-self-check")
+    lines = (CheckLine("side", "read", "failed", "the ERP refused the key"), CheckLine("side", "write", "ok"))
+    record_test(store, Caller(context, Role.OPERATOR), ERP, "read side: the ERP refused the key", lines)
+
+    shown = page(operator, PAGE)
+
+    assert words(shown, ".test-lines li") == ["read side: failed, the ERP refused the key", "write side: ok, signed in"]
 
 
 def test_a_test_with_a_live_worker_leads_back_to_the_page_testing(operator: TestClient, site: Site) -> None:

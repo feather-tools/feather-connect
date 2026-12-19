@@ -1,5 +1,6 @@
 """Writing a package version's catalog: the definitions file, with each connector's settings schema (spec: flow-library; design decision 2)."""
 
+import hashlib
 import importlib.util
 import json
 from collections.abc import Mapping, Sequence
@@ -38,6 +39,20 @@ def test_the_catalog_names_everything_in_the_package(
     ]
     assert [each["name"] for each in written["datasets"]] == ["shop-flows.orders"]
     assert [each["name"] for each in written["routes"]] == ["shop-flows.dw", "shop-flows.crm"]
+
+
+# The SHA-256 of the definitions below as the catalog's file held them before connector packages (#118), spelled as
+# the server spells them for its checksum: code that binds no connector package records exactly as before.
+_BEFORE_CONNECTOR_PACKAGES = "db451103aa3cb6b4e2c6cbfe7d58b2a81a3158b01c08243f894241af5df6b464"
+
+
+def test_the_definitions_of_code_that_binds_no_connector_package_are_unchanged(
+    orders: fc.Dataset, warehouse: fc.Destination, crm: fc.Destination
+):
+    written = catalog(fc.Flow("orders-sync", orders, to=[warehouse, crm], schedule="*/15 * * * *"))
+
+    spelled = json.dumps(written, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    assert hashlib.sha256(spelled.encode()).hexdigest() == _BEFORE_CONNECTOR_PACKAGES
 
 
 def test_a_dataset_item_holds_what_the_code_decides(orders: fc.Dataset, crm: fc.Destination):

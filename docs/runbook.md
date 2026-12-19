@@ -97,6 +97,51 @@ not build the feature. A change that adds an alert adds its entry here (`change-
   `FCON_ENCRYPTION_KEY_PREVIOUS` until every secret was set again; after it was lost, set every
   secret again. Then retry the task.
 
+### A task fails with "read not configured" or "write not configured"
+
+- **What it means:** the task's connector is a connector package's stream (it reads) or
+  operation (it writes), and the side of its connection it uses has no value: no setting by an
+  operator, the project or the environment, and no secret. The call stopped before it reached
+  the other system, so nothing was read or written. A connector package's connection has a read
+  side and a write side, set apart (ADR 0041); a read is never given the write side's values, so
+  setting only one side is not enough for a flow that both reads and writes.
+- **First checks:** the task's failure names the connection and the side, and says how to set
+  it. `fcon connections show <name>` lists each side's settings and secrets as
+  `read.<name>` and `write.<name>`, with their sources.
+- **What to do:** set the side the failure names: `fcon connections set <name> <side>.<setting>
+  <value> --reason "..."`, or `fcon connections set-secret <name> <side>.<secret> --reason "..."`
+  (the value is read from the terminal or standard input), or on the connection's page. Test it
+  with `fcon connectors check <name> --package <folder>`, then retry the task.
+
+### A connection's self-check warns that writes are not separated from reads
+
+- **What it means:** testing a connector package's connection (`fcon connections test`, `fcon
+  connectors check`, or Test connection on its page) found every secret of the read side equal
+  to the write side's: "warning: writes are not separated from reads: both sides use the same
+  credentials". The test still passes. It is a choice the operator may make when the other system
+  offers only one key, but then a read could change data with the credentials it holds.
+- **First checks:** `fcon connections show <name>`, or the connection's page, shows the last
+  test's lines; ask who looks after the other system whether it can give a user that can only
+  read.
+- **What to do:** where it can, give the read side a key of its own with display-only rights
+  (`fcon connections set-secret <name> read.<secret> --reason "..."`) and test again. Where it
+  cannot, leave it, and say so in the reason of the change.
+
+### Reading the connector packages' log lines
+
+- **Where:** every line about connector packages is on the logger `fcon.connectors`, one JSON
+  object per line with the `tenant`; none holds a setting's or a secret's value.
+- **A self-check:** one line per test of a connector package's connection, from the command
+  line or a worker: "tenant <tenant>: <who> self-checked <connection> with <package>:
+  <outcome>: <lines>", the lines as each part and its outcome ("read side ok, stream invoices
+  ok, operation stock not_tried"). The reasons are with the test: `fcon connections show <name>`.
+- **A refused binding:** a warning when loading a flow package's code refuses how it uses a
+  package, before anything runs: "refused binding the <stream|operation> <name> of <package>:
+  <code>: <message>", such as `option-not-overridable` for an option the package does not let a
+  flow set. It is the developer's to fix in the flow's code; `fcon check` shows the same.
+- **What uses which package:** `fcon connectors list`, or the Connectors page, lists the
+  connector packages the recorded code uses, with their versions and the flows that use them.
+
 ### Work waits, and no worker runs it
 
 Run `fcon workers` (with `docker compose -f deploy/compose.yaml exec worker` before it on one

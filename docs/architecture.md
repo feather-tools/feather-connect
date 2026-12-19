@@ -34,7 +34,7 @@ flowchart LR
 | Container | What it does | Talks to |
 |---|---|---|
 | `fcon server` | The dashboard: signed-in pages rendered on the server, `/healthz` and `/readyz`; the JSON API under `/api/v1/`, answered to an API token only (ADR 0032, `docs/server-commands.md`) | Postgres |
-| `fcon` command line | Adding and managing users and API tokens, upgrading the database, recording the catalog, operator settings, starting the server; for a developer, reading a file into a dataset and following its records (`fcon data`); and the project commands, offline (`fcon new`, `check`, `run`, `test`, `build`; `docs/project-commands.md`); the server commands from any machine (`fcon status`, `runs`, `retry`, `check --env`; `docs/server-commands.md`) | Postgres; the project commands reach no database, they run the flow library, pytest and `uv build`; the server commands reach only an environment's API, with its token |
+| `fcon` command line | Adding and managing users and API tokens, upgrading the database, recording the catalog, operator settings, connections and the connector packages in use (`fcon connections`, `fcon connectors`), starting the server; for a developer, reading a file into a dataset and following its records (`fcon data`); and the project commands, offline (`fcon new`, `check`, `run`, `test`, `build`; `docs/project-commands.md`); the server commands from any machine (`fcon status`, `runs`, `retry`, `check --env`; `docs/server-commands.md`) | Postgres; the project commands reach no database, they run the flow library, pytest and `uv build`; the server commands reach only an environment's API, with its token |
 | `fcon db upgrade` | Applies the database's waiting upgrades, under a lock, before the server starts | Postgres |
 | Postgres 18 | Every table in the schema `fcon`, each keyed by tenant | — |
 | Caddy | In production only: https with automatic certificates, in front of the server | `fcon server` |
@@ -263,6 +263,60 @@ request per connection is open at most (a unique index on open requests), so a s
 sends no second test. While it is open the page shows "Testing…" and refreshes itself every 2 s
 by a `<meta http-equiv="refresh">`, no script; a worker runs it (see Workers).
 
+## Connector packages: the six layers
+
+A connection to another system is built in six layers (ADR 0041), each changed by someone
+different and without touching the others:
+
+1. **The connector kit** (`fcon_sdk.kit`): what a connector package is built with:
+   `ConnectorPackage`, `Stream`, `Operation`, `Capabilities`, and the check of a connection's
+   side before a call.
+2. **A connector package**: the code that talks to one system or protocol, a Python
+   distribution of its own, released and versioned apart from any flow. It declares its
+   connection's settings (secrets marked), what it can do (how it reads, how a write is safe
+   to repeat, its deletes, its call limits), its named streams (reads) and operations (writes)
+   with their keys, change detection, defaults and the options a flow may set, and a
+   self-check. It registers under the `fcon.connectors` entry point, so a package someone else
+   wrote is found the same way. Built-in packages live in `packages/connectors/fcon-connector-<system>/`
+   and templates in `packages/templates/fcon-template-<name>/`, each one distribution and a
+   member of the uv workspace; the product's three packages never import either.
+3. **A connection**: a name, such as `shop-till`, with a **read side** and a **write side**,
+   each with its own settings and sealed secrets, kept on the server as `read.<name>` and
+   `write.<name>` (see Data below). A read's task is handed only the read side, a write's only
+   the write side; a side with no value stops the call before it reaches the other system
+   ("read not configured", "write not configured").
+4. **A binding**: a flow uses a stream or an operation by name
+   (`till.stream("invoices", connection="shop-till")`) and gets today's `Source` or
+   `Destination`, carrying which package, version, stream or operation and side it is. Any
+   option the package does not let a flow set is refused when the code loads. A flow can add a
+   stream or operation of its own on the package's connection, or build on one, without
+   changing the package.
+5. **The flow**: datasets, routes and flows, unchanged; a dataset takes its stream's key and
+   change detection unless it gives its own. The flow package's lock file pins each connector
+   package at an exact version.
+6. **Runtime settings**: what an operator sets per environment, on the connection's sides and
+   the catalog's entries.
+
+The catalog records, with each dataset and route, the package, version, stream or operation and
+side it is bound to, and with each package version the connector packages it uses, whole
+(`fcon.connector_package_use`). The server never imports a connector package: it reads only the
+catalog. A package's code runs in the package host, as flow code does. Testing a connector
+package's connection runs the package's self-check there, the only task given both sides: each
+side signs in, each stream reads one block, each operation tries a write that changes nothing
+where it can; the server adds a warning when both sides share their credentials, and keeps the
+lines with the test. Each self-check and each refused binding logs one line on `fcon.connectors`.
+
+## The dashboard's Connectors pages
+
+The Connectors list (`/connectors`) and a package's page (`/connectors/<package>/<version>`) are
+rendered by `fcon_server.connector_pages` from the same service as `fcon connectors list`
+(`fcon_server.catalog.connector_packages`), in the signed-in user's tenant, for every role; they
+change nothing. A package is listed while the latest recorded version of a flow package uses
+it: the list shows its name ("Connector for Till"), version, how many streams and operations it
+has, and the flow packages that use it; its page adds what it can do, its connections (linked to
+their pages), the flows that go through it, and its streams and operations. A package no
+recorded code uses at that version is not found.
+
 ## Code: the three packages
 
 | Package | Holds | Never |
@@ -270,6 +324,10 @@ by a `<meta http-equiv="refresh">`, no script; a worker runs it (see Workers).
 | `fcon-sdk` | The library flows are written with: declarations, connector base classes, settings and secrets, reading a package's declarations and writing its catalog file; `fcon_sdk.core`, the pure rules the server and the in-memory engine both run (ADR 0025); `fcon_sdk.engine`, the in-memory engine that runs a flow in one process; `fcon_sdk.testing`, the test kit and the contract scenarios every engine passes (ADR 0026); and `fcon_sdk.boundary`, the package host and the frames it speaks | imports the server or the command line |
 | `fcon-server` | The web app, the store (database access), users and sessions, the catalog and operator settings, stored data, the engine, the supervisor's side of the host boundary; imports the flow library's core and boundary | is imported by flow code |
 | `fcon-cli` | The `fcon` command | holds business rules of its own |
+
+Beside them, the connector packages (`packages/connectors/`) and the templates
+(`packages/templates/`) are distributions of their own, which the three never import (see
+Connector packages above).
 
 ## Data: the catalog and operator settings
 
@@ -290,7 +348,10 @@ code's default until cleared; a connection's secrets are stored only sealed with
 under `FCON_ENCRYPTION_KEY`, which is kept outside the database (ADR 0036), and are never read
 back, only handed by a worker to the host of a task whose connector names them. Every change
 has a reason and is audited, a secret only as changed. `fcon connections test` runs a
-connector's test in a package host with the stored values, and keeps each test's outcome.
+connector's test in a package host with the stored values, and keeps each test's outcome. A
+connection made by a connector package has a read side and a write side, each field named
+`<side>.<name>` (`read.api-key`) in the same tables; a task is handed its own side's values only,
+and its test is the package's self-check, whose lines are kept with the test (ADR 0041).
 
 ## Deliveries: the ledger
 

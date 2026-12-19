@@ -163,6 +163,8 @@ class Dataset:
     `fingerprint_exclude` names fields that change on every read; `allow_empty` lets a
     complete read empty a slice; `partition_labels` gives a slice's labels from its values.
     A dataset whose `source` is a table of slices is split by the table's field, a slice per row.
+    One whose source was bound from a connector package's stream takes the stream's key, change
+    and shape where it gives none of its own (`fcon_sdk.kit`).
     """
 
     name: str
@@ -193,6 +195,8 @@ class Dataset:
             raise _refuse(
                 where, "not-a-source", f"the source is {self.source!r}", "Give an instance of a Source class."
             )
+        else:
+            self._take_from_stream(source)
         if not isinstance(self.key, str) or not self.key:
             raise _refuse(
                 where,
@@ -204,6 +208,18 @@ class Dataset:
         self.scheme = scheme_of(where, self._splits(where))
         self._check_shape(where)
         self._check_rest(where)
+
+    def _take_from_stream(self, source: Source) -> None:
+        """Takes the key, change and shape of the stream `source` was bound from, where the dataset gives none (ADR 0041)."""
+        binding = source.binding
+        if binding is None:
+            return
+        if self.key is None:
+            self.key = binding.key
+        if self.change is None:
+            self.change = binding.change
+        if self.shape is None:
+            self.shape = binding.shape
 
     def _check_change(self, where: str) -> None:
         """Refuses a dataset that does not say how change is found."""

@@ -11,16 +11,19 @@
   constraint and gets the same refusal. Without one, the row is held (`FOR UPDATE`).
 - A refusal is rolled back, audited in a transaction of its own, then raised.
 - Each change, refusal and test writes one line on the logger `fcon.connections`, never a value
-  of a secret.
+  of a secret. A test of a connector package's connection keeps its self-check's lines.
 """
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import LiteralString
 from uuid import UUID
 
+from psycopg.types.json import Jsonb
+
 from fcon_sdk.boundary.secrets import SHORTEST
+from fcon_sdk.boundary.self_check import CheckLine
 from fcon_sdk.errors import FlowCodeError
 from fcon_sdk.settings import environment_value
 from fcon_server.api.environment import LONGEST_REASON
@@ -38,6 +41,7 @@ from fcon_server.connections.refusals import (
     UnknownSettingError,
 )
 from fcon_server.connections.sealing import EncryptionKey, Place
+from fcon_server.connections.self_check import as_json
 from fcon_server.store.context import Context
 from fcon_server.store.errors import AlreadyExistsError
 from fcon_server.store.tables import CONNECTION_SECRET, CONNECTION_SETTING, CONNECTION_TEST, Table
@@ -287,14 +291,19 @@ def set_secret(store: Store, caller: Caller, target: Target, value: str, *, key:
     return _changing(store, caller, target, _SET_SECRET, lambda tx: _set_secret(tx, caller.context, target, value, key))
 
 
-def record_test(store: Store, caller: Caller, connection: str, failed: str | None) -> None:
+def record_test(
+    store: Store, caller: Caller, connection: str, failed: str | None, lines: Sequence[CheckLine] = ()
+) -> None:
     """Records a test of `connection`: OK when `failed` is None, else failed for that (masked) reason.
 
-    For a caller who may test connections; raises `NotAllowedError` otherwise.
+    `lines` are a connector package's self-check's, kept with the test. For a caller who may
+    test connections; raises `NotAllowedError` otherwise.
     """
     _require(store, caller, Action.TEST_CONNECTIONS, Target(connection, "test"))
     context = caller.context
+    kept = as_json(lines)
+    values = {"connection": connection, "is_ok": failed is None, "reason": failed}
     with store.transaction(context) as tx:
-        tx.insert(CONNECTION_TEST, {"connection": connection, "is_ok": failed is None, "reason": failed})
+        tx.insert(CONNECTION_TEST, values | {"lines": None if kept is None else Jsonb(kept)})
     outcome = "ok" if failed is None else "failed"
     logger.info("tenant %s: %s tested %s: %s", context.tenant_id, context.actor, connection, outcome)
