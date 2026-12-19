@@ -1,7 +1,7 @@
 """`fcon publish <file> --env <name>`: sends a package file to an environment's registry (package-registry, decision 3).
 
-A server command (`fcon_cli.server_commands`): it reads the file's manifest and lock with the
-flow library (`fcon_sdk.package_file`), so a file the server would refuse for its description or
+A server command (`fcon_cli.server_commands`): it checks the zip's directory and reads the file's
+manifest and lock with the flow library (`fcon_sdk.package_file`), so a file the server would refuse for its description or
 lock is refused here, naming the check, before a byte is sent; then it computes the file's
 SHA-256 and puts the file, read from disk as it goes, to `PUT /api/v1/packages/<package>/<version>`
 (`fcon_cli.api_client.put_file`) with the checksum in `X-Fcon-Checksum`, and prints what the
@@ -16,7 +16,7 @@ from urllib.parse import quote
 from fcon_cli.api_client import put_file
 from fcon_cli.environments import Environment
 from fcon_cli.project.findings import Report, UsedWronglyError
-from fcon_sdk.package_file import PackageFileError, read_lock, read_manifest, sha256_of
+from fcon_sdk.package_file import PackageFileError, check_central_directory, read_lock, read_manifest, sha256_of
 
 WAIT_S = 900.0  # seconds: the server fetches the libraries before it answers (design, Risks: up to 15 minutes)
 _BUILD_IT = "Give the file fcon build wrote: dist/<package>-<version>.fcon"
@@ -29,12 +29,14 @@ def _described(file: Path, where: str) -> tuple[str, str]:
     `file-unreadable` for one that cannot be read.
     """
     try:
-        with zipfile.ZipFile(file) as archive:
-            manifest = read_manifest(archive)
-            read_lock(archive)
+        with file.open("rb") as opened:
+            check_central_directory(opened)  # before zipfile reads the whole directory into memory
+            with zipfile.ZipFile(opened) as archive:
+                manifest = read_manifest(archive)
+                read_lock(archive)
     except PackageFileError as err:
         raise UsedWronglyError(f"publish-{err.check}", where, err.problem, err.fix) from None
-    except zipfile.BadZipFile, zipfile.LargeZipFile, NotImplementedError:
+    except zipfile.BadZipFile, zipfile.LargeZipFile, ValueError, EOFError, NotImplementedError:
         raise UsedWronglyError("publish-file", where, f"{where} is not a package file", _BUILD_IT) from None
     except OSError as err:
         raise UsedWronglyError(

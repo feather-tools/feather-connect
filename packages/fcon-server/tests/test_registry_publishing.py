@@ -116,7 +116,9 @@ class Unreadable(io.RawIOBase):
     ],
     ids=["a-directory-too-large-to-read", "a-name-in-broken-utf-8", "unreadable", "not-a-zip"],
 )
-def test_a_stored_file_that_will_not_open_as_a_zip_is_refused_as_no_package_file(file: io.RawIOBase, problem: str):
+def test_a_stored_file_that_will_not_open_as_a_zip_is_refused_as_no_package_file(
+    file: io.RawIOBase | io.BufferedIOBase, problem: str
+):
     with pytest.raises(PublishRefusedError) as refused:
         open_package_file(file)
 

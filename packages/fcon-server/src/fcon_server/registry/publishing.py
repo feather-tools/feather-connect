@@ -15,6 +15,7 @@ takes over and the sweeper removes after a day. Publishing needs no reason in a 
 environment: it changes nothing that runs.
 """
 
+import io
 import logging
 import zipfile
 import zlib
@@ -29,6 +30,7 @@ from fcon_sdk.package_file import (
     Manifest,
     PackageFileError,
     bundled_files,
+    check_central_directory,
     read_lock,
     read_manifest,
 )
@@ -71,7 +73,17 @@ logger = logging.getLogger("fcon.registry")
 INCOMPLETE, PUBLISHED = "incomplete", "published"
 _REBUILD = "Build the package file again with fcon build, then publish it."
 _BUNDLE = "build the file with its libraries: fcon build --bundle"
-_DAMAGED = (zipfile.BadZipFile, zipfile.LargeZipFile, zlib.error, EOFError, NotImplementedError)
+# What zipfile raises for a file it can't read, named one by one (ruff BLE): a bad name's
+# UnicodeDecodeError is a ValueError, and a short or failing read an OSError or EOFError.
+_DAMAGED = (
+    zipfile.BadZipFile,
+    zipfile.LargeZipFile,
+    zlib.error,
+    ValueError,
+    OSError,
+    EOFError,
+    NotImplementedError,
+)
 
 
 @dataclass(frozen=True)
@@ -279,13 +291,8 @@ class _Attempt:
             check_quota(stored, limits)
 
     def _opened(self) -> zipfile.ZipFile:
-        """The stored file opened as a zip, read on demand; refuses a file that is not one."""
-        try:
-            return zipfile.ZipFile(self._storage.open(self._upload.checksum))
-        except _DAMAGED:
-            raise PublishRefusedError(
-                "file", "the file is not a package file: it is not a zip archive", _REBUILD
-            ) from None
+        """The stored file opened as a zip, read on demand (`open_package_file`)."""
+        return open_package_file(self._storage.open(self._upload.checksum))
 
     def _keep(
         self, archive: zipfile.ZipFile, library: LockedLibrary, wheel: LockedWheel, limits: Limits
@@ -391,6 +398,21 @@ class _Attempt:
         with self._store.transaction(self._context) as tx:
             tx.delete(PUBLISHED_VERSION, {"id": self._version.id}, self._version.row_version)
         self._storage.remove(upload.checksum)
+
+
+def open_package_file(file: io.RawIOBase | io.BufferedIOBase) -> zipfile.ZipFile:
+    """The stored `file` opened as a zip, once its end record shows a directory small enough to read whole.
+
+    Raises `PublishRefusedError` ("file") for a directory over its caps, and for any file
+    `zipfile` can't open: never an error the API would answer as the server's own.
+    """
+    try:
+        check_central_directory(file)
+        return zipfile.ZipFile(file)
+    except PackageFileError as err:
+        raise PublishRefusedError(err.check, err.problem, err.fix) from None
+    except _DAMAGED:
+        raise PublishRefusedError("file", "the file is not a package file: it is not a zip archive", _REBUILD) from None
 
 
 def _read[T](archive: zipfile.ZipFile, reader: Callable[[zipfile.ZipFile], T]) -> T:
