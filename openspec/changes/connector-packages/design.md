@@ -16,7 +16,7 @@ This change builds issue 118's agreed design (owner, 18-Dec-2026), points 1 to 1
 flowchart LR
     pkg["connector package<br/>fcon-connector-&lt;system&gt;<br/>(entry point fcon.connectors)"] -- "stream(name) / operation(name)" --> bound["bound Source / Destination<br/>+ binding: package, version, name, side"]
     flow["flow package<br/>(lock file pins the package)"] --> bound
-    bound -- "fcon catalog write" --> defs["definitions file<br/>+ connector_packages"]
+    bound -- "fcon build / write_catalog" --> defs["definitions file<br/>+ connector_packages"]
     defs -- "fcon catalog record" --> cat[("catalog_definition<br/>connector_package_use")]
     cat --> list["fcon connectors list<br/>Connectors page"]
     cat --> named["connection fields<br/>read.* / write.*"]
