@@ -84,11 +84,14 @@ class Capabilities:
 def check_function(code: str, where: str, given: object) -> None:
     """Refuses a check that cannot be called with a `ctx`: `code` names the refusal, `where` the declaration.
 
-    An async or generator function is refused too: calling it runs none of its body, so it would always pass.
+    An async, generator or async generator function is refused too: calling it runs none of its body, so it would always pass.
     """
     if given is None:
         return
-    if not callable(given) or inspect.iscoroutinefunction(given) or inspect.isgeneratorfunction(given):
+    deferred = (
+        inspect.iscoroutinefunction(given) or inspect.isgeneratorfunction(given) or inspect.isasyncgenfunction(given)
+    )
+    if not callable(given) or deferred:
         raise FlowCodeError(
             code,
             where,

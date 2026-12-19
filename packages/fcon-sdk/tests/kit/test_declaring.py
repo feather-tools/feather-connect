@@ -1,6 +1,6 @@
 """Declaring a connector package: its capabilities, streams and operations, checked when they are made (ADR 0041; design decision 1)."""
 
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Any
 
 import pytest
@@ -141,14 +141,23 @@ def signs_in_lazily(ctx: fc.Context) -> Iterator[None]:
     yield
 
 
-@pytest.mark.parametrize("check", [signs_in_later, signs_in_lazily], ids=["async", "generator"])
+async def signs_in_later_lazily(ctx: fc.Context) -> AsyncIterator[None]:
+    """A sign-in check that would only run when iterated asynchronously."""
+    yield
+
+
+@pytest.mark.parametrize(
+    "check", [signs_in_later, signs_in_lazily, signs_in_later_lazily], ids=["async", "generator", "async generator"]
+)
 def test_a_sign_in_check_that_would_not_run_when_called_is_refused(check: object):
     made = refusal(lambda: ConnectorPackage(TILL, system="Till", connection=TillConnection, check=check))  # pyright: ignore[reportArgumentType]
 
     assert made.code == "check-not-a-function"
 
 
-@pytest.mark.parametrize("check", [signs_in_later, signs_in_lazily], ids=["async", "generator"])
+@pytest.mark.parametrize(
+    "check", [signs_in_later, signs_in_lazily, signs_in_later_lazily], ids=["async", "generator", "async generator"]
+)
 def test_a_write_that_changes_nothing_that_would_not_run_when_called_is_refused(check: object):
     made = refusal(lambda: Operation("prices", Prices, key="sku", check_write=check))  # pyright: ignore[reportArgumentType]
 

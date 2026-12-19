@@ -171,11 +171,15 @@ class _Run:
 
 
 def _unrun(given: object) -> str | None:
-    """Why a check that handed back a coroutine or generator failed, closing it unrun; None for anything else."""
+    """Why a check that handed back work still to run (awaitable or generator, async or not) failed; None otherwise.
+
+    A coroutine or generator is closed unrun, so Python does not warn that it was never awaited.
+    """
     if inspect.iscoroutine(given) or inspect.isgenerator(given):
         given.close()
-        return GAVE_WORK_STILL_TO_RUN
-    return None
+    elif not (inspect.isawaitable(given) or inspect.isasyncgen(given)):
+        return None
+    return GAVE_WORK_STILL_TO_RUN
 
 
 def _timed(work: Callable[[Context], None], settings: Settings, name: str, run: _Run) -> str | None:
