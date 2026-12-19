@@ -97,13 +97,22 @@ class Run:
         if VIDEO:
             shutil.rmtree(VIDEOS, ignore_errors=True)
         self.playwright = sync_playwright().start()
-        self.browser = self.playwright.chromium.launch(**_launch_options())
+        self._browser = None  # launched by the first scenario that opens a page
         self.signed_in_states = {}  # user -> storage state, captured once per run
         self.scenario_count = 0  # run order, for the videos' names
 
+    @property
+    def browser(self):
+        """The run's browser, launched when a scenario first opens a page: a
+        run whose scenarios only make HTTP calls or run commands needs none."""
+        if self._browser is None:
+            self._browser = self.playwright.chromium.launch(**_launch_options())
+        return self._browser
+
     def close(self):
         auth.dispose_api()
-        self.browser.close()
+        if self._browser is not None:
+            self._browser.close()
         self.playwright.stop()
         shutil.rmtree(VIDEO_SCRATCH, ignore_errors=True)
 
@@ -131,6 +140,7 @@ class World:
         self.database = None  # the database address that product was given, when the scenario chose it
         self._http = None  # the scenario's plain HTTP client, opened on first use
         self._servers = []  # servers started for this scenario alone
+        self._folders = []  # folders made for this scenario alone, removed after its servers stop
         self._database = None  # the scenario's own throwaway database (support/scenario_database.py)
         self.scenario_server = None  # the server started on it, whose log pages/server_log.py reads
         self.product_settings = {}  # FCON_* settings for the product the scenario starts itself
@@ -140,7 +150,7 @@ class World:
         self.screen = Screen(self)  # VIDEO=1: what a scenario without a web page shows
         # The latest audit record of the run's database when the scenario
         # began: the scenario's own records come after it (pages/audit_log.py).
-        self.audit_mark = run_database.audit_mark()
+        self.audit_mark = run_database.audit_mark() if stack.PRODUCT else None
         # For a product the scenario runs elsewhere (the standard setup's
         # containers): how an `fcon` command runs there, (arguments, typed) ->
         # (exit code, stdout, stderr, timed out?), and how its audit log is
@@ -448,6 +458,17 @@ class World:
             raise RuntimeError("the scenario started no server of its own")
         return self.scenario_server.poll() is None
 
+    def stop_at_end(self, process):
+        """A process started for this scenario alone (support/simulator.py),
+        stopped when it ends, after its pages are closed: a page that still
+        asks it for updates would otherwise log a refused connection."""
+        self._servers.append(process)
+
+    def remove_at_end(self, folder):
+        """A folder made for this scenario alone (a simulator's state file),
+        removed when it ends, once the processes that use it are stopped."""
+        self._folders.append(folder)
+
     def close(self, failed):
         """Ends the scenario: keeps a failed one's screenshots and traces, and a
         VIDEO=1 run's clips. Returns the screenshots it saved."""
@@ -487,6 +508,8 @@ class World:
             self._http = None
         while self._servers:
             stack.stop(self._servers.pop())
+        while self._folders:
+            shutil.rmtree(self._folders.pop(), ignore_errors=True)
         self.scenario_server = None
         if self._database is not None:
             self._database.drop()

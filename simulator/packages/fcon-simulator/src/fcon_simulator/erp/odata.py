@@ -1,0 +1,380 @@
+"""the ERP's OData V2 JSON, as ERP 1 answers and reads it (design decisions 2 and 10, A2 to A4, A9, A10).
+
+Its entity sets (products, prices, and the documents a program posts: sales orders and material
+documents, each with its items), each entity with `__metadata` and its change time, dates as
+`/Date(ms)/`, versions (the ETag), keys in a path, the ERP's error object, and the query options
+a read takes (`$expand` of a document's items). Holds no state: it reads each entry, its change
+time, its revision and a document's items from the system's state.
+"""
+
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, time, timedelta
+
+from fastapi.responses import JSONResponse
+
+from fcon_simulator.erp.documents import MATERIAL_DOCUMENT_ITEMS, MATERIAL_DOCUMENTS, SALES_ORDER_ITEMS, SALES_ORDERS
+from fcon_simulator.erp.kinds import PRICES, PRODUCTS
+from fcon_simulator.kit import Entry, EntryKind, NotFound, SystemState
+
+SERVICES = "sap/opu/odata/sap/"  # where the ERP's OData V2 services are, under each iFlow
+CHANGE_TIME = "LastChangeDateTime"  # the change time each entity carries, kept by the simulator
+MAX_PAGE = 10_000  # the largest $top and $skip taken (design.md, Threats: limits on input)
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+CHANGED_SINCE = re.compile(r"LastChangeDateTime gt datetimeoffset'([^']*)'")  # the one filter (A3)
+PAGE_NUMBER = re.compile(r"[0-9]{1,6}")
+LIST_OPTIONS = frozenset({"$format", "$filter", "$top", "$skip", "$inlinecount", "$select", "$expand"})
+ENTITY_OPTIONS = frozenset({"$format", "$select", "$expand"})
+QUOTED_KEY = re.compile(r"'((?:[^']|'')*)'")  # a key alone, quoted, a quote in it doubled
+NAMED_KEY_PART = re.compile(r"([A-Za-z][A-Za-z0-9_]*)='((?:[^']|'')*)'(,|$)")  # one field of a key of several
+
+
+class ODataError(Exception):
+    """A call ERP 1 refuses: answered with `status` and the ERP's error object saying what is wrong."""
+
+    def __init__(self, status: int, message: str, headers: Mapping[str, str] | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+        self.headers = headers
+
+    def answer(self) -> JSONResponse:
+        """The refusal as the ERP answers it."""
+        return error_answer(self.status, str(self), self.headers)
+
+
+def error_answer(status: int, message: str, headers: Mapping[str, str] | None = None) -> JSONResponse:
+    """The ERP's OData V2 error object, `{"error": {"code", "message": {"lang", "value"}}}`, with `status`."""
+    body = {"error": {"code": f"FCON/{status}", "message": {"lang": "en", "value": message}}}
+    return JSONResponse(body, status_code=status, headers=headers)
+
+
+@dataclass(frozen=True)
+class ItemSet:
+    """A document's items: their entity set, the navigation that reaches them, the received kind they are kept as.
+
+    `key_names` are the fields of an item's key, its document's first; a program reads items only
+    with their document (`$expand`), so the iFlows pass no path to the item set itself.
+    """
+
+    name: str
+    navigation: str
+    kind: EntryKind
+    key_names: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class EntitySet:
+    """One of the ERP's entity sets the iFlows pass: its service, its name, the kind of entry it holds.
+
+    `key_names` are the fields of its key in a path when there are several (a material document's
+    year and number); else the kind's key alone. `items` are a document's items: a set with items
+    is posted (`POST`), one without is changed (`PATCH`).
+    """
+
+    service: str
+    name: str
+    kind: EntryKind
+    key_names: tuple[str, ...] = ()
+    items: ItemSet | None = None
+
+    @property
+    def path(self) -> str:
+        """Its path under an iFlow: `sap/opu/odata/sap/<service>/<name>`."""
+        return f"{SERVICES}{self.service}/{self.name}"
+
+    @property
+    def type_name(self) -> str:
+        """Its entities' type, as `__metadata` names it."""
+        return f"{self.service}.{self.name}Type"
+
+    @property
+    def keys(self) -> tuple[str, ...]:
+        """The fields of its key in a path."""
+        return self.key_names or (self.kind.key,)
+
+
+PRODUCT_SET = EntitySet("API_PRODUCT_SRV", "A_Product", PRODUCTS)
+PRICE_SET = EntitySet("API_SLSPRICINGCONDITIONRECORD_SRV", "A_SlsPrcgCndnRecdValidity", PRICES)
+SALES_ORDER_SET = EntitySet(
+    "API_SALES_ORDER_SRV",
+    "A_SalesOrder",
+    SALES_ORDERS,
+    items=ItemSet("A_SalesOrderItem", "to_Item", SALES_ORDER_ITEMS, ("SalesOrder", "SalesOrderItem")),
+)
+MATERIAL_DOCUMENT_SET = EntitySet(
+    "API_MATERIAL_DOCUMENT_SRV",
+    "A_MaterialDocumentHeader",
+    MATERIAL_DOCUMENTS,
+    key_names=("MaterialDocumentYear", "MaterialDocument"),
+    items=ItemSet(
+        "A_MaterialDocumentItem",
+        "to_MaterialDocumentItem",
+        MATERIAL_DOCUMENT_ITEMS,
+        ("MaterialDocumentYear", "MaterialDocument", "MaterialDocumentItem"),
+    ),
+)
+ENTITY_SETS = {
+    entity_set.path: entity_set for entity_set in (PRODUCT_SET, PRICE_SET, SALES_ORDER_SET, MATERIAL_DOCUMENT_SET)
+}
+
+
+def milliseconds(moment: datetime) -> int:
+    """Milliseconds since 1970 in UTC, as OData V2 writes a time."""
+    return (moment - EPOCH) // timedelta(milliseconds=1)
+
+
+def odata_date(day: str) -> str:
+    """An ISO day ("2030-01-01") as an `Edm.DateTime`: `/Date(<ms>)/` at midnight UTC."""
+    return f"/Date({milliseconds(datetime.combine(date.fromisoformat(day), time(), UTC))})/"
+
+
+def odata_time(moment: datetime) -> str:
+    """A time as an `Edm.DateTimeOffset`: `/Date(<ms>+0000)/`."""
+    return f"/Date({milliseconds(moment)}+0000)/"
+
+
+def version(revision: int, changed_at: datetime) -> str:
+    """An entity's version (ETag): its revision and its change time, to the microsecond (design decision 4).
+
+    The revision tells apart two changes at the same clock time; the time, a version read before a reset.
+    """
+    return f'W/"{revision}@{changed_at.astimezone(UTC).isoformat(timespec="microseconds")}"'
+
+
+def key_literal(key: str) -> str:
+    """A key as OData writes it in a path: quoted, a quote in it doubled ('O''Brien')."""
+    return "'" + key.replace("'", "''") + "'"
+
+
+def path_key(names: tuple[str, ...], entry: Mapping[str, object]) -> str:
+    """The key of `entry` as OData writes it in parentheses: `'FG-1001'` alone, else `Name='...',Name='...'`."""
+    if len(names) == 1:
+        return key_literal(str(entry[names[0]]))
+    return ",".join(f"{name}={key_literal(str(entry[name]))}" for name in names)
+
+
+def key_in_path(entity_set: EntitySet, literal: str) -> dict[str, str]:
+    """The key a path names in parentheses, field by field; an ODataError (400) when it is not one of `entity_set`'s.
+
+    A key of one field is quoted alone (`'FG-1001'`) or named (`Product='FG-1001'`); a key of
+    several names each of its fields once, in any order.
+    """
+    names = entity_set.keys
+    alone = QUOTED_KEY.fullmatch(literal)
+    if alone is not None and len(names) == 1:
+        return {names[0]: alone.group(1).replace("''", "'")}
+    named = _named_key(literal)
+    if named is not None and sorted(named) == sorted(names):
+        return named
+    if len(names) == 1:
+        raise ODataError(400, "The key must be a quoted text, such as ('FG-1001').")
+    example = ",".join(f"{name}='...'" for name in names)
+    raise ODataError(400, f"The key must name {' and '.join(names)}, such as ({example}).")
+
+
+def _named_key(literal: str) -> dict[str, str] | None:
+    """The fields a key of named fields gives (`A='1',B='2'`), or None when it is not one (a field twice too)."""
+    values: dict[str, str] = {}
+    rest = literal
+    while (found := NAMED_KEY_PART.match(rest)) is not None and found.group(1) not in values:
+        values[found.group(1)] = found.group(2).replace("''", "'")
+        rest = rest[found.end() :]
+        if not found.group(3):
+            return values
+    return None
+
+
+@dataclass(frozen=True)
+class Held:
+    """An entry as ERP 1 holds it: its values, when it last changed, its revision."""
+
+    entry: Entry
+    changed_at: datetime
+    revision: int
+
+    @property
+    def version(self) -> str:
+        """Its version (ETag)."""
+        return version(self.revision, self.changed_at)
+
+
+def held(state: SystemState, kind: EntryKind, key: str) -> Held:
+    """The entry of `kind` whose key is `key`, as held, or an ODataError (404) when it is not held."""
+    with state.lock:
+        try:
+            return Held(state.entry(kind.name, key), state.changed_at(kind.name, key), state.revision(kind.name, key))
+        except NotFound as missing:
+            raise ODataError(404, str(missing)) from None
+
+
+def held_at(state: SystemState, entity_set: EntitySet, key: Mapping[str, str]) -> Held:
+    """The entity `key` names (key_in_path), as held, or an ODataError (404): not held, or another of its key's fields."""
+    kind = entity_set.kind
+    one = held(state, kind, key[kind.key])
+    if any(str(one.entry.get(name)) != value for name, value in key.items()):
+        raise ODataError(404, f"{kind.label} hold no {path_key(entity_set.keys, key)}.")
+    return one
+
+
+def items_by_document(state: SystemState, items: ItemSet) -> dict[tuple[str, ...], list[Entry]]:
+    """The items ERP 1 was sent of each document, by the document's key (its fields of the items' key), in order."""
+    document_key = items.key_names[:-1]
+    by_document: dict[tuple[str, ...], list[Entry]] = {}
+    for item in state.received(items.kind.name):
+        by_document.setdefault(tuple(str(item[name]) for name in document_key), []).append(item)
+    return by_document
+
+
+def items_of(entity_set: EntitySet, entry: Entry, by_document: Mapping[tuple[str, ...], list[Entry]]) -> list[Entry]:
+    """The items of the document `entry` among `by_document` (items_by_document)."""
+    return list(by_document.get(tuple(str(entry.get(name)) for name in entity_set.keys), []))
+
+
+def served_as_held(state: SystemState, kind: EntryKind, served: Entry) -> Held:
+    """An entry of `kind` as a read serves it (with the data faults on), with its change time and revision."""
+    key = str(served[kind.key])
+    return Held(served, state.changed_at(kind.name, key), state.revision(kind.name, key))
+
+
+def entity(
+    entity_set: EntitySet,
+    held: Held,
+    base: str,
+    select: frozenset[str] | None = None,
+    items: list[Entry] | None = None,
+) -> dict[str, object]:
+    """An entry as an OData V2 entity under the iFlow at `base`: `__metadata`, its fields, its change time.
+
+    With `items`, a document's items too, under its navigation (`{"results": [...]}`). With
+    `select`, only the fields and the navigation it names (and `__metadata`).
+    """
+    entry, changed_at = held.entry, held.changed_at
+    dates = {field.name for field in entity_set.kind.fields if field.kind == "date"}
+    values: dict[str, object] = {
+        name: odata_date(str(value)) if name in dates else value for name, value in entry.items()
+    }
+    values[CHANGE_TIME] = odata_time(changed_at)
+    if entity_set.items is not None and items is not None:
+        values[entity_set.items.navigation] = {
+            "results": [item_entity(entity_set.service, entity_set.items, item, base) for item in items]
+        }
+    if select is not None:
+        values = {name: value for name, value in values.items() if name in select}
+    metadata = {
+        "uri": f"{base}{entity_set.path}({path_key(entity_set.keys, entry)})",
+        "type": entity_set.type_name,
+        "etag": held.version,
+    }
+    return {"__metadata": metadata, **values}
+
+
+def item_entity(service: str, items: ItemSet, item: Entry, base: str) -> dict[str, object]:
+    """A document's item as an OData V2 entity of `service`: `__metadata` and its fields, without the number it was kept under."""
+    uri = f"{base}{SERVICES}{service}/{items.name}({path_key(items.key_names, item)})"
+    metadata = {"uri": uri, "type": f"{service}.{items.name}Type"}
+    return {"__metadata": metadata, **{name: value for name, value in item.items() if name != items.kind.key}}
+
+
+@dataclass(frozen=True)
+class ListQuery:
+    """What a read of a list asks: changed after when, which page, whether to count, which fields."""
+
+    changed_since: datetime | None = None
+    top: int | None = None
+    skip: int = 0
+    with_count: bool = False
+    select: frozenset[str] | None = None
+    expand: bool = False
+
+
+@dataclass(frozen=True)
+class EntityQuery:
+    """What a read of one entity asks: which fields, and whether a document's items too."""
+
+    select: frozenset[str] | None = None
+    expand: bool = False
+
+
+def list_query(options: Mapping[str, str], entity_set: EntitySet) -> ListQuery:
+    """The query options of a read of a list, checked; any other option is an ODataError (400) naming it."""
+    _only(options, LIST_OPTIONS)
+    filter_text = options.get("$filter")
+    top = options.get("$top")
+    return ListQuery(
+        changed_since=None if filter_text is None else _changed_since(filter_text),
+        top=None if top is None else _page_number("$top", top),
+        skip=_page_number("$skip", options.get("$skip", "0")),
+        with_count=_with_count(options.get("$inlinecount", "none")),
+        select=_select(options, entity_set),
+        expand=_expand(options, entity_set),
+    )
+
+
+def entity_query(options: Mapping[str, str], entity_set: EntitySet) -> EntityQuery:
+    """The query options of a read of one entity, checked: $format, $select and $expand; any other is refused."""
+    _only(options, ENTITY_OPTIONS)
+    return EntityQuery(_select(options, entity_set), _expand(options, entity_set))
+
+
+def _only(options: Mapping[str, str], allowed: frozenset[str]) -> None:
+    """Refuse an option not in `allowed`, and any $format but json."""
+    for name in options:
+        if name not in allowed:
+            raise ODataError(400, f"The query option {name} is not supported here.")
+    if options.get("$format", "json") != "json":
+        raise ODataError(400, "Only $format=json is answered here.")
+
+
+def _changed_since(text: str) -> datetime:
+    """The time the one filter supported names; UTC when it names no zone."""
+    found = CHANGED_SINCE.fullmatch(text.strip())
+    if found is None:
+        raise ODataError(400, "The only filter supported is LastChangeDateTime gt datetimeoffset'<time>'.")
+    try:
+        moment = datetime.fromisoformat(found.group(1))
+    except ValueError:
+        raise ODataError(400, f"{found.group(1)!r} is not a time such as 2027-01-31T08:00:00Z.") from None
+    return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
+
+
+def _page_number(name: str, text: str) -> int:
+    """$top or $skip, a whole number from 0 to MAX_PAGE."""
+    if not PAGE_NUMBER.fullmatch(text) or int(text) > MAX_PAGE:
+        raise ODataError(400, f"{name} must be a whole number from 0 to {MAX_PAGE}, not {text!r}.")
+    return int(text)
+
+
+def _with_count(text: str) -> bool:
+    """Whether $inlinecount asks for the count of every match."""
+    if text not in ("allpages", "none"):
+        raise ODataError(400, f"$inlinecount must be allpages or none, not {text!r}.")
+    return text == "allpages"
+
+
+def _expand(options: Mapping[str, str], entity_set: EntitySet) -> bool:
+    """Whether $expand asks for a document's items: it names its navigation, and nothing else."""
+    text = options.get("$expand")
+    if text is None:
+        return False
+    if entity_set.items is None:
+        raise ODataError(400, "The query option $expand is not supported here.")
+    if text.strip() != entity_set.items.navigation:
+        raise ODataError(400, f"$expand can only name {entity_set.items.navigation}, not {text!r}.")
+    return True
+
+
+def _select(options: Mapping[str, str], entity_set: EntitySet) -> frozenset[str] | None:
+    """The fields $select names, each a field of the set's kind, the change time or its items' navigation; None when it names none."""
+    text = options.get("$select")
+    if text is None:
+        return None
+    kind = entity_set.kind
+    names = frozenset(name.strip() for name in text.split(",") if name.strip())
+    known = {field.name for field in kind.fields} | {CHANGE_TIME}
+    if entity_set.items is not None:
+        known.add(entity_set.items.navigation)
+    unknown = sorted(names - known)
+    if unknown:
+        raise ODataError(400, f"{kind.label} have no field {unknown[0]!r} to select.")
+    return names

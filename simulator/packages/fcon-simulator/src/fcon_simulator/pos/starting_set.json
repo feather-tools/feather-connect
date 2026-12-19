@@ -1,0 +1,9 @@
+{
+  "invoices": [
+    {"invoice_id": 460000000000001, "invoice_number": "INV-000001", "date": "2027-01-04", "customer_name": "Asha Traders", "total": "1250.00", "currency_code": "INR", "status": "paid"},
+    {"invoice_id": 460000000000002, "invoice_number": "INV-000002", "date": "2027-01-04", "customer_name": "Walk-in customer", "total": "480.00", "currency_code": "INR", "status": "paid"},
+    {"invoice_id": 460000000000003, "invoice_number": "INV-000003", "date": "2027-01-05", "customer_name": "Ravi Stores", "total": "2199.50", "currency_code": "INR", "status": "sent"},
+    {"invoice_id": 460000000000004, "invoice_number": "INV-000004", "date": "2027-01-05", "customer_name": "Meena Cafe", "total": "75.00", "currency_code": "INR", "status": "draft"},
+    {"invoice_id": 460000000000005, "invoice_number": "INV-000005", "date": "2027-01-06", "customer_name": "Kiran Bakery", "total": "3600.00", "currency_code": "INR", "status": "void"}
+  ]
+}

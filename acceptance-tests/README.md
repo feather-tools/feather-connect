@@ -18,6 +18,9 @@ In PowerShell: `$env:ACCEPTANCE_PORT = "19004"; uv run --project acceptance-test
   suite at the same time as another sets its own: `19000 + <issue number>`.
 - `ACCEPTANCE_ADMIN_DATABASE_URL` is the Postgres server the run makes its database on (default
   `postgresql://feather:feather@127.0.0.1:5442/postgres`, the development container).
+- `ACCEPTANCE_PRODUCT=off` starts no product and makes no database, for scenarios that need
+  neither, such as the simulator's: `ACCEPTANCE_PRODUCT=off ... run_acceptance.py -i simulator`
+  runs with no Postgres. The browser starts only when a scenario first opens a page.
 - The first time, install the browser: `uv run --project acceptance-tests playwright install chromium`.
 - The deployment scenarios need Docker running. They build the image and start containers of
   their own (a Postgres 18 and the setup of `deploy/compose.yaml`), removed at the end. Without
@@ -87,6 +90,16 @@ scenario, `TRACE=1` keeps traces of failed scenarios (always on in CI).
 | `pages/connector_packages.py` | The connector-packages scenarios' connector packages: the till connector package (the stream "invoices", the operations "prices" and "stock", a connection with an address and the secret "api-key", a sign-in check and a check of a price write), the customer's own loyalty package (the stream "members"), and the fake till they talk to (a folder: invoices, prices, stock, the keys it accepts, the calls it answered) |
 | `pages/connector_project.py` | The connector-packages scenarios' flow package "shop-flows", binding those packages by name: the packages installed into its `src` with `uv pip install --target`, its definitions written by the flow library and recorded, what the recorded catalog holds for a dataset or route (read from the scenario's database), loading refused, and a read run on a worker |
 | `support/presses.py` | A hurried person's double press of a button, shared by Reload and Save |
+| `pages/simulator_control_page.py` | The simulator's control page (`/`): ERP 1's card by its heading, its address, its switch "Automatic mode" and its pill "Flaky: <n> on"; its tabs chosen in the query (`/?erp-1=prices`), the tables "Products", "Prices" and "Calls received, newest first", the buttons Edit, Save and Delete |
+| `pages/simulator_control_api.py` | The simulator's control API for ERP 1 (`/api/systems/erp-1/...`): mode, rounds of automatic changes, failure scenarios by the spec's words, one at a time or every one at once, its flaky calls off and on, a price changed, a product deleted, reset, its OpenAPI description |
+| `pages/erp_program.py` | A program calling the simulated ERP 1 (`/systems/erp-1/`): its sign-in, the security token's fetch, products and prices read through the read iFlow (all, one, changed since a time), a price changed through the write iFlow with the token and its version, the source it names in `X-Fcon-Source`; for the simulator's own scenarios, a read that signs in as it can first (a failure scenario may refuse the sign-in too) |
+| `pages/erp_control_api.py` | The control API for ERP 1 (`/api/systems/erp-1/...`): started alone and with the hub's address, a price changed, its own failure scenarios by the spec's words, rounds of automatic changes, the events it sent and the calls it answered |
+| `pages/erp_control_page.py` | ERP 1's card on the control page, at its Sent tab (`/?erp-1=sent`): the table "Events sent to the hub" |
+| `pages/pos_program.py` | A program calling POS 1 at its own address (`/systems/pos-1/oauth/v2/token`, `api/v1/invoices`, `api/v1/items` with `?organization_id=60001` and `Authorization: Zoho-oauthtoken`): an access token for its refresh token, the invoices read (since a noted time, page by page), items created and their prices changed |
+| `pages/pos_control_api.py` | The control API for POS 1 (`/api/systems/pos-1/...`): its failure scenarios by the spec's words, an invoice's total, the items and prices it was sent |
+| `pages/pos_control_page.py` | POS 1's card on the control page, at its tabs Items and Prices (`/?pos-1=items`, `/?pos-1=prices`): the tables "Sent to it: Items" and "Sent to it: Prices" |
+| `support/hub_receiver.py` | A receiver standing in for the hub, on a free port of the scenario's own: keeps each push it gets and answers 202 Accepted |
+| `support/simulator.py` | Starts `fcon-simulator` for a scenario on a free port with only the settings it names (stopped at its end), or runs it to its end and keeps its exit code and what it printed |
 | `pages/accessibility.py` | axe-core (WCAG 2.1 A and AA), put into the page by Playwright, never by loosening the app's content policy |
 | `support/stack.py` | Starts and stops the servers and the run's database |
 | `support/world.py` | The scenario's state: its pages, its HTTP client, a server started for it alone |

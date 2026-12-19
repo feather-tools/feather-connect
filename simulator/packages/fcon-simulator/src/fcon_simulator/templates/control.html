@@ -1,0 +1,101 @@
+{#- The control page: a card per running simulated system, side by side as space allows (design decision 4).
+    Prints the views of views.py; no logic, no inline script or style. Each card's controls and
+    tabs are links and forms that work with scripts off; the tab shown is in the address. -#}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="htmx-config" content='{"includeIndicatorStyles": false}'>
+  <title>{{ title }}</title>
+  <link rel="stylesheet" href="/static/simulator.css">
+  <script src="/static/htmx-2.0.11.min.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <h1>{{ title }}</h1>
+  <p class="lead">Simulated outside systems for development and tests. Never in production.</p>
+  <nav class="strip" aria-label="Systems at a glance">
+    <ul>
+    {% for system in systems %}
+      <li><a class="chip" href="#{{ system.name }}"><b>{{ system.title }}</b> · {{ system.summary }}</a></li>
+    {% endfor %}
+    </ul>
+  </nav>
+</header>
+<main class="cards">
+{% for system in systems %}
+  <section class="card" id="{{ system.name }}" aria-labelledby="{{ system.name }}-title">
+    <div class="card-head">
+      <h2 id="{{ system.name }}-title">{{ system.title }}</h2>
+      <span class="pill {{ system.mode_pill.tone }}">{{ system.mode_pill.text }}</span>
+      <span class="pill {{ system.flaky_pill.tone }}">{{ system.flaky_pill.text }}</span>
+    </div>
+    {% if system.problem %}<p class="problem" role="alert">{{ system.problem }}</p>{% endif %}
+    <p class="address">Address: <code>{{ system.address_url }}</code></p>
+
+    <div class="controls">
+      <form class="mode" method="post" action="/control/{{ system.name }}/mode{{ system.query }}">
+        <input type="hidden" name="mode" value="{{ system.switch_to }}">
+        <span class="switch-side" aria-hidden="true">Manual</span>
+        <button type="submit" class="switch" role="switch" id="{{ system.name }}-mode-switch" aria-checked="{{ 'true' if system.automatic else 'false' }}"><span class="visually-hidden">Automatic mode</span><span class="track" aria-hidden="true"></span></button>
+        <span class="switch-side" aria-hidden="true">Automatic</span>
+      </form>
+      {% if system.automatic %}
+      <form class="mix" method="post" action="/control/{{ system.name }}/mix{{ system.query }}">
+        {% for input in system.mix %}
+        <span class="field">
+          <label for="{{ input.id }}">{{ input.label }}</label>
+          <input id="{{ input.id }}" name="{{ input.name }}" value="{{ input.value }}" inputmode="{{ input.inputmode }}" size="4"{% if input.problem_id %} aria-invalid="true" aria-describedby="{{ input.problem_id }}"{% endif %}>
+        </span>
+        {% endfor %}
+        <button type="submit" class="secondary">Set</button>
+      </form>
+      {% endif %}
+      <form class="reset" method="post" action="/control/{{ system.name }}/reset{{ system.query }}">
+        <button type="submit" class="quiet" aria-describedby="{{ system.name }}-reset-hint">Reset</button>
+        <span class="visually-hidden" id="{{ system.name }}-reset-hint">Back to the starting set, in manual mode, every scenario off.</span>
+      </form>
+      {% if system.mode_problem %}<p class="problem" id="{{ system.mode_problem_id }}" role="alert">{{ system.mode_problem }}</p>{% endif %}
+    </div>
+
+    <nav class="tabs" aria-label="{{ system.title }}">
+      <ul>
+      {% for tab in system.tabs %}
+        <li><a class="tab{% if tab.warn %} warn{% endif %}" href="{{ tab.href }}"{% if tab.current %} aria-current="page"{% endif %}>{{ tab.label }}{% if tab.count %}<span class="count">{{ tab.count }}</span>{% endif %}</a></li>
+      {% endfor %}
+      </ul>
+    </nav>
+
+    <div class="panel" id="{{ system.name }}-panel">
+    {% if system.content.kind == "flaky" %}
+      {% include "_flaky.html" %}
+    {% elif system.content.kind == "api" %}
+      {% include "_api.html" %}
+    {% else %}
+      <div class="live" id="{{ system.name }}-live"{% if system.live %}
+           hx-get="{{ system.fragment }}" hx-trigger="every 2s" hx-swap="innerHTML"{% endif %}>
+        {% include "_live.html" %}
+      </div>
+      {% if system.content.add_form %}{% with add = system.content.add_form %}
+      <form class="add" method="post" action="{{ add.action }}">
+        <fieldset>
+          <legend>{{ add.legend }}</legend>
+          {% for input in add.inputs %}
+          <span class="field">
+            <label for="{{ input.id }}">{{ input.label }}</label>
+            <input id="{{ input.id }}" name="{{ input.name }}" value="{{ input.value }}"{% if input.inputmode %} inputmode="{{ input.inputmode }}"{% endif %} size="12"{% if input.problem_id %} aria-invalid="true" aria-describedby="{{ input.problem_id }}"{% endif %}>
+          </span>
+          {% endfor %}
+          <button type="submit" class="secondary">Add</button>
+          {% if add.problem %}<p class="problem" id="{{ add.problem_id }}" role="alert">{{ add.problem }}</p>{% endif %}
+        </fieldset>
+      </form>
+      {% endwith %}{% endif %}
+    {% endif %}
+    </div>
+  </section>
+{% endfor %}
+</main>
+</body>
+</html>

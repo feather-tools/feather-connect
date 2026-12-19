@@ -329,6 +329,31 @@ Beside them, the connector packages (`packages/connectors/`) and the templates
 (`packages/templates/`) are distributions of their own, which the three never import (see
 Connector packages above).
 
+## The simulator: simulated systems for development and tests
+
+`simulator/` is a uv project of its own, apart from the product's workspace, lock and image
+(ADR 0040). It never runs in production: it refuses to start when `FCON_ENVIRONMENT` is
+`production`.
+
+```mermaid
+flowchart LR
+  person["Developer or tester: the control page"] --> sim["fcon-simulator: one process"]
+  tests["Acceptance and connector tests: the control API"] --> sim
+  connector["A connector, in a test environment"] -- "the system's own calls" --> sim
+  sim --> plugins["Simulated systems: modules fcon_simulator.<system>, found by entry point"]
+  sim --> file[("The state file: SQLite")]
+```
+
+| Part | What it does |
+|---|---|
+| `fcon-simulator` | The app: the control page at `/`, the control API under `/api/`, each simulated system at `/systems/<name>/`; its state kept in a SQLite file across a restart, reset to a starting set |
+| `fcon_simulator.kit` | What a simulated system's module is written with: entry kinds, starting set, routes, scenarios; `SimulatedSystem.app()` serves one system alone, for a connector's own tests |
+| `fcon_simulator.<system>` | One module of `fcon-simulator` per simulated system (R13.21), each listed under the entry point group `fcon_simulator.systems` in that package's own `pyproject.toml`: ERP 1 is `fcon_simulator.erp`, POS 1 `fcon_simulator.pos`, each with its `openapi.json` |
+| `fcon_simulator.erp` | ERP 1, modelled on an SAP S/4HANA reached through SAP Integration Suite (#132): sign-in, the read and write iFlows before SAP's product, sales price, sales order and material document APIs (OData V2); products and prices read and changed, sales orders and material documents (goods movements) posted with their items and read back; a webhook pushing each price change to the hub |
+| `fcon_simulator.pos` | POS 1, imitating Zakya POS (#133): a refresh token traded for access tokens, the invoices it serves with their line items, the items and prices it is sent, its own refusals and daily limit |
+
+How to run it and how to write a simulated system: [`simulator/README.md`](../simulator/README.md).
+
 ## Data: the catalog and operator settings
 
 Each package version's flows, datasets and routes are recorded as data at install (the catalog,

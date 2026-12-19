@@ -1,0 +1,22 @@
+{#- The API tab (api_docs.py): the calls a program can make at the system's address, each with its
+    method (coloured), its path and what it does, from the OpenAPI document the system ships,
+    and a link to download that document. -#}
+{% with api = system.content.api %}
+{% if api.download %}
+<p class="note">What a program can call at <code>{{ system.address_url }}</code>. The same list as an OpenAPI document:
+  <a class="button secondary" href="{{ api.download }}" download="{{ api.file_name }}">Download<span class="visually-hidden"> {{ system.title }}'s OpenAPI document</span></a></p>
+<div class="table-scroll" id="{{ system.name }}-api" role="region" aria-label="Calls a program can make" tabindex="0">
+<table class="api">
+  <caption>Calls a program can make</caption>
+  <thead><tr><th scope="col">Method</th><th scope="col">Path</th><th scope="col">What it does</th></tr></thead>
+  <tbody>
+  {% for call in api.calls %}
+    <tr><td><span class="method {{ call.method }}">{{ call.method }}</span></td><td><code>{{ call.path }}</code></td><td>{{ call.summary }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<p class="empty">{{ system.title }} describes no calls.</p>
+{% endif %}
+{% endwith %}

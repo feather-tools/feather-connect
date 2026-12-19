@@ -1,0 +1,57 @@
+# The simulator as a service of a test environment (ADR 0040, issue 131). Never in
+# production: the service sets FCON_ENVIRONMENT=test, and the command refuses
+# production settings. Built from this folder alone with the product's base images
+# (the root Dockerfile's tags and digests), so the product's image never holds it.
+#
+#   docker compose -f simulator/compose.yaml up --build
+#
+# A test environment's own compose file takes the service with
+#   include: [path/to/simulator/compose.yaml]
+# and points a connection's base address at http://simulator:8131/systems/<name>.
+name: fcon-simulator
+
+services:
+  simulator:
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 AS uv
+        FROM python:3.14-slim-trixie@sha256:9aaa474097d094040649f2162a627c0049b408f52138d980916788d80f04802f
+        COPY --from=uv /uv /usr/local/bin/uv
+        ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never UV_PROJECT_ENVIRONMENT=/app/.venv
+        WORKDIR /src
+        COPY . .
+        RUN uv sync --locked --no-dev --no-editable && mkdir /data && chown nobody /data
+        ENV PATH=/app/.venv/bin:$$PATH
+        USER nobody
+        CMD ["fcon-simulator"]
+    environment:
+      FCON_ENVIRONMENT: test
+      # Every network interface of the container, reachable only on this
+      # environment's network and, below, from this machine.
+      FCON_SIMULATOR_HOST: 0.0.0.0
+      FCON_SIMULATOR_PORT: "8131"
+      FCON_SIMULATOR_SEED: "131"
+      # The name the environment's other services reach it at; it also answers at
+      # 127.0.0.1 and localhost, and refuses any other (DNS rebinding).
+      FCON_SIMULATOR_ALLOWED_HOSTS: simulator
+      # ERP 1 pushes each price change to the hub's webhook at this address
+      # (http or https only); unset, nothing is pushed. Taken from the environment
+      # compose runs in, for example the product's service in the same network:
+      #   FCON_SIMULATOR_ERP_1_WEBHOOK_URL=http://app:8080/webhooks/erp-1
+      FCON_SIMULATOR_ERP_1_WEBHOOK_URL: ${FCON_SIMULATOR_ERP_1_WEBHOOK_URL:-}
+      # Each system's state, kept across a restart in the volume below; remove
+      # the volume (docker compose down -v) to start every system afresh.
+      FCON_SIMULATOR_DATABASE: /data/fcon-simulator.sqlite3
+    volumes:
+      - simulator-state:/data
+    ports:
+      - "127.0.0.1:8131:8131"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8131/readyz')"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+volumes:
+  simulator-state:

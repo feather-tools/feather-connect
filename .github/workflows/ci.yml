@@ -1,4 +1,4 @@
-# The checks every change passes (issue 4, point 9). Seven jobs side by side;
+# The checks every change passes (issue 4, point 9). Eight jobs side by side;
 # "other-systems" shows red when it fails but blocks nothing until M1 (#5);
 # "image-arm64" runs on pushes to main only.
 # Safety: every action pinned to its full commit id, a read-only token, no
@@ -81,6 +81,31 @@ jobs:
       # 100% coverage across the three packages and scripts/ (pyproject.toml).
       - run: uv run pytest
 
+  # The simulator (#131): a uv project of its own, apart from the product's
+  # workspace and lock (ADR 0040); the same checks, run from simulator/.
+  simulator:
+    name: Simulator
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: simulator
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: "**/uv.lock"
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run pyright
+      - run: uv run vulture
+      - run: uv run --directory packages/fcon-simulator deptry .
+      - run: uv run pytest
+
   acceptance:
     name: Acceptance
     runs-on: ubuntu-latest
@@ -115,6 +140,8 @@ jobs:
           cache-dependency-glob: "**/uv.lock"
       - run: uv sync --locked
       - run: uv sync --locked --project acceptance-tests
+      # The simulator's scenarios start fcon-simulator from its own project.
+      - run: uv sync --locked --project simulator
       # Playwright's browser download, kept between runs; keyed on the
       # suite's lock file, which pins Playwright's version.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

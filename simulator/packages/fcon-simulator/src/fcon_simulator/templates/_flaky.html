@@ -1,0 +1,51 @@
+{#- The Flaky tab (views_flaky.py): the bar on top (the flaky calls switch, All on, All off, one
+    share for all), then a knob per failure scenario, grouped, each a real checkbox drawn as a
+    switch with its label, what it does and its share; one Save sets them all. Forms only, so it
+    works with scripts off, and it does not refresh itself while a person types in it. -#}
+{% with flaky = system.content.flaky %}
+<div class="flaky-top">
+  <form class="flaky-switch" method="post" action="{{ flaky.flaky_action }}">
+    <input type="hidden" name="on" value="{{ flaky.switch_to }}">
+    <strong id="{{ flaky.switch_id }}-label">Flaky calls</strong>
+    <button type="submit" class="switch" role="switch" id="{{ flaky.switch_id }}" aria-labelledby="{{ flaky.switch_id }}-label" aria-checked="{{ 'true' if flaky.switch_on else 'false' }}"><span class="track" aria-hidden="true"></span></button>
+    <span class="switch-side" aria-hidden="true">{{ 'On' if flaky.switch_on else 'Off' }}</span>
+  </form>
+  <form class="every" method="post" action="{{ flaky.every_action }}">
+    <button type="submit" class="secondary" name="on" value="true">All on</button>
+    <button type="submit" class="secondary" name="on" value="false">All off</button>
+  </form>
+  <form class="every" method="post" action="{{ flaky.every_action }}">
+    {% with input = flaky.share_for_all %}
+    <label for="{{ input.id }}">{{ input.label }}</label>
+    <input id="{{ input.id }}" name="{{ input.name }}" value="{{ input.value }}" inputmode="{{ input.inputmode }}" size="4"{% if input.problem_id %} aria-invalid="true" aria-describedby="{{ input.problem_id }}"{% endif %}>
+    <span aria-hidden="true">%</span>
+    {% endwith %}
+    <button type="submit" class="secondary">Apply</button>
+  </form>
+  {% if flaky.flaky_problem %}<p class="problem" id="{{ flaky.flaky_problem_id }}" role="alert">{{ flaky.flaky_problem }}</p>{% endif %}
+</div>
+{% if not flaky.switch_on %}<p class="note">Flaky calls are off: no scenario applies to {{ system.title }}, and each keeps its setting.</p>{% endif %}
+<form class="knobs" method="post" action="{{ flaky.scenarios_action }}">
+  {% for group in flaky.groups %}
+  <fieldset>
+    <legend class="group">{{ group.title }}</legend>
+    {% for knob in group.knobs %}
+    <div class="knob">
+      <input type="checkbox" class="switch-box" id="{{ knob.checkbox.id }}" name="{{ knob.checkbox.name }}" value="{{ knob.checkbox.value }}"{% if knob.on %} checked{% endif %}{% if knob.description %} aria-describedby="{{ knob.checkbox.id }}-what"{% endif %}>
+      <span class="name">
+        <label for="{{ knob.checkbox.id }}">{{ knob.label }}</label>
+        {% if knob.description %}<span class="what" id="{{ knob.checkbox.id }}-what">{{ knob.description }}</span>{% endif %}
+      </span>
+      <input id="{{ knob.share.id }}" name="{{ knob.share.name }}" value="{{ knob.share.value }}" aria-label="{{ knob.share.label }}" inputmode="{{ knob.share.inputmode }}" size="4"{% if knob.share.problem_id %} aria-invalid="true" aria-describedby="{{ knob.share.problem_id }}"{% endif %}>
+      <span aria-hidden="true">%</span>
+    </div>
+    {% endfor %}
+  </fieldset>
+  {% endfor %}
+  <div class="foot">
+    <button type="submit">Save</button>
+    <span class="note">Switch each scenario and set its share of calls, then Save.</span>
+  </div>
+  {% if flaky.scenarios_problem %}<p class="problem" id="{{ flaky.scenarios_problem_id }}" role="alert">{{ flaky.scenarios_problem }}</p>{% endif %}
+</form>
+{% endwith %}

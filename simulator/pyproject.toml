@@ -1,0 +1,123 @@
+# The simulator (ADR 0040, issue 131): a uv project of its own, apart from the
+# product, so neither the product's lock file, its image nor its checks change
+# with it. A workspace of one package, packages/fcon-simulator: the app, its kit
+# and every simulated system as a module of it (R13.21), with one lock file.
+[project]
+name = "fcon-simulator-workspace"
+version = "0"
+requires-python = ">=3.14"
+dependencies = ["fcon-simulator"]
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = ["packages/*"]
+
+[tool.uv.sources]
+fcon-simulator = { workspace = true }
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "pytest-cov",
+    "ruff",
+    "pyright[nodejs]",
+    "vulture",
+    "deptry",
+    "httpx2",
+    "beautifulsoup4",
+]
+
+[tool.pytest.ini_options]
+minversion = "9.0"
+testpaths = ["packages/fcon-simulator/tests"]
+# The tests' shared helpers (shop_system.py, erp_calls.py, pos_calls.py) are imported by name.
+pythonpath = [
+    "packages/fcon-simulator/tests",
+    "packages/fcon-simulator/tests/erp",
+    "packages/fcon-simulator/tests/pos",
+]
+addopts = [
+    "--import-mode=importlib",
+    "--strict-markers",
+    "--strict-config",
+    "--cov=fcon_simulator",
+    "--cov-branch",
+    "--cov-report=term-missing:skip-covered",
+    "--cov-fail-under=100",
+]
+filterwarnings = ["error"]
+
+[tool.coverage.run]
+# The command is tested as a person runs it, in a subprocess.
+patch = ["subprocess"]
+
+[tool.coverage.report]
+exclude_also = ["if TYPE_CHECKING:"]
+
+[tool.ruff]
+# The product's rules (the maintainable-code skill's checks), with this project's own imports.
+extend = "../pyproject.toml"
+
+[tool.ruff.lint]
+# The root's ignores, and S311: a simulated system's random numbers are seeded on
+# purpose, so a run repeats (R13.9); none of them is a secret.
+extend-ignore = ["D105", "D107", "S311"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["fcon_simulator"]
+
+[tool.pyright]
+typeCheckingMode = "strict"
+pythonVersion = "3.14"
+venvPath = "."
+venv = ".venv"
+include = ["packages"]
+extraPaths = [
+    "packages/fcon-simulator/tests",
+    "packages/fcon-simulator/tests/erp",
+    "packages/fcon-simulator/tests/pos",
+]
+
+[tool.vulture]
+paths = ["packages"]
+min_confidence = 60
+# Called by the framework, not by our code: routes and fixtures.
+ignore_decorators = ["@*.get", "@*.put", "@*.post", "@*.delete", "@*.api_route", "@*.exception_handler", "@pytest.fixture"]
+ignore_names = [
+    "main",  # the console script fcon-simulator calls it
+    # The page views' fields that only a template prints (views.py, views_flaky.py, tables.py).
+    "id",
+    "input",
+    "edit_href",
+    "delete_action",
+    "actions",
+    "legend",
+    "checkbox",
+    "at_iso",
+    "at_text",
+    "address_url",
+    "mode_problem",
+    "calls_columns",
+    "scenarios_problem",
+    "edit_id",
+    "delete_id",
+    "mode_problem_id",
+    "scenarios_problem_id",
+    "tone",
+    "download",
+    "file_name",
+    "automatic",
+    "switch_to",
+    "fragment",
+    "switch_on",
+    "switch_id",
+    "share_for_all",
+    "flaky_action",
+    "every_action",
+    "scenarios_action",
+    "flaky_problem",
+    "do_POST",  # http.server calls it for each POST a test's receiver gets (test_webhook.py)
+    "redirect_request",  # urllib calls it on a redirect; the webhook's push follows none (webhook.py)
+]

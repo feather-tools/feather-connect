@@ -1,0 +1,143 @@
+"""Tests of ERP 1's declaration, starting set and automatic mode (design decisions 1 and 3; task 3.8)."""
+
+import pytest
+from shop_system import START, Clock
+
+from fcon_simulator.automatic import make_round
+from fcon_simulator.kit import Refusal, SimulatedSystem, SystemState
+from fcon_simulator.plugins import installed_systems
+from fcon_simulator.state import Mix
+
+
+def test_the_erp_system_is_installed_under_its_name():
+    erp = installed_systems()["erp-1"]
+
+    assert (erp.title, erp.call_headers, erp.sends_events) == ("ERP 1", ("X-Fcon-Source",), True)
+
+
+def test_the_starting_set_holds_five_products(state: SystemState):
+    products = state.entries("products")
+
+    assert [product["Product"] for product in products] == ["FG-1001", "FG-1002", "FG-1003", "FG-1004", "FG-1005"]
+    assert products[0] == {
+        "Product": "FG-1001",
+        "ProductType": "FERT",
+        "BaseUnit": "PC",
+        "ProductGroup": "COFFEE",
+        "ProductDescription": "Espresso machine",
+    }
+
+
+def test_the_espresso_machine_costs_349_until_2030_and_369_from_then(state: SystemState):
+    espresso = [price for price in state.entries("prices") if price["Material"] == "FG-1001"]
+
+    assert espresso == [
+        {
+            "ConditionRecord": "0000001001",
+            "Material": "FG-1001",
+            "ConditionType": "PPR0",
+            "ConditionRateValue": "349.00",
+            "ConditionCurrency": "INR",
+            "ConditionValidityStartDate": "2026-01-01",
+            "ConditionValidityEndDate": "2029-12-31",
+        },
+        {
+            "ConditionRecord": "0000001006",
+            "Material": "FG-1001",
+            "ConditionType": "PPR0",
+            "ConditionRateValue": "369.00",
+            "ConditionCurrency": "INR",
+            "ConditionValidityStartDate": "2030-01-01",
+            "ConditionValidityEndDate": "9999-12-31",
+        },
+    ]
+
+
+def test_every_product_has_a_price_in_rupees(state: SystemState):
+    prices = state.entries("prices")
+
+    assert {price["Material"] for price in prices} == set(state.keys("products"))
+    assert {price["ConditionCurrency"] for price in prices} == {"INR"}
+
+
+def test_automatic_mode_adds_products_numbered_after_those_held(state: SystemState):
+    state.set_mode("manual", Mix(adds=2, changes=0, deletes=0))
+
+    make_round(state)
+
+    assert state.keys("products")[-2:] == ["FG-1006", "FG-1007"]
+    assert {state.entry("products", key)["ProductType"] for key in ("FG-1006", "FG-1007")} == {"FERT"}
+
+
+def test_automatic_mode_adds_prices_for_products_held_from_today_up_to_30_days_ahead(state: SystemState, clock: Clock):
+    state.set_mode("manual", Mix(adds=2, changes=0, deletes=0))
+
+    for _round in range(20):
+        make_round(state)
+
+    made = [price for price in state.entries("prices") if str(price["ConditionRecord"]) > "0000001006"]
+    assert [price["ConditionRecord"] for price in made][:2] == ["0000001007", "0000001008"]
+    assert len(made) == 40 and {price["Material"] for price in made} <= set(state.keys("products"))
+    starts = {str(price["ConditionValidityStartDate"]) for price in made}
+    assert min(starts) >= START.date().isoformat() and max(starts) <= "2027-03-02"
+    assert {price["ConditionValidityEndDate"] for price in made} == {"9999-12-31"}
+
+
+def test_the_made_prices_repeat_after_a_reset_with_the_same_seed(state: SystemState):
+    state.set_mode("manual", Mix(adds=2, changes=0, deletes=0))
+    make_round(state)
+    first = state.entries("prices")
+
+    state.reset()
+    state.set_mode("manual", Mix(adds=2, changes=0, deletes=0))
+    make_round(state)
+
+    assert state.entries("prices") == first
+
+
+def test_a_price_is_not_made_while_no_product_is_held(erp: SimulatedSystem, clock: Clock):
+    state = SystemState(erp, clock=clock)
+    for key in state.keys("products"):
+        state.delete("products", key)
+    prices = next(kind for kind in erp.serves if kind.name == "prices")
+
+    with pytest.raises(Refusal, match="no product"):
+        prices.make(state.rng, 1, making=state.making())
+
+
+def test_the_posted_documents_are_served_kinds_and_their_items_kinds_received(erp: SimulatedSystem):
+    assert [kind.label for kind in erp.serves] == ["Products", "Prices", "Sales orders", "Material documents"]
+    assert [kind.label for kind in erp.receives] == ["Sales order items", "Material document items"]
+
+
+def test_the_starting_set_holds_no_document(state: SystemState):
+    assert state.entries("sales-orders") == state.entries("material-documents") == []
+
+
+def test_automatic_mode_makes_documents_without_items_in_their_own_number_ranges(state: SystemState):
+    state.add("sales-orders", {**MADE_ORDER, "SalesOrder": "1000000007"})  # a posted one: its range is apart
+    state.set_mode("manual", Mix(adds=2, changes=0, deletes=0))
+
+    make_round(state)
+
+    orders = [order for order in state.entries("sales-orders") if order["SalesOrder"] != "1000000007"]
+    assert [order["SalesOrder"] for order in orders] == ["1100000001", "1100000002"]
+    assert orders[0]["SoldToParty"] in {"10100001", "10100002", "10100003", "10100004", "10100005"}
+    assert (orders[0]["SalesOrderDate"], orders[1]["PurchaseOrderByCustomer"]) == ("2027-01-31", "MADE-000006")
+    assert state.entries("material-documents") == [
+        {"MaterialDocument": number, "MaterialDocumentYear": "2027", "GoodsMovementCode": "03",
+         "PostingDate": "2027-01-31"}
+        for number in ("4910000001", "4910000002")
+    ]  # fmt: skip
+    assert state.received("sales-order-items") == state.received("material-document-items") == []
+
+
+MADE_ORDER = {
+    "SalesOrderType": "OR",
+    "SalesOrganization": "1010",
+    "DistributionChannel": "10",
+    "OrganizationDivision": "00",
+    "SoldToParty": "10100001",
+    "PurchaseOrderByCustomer": "INV-000001",
+    "SalesOrderDate": "2027-01-31",
+}
