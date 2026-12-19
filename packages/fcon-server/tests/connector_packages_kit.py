@@ -47,12 +47,13 @@ TILL_ITEM: dict[str, Any] = {
 }
 
 
-def bound(package: str, version: str, kind: str, name: str, connection: str = "shop-till") -> dict[str, Any]:
-    """A connector bound from a package's stream or operation, as the catalog writer writes it."""
+def bound(package: str, version: str, kind: str, name: str, connection: str | None = "shop-till") -> dict[str, Any]:
+    """A connector bound from a package's stream or operation, as the catalog writer writes it; with no connection, none."""
     binding: dict[str, Any] = {"package": package, "version": version, kind: name, "own": False, "based_on": None}
     side = "read" if kind == "stream" else "write"
-    connector: dict[str, Any] = {"class": "till.Part", "described": {}, "settings_schema": {}, "connection": connection}
-    return connector | {"binding": binding, "side": side}
+    connector: dict[str, Any] = {"class": "till.Part", "described": {}, "settings_schema": {}}
+    named = {} if connection is None else {"connection": connection}
+    return connector | named | {"binding": binding, "side": side}
 
 
 def shop(

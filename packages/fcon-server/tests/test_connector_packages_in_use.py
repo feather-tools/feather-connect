@@ -9,7 +9,7 @@ now is not in use; another tenant's are never read.
 from collections.abc import Callable
 
 import pytest
-from connector_packages_kit import TILL, TILL_ITEM, shop
+from connector_packages_kit import TILL, TILL_ITEM, bound, shop
 
 from fcon_server.catalog.connector_packages import (
     NoSuchConnectorPackageError,
@@ -17,6 +17,7 @@ from fcon_server.catalog.connector_packages import (
     in_use,
     package_in_use,
 )
+from fcon_server.catalog.definitions import read_definitions
 from fcon_server.catalog.recording import record
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store
@@ -74,6 +75,21 @@ def test_it_comes_with_what_uses_it(store: Store, tenant: Context):
 
     assert till.used_by == (UsedBy("shop-flows", "1.0"),)
     assert (till.connections, till.flows) == (("shop-till",), ("shop-flows.prices-out",))
+
+
+def test_a_bound_connector_naming_no_connection_adds_none(store: Store, tenant: Context):
+    unnamed = bound(TILL, "1.2", "stream", "invoices", connection=None)
+    definitions = {
+        "package": "shop-flows",
+        "version": "1.0",
+        "datasets": [{"name": "shop-flows.invoices", "source": unnamed}],
+        "connector_packages": [TILL_ITEM],
+    }
+    record(store, developer(tenant), read_definitions(definitions))
+
+    [till] = in_use(store, viewer(tenant))
+
+    assert (till.connections, till.flows) == ((), ())
 
 
 def test_none_is_in_use_before_any_code_uses_one(store: Store, tenant: Context):
