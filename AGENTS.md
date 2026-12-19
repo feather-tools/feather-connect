@@ -77,6 +77,9 @@ them from one dashboard.
 
 **Front end** (owner, 13-Nov-2026):
 
+- Screens are laptops, desktops and larger monitors (owner, 19-Dec-2026): pages are built and
+  checked at 1280 px and wider. No work goes into phone, tablet or other narrow widths, and a
+  review raises nothing about them, until R7.22 (MX) is brought forward.
 - Pages are server-rendered first. A part of a page is refreshed through HTMX attributes.
   Hand-written JavaScript is kept to what a browser test pins down; the rules are in the
   `test-driven-development` skill, `references/python.md` § JavaScript in a server-rendered page.
