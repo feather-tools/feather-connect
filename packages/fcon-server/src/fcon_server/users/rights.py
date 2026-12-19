@@ -4,7 +4,8 @@
 in the service layer that the dashboard, the API and the command line all call. The role is read
 fresh on each request. A refusal is audited against the tenant, as the caller (design point 11).
 Deciding holds needs a grant besides the role (delivery-ledger, design decision 9):
-`require_hold_approver`.
+`require_hold_approver`. A token that may only publish is refused every action but publishing,
+whatever its role (package-registry, design decision 7).
 """
 
 from dataclasses import dataclass
@@ -13,6 +14,8 @@ from enum import StrEnum
 from fcon_server.store.context import Context
 from fcon_server.store.tables import TENANT
 from fcon_server.store.transaction import Store
+
+ONLY_PUBLISH = "the token may only publish"  # a publishing token's refusal (package-registry, spec)
 
 
 class Role(StrEnum):
@@ -50,6 +53,9 @@ class Action(StrEnum):
     SEE_CONNECTIONS = "see connections"
     CHANGE_CONNECTIONS = "change connections"
     TEST_CONNECTIONS = "test connections"
+    # The package registry (package-registry, design decisions 6 and 7).
+    PUBLISH = "publish package versions"
+    MANAGE_REGISTRY = "manage the package registry"
 
 
 RIGHTS = {
@@ -67,6 +73,8 @@ RIGHTS = {
     Action.SEE_CONNECTIONS: Role.OPERATOR,
     Action.CHANGE_CONNECTIONS: Role.OPERATOR,
     Action.TEST_CONNECTIONS: Role.OPERATOR,
+    Action.PUBLISH: Role.OPERATOR,
+    Action.MANAGE_REGISTRY: Role.ADMINISTRATOR,
 }
 
 
@@ -75,13 +83,15 @@ class Caller:
     """Who asks: the request's or command's context, the role it acts with, and whether it may see personal data.
 
     `may_see_personal_data` is an API token's grant (server-commands, design decision 1);
-    `may_decide_holds` the approver grant, a token's and its user's both (delivery-ledger, decision 9).
+    `may_decide_holds` the approver grant, a token's and its user's both (delivery-ledger, decision 9);
+    `may_only_publish` a publishing token's scope (package-registry, design decision 7).
     """
 
     context: Context
     role: Role
     may_see_personal_data: bool = False
     may_decide_holds: bool = False
+    may_only_publish: bool = False
 
 
 class NotAllowedError(Exception):
@@ -97,6 +107,19 @@ class NotAllowedError(Exception):
         least = RIGHTS[self.action]
         article = "an" if least.value[0] in "aeiou" else "a"
         return f"only {article} {least} or above may {self.action}"
+
+
+class MayOnlyPublishError(NotAllowedError):
+    """The caller is a token that may only publish, and the action is not publishing."""
+
+    def __init__(self, action: Action) -> None:  # noqa: PLW0231  # its own message, not the role's
+        Exception.__init__(self, ONLY_PUBLISH)
+        self.action = action
+
+    @property
+    def needs(self) -> str:
+        """Why the action is refused, whatever the role: "the token may only publish"."""
+        return ONLY_PUBLISH
 
 
 class GrantMissingError(Exception):
@@ -122,12 +145,16 @@ def require_hold_approver(store: Store, caller: Caller) -> None:
 
 
 def require(store: Store, caller: Caller, action: Action) -> None:
-    """Refuses a caller whose role is below the least one `action` needs.
+    """Refuses a caller whose role is below the least one `action` needs, or that may only publish another action.
 
-    Raises `NotAllowedError` after writing a `refused` audit record against the tenant, in a
-    transaction of its own.
+    Raises `NotAllowedError`, or `MayOnlyPublishError` for a publishing token, after writing a
+    `refused` audit record against the tenant, in a transaction of its own.
     """
-    if caller.role.rank < RIGHTS[action].rank:
+    refused = None
+    if caller.may_only_publish and action is not Action.PUBLISH:
+        refused = MayOnlyPublishError(action)
+    elif caller.role.rank < RIGHTS[action].rank:
         refused = NotAllowedError(action)
+    if refused is not None:
         _refuse(store, caller, refused)
         raise refused
