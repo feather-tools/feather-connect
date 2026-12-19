@@ -4,7 +4,7 @@ The server commands reach an environment — one server with its own database, s
 production — from the command line on any machine: a developer's, CI's or an AI agent's. They
 never need the database's address and never sign in to the dashboard: they call the server's JSON
 API with an API token. Design: OpenSpec change `server-commands` (issue #57), decisions 1 to 6;
-ADR 0032.
+ADR 0032. Publishing: OpenSpec change `package-registry` (issue #65); ADR 0042.
 
 | Command | What it does | Least role |
 |---|---|---|
@@ -12,6 +12,7 @@ ADR 0032.
 | `fcon runs --env <name> [--flow <name>] [--limit N]` | The latest runs, newest first (20 unless told, 1 to 100), each with its failed tasks | viewer |
 | `fcon retry <task id> --env <name> [--reason <text>]` | Queues a failed task to run again, at the row version just read | operator |
 | `fcon check --env <name>` | The offline check (`docs/project-commands.md`), then what only the environment knows | developer |
+| `fcon publish <file> --env <name>` | Sends a package file (`fcon build`'s `dist/<package>-<version>.fcon`) to the environment's registry, which keeps it with every library its lock pins ([Publishing](#publishing-a-package-version)) | operator, or a publishing token |
 
 Every command takes `--json`.
 
@@ -21,7 +22,7 @@ An administrator makes tokens on the server's machine, as `fcon users` is run th
 database the server's settings name.
 
 ```
-fcon tokens add ci --user build-bot --role developer [--personal-data] [--expires-in-days 90]
+fcon tokens add ci --user build-bot --role developer [--personal-data] [--publish] [--expires-in-days 90]
 fcon tokens list
 fcon tokens revoke ci
 ```
@@ -43,6 +44,11 @@ fcon tokens revoke ci
   83) will.
 - It lasts 90 days unless told, at most 365. `revoke` stops it at once. Making and revoking are
   in the audit log; the token's actions are recorded as `token:<id>`.
+- `--publish` makes a token that may only publish package versions, for CI: every other route
+  refuses it, saying the token may only publish, so a leaked one can't change what runs or read
+  any data. It is an operator's or a developer's, for a user who is an operator or above; below
+  that it is refused, saying a token that may only publish needs an operator. `list` shows each
+  token's scope: `all` or `publish only`.
 - A token lives in one server's database, so it works only in that environment. Its name is 1 to
   64 of `a-z`, `0-9`, `.`, `_` and `-`, unique in the tenant, revoked or not.
 
@@ -83,6 +89,66 @@ token = "fcon_..."
   token; a call elsewhere uses the proxy your settings name (`HTTPS_PROXY`), through which https
   stays encrypted.
 
+## Publishing a package version
+
+```
+fcon build                                    # writes dist/shop-flows-1.3.fcon
+fcon publish dist/shop-flows-1.3.fcon --env staging
+```
+
+- The command first reads the file's manifest and lock as the server will: a file that is not a
+  package file, or whose name, version, summary or lock the registry would refuse, is refused
+  before a byte is sent, naming the check (`publish-file`, `publish-description`, `publish-lock`).
+- It computes the file's SHA-256, its checksum, then sends the file, read from disk as it goes,
+  in one request: `PUT /api/v1/packages/<package>/<version>`, the package and version from the
+  manifest, with its length and `X-Fcon-Checksum`. The server checks the length against its file
+  cap before reading, the checksum, the description, the flow library's version (the contract)
+  and the lock, and keeps every library the lock pins: from the file when it was built with
+  `--bundle`, else fetched from the environment's package indexes (`fcon registry indexes`),
+  each checked against the lock's hash.
+- It waits up to 15 minutes for the answer, as fetching the libraries can take minutes.
+- It answers what was kept, one line per library and where it came from: `fetched` from an
+  index, `bundled` in the file, or `kept` already by the registry:
+
+  ```
+  published shop-flows 1.3, checksum 4f1c...e2
+    tidy-dates 2.1 (fetched)
+  ```
+
+- The same file again answers `shop-flows 1.3 is already published, checksum 4f1c...e2`, exit
+  code 0. Another file under the same version is refused (`publish-version`): raise the version.
+  An upload cut off halfway can be sent again.
+- A refusal prints the server's problem and what to do, exit code 2: a viewer's token
+  (`not-allowed`, publishing needs an operator), the file cap (`publish-size`), the registry's
+  quota (`publish-quota`), the token's or user's publishes an hour (`publish-rate`), an index out
+  of reach (`publish-index`), or a check of the file.
+- Publishing needs no reason in a protected environment: a published version changes nothing
+  that runs. Every publish and refusal is in the audit log, with the token or user that sent it.
+
+## The registry's indexes and limits
+
+An administrator sets, on the server's machine as `fcon tokens` is run there, the package indexes
+a publish fetches libraries from and the registry's limits. Every change is in the audit log.
+
+```
+fcon registry indexes add https://packages.example.com/simple/ [--username ci-reader] [--password]
+fcon registry indexes list
+fcon registry indexes remove https://packages.example.com/simple/
+fcon registry limits [--file-mb 500] [--quota-gb 10] [--publishes-per-hour 20]
+```
+
+- An index is the address of its simple API (PEP 691, or PEP 503), over https (http only to this
+  machine), with no username, password, query or fragment in it. The indexes are asked in the
+  order they were added. With none listed, PyPI's, `https://pypi.org/simple/`, is asked; once
+  one is listed, only the listed ones are: list PyPI's too to keep it.
+- `--password` asks for the index's password on a terminal (twice), else reads one line of
+  stdin. It is sealed with `FCON_ENCRYPTION_KEY` (set it as the server has it) and never shown
+  again: `list` says only `set` or `not set`. To change a username or password, remove the
+  index and add it again.
+- `limits` with no option shows the limits; each option changes one, and the command shows them
+  all after. A file's size is in MB and the quota in GB (decimal), each a whole number from 1 to
+  1,000,000. The defaults: 500 MB a file, 10 GB in all, 20 publishes an hour per token or user.
+
 ## A protected environment
 
 A server started with `FCON_PROTECTED=on` needs a reason for every change made through the API:
@@ -110,7 +176,7 @@ answer. A package that cannot be imported, or whose name the catalog cannot take
 |---|---|
 | 0 | Fine |
 | 1 | `fcon check --env`: a finding is an error |
-| 2 | A problem a person fixes: a bad argument, no address or token, an address not https, the server out of reach or silent, the token not valid, a role too low, no reason in a protected environment, a task changed or not retryable |
+| 2 | A problem a person fixes: a bad argument, no address or token, an address not https, the server out of reach or silent, the token not valid, a role too low, no reason in a protected environment, a task changed or not retryable, a package file or publish refused |
 
 ## The JSON answer (schema 1)
 
@@ -126,19 +192,22 @@ its `where` `environment <name>`, and the `code` below or the server's own.
 | `runs` | `runs` | newest first: `id`, `flow`, `state`, `started_by`, `created_at`, `failed_tasks` (`id`, `kind`, `row_version`) |
 | `task` | `retry` | the task as it is now: `id`, `kind`, `state` (`queued`), `row_version`, `flow` |
 | `environment` | `check --env` | the name given to `--env`, beside the fields `fcon check` gives |
+| `package`, `version`, `checksum`, `already` | `publish` | the version kept, its file's SHA-256, and whether it was published already |
+| `libraries` | `publish` | each library kept for the version: `name`, `version`, `filename` (its wheel), `source` (`fetched`, `bundled` or `kept`) |
 
 The command line's own codes: `bad-environment-name`, `environments-in-project`, `no-address`,
 `no-token`, `bad-token`, `address-not-https`, `address-has-user`, `bad-toml`, `token-not-valid`,
-`redirect-refused`, `cannot-reach`, `no-answer`, `unexpected-answer`, and `usage` for a bad
-argument.
+`redirect-refused`, `cannot-reach`, `no-answer`, `unexpected-answer`, `file-unreadable` (no
+package file at the path given), `publish-file`, `publish-description` and `publish-lock` (a
+package file refused before it is sent, `where` its path), and `usage` for a bad argument.
 
 ## The API
 
 The commands call `/api/v1/` with `Authorization: Bearer <token>`; a program can too. Every
 route checks the token: a missing, unknown, revoked or expired one, or one whose user is disabled, gets the same 401, logged on
 the server with the request id, never the token. Requests work in the token's tenant. A body is
-one JSON object of at most 1 MB. A flow's name asked for is at most 300 characters; neither it
-nor a reason holds a control character.
+one JSON object of at most 1 MB, except a publish's, which is the package file. A flow's name
+asked for is at most 300 characters; neither it nor a reason holds a control character.
 
 | Route | Body | Answer |
 |---|---|---|
@@ -147,19 +216,27 @@ nor a reason holds a control character.
 | `GET /api/v1/tasks/<id>` | | the task |
 | `POST /api/v1/tasks/<id>/retry` | `{"row_version": N, "reason": "..."}` | the task, queued |
 | `POST /api/v1/check` | `{"catalog": {...}, "settings": {"<full name>": ["<setting>", ...]}}` | `{"findings": [...]}` |
+| `PUT /api/v1/packages/<package>/<version>` | the package file, with `Content-Length` and `X-Fcon-Checksum` (its SHA-256, 64 lower-case hex digits) | the `publish` fields above |
 
 A refusal is `{"error": {"code", "message", "fix"}}`:
 
 | Status | Code | When |
 |---|---|---|
+| 400 | `upload-cut-off` | the publish's body ended before its length: publish again |
 | 401 | `token-not-valid` | no live token |
-| 403 | `not-allowed` | the token's role is below the action's (the refusal is audited) |
+| 403 | `not-allowed` | the token's role is below the action's (the refusal is audited), or a token that may only publish asked for anything else |
 | 404 | `not-found` | no task of the tenant has the id |
 | 409 | `changed-by-someone-else` | the task is no longer at the row version sent |
 | 409 | `not-retryable` | only a failed deliver task, or a failed seal task of a day's run still open, is retried; a failed run is started again |
-| 413 | `body-too-large` | the body is over 1 MB |
+| 409 | `publish-version` | the version is published already with another checksum |
+| 411 | `length-required` | a publish without `Content-Length` |
+| 413 | `body-too-large` | a JSON body is over 1 MB |
+| 413 | `publish-size`, `publish-quota` | the file is over the file cap, or the registry's quota is used up |
 | 422 | `needs-a-reason` | a change in a protected environment without a reason |
 | 422 | `bad-request` | a parameter or body not of the form above |
+| 422 | `publish-checksum`, `publish-description`, `publish-contract`, `publish-lock`, `publish-file` | the publish's check of that name refused the file |
+| 429 | `publish-rate` | the token or user has published as many versions in the last hour as it may |
+| 502 | `publish-index` | a package index could not be reached for a library |
 | 503 | `database-unavailable` | the server cannot reach its database |
 
 There are no API description pages, no CORS headers and no cookies; a change sent from another
