@@ -278,7 +278,7 @@ The change that closes an issue updates the Issues and Status of its requirement
 | R7.19 | A delivery shows each attempt, and what the destination answered for each record, with secrets removed. | M1 | #36 | Partial: attempts and answers per record kept with secrets removed, shown by `fcon data follow` (#36); no page issue |
 | R7.20 | A flow found running on two versions of the code at once is flagged. | M2 | — | None |
 | R7.21 | A run's whole log on one page: every task's lines in the order they were written, each naming its task, partition and route and linking to that task's own log. It can be narrowed to warnings and errors, and is paged. | M1 | #86 | Done |
-| R7.22 | Pages that work on a narrow screen, such as a phone's. Operators use the dashboard on laptops and desktops, so it is built for those first (owner, 21-Nov-2026). | MX | — | None |
+| R7.22 | Pages that work on a narrow screen, such as a phone's. Operators use the dashboard on laptops, desktops and larger monitors, so it is built and checked at 1280 px and wider, with no work for narrow widths until this is brought forward (owner, 21-Nov-2026 and 19-Dec-2026). | MX | — | None |
 | R7.23 | Record counts for each flow, dataset and route over a chosen period (today, the last 24 hours, a given day): records received, of which new, changed, deleted and unchanged (not sent again); and per route, delivered, already current at the destination, set aside, waiting for approval or a parent, and failed. The overview shows the totals and the flow page splits them by route, from the product's own records. | M1 | #35, #36 | Partial: read counts and per-delivery outcome counts stored (#35, #36); no counts over a period or overview |
 
 ### Area 8 — Dashboard: acting
