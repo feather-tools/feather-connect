@@ -9,6 +9,6 @@ def test_an_operators_menu_is_grouped_under_monitor_and_configure() -> None:
     groups = shell(operator, current=RUNS_PATH, heading="Runs", path=RUNS_PATH).groups
 
     assert [(group.heading, [item.text for item in group.items]) for group in groups] == [
-        ("Monitor", ["Overview", "Runs"]),
+        ("Monitor", ["Overview", "Runs", "Deliveries"]),
         ("Configure", ["Connections"]),
     ]
