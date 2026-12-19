@@ -2,7 +2,7 @@
 
 A check with an error builds nothing. Otherwise `uv build --wheel` builds the wheel from the
 project's `pyproject.toml`; `uv lock` and `uv export --format pylock.toml` pin every library the
-package uses, and the flow library's `fcon_sdk.package_file` reads that lock (each library needs
+package uses but the product's own (`PRODUCT_PACKAGES` and what only they need), and the flow library's `fcon_sdk.package_file` reads that lock (each library needs
 a Linux wheel for both processor families) and writes `dist/<package>-<version>.fcon`, the file
 `fcon publish` sends; with `--bundle` it carries the libraries' wheels too (`bundle`). The catalog file `dist/<package>-<version>.catalog.json` is still written,
 for `fcon catalog record`. Everything is made in a scratch folder and moved into `dist/` only when
@@ -29,7 +29,18 @@ from fcon_sdk.package_file import LOCK, SUFFIX, Manifest, PackageFileError, pars
 type Runner = Callable[..., subprocess.CompletedProcess[str]]
 
 LAST_LINES = 5  # of uv's output, when the build fails
-EXPORT = ("export", "--format", "pylock.toml", "--no-dev", "--no-emit-project", "--frozen")
+# The product's own packages, and the libraries only they need, are pruned: a worker's host runs on the
+# product's Python, which has them, so a publish neither fetches nor carries them (pyarrow alone is ~85 MB).
+PRODUCT_PACKAGES = ("fcon-sdk", "fcon-cli")
+EXPORT = (
+    "export",
+    "--format",
+    "pylock.toml",
+    "--no-dev",
+    "--no-emit-project",
+    "--frozen",
+    *(option for package in PRODUCT_PACKAGES for option in ("--prune", package)),
+)
 
 
 class _NotBuilt(Exception):
