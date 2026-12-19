@@ -39,9 +39,15 @@ with a `TaskLogLines` keeper and a `Redactor` holding the task's secret; `record
 read's records as the product's block format, in a version the read wrote; `live-worker`
 starts a worker and beats; `waiting-reads` adds a run with queued reads; `other-tenant-run`
 adds a tenant of its own and a run there.
+
+For the package-registry scenarios: `fill-registry` adds a stored file, complete, of as many bytes
+as the tenant's quota still allows, through the store's helper (a file only counted, no chunk
+written), so the registry holds as much as its quota allows; `sweep-uploads` runs the sweeper's
+job that removes uploads left incomplete for a day (`remove_incomplete_uploads`) once.
 """
 
 import faulthandler
+import hashlib
 import json
 import sys
 from dataclasses import dataclass
@@ -58,6 +64,7 @@ from fcon_server.data.partitions import ensure_partition, parse_scheme
 from fcon_server.engine.attempts import LastingError, PassingError, fail, finish, retry
 from fcon_server.engine.claims import claim
 from fcon_server.engine.runs import NewRun, add_run, start_run
+from fcon_server.engine.sweeper import remove_incomplete_uploads
 from fcon_server.engine.settings import default_settings
 from fcon_server.engine.tasks import NewTask, add_task
 from fcon_server.store.clock import SystemClock
@@ -65,6 +72,7 @@ from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
 from fcon_server.store.pool import OneConnectionEach
 from fcon_server.hosting.session import PackageLog
+from fcon_server.registry.limits import lock_and_measure
 from fcon_server.store.tables import (
     CATALOG_DEFINITION,
     CATALOG_ENTRY,
@@ -72,6 +80,7 @@ from fcon_server.store.tables import (
     OPERATOR_SETTING,
     PACKAGE_VERSION,
     PARTITION,
+    STORED_FILE,
     TENANT,
     VERSION,
 )
@@ -479,6 +488,23 @@ def other_tenant_run(store, context, asked):
     return flow_run(store, other, asked)
 
 
+def fill_registry(store, context, asked):
+    """A stored file, complete, of as many bytes as the quota still allows: the registry is then full."""
+    with store.transaction(context) as tx:
+        limits, stored = lock_and_measure(tx)
+        size = limits.quota_bytes - stored
+        if size > 0:
+            filler = hashlib.sha256(("a file filling the registry, %s" % uuid4()).encode()).hexdigest()
+            tx.insert(STORED_FILE, {"sha256": filler, "size": size, "is_complete": True})
+    return {"quota_bytes": limits.quota_bytes, "added_bytes": max(size, 0)}
+
+
+def sweep_uploads(store, context, asked):
+    """The sweeper's job removing uploads left incomplete for a day, run once."""
+    remove_incomplete_uploads(store, context)
+    return {}
+
+
 WORK = {
     "queue-read": queue_read,
     "queue-run": queue_run,
@@ -498,6 +524,8 @@ WORK = {
     "live-worker": live_worker,
     "waiting-reads": waiting_reads,
     "other-tenant-run": other_tenant_run,
+    "fill-registry": fill_registry,
+    "sweep-uploads": sweep_uploads,
 }
 
 

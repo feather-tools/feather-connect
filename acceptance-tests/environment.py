@@ -29,6 +29,7 @@ from pages.form_expired_page import FormExpiredPage
 from pages.monitor import Monitor
 from pages.not_found_page import NotFoundPage
 from pages.overview_page import OverviewPage
+from pages.package_publishing import PackagePublishing
 from pages.own_product import OwnProduct
 from pages.run_actions import RunActions
 from pages.run_monitoring import RunMonitoring
@@ -71,6 +72,7 @@ SCREEN_FEATURES = (
     "Connections",
     "Events and Readiness",
     "Connector Packages",
+    "Package Registry",
 )
 
 
@@ -129,6 +131,8 @@ def before_scenario(context, scenario):
     context.workers = Workers(context.world, context.catalog)
     context.run_monitoring = RunMonitoring(context.world, context.user_commands)
     context.server_commands = ServerCommands(context.world, context.catalog, context.project_commands, context.user_commands)
+    context.package_publishing = PackagePublishing(context.world, context.project_commands, context.server_commands,
+                                                   context.audit_log, context.server_log)  # fmt: skip
     context.scheduling = Scheduling(context.world, context.catalog, context.workers, context.server_commands)
     context.store_table = StoreTable(context.world, context.catalog, context.workers, context.scheduling)
     # The deliveries project, which the events-and-readiness scenarios extend (pages/events_project.py).
@@ -197,6 +201,9 @@ def after_scenario(context, scenario):
     connector_project = getattr(context, "connector_project", None)
     if connector_project is not None:
         connector_project.close()  # the scenario's connector packages, flow package and till
+    package_publishing = getattr(context, "package_publishing", None)
+    if package_publishing is not None:
+        package_publishing.close()  # the team's own package index stops, the copies of package files go
     project_commands = getattr(context, "project_commands", None)
     if project_commands is not None:
         project_commands.close()  # the scenario's project folder
