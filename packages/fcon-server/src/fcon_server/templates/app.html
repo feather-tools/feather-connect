@@ -18,7 +18,7 @@
 <nav class="sidebar" aria-label="Main">
 <ul>
 {% for item in shell.menu %}
-<li><a href="{{ item.href }}"{% if item.is_current %} aria-current="page"{% endif %}>{{ item.text }}</a></li>
+<li>{% if item.href %}<a href="{{ item.href }}"{% if item.is_current %} aria-current="page"{% endif %}>{{ item.text }}</a>{% else %}<span>{{ item.text }}</span>{% endif %}</li>
 {% endfor %}
 </ul>
 </nav>

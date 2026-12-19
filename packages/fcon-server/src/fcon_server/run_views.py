@@ -25,8 +25,14 @@ PRODUCT = "Feather Connect"
 OVERVIEW_PATH = "/"
 RUNS_PATH = "/runs"
 CONNECTIONS_PATH = "/connections"
-# The sidebar's items, in order: the one plain menu every role sees until #108 narrows it by role.
-MENU = (("Overview", OVERVIEW_PATH), ("Runs", RUNS_PATH), ("Connections", CONNECTIONS_PATH))
+# The sidebar's items, in order, each with its address; an item not built yet has none (#114).
+MENU = (
+    ("Overview", OVERVIEW_PATH),
+    ("Runs", RUNS_PATH),
+    ("Connections", CONNECTIONS_PATH),
+    ("Flows", ""),
+    ("Users", ""),
+)
 STYLESHEET_PATH = "/static/fcon.css"
 SIGN_OUT_PATH = "/sign-out"
 WHO_SEPARATOR = " · "
@@ -57,7 +63,7 @@ class Link:
 
 @dataclass(frozen=True)
 class MenuItem:
-    """An item of the sidebar, and whether it is the page shown."""
+    """An item of the sidebar, its address (empty for an item not built yet), and whether it is the page shown."""
 
     text: str
     href: str
