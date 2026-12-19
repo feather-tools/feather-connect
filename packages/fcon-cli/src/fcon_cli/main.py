@@ -1,10 +1,10 @@
 """The `fcon` command.
 
-The operator commands (`server`, `db`, `users`, `tokens`, `catalog`, `settings`, `connections`, `connectors`, `data`,
-`worker`, `workers`) say every problem they stop for through the error helper (fcon_cli.problems) on stderr, with exit code 2;
-a connection's test that failed ends with 1. The project commands (`new`, `check`, `run`,
-`test`, `build`, fcon_cli.project) and the server commands (`status`, `runs`, `retry`, fcon_cli.server_commands) print
-a report, as text or `--json`, and end with 0, 1 or 2.
+The operator commands (`server`, `db`, `users`, `tokens`, `registry`, `catalog`, `settings`, `connections`,
+`connectors`, `data`, `worker`, `workers`) say every problem they stop for through the error helper (fcon_cli.problems)
+on stderr, with exit code 2; a connection's test that failed ends with 1. The project commands (`new`, `check`, `run`,
+`test`, `build`, fcon_cli.project) and the server commands (`status`, `runs`, `retry`, `holds`, `publish`,
+fcon_cli.server_commands) print a report, as text or `--json`, and end with 0, 1 or 2.
 """
 
 import argparse
