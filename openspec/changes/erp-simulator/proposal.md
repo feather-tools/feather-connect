@@ -15,7 +15,7 @@ What people get:
   prices through a read iFlow (CPI's name for one integration flow) and changes them through a
   write iFlow, in the shape SAP's standard released APIs answer, so a connector written for the
   real system needs no change.
-- **Products and prices to work with**: five products, each with a price in euros, one of them
+- **Products and prices to work with**: five products, each with a price in rupees, one of them
   valid from a future date; changed by hand on the control page or at a set interval in automatic
   mode, which makes prices valid from today or up to 30 days ahead.
 - **Changes since a time**, paged, as a feed reads them.

@@ -64,7 +64,7 @@ PLAIN_TEXT = "text/plain"
 PRODUCT, DESCRIPTION = "Product", "ProductDescription"
 RECORD, MATERIAL, AMOUNT, CURRENCY = "ConditionRecord", "Material", "ConditionRateValue", "ConditionCurrency"
 VALID_FROM, VALID_TO = "ConditionValidityStartDate", "ConditionValidityEndDate"
-EUROS = "EUR"
+RUPEES = "INR"
 # A sales order and a material document, as posted and as read (design decision 10).
 SALES_ORDER, ORDER_ITEM, ORDERED_AS = "SalesOrder", "SalesOrderItem", "PurchaseOrderByCustomer"
 ORDER_ITEMS, ORDERED_QUANTITY, ORDERED_UNIT = "to_Item", "RequestedQuantity", "RequestedQuantityUnit"

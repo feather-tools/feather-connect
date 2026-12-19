@@ -71,7 +71,7 @@ def test_a_price_changed_is_pushed_to_the_hub(pushing: SystemState, hub: FakeHub
         "condition_record": "0000001001",
         "material": "FG-1001",
         "amount": "359.00",
-        "currency": "EUR",
+        "currency": "INR",
         "valid_from": "2026-01-01",
         "valid_to": "2029-12-31",
         "changed_at": START.isoformat(),

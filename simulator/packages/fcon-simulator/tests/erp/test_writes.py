@@ -213,7 +213,7 @@ def test_a_change_without_a_sign_in_is_refused_before_the_token(client: TestClie
         ({"Price": "1.00"}, "Prices have no field 'Price' to change."),
         ({"ConditionRecord": "0000002000"}, "The Condition record of an entity cannot change."),
         ({"ConditionRateValue": "cheap"}, "Amount must be a number, not 'cheap'."),
-        ({"ConditionCurrency": "euro"}, "ConditionCurrency must be a currency code of three capital letters, such as EUR."),
+        ({"ConditionCurrency": "rupee"}, "ConditionCurrency must be a currency code of three capital letters, such as INR."),
         ({"ConditionValidityStartDate": "tomorrow"}, "Valid from must be a date such as 2027-01-31, not 'tomorrow'."),
         ([1], "The body must be a JSON object."),
     ],

@@ -27,7 +27,7 @@ from pages.erp_program import (
     CSRF_REQUIRED,
     CURRENCY,
     DESCRIPTION,
-    EUROS,
+    RUPEES,
     FORBIDDEN,
     DOCUMENT_ITEM,
     DOCUMENT_ITEMS,
@@ -128,7 +128,7 @@ def step_running_with_erp_pushing(context):
 # -- a test, through the control API ----------------------------------------------
 
 
-@given("a test has changed the {name}'s price from {old:Amount} to {new:Amount} euros after a time it noted")
+@given("a test has changed the {name}'s price from {old:Amount} to {new:Amount} rupees after a time it noted")
 def step_test_has_changed_after_noted_time(context, name, old, new):
     _start(context)
     record = context.erp_api.price_record_of(context.erp_api.product_named(name), old)
@@ -141,13 +141,13 @@ def step_test_has_changed_after_noted_time(context, name, old, new):
     context.erp_api.change_price(record, new)
 
 
-@when("a test changes the {name}'s price from {old:Amount} to {new:Amount} euros")
+@when("a test changes the {name}'s price from {old:Amount} to {new:Amount} rupees")
 def step_test_changes_price(context, name, old, new):
     record = context.erp_api.price_record_of(context.erp_api.product_named(name), old)
     context.erp_api.change_price(record, new)
 
 
-@given("a test has since changed that price to {amount:Amount} euros")
+@given("a test has since changed that price to {amount:Amount} rupees")
 def step_test_has_since_changed(context, amount):
     context.erp_api.change_price(context.erp_program.price.record, amount)
 
@@ -223,7 +223,7 @@ def _price_today(context, product):
 
 
 @given(
-    "a program has signed in, fetched a security token and read {product:Product}'s price of {amount:Amount} euros "
+    "a program has signed in, fetched a security token and read {product:Product}'s price of {amount:Amount} rupees "
     "with its version"
 )
 def step_program_has_token_and_version(context, product, amount):
@@ -235,7 +235,7 @@ def step_program_has_token_and_version(context, product, amount):
     assert program.security_token, "the program could not fetch a security token: %r" % answer
 
 
-@given("a program has signed in and read {product:Product}'s price of {amount:Amount} euros with its version")
+@given("a program has signed in and read {product:Product}'s price of {amount:Amount} rupees with its version")
 def step_program_has_version(context, product, amount):
     _start(context)
     context.erp_program.sign_in()
@@ -243,14 +243,14 @@ def step_program_has_version(context, product, amount):
 
 
 @when(
-    "the program changes that price to {amount:Amount} euros through the write iFlow, sending the token and the version"
+    "the program changes that price to {amount:Amount} rupees through the write iFlow, sending the token and the version"
 )
 def step_program_changes_price(context, amount):
     context.erp_program.change_price(amount)
 
 
 @when(
-    "the program changes that price to {amount:Amount} euros through the write iFlow, "
+    "the program changes that price to {amount:Amount} rupees through the write iFlow, "
     "sending the version but no security token"
 )
 def step_program_changes_price_without_token(context, amount):
@@ -277,7 +277,7 @@ def step_gets_products(context, count, product, name):
     assert found, "expected %s %r among the products, the program got %r" % (product, name, answer)
 
 
-@then("it gets {product:Product}'s price of {amount:Amount} euros, valid from {day:d} {month} {year:d} with no end")
+@then("it gets {product:Product}'s price of {amount:Amount} rupees, valid from {day:d} {month} {year:d} with no end")
 def step_gets_price_valid_from(context, product, amount, day, month, year):
     answer = context.erp_program.last
     assert answer.status == OK, "the prices could not be read: %r" % answer
@@ -285,10 +285,10 @@ def step_gets_price_valid_from(context, product, amount, day, month, year):
     found = [
         price for price in answer.results()
         if price.get(MATERIAL) == product and amount_of(price.get(AMOUNT)) == Decimal(amount)
-        and price.get(CURRENCY) == EUROS
+        and price.get(CURRENCY) == RUPEES
         and odata_date(price.get(VALID_FROM)) == starts and odata_date(price.get(VALID_TO)) == NO_END
     ]  # fmt: skip
-    assert found, "expected %s's price of %s euros from %s with no end, the program got %r" % (
+    assert found, "expected %s's price of %s rupees from %s with no end, the program got %r" % (
         product,
         amount,
         starts,
@@ -314,7 +314,7 @@ def step_new_prices_start_within(context, count, days):
     )
 
 
-@then("it gets one price, {product:Product}'s at {amount:Amount} euros")
+@then("it gets one price, {product:Product}'s at {amount:Amount} rupees")
 def step_gets_one_price(context, product, amount):
     answer = context.erp_program.last
     assert answer.status == OK, "the prices changed could not be read: %r" % answer
@@ -322,18 +322,18 @@ def step_gets_one_price(context, product, amount):
     assert len(prices) == 1, "expected one price, the program got %d: %r" % (len(prices), answer)
     price = prices[0]
     assert price.get(MATERIAL) == product and amount_of(price.get(AMOUNT)) == Decimal(amount), (
-        "expected %s's price at %s euros, the program got %r" % (product, amount, price)
+        "expected %s's price at %s rupees, the program got %r" % (product, amount, price)
     )
 
 
-@then("a program reading that price again gets {amount:Amount} euros")
+@then("a program reading that price again gets {amount:Amount} rupees")
 def step_reads_that_price_again(context, amount):
     record = context.erp_program.price.record
     answer = _program_signed_in(context).read_price(record)
     entity = answer.entity() if answer.status == OK else None
     assert entity is not None, "the price %s could not be read again: %r" % (record, answer)
-    assert amount_of(entity.get(AMOUNT)) == Decimal(amount) and entity.get(CURRENCY) == EUROS, (
-        "expected the price %s at %s euros, the program got %r" % (record, amount, answer)
+    assert amount_of(entity.get(AMOUNT)) == Decimal(amount) and entity.get(CURRENCY) == RUPEES, (
+        "expected the price %s at %s rupees, the program got %r" % (record, amount, answer)
     )
 
 
@@ -391,7 +391,7 @@ def _assert_refused_by_cpi(answer):
 
 
 @then(
-    "within {seconds:d} seconds the receiver gets a price change for {product:Product} at {amount:Amount} euros, "
+    "within {seconds:d} seconds the receiver gets a price change for {product:Product} at {amount:Amount} rupees, "
     "marked as coming from ERP 1"
 )
 def step_receiver_gets_price_change(context, seconds, product, amount):
@@ -414,7 +414,7 @@ def step_receiver_gets_price_change(context, seconds, product, amount):
         ERP_SOURCE,
         push,
     )
-    assert (push.json() or {}).get("currency") == EUROS, "expected the amount in euros, the push was %r" % push
+    assert (push.json() or {}).get("currency") == RUPEES, "expected the amount in rupees, the push was %r" % push
     context.erp_pushed_record = push.json().get("condition_record")
 
 

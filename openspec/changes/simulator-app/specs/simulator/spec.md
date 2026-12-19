@@ -10,7 +10,7 @@ simulated system: its mode, its failure scenarios (ways it misbehaves on purpose
 refusing calls or saying too many calls were made), what it holds, what it was sent, the calls
 it answered and the calls a program can make to it. Its scenarios use ERP 1, a simulated ERP
 that serves products and their prices; one of its products is the Coffee grinder, FG-1002,
-priced at 129.00 euros.
+priced at 129.00 rupees.
 Covers R9.3, R13.4 and R13.9 (for the simulator), R13.21 (the app) and UC-14.
 
 ## ADDED Requirements

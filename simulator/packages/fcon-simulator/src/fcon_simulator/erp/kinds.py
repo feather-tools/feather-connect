@@ -36,7 +36,7 @@ def make_product(rng: random.Random, _number: int, making: Making) -> dict[str, 
 
 
 def make_price(rng: random.Random, _number: int, making: Making) -> dict[str, object]:
-    """A new price in euros for a product held, valid from today or up to MAX_DAYS_AHEAD days ahead, with no end.
+    """A new price in rupees for a product held, valid from today or up to MAX_DAYS_AHEAD days ahead, with no end.
 
     Refused while no product is held: a price is always a product's.
     """
@@ -49,7 +49,7 @@ def make_price(rng: random.Random, _number: int, making: Making) -> dict[str, ob
         "Material": rng.choice(products),
         "ConditionType": "PPR0",
         "ConditionRateValue": f"{rng.randint(500, 99_900) / 100:.2f}",
-        "ConditionCurrency": "EUR",
+        "ConditionCurrency": "INR",
         "ConditionValidityStartDate": starts.isoformat(),
         "ConditionValidityEndDate": NO_END,
     }

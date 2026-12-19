@@ -37,7 +37,7 @@ def test_the_espresso_machine_costs_349_until_2030_and_369_from_then(state: Syst
             "Material": "FG-1001",
             "ConditionType": "PPR0",
             "ConditionRateValue": "349.00",
-            "ConditionCurrency": "EUR",
+            "ConditionCurrency": "INR",
             "ConditionValidityStartDate": "2026-01-01",
             "ConditionValidityEndDate": "2029-12-31",
         },
@@ -46,18 +46,18 @@ def test_the_espresso_machine_costs_349_until_2030_and_369_from_then(state: Syst
             "Material": "FG-1001",
             "ConditionType": "PPR0",
             "ConditionRateValue": "369.00",
-            "ConditionCurrency": "EUR",
+            "ConditionCurrency": "INR",
             "ConditionValidityStartDate": "2030-01-01",
             "ConditionValidityEndDate": "9999-12-31",
         },
     ]
 
 
-def test_every_product_has_a_price_in_euros(state: SystemState):
+def test_every_product_has_a_price_in_rupees(state: SystemState):
     prices = state.entries("prices")
 
     assert {price["Material"] for price in prices} == set(state.keys("products"))
-    assert {price["ConditionCurrency"] for price in prices} == {"EUR"}
+    assert {price["ConditionCurrency"] for price in prices} == {"INR"}
 
 
 def test_automatic_mode_adds_products_numbered_after_those_held(state: SystemState):

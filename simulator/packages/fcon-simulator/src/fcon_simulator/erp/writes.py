@@ -114,7 +114,7 @@ async def _changes(request: Request, kind: EntryKind) -> dict[str, object]:
 def plain_value(name: str, field_kind: str, value: object) -> object:
     """A value as the kit's fields take it: a /Date(ms)/ date as an ISO day (400 outside the calendar); a currency checked."""
     if name in CURRENCY_FIELDS and not (isinstance(value, str) and CURRENCY.fullmatch(value)):
-        raise ODataError(400, f"{name} must be a currency code of three capital letters, such as EUR.")
+        raise ODataError(400, f"{name} must be a currency code of three capital letters, such as INR.")
     found = ODATA_DATE.fullmatch(value) if field_kind == "date" and isinstance(value, str) else None
     if found is None:
         return value

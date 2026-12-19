@@ -105,7 +105,7 @@ whatever the request asks; `$format=json` is accepted.
 
 The starting set is five products of type `FERT`, base unit `PC`, group `COFFEE`: FG-1001
 "Espresso machine", FG-1002 "Coffee grinder", FG-1003 "Milk frother", FG-1004 "Water filter",
-FG-1005 "Descaling kit"; and six prices in EUR, with condition records `0000001001` to
+FG-1005 "Descaling kit"; and six prices in INR, with condition records `0000001001` to
 `0000001006`: one for each product (349.00, 129.00, 59.00, 19.90, 12.50), valid from 1 January
 2026, and FG-1001's second, 369.00 (`0000001006`), valid from 1 January 2030 with no end. FG-1001's
 first price ends on 31 December 2029, as SAP closes a validity when a later one starts; the

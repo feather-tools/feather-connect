@@ -11,8 +11,8 @@ today or later, to a date or with no end. Before a change, a program fetches a s
 meanwhile by someone else is never overwritten. When a price is added or changed, the simulated
 system pushes the change to the hub as a webhook, a call it makes to the hub's address. Every call
 the hub makes carries a source header (X-Fcon-Source) that names the flow making it, and the call
-log shows it. ERP 1 starts with five products, each with a price in euros, among them
-FG-1001 "Espresso machine" at 349.00 euros, and at 369.00 euros from 1 January 2030.
+log shows it. ERP 1 starts with five products, each with a price in rupees, among them
+FG-1001 "Espresso machine" at 349.00 rupees, and at 369.00 rupees from 1 January 2030.
 A program can also post what happened elsewhere, such as a shop's sales, through the write iFlow:
 a sales order, with the products sold and their quantities, and a goods movement (a material
 document), such as products taken out of a storage location when they are sold. ERP 1 gives each
@@ -44,12 +44,12 @@ When a program signs in and reads the products through the read iFlow
 Then it gets 5 products, among them FG-1001 "Espresso machine"
 ```
 
-#### Scenario: The Espresso machine costs 369.00 euros from 2030
+#### Scenario: The Espresso machine costs 369.00 rupees from 2030
 
 ```gherkin
 Given the simulator is running with ERP 1
 When a program signs in and reads the prices through the read iFlow
-Then it gets FG-1001's price of 369.00 euros, valid from 1 January 2030 with no end
+Then it gets FG-1001's price of 369.00 rupees, valid from 1 January 2030 with no end
 ```
 
 ### Requirement: Automatic mode's prices start within 30 days
@@ -69,58 +69,58 @@ The system SHALL serve only the products or prices changed after a time a progra
 #### Scenario: Only the Espresso machine's new price is read
 
 ```gherkin
-Given a test has changed the Espresso machine's price from 349.00 to 359.00 euros after a time it noted
+Given a test has changed the Espresso machine's price from 349.00 to 359.00 rupees after a time it noted
 When a program signs in and reads the prices changed since that time through the read iFlow
-Then it gets one price, FG-1001's at 359.00 euros
+Then it gets one price, FG-1001's at 359.00 rupees
 ```
 
 ### Requirement: A price changed through the write iFlow
 The system SHALL change a price that a program sends through the write iFlow with the security token it fetched and the version of the price it read.
 
-#### Scenario: The Espresso machine reads 359.00 euros
+#### Scenario: The Espresso machine reads 359.00 rupees
 
 ```gherkin
-Given a program has signed in, fetched a security token and read FG-1001's price of 349.00 euros with its version
-When the program changes that price to 359.00 euros through the write iFlow, sending the token and the version
-Then a program reading that price again gets 359.00 euros
+Given a program has signed in, fetched a security token and read FG-1001's price of 349.00 rupees with its version
+When the program changes that price to 359.00 rupees through the write iFlow, sending the token and the version
+Then a program reading that price again gets 359.00 rupees
 ```
 
 ### Requirement: Refused without a security token
 The system SHALL refuse a change sent without the security token of the program's sign-in, and leave the price as it was.
 
-#### Scenario: Without a security token the Espresso machine stays at 349.00 euros
+#### Scenario: Without a security token the Espresso machine stays at 349.00 rupees
 
 ```gherkin
-Given a program has signed in and read FG-1001's price of 349.00 euros with its version
-When the program changes that price to 359.00 euros through the write iFlow, sending the version but no security token
+Given a program has signed in and read FG-1001's price of 349.00 rupees with its version
+When the program changes that price to 359.00 rupees through the write iFlow, sending the version but no security token
 Then it is told the security token is missing or wrong
-And a program reading that price again gets 349.00 euros
+And a program reading that price again gets 349.00 rupees
 ```
 
 ### Requirement: Refused with an out-of-date version
 The system SHALL refuse a change sent with the version of a price that has changed since it was read, and leave the price as the change made meanwhile left it.
 
-#### Scenario: A change made meanwhile keeps the Espresso machine at 355.00 euros
+#### Scenario: A change made meanwhile keeps the Espresso machine at 355.00 rupees
 
 ```gherkin
-Given a program has signed in, fetched a security token and read FG-1001's price of 349.00 euros with its version
-And a test has since changed that price to 355.00 euros
-When the program changes that price to 359.00 euros through the write iFlow, sending the token and the version
+Given a program has signed in, fetched a security token and read FG-1001's price of 349.00 rupees with its version
+And a test has since changed that price to 355.00 rupees
+When the program changes that price to 359.00 rupees through the write iFlow, sending the token and the version
 Then it is told the price has changed since it was read
-And a program reading that price again gets 355.00 euros
+And a program reading that price again gets 355.00 rupees
 ```
 
 ### Requirement: ERP 1's own failure scenarios
 The system SHALL, while one of its own failure scenarios is on, answer as the ERP and CPI do: a security token that has expired is refused, a security token cannot be fetched, or the iFlow's allow-list refuses every call.
 
-#### Scenario: With an expired security token the Espresso machine stays at 349.00 euros
+#### Scenario: With an expired security token the Espresso machine stays at 349.00 rupees
 
 ```gherkin
-Given a program has signed in, fetched a security token and read FG-1001's price of 349.00 euros with its version
+Given a program has signed in, fetched a security token and read FG-1001's price of 349.00 rupees with its version
 And a test has switched on the security token expiring, for ERP 1
-When the program changes that price to 359.00 euros through the write iFlow, sending the token and the version
+When the program changes that price to 359.00 rupees through the write iFlow, sending the token and the version
 Then it is told the security token is missing or wrong
-And a program reading that price again gets 349.00 euros
+And a program reading that price again gets 349.00 rupees
 ```
 
 #### Scenario: No security token to change the Espresso machine while its fetch fails
@@ -157,8 +157,8 @@ The system SHALL push each price added or changed to the hub's address as a webh
 
 ```gherkin
 Given the simulator is running with ERP 1, set to push price changes to a test's receiver
-When a test changes the Espresso machine's price from 349.00 to 359.00 euros
-Then within 5 seconds the receiver gets a price change for FG-1001 at 359.00 euros, marked as coming from ERP 1
+When a test changes the Espresso machine's price from 349.00 to 359.00 rupees
+Then within 5 seconds the receiver gets a price change for FG-1001 at 359.00 rupees, marked as coming from ERP 1
 And a test reading the events ERP 1 sent gets that price change, with the receiver's answer
 And the control page shows that price change among the events ERP 1 sent, with the receiver's answer
 ```
