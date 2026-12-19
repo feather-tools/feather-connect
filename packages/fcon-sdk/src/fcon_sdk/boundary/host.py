@@ -16,7 +16,12 @@ an `end` frame saying how (decision 7), or a `crash` frame when it runs out of m
 
 A `test` task runs a dataset's source's or a route's destination's `test` with the connection's
 values, and ends `ok`, `failed` with the reason masked, or `no_test` for a connector without one
-(connection-secrets decision 6).
+(connection-secrets decision 6). A `check` task runs a connector package's self-check
+(`self_check.py`) with both sides' values, and ends `ok` or `failed` with its lines.
+
+A connector bound from a connector package's stream or operation is refused before its first
+call when its task was given no value of its side: "read not configured" or "write not
+configured" (`fcon_sdk.kit.sides`; connector-packages, design decision 4).
 """
 
 import os
@@ -34,6 +39,7 @@ from fcon_sdk.boundary.endings import ended
 from fcon_sdk.boundary.event_reads import EventRecord, events_of, read_events, read_fetched
 from fcon_sdk.boundary.frames import BLOCK_CAP, Frame, ProtocolError, read_frame
 from fcon_sdk.boundary.secrets import Redactor
+from fcon_sdk.boundary.self_check import CheckTask, run_check
 from fcon_sdk.changes import (
     Block,
     BlockKind,
@@ -50,6 +56,7 @@ from fcon_sdk.core.route_pieces import RouteShaping, shaped_block, skipped_keys
 from fcon_sdk.core.sending import outcomes_of
 from fcon_sdk.declarations import Dataset, Route
 from fcon_sdk.errors import FlowCodeError
+from fcon_sdk.kit.sides import check_side
 from fcon_sdk.reading import import_declarations
 from fcon_sdk.settings import Settings
 from fcon_sdk.values import JsonValue, Partition, Position
@@ -253,8 +260,14 @@ def _dataset(task: ReadTask) -> Dataset:
     return found
 
 
-def _settings(task: ReadTask | DeliverTask | TestTask, settings_class: type[Settings] | None) -> Settings | None:
-    """A connector's settings in force for this task: the claim's values and the handed-over secrets."""
+def _settings(task: ReadTask | DeliverTask | TestTask, connector: Source | Destination) -> Settings | None:
+    """A connector's settings in force for this task: the claim's values and the handed-over secrets.
+
+    Raises `FlowCodeError` for a package's connector whose side the task was given no value of,
+    and for values its settings refuse.
+    """
+    check_side(connector, task.settings, task.secrets)
+    settings_class = connector.settings
     if settings_class is None:
         return None
     return settings_class.resolve(
@@ -271,7 +284,7 @@ def _run_read(task: ReadTask, wire: Wire) -> dict[str, object] | None:
     """
     try:
         dataset = _dataset(task)
-        with HostContext(_settings(task, dataset.source_of(task.partition).settings), dataset.name, wire) as ctx:
+        with HostContext(_settings(task, dataset.source_of(task.partition)), dataset.name, wire) as ctx:
             ending = _read_of(task, dataset, ctx, wire)
             return None if ending is None else ending | {"calls": ctx.http.take_calls()}
     except ProtocolError, MemoryError:  # a broken wire, or no memory left, ends the host (never an `end` frame)
@@ -337,7 +350,7 @@ def _run_test(task: TestTask, wire: Wire) -> dict[str, object]:
         connector = _tested_connector(task)
         if not implements(connector, "test"):
             return {"outcome": "no_test"}
-        with HostContext(_settings(task, connector.settings), task.name, wire) as ctx:
+        with HostContext(_settings(task, connector), task.name, wire) as ctx:
             connector.test(ctx)
     except ProtocolError, MemoryError:  # a broken wire, or no memory left, ends the host (never an `end` frame)
         raise
@@ -389,7 +402,7 @@ def _run_deliver(task: DeliverTask, body: bytes, wire: Wire) -> tuple[str, bytes
     block = ChangeBlock(task.delivery_id, task.block_no, task.partition, task.kind, task.block_key, changes)
     try:
         route, shaping = _route(task)
-        with HostContext(_settings(task, route.connector.settings), route.local_name, wire) as ctx:
+        with HostContext(_settings(task, route.connector), route.local_name, wire) as ctx:
             sent = block if task.reverse else shaped_block(block, shaping, ctx)
             outcomes = outcomes_of(route.connector, ctx, sent, reversing=task.reverse)
     except ProtocolError, MemoryError:  # a broken wire, or no memory left, ends the host (never an `end` frame)
@@ -419,11 +432,15 @@ def _run(frame: Frame, wire: Wire) -> tuple[str, bytes, dict[str, object]] | Non
         task = TestTask.from_header(frame.header)
         wire.redactor = Redactor(task.secrets.values())
         return "end", b"", _run_test(task, wire)
+    if frame.type == "check":
+        check = CheckTask.from_header(frame.header)
+        wire.redactor = Redactor(check.secrets())
+        return "end", b"", run_check(check, wire)
     raise ProtocolError(f"the host was asked for {frame.type}, not a task")
 
 
 def serve(incoming: IO[bytes], outgoing: IO[bytes]) -> None:
-    """Serves `read`, `deliver` and `test` tasks one after another until the supervisor closes the wire.
+    """Serves `read`, `deliver`, `test` and `check` tasks one after another until the supervisor closes the wire.
 
     Raises `ProtocolError` for a frame that is not a task or an answer it expects, and
     `SystemExit` after reporting that it ran out of memory.

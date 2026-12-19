@@ -1,0 +1,254 @@
+"""The self-check of a connector package's connection, run in the package host (connector-packages, design decision 5; R13.1).
+
+The supervisor sends a `check` task naming the flow package, the connector package (its
+distribution's name, as the catalog records it) and the connection, with both sides' values:
+each side's settings by layer and its secrets. The host finds the package among the
+`fcon.connectors` entry points of what is installed where it runs (`installed_package`) and
+makes one line per side, stream and operation, in that order:
+
+- a side: not configured when it was given no value; else its settings resolved and the
+  package's sign-in `check` run with them (not tried when the package has none);
+- a stream, on the read side: its source made with its defaults, its first block read, then the
+  read stopped;
+- an operation, on the write side: its `check_write`, a write that changes nothing; not tried
+  when it has none.
+
+A stream or operation whose side is not configured is not configured; one whose side could not
+sign in is not tried. Each line runs on a thread of its own, within `LINE_TIME_LIMIT_S`; past it
+the line failed, and the rest go on. The self-check never calls a destination's `write`. It is
+OK unless a line failed. Reasons are cut to a header's text; the wire masks every secret of both
+sides in what it sends. The server keeps the lines with the connection's test.
+"""
+
+import threading
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import asdict, dataclass
+from importlib.metadata import entry_points
+from typing import Literal, cast
+
+from fcon_sdk.boundary.context import HostContext, Wire, cut
+from fcon_sdk.changes import Block, Fail
+from fcon_sdk.connectors import Context
+from fcon_sdk.contract import check_contract
+from fcon_sdk.errors import FlowCodeError
+from fcon_sdk.kit import ConnectorPackage, Operation, Stream
+from fcon_sdk.kit.sides import is_side_set
+from fcon_sdk.settings import Settings
+from fcon_sdk.values import JsonValue
+
+type Part = Literal["side", "stream", "operation", "warning"]
+type LineOutcome = Literal["ok", "failed", "not_tried", "not_configured", "warning"]
+
+PARTS: tuple[Part, ...] = ("side", "stream", "operation", "warning")  # a warning is added by the server
+LINE_OUTCOMES: tuple[LineOutcome, ...] = ("ok", "failed", "not_tried", "not_configured", "warning")
+SIDES = ("read", "write")
+ENTRY_POINTS = "fcon.connectors"  # the group a connector package registers its package object under (ADR 0041)
+LINE_TIME_LIMIT_S = 15.0  # one line of a self-check; the whole check is stopped by the supervisor's own limit
+
+NO_SIGN_IN_CHECK = "the package has no sign-in check"
+CANT_CHECK_WITHOUT_WRITING = "it can't be checked without writing"
+
+
+@dataclass(frozen=True)
+class CheckLine:
+    """One line of a self-check: a side, a stream, an operation (or a warning), its outcome, and why when it says."""
+
+    part: Part
+    name: str
+    outcome: LineOutcome
+    reason: str | None = None
+
+    def as_json(self) -> dict[str, JsonValue]:
+        """The line as it crosses the wire and as the server keeps it."""
+        return cast(dict[str, JsonValue], asdict(self))
+
+
+@dataclass(frozen=True)
+class SideValues:
+    """What a side of the connection is given: its settings by layer ("project", "environment"), and its secrets."""
+
+    settings: Mapping[str, Mapping[str, object]]
+    secrets: Mapping[str, str]
+
+
+@dataclass(frozen=True)
+class CheckTask:
+    """A `check` task as the supervisor sends it: whose flow package, which connector package and connection, each side's values."""
+
+    package: str
+    contract: int
+    connector_package: str
+    connection: str
+    sides: Mapping[str, SideValues]
+
+    @classmethod
+    def from_header(cls, header: Mapping[str, JsonValue]) -> CheckTask:
+        """The task a `check` frame's header describes; a side it does not give is given nothing."""
+        given = cast(dict[str, dict[str, dict[str, object]]], header.get("sides") or {})
+        sides = {
+            side: SideValues(
+                cast(dict[str, dict[str, object]], given.get(side, {}).get("settings") or {}),
+                cast(dict[str, str], given.get(side, {}).get("secrets") or {}),
+            )
+            for side in SIDES
+        }
+        return cls(
+            package=cast(str, header["package"]),
+            contract=cast(int, header["contract"]),
+            connector_package=cast(str, header["connector_package"]),
+            connection=cast(str, header["connection"]),
+            sides=sides,
+        )
+
+    def secrets(self) -> list[str]:
+        """Every secret value of both sides, for the wire to mask."""
+        return [value for side in self.sides.values() for value in side.secrets.values()]
+
+
+def installed_package(name: str) -> ConnectorPackage:
+    """The connector package of that distribution name, among the `fcon.connectors` entry points installed.
+
+    Only the entry points of a distribution of that name are loaded. Raises `FlowCodeError` when
+    none gives a connector package of that name.
+    """
+    wanted = _normal(name)
+    for entry in entry_points(group=ENTRY_POINTS):
+        if entry.dist is not None and _normal(entry.dist.name) != wanted:
+            continue
+        found = cast(object, entry.load())
+        if isinstance(found, ConnectorPackage) and found.name == name:
+            return found
+    raise FlowCodeError(
+        "connector-package-not-installed",
+        name,
+        f"no {ENTRY_POINTS} entry point gives the connector package {name}",
+        "Install the connector package where the flow package runs, the version its lock file pins.",
+    )
+
+
+def _normal(name: str) -> str:
+    """A distribution's name as its installed metadata may spell it: lower case, `_` and `.` as `-`."""
+    return name.lower().replace("_", "-").replace(".", "-")
+
+
+def _reason(err: Exception) -> str:
+    """Why a line failed, as the package said it: a `Fail`'s reason, a flow code error's code and text, else its kind."""
+    if isinstance(err, Fail):
+        return err.reason
+    if isinstance(err, FlowCodeError):
+        return f"{err.code}: {err}"
+    return f"{type(err).__name__}: {err}"
+
+
+def _timed(work: Callable[[Context], None], settings: Settings, name: str, wire: Wire) -> str | None:
+    """Runs `work(ctx)` on a thread within `LINE_TIME_LIMIT_S`: None when it returned, else why it did not.
+
+    Its context's log lines reach the supervisor only while it runs: past the limit the line is
+    failed, its log handler taken off, and the thread left to end on its own.
+    """
+    failed: list[str] = []
+    with HostContext(settings, name, wire) as ctx:
+
+        def run() -> None:
+            try:
+                work(ctx)
+            except Exception as err:  # noqa: BLE001  # any error of the package's is the line's failure
+                failed.append(cut(_reason(err)))
+
+        thread = threading.Thread(target=run, name=f"fcon-check-{name}", daemon=True)
+        thread.start()
+        thread.join(LINE_TIME_LIMIT_S)
+        if thread.is_alive():
+            return f"no answer within {LINE_TIME_LIMIT_S:g} s"
+    return failed[0] if failed else None
+
+
+def _first_block(stream: Stream) -> Callable[[Context], None]:
+    """Reads the first block of the stream's source, made with its defaults, then stops the read."""
+
+    def read(ctx: Context) -> None:
+        blocks: Iterator[Block] = iter(stream.source(**stream.defaults).read(ctx, None, None))
+        try:
+            next(blocks, None)
+        finally:
+            close = getattr(blocks, "close", None)
+            if close is not None:
+                close()
+
+    return read
+
+
+@dataclass(frozen=True)
+class _Side:
+    """A side as its line left it: the line, and its settings when its streams or operations may be tried."""
+
+    line: CheckLine
+    settings: Settings | None
+
+
+def _side(package: ConnectorPackage, side: str, values: SideValues, wire: Wire) -> _Side:
+    """The side's line: not configured, failed to resolve or sign in, not tried, or signed in."""
+    if not is_side_set(values.settings, values.secrets):
+        return _Side(CheckLine("side", side, "not_configured"), None)
+    try:
+        settings = package.connection.resolve(
+            project=values.settings.get("project", {}),
+            environment=cast(Mapping[str, str], values.settings.get("environment", {})),
+            secrets=values.secrets,
+        ).values
+    except FlowCodeError as err:
+        return _Side(CheckLine("side", side, "failed", cut(_reason(err))), None)
+    if package.check is None:
+        return _Side(CheckLine("side", side, "not_tried", NO_SIGN_IN_CHECK), settings)
+    failed = _timed(package.check, settings, f"{side}-side", wire)
+    if failed is not None:
+        return _Side(CheckLine("side", side, "failed", failed), None)
+    return _Side(CheckLine("side", side, "ok"), settings)
+
+
+def _part(  # noqa: PLR0913  # the part, its name and side, the side's state, its check and the wire
+    part: Part, name: str, side_name: str, side: _Side, work: Callable[[Context], None] | None, wire: Wire
+) -> CheckLine:
+    """A stream's or operation's line, tried with its side's settings unless the side or the part rules it out."""
+    if side.line.outcome == "not_configured":
+        return CheckLine(part, name, "not_configured", f"the {side_name} side is not set")
+    if work is None:
+        return CheckLine(part, name, "not_tried", CANT_CHECK_WITHOUT_WRITING)
+    if side.settings is None:
+        return CheckLine(part, name, "not_tried", f"the {side_name} side could not sign in")
+    failed = _timed(work, side.settings, f"{part}-{name}", wire)
+    return CheckLine(part, name, "ok") if failed is None else CheckLine(part, name, "failed", failed)
+
+
+def check_lines(package: ConnectorPackage, sides: Mapping[str, SideValues], wire: Wire) -> list[CheckLine]:
+    """Every line of the package's self-check with these sides' values: the sides, then each stream, then each operation."""
+    read, write = (_side(package, side, sides[side], wire) for side in SIDES)
+    streams = [_part("stream", each.name, "read", read, _first_block(each), wire) for each in package.streams]
+    operations: Sequence[Operation] = package.operations
+    writes = [_part("operation", each.name, "write", write, each.check_write, wire) for each in operations]
+    return [read.line, write.line, *streams, *writes]
+
+
+def _said(line: CheckLine) -> str:
+    """A failed line as the check's reason: "read side: the till refused the key"."""
+    what = f"{line.name} side" if line.part == "side" else f"{line.part} {line.name}"
+    return f"{what}: {line.reason}"
+
+
+def run_check(task: CheckTask, wire: Wire) -> dict[str, object]:
+    """Runs the task's self-check and gives how it ended, as the `end` frame's fields: its outcome, reason and lines.
+
+    A package that cannot be found, or a contract the host does not support, fails it with no
+    line.
+    """
+    try:
+        check_contract(task.package, task.contract)
+        package = installed_package(task.connector_package)
+    except FlowCodeError as err:
+        return {"outcome": "failed", "reason": _reason(err), "lines": []}
+    lines = check_lines(package, task.sides, wire)
+    failed = next((line for line in lines if line.outcome == "failed"), None)
+    ending: dict[str, object] = {"outcome": "ok" if failed is None else "failed"}
+    if failed is not None:
+        ending["reason"] = _said(failed)
+    return ending | {"lines": [line.as_json() for line in lines]}
