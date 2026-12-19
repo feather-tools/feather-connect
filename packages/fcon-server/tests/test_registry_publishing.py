@@ -8,7 +8,9 @@ without a database; the publishes themselves are marked. The indexes are `http.s
 127.0.0.1 (`registry_kit`).
 """
 
+import errno
 import hashlib
+import io
 import logging
 import zipfile
 from collections.abc import Callable, Iterator
@@ -18,14 +20,24 @@ from uuid import UUID
 
 import psycopg
 import pytest
-from registry_kit import TIDY_DATES, FailingBody, Index, Library, PackageFile, a_package_file, serve
+from registry_kit import (
+    TIDY_DATES,
+    FailingBody,
+    Index,
+    Library,
+    PackageFile,
+    a_package_file,
+    a_zip_declaring_a_large_directory,
+    a_zip_naming_a_member_in_broken_utf_8,
+    serve,
+)
 
 from fcon_sdk.package_file import Manifest
 from fcon_server.connections.sealing import EncryptionKey, new_key_text
 from fcon_server.registry.administration import LimitsChange, NewIndex, add_index, set_limits
 from fcon_server.registry.checks import check_address, check_described
 from fcon_server.registry.indexes import Fetching, index_opener
-from fcon_server.registry.publishing import KeptLibrary, Published, Registry, Upload, publish
+from fcon_server.registry.publishing import KeptLibrary, Published, Registry, Upload, open_package_file, publish
 from fcon_server.registry.refusals import PublishRefusedError
 from fcon_server.registry.storage import reserve_file
 from fcon_server.store.context import Context
@@ -68,6 +80,47 @@ def test_a_file_described_as_its_address_says_is_allowed():
 def test_a_file_of_another_version_than_its_address_is_refused():
     with pytest.raises(PublishRefusedError, match="the file is shop-flows 1.3, and the address says shop-flows 1.4"):
         check_described(MANIFEST, "shop-flows", "1.4", "staging")
+
+
+def test_a_stored_file_opens_as_a_zip(tmp_path: Path):
+    with a_package_file(tmp_path).path.open("rb") as file, open_package_file(file) as archive:
+        assert "manifest.json" in archive.namelist()
+
+
+class Unreadable(io.RawIOBase):
+    """A file whose every read fails, as a disk might."""
+
+    def seekable(self) -> bool:
+        return True
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        return 0
+
+    def readinto(self, buffer: object, /) -> int:
+        raise OSError(errno.EIO, "input/output error")
+
+
+@pytest.mark.parametrize(
+    ("file", "problem"),
+    [
+        (
+            io.BytesIO(a_zip_declaring_a_large_directory()),
+            "the package file's list of entries is larger than 300,000 bytes",
+        ),
+        (
+            io.BytesIO(a_zip_naming_a_member_in_broken_utf_8()),
+            "the file is not a package file: it is not a zip archive",
+        ),
+        (Unreadable(), "the file is not a package file: it is not a zip archive"),
+        (io.BytesIO(b"not a zip at all"), "the file is not a package file: it is not a zip archive"),
+    ],
+    ids=["a-directory-too-large-to-read", "a-name-in-broken-utf-8", "unreadable", "not-a-zip"],
+)
+def test_a_stored_file_that_will_not_open_as_a_zip_is_refused_as_no_package_file(file: io.RawIOBase, problem: str):
+    with pytest.raises(PublishRefusedError) as refused:
+        open_package_file(file)
+
+    assert (refused.value.check, refused.value.problem) == ("file", problem)
 
 
 def test_a_file_for_a_newer_flow_library_is_refused_naming_the_environment():

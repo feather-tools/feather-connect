@@ -19,7 +19,12 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from registry_kit import TIDY_DATES, a_package_file
+from registry_kit import (
+    TIDY_DATES,
+    a_package_file,
+    a_zip_declaring_a_large_directory,
+    a_zip_naming_a_member_in_broken_utf_8,
+)
 
 from fcon_cli import publishing
 from fcon_server.users.rights import Role
@@ -196,6 +201,32 @@ def test_a_file_that_is_not_a_package_file_is_refused_naming_the_check(api: Fake
             "error: notes.fcon: notes.fcon is not a package file [publish-file].",
             "  Give the file fcon build wrote: dist/<package>-<version>.fcon",
         ],
+        [],
+    )
+
+
+def test_a_file_declaring_a_directory_too_large_to_read_is_refused_before_it_is_opened(
+    api: FakeApi, fcon: Fcon, tmp_path: Path
+):
+    (tmp_path / "large.fcon").write_bytes(a_zip_declaring_a_large_directory())
+
+    code, output = fcon("publish", "large.fcon", "--env", "staging")
+
+    assert (code, output.splitlines()[0], api.put) == (
+        2,
+        "error: large.fcon: the package file's list of entries is larger than 300,000 bytes [publish-file].",
+        [],
+    )
+
+
+def test_a_zip_naming_a_member_in_broken_utf_8_is_not_a_package_file(api: FakeApi, fcon: Fcon, tmp_path: Path):
+    (tmp_path / "broken.fcon").write_bytes(a_zip_naming_a_member_in_broken_utf_8())
+
+    code, output = fcon("publish", "broken.fcon", "--env", "staging")
+
+    assert (code, output.splitlines()[0], api.put) == (
+        2,
+        "error: broken.fcon: broken.fcon is not a package file [publish-file].",
         [],
     )
 

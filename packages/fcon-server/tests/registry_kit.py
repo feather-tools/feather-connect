@@ -4,12 +4,16 @@
 as the test says, noting every request and its authorization: no network. `a_package_file`: a
 package file, "shop-flows" unless told, written with `fcon_sdk.package_file`, its lock pinning the
 libraries given and, when told, carrying them. `Library`: a library's wheel, with the lock's
-view of it. `FailingBody`: a body that raises once it is read.
+view of it. `FailingBody`: a body that raises once it is read. `a_zip_declaring_a_large_directory`
+and `a_zip_naming_a_member_in_broken_utf_8`: zips no writer makes, built by hand.
 """
 
 import hashlib
+import io
 import json
+import struct
 import threading
+import zipfile
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -169,3 +173,27 @@ def a_package_file(
     path = folder / f"{package}-{version}.fcon"
     checksum = write_package_file(path, manifest, lock_text(libraries, package), wheel, carried)
     return PackageFile(path, checksum)
+
+
+def _a_small_zip() -> bytearray:
+    """A zip of one member, "ab", with no comment."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("ab", b"x")
+    return bytearray(buffer.getvalue())
+
+
+def a_zip_declaring_a_large_directory() -> bytes:
+    """A small zip whose end record declares a central directory of 4 GB, which `zipfile` would read whole."""
+    data = _a_small_zip()
+    data[-10:-6] = struct.pack("<L", 0xFFFFFFFE)  # the end record's directory size
+    return bytes(data)
+
+
+def a_zip_naming_a_member_in_broken_utf_8() -> bytes:
+    """A zip whose one member's name is flagged UTF-8 and isn't: `zipfile` raises `UnicodeDecodeError` opening it."""
+    data = _a_small_zip()
+    at = data.index(b"PK\x01\x02")  # the member's central directory entry
+    data[at + 8 : at + 10] = struct.pack("<H", 0x800)  # its flags: the name is UTF-8
+    data[at + 46 : at + 48] = b"\xff\xfe"  # its name
+    return bytes(data)
