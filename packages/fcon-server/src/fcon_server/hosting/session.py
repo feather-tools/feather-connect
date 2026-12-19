@@ -18,13 +18,16 @@ statuses (a host could lie), or with an `end`. The deliver task
 
 A connection's test (connection-secrets decision 6) goes in one `test` frame with the
 connection's values; the host answers with an `end` saying ok, failed with a reason, or no test.
-A host that gives no answer within the time limit is stopped, and the test failed.
+A host that gives no answer within the time limit is stopped, and the test failed. A connector
+package's connection is tested by its self-check (connector-packages, design decision 5): one
+`check` frame with both sides' values, answered by an `end` saying ok or failed, with a line per
+side, stream and operation, each checked and masked again here.
 """
 
 import json
 import logging
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import IO, Literal, Protocol, cast, get_args
@@ -36,6 +39,7 @@ from fcon_sdk.boundary.delivering import SentPiece, decode_outcomes, encode_chan
 from fcon_sdk.boundary.event_reads import EventRecord, events_body
 from fcon_sdk.boundary.frames import BLOCK_CAP, Frame, ProtocolError, StreamEndedError, read_frame, write_frame
 from fcon_sdk.boundary.secrets import Redactor
+from fcon_sdk.boundary.self_check import CheckLine, LineOutcome, Part, SideValues
 from fcon_sdk.changes import ChangeBlock, Outcomes, Status
 from fcon_sdk.core.keys import key_of, record_key
 from fcon_sdk.core.partitions import slice_values
@@ -847,10 +851,14 @@ class ConnectionTestRequest:
 
 @dataclass(frozen=True)
 class ConnectionTestEnding:
-    """How a connection's test ended: ok, failed with the reason (masked), or no test in the connector."""
+    """How a connection's test ended: ok, failed with the reason (masked), or no test in the connector.
+
+    `lines` are a self-check's, one per side, stream and operation, masked; none for a connector's test.
+    """
 
     outcome: TestOutcome
     reason: str | None = None
+    lines: tuple[CheckLine, ...] = ()
 
 
 def _test_fields(request: ConnectionTestRequest) -> dict[str, object]:
@@ -875,8 +883,11 @@ def _ended_without_an_answer(host: Host, time_limit_s: float) -> ConnectionTestE
     return ConnectionTestEnding("failed", f"the package host ended without an answer ({crash.kind})")
 
 
-def _test_answer(host: Host, request: ConnectionTestRequest, redactor: Redactor) -> ConnectionTestEnding | None:
-    """Logs the host's lines, masked, until it says how the test ended; None when it went first.
+type _Ends = Callable[[Frame, Redactor], ConnectionTestEnding]
+
+
+def _test_answer(host: Host, label: str, ends: _Ends, redactor: Redactor) -> ConnectionTestEnding | None:
+    """Logs the host's lines, masked, as `label`'s, until it says how the test ended (`ends`); None when it went first.
 
     Raises `ProtocolError` for anything else it sends.
     """
@@ -884,16 +895,42 @@ def _test_answer(host: Host, request: ConnectionTestRequest, redactor: Redactor)
         match frame.type:
             case "log":
                 level = logging.getLevelNamesMapping().get(str(frame.header.get("level")), logging.WARNING)
-                message = redactor.text(str(frame.header.get("message")))
-                _log.log(level, "test of %s, %s: %s", request.connection, request.name, message)
+                _log.log(level, "%s: %s", label, redactor.text(str(frame.header.get("message"))))
             case "end":
-                said = _said_end(frame, _TEST_ENDS, "test", redactor)
-                return ConnectionTestEnding(cast(TestOutcome, said.outcome), said.reason)
+                return ends(frame, redactor)
             case "crash":
                 return None
             case other:
                 raise ProtocolError(f"the host sent {other}")
     return None
+
+
+def _tested(  # noqa: PLR0913  # the host, the frame, its secrets, the log's label, how it ends, the time limit
+    host: Host, header: dict[str, object], secrets: Sequence[str], label: str, ends: _Ends, time_limit_s: float
+) -> ConnectionTestEnding:
+    """Sends a `test` or `check` frame through `host` and gives how it ended, within `time_limit_s`."""
+    redactor = Redactor(secrets)
+    host.redactor = host.redactor.joined(secrets)
+    timer = threading.Timer(time_limit_s, lambda: host.stop("time_limit"))
+    timer.start()
+    try:
+        write_frame(host.outgoing, header, b"", BLOCK_CAP)
+        ending = _test_answer(host, label, ends, redactor)
+    except ProtocolError as err:
+        host.stop("protocol")
+        ending = ConnectionTestEnding("failed", _storable(redactor.text(f"the package host broke the protocol: {err}")))
+    except OSError:  # the host went while the supervisor was talking to it
+        ending = None
+    finally:
+        timer.cancel()
+        timer.join()
+    return ending if ending is not None else _ended_without_an_answer(host, time_limit_s)
+
+
+def _test_ended(frame: Frame, redactor: Redactor) -> ConnectionTestEnding:
+    """How a connector's test ended, as its `end` frame says."""
+    said = _said_end(frame, _TEST_ENDS, "test", redactor)
+    return ConnectionTestEnding(cast(TestOutcome, said.outcome), said.reason)
 
 
 def run_test(
@@ -905,19 +942,74 @@ def run_test(
     that breaks the protocol is stopped, and one that goes before answering failed it. The
     reason is masked of the request's secrets.
     """
-    redactor = Redactor(request.secrets.values())
-    host.redactor = host.redactor.joined(request.secrets.values())
-    timer = threading.Timer(time_limit_s, lambda: host.stop("time_limit"))
-    timer.start()
-    try:
-        write_frame(host.outgoing, {"type": "test", **_test_fields(request)}, b"", BLOCK_CAP)
-        ending = _test_answer(host, request, redactor)
-    except ProtocolError as err:
-        host.stop("protocol")
-        ending = ConnectionTestEnding("failed", _storable(redactor.text(f"the package host broke the protocol: {err}")))
-    except OSError:  # the host went while the supervisor was talking to it
-        ending = None
-    finally:
-        timer.cancel()
-        timer.join()
-    return ending if ending is not None else _ended_without_an_answer(host, time_limit_s)
+    header = {"type": "test", **_test_fields(request)}
+    label = f"test of {request.connection}, {request.name}"
+    return _tested(host, header, list(request.secrets.values()), label, _test_ended, time_limit_s)
+
+
+_CHECK_ENDS = frozenset({"ok", "failed"})
+_HOST_PARTS: frozenset[Part] = frozenset({"side", "stream", "operation"})  # a warning is the server's own
+_HOST_OUTCOMES: frozenset[LineOutcome] = frozenset({"ok", "failed", "not_tried", "not_configured"})
+MOST_CHECK_LINES = 500  # lines a self-check may give: a side each, and a package's streams and operations
+_LONGEST_PART_NAME = 64  # a stream's or operation's name, as the catalog checks it
+
+
+@dataclass(frozen=True)
+class SelfCheckRequest:
+    """What the host is handed for a connector package's self-check: the flow package, the connector package, the sides.
+
+    `connector_package` is the distribution's name as the catalog records it; `sides` maps
+    "read" and "write" to what each side is given, values the server keeps for that side only.
+    """
+
+    package: str
+    contract: int
+    connector_package: str
+    connection: str
+    sides: Mapping[str, SideValues]
+
+    def secrets(self) -> list[str]:
+        """Every secret value of both sides, for the redactors."""
+        return [value for side in self.sides.values() for value in side.secrets.values()]
+
+
+def _check_line(said: object, redactor: Redactor) -> CheckLine:
+    """One line the host gave, checked, its reason masked and cut; raises `ProtocolError` for one it cannot give."""
+    line = cast(dict[str, object], said) if isinstance(said, dict) else {}
+    part, name, outcome, reason = (line.get(field) for field in ("part", "name", "outcome", "reason"))
+    if part not in _HOST_PARTS or outcome not in _HOST_OUTCOMES:
+        raise ProtocolError(f"a self-check cannot give a line of the part {part!r} and the outcome {outcome!r}")
+    if not isinstance(name, str) or not 0 < len(name) <= _LONGEST_PART_NAME or not isinstance(reason, str | None):
+        raise ProtocolError("a self-check's line needs a name and a text or no reason")
+    masked_reason = None if reason is None else _storable(redactor.text(reason))
+    return CheckLine(part, redactor.text(name), outcome, masked_reason)
+
+
+def _check_ended(frame: Frame, redactor: Redactor) -> ConnectionTestEnding:
+    """How a self-check ended, as its `end` frame says, with its lines; raises `ProtocolError` for lines it cannot give."""
+    said = _said_end(frame, _CHECK_ENDS, "check", redactor)
+    given = frame.header.get("lines")
+    if not isinstance(given, list) or len(given) > MOST_CHECK_LINES:
+        raise ProtocolError(f"a self-check gives a list of at most {MOST_CHECK_LINES} lines")
+    lines = tuple(_check_line(each, redactor) for each in cast(list[object], given))
+    return ConnectionTestEnding(cast(TestOutcome, said.outcome), said.reason, lines)
+
+
+def run_self_check(
+    host: Host, request: SelfCheckRequest, time_limit_s: float = TEST_TIME_LIMIT_S
+) -> ConnectionTestEnding:
+    """Runs a connector package's self-check through `host` and gives how it ended, with its lines.
+
+    As `run_test`: past `time_limit_s` the host is stopped and the check failed, with no line; a
+    host that breaks the protocol is stopped. Reasons are masked of both sides' secrets.
+    """
+    header: dict[str, object] = {
+        "type": "check",
+        "package": request.package,
+        "contract": request.contract,
+        "connector_package": request.connector_package,
+        "connection": request.connection,
+        "sides": {side: values.as_json() for side, values in request.sides.items()},
+    }
+    label = f"self-check of {request.connection}"
+    return _tested(host, header, request.secrets(), label, _check_ended, time_limit_s)

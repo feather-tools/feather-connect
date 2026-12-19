@@ -22,7 +22,7 @@ sides in what it sends. The server keeps the lines with the connection's test.
 
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from importlib.metadata import entry_points
 from typing import Literal, cast
 
@@ -68,7 +68,14 @@ class SideValues:
     """What a side of the connection is given: its settings by layer ("project", "environment"), and its secrets."""
 
     settings: Mapping[str, Mapping[str, object]]
-    secrets: Mapping[str, str]
+    secrets: Mapping[str, str] = field(default_factory=dict[str, str], repr=False)  # never printed
+
+    def as_json(self) -> dict[str, object]:
+        """The side as a `check` frame carries it."""
+        return {
+            "settings": {layer: dict(values) for layer, values in self.settings.items()},
+            "secrets": dict(self.secrets),
+        }
 
 
 @dataclass(frozen=True)

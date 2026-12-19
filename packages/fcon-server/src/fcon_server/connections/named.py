@@ -120,6 +120,13 @@ def side_of(connector: Schema) -> str | None:
     return side if side in SIDES else None
 
 
+def connector_package_of(connector: Schema) -> str | None:
+    """The connector package a connector was bound from, by its distribution's name; None for one of no package."""
+    binding = connector.get("binding")
+    package = cast(Schema, binding).get("package") if isinstance(binding, Mapping) else None
+    return package if isinstance(package, str) else None
+
+
 def side_name(side: str | None, name: str) -> str:
     """A field's name on the server: `<side>.<name>` for a side's, the name itself for a connection without sides."""
     return name if side is None else f"{side}.{name}"

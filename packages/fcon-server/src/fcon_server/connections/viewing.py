@@ -3,7 +3,7 @@
 A setting's value in force is the operator's, else the code's (`default` in the schema), else
 not set; each comes with its row's version, 0 when it has none, which a change may name. A
 secret shows only as set or not, with who set it and when: no read path here touches its sealed
-bytes. A connection the code no longer names is still shown while it has stored values, flagged.
+bytes. The last test comes with its self-check's lines, when it was one. A connection the code no longer names is still shown while it has stored values, flagged.
 For `fcon connections list|show` now, and the pages (#87) later; seeing needs `SEE_CONNECTIONS`.
 """
 
@@ -12,8 +12,10 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import StrEnum
 
+from fcon_sdk.boundary.self_check import CheckLine
 from fcon_server.connections.named import NamedConnection, Schema, as_text, named_connections
 from fcon_server.connections.refusals import NoSuchConnectionError
+from fcon_server.connections.self_check import from_json
 from fcon_server.connections.test_requests import is_testing
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Action, Caller, require
@@ -56,12 +58,13 @@ class ShownSecret:
 
 @dataclass(frozen=True)
 class LastTest:
-    """A connection's last test: OK, or the reason it failed; who ran it and when."""
+    """A connection's last test: OK, or the reason it failed; who ran it and when; a self-check's lines, if it was one."""
 
     is_ok: bool
     reason: str | None
     tested_by: str
     tested_at: datetime
+    lines: tuple[CheckLine, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -122,6 +125,7 @@ class _TestRow:
     reason: str | None
     created_by: str
     created_at: datetime
+    lines: object
 
 
 @dataclass
@@ -150,7 +154,7 @@ _SECRETS = """
 """
 
 _LAST_TESTS = """
-    SELECT DISTINCT ON (connection) connection, is_ok, reason, created_by, created_at FROM fcon.connection_test
+    SELECT DISTINCT ON (connection) connection, is_ok, reason, created_by, created_at, lines FROM fcon.connection_test
     WHERE tenant_id = %(tenant_id)s AND (%(connection)s::text IS NULL OR connection = %(connection)s)
     ORDER BY connection, created_at DESC, id DESC
 """
@@ -190,7 +194,11 @@ def _secret(name: str, row: _SecretRow | None) -> ShownSecret:
 def _shown(name: str, named: NamedConnection | None, stored: _Stored) -> ShownConnection:
     """The connection `name` as shown: from the code's fields when it names it, else from what is stored."""
     test = stored.last_test
-    last_test = None if test is None else LastTest(test.is_ok, test.reason, test.created_by, test.created_at)
+    last_test = (
+        None
+        if test is None
+        else LastTest(test.is_ok, test.reason, test.created_by, test.created_at, from_json(test.lines))
+    )
     if named is None:
         kept = sorted(setting for setting, row in stored.settings.items() if row.value is not None)
         settings = tuple(_setting(each, None, stored.settings[each]) for each in kept)
