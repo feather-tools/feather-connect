@@ -140,13 +140,17 @@ def a_package_file(
     libraries: Sequence[Library] = (),
     bundled: bool = False,
     flow_code: bytes = b"the flow's code",
+    carrying: Sequence[Library] | None = None,
 ) -> PackageFile:
-    """A package file of "shop-flows" `version`, its lock pinning `libraries`, carrying them when `bundled`."""
+    """A package file of "shop-flows" `version`, its lock pinning `libraries`, carrying them when `bundled`.
+
+    `carrying` puts other libraries' bytes in the file in their place, for a file that lies.
+    """
     folder.mkdir(parents=True, exist_ok=True)
     wheel = folder / f"shop_flows-{version}-py3-none-any.whl"
     wheel.write_bytes(flow_code)
     carried: list[Path] = []
-    for library in libraries if bundled else ():
+    for library in (libraries if carrying is None else carrying) if bundled else ():
         carried.append(folder / library.wheel.filename)
         carried[-1].write_bytes(library.data)
     manifest = Manifest("shop-flows", version, "The shop's flows.", contract, wheel.name, bundled, {"entries": []})

@@ -1,0 +1,485 @@
+"""Publishing a package version (package-registry, design decisions 3 and 5; spec: package-registry).
+
+The checks run in order (the right, the file's size before reading, the rate, the version number,
+the checksum, the quota, the description, the contract, the lock), each refusal naming its check,
+audited and logged once. A version is kept with every library its lock pins, fetched from the
+tenant's indexes or taken from the file, each checked against its hash. The pure checks run
+without a database; the publishes themselves are marked. The indexes are `http.server` threads on
+127.0.0.1 (`registry_kit`).
+"""
+
+import hashlib
+import logging
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, replace
+from pathlib import Path
+from uuid import UUID
+
+import psycopg
+import pytest
+from registry_kit import TIDY_DATES, Index, Library, PackageFile, a_package_file, serve
+
+from fcon_sdk.package_file import Manifest
+from fcon_server.registry.administration import LimitsChange, NewIndex, add_index, set_limits
+from fcon_server.registry.indexes import Fetching, index_opener
+from fcon_server.registry.publishing import (
+    KeptLibrary,
+    Published,
+    Registry,
+    Upload,
+    check_address,
+    check_described,
+    publish,
+)
+from fcon_server.registry.refusals import PublishRefusedError
+from fcon_server.registry.storage import reserve_file
+from fcon_server.store.context import Context
+from fcon_server.store.tables import PACKAGE, PUBLISHED_VERSION
+from fcon_server.store.transaction import Store
+from fcon_server.users.rights import Caller, NotAllowedError, Role
+
+CHECKSUM = "a" * 64
+MANIFEST = Manifest("shop-flows", "1.3", "The shop's flows.", 1, "shop_flows-1.3-py3-none-any.whl", False, {})
+
+
+@pytest.mark.parametrize(
+    ("package", "version", "checksum", "check"),
+    [
+        ("Shop-Flows", "1.3", CHECKSUM, "description"),
+        ("shop-flows", "", CHECKSUM, "description"),
+        ("shop-flows", "1" * 65, CHECKSUM, "description"),
+        ("shop-flows", "1.3/x", CHECKSUM, "description"),
+        ("shop-flows", "1.3", "A" * 64, "checksum"),
+        ("shop-flows", "1.3", "a" * 63, "checksum"),
+    ],
+    ids=["upper-case-name", "no-version", "long-version", "slash", "upper-case-checksum", "short-checksum"],
+)
+def test_an_address_a_registry_could_not_keep_is_refused(package: str, version: str, checksum: str, check: str):
+    with pytest.raises(PublishRefusedError) as refused:
+        check_address(package, version, checksum)
+
+    assert refused.value.check == check
+
+
+def test_a_plain_address_is_allowed():
+    check_address("shop-flows", "1.3", CHECKSUM)
+
+
+def test_a_file_described_as_its_address_says_is_allowed():
+    check_described(MANIFEST, "shop-flows", "1.3", "staging")
+
+
+def test_a_file_of_another_version_than_its_address_is_refused():
+    with pytest.raises(PublishRefusedError, match="the file is shop-flows 1.3, and the address says shop-flows 1.4"):
+        check_described(MANIFEST, "shop-flows", "1.4", "staging")
+
+
+def test_a_file_for_a_newer_flow_library_is_refused_naming_the_environment():
+    with pytest.raises(PublishRefusedError, match='not supported by "staging"') as refused:
+        check_described(replace(MANIFEST, contract=99), "shop-flows", "1.3", "staging")
+
+    assert refused.value.check == "contract"
+    assert refused.value.fix == "Upgrade the server, or build with an older flow library."
+
+
+# The publishes themselves.
+
+
+@pytest.fixture
+def team_index() -> Iterator[Index]:
+    yield from serve(Index({}))
+
+
+@pytest.fixture
+def registry(store: Store) -> Registry:
+    return Registry(store, "staging", None, Fetching(index_opener(proxies={}), timeout_s=5))
+
+
+def administrator(context: Context) -> Caller:
+    return Caller(replace(context, actor="system:fcon-registry"), Role.ADMINISTRATOR)
+
+
+def operator(context: Context) -> Caller:
+    return Caller(replace(context, actor="token:ci-publish"), Role.OPERATOR, may_only_publish=True)
+
+
+def upload_of(file: PackageFile, version: str = "1.3") -> Upload:
+    return Upload("shop-flows", version, file.checksum, file.length, file.chunks())
+
+
+def only_index(store: Store, context: Context, url: str) -> None:
+    add_index(store, administrator(context), NewIndex(url), None)
+
+
+def rows(database_url: str, query: str, context: Context) -> list[tuple[object, ...]]:
+    with psycopg.connect(database_url) as connection:
+        return connection.execute(query.encode(), [context.tenant_id]).fetchall()
+
+
+def versions(database_url: str, context: Context) -> list[tuple[object, ...]]:
+    return rows(
+        database_url, "SELECT version, checksum, state FROM fcon.published_version WHERE tenant_id = %s", context
+    )
+
+
+def libraries(database_url: str, context: Context) -> list[tuple[object, ...]]:
+    return rows(
+        database_url,
+        "SELECT l.name, l.version FROM fcon.package_library l JOIN fcon.published_version_library v"
+        " ON v.tenant_id = l.tenant_id AND v.library_sha256 = l.sha256 WHERE l.tenant_id = %s",
+        context,
+    )
+
+
+def stored_files(database_url: str, context: Context) -> list[tuple[object, ...]]:
+    return rows(database_url, "SELECT sha256 FROM fcon.stored_file WHERE tenant_id = %s ORDER BY 1", context)
+
+
+def refused_with(registry: Registry, caller: Caller, upload: Upload) -> PublishRefusedError:
+    with pytest.raises(PublishRefusedError) as refused:
+        publish(registry, caller, upload)
+    return refused.value
+
+
+@pytest.mark.database
+def test_a_version_and_its_library_are_kept(
+    registry: Registry, tenant: Context, team_index: Index, tmp_path: Path, database_url: str
+):
+    only_index(registry.store, tenant, team_index.url)
+    team_index.offer(TIDY_DATES)
+    file = a_package_file(tmp_path, libraries=[TIDY_DATES])
+
+    published = publish(registry, operator(tenant), upload_of(file))
+
+    assert published == Published(
+        "shop-flows",
+        "1.3",
+        file.checksum,
+        already=False,
+        libraries=(KeptLibrary("tidy-dates", "2.1", TIDY_DATES.wheel.filename, "fetched"),),
+    )
+    assert versions(database_url, tenant) == [("1.3", file.checksum, "published")]
+    assert libraries(database_url, tenant) == [("tidy-dates", "2.1")]
+
+
+@pytest.mark.database
+def test_the_library_is_fetched_from_the_teams_index_never_the_locks_address(
+    registry: Registry, tenant: Context, team_index: Index, tmp_path: Path
+):
+    only_index(registry.store, tenant, team_index.url)
+    team_index.offer(TIDY_DATES)
+
+    publish(registry, operator(tenant), upload_of(a_package_file(tmp_path, libraries=[TIDY_DATES])))
+
+    assert [path for path, _ in team_index.asked] == ["/simple/tidy-dates/", f"/files/{TIDY_DATES.wheel.filename}"]
+
+
+@pytest.mark.database
+def test_a_library_that_does_not_match_its_hash_is_refused(
+    registry: Registry, tenant: Context, team_index: Index, tmp_path: Path, database_url: str
+):
+    only_index(registry.store, tenant, team_index.url)
+    team_index.offer(TIDY_DATES, b"other contents", listed_sha256=TIDY_DATES.wheel.sha256)
+
+    refused = refused_with(registry, operator(tenant), upload_of(a_package_file(tmp_path, libraries=[TIDY_DATES])))
+
+    assert (refused.check, "tidy-dates 2.1 does not match the hash its lock gives" in refused.problem) == ("lock", True)
+    assert (versions(database_url, tenant), stored_files(database_url, tenant)) == ([], [])
+
+
+@pytest.mark.database
+def test_a_library_an_index_lists_with_another_hash_is_refused(
+    registry: Registry, tenant: Context, team_index: Index, tmp_path: Path
+):
+    only_index(registry.store, tenant, team_index.url)
+    team_index.offer(TIDY_DATES, listed_sha256="0" * 64)
+
+    refused = refused_with(registry, operator(tenant), upload_of(a_package_file(tmp_path, libraries=[TIDY_DATES])))
+
+    assert "tidy-dates 2.1 does not match the hash its lock gives" in refused.problem
+
+
+@pytest.mark.database
+def test_a_library_on_no_index_is_refused_naming_it(
+    registry: Registry, tenant: Context, team_index: Index, tmp_path: Path
+):
+    only_index(registry.store, tenant, team_index.url)
+
+    refused = refused_with(registry, operator(tenant), upload_of(a_package_file(tmp_path, libraries=[TIDY_DATES])))
+
+    assert (refused.check, TIDY_DATES.wheel.filename in refused.problem) == ("lock", True)
+
+
+@pytest.mark.database
+def test_a_bundled_file_needs_no_index(registry: Registry, tenant: Context, free_port: int, tmp_path: Path):
+    only_index(registry.store, tenant, f"http://127.0.0.1:{free_port}/simple/")
+    file = a_package_file(tmp_path, libraries=[TIDY_DATES], bundled=True)
+
+    published = publish(registry, operator(tenant), upload_of(file))
+
+    assert [library.source for library in published.libraries] == ["bundled"]
+
+
+@pytest.mark.database
+def test_without_its_libraries_the_file_needs_an_index(
+    registry: Registry, tenant: Context, free_port: int, tmp_path: Path, database_url: str
+):
+    only_index(registry.store, tenant, f"http://127.0.0.1:{free_port}/simple/")
+
+    refused = refused_with(registry, operator(tenant), upload_of(a_package_file(tmp_path, libraries=[TIDY_DATES])))
+
+    assert (refused.check, "could not be reached" in refused.problem) == ("index", True)
+    assert "build the file with its libraries" in refused.fix
+    assert versions(database_url, tenant) == []
+
+
+@pytest.mark.database
+def test_a_bundled_library_that_does_not_match_its_hash_is_refused(registry: Registry, tenant: Context, tmp_path: Path):
+    other = Library("tidy-dates", "2.1", b"other contents")
+    file = a_package_file(tmp_path, libraries=[TIDY_DATES], bundled=True, carrying=[other])
+
+    refused = refused_with(registry, operator(tenant), upload_of(file))
+
+    assert (refused.check, "tidy-dates 2.1 does not match the hash its lock gives" in refused.problem) == ("lock", True)
+
+
+@pytest.mark.database
+def test_a_library_kept_already_is_linked_not_fetched_again(
+    registry: Registry, tenant: Context, team_index: Index, tmp_path: Path
+):
+    only_index(registry.store, tenant, team_index.url)
+    team_index.offer(TIDY_DATES)
+    publish(registry, operator(tenant), upload_of(a_package_file(tmp_path / "13", libraries=[TIDY_DATES])))
+    team_index.asked.clear()
+
+    published = publish(
+        registry,
+        operator(tenant),
+        upload_of(a_package_file(tmp_path / "14", version="1.4", libraries=[TIDY_DATES]), "1.4"),
+    )
+
+    assert ([library.source for library in published.libraries], team_index.asked) == (["kept"], [])
+
+
+@pytest.mark.database
+def test_a_file_for_a_newer_flow_library_is_refused(registry: Registry, tenant: Context, tmp_path: Path):
+    refused = refused_with(registry, operator(tenant), upload_of(a_package_file(tmp_path, contract=99)))
+
+    assert refused.check == "contract"
+
+
+@pytest.mark.database
+def test_a_file_of_another_version_than_its_address_is_refused_and_not_kept(
+    registry: Registry, tenant: Context, tmp_path: Path, database_url: str
+):
+    file = a_package_file(tmp_path, version="1.4")
+
+    refused = refused_with(registry, operator(tenant), upload_of(file, "1.3"))
+
+    assert (refused.check, versions(database_url, tenant)) == ("description", [])
+
+
+@pytest.mark.database
+def test_a_file_that_is_not_a_package_file_is_refused(registry: Registry, tenant: Context, tmp_path: Path):
+    (tmp_path / "not.fcon").write_bytes(b"not a zip at all")
+    file = PackageFile(tmp_path / "not.fcon", hashlib.sha256(b"not a zip at all").hexdigest())
+
+    refused = refused_with(registry, operator(tenant), upload_of(file))
+
+    assert refused.check == "file"
+
+
+@pytest.mark.database
+def test_another_file_under_the_same_number_is_refused(registry: Registry, tenant: Context, tmp_path: Path):
+    publish(registry, operator(tenant), upload_of(a_package_file(tmp_path / "first")))
+
+    changed = a_package_file(tmp_path / "again", flow_code=b"the flow, changed")
+    refused = refused_with(registry, operator(tenant), upload_of(changed))
+
+    assert (refused.check, refused.problem) == ("version", "shop-flows 1.3 is already published with another checksum")
+    assert refused.fix.startswith("Raise the version")
+
+
+@pytest.mark.database
+def test_the_same_file_again_is_already_published(registry: Registry, tenant: Context, tmp_path: Path):
+    file = a_package_file(tmp_path)
+    publish(registry, operator(tenant), upload_of(file))
+
+    again = publish(registry, operator(tenant), upload_of(file))
+
+    assert (again.already, again.checksum) == (True, file.checksum)
+
+
+@pytest.mark.database
+def test_a_cut_off_upload_leaves_an_incomplete_version(
+    registry: Registry, tenant: Context, tmp_path: Path, database_url: str
+):
+    file = a_package_file(tmp_path, flow_code=bytes(range(256)) * 400)
+
+    def cut_off() -> Iterator[bytes]:
+        yield next(file.chunks(1_000))
+        raise ConnectionResetError("the client went away")
+
+    with pytest.raises(ConnectionResetError):
+        publish(registry, operator(tenant), Upload("shop-flows", "1.3", file.checksum, file.length, cut_off()))
+
+    assert versions(database_url, tenant) == [("1.3", file.checksum, "incomplete")]
+
+
+@pytest.mark.database
+def test_a_cut_off_upload_can_simply_be_repeated(
+    registry: Registry, tenant: Context, tmp_path: Path, database_url: str
+):
+    file = a_package_file(tmp_path)
+
+    def cut_off() -> Iterator[bytes]:
+        raise ConnectionResetError("the client went away")
+        yield b""
+
+    with pytest.raises(ConnectionResetError):
+        publish(registry, operator(tenant), Upload("shop-flows", "1.3", file.checksum, file.length, cut_off()))
+    publish(registry, operator(tenant), upload_of(file))
+
+    assert versions(database_url, tenant) == [("1.3", file.checksum, "published")]
+
+
+@pytest.mark.database
+def test_a_body_that_is_not_the_checksums_file_is_refused(
+    registry: Registry, tenant: Context, tmp_path: Path, database_url: str
+):
+    file = a_package_file(tmp_path)
+
+    refused = refused_with(
+        registry, operator(tenant), Upload("shop-flows", "1.3", "b" * 64, file.length, file.chunks())
+    )
+
+    assert (refused.check, versions(database_url, tenant), stored_files(database_url, tenant)) == ("checksum", [], [])
+
+
+@pytest.mark.database
+def test_a_body_shorter_than_its_length_is_refused(registry: Registry, tenant: Context, tmp_path: Path):
+    file = a_package_file(tmp_path)
+
+    refused = refused_with(registry, operator(tenant), replace(upload_of(file), length=file.length + 1))
+
+    assert refused.check == "checksum"
+
+
+@pytest.mark.database
+def test_a_file_over_the_cap_is_refused_before_a_byte_is_read(registry: Registry, tenant: Context):
+    def never_read() -> Iterator[bytes]:
+        raise AssertionError("the body was read")
+        yield b""
+
+    refused = refused_with(registry, operator(tenant), Upload("shop-flows", "1.3", CHECKSUM, 500_000_001, never_read()))
+
+    assert refused.check == "size"
+
+
+@pytest.mark.database
+def test_a_body_longer_than_its_length_is_refused(registry: Registry, tenant: Context, tmp_path: Path):
+    file = a_package_file(tmp_path)
+
+    refused = refused_with(registry, operator(tenant), replace(upload_of(file), length=file.length - 1))
+
+    assert refused.check == "size"
+
+
+@pytest.mark.database
+def test_a_tokens_twenty_first_publish_in_an_hour_is_refused(registry: Registry, tenant: Context, tmp_path: Path):
+    for number in range(20):
+        _a_version_by(registry.store, operator(tenant).context, f"0.{number}")
+
+    refused = refused_with(registry, operator(tenant), upload_of(a_package_file(tmp_path)))
+
+    assert (refused.check, refused.problem.startswith("the token may publish 20 versions an hour")) == ("rate", True)
+
+
+@pytest.mark.database
+def test_a_full_registry_refuses_a_new_version(registry: Registry, tenant: Context, tmp_path: Path, database_url: str):
+    set_limits(registry.store, administrator(tenant), LimitsChange(quota_bytes=100))
+
+    refused = refused_with(registry, operator(tenant), upload_of(a_package_file(tmp_path)))
+
+    assert (refused.check, "an administrator can raise it" in refused.fix) == ("quota", True)
+    assert (versions(database_url, tenant), stored_files(database_url, tenant)) == ([], [])
+
+
+@pytest.mark.database
+def test_a_viewer_cannot_publish(registry: Registry, tenant: Context, tmp_path: Path):
+    with pytest.raises(NotAllowedError, match="publish"):
+        publish(registry, Caller(tenant, Role.VIEWER), upload_of(a_package_file(tmp_path)))
+
+
+@pytest.mark.database
+def test_the_audit_log_names_the_publishing_token(
+    registry: Registry, tenant: Context, tmp_path: Path, database_url: str
+):
+    file = a_package_file(tmp_path)
+
+    publish(registry, operator(tenant), upload_of(file))
+
+    audited = rows(
+        database_url,
+        "SELECT after ->> 'version', after ->> 'checksum', created_by FROM fcon.audit WHERE tenant_id = %s"
+        " AND table_name = 'fcon.published_version' AND after ->> 'state' = 'published'",
+        tenant,
+    )
+    assert audited == [("1.3", file.checksum, "token:ci-publish")]
+
+
+@pytest.mark.database
+def test_a_refusal_is_audited_with_its_check(registry: Registry, tenant: Context, tmp_path: Path, database_url: str):
+    refused_with(registry, operator(tenant), upload_of(a_package_file(tmp_path, contract=99)))
+
+    audited = rows(
+        database_url,
+        "SELECT row_key, reason FROM fcon.audit WHERE tenant_id = %s AND action = 'refused'",
+        tenant,
+    )
+    assert [(key, str(reason).split(":")[0]) for key, reason in audited] == [("shop-flows/1.3", "contract")]
+
+
+@pytest.mark.database
+def test_a_refusal_is_logged_once_under_the_registrys_logger(
+    registry: Registry, tenant: Context, tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    caplog.set_level(logging.INFO, logger="fcon.registry")
+
+    refused_with(registry, operator(tenant), upload_of(a_package_file(tmp_path, contract=99)))
+
+    [line] = [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
+    assert all(part in line for part in (tenant.tenant_id, "shop-flows 1.3", "contract", tenant.request_id))
+
+
+@pytest.mark.database
+def test_the_same_file_published_by_two_tenants_is_kept_twice(
+    registry: Registry, tenant: Context, new_tenant: Callable[[], Context], tmp_path: Path, database_url: str
+):
+    other = new_tenant()
+    file = a_package_file(tmp_path)
+
+    publish(registry, operator(tenant), upload_of(file))
+    publish(registry, operator(other), upload_of(file))
+
+    assert stored_files(database_url, tenant) == stored_files(database_url, other) == [(file.checksum,)]
+
+
+@dataclass(frozen=True)
+class PackageId:
+    id: UUID
+
+
+def _a_version_by(store: Store, context: Context, version: str) -> None:
+    """An incomplete version of "shop-flows" created by the context's actor now."""
+    with store.transaction(context) as tx:
+        tx.insert_if_absent(PACKAGE, {"name": "shop-flows"})
+        package = tx.fetch_one(
+            PackageId, "SELECT id FROM fcon.package WHERE tenant_id = %(tenant_id)s AND name = 'shop-flows'"
+        )
+        assert package is not None
+        reserve_file(tx, CHECKSUM)
+        tx.insert(
+            PUBLISHED_VERSION,
+            {"package_id": package.id, "version": version, "checksum": CHECKSUM, "state": "incomplete"},
+        )
