@@ -2,7 +2,7 @@
 
 `Index` and `serve`: a package index on 127.0.0.1, an `http.server` thread answering each path
 as the test says, noting every request and its authorization: no network. `a_package_file`: a
-package file of "shop-flows" written with `fcon_sdk.package_file`, its lock pinning the
+package file, "shop-flows" unless told, written with `fcon_sdk.package_file`, its lock pinning the
 libraries given and, when told, carrying them. `a_library`: a library's wheel, with the lock's
 view of it.
 """
@@ -102,7 +102,7 @@ class Library:
 TIDY_DATES = Library("tidy-dates", "2.1", b"the bytes of tidy-dates 2.1's wheel")
 
 
-def lock_text(libraries: Sequence[Library]) -> str:
+def lock_text(libraries: Sequence[Library], project: str = "shop-flows") -> str:
     """A `pylock.toml` pinning the libraries, each with one wheel for any platform, and the project itself."""
     lines = ['lock-version = "1.0"', 'created-by = "uv"', ""]
     for library in libraries:
@@ -110,7 +110,7 @@ def lock_text(libraries: Sequence[Library]) -> str:
         lines += ["[[packages]]", f'name = "{library.name}"', f'version = "{library.version}"', ""]
         lines += ["[[packages.wheels]]", f'name = "{wheel.filename}"', f'url = "{wheel.url}"']
         lines += [f'hashes = {{ sha256 = "{wheel.sha256}" }}', ""]
-    lines += ["[[packages]]", 'name = "shop-flows"', 'directory = { path = "." }', ""]
+    lines += ["[[packages]]", f'name = "{project}"', 'directory = { path = "." }', ""]
     return "\n".join(lines)
 
 
@@ -135,6 +135,7 @@ class PackageFile:
 def a_package_file(
     folder: Path,
     *,
+    package: str = "shop-flows",
     version: str = "1.3",
     contract: int = 1,
     libraries: Sequence[Library] = (),
@@ -142,18 +143,18 @@ def a_package_file(
     flow_code: bytes = b"the flow's code",
     carrying: Sequence[Library] | None = None,
 ) -> PackageFile:
-    """A package file of "shop-flows" `version`, its lock pinning `libraries`, carrying them when `bundled`.
+    """A package file of `package` `version`, its lock pinning `libraries`, carrying them when `bundled`.
 
     `carrying` puts other libraries' bytes in the file in their place, for a file that lies.
     """
     folder.mkdir(parents=True, exist_ok=True)
-    wheel = folder / f"shop_flows-{version}-py3-none-any.whl"
+    wheel = folder / f"{package.replace('-', '_')}-{version}-py3-none-any.whl"
     wheel.write_bytes(flow_code)
     carried: list[Path] = []
     for library in (libraries if carrying is None else carrying) if bundled else ():
         carried.append(folder / library.wheel.filename)
         carried[-1].write_bytes(library.data)
-    manifest = Manifest("shop-flows", version, "The shop's flows.", contract, wheel.name, bundled, {"entries": []})
-    path = folder / f"shop-flows-{version}.fcon"
-    checksum = write_package_file(path, manifest, lock_text(libraries), wheel, carried)
+    manifest = Manifest(package, version, "The shop's flows.", contract, wheel.name, bundled, {"entries": []})
+    path = folder / f"{package}-{version}.fcon"
+    checksum = write_package_file(path, manifest, lock_text(libraries, package), wheel, carried)
     return PackageFile(path, checksum)

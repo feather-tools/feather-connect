@@ -223,15 +223,25 @@ def make_token(store: Store, add_api_user: AddApiUser) -> Callable[..., str]:
     administrator = Caller(Context(request_tenant(), "system:fcon-tokens", "test-tokens"), Role.ADMINISTRATOR)
 
     def make(
-        role: Role, *, name: str | None = None, may_see_personal_data: bool = False, may_decide_holds: bool = False
+        role: Role,
+        *,
+        name: str | None = None,
+        may_see_personal_data: bool = False,
+        may_decide_holds: bool = False,
+        may_only_publish: bool = False,
     ) -> str:
-        """Makes a token with `role`, named `name` or a name of its own, approver of holds or not; gives the token."""
+        """Makes a token with `role`, named `name` or a name of its own, with the grants and scope given; gives the token."""
         user = f"bot-{secrets.token_hex(4)}"
         add_api_user(
             administrator.context, user, may_see_personal_data=may_see_personal_data, may_decide_holds=may_decide_holds
         )
         new = NewToken(
-            name or f"test-{secrets.token_hex(4)}", user, role, may_see_personal_data, may_decide_holds=may_decide_holds
+            name or f"test-{secrets.token_hex(4)}",
+            user,
+            role,
+            may_see_personal_data,
+            may_decide_holds=may_decide_holds,
+            may_only_publish=may_only_publish,
         )
         return make_api_token(store, administrator, new).token
 
