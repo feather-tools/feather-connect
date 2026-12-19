@@ -86,7 +86,7 @@ class MenuGroup:
 class Shell:
     """What every dashboard page shows around its content (design decision 4, the scope cut of 14-Dec-2026).
 
-    The header (product, environment, who is signed in, Sign out), one plain sidebar, the
+    The header (product, environment, who is signed in, Sign out), the sidebar's groups, the
     breadcrumbs, the heading, and Reload: a `GET` form to the page's own address, its query
     kept as hidden fields.
     """
@@ -95,7 +95,6 @@ class Shell:
     heading: str
     environment: str
     who: str
-    menu: tuple[MenuItem, ...]
     groups: tuple[MenuGroup, ...]
     crumbs: tuple[Link, ...]
     reload_path: str
@@ -145,7 +144,6 @@ def shell(  # noqa: PLR0913  # the page's place: who, where in the menu, its hea
         heading=heading,
         environment=who.environment,
         who=who.text(),
-        menu=tuple(item for _, item in shown),
         groups=tuple(MenuGroup(name, tuple(item for group, item in shown if group == name)) for name in headings),
         crumbs=tuple(crumbs),
         reload_path=path,

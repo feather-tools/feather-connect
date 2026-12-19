@@ -83,9 +83,9 @@ def test_an_empty_list_has_no_line() -> None:
 
 
 def test_the_sidebar_marks_connections_as_the_page_shown() -> None:
-    menu = list_view(WHO, []).shell.menu
+    groups = list_view(WHO, []).shell.groups
 
-    assert [item.text for item in menu if item.is_current] == ["Connections"]
+    assert [item.text for group in groups for item in group.items if item.is_current] == ["Connections"]
 
 
 # -- a connection's settings ----------------------------------------------------------------
