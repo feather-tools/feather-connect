@@ -25,13 +25,15 @@ PRODUCT = "Feather Connect"
 OVERVIEW_PATH = "/"
 RUNS_PATH = "/runs"
 CONNECTIONS_PATH = "/connections"
-# The sidebar's items, in order, each with its address; an item not built yet has none (#114).
+# The sidebar's items, in order, each with its address (none for an item not built yet) and the
+# action its page needs: an item shows only to a person who may do it, as the server's own check
+# decides (menu-by-role, design decision 1). A planned item names the nearest existing action.
 MENU = (
-    ("Overview", OVERVIEW_PATH),
-    ("Runs", RUNS_PATH),
-    ("Connections", CONNECTIONS_PATH),
-    ("Flows", ""),
-    ("Users", ""),
+    ("Overview", OVERVIEW_PATH, Action.SEE_OVERVIEW),
+    ("Runs", RUNS_PATH, Action.SEE_RUNS),
+    ("Connections", CONNECTIONS_PATH, Action.SEE_CONNECTIONS),
+    ("Flows", "", Action.RECORD_CATALOG),
+    ("Users", "", Action.MANAGE_USERS),
 )
 STYLESHEET_PATH = "/static/fcon.css"
 SIGN_OUT_PATH = "/sign-out"
@@ -125,7 +127,7 @@ def shell(  # noqa: PLR0913  # the page's place: who, where in the menu, its hea
     fields: Fields = (),
 ) -> Shell:
     """The shell of a page at `path` (with `fields` as its query), under the menu item whose address is `current`."""
-    menu = tuple(MenuItem(text, href, href == current) for text, href in MENU)
+    menu = tuple(MenuItem(text, href, href == current) for text, href, action in MENU if who.may(action))
     return Shell(
         title=page_title(heading),
         heading=heading,
