@@ -1,7 +1,7 @@
 ## 1. First-time setup — `acceptance-tests/` exists; only what this change adds
 
 - [x] 1.1 A scenario project (a page object writing it): a generic till connector package (stream "invoices", operations "prices" and "stock", a connection class with an address and an "api-key" secret, `check` and `check_write`), served by a fake till system the scenario owns (a folder: invoices, prices, keys it accepts, the calls it answered); a second, customer's own "loyalty" package; the flow package "shop-flows" binding them; installed into the scenario's environment and recorded with `fcon catalog record` (pages/connector_packages.py, pages/connector_project.py; installed with `uv pip install --target` into the flow package's `src`, where a package host imports from, until #64)
-- [ ] 1.2 Page objects for `fcon connectors list | check`, the sides in `fcon connections show | set | set-secret`, and the Connectors pages (`fcon connectors check`, the sides and the self-check's lines: done, in pages/connection_commands.py; the till connection's sides and runs in pages/connector_project.py; `fcon connectors list` and the Connectors pages remain)
+- [x] 1.2 Page objects for `fcon connectors list | check`, the sides in `fcon connections show | set | set-secret`, and the Connectors pages (`fcon connectors check`, the sides and the self-check's lines: in pages/connection_commands.py; the till connection's sides and runs in pages/connector_project.py; `fcon connectors list` and the Connectors pages in pages/connector_listing.py, which keeps what each page showed as the browser moves on)
 
 ## 2. Step definitions — one task per group of pending steps; each = fails for the right reason → implement → passes → commit
 
@@ -15,7 +15,7 @@
 - [x] 2.8 connections: a read is given only the read side; masked in its log (the masked log is the unsided ERP scenario's, unchanged)
 - [x] 2.9 connections: "write not configured" before any call (a price list of the flow's own sent through "prices", so the till is not called at all)
 - [x] 2.10 connections: the self-check's lines; read side only; an operation not tried; the shared-key warning
-- [ ] 2.11 connector-packages: the listing from the command line and on the Connectors page (after the owner picks a mockup; then the independent verifier at 1280 px)
+- [x] 2.11 connector-packages: the listing from the command line and on the Connectors page (the owner chose a list plus a page per package, like the Connections pages; each Then step checks the command and both pages, every page checked for accessibility; steps checked by dry run, the pages by server-side tests and a headless script of the page objects' questions, no browser here; the scenario runs in CI; the independent verifier at 1280 px is still to run)
 
 ## 3. What no scenario drives — each arrives with the inner test that needs it
 
@@ -25,9 +25,9 @@
 - [x] 3.4 The server's connections per side: fields named `<side>.<name>`; a task's values for its side only, the prefix taken off; secrets sealed under the side's name (both sides named for every bound connector)
 - [x] 3.5 The host: a side not configured fails before the first call; the self-check task finds the package by entry point, runs its lines under a time limit, masks them, warns on shared credentials (the warning added by the server; `fcon connectors check`; the lines in `fcon connections test | show`)
 - [x] 3.6 The workspace: `packages/connectors/*` and `packages/templates/*` as members; the import contract that product packages never import them
-- [ ] 3.7 Tenants: another tenant's packages in use and test lines are never read (test lines: done; packages in use are recorded in the recording's tenant, tested; their reading comes with the listing, 2.11, and its tenant test with it)
+- [x] 3.7 Tenants: another tenant's packages in use and test lines are never read (test lines: test_connections_viewing; packages in use: recorded in the recording's tenant, and read in the caller's only, neither another tenant's packages nor its flows, test_connector_packages_in_use)
 - [x] 3.8 Logs: one `fcon.connectors` line per self-check and per refused binding, never a value
-- [ ] 3.9 Docs: `docs/architecture.md` (the six layers), `docs/runbook.md` ("read not configured", "write not configured", the shared-credentials warning), `docs/requirements.md` § 7 (R13.1, R13.6, R13.13 to R13.17, R13.20), the README's flow example, ADR 0041 accepted
+- [x] 3.9 Docs: `docs/architecture.md` (the six layers, the Connectors pages), `docs/runbook.md` ("read not configured", "write not configured", the shared-credentials warning, the `fcon.connectors` log lines), `docs/requirements.md` § 7 (R13.1, R13.6, R13.13 to R13.17, R13.20), the README (it has no flow example: a line on connector packages instead), ADR 0041 accepted
 
 ## 4. Completion
 

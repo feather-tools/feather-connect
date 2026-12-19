@@ -115,7 +115,14 @@ The definitions file gains `connector_packages`: one item per package the flow p
 so other packages' checksums don't change. `fcon catalog record` stores them in a new table
 `fcon.connector_package_use` (tenant, package version, name, version, description), rows only
 added. `fcon connectors list` and the Connectors page read the latest recorded version of each
-flow package; the server never imports code. Rejected: listing what is installed on the machine
+flow package, the one its entries in the code point to, so a package that version no longer binds
+is not listed; the server never imports code. One service reads them
+(`fcon_server.catalog.connector_packages`), in the caller's tenant: a package in use at one version
+by several flow packages is one line, two versions are two; beside each, the flow packages that
+use it, the connections its bound streams and operations reach, and the flows whose dataset or
+routes go through it, read from the latest definitions of the entries in the code. The words for
+its parts ("read by changes since a time", "safe to repeat because it updates by key", "100 calls
+a minute") are the service's, so the command and the pages say the same. Rejected: listing what is installed on the machine
 running the command (it differs per machine and the server has none).
 
 ### 7. Folders and examples
@@ -128,8 +135,13 @@ product's packages never import a connector or template package.
 ### 8. The Connectors page (UI route)
 
 A list of the packages in use (name as "Connector for <System>", version, streams, operations,
-used by) and a page per package with its capabilities, streams and operations, per the mockups
-agreed in the issue. Operator and viewer see it; it changes nothing.
+used by) and a page per package with its capabilities, streams and operations: the owner chose a
+list plus a page per package, like the Connections pages, with the menu item "Connectors" after
+"Connections" (the issue's UI checklist). A package's page is `/connectors/<package>/<version>`,
+one per version in use, and adds its connections (linked to their pages), its limits, the flow
+packages and flows that use it; a package not in use there is not found (404). With none in use,
+the list says so and names `fcon connectors list`. Every signed-in role sees them (`SEE_SETTINGS`,
+a viewer up, as the catalog's list); they change nothing.
 
 ## Threats (security-baseline)
 
@@ -157,4 +169,4 @@ One migration that only adds: `fcon.connector_package_use`, and `connection_test
 
 ## Open Questions
 
-None beyond the page's mockups, which the owner chooses on the issue.
+None. The page's layout was chosen by the owner on the issue (a list plus a page per package).
