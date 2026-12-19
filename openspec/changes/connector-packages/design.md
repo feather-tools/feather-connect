@@ -41,8 +41,10 @@ shared web client (#46, #88); installing packages into hosts (#64); templates (#
 streams=[Stream(...)], operations=[Operation(...)], check=<function>)`; `name` is the
 distribution's, and the package shows as "Connector for <system>". A `Stream` names its
 `Source` class, key, change detection, optional shape, default options and the options a flow may
-override; an `Operation` its `Destination` class, key, optional shape, defaults and overridable
-options. `Capabilities` holds read modes, `repeat_safe`, `deletes` and call limits per minute
+override; an `Operation` its `Destination` class, key, optional shape, defaults, overridable
+options and an optional `check_write`, a function of `ctx` that tries a write that changes nothing
+(kept by an operation built on it). `check` and `check_write` are refused at load when they are
+not functions. `Capabilities` holds read modes, `repeat_safe`, `deletes` and call limits per minute
 and per day. The package's version is its installed distribution's
 (`importlib.metadata.version`), never written by hand. Rejected: decorators on classes (harder to
 read the whole catalog at a glance; the package object is the one place a newcomer looks).
@@ -76,25 +78,35 @@ unless given. The catalog marks the binding as the flow's own, with what it is b
 ### 4. Sides: one settings class, two names on the server, one side per task
 
 The catalog writes a bound connector's `settings_schema` as the package's connection class's,
-plus `"side": "read" | "write"`. The server names a sided connection's fields `<side>.<name>`,
-secrets too (`read.api-key`), so the existing tables, sealing (the place includes the name) and
-audit hold them unchanged. A read or deliver task gets only its side's values, the prefix taken
-off, so the host resolves them as today. In the host, the kit checks a side before the first
-call: when no value of the side is given by an operator, the project or the environment, the
-call fails as `read-not-configured` / `write-not-configured`, naming the connection. Rejected: a
+and beside it, on the connector item, `"side": "read" | "write"`. The server names a sided
+connection's fields `<side>.<name>`, secrets too (`read.api-key`), so the existing tables,
+sealing (the place includes the name) and audit hold them unchanged. Every connector bound from a
+package names its connection's fields on both sides, whatever side it uses itself (ADR 0041: a
+package's connection has a read side and a write side), so an operator can set and test a side
+no entry uses yet. A read or deliver task gets only its side's values, the prefix taken off, so
+the host resolves them as today. In the host, the kit checks a side before the first call
+(`fcon_sdk.kit.sides`): when no value of the side is given by an operator, the project or the
+environment (no setting in a layer, no secret), the call fails as `read-not-configured` /
+`write-not-configured`, naming the connection and the command that sets the side. Rejected: a
 `side` column on the value tables (a migration that changes keys, for no gain over the name).
 
 ### 5. The self-check is the connection test of a package's connection
 
 The test task of a sided connection is handed both sides' values (only the operator-started test
-gets both). The host finds the package by its recorded name among the `fcon.connectors` entry
-points of the flow package's environment, and runs, under a time limit per line: the package's
-`check` once per set side (sign-in), the first block of each stream on the read side (then stops
-the read), and each operation's optional `check_write` on the write side; a missing one is "not
-tried". Each line is OK, failed with its reason, not tried or not configured. It warns when every
-secret of the two sides has the same value. The outcome is OK unless a line failed; the lines go
-in a new `lines` column on `connection_test` (JSON, optional). `fcon connectors check` and
-`fcon connections test` are one code path. A connection that no package makes tests as today.
+gets both), in a `check` frame of its own. The host finds the package by its recorded name among
+the `fcon.connectors` entry points of the flow package's environment (only a distribution of that
+name is loaded), and runs, each line on a thread within 15 s (the whole check within the
+connection test's 60 s): the package's `check` once per set side (sign-in; not tried when the
+package has none), the first block of each stream on the read side (then stops the read), and
+each operation's optional `check_write` on the write side; a missing one is "not tried". A
+stream or operation whose side is not configured is not configured; one whose side could not
+sign in is not tried. Each line is OK, failed with its reason, not tried or not configured. The
+server adds a warning line when every secret of the two sides has the same value. The outcome is
+OK unless a line failed (its reason the first failed line's); the lines go in a new `lines`
+column on `connection_test` (a JSON array of part, name, outcome and reason; optional).
+`fcon connectors check` and `fcon connections test` are one code path; both print the lines
+under the outcome, and `fcon connections show` prints the last test's. A connection that no
+package makes tests as today.
 
 ### 6. The catalog records packages in use; the listing reads only the catalog
 
@@ -124,7 +136,8 @@ agreed in the issue. Operator and viewer see it; it changes nothing.
 - A read's host holding write credentials: the server hands one side only (decision 4); a test
   that asserts a read task's secrets are only the read side's.
 - A self-check that writes: `check_write` must change nothing, stated in the kit's contract and
-  checked by the till package's tests; the self-check never calls `write`.
+  checked by the till package's tests; the self-check never calls `write` (the host's test of a
+  package whose `write_each` raises).
 - Secrets in lines or logs: every line passes the task's redactor; log lines name the connection
   and line, never a value.
 - Third-party package code: runs only in the package host, as flow code does; the server reads
