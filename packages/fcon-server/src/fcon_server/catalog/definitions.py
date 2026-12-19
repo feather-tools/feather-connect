@@ -125,9 +125,8 @@ def _package(top: JsonObject) -> str:
     return package
 
 
-def _version(top: JsonObject) -> str:
-    """The version, checked: 1 to 64 printable characters, no spaces."""
-    version = top.get("version")
+def _checked_version(version: object) -> str:
+    """A version, checked: 1 to 64 printable characters, no spaces; a package version's or a connector package's."""
     if (
         not isinstance(version, str)
         or not 1 <= len(version) <= _LONGEST_VERSION
@@ -138,6 +137,11 @@ def _version(top: JsonObject) -> str:
             f"the version {_shown(version)} is not a version", "A version is 1 to 64 printable characters, no spaces."
         )
     return version
+
+
+def _version(top: JsonObject) -> str:
+    """The package version's version, checked."""
+    return _checked_version(top.get("version"))
 
 
 def _is_name_of(package: str, name: object) -> bool:
@@ -207,8 +211,20 @@ def _items(top: JsonObject, group: str) -> list[JsonObject]:
     return items
 
 
+def _connector_package(item: JsonObject) -> JsonObject:
+    """A connector package the code binds, kept whole once its name and version are checked."""
+    name = item.get("name")
+    if not isinstance(name, str) or not _PACKAGE.fullmatch(name):
+        raise NotDefinitionsError(
+            f"the connector package name {_shown(name)} is not a package's name",
+            "Give each connector package its distribution's name: a letter, then up to 63 of a-z, 0-9 and -.",
+        )
+    _checked_version(item.get("version"))
+    return item
+
+
 def _connector_packages(top: JsonObject) -> tuple[JsonObject, ...]:
-    """The connector packages the code binds, each kept whole; none when the file lists none."""
+    """The connector packages the code binds, each kept whole, once each; none when the file lists none."""
     given = top.get(CONNECTOR_PACKAGES, [])
     items = cast(list[object], given) if isinstance(given, list) else None
     packages = [_as_object(each) for each in items or []]
@@ -217,7 +233,13 @@ def _connector_packages(top: JsonObject) -> tuple[JsonObject, ...]:
             f"{CONNECTOR_PACKAGES} is not a list of objects",
             f"Give {CONNECTOR_PACKAGES} as a list of objects, one per connector package the code uses.",
         )
-    return tuple(cast(list[JsonObject], packages))
+    checked = [_connector_package(each) for each in cast(list[JsonObject], packages)]
+    names = [each["name"] for each in checked]
+    if twice := next((name for name in names if names.count(name) > 1), None):
+        raise NotDefinitionsError(
+            f"the connector package {twice} is listed twice", "List each connector package the code uses once."
+        )
+    return tuple(checked)
 
 
 def _check_names(definitions: list[Definition]) -> None:

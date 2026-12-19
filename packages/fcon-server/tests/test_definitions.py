@@ -197,6 +197,29 @@ def test_connector_packages_that_are_not_a_list_of_objects_are_refused(given: ob
     )
 
 
+@pytest.mark.parametrize(
+    "name", [None, "Till", "fcon connector till", "x" * 65], ids=["none", "capital", "spaces", "long"]
+)
+def test_a_connector_package_without_a_package_name_is_refused(name: object):
+    assert refusal(shop(connector_packages=[{**TILL, "name": name}])).expected == (
+        "Give each connector package its distribution's name: a letter, then up to 63 of a-z, 0-9 and -."
+    )
+
+
+@pytest.mark.parametrize("version", [None, "", "1 2", "1" * 65], ids=["none", "empty", "spaces", "long"])
+def test_a_connector_package_without_a_version_is_refused(version: object):
+    assert refusal(shop(connector_packages=[{**TILL, "version": version}])).expected == (
+        "A version is 1 to 64 printable characters, no spaces."
+    )
+
+
+def test_a_connector_package_listed_twice_is_refused():
+    assert (
+        refusal(shop(connector_packages=[TILL, TILL])).what
+        == "the connector package fcon-connector-till is listed twice"
+    )
+
+
 def test_json_that_is_not_an_object_is_refused():
     assert refusal(["shop-flows"]).what == "it is not a JSON object"
 
