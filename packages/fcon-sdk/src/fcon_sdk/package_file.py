@@ -4,20 +4,23 @@ A zip archive holding `manifest.json` (what the package is, with its catalog), `
 (every library pinned with its hashes, as `uv export --format pylock.toml` writes it), the
 project's wheel at the root and, when bundled, the libraries' wheels under `libraries/`. Its
 checksum is the SHA-256 of the whole file. `fcon build` writes it; the server reads the manifest
-and the lock of a file someone sent, so every read here is capped and nothing is extracted.
+and the lock of a file someone sent, so every read here is capped and nothing is extracted, and
+`check_central_directory` reads the zip's end record before `zipfile` reads its directory whole.
 The flow library never imports the server or the command line (convention 6).
 """
 
 import hashlib
+import io
 import json
 import re
+import struct
 import tomllib
 import zipfile
 import zlib
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, cast
+from typing import Literal, Protocol, cast
 from urllib.parse import unquote, urlsplit
 
 SUFFIX = ".fcon"
@@ -27,6 +30,7 @@ LIBRARIES = "libraries/"
 FORMAT = 1  # the manifest's own format; a reader refuses another
 MOST_ENTRIES = 1000  # members of one file (design decision 1)
 MOST_SMALL_FILE = 1_000_000  # bytes: the cap for manifest.json and pylock.toml (design decision 1)
+MOST_DIRECTORY_BYTES = 300_000  # bytes: the zip's central directory; 1000 entries with long names fit
 
 _READ_CHUNK = 1 << 20  # bytes hashed at a time
 _PACKAGE_NAME = re.compile(r"[a-z][a-z0-9-]{0,63}")
@@ -44,6 +48,15 @@ _CPYTHON_3 = re.compile(r"cp3([0-9]+)")
 _WORKER_MINOR = 14  # the workers run CPython 3.14 (AGENTS.md, Stack)
 _REBUILD = "Build the package file again with fcon build."
 _CORRECT_PYPROJECT = "Correct the package's pyproject.toml, then build the package file again with fcon build."
+
+# The zip's end records (APPNOTE 4.3.14 to 4.3.16), as `zipfile` reads them.
+_END = struct.Struct("<4s4H2LH")
+_END_SIGNATURE = b"PK\x05\x06"
+_MOST_COMMENT = 0xFFFF
+_ZIP64_LOCATOR = struct.Struct("<4sLQL")
+_ZIP64_LOCATOR_SIGNATURE = b"PK\x06\x07"
+_ZIP64_END = struct.Struct("<4sQ2H2L4Q")
+_ZIP64_END_SIGNATURE = b"PK\x06\x06"
 
 type Check = Literal["size", "checksum", "description", "contract", "lock", "file"]
 
@@ -201,6 +214,87 @@ def read_manifest(archive: zipfile.ZipFile) -> Manifest:
     if len(archive.infolist()) > MOST_ENTRIES:
         raise PackageFileError("file", f"the package file holds more than {MOST_ENTRIES} entries", _REBUILD)
     return _manifest_of(_fields(_small_member(archive, MANIFEST, "file")))
+
+
+class SeekableFile(Protocol):
+    """A binary file read anywhere: one open on disk, or a file the registry keeps."""
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        """Moves to `offset` from where `whence` says; gives the new place."""
+        ...
+
+    def read(self, size: int = -1, /) -> bytes | None:
+        """At most `size` bytes from the current place."""
+        ...
+
+
+def _read_at(file: SeekableFile, place: int, size: int) -> bytes:
+    """At most `size` bytes of `file` from `place`."""
+    file.seek(place)
+    return file.read(size) or b""
+
+
+def _end_record(file: SeekableFile) -> tuple[int, int, int] | None:
+    """Where the zip's end record is, and the entries and directory bytes it declares; None when there is none.
+
+    Found as `zipfile` finds it: at the very end when the zip has no comment, else the last
+    signature in the end's last 64 kB.
+    """
+    size = file.seek(0, io.SEEK_END)
+    start = max(size - _END.size - _MOST_COMMENT, 0)
+    tail = _read_at(file, start, size - start)
+    last = tail[-_END.size :]
+    if len(last) == _END.size and last.startswith(_END_SIGNATURE) and last.endswith(b"\x00\x00"):
+        found = len(tail) - _END.size
+    else:
+        found = tail.rfind(_END_SIGNATURE)
+    record = tail[found : found + _END.size] if found >= 0 else b""
+    if len(record) != _END.size:
+        return None
+    fields = _END.unpack(record)
+    return start + found, fields[4], fields[5]
+
+
+def _zip64_record(file: SeekableFile, end_at: int) -> tuple[int, int] | None:
+    """The entries and directory bytes a Zip64 end record declares, found as `zipfile` finds it; None without one.
+
+    The locator sits just before the end record at `end_at`; the record is where it points, or
+    just before it when other bytes come first in the file.
+    """
+    locator_at = end_at - _ZIP64_LOCATOR.size
+    if locator_at < 0:
+        return None
+    locator = _read_at(file, locator_at, _ZIP64_LOCATOR.size)
+    if len(locator) != _ZIP64_LOCATOR.size or not locator.startswith(_ZIP64_LOCATOR_SIGNATURE):
+        return None
+    for place in (_ZIP64_LOCATOR.unpack(locator)[2], locator_at - _ZIP64_END.size):
+        record = _read_at(file, place, _ZIP64_END.size) if 0 <= place <= locator_at else b""
+        if len(record) == _ZIP64_END.size and record.startswith(_ZIP64_END_SIGNATURE):
+            fields = _ZIP64_END.unpack(record)
+            return fields[7], fields[8]
+    return None
+
+
+def check_central_directory(file: SeekableFile) -> None:
+    """Refuses ("file") a zip declaring more than `MOST_ENTRIES` entries or a directory over `MOST_DIRECTORY_BYTES`.
+
+    Call it before `zipfile.ZipFile`, which reads the whole directory into memory, an object per
+    entry, before anything can count them. It reads only the end records, and takes the Zip64
+    one's values when there is one, as `zipfile` does. A file with no end record passes: `zipfile`
+    refuses it as no zip.
+    """
+    end = _end_record(file)
+    if end is None:
+        return
+    end_at, entries, directory_bytes = end
+    if zip64 := _zip64_record(file, end_at):  # zipfile takes its values over the end record's, often 0xFFFF
+        entries, directory_bytes = zip64
+    if entries > MOST_ENTRIES:
+        raise PackageFileError("file", f"the package file holds more than {MOST_ENTRIES} entries", _REBUILD)
+    if directory_bytes > MOST_DIRECTORY_BYTES:
+        raise PackageFileError(
+            "file", f"the package file's list of entries is larger than {MOST_DIRECTORY_BYTES:,} bytes", _REBUILD
+        )
 
 
 def _runs_on_cpython_3_14(python: str, abi: str) -> bool:

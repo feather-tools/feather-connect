@@ -121,11 +121,15 @@ def with_zip64_record_damaged(data: bytes) -> bytes:
 
 @pytest.mark.parametrize(
     "data",
-    [b"", b"not a zip", b"PK\x05\x06 cut short", with_zip64_record_damaged(with_zip64_end(a_zip()))],
-    ids=["empty", "not-a-zip", "an-end-record-cut-short", "a-zip64-record-damaged"],
+    [b"", b"not a zip", b"PK\x05\x06 cut short", a_zip(entries=0)],
+    ids=["empty", "not-a-zip", "an-end-record-cut-short", "a-zip-of-no-entries"],
 )
-def test_a_file_whose_end_cannot_be_read_is_left_to_zipfile(data: bytes) -> None:
+def test_a_file_with_no_end_record_to_doubt_is_left_to_zipfile(data: bytes) -> None:
     check_central_directory(io.BytesIO(data))
+
+
+def test_a_zip64_end_with_its_record_damaged_is_refused_by_what_its_end_record_declares() -> None:
+    assert refusal(with_zip64_record_damaged(with_zip64_end(a_zip()))).problem == TOO_MANY
 
 
 def test_a_zip64_locator_pointing_past_its_own_place_is_left_to_zipfile() -> None:
