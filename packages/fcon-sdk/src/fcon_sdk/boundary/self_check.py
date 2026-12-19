@@ -16,9 +16,10 @@ makes one line per side, stream and operation, in that order:
 A stream or operation whose side is not configured is not configured; one whose side could not
 sign in is not tried. Each line runs on a thread of its own, within `LINE_TIME_LIMIT_S`; past it
 the line failed, and the rest go on. The whole check ends within `CHECK_TIME_LIMIT_S`: a line
-still running then failed, and the lines not started are not tried. The self-check never calls a destination's `write`. It is
-OK unless a line failed. Reasons are cut to a header's text; the wire masks every secret of both
-sides in what it sends. The server keeps the lines with the connection's test.
+still running then failed, and the lines not started are not tried. The self-check never calls a
+destination's `write`. It is OK unless a line failed. Reasons are cut to a header's text; the
+wire masks every secret of both sides in what it sends. The server keeps the lines with the
+connection's test.
 """
 
 import threading
@@ -123,8 +124,8 @@ def installed_package(name: str) -> ConnectorPackage:
     """The connector package of that distribution name, among the `fcon.connectors` entry points installed.
 
     Only the entry points of a distribution of that name are loaded; one with no distribution's
-    metadata is never loaded. Raises `FlowCodeError` when
-    none gives a connector package of that name.
+    metadata is never loaded. Raises `FlowCodeError` when none gives a connector package of that
+    name.
     """
     wanted = _normal(name)
     for entry in entry_points(group=ENTRY_POINTS):
