@@ -25,7 +25,19 @@ from fcon_sdk.package_file import read_lock, read_manifest
 type Fcon = Callable[..., tuple[int, str]]  # the `fcon` fixture (conftest.py)
 type Runner = Callable[..., subprocess.CompletedProcess[str]]
 
-EXPORT = ["export", "--format", "pylock.toml", "--no-dev", "--no-emit-project", "--frozen"]
+# The product's own packages and what only they need are left out: a worker's host has them already.
+EXPORT = [
+    "export",
+    "--format",
+    "pylock.toml",
+    "--no-dev",
+    "--no-emit-project",
+    "--frozen",
+    "--prune",
+    "fcon-sdk",
+    "--prune",
+    "fcon-cli",
+]
 HEADER = 'lock-version = "1.0"\ncreated-by = "uv"\nrequires-python = ">=3.14"\n'
 
 
