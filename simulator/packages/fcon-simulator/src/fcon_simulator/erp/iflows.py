@@ -13,6 +13,7 @@ items with `$expand`), a change of a product or a price (writes.py), or a docume
 import re
 import weakref
 from dataclasses import dataclass
+from datetime import datetime
 from urllib.parse import parse_qs
 
 from fastapi import APIRouter, Request, Response
@@ -168,6 +169,11 @@ def _items(state: SystemState, entity_set: EntitySet, expand: bool) -> dict[tupl
     return items_by_document(state, entity_set.items)
 
 
+def _to_the_millisecond(since: datetime | None) -> datetime | None:
+    """`since` as the last microsecond of its millisecond: the ERP shows change times to the millisecond."""
+    return None if since is None else since.replace(microsecond=since.microsecond // 1000 * 1000 + 999)
+
+
 def _read_list(state: SystemState, entity_set: EntitySet, options: dict[str, str], base: str) -> JSONResponse:
     """The entities of `entity_set` the query asks for, sorted by key; every match unless $top says fewer."""
     query = list_query(options, entity_set)
@@ -182,7 +188,7 @@ def _read_list(state: SystemState, entity_set: EntitySet, options: dict[str, str
                 query.select,
                 None if items is None else items_of(entity_set, entry, items),
             )
-            for entry in state.served(kind.name, changed_since=query.changed_since)
+            for entry in state.served(kind.name, changed_since=_to_the_millisecond(query.changed_since))
         ]
     end = None if query.top is None else query.skip + query.top
     body: dict[str, object] = {"results": matches[query.skip : end]}

@@ -107,6 +107,20 @@ def test_only_the_prices_changed_after_a_time_are_read(
     ]
 
 
+def test_a_change_read_once_is_not_read_again_at_the_time_shown(
+    client: TestClient, signed_in: dict[str, str], state: SystemState, clock: Clock
+):
+    clock.advance(60.123456)  # a change time finer than the millisecond the ERP shows
+    state.change("prices", "0000001001", {"ConditionRateValue": "359.00"})
+    shown = client.get(one(PRICES, "0000001001"), headers=signed_in).json()["d"]["LastChangeDateTime"]
+    millis = int(shown.removeprefix("/Date(").removesuffix("+0000)/"))
+    since = datetime.fromtimestamp(millis / 1000, UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+    answer = client.get(PRICES, params={"$filter": f"LastChangeDateTime gt datetimeoffset'{since}'"}, headers=signed_in)
+
+    assert results(answer.json()) == []
+
+
 def test_the_prices_come_in_pages_with_their_count(client: TestClient, signed_in: dict[str, str]):
     answer = client.get(PRICES, params={"$top": "2", "$skip": "3", "$inlinecount": "allpages"}, headers=signed_in)
 
