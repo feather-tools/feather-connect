@@ -1,0 +1,142 @@
+"""The registry's limits (package-registry, design decision 6; spec: Publishing has limits).
+
+A file's cap, checked against the declared length before a byte is read; the tenant's quota,
+checked by adding up its stored files under a lock on its `fcon.registry_limit` row; the rate,
+counted from the versions the same token or user created in the last hour. Each limit is the
+tenant's row's value, or the default when the row or its value is missing. A refusal names the
+limit and that an administrator can raise it (`fcon registry limits`). The checks are pure; the
+reads take the caller's transaction.
+"""
+
+from dataclasses import dataclass
+from datetime import timedelta
+
+from fcon_server.registry.refusals import PublishRefusedError
+from fcon_server.store.tables import REGISTRY_LIMIT
+from fcon_server.store.transaction import Transaction
+
+RAISE_IT = "an administrator can raise it on the server's machine with fcon registry limits"
+_HOUR = timedelta(hours=1)
+_UNITS = ((1_000_000_000, "GB"), (1_000_000, "MB"), (1_000, "kB"))
+
+
+@dataclass(frozen=True)
+class Limits:
+    """A tenant's limits: a file's most bytes, the registry's most bytes, and publishes an hour per token or user."""
+
+    file_bytes: int
+    quota_bytes: int
+    publishes_per_hour: int
+
+
+# The defaults (design decision 6): a 500 MB file, a 10 GB registry, 20 publishes an hour.
+DEFAULTS = Limits(file_bytes=500_000_000, quota_bytes=10_000_000_000, publishes_per_hour=20)
+
+
+def shown_bytes(size: int) -> str:
+    """A size as a person reads it, in decimal units: "500 MB", "1.5 kB", "999 bytes"."""
+    for unit_bytes, unit in _UNITS:
+        if size >= unit_bytes:
+            return f"{size / unit_bytes:g} {unit}"
+    return f"{size} bytes"
+
+
+def check_file_size(length: int, limits: Limits) -> None:
+    """Refuses a file of `length` bytes over the file cap (check "size")."""
+    if length <= limits.file_bytes:
+        return
+    raise PublishRefusedError(
+        "size",
+        f"the file has {shown_bytes(length)}, and a file may have at most {shown_bytes(limits.file_bytes)}",
+        f"Leave the libraries out of the file, or ask an administrator: {RAISE_IT}.",
+    )
+
+
+def check_rate(published: int, limits: Limits, actor: str) -> None:
+    """Refuses a publish by `actor` when it has `published` as many versions in the last hour as it may (check "rate")."""
+    if published < limits.publishes_per_hour:
+        return
+    who = "token" if actor.startswith("token:") else "user"
+    raise PublishRefusedError(
+        "rate",
+        f"the {who} may publish {limits.publishes_per_hour} versions an hour, and has published {published}",
+        f"Publish again within the hour, or ask an administrator: {RAISE_IT}.",
+    )
+
+
+def check_quota(stored: int, limits: Limits) -> None:
+    """Refuses a registry holding `stored` bytes, more than its quota (check "quota")."""
+    if stored <= limits.quota_bytes:
+        return
+    raise PublishRefusedError(
+        "quota",
+        f"the registry's quota of {shown_bytes(limits.quota_bytes)} is used up: it would hold {shown_bytes(stored)}",
+        f"Ask an administrator, as {RAISE_IT}.",
+    )
+
+
+@dataclass(frozen=True)
+class _Row:
+    """The tenant's limits row, a null value meaning the default."""
+
+    file_bytes: int | None
+    quota_bytes: int | None
+    publishes_per_hour: int | None
+
+
+@dataclass(frozen=True)
+class _Stored:
+    """The bytes of every file the tenant stores."""
+
+    stored: int
+
+
+@dataclass(frozen=True)
+class _Count:
+    """How many rows a count found."""
+
+    count: int
+
+
+_LIMITS = """
+    SELECT file_bytes, quota_bytes, publishes_per_hour FROM fcon.registry_limit WHERE tenant_id = %(tenant_id)s
+"""
+_STORED = "SELECT coalesce(sum(size), 0)::bigint AS stored FROM fcon.stored_file WHERE tenant_id = %(tenant_id)s"
+_PUBLISHED = """
+    SELECT count(*) AS count FROM fcon.published_version
+    WHERE tenant_id = %(tenant_id)s AND created_by = %(actor)s AND created_at > %(since)s
+"""
+
+
+def _limits_of(row: _Row | None) -> Limits:
+    """The limits a row gives, each missing one the default."""
+    if row is None:
+        return DEFAULTS
+    return Limits(
+        file_bytes=row.file_bytes or DEFAULTS.file_bytes,
+        quota_bytes=row.quota_bytes or DEFAULTS.quota_bytes,
+        publishes_per_hour=row.publishes_per_hour or DEFAULTS.publishes_per_hour,
+    )
+
+
+def read_limits(tx: Transaction) -> Limits:
+    """The tenant's limits, each one not set the default."""
+    return _limits_of(tx.fetch_one(_Row, _LIMITS))
+
+
+def lock_and_measure(tx: Transaction) -> tuple[Limits, int]:
+    """The tenant's limits and the bytes of every file it stores, read under a lock on its limits row.
+
+    The row is added first if it is missing, so two publishes measuring at once take turns, and
+    the second sees the first's file.
+    """
+    tx.insert_if_absent(REGISTRY_LIMIT, {})
+    limits = _limits_of(tx.fetch_one(_Row, _LIMITS + " FOR UPDATE"))
+    measured = tx.fetch_one(_Stored, _STORED)
+    return limits, 0 if measured is None else measured.stored
+
+
+def publishes_in_the_last_hour(tx: Transaction, actor: str) -> int:
+    """How many versions `actor` created in the hour before the store's time, by the store's clock."""
+    found = tx.fetch_one(_Count, _PUBLISHED, {"actor": actor, "since": tx.now() - _HOUR})
+    return 0 if found is None else found.count
