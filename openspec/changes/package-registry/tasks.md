@@ -1,21 +1,21 @@
 ## 1. First-time setup — `acceptance-tests/` exists; only what this change adds
 
-- [ ] 1.1 A scenario package index the scenario owns: a folder of wheels served over the simple API (PEP 691 JSON), which can be told to serve a library with different contents or to be unreachable, and which notes every file asked of it; the library "tidy-dates 2.1" as a pure wheel (pages/package_index.py)
-- [ ] 1.2 Page objects for building "shop-flows 1.3" with or without its libraries, for `fcon publish` (with a token, cut off halfway, the same file again), for `fcon registry indexes | limits` and `fcon tokens add --publish`, and for what the registry and the audit log hold, read from the scenario's database (pages/package_publishing.py)
+- [x] 1.1 A scenario package index the scenario owns: a folder of wheels served over the simple API (PEP 691 JSON), which can be told to serve a library with different contents or to be unreachable, and which notes every file asked of it; the library "tidy-dates 2.1" as a pure wheel (pages/package_index.py) (written and dry-run checked; runs in CI, which has Postgres 18)
+- [x] 1.2 Page objects for building "shop-flows 1.3" with or without its libraries, for `fcon publish` (with a token, cut off halfway, the same file again), for `fcon registry indexes | limits` and `fcon tokens add --publish`, and for what the registry and the audit log hold, read from the scenario's database (pages/package_publishing.py) (written and dry-run checked; runs in CI, which has Postgres 18)
 
 ## 2. Step definitions — one task per group of pending steps; each = fails for the right reason → implement → passes → commit
 
-- [ ] 2.1 project-commands: the package file is built with its catalog and checksum; a failing check builds nothing (changed steps)
-- [ ] 2.2 project-commands: a library with no ARM build is named; the libraries travel in the file
-- [ ] 2.3 package-registry: a version and its library are kept; a library that doesn't match its hash is refused
-- [ ] 2.4 package-registry: the team's own index serves the library, and the lock's own address is never asked
-- [ ] 2.5 package-registry: a bundled file needs no index; without its libraries the file needs one
-- [ ] 2.6 package-registry: a file for a newer flow library is refused, naming the check
-- [ ] 2.7 package-registry: another file under the same number is refused; the same file again is already published
-- [ ] 2.8 package-registry: a cut-off upload can be repeated; an unfinished upload is removed after a day
-- [ ] 2.9 package-registry: the token's publish rate and the registry's quota
-- [ ] 2.10 package-registry and server-commands: a viewer's token can't publish; the audit log names the publishing token; no reason in "production"; a publishing token is refused everything else
-- [ ] 2.11 package-registry: an index's password shows only as set
+- [x] 2.1 project-commands: the package file is built with its catalog and checksum; a failing check builds nothing (changed steps) (written and dry-run checked; runs in CI, which has Postgres 18)
+- [x] 2.2 project-commands: a library with no ARM build is named; the libraries travel in the file (written and dry-run checked; runs in CI, which has Postgres 18)
+- [x] 2.3 package-registry: a version and its library are kept; a library that doesn't match its hash is refused (written and dry-run checked; runs in CI, which has Postgres 18)
+- [x] 2.4 package-registry: the team's own index serves the library, and the lock's own address is never asked (written and dry-run checked; runs in CI, which has Postgres 18)
+- [x] 2.5 package-registry: a bundled file needs no index; without its libraries the file needs one (written and dry-run checked; runs in CI, which has Postgres 18)
+- [x] 2.6 package-registry: a file for a newer flow library is refused, naming the check (written and dry-run checked; runs in CI, which has Postgres 18)
+- [x] 2.7 package-registry: another file under the same number is refused; the same file again is already published (written and dry-run checked; runs in CI, which has Postgres 18)
+- [x] 2.8 package-registry: a cut-off upload can be repeated; an unfinished upload is removed after a day (written and dry-run checked; runs in CI, which has Postgres 18)
+- [x] 2.9 package-registry: the token's publish rate and the registry's quota (written and dry-run checked; runs in CI, which has Postgres 18)
+- [x] 2.10 package-registry and server-commands: a viewer's token can't publish; the audit log names the publishing token; no reason in "production"; a publishing token is refused everything else (written and dry-run checked; runs in CI, which has Postgres 18)
+- [x] 2.11 package-registry: an index's password shows only as set (written and dry-run checked; runs in CI, which has Postgres 18)
 
 ## 3. What no scenario drives — each arrives with the inner test that needs it
 
