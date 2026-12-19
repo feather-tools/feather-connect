@@ -38,12 +38,15 @@ internet takes a file that carries its own libraries.
   refused; the same file again is harmless.
 - **Limits.** A file's size cap (500 MB unless set), a registry size quota per tenant (10 GB
   unless set) and a publish rate per token (20 an hour unless set); going over is refused,
-  naming the limit. Each is an administrator's setting.
+  naming the limit. The size cap is an operator's setting (#64 point 2); the quota and
+  the rate are an administrator's (round 1, the roles table).
 - **Package indexes.** An administrator lists the environment's package indexes, PyPI unless
   set; an index's password is kept as a secret. Only the lock's versions and hashes are fetched,
   and any address written inside the lock is ignored, so no index can swap the code.
-- **Who may publish.** An administrator, an operator, or an API token with the new scope
-  **publish**, which can publish and nothing else. Every publish, and every refusal, is
+- **Who may publish.** An operator or anyone above (roles are ranked, so developers and
+  administrators too), or an API token with the new scope **publish**, which can publish and
+  nothing else. Publishing needs no reason in a protected environment, since it changes nothing
+  that runs (round 1 asks a reason only for switch, withdraw and uninstall). Every publish, and every refusal, is
   audited.
 
 Not in this change: installing, the load check, withdrawing and uninstalling (#67), and with
