@@ -77,7 +77,7 @@ class RegistryStorage(Protocol):
         ...
 
     def remove(self, sha256: str) -> None:
-        """Removes the file, complete or not; nothing when there is none."""
+        """Removes the file, complete or not; nothing when there is none, or a version or library still names it."""
         ...
 
 
@@ -214,6 +214,31 @@ _CHUNK = """
 """
 
 
+@dataclass(frozen=True)
+class _Named:
+    """Whether a row names a file."""
+
+    named: bool
+
+
+_NAMED = """
+    SELECT true AS named FROM fcon.published_version WHERE tenant_id = %(tenant_id)s AND checksum = %(sha256)s
+    UNION ALL
+    SELECT true FROM fcon.package_library WHERE tenant_id = %(tenant_id)s AND sha256 = %(sha256)s
+    LIMIT 1
+"""
+
+
+def remove_file(tx: Transaction, sha256: str) -> bool:
+    """Removes the file's chunks, then its row, audited, unless a version or a library names it; whether it did."""
+    found = tx.fetch_one(_File, _LOCKED_FILE, {"sha256": sha256})
+    if found is None or tx.fetch_one(_Named, _NAMED, {"sha256": sha256}) is not None:
+        return False
+    tx.execute(_REMOVE_CHUNKS, {"sha256": sha256})
+    tx.delete(STORED_FILE, {"sha256": sha256}, found.row_version)
+    return True
+
+
 def reserve_file(tx: Transaction, sha256: str) -> None:
     """Adds the file's row, incomplete and empty, unless the tenant has one: for a row that names it before it is written."""
     tx.insert_if_absent(STORED_FILE, {"sha256": sha256, "size": 0, "is_complete": False})
@@ -262,16 +287,9 @@ class PostgresStorage:
         return ChunkedFile(size, CHUNK_BYTES, lambda number: self._chunk(sha256, number))
 
     def remove(self, sha256: str) -> None:
-        """Removes the file's chunks, then its row, audited, in one transaction (`RegistryStorage.remove`).
-
-        A row that names the file (a version, a library) must be removed first.
-        """
+        """Removes the file unless a row names it, in one transaction (`RegistryStorage.remove`, `remove_file`)."""
         with self._store.transaction(self._context) as tx:
-            found = tx.fetch_one(_File, _LOCKED_FILE, {"sha256": sha256})
-            if found is None:
-                return
-            tx.execute(_REMOVE_CHUNKS, {"sha256": sha256})
-            tx.delete(STORED_FILE, {"sha256": sha256}, found.row_version)
+            remove_file(tx, sha256)
 
     def _complete_size(self, sha256: str) -> int:
         """The complete file's size; raises `NotStoredError` when it is missing or incomplete."""

@@ -3,8 +3,9 @@
 Each step holds the leadership (`fcon_server.engine.leader`): a follower tries to take over, a
 leader ticks (`fcon_server.engine.scheduler`), checks readiness (`fcon_server.events.readiness`)
 and, every 30 seconds, runs the sweeper's jobs (#43): reclaiming expired leases, catching missed
-wakes, closing ended day runs, and adding the seal tasks missing for pushed slices whose events
-wait (events-and-readiness, task 3.5). A leader whose term has passed steps down and follows again. The tick, the readiness check and each job fail alone: an error is logged and the loop goes on; the tick already logs and skips an entry
+wakes, closing ended day runs, adding the seal tasks missing for pushed slices whose events
+wait (events-and-readiness, task 3.5), and removing registry uploads left incomplete for a day
+(package-registry, design decision 8). A leader whose term has passed steps down and follows again. The tick, the readiness check and each job fail alone: an error is logged and the loop goes on; the tick already logs and skips an entry
 that fails. A stopping loop's tick stops between entries.
 """
 
@@ -20,6 +21,7 @@ from fcon_server.engine.sweeper import (
     catch_missed_wakes,
     close_ended_day_runs,
     reclaim_expired_leases,
+    remove_incomplete_uploads,
 )
 from fcon_server.events.readiness import check_readiness
 from fcon_server.store.context import Context
@@ -30,7 +32,13 @@ logger = logging.getLogger("fcon.scheduler")
 TICK_EVERY_S = 5.0
 SWEEP_EVERY_S = 30.0
 STOP_WAIT_S = 2.0  # a tick in progress may take longer; the thread is a daemon, and its lock goes with the process
-_SWEEPER_JOBS = (reclaim_expired_leases, catch_missed_wakes, close_ended_day_runs, add_missing_seal_tasks)
+_SWEEPER_JOBS = (
+    reclaim_expired_leases,
+    catch_missed_wakes,
+    close_ended_day_runs,
+    add_missing_seal_tasks,
+    remove_incomplete_uploads,
+)
 
 
 class SchedulerLoop:

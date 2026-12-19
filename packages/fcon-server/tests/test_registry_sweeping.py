@@ -1,23 +1,27 @@
 """The sweeper's removal of registry uploads left incomplete (package-registry, design decision 8).
 
 A version and a stored file left incomplete for more than a day, by the database's clock, are
-removed, each in a transaction of its own in its tenant, and logged under `fcon.registry`; a
-version's file goes with it unless another row names it. The scans see every tenant's rows, so
-each test looks only at its own tenant's.
+removed, each in a transaction of its own in its tenant, rechecked there, and logged under
+`fcon.registry`; a version's file goes with it unless another row names it. The scans see every
+tenant's rows, so each test looks only at its own tenant's.
 """
 
 import logging
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
+from uuid import UUID
 
 import psycopg
 import pytest
+from psycopg import sql
 from registry_kit import FailingBody, a_package_file
 
 from fcon_server.engine.sweeper import remove_incomplete_uploads
 from fcon_server.registry.indexes import Fetching, index_opener
 from fcon_server.registry.publishing import Registry, Upload, publish
 from fcon_server.registry.storage import PostgresStorage
+from fcon_server.registry.sweeping import remove_stale_file, remove_stale_version
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store
 from fcon_server.users.rights import Caller, Role
@@ -42,7 +46,9 @@ def aged(database_url: str, context: Context, table: str, hours: int = 25) -> No
     """Moves every row of the tenant's `table` back by `hours`, as if it had waited that long."""
     with psycopg.connect(database_url) as connection:
         connection.execute(
-            f"UPDATE fcon.{table} SET updated_at = updated_at - make_interval(hours => %s) WHERE tenant_id = %s",  # noqa: S608 - the test's own table names
+            sql.SQL("UPDATE {} SET updated_at = updated_at - make_interval(hours => %s) WHERE tenant_id = %s").format(
+                sql.Identifier("fcon", table)
+            ),
             [hours, context.tenant_id],
         )
 
@@ -160,3 +166,39 @@ def test_a_file_named_by_a_version_is_not_removed_by_the_storage(
     PostgresStorage(store, tenant).remove(checksum)
 
     assert held(database_url, tenant) == ([("1.3",)], [(checksum,)])
+
+
+@dataclass(frozen=True)
+class VersionId:
+    id: UUID
+
+
+def version_id(store: Store, context: Context) -> UUID:
+    with store.transaction(context) as tx:
+        found = tx.fetch_one(VersionId, "SELECT id FROM fcon.published_version WHERE tenant_id = %(tenant_id)s")
+    assert found is not None
+    return found.id
+
+
+def test_a_version_written_within_the_day_is_left_when_rechecked(store: Store, tenant: Context, tmp_path: Path):
+    a_cut_off_upload(store, tenant, tmp_path)
+
+    with store.transaction(tenant) as tx:
+        assert remove_stale_version(tx, version_id(store, tenant), "shop-flows 1.3") is False
+
+
+def test_a_file_written_within_the_day_is_left_when_rechecked(store: Store, tenant: Context, tmp_path: Path):
+    checksum = a_cut_off_upload(store, tenant, tmp_path)
+
+    with store.transaction(tenant) as tx:
+        assert remove_stale_file(tx, checksum, "its file") is False
+
+
+def test_a_stale_file_a_version_names_is_left_when_rechecked(
+    store: Store, tenant: Context, tmp_path: Path, database_url: str
+):
+    checksum = a_cut_off_upload(store, tenant, tmp_path)
+    aged(database_url, tenant, "stored_file")
+
+    with store.transaction(tenant) as tx:
+        assert remove_stale_file(tx, checksum, "its file") is False

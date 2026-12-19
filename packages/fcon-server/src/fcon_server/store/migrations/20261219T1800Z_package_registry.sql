@@ -21,6 +21,9 @@ CREATE TABLE fcon.stored_file (
     PRIMARY KEY (tenant_id, sha256)
 );
 
+-- The sweeper's scan of files left incomplete reads only those.
+CREATE INDEX stored_file_incomplete ON fcon.stored_file (tenant_id, updated_at) WHERE NOT is_complete;
+
 -- Rows only added: a stored file's bytes, in chunks of at most 1 MB numbered
 -- from 0. Written set-based through plain SQL, never audited, so the audit log
 -- never holds a file's contents (ADR 0042). Removed with their file.
@@ -89,6 +92,9 @@ CREATE TABLE fcon.published_version (
 
 CREATE INDEX published_version_checksum ON fcon.published_version (tenant_id, checksum);
 CREATE INDEX published_version_creator ON fcon.published_version (tenant_id, created_by, created_at);
+-- The sweeper's scan of versions left incomplete reads only those.
+CREATE INDEX published_version_incomplete ON fcon.published_version (tenant_id, updated_at)
+    WHERE state = 'incomplete';
 
 -- Rows only added: a library's wheel kept in the registry, stored once per
 -- tenant whichever version pins it, with the name and version the lock gives.

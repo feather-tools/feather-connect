@@ -3,7 +3,8 @@
 The engine's claim, the sweeper's scans, the scheduler's scan of scheduled flows (ADR 0035), the
 leader's scan of the flows that wait for their data (events-and-readiness, decision 6) and a
 worker's claim of a connection's test (run-actions, design decision 3) serve every tenant, so they
-can't be scoped to one.
+can't be scoped to one; so do the sweeper's scans of registry uploads left incomplete
+(package-registry, design decision 8).
 `Transaction.fetch_across_tenants` runs a statement named here and refuses anything else; each
 row it gives carries its tenant, and every later statement runs in a context built from it.
 Their callers are in `fcon_server.engine`, the readiness check's in `fcon_server.events`, and the
@@ -23,6 +24,8 @@ type AcrossTenants = Literal[
     "connection_test_claim",
     "readiness_flows",
     "missing_seal_tasks",
+    "incomplete_versions",
+    "incomplete_files",
 ]
 
 # The engine's claim (`fcon_server.engine.claims`, design decision 6). Each (tenant, flow)'s
@@ -263,6 +266,25 @@ _MISSING_SEAL_TASKS = """
         )
 """
 
+# The sweeper's scans for registry uploads left incomplete for more than a day, by the database's
+# clock (package-registry, design decision 8): versions, with their package's name, and files no
+# version names. Each reads the partial index of its incomplete rows. Params: none.
+_INCOMPLETE_VERSIONS = """
+    SELECT version.tenant_id, version.id, package.name AS package, version.version
+    FROM fcon.published_version AS version
+    JOIN fcon.package AS package ON package.tenant_id = version.tenant_id AND package.id = version.package_id
+    WHERE version.state = 'incomplete' AND version.updated_at < statement_timestamp() - interval '1 day'
+"""
+_INCOMPLETE_FILES = """
+    SELECT file.tenant_id, file.sha256
+    FROM fcon.stored_file AS file
+    WHERE NOT file.is_complete AND file.updated_at < statement_timestamp() - interval '1 day'
+        AND NOT EXISTS (
+            SELECT FROM fcon.published_version AS version
+            WHERE version.tenant_id = file.tenant_id AND version.checksum = file.sha256
+        )
+"""
+
 STATEMENTS: Mapping[AcrossTenants, LiteralString] = {
     "claim": _CLAIM,
     "expired_leases": _EXPIRED_LEASES,
@@ -273,4 +295,6 @@ STATEMENTS: Mapping[AcrossTenants, LiteralString] = {
     "connection_test_claim": _CONNECTION_TEST_CLAIM,
     "readiness_flows": _READINESS_FLOWS,
     "missing_seal_tasks": _MISSING_SEAL_TASKS,
+    "incomplete_versions": _INCOMPLETE_VERSIONS,
+    "incomplete_files": _INCOMPLETE_FILES,
 }
