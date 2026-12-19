@@ -1,7 +1,7 @@
 """The `fcon` command.
 
-The operator commands (`server`, `db`, `users`, `tokens`, `catalog`, `settings`, `connections`, `data`, `worker`,
-`workers`) say every problem they stop for through the error helper (fcon_cli.problems) on stderr, with exit code 2;
+The operator commands (`server`, `db`, `users`, `tokens`, `catalog`, `settings`, `connections`, `connectors`, `data`,
+`worker`, `workers`) say every problem they stop for through the error helper (fcon_cli.problems) on stderr, with exit code 2;
 a connection's test that failed ends with 1. The project commands (`new`, `check`, `run`,
 `test`, `build`, fcon_cli.project) and the server commands (`status`, `runs`, `retry`, fcon_cli.server_commands) print
 a report, as text or `--json`, and end with 0, 1 or 2.
@@ -118,6 +118,7 @@ def _parser() -> argparse.ArgumentParser:
     _add_settings_parser(commands)
     _add_readiness_parser(commands)
     _add_connections_parser(commands)
+    _add_connectors_parser(commands)
     _add_data_commands(commands)
     _add_tokens_parser(commands)
     worker = commands.add_parser("worker", help="run a worker: it runs the work of the package versions it hosts")
@@ -209,14 +210,24 @@ def _add_connections_parser(commands: Any) -> None:
     test.add_argument("--package", type=Path, required=True, help="the folder of a package that uses it")
 
 
+def _add_connectors_parser(commands: Any) -> None:
+    """`fcon connectors`: check a connector package's connection, the same test as `fcon connections test`."""
+    connectors = commands.add_parser("connectors", help="check the connections of the connector packages the code uses")
+    parser = connectors.add_subparsers(dest="connectors_command", required=True, metavar="command")
+    check = parser.add_parser("check", help="run a connection's self-check with a package's code; exit 1 when it fails")
+    check.add_argument("name", help="the connection's name, such as shop-till")
+    check.add_argument("--package", type=Path, required=True, help="the folder of a package that uses it")
+
+
 def _connections_command(args: argparse.Namespace) -> int:
     """Run the `fcon connections` command in `args` against the database the settings name; gives its exit code.
 
-    Each change, refusal and test logs one line on stderr, never a secret's value.
+    `fcon connectors check` is `fcon connections test`: one code path (connector-packages, design
+    decision 5). Each change, refusal and test logs one line on stderr, never a secret's value.
     """
     settings = load_database_settings(os.environ, Path.cwd())
     configure_logging("", sys.stderr)
-    command = args.connections_command
+    command = args.connections_command if args.command == "connections" else "test"
     if command == "list":
         connection_commands.show_list(settings, sys.stdout)
     elif command == "show":
@@ -476,9 +487,10 @@ _CATALOG_COMMANDS: dict[str, Callable[[argparse.Namespace], None]] = {
 
 
 def _operator_command(args: argparse.Namespace, clock: Clock | None) -> int | None:
-    """Runs `fcon db`, `users`, `tokens`, `data`, `catalog`, `settings`, `readiness`, `connections`, `worker` or `workers`.
+    """Runs an operator command: `fcon db`, `users`, `tokens`, `data`, `catalog`, `settings` or `readiness`.
 
-    Gives its exit code; None for `fcon server`, which `main` starts.
+    Or `connections`, `connectors`, `worker` or `workers`. Gives its exit code; None for
+    `fcon server`, which `main` starts.
     """
     match args.command:
         case "db":
@@ -491,7 +503,7 @@ def _operator_command(args: argparse.Namespace, clock: Clock | None) -> int | No
             return _data_command(args)
         case "catalog" | "settings" | "readiness":
             _CATALOG_COMMANDS[args.command](args)
-        case "connections":
+        case "connections" | "connectors":
             return _connections_command(args)
         case "worker":
             stop = threading.Event()
