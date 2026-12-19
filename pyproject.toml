@@ -153,10 +153,14 @@ ignore_names = [
     # Called from outside our code: `ctx.lookup` by a package's transforms; a test web API's handlers by http.server.
     "lookup",
     "do_GET",
+    "do_PUT",
     "log_message",
-    # Read from outside our code (server-commands): urllib calls a redirect handler's `redirect_request`; uvicorn
-    # reads a test server's `should_exit`; FastAPI reads the API's answers' fields as it writes them as JSON.
+    # Read from outside our code (server-commands): urllib calls a redirect handler's `redirect_request` and an
+    # opening handler's `http_open` and `https_open`; uvicorn reads a test server's `should_exit`; FastAPI reads
+    # the API's answers' fields as it writes them as JSON.
     "redirect_request",
+    "http_open",
+    "https_open",
     "should_exit",
     # Called by the standard library (package-registry): html.parser's handlers of a page's tags, and io's
     # `readinto` of a stored file opened for zipfile.
