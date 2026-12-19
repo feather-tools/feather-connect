@@ -27,7 +27,11 @@ from fcon_sdk.package_file import (
     write_package_file,
 )
 
-CATALOG = {"package": "shop-flows", "version": "0.1.0", "flows": [{"name": "shop-flows.orders-sync"}]}
+CATALOG: dict[str, object] = {
+    "package": "shop-flows",
+    "version": "0.1.0",
+    "flows": [{"name": "shop-flows.orders-sync"}],
+}
 MANIFEST_OF_SHOP_FLOWS = Manifest(
     package="shop-flows",
     version="0.1.0",
@@ -238,7 +242,10 @@ def test_the_writer_refuses_a_catalog_too_large_for_the_manifest_and_writes_noth
     big = replace(MANIFEST_OF_SHOP_FLOWS, catalog={"flows": ["x" * MOST_SMALL_FILE]})
     with pytest.raises(PackageFileError) as raised:
         write_package_file(path, big, LOCK_TEXT, a_wheel(tmp_path))
-    assert (raised.value.check, raised.value.problem) == ("file", f"manifest.json is larger than {MOST_SMALL_FILE:,} bytes")
+    assert (raised.value.check, raised.value.problem) == (
+        "file",
+        f"manifest.json is larger than {MOST_SMALL_FILE:,} bytes",
+    )
     assert not path.exists()
 
 
@@ -246,5 +253,8 @@ def test_the_writer_refuses_a_lock_over_the_cap_and_writes_nothing(tmp_path: Pat
     path = tmp_path / "shop-flows-0.1.0.fcon"
     with pytest.raises(PackageFileError) as raised:
         write_package_file(path, MANIFEST_OF_SHOP_FLOWS, "#" * (MOST_SMALL_FILE + 1), a_wheel(tmp_path))
-    assert (raised.value.check, raised.value.problem) == ("lock", f"pylock.toml is larger than {MOST_SMALL_FILE:,} bytes")
+    assert (raised.value.check, raised.value.problem) == (
+        "lock",
+        f"pylock.toml is larger than {MOST_SMALL_FILE:,} bytes",
+    )
     assert not path.exists()
