@@ -7,6 +7,7 @@ shown and set. Every change is audited, never with a password. With no index lis
 
 from collections.abc import Callable
 from dataclasses import replace
+from typing import cast
 
 import psycopg
 import pytest
@@ -95,12 +96,16 @@ def administrator(context: Context) -> Caller:
     return Caller(replace(context, actor="system:fcon-registry"), Role.ADMINISTRATOR)
 
 
-def audited(database_url: str, context: Context, table: str) -> list[tuple[object, ...]]:
+type Row = dict[str, object] | None
+
+
+def audited(database_url: str, context: Context, table: str) -> list[tuple[str, Row, Row]]:
     with psycopg.connect(database_url) as connection:
-        return connection.execute(
+        rows = connection.execute(
             "SELECT action, before, after FROM fcon.audit WHERE tenant_id = %s AND table_name = %s ORDER BY created_at",
             [context.tenant_id, table],
         ).fetchall()
+    return cast(list[tuple[str, Row, Row]], rows)
 
 
 @pytest.mark.database
@@ -139,7 +144,7 @@ def test_adding_an_index_is_audited_without_its_password(store: Store, tenant: C
     add_index(store, administrator(tenant), NewIndex(TEAM, "ci", "hunter2"), KEY)
 
     [(action, _, after)] = audited(database_url, tenant, "fcon.package_index")
-    assert (action, after["url"], after["password"]) == ("insert", TEAM, "(secret changed)")  # type: ignore[index]
+    assert after is not None and (action, after["url"], after["password"]) == ("insert", TEAM, "(secret changed)")
 
 
 @pytest.mark.database
@@ -158,7 +163,7 @@ def test_removing_an_index_is_audited_without_its_password(store: Store, tenant:
     remove_index(store, administrator(tenant), TEAM)
 
     [_, (action, before, after)] = audited(database_url, tenant, "fcon.package_index")
-    assert (action, before["password"], after) == ("delete", "(secret changed)", None)  # type: ignore[index]
+    assert before is not None and (action, before["password"], after) == ("delete", "(secret changed)", None)
 
 
 @pytest.mark.database
@@ -222,6 +227,11 @@ def test_a_limit_set_is_shown_with_the_others_unchanged(store: Store, tenant: Co
     shown = set_limits(store, administrator(tenant), LimitsChange(publishes_per_hour=40))
 
     assert shown == Limits(file_bytes=DEFAULTS.file_bytes, quota_bytes=20_000_000_000, publishes_per_hour=40)
+
+
+@pytest.mark.database
+def test_setting_no_limit_changes_none(store: Store, tenant: Context):
+    assert set_limits(store, administrator(tenant), LimitsChange()) == DEFAULTS
 
 
 @pytest.mark.database
