@@ -36,6 +36,6 @@ def check_side(
         f"{side}-not-configured",
         f"connection {connection}",
         f"{side} not configured",
-        f"Set the {side} side of {connection}: fcon connections set {connection} {side}.<setting> <value>, "
-        f"or fcon connections set-secret {connection} {side}.<secret>.",
+        f'Set the {side} side of {connection}: fcon connections set {connection} {side}.<setting> <value> --reason "...", '
+        f'or fcon connections set-secret {connection} {side}.<secret> --reason "...".',
     )

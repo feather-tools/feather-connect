@@ -35,7 +35,14 @@ def test_the_refusal_says_the_side_is_not_configured_naming_the_connection(till:
 
 def test_the_refusal_says_how_to_set_the_side(till: ConnectorPackage):
     assert (
-        "fcon connections set-secret shop-till write.<secret>"
+        'fcon connections set-secret shop-till write.<secret> --reason "..."'
+        in refusal(till.operation("prices", connection="shop-till")).fix
+    )
+
+
+def test_the_refusal_says_how_to_set_a_setting_of_the_side(till: ConnectorPackage):
+    assert (
+        'fcon connections set shop-till write.<setting> <value> --reason "..."'
         in refusal(till.operation("prices", connection="shop-till")).fix
     )
 
