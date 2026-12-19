@@ -96,3 +96,37 @@ def test_a_package_that_cannot_be_bound_is_refused(given: dict[str, Any], code: 
     declared: dict[str, Any] = {"name": TILL, "system": "Till", "connection": TillConnection} | given
 
     assert refusal(lambda: ConnectorPackage(**declared)).code == code
+
+
+def signs_in(ctx: fc.Context) -> None:
+    """A sign-in check that signs in to nothing."""
+
+
+def test_a_package_names_its_sign_in_check(till: ConnectorPackage):
+    assert ConnectorPackage(TILL, system="Till", connection=TillConnection, check=signs_in).check is signs_in
+
+
+def test_a_package_without_a_sign_in_check_has_none(till: ConnectorPackage):
+    assert till.check is None
+
+
+def test_a_sign_in_check_that_cannot_be_called_is_refused():
+    made = refusal(lambda: ConnectorPackage(TILL, system="Till", connection=TillConnection, check="sign in"))  # pyright: ignore[reportArgumentType]
+
+    assert made.code == "check-not-a-function"
+
+
+def test_an_operation_names_its_write_that_changes_nothing():
+    assert Operation("prices", Prices, key="sku", check_write=signs_in).check_write is signs_in
+
+
+def test_a_write_that_changes_nothing_that_cannot_be_called_is_refused():
+    made = refusal(lambda: Operation("prices", Prices, key="sku", check_write=True))  # pyright: ignore[reportArgumentType]
+
+    assert made.code == "check-write-not-a-function"
+
+
+def test_an_operation_built_on_another_keeps_its_write_that_changes_nothing():
+    base = Operation("prices", Prices, key="sku", check_write=signs_in)
+
+    assert Operation("prices", Prices, based_on="prices").built_on(base).check_write is signs_in

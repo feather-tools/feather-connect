@@ -5,22 +5,25 @@ and how to fix it. A stream names its `Source` class, an operation its `Destinat
 with its key, optional shape, default options and the options a flow may set. *Options* are the
 class's constructor keywords, code-level; the connection's settings are what an operator sets
 (design decision 1). A flow's own stream or operation may be built on the package's
-(`based_on`), keeping what it does not give itself. `ConnectorPackage` binds them
+(`based_on`), keeping what it does not give itself. An operation may name a write that changes
+nothing (`check_write`), which the self-check runs on the connection's write side; it must leave
+the other system as it was (design decision 5). `ConnectorPackage` binds them
 (`fcon_sdk.kit.package`). Never imports the server or the command line.
 """
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Literal, cast
 
 from fcon_sdk.change_detection import ChangeDetection, Cursor, Events, Full
-from fcon_sdk.connectors import DELETES, REPEAT_SAFE, Deletes, Destination, RepeatSafe, Source
+from fcon_sdk.connectors import DELETES, REPEAT_SAFE, Context, Deletes, Destination, RepeatSafe, Source
 from fcon_sdk.core.shape import read_shape, shape_json
 from fcon_sdk.declarations import check_name
 from fcon_sdk.errors import FlowCodeError
 from fcon_sdk.values import is_count
 
 type ReadMode = Literal["cursor", "full", "events"]
+type Check = Callable[[Context], None]  # signs in, or tries a write that changes nothing; raises with why it could not
 
 READ_MODES: tuple[ReadMode, ...] = ("cursor", "full", "events")  # the kinds of change detection a stream can read by
 
@@ -75,6 +78,14 @@ class Capabilities:
             "calls_per_minute": self.calls_per_minute,
             "calls_per_day": self.calls_per_day,
         }
+
+
+def check_function(code: str, where: str, given: object) -> None:
+    """Refuses a check that cannot be called with a `ctx`: `code` names the refusal, `where` the declaration."""
+    if given is not None and not callable(given):
+        raise FlowCodeError(
+            code, where, f"it is given {given!r}", "Give a function that takes ctx and raises when the check fails."
+        )
 
 
 def _check_part(kind: str, part: Stream | Operation, base: type) -> None:
@@ -169,6 +180,9 @@ class Operation:
 
     The class is made with the operation's name, as a `Destination` is made with its name, and
     its options as keywords. `defaults`, `overridable` and `based_on` are as a `Stream`'s.
+    `check_write`, when given, tries a write that changes nothing on the other system with the
+    write side's settings (`ctx.settings`), and raises with why it could not; an operation
+    without one is "not tried" by the self-check.
     """
 
     name: str
@@ -178,9 +192,11 @@ class Operation:
     defaults: Mapping[str, object] = field(default_factory=dict[str, object])
     overridable: tuple[str, ...] = ()
     based_on: str | None = None
+    check_write: Check | None = None
 
     def __post_init__(self) -> None:
         _check_part("operation", self, Destination)
+        check_function("check-write-not-a-function", f"operation {self.name}", self.check_write)
 
     @property
     def made_by(self) -> type[Destination]:
@@ -194,6 +210,7 @@ class Operation:
             key=self.key or base.key,
             shape=self.shape if self.shape is not None else base.shape,
             defaults={**base.defaults, **self.defaults},
+            check_write=self.check_write or base.check_write,
         )
 
     def as_json(self) -> dict[str, object]:

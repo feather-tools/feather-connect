@@ -1,7 +1,8 @@
 """A connector package's one object, and binding its streams and operations by name (ADR 0041; design decisions 1 to 3).
 
 `ConnectorPackage` holds what a package declares: its distribution's name, the system it
-connects to, its connection's `Settings` class, its capabilities, streams and operations.
+connects to, its connection's `Settings` class, its capabilities, streams and operations, and
+its sign-in `check`, which the self-check runs once per side of a connection.
 `stream(name, connection=..., **options)` and `operation(...)` check the options against those
 the package lets a flow set, make today's `Source` or `Destination` with the defaults and the
 options, and set its connection, its settings class and its `Binding`. `own_stream` and
@@ -22,7 +23,7 @@ from typing import Literal, cast
 from fcon_sdk.change_detection import ChangeDetection
 from fcon_sdk.connectors import Destination, Source
 from fcon_sdk.errors import FlowCodeError
-from fcon_sdk.kit.parts import Capabilities, Operation, Stream
+from fcon_sdk.kit.parts import Capabilities, Check, Operation, Stream, check_function
 from fcon_sdk.settings import Settings
 
 type Kind = Literal["stream", "operation"]
@@ -89,7 +90,9 @@ class ConnectorPackage:
 
     `name` is the installed distribution's (`fcon-connector-till`); `connection` is the
     `Settings` class of what an operator sets for each side of a connection (addresses, users,
-    secrets). Made once, in the package's own code, and bound by the flows that use it.
+    secrets). `check`, when given, signs in to the other system with one side's settings
+    (`ctx.settings`) and raises with why it could not. Made once, in the package's own code, and
+    bound by the flows that use it.
     """
 
     name: str
@@ -98,6 +101,7 @@ class ConnectorPackage:
     capabilities: Capabilities = field(default_factory=Capabilities)
     streams: Sequence[Stream] = ()
     operations: Sequence[Operation] = ()
+    check: Check | None = None
 
     def __post_init__(self) -> None:
         where = f"package {self.name!r}"
@@ -117,6 +121,7 @@ class ConnectorPackage:
                 f"its connection is {connection!r}",
                 "Give the Settings class of what an operator sets for a connection.",
             )
+        check_function("check-not-a-function", where, self.check)
         for kind, parts in (("stream", self.streams), ("operation", self.operations)):
             names = [part.name for part in parts]
             if twice := next((name for name in names if names.count(name) > 1), None):
