@@ -10,7 +10,10 @@ every call. The indexes here are `http.server` threads on 127.0.0.1: no network.
 
 import base64
 import json
-from collections.abc import Iterator
+import urllib.request
+from collections.abc import Callable, Iterator
+from email.message import Message
+from typing import Self
 
 import pytest
 from registry_kit import JSON_TYPE, TIDY_DATES, Answer, Index, serve
@@ -26,7 +29,9 @@ from fcon_server.registry.indexes import (
     find_wheel,
     index_opener,
     is_allowed_address,
+    is_public_address,
     project_name,
+    resolve_host,
 )
 
 WHEEL = TIDY_DATES.data
@@ -255,3 +260,135 @@ def test_pypi_is_the_index_with_none_listed():
 
 def test_an_index_never_shows_its_password_in_its_repr():
     assert "hunter2" not in repr(PackageIndex("https://x.example.com/simple/", "ci", "hunter2"))
+
+
+@pytest.mark.parametrize("name", ["//10.0.0.1:8443/x", "/admin"], ids=["another-host", "another-path"])
+def test_a_library_name_that_would_leave_the_index_is_never_asked_for(team_index: Index, name: str):
+    with pytest.raises(IndexUnreachableError, match="would lead to a page outside it"):
+        find_wheel([PackageIndex(team_index.url, "ci", "hunter2")], name, LOCKED, FETCHING)
+
+    assert team_index.asked == []
+
+
+def test_a_library_is_asked_for_on_the_index_by_its_normalised_name(team_index: Index):
+    offer(team_index)
+
+    find_wheel([PackageIndex(team_index.url)], "Tidy_Dates", LOCKED, FETCHING)
+
+    assert team_index.asked == [("/simple/tidy-dates/", None)]
+
+
+class Canned:
+    """An answer an opener gives without a network: a body and its content type."""
+
+    def __init__(self, body: bytes, content_type: str) -> None:
+        self.headers = Message()
+        self.headers["content-type"] = content_type
+        self._body = body
+
+    def read(self, size: int) -> bytes:
+        taken, self._body = self._body[:size], self._body[size:]
+        return taken
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        pass
+
+
+INDEX = "https://index.example.com/simple/"
+FILE = "https://files.example.com/tidy.whl"
+
+
+def canned_opener(asked: list[str]) -> Callable[[urllib.request.Request, float], Canned]:
+    """An opener serving the index's JSON page and the file by address, noting each address asked."""
+    page = json.dumps({"files": [listed(FILE)]}).encode()
+    bodies = {INDEX + "tidy-dates/": Canned(page, JSON_TYPE), FILE: Canned(WHEEL, "application/octet-stream")}
+
+    def open_(request: urllib.request.Request, timeout_s: float) -> Canned:
+        asked.append(request.full_url)
+        return bodies[request.full_url]
+
+    return open_
+
+
+def resolving(index_address: str, file_address: str = "198.51.100.7") -> Callable[[str], tuple[str, ...]]:
+    """A resolver giving the index's host and the files' host the addresses given."""
+    hosts = {"index.example.com": index_address, "files.example.com": file_address}
+    return lambda host: (hosts[host],)
+
+
+PUBLIC = "1.2.3.4"
+
+
+def test_an_index_and_a_file_on_public_addresses_are_asked():
+    asked: list[str] = []
+    fetching = Fetching(canned_opener(asked), resolve=resolving(PUBLIC, "5.6.7.8"))
+
+    found = find_wheel([PackageIndex(INDEX)], "tidy-dates", LOCKED, fetching)
+
+    assert b"".join(download(found, fetching)) == WHEEL
+    assert asked == [INDEX + "tidy-dates/", FILE]
+
+
+PRIVATE = ["10.0.0.5", "127.0.0.1", "169.254.169.254", "0.0.0.0", "240.0.0.1", "::1", "fd00::1", "::ffff:10.0.0.5"]
+PRIVATE_IDS = ["private", "loopback", "link-local", "unspecified", "reserved", "loopback-v6", "private-v6", "mapped-v4"]
+
+
+@pytest.mark.parametrize("address", PRIVATE, ids=PRIVATE_IDS)
+def test_an_index_whose_host_is_on_a_private_network_is_never_asked(address: str):
+    asked: list[str] = []
+    fetching = Fetching(canned_opener(asked), resolve=resolving(address))
+
+    with pytest.raises(IndexUnreachableError, match="index.example.com is on a private or reserved network"):
+        find_wheel([PackageIndex(INDEX)], "tidy-dates", LOCKED, fetching)
+
+    assert asked == []
+
+
+@pytest.mark.parametrize("address", PRIVATE, ids=PRIVATE_IDS)
+def test_a_file_an_index_gives_on_a_private_network_is_never_fetched(address: str):
+    asked: list[str] = []
+    fetching = Fetching(canned_opener(asked), resolve=resolving(PUBLIC, address))
+    found = find_wheel([PackageIndex(INDEX)], "tidy-dates", LOCKED, fetching)
+
+    with pytest.raises(IndexUnreachableError, match="files.example.com is on a private or reserved network"):
+        b"".join(download(found, fetching))
+
+    assert asked == [INDEX + "tidy-dates/"]
+
+
+def test_a_host_with_one_private_address_among_public_ones_is_refused():
+    fetching = Fetching(canned_opener([]), resolve=lambda host: (PUBLIC, "10.0.0.5"))
+
+    with pytest.raises(IndexUnreachableError, match="private or reserved network"):
+        find_wheel([PackageIndex(INDEX)], "tidy-dates", LOCKED, fetching)
+
+
+def test_a_host_that_does_not_resolve_is_unreachable():
+    def nowhere(host: str) -> tuple[str, ...]:
+        raise OSError("no such host")
+
+    with pytest.raises(IndexUnreachableError, match="no such host"):
+        find_wheel([PackageIndex(INDEX)], "tidy-dates", LOCKED, Fetching(canned_opener([]), resolve=nowhere))
+
+
+def test_an_index_on_this_machine_may_give_files_on_this_machine(team_index: Index, other_index: Index):
+    other_index.answers["/files/tidy.whl"] = Answer(200, "application/octet-stream", WHEEL)
+    offer(team_index, json_page([listed(f"http://127.0.0.1:{other_index.port}/files/tidy.whl")]))
+    fetching = Fetching(index_opener(proxies={}), timeout_s=5, resolve=lambda host: ("127.0.0.1",))
+
+    assert b"".join(download(find_wheel([PackageIndex(team_index.url)], "tidy-dates", LOCKED, fetching), fetching))
+
+
+@pytest.mark.parametrize(
+    ("address", "public"),
+    [(PUBLIC, True), ("2001:4860::1", True), *((each, False) for each in PRIVATE), ("fe80::1%eth0", False)],
+)
+def test_an_address_is_public_unless_it_is_private_or_reserved(address: str, public: bool):
+    assert is_public_address(address) is public
+
+
+def test_a_host_is_resolved_to_its_addresses():
+    assert "127.0.0.1" in resolve_host("127.0.0.1")
