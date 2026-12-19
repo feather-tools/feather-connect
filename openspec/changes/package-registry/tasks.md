@@ -19,15 +19,15 @@
 
 ## 3. What no scenario drives — each arrives with the inner test that needs it
 
-- [ ] 3.1 The migration (adds only): `stored_file`, `stored_file_chunk`, `package`, `published_version`, `package_library`, `published_version_library`, `package_index`, `registry_limit`; `api_token.scope`; the store's table descriptions
-- [ ] 3.2 The storage interface and its Postgres implementation: write a stream in chunks hashed as it goes, read a file as a stream and a member of a zip within a cap, remove a file
+- [x] 3.1 The migration (adds only): `stored_file`, `stored_file_chunk`, `package`, `published_version`, `package_library`, `published_version_library`, `package_index`, `registry_limit`; `api_token.scope`; the store's table descriptions
+- [x] 3.2 The storage interface and its Postgres implementation: write a stream in chunks hashed as it goes, read a file as a stream and a member of a zip within a cap, remove a file
 - [x] 3.3 The package file in `fcon_sdk`: the manifest's fields and reading it back; the lock read with `tomllib`, every library pinned with a hash and a Linux wheel for both processor families
-- [ ] 3.4 The publish service: the checks in order (size, checksum, description, contract, lock), the libraries fetched or taken from the file, the states, the version number never reused, the audit of every publish and refusal
-- [ ] 3.5 The index client: the simple API (JSON, else HTML), HTTPS only, no redirect to another index, a size cap and a timeout per file, the hash checked; the password sealed (ADR 0036)
-- [ ] 3.6 The limits: the size cap before reading, the quota under the tenant's lock, the rate counted from the token's publishes in the last hour
-- [ ] 3.7 The rights: `Action.PUBLISH` for an operator; the publish scope on tokens, refused every other action
+- [x] 3.4 The publish service: the checks in order (size, checksum, description, contract, lock), the libraries fetched or taken from the file, the states, the version number never reused, the audit of every publish and refusal
+- [x] 3.5 The index client: the simple API (JSON, else HTML), HTTPS only, no redirect to another index, a size cap and a timeout per file, the hash checked; the password sealed (ADR 0036)
+- [x] 3.6 The limits: the size cap before reading, the quota under the tenant's lock, the rate counted from the token's publishes in the last hour
+- [x] 3.7 The rights: `Action.PUBLISH` for an operator; the publish scope on tokens, refused every other action
 - [ ] 3.8 The API's publish route, streaming the body; `fcon publish`; `fcon build --bundle`; `fcon registry indexes | limits`; `fcon tokens add --publish`
-- [ ] 3.9 The sweeper job removing incomplete uploads older than a day, logged under `fcon.registry`
+- [x] 3.9 The sweeper job removing incomplete uploads older than a day, logged under `fcon.registry`
 
 ## 4. Completion
 
