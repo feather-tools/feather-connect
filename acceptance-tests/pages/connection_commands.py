@@ -1,5 +1,5 @@
 """The operator's terminal for connections: `fcon connections list|show|set|clear|set-secret|test` and
-`fcon connectors check`, what they printed, the audit records they left, and a scan of every table
+`fcon connectors check|list`, what they printed, the audit records they left, and a scan of every table
 for a secret's value.
 
 The commands run as an operator runs them on the server: on the scenario's own
@@ -54,6 +54,7 @@ SET_SECRET = "set-secret"
 TEST = "test"
 CONNECTORS = "connectors"
 CHECK = "check"
+LIST_CONNECTORS = "list"
 REASON_FLAG = "--reason"
 VERSION_FLAG = "--version"
 PACKAGE_FLAG = "--package"
@@ -245,6 +246,10 @@ class ConnectionCommands:
         """`fcon connectors check <name> --package <folder>`: the same test as `fcon connections test`."""
         self.test_result = self._run([CONNECTORS, CHECK, name, PACKAGE_FLAG, str(folder)])
         return self.test_result
+
+    def list_connectors(self):
+        """`fcon connectors list`: the connector packages the recorded code uses (pages/connector_listing.py reads it)."""
+        return self._run([CONNECTORS, LIST_CONNECTORS])
 
     @staticmethod
     def side_name(side, name):

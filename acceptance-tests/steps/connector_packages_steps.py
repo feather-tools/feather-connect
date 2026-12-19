@@ -5,11 +5,15 @@ connector package, and is recorded in the catalog with the packages' versions
 (pages/connector_project.py, which writes the packages, the till they talk to,
 and reads what the recorded catalog holds).
 
-The listing of the connector packages in use (`fcon connectors list` and the
-Connectors page) comes with tasks 2.11.
+The listing of the connector packages in use is read twice, as the requirement
+says: from `fcon connectors list` and from the dashboard's Connectors pages, the
+list and each package's page (pages/connector_listing.py); each Then step
+checks both.
 
 Every quoted value is a PText: text with no quote in it. An option the words
-name ("price list", "batch size") is a POption; a package's version, a PVersion."""
+name ("price list", "batch size") is a POption; a package's version, a PVersion;
+how a stream reads ("changes since a time"), a PReading; why an operation is
+safe to repeat ("updates by key"), a PRepeat; a limit's period, a PPer."""
 
 import parse
 from behave import given, register_type, then, when
@@ -36,7 +40,26 @@ def _version(text):
     return text
 
 
-register_type(PText=_text, POption=_option, PVersion=_version)
+@parse.with_pattern(r"changes since a time|full reads|events")
+def _reading(text):
+    """How a stream finds its changes, as the words name it."""
+    return text
+
+
+@parse.with_pattern(r"updates by key|writes in the same transaction|sends an idempotency key|writes by an external id|"
+                    r"searches before it writes")  # fmt: skip
+def _repeat(text):
+    """Why an operation is safe to repeat, as the words name it."""
+    return text
+
+
+@parse.with_pattern(r"minute|day")
+def _per(text):
+    """The period of a call limit."""
+    return text
+
+
+register_type(PText=_text, POption=_option, PVersion=_version, PReading=_reading, PRepeat=_repeat, PPer=_per)
 
 
 def _ok(problem):
@@ -107,6 +130,17 @@ def step_recorded_with_till(context, package_version, version):
     project = context.connector_project
     project.install_till(version)
     project.declare_invoices()
+    project.write_catalog(package_version)
+
+
+@given('"{package_version:PText}" has been recorded, reading the stream "{stream:PText}" and writing the operation '
+       '"{operation:PText}" of the till connector package {version:PVersion}, which allows {calls:d} calls a minute')  # fmt: skip
+def step_recorded_using_till(context, package_version, stream, operation, version, calls):
+    _is((stream, operation), (cpk.INVOICES, cpk.PRICES), "till stream and operation")
+    _is(calls, cpk.TILL_CALLS_PER_MINUTE, "till package's limit a minute")
+    project = context.connector_project
+    project.install_till(version)
+    project.send_invoices_to_prices()
     project.write_catalog(package_version)
 
 
@@ -242,6 +276,32 @@ def step_version_still_shows(context, package_version, version):
     _, flow_version = package_version.split(" ")
     shown = project.package_version_shown(project.full_name(cpk.INVOICES), flow_version)
     assert shown == version, "%s shows the till connector package %r" % (package_version, shown)
+
+
+# -- the listing ---------------------------------------------------------------------------
+
+
+@when("the operator lists the connector packages")
+def step_operator_lists(context):
+    context.connector_listing.list_by_command()
+    context.connector_listing.open_pages()
+
+
+@then('the list shows "{display:PText}" {version:PVersion}, used by "{used_by:PText}"')
+def step_list_shows(context, display, version, used_by):
+    _ok(context.connector_listing.lists_problem(display, version, used_by))
+
+
+@then('it shows the stream "{stream:PText}", read by {reading:PReading}, and the operation "{operation:PText}", safe to '
+      "repeat because it {reason:PRepeat}")  # fmt: skip
+def step_shows_stream_and_operation(context, stream, reading, operation, reason):
+    _ok(context.connector_listing.stream_problem(stream, reading))
+    _ok(context.connector_listing.operation_problem(operation, reason))
+
+
+@then("it shows a limit of {calls:d} calls a {per:PPer}")
+def step_shows_limit(context, calls, per):
+    _ok(context.connector_listing.limit_problem(calls, per))
 
 
 # -- loading refused ---------------------------------------------------------------------

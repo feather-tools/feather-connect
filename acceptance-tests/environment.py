@@ -12,6 +12,7 @@ from pages.choose_password_page import ChoosePasswordPage
 from pages.connection_commands import ConnectionCommands
 from pages.connection_pages import ConnectionPage, ConnectionsListPage, Dashboard
 from pages.connection_project import ConnectionProject
+from pages.connector_listing import ConnectorListing
 from pages.connector_project import ConnectorProject
 from pages.container_host import ContainerHost
 from pages.data_commands import DataCommands
@@ -133,6 +134,8 @@ def before_scenario(context, scenario):
     context.connector_project = ConnectorProject(context.world, context.catalog, context.workers, context.connections)
     context.dashboard = Dashboard(context.world, context.user_commands)
     context.connections_list = ConnectionsListPage(context.world)
+    context.connector_listing = ConnectorListing(context.world, context.connections, context.dashboard,
+                                                 context.accessibility)  # fmt: skip
     context.connection_page = ConnectionPage(context.world)
     context.run_actions = RunActions(context.world, context.catalog, context.audit_log)
     context.container_host = ContainerHost(context.world)
