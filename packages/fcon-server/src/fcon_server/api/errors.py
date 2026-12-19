@@ -2,7 +2,7 @@
 
 `ApiRoute` is the route class of every API route: whatever a route or its dependencies raise
 that the services define (not allowed, no reason, not found, changed by someone else, a task that
-cannot move, the database out of reach) or FastAPI's own refusal of a parameter becomes that form,
+cannot move, a refused publish, the database out of reach) or FastAPI's own refusal of a parameter becomes that form,
 with its status code, in this one place. A bug stays a bug: it reaches the server's error page.
 """
 
@@ -17,8 +17,9 @@ from starlette.responses import JSONResponse, Response
 from fcon_server.api.environment import NeedsAReasonError
 from fcon_server.delivery.holds import HoldDecidedError, NoSuchHoldError
 from fcon_server.engine.errors import StateMoveError
+from fcon_server.registry.refusals import PublishRefusedError
 from fcon_server.store.errors import ChangedBySomeoneElseError, NotFoundError, StoreError
-from fcon_server.users.rights import GrantMissingError, NotAllowedError
+from fcon_server.users.rights import GrantMissingError, MayOnlyPublishError, NotAllowedError
 
 
 class ApiError(Exception):
@@ -60,6 +61,31 @@ def _hold_error(err: GrantMissingError | NoSuchHoldError | HoldDecidedError) -> 
     return ApiError(409, "hold-decided", str(err), "See the holds: fcon holds.")
 
 
+def _not_allowed(err: NotAllowedError) -> ApiError:
+    """The API's refusal of a caller without the right: the least role, or a publishing token's limit."""
+    if isinstance(err, MayOnlyPublishError):
+        return ApiError(403, "not-allowed", err.needs, "Use a token that is not limited to publishing.")
+    return ApiError(403, "not-allowed", err.needs, "Ask an administrator for a token with that role.")
+
+
+def _store_error(err: StoreError) -> ApiError:
+    """The API's refusal for a store's error: not found, changed by someone else, or the database out of reach."""
+    if isinstance(err, NotFoundError):
+        return ApiError(404, "not-found", "nothing of this tenant has that id", "Check the id: fcon runs lists them.")
+    if isinstance(err, ChangedBySomeoneElseError):
+        return ApiError(409, "changed-by-someone-else", "it changed since it was read", "Read it again, then retry.")
+    return ApiError(503, "database-unavailable", "the server cannot reach its database", "Try again later.")
+
+
+# A refused publish's status by its check (package-registry, design decision 3); any other check is 422.
+_PUBLISH_STATUS = {"size": 413, "quota": 413, "rate": 429, "version": 409, "index": 502}
+
+
+def _publish_refused(err: PublishRefusedError) -> ApiError:
+    """The API's refusal of a publish: the status its check takes, the code `publish-<check>`, the problem and fix."""
+    return ApiError(_PUBLISH_STATUS.get(err.check, 422), f"publish-{err.check}", err.problem, err.fix)
+
+
 def as_api_error(err: Exception) -> ApiError | None:
     """The API's refusal for an error a service or FastAPI raised; None for anything else, a bug."""
     if isinstance(err, ApiError):
@@ -67,19 +93,17 @@ def as_api_error(err: Exception) -> ApiError | None:
     if isinstance(err, RequestValidationError):
         return _parameter_refused(err)
     if isinstance(err, NotAllowedError):
-        return ApiError(403, "not-allowed", err.needs, "Ask an administrator for a token with that role.")
+        return _not_allowed(err)
+    if isinstance(err, PublishRefusedError):
+        return _publish_refused(err)
     if isinstance(err, (GrantMissingError, NoSuchHoldError, HoldDecidedError)):
         return _hold_error(err)
     if isinstance(err, NeedsAReasonError):
         return ApiError(422, "needs-a-reason", str(err), "Say why with --reason.")
-    if isinstance(err, NotFoundError):
-        return ApiError(404, "not-found", "nothing of this tenant has that id", "Check the id: fcon runs lists them.")
-    if isinstance(err, ChangedBySomeoneElseError):
-        return ApiError(409, "changed-by-someone-else", "it changed since it was read", "Read it again, then retry.")
     if isinstance(err, StateMoveError):
         return ApiError(409, "not-retryable", str(err), "See the task's run: fcon runs.")
     if isinstance(err, StoreError):
-        return ApiError(503, "database-unavailable", "the server cannot reach its database", "Try again later.")
+        return _store_error(err)
     return None
 
 

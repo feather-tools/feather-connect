@@ -7,9 +7,12 @@ refusal: 403 for the rights, 409 another checksum, 413 over the cap or the quota
 other route. The status of each refusal is pure; the requests are marked.
 """
 
+import asyncio
+import json
 import secrets
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import cast
 
 import httpx2
 import pytest
@@ -197,3 +200,47 @@ def test_ci_publishes_to_production_without_a_reason(production: TestClient, mak
     answer = put(production, make_token(Role.OPERATOR, may_only_publish=True), file, package)
 
     assert (answer.status_code, answer.json()["already"]) == (200, False)
+
+
+@pytest.mark.database
+def test_an_upload_cut_off_is_answered_as_cut_off(api: TestClient, make_token: MakeToken, tmp_path: Path):
+    package = a_package()
+    file = a_package_file(tmp_path, package=package, flow_code=bytes(range(256)) * 100)
+    headers = [
+        (b"authorization", f"Bearer {make_token(Role.OPERATOR, may_only_publish=True)}".encode()),
+        (b"x-fcon-checksum", file.checksum.encode()),
+        (b"content-length", str(file.length).encode()),
+        (b"host", b"testserver"),
+    ]
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "PUT",
+        "scheme": "http",
+        "path": f"/api/v1/packages/{package}/1.3",
+        "raw_path": f"/api/v1/packages/{package}/1.3".encode(),
+        "query_string": b"",
+        "headers": headers,
+        "client": ("127.0.0.1", 50000),
+        "server": ("testserver", 80),
+    }
+    arriving: list[dict[str, object]] = [
+        {"type": "http.request", "body": file.path.read_bytes()[:100], "more_body": True},
+        {"type": "http.disconnect"},
+    ]
+    sent: list[dict[str, object]] = []
+
+    async def receive() -> dict[str, object]:
+        return arriving.pop(0) if arriving else {"type": "http.disconnect"}
+
+    async def send(message: dict[str, object]) -> None:
+        sent.append(message)
+
+    asyncio.run(api.app(scope, receive, send))  # pyright: ignore[reportArgumentType] - an ASGI call by hand
+
+    started = next(message for message in sent if message["type"] == "http.response.start")
+    body = b"".join(
+        cast(bytes, message.get("body", b"")) for message in sent if message["type"] == "http.response.body"
+    )
+    assert (started["status"], json.loads(body)["error"]["code"]) == (400, "upload-cut-off")

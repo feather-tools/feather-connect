@@ -4,32 +4,42 @@ Each route turns JSON into a call of its service and the service's dataclasses b
 the rules are the services'. The router puts `api_caller` on every route, so no route is reached
 without a live token, and a route that takes a body checks the caller's right before reading
 it. `ApiRoute` answers every refusal in the API's form. The gate opens
-`PREFIX` to this check; no session or cookie is read here.
+`PREFIX` to this check; no session or cookie is read here. The publish route
+(package-registry, design decision 3) streams its body into the publish service, which runs in a
+worker thread, as every store call does, off the event loop.
 """
 
+import asyncio
+import logging
 import re
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import replace
 from typing import Annotated, cast
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
-from starlette.requests import Request
+from starlette.concurrency import run_in_threadpool
+from starlette.requests import ClientDisconnect, Request
 
 from fcon_server.api import runs
 from fcon_server.api.access import api_caller, json_body
 from fcon_server.api.check import CheckFinding, ProjectToCheck, check_project
 from fcon_server.api.environment import LONGEST_REASON, Environment
-from fcon_server.api.errors import ApiRoute, bad_request
+from fcon_server.api.errors import ApiError, ApiRoute, bad_request
 from fcon_server.api.status import Status, environment_status
 from fcon_server.catalog.definitions import CodeValueError, NotDefinitionsError, read_definitions
 from fcon_server.delivery import holds
+from fcon_server.registry.indexes import Fetching
+from fcon_server.registry.publishing import Published, Registry, Upload, publish
 from fcon_server.store.transaction import Store
 from fcon_server.users.rights import Action, Caller, require, require_hold_approver
+
+logger = logging.getLogger("fcon.api")
 
 PREFIX = "/api/"  # what the gate opens to the API's own check (design decision 2)
 CONTROL = re.compile("[\x00-\x1f]")  # C0 controls: Postgres refuses NUL in a text, and none belongs in a name or reason
 LONGEST_FLOW_NAME = 300  # characters: a flow's full name asked for is never longer
+CHECKSUM = re.compile("[0-9a-f]{64}")  # X-Fcon-Checksum: the package file's SHA-256
 
 type Calling = Annotated[Caller, Depends(api_caller)]
 type Body = Annotated[dict[str, object], Depends(json_body)]
@@ -117,6 +127,69 @@ def _decide(
     return holds.decide(_store(request), caller, hold_id, approve=approve, reason=reason)
 
 
+async def _next_chunk(stream: AsyncIterator[bytes]) -> bytes | None:
+    """The body's next chunk, or None at its end."""
+    try:
+        return await anext(stream)
+    except StopAsyncIteration:
+        return None
+
+
+def _blocking_chunks(stream: AsyncIterator[bytes], loop: asyncio.AbstractEventLoop) -> Iterator[bytes]:
+    """The request's body for a worker thread: each chunk awaited on the server's event loop, as it is asked for.
+
+    So the publish service, which is sync like every store call, reads the body as it arrives,
+    and the whole body is never held in memory.
+    """
+    while (chunk := asyncio.run_coroutine_threadsafe(_next_chunk(stream), loop).result()) is not None:
+        if chunk:
+            yield chunk
+
+
+def _declared(request: Request) -> tuple[int, str]:
+    """The body's declared length and checksum; raises `ApiError`, 411 without a length, 422 for a bad checksum."""
+    length = request.headers.get("content-length", "")
+    if not length.isdigit():
+        raise ApiError(
+            411, "length-required", "the request does not say its length", "Send the file with fcon publish."
+        )
+    checksum = request.headers.get("x-fcon-checksum", "")
+    if not CHECKSUM.fullmatch(checksum):
+        raise bad_request(
+            "X-Fcon-Checksum is not the file's SHA-256 as 64 lower-case hex digits", "Send the file with fcon publish."
+        )
+    return int(length), checksum
+
+
+async def _publish(request: Request, caller: Caller, environment: Environment, address: tuple[str, str]) -> Published:
+    """Publishes the request's body as the package version `address` names, in a worker thread."""
+    length, checksum = _declared(request)
+    state = request.app.state
+    registry = Registry(_store(request), environment.name, state.encryption_key, cast(Fetching, state.fetching))
+    body = _blocking_chunks(request.stream(), asyncio.get_running_loop())
+    upload = Upload(address[0], address[1], checksum, length, body)
+    try:
+        return await run_in_threadpool(publish, registry, caller, upload)
+    except ClientDisconnect:
+        logger.warning("an upload of %s %s was cut off: it can be published again", *address)
+        raise ApiError(400, "upload-cut-off", "the upload was cut off", "Publish it again.") from None
+
+
+def _add_publishing(routes: APIRouter, environment: Environment) -> None:
+    """Adds the registry's publish route to the API's routes (package-registry, design decision 3)."""
+
+    @routes.put("/packages/{package}/{version}")
+    async def publish_version(
+        request: Request,
+        caller: Calling,
+        package: str,
+        version: str,
+        _: Annotated[None, Depends(_allowed(Action.PUBLISH))],
+    ) -> Published:
+        """Publishes the package file the body streams, with its length and checksum in headers; no reason needed."""
+        return await _publish(request, caller, environment, (package, version))
+
+
 def router(environment: Environment) -> APIRouter:
     """The API's routes, for the server's `environment`."""
     routes = APIRouter(prefix="/api/v1", dependencies=[Depends(api_caller)], route_class=ApiRoute)
@@ -183,5 +256,7 @@ def router(environment: Environment) -> APIRouter:
     ) -> dict[str, list[CheckFinding]]:
         """What the environment finds wrong with the project the body sends."""
         return {"findings": check_project(_store(request), caller, environment, _project(body))}
+
+    _add_publishing(routes, environment)
 
     return routes
