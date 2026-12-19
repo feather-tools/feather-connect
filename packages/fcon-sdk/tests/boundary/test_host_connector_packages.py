@@ -412,6 +412,20 @@ class TestTheSelfCheck:
             "connector-package-not-installed",
         )
 
+    def test_a_package_that_breaks_as_it_loads_fails_the_check_with_its_reason_masked(
+        self, install: Install, tmp_path: Path
+    ) -> None:
+        install()
+        (tmp_path / "broken_till.py").write_text(
+            f"raise RuntimeError('cannot load with {ACCEPTED}')\n", encoding="utf-8"
+        )
+        entries = tmp_path / "fcon_connector_till-1.2.dist-info" / "entry_points.txt"
+        entries.write_text("[fcon.connectors]\ntill = broken_till:package\n", encoding="utf-8")
+
+        end = ending(host(check_task(side(ACCEPTED), None)))
+
+        assert (end["outcome"], end["lines"], end["reason"]) == ("failed", [], "RuntimeError: cannot load with ****")
+
     def test_a_contract_the_host_does_not_support_fails_the_check(self, install: Install) -> None:
         install()
 

@@ -277,14 +277,14 @@ def _said(line: CheckLine) -> str:
 def run_check(task: CheckTask, wire: Wire) -> dict[str, object]:
     """Runs the task's self-check and gives how it ended, as the `end` frame's fields: its outcome, reason and lines.
 
-    A package that cannot be found, or a contract the host does not support, fails it with no
-    line.
+    A contract the host does not support, or a package that cannot be found or breaks as it
+    loads, fails it with no line; the wire masks the reason as it does every line's.
     """
     try:
         check_contract(task.package, task.contract)
         package = installed_package(task.connector_package)
-    except FlowCodeError as err:
-        return {"outcome": "failed", "reason": _reason(err), "lines": []}
+    except Exception as err:  # noqa: BLE001  # any error finding or loading the package is the check's failure
+        return {"outcome": "failed", "reason": cut(_reason(err)), "lines": []}
     lines = check_lines(package, task.sides, wire)
     failed = next((line for line in lines if line.outcome == "failed"), None)
     ending: dict[str, object] = {"outcome": "ok" if failed is None else "failed"}
