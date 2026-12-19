@@ -18,6 +18,7 @@ from fcon_server.users.rights import (
     Action,
     Caller,
     GrantMissingError,
+    MayOnlyPublishError,
     NotAllowedError,
     Role,
     require,
@@ -149,3 +150,48 @@ def test_a_refusal_for_a_missing_grant_is_audited(store: Store, tenant: Context,
             "SELECT reason FROM fcon.audit WHERE tenant_id = %s AND action = 'refused'", [tenant.tenant_id]
         ).fetchall()
     assert reasons == [("deciding holds needs the right to decide holds",)]
+
+
+def test_publishing_needs_an_operator():
+    """package-registry, design decision 7: roles are ranked, so an operator or above publishes."""
+    assert RIGHTS[Action.PUBLISH] is Role.OPERATOR
+
+
+def test_managing_the_registry_needs_an_administrator():
+    """package-registry, design decision 6: indexes and limits are set on the server's machine."""
+    assert RIGHTS[Action.MANAGE_REGISTRY] is Role.ADMINISTRATOR
+
+
+def test_a_caller_that_may_only_publish_may_publish():
+    require(NO_DATABASE, Caller(CONTEXT, Role.OPERATOR, may_only_publish=True), Action.PUBLISH)
+
+
+def test_a_refusal_of_a_publishing_token_says_it_may_only_publish():
+    assert MayOnlyPublishError(Action.SEE_RUNS).needs == "the token may only publish"
+
+
+@pytest.mark.database
+def test_a_caller_that_may_only_publish_is_refused_every_other_action(store: Store, tenant: Context):
+    with pytest.raises(MayOnlyPublishError, match="the token may only publish"):
+        require(store, Caller(tenant, Role.OPERATOR, may_only_publish=True), Action.SEE_RUNS)
+
+
+@pytest.mark.database
+def test_a_publishing_tokens_refusal_is_audited(store: Store, tenant: Context, database_url: str):
+    caller = Caller(replace(tenant, actor="token:7"), Role.OPERATOR, may_only_publish=True)
+
+    with pytest.raises(MayOnlyPublishError):
+        require(store, caller, Action.SEE_OVERVIEW)
+
+    with psycopg.connect(database_url) as connection:
+        records = connection.execute(
+            "SELECT created_by, reason FROM fcon.audit WHERE tenant_id = %s AND action = 'refused'",
+            (tenant.tenant_id,),
+        ).fetchall()
+    assert records == [("token:7", "the token may only publish")]
+
+
+@pytest.mark.database
+def test_a_viewer_cannot_publish(store: Store, tenant: Context):
+    with pytest.raises(NotAllowedError, match="publish"):
+        require(store, Caller(tenant, Role.VIEWER), Action.PUBLISH)
