@@ -12,6 +12,10 @@ owner's answer A on #57): the API's check (`token_caller`) reads the token and i
 fresh on each request, within the request's tenant only. The token acts with the lower of its own
 role and the user's role now; it may see personal data only when both it and its user may; a
 disabled user's token, or one with no user, is refused like an unknown one.
+
+A token may also be made to only publish package versions (package-registry, design decision 7):
+its scope is `publish` instead of `all`, it is an operator's or above, for a user who may publish,
+and the rights check refuses it every other action.
 """
 
 import hashlib
@@ -27,7 +31,7 @@ from fcon_server.store.tables import API_TOKEN
 from fcon_server.store.transaction import Store
 from fcon_server.users.accounts import ACTIVE as USER_ACTIVE
 from fcon_server.users.managing import NoSuchUserError
-from fcon_server.users.rights import Action, Caller, Role, require
+from fcon_server.users.rights import RIGHTS, Action, Caller, Role, require
 from fcon_server.users.rules import normal_name
 
 PREFIX = "fcon_"
@@ -37,11 +41,15 @@ DAYS = 90  # how long a token lasts unless told (design decision 1)
 MOST_DAYS = 365
 NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 ACTIVE, REVOKED, EXPIRED = "active", "revoked", "expired"
+ALL, PUBLISH = "all", "publish"  # a token's scope: all its role allows, or only publishing
 
 
 @dataclass(frozen=True)
 class NewToken:
-    """A token to make: its name, its user, its role, its personal-data grant, how many days it lasts, its approver grant."""
+    """A token to make: its name, its user, its role, its personal-data grant, how many days it lasts, its grants.
+
+    `may_decide_holds` is the approver grant; `may_only_publish` makes a publishing token.
+    """
 
     name: str
     user: str
@@ -49,6 +57,7 @@ class NewToken:
     may_see_personal_data: bool = False
     expires_in_days: int = DAYS
     may_decide_holds: bool = False
+    may_only_publish: bool = False
 
 
 @dataclass(frozen=True)
@@ -72,6 +81,7 @@ class ListedToken:
     expires_at: datetime
     state: str
     may_decide_holds: bool = False
+    may_only_publish: bool = False
 
 
 class TokenNameNotAllowedError(Exception):
@@ -95,6 +105,18 @@ class RoleNotAllowedError(Exception):
 
     def __init__(self) -> None:
         super().__init__("a token is a viewer's, an operator's or a developer's, never an administrator's")
+
+
+def _with_article(role: Role) -> str:
+    """The role with its article, "an operator" or "a viewer"."""
+    return ("an " if role.value[0] in "aeiou" else "a ") + role.value
+
+
+class PublishingNeedsAnOperatorError(Exception):
+    """A token that may only publish needs an operator's role or above, and a user who may publish."""
+
+    def __init__(self, why: str) -> None:
+        super().__init__(f"{why}: a token that may only publish needs an operator or above, as publishing does")
 
 
 class ExpiryOutOfRangeError(Exception):
@@ -134,14 +156,17 @@ def _refuse_new(new: NewToken) -> None:
         raise RoleNotAllowedError
     if not 1 <= new.expires_in_days <= MOST_DAYS:
         raise ExpiryOutOfRangeError(new.expires_in_days)
+    if new.may_only_publish and new.role.rank < RIGHTS[Action.PUBLISH].rank:
+        raise PublishingNeedsAnOperatorError(f"{new.name} would be {_with_article(new.role)}'s token")
 
 
 def make_token(store: Store, caller: Caller, new: NewToken) -> MadeToken:
     """Makes a token for an administrator, and gives it, with the token shown only this once.
 
     Raises `TokenNameNotAllowedError`, `RoleNotAllowedError`, `ExpiryOutOfRangeError`,
-    `NoSuchUserError` or `UserDisabledError` for the user, or `TokenNameTakenError` when another
-    token of the tenant has the name.
+    `NoSuchUserError` or `UserDisabledError` for the user, `PublishingNeedsAnOperatorError` for a
+    publishing token below an operator or for a user who may not publish, or `TokenNameTakenError`
+    when another token of the tenant has the name.
     """
     require(store, caller, Action.MANAGE_TOKENS)
     _refuse_new(new)
@@ -154,6 +179,8 @@ def make_token(store: Store, caller: Caller, new: NewToken) -> MadeToken:
                 raise NoSuchUserError(user_name)
             if user.state != USER_ACTIVE:
                 raise UserDisabledError(user_name)
+            if new.may_only_publish and Role(user.role).rank < RIGHTS[Action.PUBLISH].rank:
+                raise PublishingNeedsAnOperatorError(f"{user_name} is {_with_article(Role(user.role))}")
             expires_at = tx.now() + timedelta(days=new.expires_in_days)
             tx.insert(
                 API_TOKEN,
@@ -163,6 +190,7 @@ def make_token(store: Store, caller: Caller, new: NewToken) -> MadeToken:
                     "role": new.role.value,
                     "is_personal_data_allowed": new.may_see_personal_data,
                     "is_hold_approver": new.may_decide_holds,
+                    "scope": PUBLISH if new.may_only_publish else ALL,
                     "token_hash": _hash(token),
                     "expires_at": expires_at,
                 },
@@ -178,9 +206,10 @@ class _User:
 
     id: UUID
     state: str
+    role: str
 
 
-_USER = "SELECT id, state FROM fcon.user WHERE tenant_id = %(tenant_id)s AND name = %(name)s"
+_USER = "SELECT id, state, role FROM fcon.user WHERE tenant_id = %(tenant_id)s AND name = %(name)s"
 
 
 @dataclass(frozen=True)
@@ -195,6 +224,7 @@ class _Token:
     expires_at: datetime
     revoked_at: datetime | None
     row_version: int
+    scope: str
 
     def state(self, now: datetime) -> str:
         """Revoked, expired at `now`, or active."""
@@ -204,7 +234,7 @@ class _Token:
 
 
 _COLUMNS = (
-    "SELECT id, name, role, is_personal_data_allowed, is_hold_approver, expires_at, revoked_at, row_version"
+    "SELECT id, name, role, is_personal_data_allowed, is_hold_approver, expires_at, revoked_at, row_version, scope"
     " FROM fcon.api_token"
 )
 _BY_NAME = _COLUMNS + " WHERE tenant_id = %(tenant_id)s AND name = %(name)s FOR UPDATE"
@@ -224,21 +254,28 @@ class _Presented:
     user_state: str
     is_personal_data_reader: bool
     user_is_hold_approver: bool
+    scope: str
 
     def caller(self, context: Context, now: datetime) -> Caller | None:
-        """The caller the token acts as at `now`: the lower role and both grants; None unless both are live."""
+        """The caller the token acts as at `now`: the lower role, both grants and its scope; None unless both are live."""
         if self.revoked_at is not None or self.expires_at <= now or self.user_state != USER_ACTIVE:
             return None
         role = min(Role(self.role), Role(self.user_role), key=lambda each: each.rank)
         may_see = self.is_personal_data_allowed and self.is_personal_data_reader
         may_decide = self.is_hold_approver and self.user_is_hold_approver
-        return Caller(replace(context, actor=f"token:{self.id}"), role, may_see, may_decide)
+        return Caller(
+            replace(context, actor=f"token:{self.id}"),
+            role,
+            may_see,
+            may_decide,
+            may_only_publish=self.scope == PUBLISH,
+        )
 
 
 _BY_HASH = """
     SELECT t.id, t.role, t.is_personal_data_allowed, t.is_hold_approver, t.expires_at, t.revoked_at,
         u.role AS user_role, u.state AS user_state, u.is_personal_data_reader,
-        u.is_hold_approver AS user_is_hold_approver
+        u.is_hold_approver AS user_is_hold_approver, t.scope
     FROM fcon.api_token t
     JOIN fcon.user u ON u.tenant_id = t.tenant_id AND u.id = t.user_id
     WHERE t.tenant_id = %(tenant_id)s AND u.tenant_id = %(tenant_id)s AND t.token_hash = %(token_hash)s
@@ -254,7 +291,7 @@ class _Listed(_Token):
 
 _ALL = """
     SELECT t.id, t.name, t.role, t.is_personal_data_allowed, t.is_hold_approver, t.expires_at, t.revoked_at,
-        t.row_version, u.name AS user_name
+        t.row_version, t.scope, u.name AS user_name
     FROM fcon.api_token t
     LEFT JOIN fcon.user u ON u.tenant_id = %(tenant_id)s AND u.id = t.user_id
     WHERE t.tenant_id = %(tenant_id)s
@@ -308,6 +345,7 @@ def list_tokens(store: Store, caller: Caller) -> list[ListedToken]:
             row.expires_at,
             row.state(now),
             row.is_hold_approver,
+            row.scope == PUBLISH,
         )
         for row in found
     ]
