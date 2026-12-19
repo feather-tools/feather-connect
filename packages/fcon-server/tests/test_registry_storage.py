@@ -74,6 +74,12 @@ def test_the_pieces_count_the_bytes_that_arrived():
     assert checked.size == len(data)
 
 
+def test_a_stream_of_whole_chunks_ends_with_a_whole_chunk():
+    data = b"x" * CHUNK_BYTES
+
+    assert pieces_of(data, given_in=1000) == [data]
+
+
 def test_empty_chunks_are_skipped():
     data = b"abc"
 

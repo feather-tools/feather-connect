@@ -10,6 +10,7 @@ without a database; the publishes themselves are marked. The indexes are `http.s
 
 import hashlib
 import logging
+import zipfile
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -20,17 +21,11 @@ import pytest
 from registry_kit import TIDY_DATES, Index, Library, PackageFile, a_package_file, serve
 
 from fcon_sdk.package_file import Manifest
+from fcon_server.connections.sealing import EncryptionKey, new_key_text
 from fcon_server.registry.administration import LimitsChange, NewIndex, add_index, set_limits
+from fcon_server.registry.checks import check_address, check_described
 from fcon_server.registry.indexes import Fetching, index_opener
-from fcon_server.registry.publishing import (
-    KeptLibrary,
-    Published,
-    Registry,
-    Upload,
-    check_address,
-    check_described,
-    publish,
-)
+from fcon_server.registry.publishing import KeptLibrary, Published, Registry, Upload, publish
 from fcon_server.registry.refusals import PublishRefusedError
 from fcon_server.registry.storage import reserve_file
 from fcon_server.store.context import Context
@@ -39,6 +34,7 @@ from fcon_server.store.transaction import Store
 from fcon_server.users.rights import Caller, NotAllowedError, Role
 
 CHECKSUM = "a" * 64
+KEY = EncryptionKey(new_key_text())
 MANIFEST = Manifest("shop-flows", "1.3", "The shop's flows.", 1, "shop_flows-1.3-py3-none-any.whl", False, {})
 
 
@@ -208,6 +204,81 @@ def test_a_library_on_no_index_is_refused_naming_it(
     refused = refused_with(registry, operator(tenant), upload_of(a_package_file(tmp_path, libraries=[TIDY_DATES])))
 
     assert (refused.check, TIDY_DATES.wheel.filename in refused.problem) == ("lock", True)
+
+
+@pytest.mark.database
+def test_a_library_over_the_file_cap_is_refused(
+    registry: Registry, tenant: Context, team_index: Index, tmp_path: Path, database_url: str
+):
+    only_index(registry.store, tenant, team_index.url)
+    large = Library("tidy-dates", "2.1", bytes(range(256)) * 40)
+    team_index.offer(large)
+    set_limits(registry.store, administrator(tenant), LimitsChange(file_bytes=5_000))
+
+    refused = refused_with(registry, operator(tenant), upload_of(a_package_file(tmp_path, libraries=[large])))
+
+    assert (refused.check, stored_files(database_url, tenant)) == ("size", [])
+
+
+@pytest.mark.database
+def test_a_library_its_index_lists_but_cannot_give_is_refused(
+    registry: Registry, tenant: Context, team_index: Index, tmp_path: Path
+):
+    only_index(registry.store, tenant, team_index.url)
+    team_index.offer(TIDY_DATES)
+    del team_index.answers[f"/files/{TIDY_DATES.wheel.filename}"]
+
+    refused = refused_with(registry, operator(tenant), upload_of(a_package_file(tmp_path, libraries=[TIDY_DATES])))
+
+    assert (refused.check, "answered 404" in refused.problem) == ("index", True)
+
+
+@pytest.mark.database
+def test_the_indexes_are_read_once_for_every_library(
+    registry: Registry, tenant: Context, team_index: Index, tmp_path: Path
+):
+    only_index(registry.store, tenant, team_index.url)
+    tidy_numbers = Library("tidy-numbers", "1.0", b"the bytes of tidy-numbers 1.0's wheel")
+    team_index.offer(TIDY_DATES)
+    team_index.offer(tidy_numbers)
+
+    published = publish(
+        registry, operator(tenant), upload_of(a_package_file(tmp_path, libraries=[TIDY_DATES, tidy_numbers]))
+    )
+
+    assert [library.name for library in published.libraries] == ["tidy-dates", "tidy-numbers"]
+
+
+@pytest.mark.database
+def test_an_index_password_the_server_cannot_open_is_refused(
+    registry: Registry, tenant: Context, team_index: Index, tmp_path: Path
+):
+    add_index(registry.store, administrator(tenant), NewIndex(team_index.url, "ci", "hunter2"), KEY)
+
+    refused = refused_with(registry, operator(tenant), upload_of(a_package_file(tmp_path, libraries=[TIDY_DATES])))
+
+    assert (refused.check, "FCON_ENCRYPTION_KEY" in refused.problem) == ("index", True)
+    assert "hunter2" not in refused.problem + refused.fix
+
+
+@pytest.mark.database
+def test_a_damaged_carried_library_is_refused(registry: Registry, tenant: Context, tmp_path: Path):
+    file = damaged(a_package_file(tmp_path, libraries=[TIDY_DATES], bundled=True), "libraries/")
+
+    refused = refused_with(registry, operator(tenant), upload_of(file))
+
+    assert (refused.check, "damaged" in refused.problem) == ("file", True)
+
+
+@pytest.mark.database
+def test_a_file_with_no_manifest_is_refused(registry: Registry, tenant: Context, tmp_path: Path):
+    with zipfile.ZipFile(tmp_path / "empty.fcon", "w") as archive:
+        archive.writestr("hello.txt", "no manifest here")
+    file = PackageFile(tmp_path / "empty.fcon", hashlib.sha256((tmp_path / "empty.fcon").read_bytes()).hexdigest())
+
+    refused = refused_with(registry, operator(tenant), upload_of(file))
+
+    assert (refused.check, "manifest.json" in refused.problem) == ("file", True)
 
 
 @pytest.mark.database
@@ -468,6 +539,17 @@ def test_the_same_file_published_by_two_tenants_is_kept_twice(
 @dataclass(frozen=True)
 class PackageId:
     id: UUID
+
+
+def damaged(file: PackageFile, member: str) -> PackageFile:
+    """The package file with a byte of the member whose name starts with `member` changed, and its new checksum."""
+    data = bytearray(file.path.read_bytes())
+    with zipfile.ZipFile(file.path) as archive:
+        info = next(each for each in archive.infolist() if each.filename.startswith(member))
+    start = info.header_offset + 30 + len(info.filename.encode()) + len(info.extra)
+    data[start + info.compress_size // 2] ^= 0xFF
+    file.path.write_bytes(bytes(data))
+    return PackageFile(file.path, hashlib.sha256(bytes(data)).hexdigest())
 
 
 def _a_version_by(store: Store, context: Context, version: str) -> None:
