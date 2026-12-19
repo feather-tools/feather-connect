@@ -24,6 +24,7 @@ from fcon_cli import deliveries as ledger_commands
 from fcon_cli import delivering, problems, pushing, server_commands
 from fcon_cli import operator_settings as settings_commands
 from fcon_cli import readiness as readiness_commands
+from fcon_cli import registry as registry_commands
 from fcon_cli import tokens as token_commands
 from fcon_cli import users as user_commands
 from fcon_cli import worker as worker_command
@@ -122,6 +123,7 @@ def _parser() -> argparse.ArgumentParser:
     _add_connectors_parser(commands)
     _add_data_commands(commands)
     _add_tokens_parser(commands)
+    registry_commands.add_parsers(commands)
     worker = commands.add_parser("worker", help="run a worker: it runs the work of the package versions it hosts")
     worker.add_argument(
         "--package",
@@ -493,6 +495,18 @@ def _database_command(command: str, clock: Clock) -> None:
         show_status(settings, sys.stdout)
 
 
+def _registry_command(args: argparse.Namespace) -> None:
+    """Run the `fcon registry` command in `args` against the database the settings name (package-registry, decision 6)."""
+    registry_commands.run_command(args, sys.stdin, sys.stdout)
+
+
+# The commands an administrator runs on the server's machine: the people, their API tokens, the registry's indexes and limits.
+_ADMINISTRATION_COMMANDS: dict[str, Callable[[argparse.Namespace], None]] = {
+    "users": _users_command,
+    "tokens": _tokens_command,
+    "registry": _registry_command,
+}
+
 # The commands on the catalog's entries: what the code declares, their settings, a waiting flow's periods.
 _CATALOG_COMMANDS: dict[str, Callable[[argparse.Namespace], None]] = {
     "catalog": _catalog_command,
@@ -502,7 +516,7 @@ _CATALOG_COMMANDS: dict[str, Callable[[argparse.Namespace], None]] = {
 
 
 def _operator_command(args: argparse.Namespace, clock: Clock | None) -> int | None:
-    """Runs an operator command: `fcon db`, `users`, `tokens`, `data`, `catalog`, `settings` or `readiness`.
+    """Runs an operator command: `fcon db`, `users`, `tokens`, `registry`, `data`, `catalog`, `settings` or `readiness`.
 
     Or `connections`, `connectors`, `worker` or `workers`. Gives its exit code; None for
     `fcon server`, which `main` starts.
@@ -510,10 +524,8 @@ def _operator_command(args: argparse.Namespace, clock: Clock | None) -> int | No
     match args.command:
         case "db":
             _database_command(args.db_command, clock or SystemClock())
-        case "users":
-            _users_command(args)
-        case "tokens":
-            _tokens_command(args)
+        case "users" | "tokens" | "registry":
+            _ADMINISTRATION_COMMANDS[args.command](args)
         case "data":
             return _data_command(args)
         case "catalog" | "settings" | "readiness":

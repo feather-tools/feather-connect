@@ -86,7 +86,11 @@ def fake(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakeRegistry:
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("FCON_DATABASE_URL", "postgresql://fcon@127.0.0.1:1/never-reached")
     monkeypatch.delenv("FCON_ENCRYPTION_KEY", raising=False)
-    monkeypatch.setattr(registry, "open_store", lambda _settings: object())
+
+    def open_store(_settings: object) -> object:
+        return object()
+
+    monkeypatch.setattr(registry, "open_store", open_store)
     for name in ("add_index", "remove_index", "list_indexes", "show_limits", "set_limits"):
         monkeypatch.setattr(registry, name, getattr(service, name))
     return service
@@ -104,7 +108,7 @@ def test_add_lists_the_index_and_says_so(
         0,
         [
             f"added the package index {INDEX}.",
-            "Libraries are fetched from the listed indexes only, in the order fcon registry indexes list shows.",
+            "Libraries are fetched from the listed indexes only, in order: list https://pypi.org/simple/ too to keep it.",
         ],
         [("add", (NewIndex(INDEX), False))],
     )
@@ -236,10 +240,10 @@ def test_an_empty_list_says_pypi_is_used(
 
 
 LIMITS_SHOWN = [
-    "LIMIT                                  NOW     CHANGE WITH",
-    "a package file's size                  500 MB  --file-mb",
-    "the registry's quota                   10 GB   --quota-gb",
-    "publishes an hour, per token or user   20      --publishes-per-hour",
+    "LIMIT                                 NOW     CHANGE WITH",
+    "a package file's size                 500 MB  --file-mb",
+    "the registry's quota                  10 GB   --quota-gb",
+    "publishes an hour, per token or user  20      --publishes-per-hour",
 ]
 
 
@@ -261,8 +265,8 @@ def test_limits_sets_those_given_in_bytes_and_shows_them(
     assert (code, fake.calls) == (0, [("set limits", LimitsChange(1_500_000_000, 50_000_000_000, None))])
     assert out.splitlines()[:3] == [
         "set the registry's limits.",
-        "LIMIT                                  NOW     CHANGE WITH",
-        "a package file's size                  1.5 GB  --file-mb",
+        "LIMIT                                 NOW     CHANGE WITH",
+        "a package file's size                 1.5 GB  --file-mb",
     ]
 
 
@@ -355,8 +359,8 @@ def test_limits_set_are_shown_after(database: str, monkeypatch: pytest.MonkeyPat
     assert (code, out.splitlines()[1:]) == (
         0,
         [
-            "a package file's size                  500 MB  --file-mb",
-            "the registry's quota                   10 GB   --quota-gb",
-            "publishes an hour, per token or user   40      --publishes-per-hour",
+            "a package file's size                 500 MB  --file-mb",
+            "the registry's quota                  10 GB   --quota-gb",
+            "publishes an hour, per token or user  40      --publishes-per-hour",
         ],
     )

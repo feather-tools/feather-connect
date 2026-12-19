@@ -800,6 +800,33 @@ def no_such_token(name: str) -> Problem:
     return Problem(Level.ERROR, f"no token is named {name}.", ("See the tokens: fcon tokens list",))
 
 
+# -- the package registry (fcon registry) --------------------------------------------
+
+
+def index_address_not_allowed(reason: str) -> Problem:
+    """The problem when a package index's address is refused; `reason` says why."""
+    fix = "Give the address of the index's simple API, over https, such as https://pypi.org/simple/;"
+    return Problem(Level.ERROR, f"{reason}.", (f"{fix} its username and password with --username and --password.",))
+
+
+def index_listed_already(url: str) -> Problem:
+    """The problem when the package index is listed already."""
+    fix = "See the list: fcon registry indexes list. To change its username or password, remove it,"
+    return Problem(Level.ERROR, f"the package index {url} is listed already.", (f"{fix} then add it again.",))
+
+
+def index_password_needs_key(reason: str) -> Problem:
+    """The problem when an index's password can't be sealed: FCON_ENCRYPTION_KEY is not set; `reason` names the index."""
+    return Problem(
+        Level.ERROR, f"{reason}.", ("Set FCON_ENCRYPTION_KEY as the server has it, then add the index again.",)
+    )
+
+
+def no_such_index(url: str) -> Problem:
+    """The problem when no package index of the address is listed."""
+    return Problem(Level.ERROR, f"no package index {url} is listed.", ("See the list: fcon registry indexes list",))
+
+
 # -- the delivery ledger -----------------------------------------------------
 
 
