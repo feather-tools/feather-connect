@@ -132,6 +132,7 @@ def _may_set(options: tuple[str, ...]) -> str:
 
 
 def _stream_line(stream: StreamInUse) -> StreamLine:
+    """A stream's row on its package's page: its name, key, how it reads changes, what a flow may set."""
     return StreamLine(
         name=stream.name,
         key=stream.key or NOT_SAID,
@@ -141,6 +142,7 @@ def _stream_line(stream: StreamInUse) -> StreamLine:
 
 
 def _operation_line(operation: OperationInUse) -> OperationLine:
+    """An operation's row on its package's page: its name, key, whether it is safe to repeat and deletes, what a flow may set."""
     return OperationLine(
         name=operation.name,
         key=operation.key or NOT_SAID,
