@@ -3,7 +3,8 @@
 Run like `fcon users`, on the database the settings name, as `system:fcon-tokens` in the tenant
 `default`; the token is printed once, by `add`, and never by `list`. Every refusal goes through
 the error helper, exit code 2. A token belongs to a user (design decision 1): each test's database
-has the user "build-bot".
+has the user "build-bot". `--publish` makes a token that may only publish (package-registry,
+design decision 7), for an operator or above.
 """
 
 import re
@@ -139,6 +140,7 @@ def test_the_list_never_shows_a_token(database: str, capsys: pytest.CaptureFixtu
     run(capsys, "add", "ci", "--user", "build-bot", "--role", "developer", "--personal-data")
     run(capsys, "add", "dash", "--user", "build-bot", "--role", "viewer")
     run(capsys, "revoke", "dash")
+    run(capsys, "add", "publish", "--user", "build-bot", "--role", "operator", "--publish")
 
     code, out, _ = run(capsys, "list")
 
@@ -146,9 +148,10 @@ def test_the_list_never_shows_a_token(database: str, capsys: pytest.CaptureFixtu
     assert (code, lines) == (
         0,
         [
-            "NAME  USER       ROLE       PERSONAL DATA  HOLDS  STATE    EXPIRES",
-            "ci    build-bot  developer  yes            no     active   <time>",
-            "dash  build-bot  viewer     no             no     revoked  <time>",
+            "NAME     USER       ROLE       PERSONAL DATA  HOLDS  SCOPE         STATE    EXPIRES",
+            "ci       build-bot  developer  yes            no     all           active   <time>",
+            "dash     build-bot  viewer     no             no     all           revoked  <time>",
+            "publish  build-bot  operator   no             no     publish only  active   <time>",
         ],
     )
 
@@ -188,3 +191,34 @@ def test_a_token_made_as_an_approver_may_decide_holds(database: str, capsys: pyt
     with psycopg.connect(database) as connection:
         made = connection.execute("SELECT is_hold_approver FROM fcon.api_token").fetchall()
     assert made == [(True,)]
+
+
+def test_a_token_made_with_publish_may_only_publish(database: str, capsys: pytest.CaptureFixture[str]):
+    code, out, _ = run(capsys, "add", "ci-publish", "--user", "build-bot", "--role", "operator", "--publish")
+
+    with psycopg.connect(database) as connection:
+        made = connection.execute("SELECT scope FROM fcon.api_token").fetchall()
+    said = out.splitlines()[0]
+    assert (code, made, said.startswith("made the token ci-publish, an operator's that may only publish, until ")) == (
+        0,
+        [("publish",)],
+        True,
+    )
+
+
+def test_a_publishing_token_below_an_operator_is_refused(database: str, capsys: pytest.CaptureFixture[str]):
+    code, _, err = run(capsys, "add", "ci-publish", "--user", "build-bot", "--role", "viewer", "--publish")
+
+    assert (code, err.splitlines()) == (
+        2,
+        [
+            (
+                "error: ci-publish would be a viewer's token: a token that may only publish needs an operator or above, "
+                "as publishing does."
+            ),
+            (
+                "  Give the token --role operator or developer, for a user who is an operator or above "
+                "(fcon users set-role <name> operator)."
+            ),
+        ],
+    )
