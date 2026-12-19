@@ -983,7 +983,8 @@ def _check_line(said: object, redactor: Redactor) -> CheckLine:
         or part not in _HOST_PARTS
         or outcome not in _HOST_OUTCOMES
     ):
-        raise ProtocolError(f"a self-check cannot give a line of the part {part!r} and the outcome {outcome!r}")
+        # Never repeated: a secret in it, escaped by repr, would get past the redactor.
+        raise ProtocolError("a self-check gave a line whose part or outcome it cannot give")
     if not isinstance(name, str) or not 0 < len(name) <= _LONGEST_PART_NAME or not isinstance(reason, str | None):
         raise ProtocolError("a self-check's line needs a name and a text or no reason")
     masked_reason = None if reason is None else _storable(redactor.text(reason))

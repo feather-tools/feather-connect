@@ -7,6 +7,7 @@ host answers.
 """
 
 import logging
+from dataclasses import replace
 
 import pytest
 from server_kit import ScriptedHost
@@ -100,6 +101,18 @@ def test_a_line_the_host_cannot_give_breaks_the_protocol(line: object):
 
     assert (ending.outcome, str(ending.reason).startswith("the package host broke the protocol")) == ("failed", True)
     assert host.stopped_for == "protocol"
+
+
+@pytest.mark.parametrize("field", ["part", "outcome"])
+def test_a_line_the_host_cannot_give_is_not_repeated_in_the_reason(field: str):
+    # Repeating it would escape a secret holding a backslash, past the redactor that masks it as given.
+    key = "k3y\\with-a-backslash"
+    request = replace(REQUEST, sides={"read": SideValues({}, {"api-key": key})})
+    host = answered({**READ_OK, field: [key]})
+
+    ending = run_self_check(host, request)
+
+    assert "backslash" not in str(ending.reason)
 
 
 def test_lines_that_are_not_a_list_break_the_protocol():
