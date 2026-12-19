@@ -789,6 +789,12 @@ def token_user_disabled(name: str) -> Problem:
     )
 
 
+def publishing_needs_an_operator(reason: str) -> Problem:
+    """The problem when a token that may only publish would be below an operator; `reason` says whose role is."""
+    fix = "Give the token --role operator or developer, for a user who is an operator or above"
+    return Problem(Level.ERROR, f"{reason}.", (f"{fix} (fcon users set-role <name> operator).",))
+
+
 def no_such_token(name: str) -> Problem:
     """The problem when no token has the name."""
     return Problem(Level.ERROR, f"no token is named {name}.", ("See the tokens: fcon tokens list",))

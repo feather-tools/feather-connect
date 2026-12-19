@@ -264,6 +264,11 @@ def _add_tokens_parser(commands: Any) -> None:
     )
     add.add_argument("--personal-data", action="store_true", help="it may see personal data unmasked")
     add.add_argument("--approver", action="store_true", help="it may decide holds, when its user may too")
+    add.add_argument(
+        "--publish",
+        action="store_true",
+        help="it may only publish package versions (a CI's token): an operator or above",
+    )
     add.add_argument("--expires-in-days", type=int, default=90, metavar="N", help="1 to 365 (default 90)")
     tokens_parser.add_parser("list", help="list the tokens, with their user, role, state and expiry; never a token")
     revoke = tokens_parser.add_parser("revoke", help="revoke a token: it stops working at once")
@@ -276,7 +281,13 @@ def _tokens_command(args: argparse.Namespace) -> None:
     match args.tokens_command:
         case "add":
             new = NewToken(
-                args.name, args.user, Role(args.role), args.personal_data, args.expires_in_days, args.approver
+                args.name,
+                args.user,
+                Role(args.role),
+                args.personal_data,
+                args.expires_in_days,
+                args.approver,
+                may_only_publish=args.publish,
             )
             token_commands.add(settings, new, sys.stdout)
         case "list":

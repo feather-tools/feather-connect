@@ -2,8 +2,9 @@
 
 An administrator runs them on the server's machine, like `fcon users`: on the database the
 settings name, as `system:fcon-tokens` in the request's tenant. `add` makes a token for one active
-user and prints it once; `list` shows each token's user, never a token. Every refusal is a problem
-through the error helper.
+user and prints it once; with `--publish`, a token that may only publish package versions
+(package-registry, design decision 7). `list` shows each token's user and scope, never a token.
+Every refusal is a problem through the error helper.
 """
 
 from datetime import UTC, datetime
@@ -20,6 +21,7 @@ from fcon_server.users.tokens import (
     ExpiryOutOfRangeError,
     NewToken,
     NoSuchTokenError,
+    PublishingNeedsAnOperatorError,
     TokenNameNotAllowedError,
     TokenNameTakenError,
     UserDisabledError,
@@ -29,7 +31,7 @@ from fcon_server.users.tokens import (
 )
 
 ACTOR = "system:fcon-tokens"
-HEADINGS = ("NAME", "USER", "ROLE", "PERSONAL DATA", "HOLDS", "STATE", "EXPIRES")
+HEADINGS = ("NAME", "USER", "ROLE", "PERSONAL DATA", "HOLDS", "SCOPE", "STATE", "EXPIRES")
 TOKEN_ROLES = (Role.VIEWER, Role.OPERATOR, Role.DEVELOPER)  # never the administrator's (design decision 1)
 
 
@@ -46,8 +48,8 @@ def _when(moment: datetime) -> str:
 def add(settings: DatabaseSettings, new: NewToken, out: TextIO) -> None:
     """Make the token `new` and print, on `out`, what was made and the token itself, this once.
 
-    Raises ProblemError for a name not allowed or taken, an expiry out of range, or a user no one
-    has or disabled.
+    Raises ProblemError for a name not allowed or taken, an expiry out of range, a user no one
+    has or disabled, or a publishing token below an operator.
     """
     store = open_store(settings)
     try:
@@ -60,14 +62,20 @@ def add(settings: DatabaseSettings, new: NewToken, out: TextIO) -> None:
         raise ProblemError(problems.no_such_user(err.name)) from None
     except UserDisabledError as err:
         raise ProblemError(problems.token_user_disabled(err.name)) from None
+    except PublishingNeedsAnOperatorError as err:
+        raise ProblemError(problems.publishing_needs_an_operator(str(err))) from None
     article = "an" if made.role.value[0] in "aeiou" else "a"
-    print(f"made the token {made.name}, {article} {made.role}'s, until {_when(made.expires_at)}.", file=out)
+    scope = " that may only publish" if new.may_only_publish else ""
+    print(f"made the token {made.name}, {article} {made.role}'s{scope}, until {_when(made.expires_at)}.", file=out)
     print(made.token, file=out)
     print("It is shown only this once: keep it in a secret store, or as FCON_ENV_<NAME>_TOKEN.", file=out)
 
 
 def show_list(settings: DatabaseSettings, out: TextIO) -> None:
-    """Print on `out` the tokens as a table of name, user, role, personal data, holds, state and expiry; never a token."""
+    """Print on `out` the tokens as a table of name, user, role, personal data, holds, scope, state and expiry.
+
+    Never a token.
+    """
     listed = list_tokens(open_store(settings), _caller())
     if not listed:
         print("no tokens yet.", file=out)
@@ -79,6 +87,7 @@ def show_list(settings: DatabaseSettings, out: TextIO) -> None:
             each.role.value,
             "yes" if each.may_see_personal_data else "no",
             "yes" if each.may_decide_holds else "no",
+            "publish only" if each.may_only_publish else "all",
             each.state,
             _when(each.expires_at),
         )
