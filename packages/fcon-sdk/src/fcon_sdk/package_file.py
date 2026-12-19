@@ -35,6 +35,7 @@ _LONGEST_VERSION = 64
 _VERSION = re.compile(r"([0-9]+!)?[0-9]+(\.[0-9]+)*((a|b|rc)[0-9]+)?(\.post[0-9]+)?(\.dev[0-9]+)?")
 _WHEEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+!-]*\.whl")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+_PROJECT_NAME = re.compile(r"[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?")  # PEP 508: an index's page is named by it
 THE_FLOW_LIBRARY = "fcon-sdk"  # the contract version covers it, so the lock's copy is never fetched
 X86_64, AARCH64 = "x86_64", "aarch64"
 _PROCESSORS = {X86_64: "x86-64", AARCH64: "ARM"}
@@ -270,10 +271,16 @@ def _locked_wheel(library: str, entry: dict[str, object]) -> LockedWheel:
 
 
 def _locked_library(package: dict[str, object]) -> LockedLibrary:
-    """The library `package` pins, with its Linux wheels; raises `PackageFileError` ("lock") when one family has none."""
+    """The library `package` pins, with its Linux wheels.
+
+    Raises `PackageFileError` ("lock") for a name that is not a PEP 508 project name, no version,
+    or no wheel for one processor family.
+    """
     name, version = package.get("name"), package.get("version")
     if not isinstance(name, str) or not name:
         raise _refused_lock("the lock names no library for one of its packages")
+    if not _PROJECT_NAME.fullmatch(name):
+        raise _refused_lock(f"the lock names a library {name}, which is not a Python project's name (PEP 508)")
     if not isinstance(version, str) or not version:
         raise _refused_lock(f"the lock gives no version for the library {name}")
     usable: list[LockedWheel] = []
@@ -302,7 +309,8 @@ def parse_lock(text: str) -> tuple[LockedLibrary, ...]:
     """The libraries the lock `text` pins, in its order, each with the wheels a Linux worker can use.
 
     Leaves out the flow library and local projects. Raises `PackageFileError` ("lock") for a
-    lock over the cap or not TOML, a library with no version, a wheel with no SHA-256, and a
+    lock over the cap or not TOML, a library not named as PEP 508 names a project (the server
+    builds an index's address from it), a library with no version, a wheel with no SHA-256, and a
     library with no wheel for Linux on x86-64 or none on ARM.
     """
     if len(text.encode("utf-8")) > MOST_SMALL_FILE:

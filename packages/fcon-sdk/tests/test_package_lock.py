@@ -248,7 +248,16 @@ def test_a_lock_not_in_utf_8_is_refused(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "name",
     ["//10.0.0.1:8443/x", "/admin", "../other", "tidy dates", "-tidy", "tidy-", "tidy/dates", "tidy?x"],
-    ids=["another-host", "another-path", "a-parent", "a-space", "a-leading-dash", "a-trailing-dash", "a-slash", "a-query"],
+    ids=[
+        "another-host",
+        "another-path",
+        "a-parent",
+        "a-space",
+        "a-leading-dash",
+        "a-trailing-dash",
+        "a-slash",
+        "a-query",
+    ],
 )
 def test_a_library_named_other_than_python_names_a_project_is_refused(name: str) -> None:
     lock = HEADER + library("tidy-dates", "2.1", "tidy_dates-2.1-py3-none-any.whl").replace(
