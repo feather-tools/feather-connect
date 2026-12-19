@@ -49,6 +49,8 @@ PACKAGE_VERSION = Table("fcon.package_version", key=("tenant_id", "id"), changes
 CATALOG_ENTRY = Table("fcon.catalog_entry", key=("tenant_id", "id"), changes=True)
 CATALOG_DEFINITION = Table("fcon.catalog_definition", key=("tenant_id", "id"), changes=False)
 OPERATOR_SETTING = Table("fcon.operator_setting", key=("tenant_id", "id"), changes=True)
+# A connector package a package version's code binds, with what it offers (connector-packages, design decision 6).
+CONNECTOR_PACKAGE_USE = Table("fcon.connector_package_use", key=("tenant_id", "id"), changes=False)
 
 # The engine's (ADR 0028): only fcon_server.engine writes them. A claim token is never shown.
 RUN = Table("fcon.run", key=("tenant_id", "id"), changes=True)
@@ -131,6 +133,7 @@ TABLES = (
     CATALOG_ENTRY,
     CATALOG_DEFINITION,
     OPERATOR_SETTING,
+    CONNECTOR_PACKAGE_USE,
     *STORED_DATA,
     *ENGINE,
     TASK_LOG_LINE,
