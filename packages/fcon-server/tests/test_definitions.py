@@ -162,6 +162,41 @@ def test_definitions_nested_too_deep_to_read_are_refused():
     assert refusal(shop(routes=[route])).what == "it is nested too deep to read"
 
 
+TILL = {
+    "name": "fcon-connector-till",
+    "version": "1.2",
+    "display_name": "Connector for Till",
+    "capabilities": {"read_modes": ["cursor"], "calls_per_minute": 100},
+    "streams": [{"name": "invoices", "key": "invoice_id"}],
+    "operations": [{"name": "prices", "key": "sku"}],
+}
+
+
+def test_the_connector_packages_used_are_kept_whole():
+    assert read_definitions(shop(connector_packages=[TILL])).connector_packages == (TILL,)
+
+
+def test_definitions_that_use_no_connector_package_have_none():
+    assert read_definitions(shop()).connector_packages == ()
+
+
+def test_another_version_of_a_connector_package_gives_another_checksum():
+    newer = read_definitions(shop(connector_packages=[{**TILL, "version": "1.3"}]))
+
+    assert newer.checksum != read_definitions(shop(connector_packages=[TILL])).checksum
+
+
+def test_no_connector_package_leaves_the_checksum_as_it_was():
+    assert read_definitions(shop(connector_packages=[])).checksum == read_definitions(shop()).checksum
+
+
+@pytest.mark.parametrize("given", [{"name": "fcon-connector-till"}, ["fcon-connector-till"]], ids=["object", "names"])
+def test_connector_packages_that_are_not_a_list_of_objects_are_refused(given: object):
+    assert refusal(shop(connector_packages=given)).expected == (
+        "Give connector_packages as a list of objects, one per connector package the code uses."
+    )
+
+
 def test_json_that_is_not_an_object_is_refused():
     assert refusal(["shop-flows"]).what == "it is not a JSON object"
 
