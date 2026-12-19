@@ -1,8 +1,8 @@
 # 0040. The simulator is one package in a uv project apart from the product, its simulated systems modules found by entry point
 
-- Status: proposed
+- Status: accepted by the owner, 19-Dec-2026
 - Date: 2026-12-17, changed 2026-12-18 for the owner's one-package wording of R13.21 (number 0038 was taken on main by the inbox)
-- Decision-makers: the project owner (to accept on the PR of issue 131)
+- Decision-makers: the project owner (accepted on PR #142, 19-Dec-2026)
 - Decided in: issue #131 (the simulator app), with #132 and #133 building on it
 
 ## Context and Problem Statement
