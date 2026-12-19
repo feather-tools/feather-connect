@@ -34,7 +34,12 @@ class Sidebar:
         return [text.strip() for text in menu.get_by_role("listitem").all_inner_texts()]
 
     def missing(self, names):
-        """Of the items the spec names, those the menu does not show. A planned
-        item's text starts with its label and goes on with when it is expected."""
+        """Of the items the spec names, those the menu does not show."""
+        present = self.present(names)
+        return [name for name in names if name not in present]
+
+    def present(self, names):
+        """Of the items the spec names, those the menu shows. A planned item's
+        text starts with its label and goes on with when it is expected."""
         shown = self.shown()
-        return [name for name in names if not any(text.split()[:1] == [LABELS[name]] for text in shown)]
+        return [name for name in names if any(text.split()[:1] == [LABELS[name]] for text in shown)]

@@ -23,4 +23,10 @@ def step_menu_shows(context, items):
     assert not missing, "the menu does not show %s; it shows %s" % (missing, context.sidebar.shown())
 
 
+@then(r"the menu does not show " + ITEM_LIST)
+def step_menu_does_not_show(context, items):
+    present = context.sidebar.present(_names(items))
+    assert not present, "the menu shows %s; it shows %s" % (present, context.sidebar.shown())
+
+
 use_step_matcher("parse")  # back to the matcher every other steps file expects
