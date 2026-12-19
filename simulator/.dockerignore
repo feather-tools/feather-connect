@@ -1,7 +1,11 @@
-# What the simulator's image (compose.yaml) leaves out: the local environment and caches.
+# What the simulator's image (compose.yaml) leaves out: local secrets and state, caches and tests.
+.env
+.env.*
+*.sqlite3*
 .venv
 **/__pycache__
 **/.pytest_cache
 .ruff_cache
 .coverage
 .coverage.*
+**/tests
