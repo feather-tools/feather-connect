@@ -154,7 +154,9 @@ def test_a_zip_bomb_is_read_no_further_than_the_cap(tmp_path: Path) -> None:
 
 def test_a_manifest_whose_declared_size_lies_is_refused(tmp_path: Path) -> None:
     with zipfile.ZipFile(by_hand(tmp_path, {MANIFEST: manifest_json()})) as archive:
-        archive.getinfo(MANIFEST).file_size = 10  # as a crafted central directory would say
+        info = archive.getinfo(MANIFEST)
+        info.file_size = 10  # as a crafted central directory would say
+        assert info.file_size < len(manifest_json())
         with pytest.raises(PackageFileError) as raised:
             read_manifest(archive)
     assert (raised.value.check, raised.value.problem) == ("file", "the package file's manifest.json is damaged")

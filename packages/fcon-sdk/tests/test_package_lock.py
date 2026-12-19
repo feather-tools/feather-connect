@@ -174,7 +174,7 @@ def test_a_library_with_only_its_source_is_named() -> None:
     [
         ('[[packages]]\nname = "tidy-dates"\n', "the lock gives no version for the library tidy-dates"),
         (
-            TIDY_DATES.replace(f'hashes = {{ sha256 = "{HASH}" }} }},', "},"),
+            TIDY_DATES.replace(f', hashes = {{ sha256 = "{HASH}" }} }},', " },"),
             "the lock gives no SHA-256 hash for tidy_dates-2.1-py2.py3-none-any.whl of the library tidy-dates",
         ),
         (
@@ -183,7 +183,7 @@ def test_a_library_with_only_its_source_is_named() -> None:
         ),
         (
             f'[[packages]]\nname = "tidy-dates"\nversion = "2.1"\nwheels = [{{ hashes = {{ sha256 = "{HASH}" }} }}]\n',
-            "the lock gives no file name for a wheel of the library tidy-dates",
+            "the lock gives no plain file name ending .whl for a wheel of the library tidy-dates",
         ),
         ('[[packages]]\nversion = "2.1"\n', "the lock names no library for one of its packages"),
         ("packages = 3\n", "pylock.toml does not list its packages"),
@@ -230,9 +230,9 @@ def test_the_lock_is_read_from_the_package_file(tmp_path: Path) -> None:
 
 
 def test_a_package_file_with_no_lock_is_refused(tmp_path: Path) -> None:
-    with zipfile.ZipFile(a_file_holding(tmp_path, {"manifest.json": "{}"})) as archive:
-        with pytest.raises(PackageFileError) as raised:
-            read_lock(archive)
+    path = a_file_holding(tmp_path, {"manifest.json": "{}"})
+    with zipfile.ZipFile(path) as archive, pytest.raises(PackageFileError) as raised:
+        read_lock(archive)
     assert (raised.value.check, raised.value.problem) == ("lock", "the package file holds no pylock.toml")
 
 

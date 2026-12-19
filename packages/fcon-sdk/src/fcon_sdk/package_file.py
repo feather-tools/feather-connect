@@ -11,12 +11,14 @@ The flow library never imports the server or the command line (convention 6).
 import hashlib
 import json
 import re
+import tomllib
 import zipfile
 import zlib
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, cast
+from urllib.parse import unquote, urlsplit
 
 SUFFIX = ".fcon"
 MANIFEST = "manifest.json"
@@ -32,6 +34,13 @@ _LONGEST_VERSION = 64
 # PEP 440's public version: [N!]N(.N)*[{a|b|rc}N][.postN][.devN], as Python normalises it.
 _VERSION = re.compile(r"([0-9]+!)?[0-9]+(\.[0-9]+)*((a|b|rc)[0-9]+)?(\.post[0-9]+)?(\.dev[0-9]+)?")
 _WHEEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+!-]*\.whl")
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+THE_FLOW_LIBRARY = "fcon-sdk"  # the contract version covers it, so the lock's copy is never fetched
+X86_64, AARCH64 = "x86_64", "aarch64"
+_PROCESSORS = {X86_64: "x86-64", AARCH64: "ARM"}
+_LINUX_PLATFORM = re.compile(r"(?:many|musl)linux(?:1|2010|2014|_[0-9]+_[0-9]+)_(x86_64|aarch64)")
+_CPYTHON_3 = re.compile(r"cp3([0-9]+)")
+_WORKER_MINOR = 14  # the workers run CPython 3.14 (AGENTS.md, Stack)
 _REBUILD = "Build the package file again with fcon build."
 _CORRECT_PYPROJECT = "Correct the package's pyproject.toml, then build the package file again with fcon build."
 
@@ -67,6 +76,28 @@ class Manifest:
     wheel: str
     bundled: bool
     catalog: dict[str, object]
+
+
+@dataclass(frozen=True)
+class LockedWheel:
+    """One wheel of a library, as the lock pins it: its file name and SHA-256, and its address and size when given.
+
+    The address is only for the developer's `fcon build --bundle`; the server ignores it.
+    """
+
+    filename: str
+    sha256: str
+    url: str | None
+    size: int | None
+
+
+@dataclass(frozen=True)
+class LockedLibrary:
+    """A library the package uses, at the one version the lock pins, with only the wheels a Linux worker can use."""
+
+    name: str
+    version: str
+    wheels: tuple[LockedWheel, ...]
 
 
 def _refused_description(problem: str) -> PackageFileError:
@@ -169,6 +200,128 @@ def read_manifest(archive: zipfile.ZipFile) -> Manifest:
     if len(archive.infolist()) > MOST_ENTRIES:
         raise PackageFileError("file", f"the package file holds more than {MOST_ENTRIES} entries", _REBUILD)
     return _manifest_of(_fields(_small_member(archive, MANIFEST, "file")))
+
+
+def _runs_on_cpython_3_14(python: str, abi: str) -> bool:
+    """Whether a wheel tagged `python` and `abi` loads in the workers' CPython 3.14: py3, cp314, or an older abi3."""
+    if python == "py3":
+        return abi == "none"
+    minor = _CPYTHON_3.fullmatch(python)
+    if minor is None:
+        return False
+    if int(minor[1]) == _WORKER_MINOR and abi in ("cp314", "none"):
+        return True
+    return abi == "abi3" and int(minor[1]) <= _WORKER_MINOR
+
+
+def _processors(filename: str) -> set[str]:
+    """The Linux processor families a worker can use the wheel `filename` on: an `any` wheel serves both; none for another system."""
+    tags = filename.removesuffix(".whl").split("-")
+    if len(tags) not in (5, 6):  # name-version[-build]-python-abi-platform
+        return set()
+    pythons, abis, platforms = (each.split(".") for each in tags[-3:])
+    if not any(_runs_on_cpython_3_14(python, abi) for python in pythons for abi in abis):
+        return set()
+    found: set[str] = set()
+    for platform in platforms:
+        if platform == "any":
+            found |= {X86_64, AARCH64}
+        elif linux := _LINUX_PLATFORM.fullmatch(platform):
+            found.add(linux[1])
+    return found
+
+
+def _refused_lock(problem: str, fix: str = _REBUILD) -> PackageFileError:
+    """The refusal of a lock that does not pin every library."""
+    return PackageFileError("lock", problem, fix)
+
+
+def _tables(value: object) -> list[dict[str, object]]:
+    """`value` as a list of TOML tables; raises `PackageFileError` ("lock") when it is not one."""
+    if not isinstance(value, list) or not all(isinstance(each, dict) for each in cast(list[object], value)):
+        raise _refused_lock(f"{LOCK} does not list its packages")
+    return cast(list[dict[str, object]], value)
+
+
+def _filename(entry: dict[str, object]) -> str:
+    """A wheel's file name: its `name`, else the last part of its address or path; "" when it gives none."""
+    for given in (entry.get("name"), entry.get("url"), entry.get("path")):
+        if isinstance(given, str):
+            return unquote(urlsplit(given).path.rsplit("/", 1)[-1])
+    return ""
+
+
+def _locked_wheel(library: str, entry: dict[str, object]) -> LockedWheel:
+    """The wheel `entry` of `library`; raises `PackageFileError` ("lock") without a plain file name or a SHA-256."""
+    filename = _filename(entry)
+    if not _WHEEL_NAME.fullmatch(filename):
+        raise _refused_lock(f"the lock gives no plain file name ending .whl for a wheel of the library {library}")
+    hashes = entry.get("hashes")
+    sha256 = cast(dict[str, object], hashes).get("sha256") if isinstance(hashes, dict) else None
+    if not isinstance(sha256, str) or not _SHA256.fullmatch(sha256):
+        raise _refused_lock(f"the lock gives no SHA-256 hash for {filename} of the library {library}")
+    url, size = entry.get("url"), entry.get("size")
+    return LockedWheel(
+        filename,
+        sha256,
+        url if isinstance(url, str) else None,
+        size if isinstance(size, int) and not isinstance(size, bool) else None,
+    )
+
+
+def _locked_library(package: dict[str, object]) -> LockedLibrary:
+    """The library `package` pins, with its Linux wheels; raises `PackageFileError` ("lock") when one family has none."""
+    name, version = package.get("name"), package.get("version")
+    if not isinstance(name, str) or not name:
+        raise _refused_lock("the lock names no library for one of its packages")
+    if not isinstance(version, str) or not version:
+        raise _refused_lock(f"the lock gives no version for the library {name}")
+    usable: list[LockedWheel] = []
+    served: set[str] = set()
+    for entry in _tables(package.get("wheels", [])):
+        wheel = _locked_wheel(name, entry)
+        if processors := _processors(wheel.filename):
+            usable.append(wheel)
+            served |= processors
+    for processor in (X86_64, AARCH64):
+        if processor not in served:
+            raise _refused_lock(
+                f"the library {name} {version} has no ready-made build for Linux on "
+                f"{_PROCESSORS[processor]} processors ({processor})",
+                f"Choose a version of {name} that has one, or another library, then build again.",
+            )
+    return LockedLibrary(name, version, tuple(usable))
+
+
+def _is_fetched(package: dict[str, object]) -> bool:
+    """Whether a lock's package is a library to fetch: not the flow library, nor a project on the developer's disk."""
+    return package.get("name") != THE_FLOW_LIBRARY and "directory" not in package
+
+
+def parse_lock(text: str) -> tuple[LockedLibrary, ...]:
+    """The libraries the lock `text` pins, in its order, each with the wheels a Linux worker can use.
+
+    Leaves out the flow library and local projects. Raises `PackageFileError` ("lock") for a
+    lock over the cap or not TOML, a library with no version, a wheel with no SHA-256, and a
+    library with no wheel for Linux on x86-64 or none on ARM.
+    """
+    if len(text.encode("utf-8")) > MOST_SMALL_FILE:
+        raise _too_large(LOCK, "lock")
+    try:
+        lock = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        raise _refused_lock(f"{LOCK} is not TOML") from None
+    return tuple(_locked_library(each) for each in _tables(lock.get("packages", [])) if _is_fetched(each))
+
+
+def read_lock(archive: zipfile.ZipFile) -> tuple[LockedLibrary, ...]:
+    """The libraries the package file's lock pins, as `parse_lock` gives them; refused ("lock") when there is no lock."""
+    content = _small_member(archive, LOCK, "lock")
+    try:
+        text = content.decode("utf-8")
+    except UnicodeDecodeError:
+        raise _refused_lock(f"{LOCK} is not TOML") from None
+    return parse_lock(text)
 
 
 def bundled_files(archive: zipfile.ZipFile) -> dict[str, zipfile.ZipInfo]:
