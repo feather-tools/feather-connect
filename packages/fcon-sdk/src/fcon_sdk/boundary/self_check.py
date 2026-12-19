@@ -22,6 +22,7 @@ wire masks every secret of both sides in what it sends. The server keeps the lin
 connection's test.
 """
 
+import inspect
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -53,6 +54,7 @@ CHECK_TIME_LIMIT_S = 50.0
 NO_SIGN_IN_CHECK = "the package has no sign-in check"
 CANT_CHECK_WITHOUT_WRITING = "it can't be checked without writing"
 ENDED_WITHOUT_RETURNING = "it ended without returning"
+GAVE_WORK_STILL_TO_RUN = "it gave work still to run: a check runs when it is called"
 OUT_OF_TIME = "the self-check ran out of time"
 CUT_SHORT = "no answer before the self-check ran out of time"
 
@@ -168,6 +170,14 @@ class _Run:
         return self.ends_at - time.monotonic()
 
 
+def _unrun(given: object) -> str | None:
+    """Why a check that handed back a coroutine or generator failed, closing it unrun; None for anything else."""
+    if inspect.iscoroutine(given) or inspect.isgenerator(given):
+        given.close()
+        return GAVE_WORK_STILL_TO_RUN
+    return None
+
+
 def _timed(work: Callable[[Context], None], settings: Settings, name: str, run: _Run) -> str | None:
     """Runs `work(ctx)` on a thread within `LINE_TIME_LIMIT_S` and the check's time left: None when it returned, else why not.
 
@@ -181,11 +191,11 @@ def _timed(work: Callable[[Context], None], settings: Settings, name: str, run: 
 
         def attempt() -> None:
             try:
-                work(ctx)
+                given = work(ctx)
             except Exception as err:  # noqa: BLE001  # any error of the package's is the line's failure
                 ended.append(cut(_reason(err)))
             else:
-                ended.append(None)
+                ended.append(_unrun(given))
 
         thread = threading.Thread(target=attempt, name=f"fcon-check-{name}", daemon=True)
         thread.start()

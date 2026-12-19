@@ -54,6 +54,16 @@ class Secret:
     name: str
     _value: str | None = field(default=None, repr=False, compare=False)
 
+    def __post_init__(self) -> None:
+        """Refuses a name a side's secret is stored under, "read.<name>" or "write.<name>": it would be given that side's."""
+        if self.name.startswith(("read.", "write.")):
+            raise FlowCodeError(
+                "secret-name-of-a-side",
+                self.name,
+                f"the secret {self.name} is named as a side's secret is stored",
+                "Name it without the read. or write. start: a connector package's sides add those themselves.",
+            )
+
     def with_value(self, value: str) -> Self:
         """The same secret, holding its value: only the hub, or a local run, calls this."""
         return type(self)(self.name, value)

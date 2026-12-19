@@ -383,6 +383,21 @@ class TestTheSelfCheck:
             "side", "read", "failed", "no answer before the self-check ran out of time"
         )
 
+    @pytest.mark.parametrize(
+        "check",
+        ["lambda ctx: __import__('asyncio').sleep(0)", "lambda ctx: (step for step in [ctx])"],
+        ids=["awaitable", "generator"],
+    )
+    def test_a_line_whose_code_gives_work_still_to_run_fails(self, install: Install, check: str) -> None:
+        # The declaration refuses an async or generator function; a plain function may still hand one back.
+        install(check=check)
+
+        frames = host(check_task(side(ACCEPTED), None))
+
+        assert line(frames, "side", "read") == CheckLine(
+            "side", "read", "failed", "it gave work still to run: a check runs when it is called"
+        )
+
     # SystemExit ends the line's thread unhandled, as it would in the host.
     @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
     def test_a_line_whose_code_ends_its_thread_without_an_error_fails(self, install: Install) -> None:

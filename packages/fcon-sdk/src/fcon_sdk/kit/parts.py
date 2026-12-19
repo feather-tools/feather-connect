@@ -11,6 +11,7 @@ the other system as it was (design decision 5). `ConnectorPackage` binds them
 (`fcon_sdk.kit.package`). Never imports the server or the command line.
 """
 
+import inspect
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Literal, cast
@@ -81,10 +82,18 @@ class Capabilities:
 
 
 def check_function(code: str, where: str, given: object) -> None:
-    """Refuses a check that cannot be called with a `ctx`: `code` names the refusal, `where` the declaration."""
-    if given is not None and not callable(given):
+    """Refuses a check that cannot be called with a `ctx`: `code` names the refusal, `where` the declaration.
+
+    An async or generator function is refused too: calling it runs none of its body, so it would always pass.
+    """
+    if given is None:
+        return
+    if not callable(given) or inspect.iscoroutinefunction(given) or inspect.isgeneratorfunction(given):
         raise FlowCodeError(
-            code, where, f"it is given {given!r}", "Give a function that takes ctx and raises when the check fails."
+            code,
+            where,
+            f"it is given {given!r}",
+            "Give a plain function that takes ctx and raises when the check fails.",
         )
 
 

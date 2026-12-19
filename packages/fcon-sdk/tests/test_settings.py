@@ -307,3 +307,9 @@ def test_a_text_for_a_secrets_schema_property_is_refused():
     error = refused("secret-set-as-setting", environment_value, "token", property_schema, "abcd")
 
     assert "crm_token" in error.message
+
+
+@pytest.mark.parametrize("name", ["read.api_key", "write.api_key"])
+def test_a_secret_named_like_a_sides_stored_secret_is_refused(name: str):
+    # A side's secrets are stored as "read.<name>" and "write.<name>"; a secret named so would be given the other's.
+    refused("secret-name-of-a-side", fc.Secret, name)

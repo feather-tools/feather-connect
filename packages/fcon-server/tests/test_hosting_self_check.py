@@ -80,8 +80,18 @@ def test_a_lines_reason_is_masked_of_both_sides_secrets():
         {"part": "side", "name": "", "outcome": "ok"},
         {"part": "side", "name": "read", "outcome": "ok", "reason": 7},
         "read side ok",
+        {"part": ["side"], "name": "read", "outcome": "ok"},
+        {"part": "side", "name": "read", "outcome": {"ok": True}},
     ],
-    ids=["a warning", "an outcome", "no name", "a reason not a text", "not an object"],
+    ids=[
+        "a warning",
+        "an outcome",
+        "no name",
+        "a reason not a text",
+        "not an object",
+        "a part list",
+        "an outcome object",
+    ],
 )
 def test_a_line_the_host_cannot_give_breaks_the_protocol(line: object):
     host = answered(line)

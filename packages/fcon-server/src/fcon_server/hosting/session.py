@@ -977,7 +977,12 @@ def _check_line(said: object, redactor: Redactor) -> CheckLine:
     """One line the host gave, checked, its reason masked and cut; raises `ProtocolError` for one it cannot give."""
     line = cast(dict[str, object], said) if isinstance(said, dict) else {}
     part, name, outcome, reason = (line.get(field) for field in ("part", "name", "outcome", "reason"))
-    if part not in _HOST_PARTS or outcome not in _HOST_OUTCOMES:
+    if (
+        not isinstance(part, str)
+        or not isinstance(outcome, str)
+        or part not in _HOST_PARTS
+        or outcome not in _HOST_OUTCOMES
+    ):
         raise ProtocolError(f"a self-check cannot give a line of the part {part!r} and the outcome {outcome!r}")
     if not isinstance(name, str) or not 0 < len(name) <= _LONGEST_PART_NAME or not isinstance(reason, str | None):
         raise ProtocolError("a self-check's line needs a name and a text or no reason")
