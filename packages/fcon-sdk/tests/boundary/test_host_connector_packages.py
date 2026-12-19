@@ -49,6 +49,8 @@ def _signed_in(ctx, call):
     CALLS.append(call)
     if ctx.settings.region == "hangs":
         RELEASE.wait(10)
+    if ctx.settings.region == "exits":  # an error that is not an Exception, which ends the line's thread
+        raise SystemExit(3)
     if ctx.settings.api_key.reveal() not in ACCEPTED:
         raise fc.Fail("the till refused the key " + ctx.settings.api_key.reveal())
 
@@ -350,6 +352,15 @@ class TestTheSelfCheck:
             CheckLine("side", "read", "failed", "no answer within 0.2 s"),
             CheckLine("side", "write", "ok"),
         ]
+
+    # SystemExit ends the line's thread unhandled, as it would in the host.
+    @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+    def test_a_line_whose_code_ends_its_thread_without_an_error_fails(self, install: Install) -> None:
+        install()
+
+        frames = host(check_task(side(ACCEPTED, region="exits"), None))
+
+        assert line(frames, "side", "read") == CheckLine("side", "read", "failed", "it ended without returning")
 
     def test_a_lines_log_reaches_the_supervisor_with_the_secrets_masked(self, install: Install) -> None:
         install()

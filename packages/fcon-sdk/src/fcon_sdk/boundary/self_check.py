@@ -47,6 +47,7 @@ LINE_TIME_LIMIT_S = 15.0  # one line of a self-check; the whole check is stopped
 
 NO_SIGN_IN_CHECK = "the package has no sign-in check"
 CANT_CHECK_WITHOUT_WRITING = "it can't be checked without writing"
+ENDED_WITHOUT_RETURNING = "it ended without returning"
 
 
 @dataclass(frozen=True)
@@ -151,23 +152,26 @@ def _timed(work: Callable[[Context], None], settings: Settings, name: str, wire:
     """Runs `work(ctx)` on a thread within `LINE_TIME_LIMIT_S`: None when it returned, else why it did not.
 
     Its context's log lines reach the supervisor only while it runs: past the limit the line is
-    failed, its log handler taken off, and the thread left to end on its own.
+    failed, its log handler taken off, and the thread left to end on its own. A thread that ended
+    neither returning nor raising an `Exception` (package code raised `SystemExit`, say) failed.
     """
-    failed: list[str] = []
+    ended: list[str | None] = []  # None once the work returned, else why it failed; empty when it did neither
     with HostContext(settings, name, wire) as ctx:
 
         def run() -> None:
             try:
                 work(ctx)
             except Exception as err:  # noqa: BLE001  # any error of the package's is the line's failure
-                failed.append(cut(_reason(err)))
+                ended.append(cut(_reason(err)))
+            else:
+                ended.append(None)
 
         thread = threading.Thread(target=run, name=f"fcon-check-{name}", daemon=True)
         thread.start()
         thread.join(LINE_TIME_LIMIT_S)
         if thread.is_alive():
             return f"no answer within {LINE_TIME_LIMIT_S:g} s"
-    return failed[0] if failed else None
+    return ended[0] if ended else ENDED_WITHOUT_RETURNING
 
 
 def _first_block(stream: Stream) -> Callable[[Context], None]:
