@@ -1,0 +1,91 @@
+{#- The part of a card's tab that refreshes itself every 2 s (HTMX): a table of entries (Edit and
+    Delete on each row of a kind the system serves, each naming its key to a screen reader; the
+    edited row open as a form), the calls it answered, newest first, or the events it sent. Each
+    table sits in a box that scrolls sideways; an empty one says "Nothing yet." across its columns. -#}
+{% with content = system.content %}
+{% if content.kind == "entries" %}{% with table = content.table %}
+<div class="table-scroll" id="{{ table.id }}" role="region" aria-label="{{ table.caption }}" tabindex="0">
+<table>
+  <caption>{{ table.caption }}</caption>
+  <thead>
+    <tr>
+      {% for header in table.headers %}<th scope="col">{{ header }}</th>{% endfor %}
+      {% if table.actions %}<th scope="col"><span class="visually-hidden">Actions</span></th>{% endif %}
+    </tr>
+  </thead>
+  <tbody>
+  {% for row in table.rows %}
+    {% if row.save %}
+    <tr class="editing">
+      {% for cell in row.cells %}
+      <td>{% if cell.input %}<input id="{{ cell.input.id }}" form="{{ row.save.id }}" name="{{ cell.input.name }}" value="{{ cell.input.value }}" aria-label="{{ cell.input.label }}"{% if cell.input.inputmode %} inputmode="{{ cell.input.inputmode }}"{% endif %} size="12"{% if cell.input.problem_id %} aria-invalid="true" aria-describedby="{{ cell.input.problem_id }}"{% endif %}>{% else %}{{ cell.text }}{% endif %}</td>
+      {% endfor %}
+      <td class="actions">
+        <form id="{{ row.save.id }}" method="post" action="{{ row.save.action }}">
+          <button type="submit">Save</button>
+          <a href="{{ row.save.cancel }}">Cancel</a>
+        </form>
+        {% if row.save.problem %}<p class="problem" id="{{ row.save.problem_id }}" role="alert">{{ row.save.problem }}</p>{% endif %}
+      </td>
+    </tr>
+    {% else %}
+    <tr>
+      {% for cell in row.cells %}<td>{{ cell.text }}</td>{% endfor %}
+      {% if table.actions %}
+      <td class="actions">
+        <a id="{{ row.edit_id }}" href="{{ row.edit_href }}">Edit<span class="visually-hidden"> {{ row.key }}</span></a>
+        <form method="post" action="{{ row.delete_action }}"><button id="{{ row.delete_id }}" type="submit" class="link">Delete<span class="visually-hidden"> {{ row.key }}</span></button></form>
+      </td>
+      {% endif %}
+    </tr>
+    {% endif %}
+  {% else %}
+    <tr><td colspan="{{ table.headers | length }}">Nothing yet.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endwith %}{% elif content.kind == "calls" %}
+<div class="table-scroll" id="{{ system.name }}-calls" role="region" aria-label="Calls received, newest first" tabindex="0">
+<table class="calls">
+  <caption>Calls received, newest first</caption>
+  <thead><tr><th scope="col">When</th><th scope="col">Call</th>{% for name in content.call_headers %}<th scope="col">{{ name }}</th>{% endfor %}<th scope="col">Answer</th><th scope="col">Time</th></tr></thead>
+  <tbody>
+  {% for call in content.calls %}
+    <tr>
+      <td><time datetime="{{ call.at_iso }}">{{ call.at_text }}</time></td>
+      <td><code>{{ call.call }}</code></td>
+      {% for value in call.headers %}<td>{{ value }}</td>{% endfor %}
+      <td class="{{ call.tone }}">{{ call.answer }}</td>
+      <td>{{ call.time }}</td>
+    </tr>
+  {% else %}
+    <tr><td colspan="{{ content.calls_columns }}">Nothing yet.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% elif system.sends_events %}
+<p class="note">{% if system.hub_address %}Sent to the hub at <code>{{ system.hub_address }}</code>.{% else %}No hub address is set: events are noted here, not sent.{% endif %}</p>
+<div class="table-scroll" id="{{ system.name }}-events" role="region" aria-label="Events sent to the hub" tabindex="0">
+<table class="events">
+  <caption>Events sent to the hub</caption>
+  <thead><tr><th scope="col">When</th><th scope="col">Event</th><th scope="col">Key</th><th scope="col">Answer</th></tr></thead>
+  <tbody>
+  {% for event in content.events %}
+    <tr>
+      <td><time datetime="{{ event.at_iso }}">{{ event.at_text }}</time></td>
+      <td>{{ event.event }}</td>
+      <td>{{ event.key }}</td>
+      <td class="{{ event.tone }}">{{ event.answer }}</td>
+    </tr>
+  {% else %}
+    <tr><td colspan="4">Nothing yet.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<p class="empty">{{ system.title }} sends no events.</p>
+{% endif %}
+{% endwith %}

@@ -1,0 +1,7 @@
+# What the simulator's image (compose.yaml) leaves out: the local environment and caches.
+.venv
+**/__pycache__
+**/.pytest_cache
+.ruff_cache
+.coverage
+.coverage.*

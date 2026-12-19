@@ -1,0 +1,17 @@
+{
+  "products": [
+    {"Product": "FG-1001", "ProductType": "FERT", "BaseUnit": "PC", "ProductGroup": "COFFEE", "ProductDescription": "Espresso machine"},
+    {"Product": "FG-1002", "ProductType": "FERT", "BaseUnit": "PC", "ProductGroup": "COFFEE", "ProductDescription": "Coffee grinder"},
+    {"Product": "FG-1003", "ProductType": "FERT", "BaseUnit": "PC", "ProductGroup": "COFFEE", "ProductDescription": "Milk frother"},
+    {"Product": "FG-1004", "ProductType": "FERT", "BaseUnit": "PC", "ProductGroup": "COFFEE", "ProductDescription": "Water filter"},
+    {"Product": "FG-1005", "ProductType": "FERT", "BaseUnit": "PC", "ProductGroup": "COFFEE", "ProductDescription": "Descaling kit"}
+  ],
+  "prices": [
+    {"ConditionRecord": "0000001001", "Material": "FG-1001", "ConditionType": "PPR0", "ConditionRateValue": "349.00", "ConditionCurrency": "EUR", "ConditionValidityStartDate": "2026-01-01", "ConditionValidityEndDate": "2029-12-31"},
+    {"ConditionRecord": "0000001002", "Material": "FG-1002", "ConditionType": "PPR0", "ConditionRateValue": "129.00", "ConditionCurrency": "EUR", "ConditionValidityStartDate": "2026-01-01", "ConditionValidityEndDate": "9999-12-31"},
+    {"ConditionRecord": "0000001003", "Material": "FG-1003", "ConditionType": "PPR0", "ConditionRateValue": "59.00", "ConditionCurrency": "EUR", "ConditionValidityStartDate": "2026-01-01", "ConditionValidityEndDate": "9999-12-31"},
+    {"ConditionRecord": "0000001004", "Material": "FG-1004", "ConditionType": "PPR0", "ConditionRateValue": "19.90", "ConditionCurrency": "EUR", "ConditionValidityStartDate": "2026-01-01", "ConditionValidityEndDate": "9999-12-31"},
+    {"ConditionRecord": "0000001005", "Material": "FG-1005", "ConditionType": "PPR0", "ConditionRateValue": "12.50", "ConditionCurrency": "EUR", "ConditionValidityStartDate": "2026-01-01", "ConditionValidityEndDate": "9999-12-31"},
+    {"ConditionRecord": "0000001006", "Material": "FG-1001", "ConditionType": "PPR0", "ConditionRateValue": "369.00", "ConditionCurrency": "EUR", "ConditionValidityStartDate": "2030-01-01", "ConditionValidityEndDate": "9999-12-31"}
+  ]
+}

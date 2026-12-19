@@ -1,0 +1,37 @@
+[project]
+name = "fcon-simulator"
+version = "0.0.0"
+description = "Feather Connect's simulator: simulated outside systems for development, tests and demos."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.14"
+dependencies = [
+    "fastapi",
+    "starlette",
+    "uvicorn",
+    "jinja2",
+    "python-multipart",
+]
+
+[project.scripts]
+fcon-simulator = "fcon_simulator.command:main"
+
+# The simulated systems the app finds (design decision 2, ADR 0040): each a
+# module of this package, listed here by one line.
+[project.entry-points."fcon_simulator.systems"]
+erp-1 = "fcon_simulator.erp:system"
+pos-1 = "fcon_simulator.pos:system"
+
+[build-system]
+requires = ["uv_build>=0.13.8,<0.14"]
+build-backend = "uv_build"
+
+[tool.deptry]
+# Run from this directory: uv run --directory packages/fcon-simulator deptry .
+known_first_party = ["fcon_simulator"]
+extend_exclude = ["tests"]
+
+[tool.deptry.per_rule_ignores]
+# FastAPI reads form bodies with python-multipart, and renders the page's templates
+# with jinja2; our code imports neither.
+DEP002 = ["python-multipart", "jinja2"]

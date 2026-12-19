@@ -32,17 +32,27 @@ from pages.overview_page import OverviewPage
 from pages.own_product import OwnProduct
 from pages.run_actions import RunActions
 from pages.run_monitoring import RunMonitoring
+from pages.erp_control_api import ErpControlApi
+from pages.erp_control_page import ErpControlPage
+from pages.erp_program import ErpProgram
 from pages.server_commands import ServerCommands
 from pages.scenario_engine import ScenarioEngine
 from pages.scheduling import Scheduling
 from pages.server_log import ServerLog
 from pages.sign_in_page import SignInPage
+from pages.simulator_control_api import SimulatorControlApi
+from pages.simulator_control_page import SimulatorControlPage
 from pages.standard_setup import StandardSetup
 from pages.terminal import Terminal
 from pages.user_commands import UserCommands
 from pages.store_table import StoreTable
 from pages.workers import Workers
+from pages.pos_control_api import PosControlApi
+from pages.pos_control_page import PosControlPage
+from pages.pos_program import PosProgram
 from support import auth, captions, docker, run_database, stack, world
+from support.hub_receiver import HubReceiver
+from support.simulator import Simulator
 
 
 # Capabilities whose scenarios open no web page: with VIDEO=1 they are shown on
@@ -70,7 +80,8 @@ def before_all(context):
             "Run the suite via `python run_acceptance.py` (not plain `behave`).\n"
             "The wrapper extracts Gherkin from openspec/**/spec.md and composes the effective spec."
         )
-    stack.start_all()
+    if stack.PRODUCT:  # ACCEPTANCE_PRODUCT=off: no product, no database (README)
+        stack.start_all()
     context.suite = world.Run()
 
 
@@ -89,7 +100,8 @@ def after_all(context):
 def before_scenario(context, scenario):
     # The run's database starts every scenario with no users, sessions or
     # sign-in attempts; the sign-ins kept for the run go with them.
-    run_database.reset_users()
+    if stack.PRODUCT:
+        run_database.reset_users()
     context.suite.signed_in_states.clear()
     auth.dispose_api()
     context.world = world.World(context.suite, scenario.name)
@@ -140,6 +152,16 @@ def before_scenario(context, scenario):
     context.run_actions = RunActions(context.world, context.catalog, context.audit_log)
     context.container_host = ContainerHost(context.world)
     context.standard_setup = StandardSetup(context.world, context.container_host)
+    context.simulator = Simulator(context.world)
+    context.simulator_page = SimulatorControlPage(context.world, context.simulator, context.accessibility)
+    context.simulator_api = SimulatorControlApi(context.simulator)
+    context.erp_api = ErpControlApi(context.simulator)
+    context.erp_program = ErpProgram(context.simulator)
+    context.erp_page = ErpControlPage(context.world, context.simulator, context.accessibility)
+    context.hub_receiver = HubReceiver()
+    context.pos_program = PosProgram(context.simulator)
+    context.pos_api = PosControlApi(context.simulator)
+    context.pos_page = PosControlPage(context.world, context.simulator, context.accessibility)
     if scenario.feature.name in SCREEN_FEATURES:
         context.world.screen.open()  # VIDEO=1 only: these scenarios open no web page
 
@@ -178,6 +200,12 @@ def after_scenario(context, scenario):
     project_commands = getattr(context, "project_commands", None)
     if project_commands is not None:
         project_commands.close()  # the scenario's project folder
+    simulator = getattr(context, "simulator", None)
+    if simulator is not None:
+        simulator.close()  # its HTTP client; the World stops it after the pages close
+    hub_receiver = getattr(context, "hub_receiver", None)
+    if hub_receiver is not None:
+        hub_receiver.close()  # the stand-in for the hub lets go of its port
     standard_setup = getattr(context, "standard_setup", None)
     container_host = getattr(context, "container_host", None)
     try:

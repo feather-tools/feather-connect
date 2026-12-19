@@ -30,6 +30,10 @@ REPO_ROOT = ACCEPTANCE.parent
 LOGS = ACCEPTANCE / "reports" / "logs"
 
 PORT = int(os.environ.get("ACCEPTANCE_PORT", "8030"))
+# ACCEPTANCE_PRODUCT=off: the run starts no product and makes no database, for
+# scenarios that need neither, such as the simulator's (support/simulator.py),
+# so they run where no Postgres is. Any other value, or none: the product runs.
+PRODUCT = os.environ.get("ACCEPTANCE_PRODUCT", "on").strip().lower() != "off"
 # 127.0.0.1, not localhost: on Windows localhost is tried as ::1 first, and a
 # server bound to 127.0.0.1 then answers slowly or not at all.
 BASE_URL = "http://127.0.0.1:%d" % PORT
@@ -210,6 +214,9 @@ def _start(service):
     LOGS.mkdir(parents=True, exist_ok=True)
     log_path = LOGS / ("%s.log" % service["name"])
     env = dict(os.environ)
+    if service.get("only_given_settings"):
+        # None of the developer's FCON_* variables, nor the suite's environment: only its own.
+        env = {k: v for k, v in env.items() if not k.upper().startswith("FCON_") and k not in CLEARED_VARIABLES}
     # The suite's own import path (run_acceptance.py) is not the app's: with
     # it, the suite's `support` or `pages` could hide a module of the app.
     kept = [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p and Path(p).resolve() != ACCEPTANCE]
@@ -306,6 +313,25 @@ def start_server(name, database_url, ready_path="/healthz", settings=None, port=
         stop(process)
         raise
     return base_url, process
+
+
+def start_service(name, command, settings, ready_url, only_given_settings=False):
+    """Starts `command` from the repo root for one scenario, with `settings`
+    added to its environment (with only_given_settings, none of the
+    developer's FCON_* variables beside them), its output in
+    reports/logs/<name>.log, and waits until `ready_url` answers 2xx.
+    Returns the process; give it to stop() at the scenario's end (stop_all()
+    takes any that are left). If it does not come up, it is stopped and the
+    error says what it printed last."""
+    service = {"name": name, "command": command, "env": settings, "ready_url": ready_url,
+               "only_given_settings": only_given_settings}  # fmt: skip
+    process, log_path = _start(service)
+    try:
+        _wait_for(service, process, log_path)
+    except Exception:
+        stop(process)
+        raise
+    return process
 
 
 def _stop(process):

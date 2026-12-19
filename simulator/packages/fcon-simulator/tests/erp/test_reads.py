@@ -1,0 +1,196 @@
+"""Tests of the reads through the read iFlow (design decisions 2 and 6, A2 to A4; task 3.6).
+
+OData V2 JSON: a list as `d.results`, one entity as `d` with its version in the `ETag` header,
+each with `__metadata`; validity dates as `/Date(ms)/`, change times as `/Date(ms+0000)/`. The
+one filter a feed needs (changed after a time), `$top`, `$skip`, `$inlinecount` and `$select`;
+any other option refused 400. The system's own answers to the common scenarios.
+"""
+
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+from erp_calls import PRICES, PRODUCTS, one, sign_in
+from fastapi.testclient import TestClient
+from shop_system import START, Clock
+
+from fcon_simulator.kit import Setting, SystemState
+
+START_MS = int(START.timestamp() * 1000)
+NO_END_MS = 253402214400000  # 9999-12-31, as the ERP writes "no end"
+
+
+@pytest.fixture
+def signed_in(client: TestClient) -> dict[str, str]:
+    return sign_in(client)
+
+
+def results(answer_json: dict[str, Any]) -> list[dict[str, Any]]:
+    return answer_json["d"]["results"]
+
+
+def test_the_products_are_a_list_of_entities(client: TestClient, signed_in: dict[str, str]):
+    answer = client.get(PRODUCTS, params={"$format": "json"}, headers=signed_in)
+
+    products = results(answer.json())
+    assert (answer.status_code, answer.headers["content-type"]) == (200, "application/json")
+    assert [product["Product"] for product in products] == ["FG-1001", "FG-1002", "FG-1003", "FG-1004", "FG-1005"]
+    assert products[0] == {
+        "__metadata": {
+            "uri": f"http://testserver{PRODUCTS}('FG-1001')",
+            "type": "API_PRODUCT_SRV.A_ProductType",
+            "etag": f'W/"1@{START.isoformat(timespec="microseconds")}"',  # its revision, then its change time
+        },
+        "Product": "FG-1001",
+        "ProductType": "FERT",
+        "BaseUnit": "PC",
+        "ProductGroup": "COFFEE",
+        "ProductDescription": "Espresso machine",
+        "LastChangeDateTime": f"/Date({START_MS}+0000)/",
+    }
+
+
+def test_a_price_dates_are_odata_dates(client: TestClient, signed_in: dict[str, str]):
+    prices = results(client.get(PRICES, headers=signed_in).json())
+
+    second = next(price for price in prices if price["ConditionRecord"] == "0000001006")
+    assert (second["ConditionValidityStartDate"], second["ConditionValidityEndDate"]) == (
+        f"/Date({int(datetime(2030, 1, 1, tzinfo=UTC).timestamp() * 1000)})/",
+        f"/Date({NO_END_MS})/",
+    )
+    assert (second["ConditionRateValue"], second["__metadata"]["type"]) == (
+        "369.00",
+        "API_SLSPRICINGCONDITIONRECORD_SRV.A_SlsPrcgCndnRecdValidityType",
+    )
+
+
+def test_one_product_is_an_entity_with_its_version(client: TestClient, signed_in: dict[str, str]):
+    answer = client.get(one(PRODUCTS, "FG-1001"), headers=signed_in)
+
+    entity = answer.json()["d"]
+    assert (entity["Product"], "results" in entity) == ("FG-1001", False)
+    assert answer.headers["etag"] == entity["__metadata"]["etag"]
+
+
+def test_one_entity_not_held_is_not_found(client: TestClient, signed_in: dict[str, str]):
+    answer = client.get(one(PRICES, "0000009999"), headers=signed_in)
+
+    assert answer.status_code == 404
+    assert answer.json()["error"]["message"]["value"] == "Prices hold no '0000009999'."
+
+
+def test_a_key_that_is_not_a_quoted_text_is_refused(client: TestClient, signed_in: dict[str, str]):
+    answer = client.get(PRODUCTS + "(FG-1001)", headers=signed_in)
+
+    assert answer.status_code == 400
+    assert answer.json()["error"]["message"]["value"] == "The key must be a quoted text, such as ('FG-1001')."
+
+
+def test_a_key_with_a_quote_doubled_is_read_as_one_quote(client: TestClient, signed_in: dict[str, str]):
+    answer = client.get(one(PRODUCTS, "O''Brien"), headers=signed_in)
+
+    assert answer.json()["error"]["message"]["value"] == 'Products hold no "O\'Brien".'
+
+
+def test_only_the_prices_changed_after_a_time_are_read(
+    client: TestClient, signed_in: dict[str, str], state: SystemState, clock: Clock
+):
+    clock.advance(60)
+    state.change("prices", "0000001001", {"ConditionRateValue": "359.00"})
+
+    answer = client.get(
+        PRICES, params={"$filter": "LastChangeDateTime gt datetimeoffset'2027-01-31T08:00:30Z'"}, headers=signed_in
+    )
+
+    assert [(price["ConditionRecord"], price["ConditionRateValue"]) for price in results(answer.json())] == [
+        ("0000001001", "359.00")
+    ]
+
+
+def test_the_prices_come_in_pages_with_their_count(client: TestClient, signed_in: dict[str, str]):
+    answer = client.get(PRICES, params={"$top": "2", "$skip": "3", "$inlinecount": "allpages"}, headers=signed_in)
+
+    body = answer.json()["d"]
+    assert [price["ConditionRecord"] for price in body["results"]] == ["0000001004", "0000001005"]
+    assert body["__count"] == "6"
+
+
+def test_a_list_holds_every_entity_without_top(client: TestClient, signed_in: dict[str, str], state: SystemState):
+    for number in range(2001, 3094):  # 1,093 more, numbered clear of the starting set
+        state.add("prices", {**state.entry("prices", "0000001002"), "ConditionRecord": f"{number:010d}"})
+
+    assert len(results(client.get(PRICES, headers=signed_in).json())) == 1099
+
+
+def test_select_keeps_only_the_fields_named(client: TestClient, signed_in: dict[str, str]):
+    answer = client.get(PRODUCTS, params={"$select": "Product,LastChangeDateTime", "$top": "1"}, headers=signed_in)
+
+    product = results(answer.json())[0]
+    assert sorted(product) == ["LastChangeDateTime", "Product", "__metadata"]
+
+
+@pytest.mark.parametrize(
+    ("option", "value", "says"),
+    [
+        ("$orderby", "Product", "The query option $orderby is not supported here."),
+        ("$expand", "to_Description", "The query option $expand is not supported here."),
+        ("sap-client", "100", "The query option sap-client is not supported here."),
+        ("$filter", "Product eq 'FG-1001'", "The only filter supported is LastChangeDateTime gt datetimeoffset'<time>'."),
+        ("$filter", "LastChangeDateTime gt datetimeoffset'yesterday'", "'yesterday' is not a time such as 2027-01-31T08:00:00Z."),
+        ("$top", "ten", "$top must be a whole number from 0 to 10000, not 'ten'."),
+        ("$skip", "10001", "$skip must be a whole number from 0 to 10000, not '10001'."),
+        ("$inlinecount", "some", "$inlinecount must be allpages or none, not 'some'."),
+        ("$format", "xml", "Only $format=json is answered here."),
+        ("$select", "Price", "Products have no field 'Price' to select."),
+    ],
+    ids=["orderby", "expand", "sap-client", "another-filter", "a-bad-time", "top", "skip", "inlinecount", "format",
+         "select"],
+)  # fmt: skip
+def test_a_query_option_not_supported_is_refused_naming_it(
+    client: TestClient, signed_in: dict[str, str], option: str, value: str, says: str
+):
+    answer = client.get(PRODUCTS, params={option: value}, headers=signed_in)
+
+    assert (answer.status_code, answer.json()["error"]["message"]["value"]) == (400, says)
+
+
+def test_a_time_with_no_zone_is_read_as_utc(client: TestClient, signed_in: dict[str, str]):
+    answer = client.get(
+        PRODUCTS, params={"$filter": "LastChangeDateTime gt datetimeoffset'2027-01-31T07:00:00'"}, headers=signed_in
+    )
+
+    assert len(results(answer.json())) == 5
+
+
+def test_the_duplicates_fault_serves_each_entity_twice(
+    client: TestClient, signed_in: dict[str, str], state: SystemState
+):
+    state.set_scenario("duplicates", Setting(on=True))
+
+    assert len(results(client.get(PRODUCTS, headers=signed_in).json())) == 10
+
+
+@pytest.mark.parametrize(
+    ("scenario", "status", "says"),
+    [
+        ("refused-call", 403, "The call was refused."),
+        ("failed-call", 500, "The system failed to answer the call."),
+        ("call-limit-reached", 429, "Too many calls: try again in 60 seconds."),
+        ("sign-in-expired", 401, "The sign-in has expired."),
+        ("sign-in-refused", 401, "The sign-in was refused."),
+    ],
+)
+def test_a_common_scenario_is_answered_as_an_odata_error(
+    client: TestClient, signed_in: dict[str, str], state: SystemState, scenario: str, status: int, says: str
+):
+    state.set_scenario(scenario, Setting(on=True))
+
+    answer = client.get(PRODUCTS, headers=signed_in)
+
+    assert (answer.status_code, answer.json()["error"]["message"]) == (status, {"lang": "en", "value": says})
+
+
+def test_a_call_limit_says_when_to_try_again(client: TestClient, signed_in: dict[str, str], state: SystemState):
+    state.set_scenario("call-limit-reached", Setting(on=True))
+
+    assert client.get(PRODUCTS, headers=signed_in).headers["retry-after"] == "60"
