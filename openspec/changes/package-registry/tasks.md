@@ -26,7 +26,7 @@
 - [x] 3.5 The index client: the simple API (JSON, else HTML), HTTPS only, no redirect to another index, a size cap and a timeout per file, the hash checked; the password sealed (ADR 0036)
 - [x] 3.6 The limits: the size cap before reading, the quota under the tenant's lock, the rate counted from the token's publishes in the last hour
 - [x] 3.7 The rights: `Action.PUBLISH` for an operator; the publish scope on tokens, refused every other action
-- [ ] 3.8 The API's publish route, streaming the body; `fcon publish`; `fcon build --bundle`; `fcon registry indexes | limits`; `fcon tokens add --publish`
+- [x] 3.8 The API's publish route, streaming the body; `fcon publish`; `fcon build --bundle`; `fcon registry indexes | limits`; `fcon tokens add --publish`
 - [x] 3.9 The sweeper job removing incomplete uploads older than a day, logged under `fcon.registry`
 
 ## 4. Completion
