@@ -122,12 +122,13 @@ class CheckTask:
 def installed_package(name: str) -> ConnectorPackage:
     """The connector package of that distribution name, among the `fcon.connectors` entry points installed.
 
-    Only the entry points of a distribution of that name are loaded. Raises `FlowCodeError` when
+    Only the entry points of a distribution of that name are loaded; one with no distribution's
+    metadata is never loaded. Raises `FlowCodeError` when
     none gives a connector package of that name.
     """
     wanted = _normal(name)
     for entry in entry_points(group=ENTRY_POINTS):
-        if entry.dist is not None and _normal(entry.dist.name) != wanted:
+        if entry.dist is None or _normal(entry.dist.name) != wanted:
             continue
         found = cast(object, entry.load())
         if isinstance(found, ConnectorPackage) and found.name == name:

@@ -10,6 +10,7 @@ import io
 import textwrap
 import uuid
 from collections.abc import Callable
+from importlib.metadata import EntryPoint, entry_points
 from pathlib import Path
 from types import ModuleType
 from typing import Any, cast
@@ -431,6 +432,20 @@ class TestFindingAPackage:
         info.mkdir()
         (info / "METADATA").write_text("Metadata-Version: 2.1\nName: other-connector\nVersion: 1.0\n", encoding="utf-8")
         (info / "entry_points.txt").write_text("[fcon.connectors]\nother = no_such_module:package\n", encoding="utf-8")
+
+        assert installed_package("fcon-connector-till").name == "fcon-connector-till"
+
+    def test_an_entry_point_with_no_distribution_is_not_loaded(
+        self, install: Install, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        install()
+        found = [*entry_points(group=self_check.ENTRY_POINTS)]
+        unowned = EntryPoint("other", "no_such_module:package", self_check.ENTRY_POINTS)  # no metadata gives its dist
+
+        def with_unowned(group: str) -> list[EntryPoint]:
+            return [unowned, *found]
+
+        monkeypatch.setattr(self_check, "entry_points", with_unowned)
 
         assert installed_package("fcon-connector-till").name == "fcon-connector-till"
 
