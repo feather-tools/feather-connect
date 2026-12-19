@@ -18,6 +18,7 @@ from fcon_server.connections.named import (
     connector_of,
     merged,
     of_slice,
+    side_of,
     uses,
 )
 
@@ -183,3 +184,42 @@ def test_connections_of_other_names_are_kept_apart():
 )
 def test_a_value_is_spelled_as_the_environments_text(value: object, text: str):
     assert as_text(value) == text
+
+
+def sided(definition: dict[str, Any], side: str) -> dict[str, Any]:
+    """The definition, its connector bound from a connector package's stream or operation on `side` (ADR 0041)."""
+    kind = "source" if "source" in definition else "destination"
+    return {**definition, kind: {**definition[kind], "side": side}}
+
+
+def test_a_connector_of_a_package_names_each_setting_on_both_sides():
+    found = merged([("shop.invoices", sided(dataset("shop-till", ErpSettings.schema()), "read"))])
+
+    assert set(found["shop-till"].settings) == {
+        f"{side}.{name}" for side in ("read", "write") for name in ("base_address", "client_id", "batch_size")
+    }
+
+
+def test_a_connector_of_a_package_names_each_secret_on_both_sides():
+    found = merged([("shop.invoices", sided(dataset("shop-till", ErpSettings.schema()), "read"))])
+
+    assert found["shop-till"].secrets == {"read.erp-api-key": "read.api_key", "write.erp-api-key": "write.api_key"}
+
+
+def test_a_side_keeps_its_settings_schema():
+    found = merged([("shop.prices", sided(route("shop-till", ErpWriteSettings.schema()), "write"))])
+
+    assert found["shop-till"].settings["write.timeout_s"] == ErpWriteSettings.schema()["properties"]["timeout_s"]
+
+
+def test_a_connector_with_no_known_side_keeps_its_names():
+    found = merged([("shop.prices", sided(dataset("erp-prices", ErpSettings.schema()), "both"))])
+
+    assert set(found["erp-prices"].secrets) == {"erp-api-key"}
+
+
+@pytest.mark.parametrize(("side", "found"), [("read", "read"), ("write", "write"), ("both", None), (None, None)])
+def test_a_connectors_side_is_read_or_write(side: str | None, found: str | None):
+    connector = dataset("shop-till")["source"] | ({} if side is None else {"side": side})
+
+    assert side_of(connector) == found

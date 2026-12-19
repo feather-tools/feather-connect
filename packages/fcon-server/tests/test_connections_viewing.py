@@ -18,9 +18,11 @@ from connections_kit import (
     PRICES,
     PRICES_TO_ERP,
     SECRET_VALUE,
+    TILL,
     developer,
     operator,
     shop,
+    till_shop,
     viewer,
 )
 
@@ -232,3 +234,29 @@ def test_an_unknown_connection_is_refused(clocked: Store, recorded: Context):
 def test_a_viewer_may_not_see_a_connection(clocked: Store, recorded: Context):
     with pytest.raises(NotAllowedError):
         show_connection(clocked, viewer(recorded), ERP)
+
+
+# -- a connector package's connection: its two sides ----------------------------------
+
+
+@pytest.fixture
+def till(clocked: Store, tenant: Context) -> Context:
+    """A tenant where shop-flows reads and writes through the till package's connection."""
+    record(clocked, developer(tenant), till_shop())
+    return tenant
+
+
+def test_setting_the_write_sides_secret_leaves_the_read_sides_not_set(clocked: Store, till: Context):
+    set_secret(clocked, operator(till), Target(TILL, f"write.{API_KEY}"), SECRET_VALUE, key=KEY)
+
+    shown = show_connection(clocked, operator(till), TILL)
+
+    assert {each.secret: each.is_set for each in shown.secrets} == {f"read.{API_KEY}": False, f"write.{API_KEY}": True}
+
+
+def test_the_list_counts_the_secrets_of_both_sides_together(clocked: Store, till: Context):
+    set_secret(clocked, operator(till), Target(TILL, f"write.{API_KEY}"), SECRET_VALUE, key=KEY)
+
+    (listed,) = list_connections(clocked, operator(till))
+
+    assert (listed.secrets_set, len(listed.secrets)) == (1, 2)

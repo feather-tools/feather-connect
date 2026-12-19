@@ -2,8 +2,11 @@
 
 `shop` gives the definitions of "shop-flows": its dataset `PRICES` reads through `ERP`, with a
 base address the code gives, a client id it does not, a batch size and the secret `API_KEY`; its
-route `PRICES_TO_ERP` writes through `ERP_ORDERS` unless told otherwise. `operator`, `viewer`
-and `developer` are callers; an operator's change gives a reason unless told otherwise.
+route `PRICES_TO_ERP` writes through `ERP_ORDERS` unless told otherwise. `till_shop` gives a
+version whose dataset reads and whose route writes through `TILL`, a connector package's
+connection (ADR 0041): the source on its read side, the destination on its write side, both
+with the package's one settings class. `operator`, `viewer` and `developer` are callers; an
+operator's change gives a reason unless told otherwise.
 """
 
 from dataclasses import replace
@@ -63,6 +66,35 @@ def shop(version: str = "1.0", *, source: str | None = ERP, destination: str | N
             "routes": [
                 {"name": PRICES_TO_ERP, "dataset": PRICES, "destination": connector(destination, ErpWriteSettings)}
             ],
+        }
+    )
+
+
+TILL = "shop-till"
+TILL_PACKAGE = "fcon-connector-till"
+INVOICES = "shop-flows.invoices"
+READ_KEY = "r34d-k3y-0f-the-till"
+WRITE_KEY_VALUE = "wr1te-k3y-0f-the-till"
+
+
+def till_shop(version: str = "1.0") -> PackageDefinitions:
+    """shop-flows at `version`: its invoices read, and its prices written, through the till package's `TILL`."""
+
+    def bound(side: str, kind: str, name: str) -> dict[str, Any]:
+        binding = {"package": TILL_PACKAGE, "version": "1.2", kind: name, "own": False, "based_on": None}
+        schema = ErpSettings.schema()
+        return {"class": "till.Part", "described": {}, "settings_schema": schema, "connection": TILL} | {
+            "binding": binding,
+            "side": side,
+        }
+
+    return read_definitions(
+        {
+            "package": "shop-flows",
+            "version": version,
+            "flows": [{"name": "shop-flows.daily"}],
+            "datasets": [{"name": INVOICES, "key": ["invoice_id"], "source": bound("read", "stream", "invoices")}],
+            "routes": [{"name": PRICES, "dataset": INVOICES, "destination": bound("write", "operation", "prices")}],
         }
     )
 
