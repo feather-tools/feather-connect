@@ -8,15 +8,19 @@ answer over `LARGEST_ANSWER` bytes is not the API's. Control characters are drop
 answer's texts, so a server's words cannot steer the terminal they are printed on. Every way a
 call fails (a token refused, a refusal of the server, an answer not of the API's form, a server out of reach or silent) is a
 `UsedWronglyError`: a finding a person can act on, never a traceback. The token is never in a
-finding, nor is an exception's text, which could quote it.
+finding, nor is an exception's text, which could quote it. `put_file` sends a file as the body
+(`fcon publish`; package-registry, design decision 3), read from disk as it goes; a server that
+answers before reading it all, to refuse it, stops the sending, and its answer is read and said.
 """
 
 import http.client
 import json
+import os
 import re
 import urllib.error
 import urllib.request
-from typing import IO, Any, cast
+from collections.abc import Mapping
+from typing import IO, Any, BinaryIO, cast
 from urllib.parse import urlsplit
 
 from fcon_cli.environments import THIS_MACHINE, Environment
@@ -35,14 +39,57 @@ class _NoRedirects(urllib.request.HTTPRedirectHandler):
         return
 
 
-def _opener(environment: Environment) -> urllib.request.OpenerDirector:
+class _Uploading(http.client.HTTPConnection):
+    """A connection that stops sending, without failing, once the server has stopped reading.
+
+    A server refusing a file (too large, a token refused) answers and closes before reading it
+    all; the rest of the file is then not sent, and the answer, read next, says why.
+    """
+
+    has_stopped = False
+
+    def send(self, data: Any) -> None:
+        """Sends `data`, unless the server has stopped reading."""
+        if self.has_stopped:
+            return
+        try:
+            super().send(data)
+        except BrokenPipeError, ConnectionResetError:
+            self.has_stopped = True  # safe: the answer is read next, and a missing one is a finding
+
+
+class _UploadingTls(_Uploading, http.client.HTTPSConnection):
+    """`_Uploading` over https."""
+
+
+class _UploadHandler(urllib.request.HTTPHandler):
+    """Opens http addresses with `_Uploading`."""
+
+    def http_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
+        """The answer to `req`, sent through `_Uploading`."""
+        return self.do_open(_Uploading, req)
+
+
+class _UploadTlsHandler(urllib.request.HTTPSHandler):
+    """Opens https addresses with `_UploadingTls`, verified as every https call is."""
+
+    def https_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
+        """The answer to `req`, sent through `_UploadingTls`."""
+        return self.do_open(_UploadingTls, req)
+
+
+def _opener(environment: Environment, *, uploading: bool = False) -> urllib.request.OpenerDirector:
     """The opener of one call, made anew so it reads the proxy settings as they are now.
 
     A call to this machine goes through no proxy: it may be plain http, and a proxy would see the token.
+    `uploading` sends through the connections that stop sending when the server stops reading.
     """
+    handlers: list[urllib.request.BaseHandler] = [_NoRedirects()]
+    if uploading:
+        handlers += [_UploadHandler(), _UploadTlsHandler()]
     if urlsplit(environment.url).hostname in THIS_MACHINE:
-        return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirects())
-    return urllib.request.build_opener(_NoRedirects())
+        handlers.append(urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener(*handlers)
 
 
 def _refused(environment: Environment, code: str, message: str, fix: str) -> UsedWronglyError:
@@ -145,13 +192,15 @@ def _refusal(environment: Environment, status: int, body: bytes | None) -> UsedW
     return _refused(environment, str(said.get("code")), str(said.get("message")), str(said.get("fix")))
 
 
-def _exchange(environment: Environment, request: urllib.request.Request, timeout_s: float) -> tuple[int, bytes | None]:
+def _exchange(
+    environment: Environment, request: urllib.request.Request, timeout_s: float, *, uploading: bool
+) -> tuple[int, bytes | None]:
     """Sends `request` and reads the answer, a refusal's too: its status and body (`_body`).
 
-    Raises what `urllib` and `http.client` raise, while sending or while reading; `call` turns each into a finding.
+    Raises what `urllib` and `http.client` raise, while sending or while reading; `_answer` turns each into a finding.
     """
     try:
-        with _opener(environment).open(request, timeout=timeout_s) as answer:
+        with _opener(environment, uploading=uploading).open(request, timeout=timeout_s) as answer:
             return answer.status, _body(answer)
     except urllib.error.HTTPError as err:  # an answer of 300 or more: its body is read, then closed
         with err:
@@ -180,8 +229,41 @@ def call(
             "Content-Type": "application/json",
         },
     )
+    return _answer(environment, request, timeout_s, uploading=False)
+
+
+def put_file(
+    environment: Environment, path: str, body: BinaryIO, headers: Mapping[str, str], *, timeout_s: float
+) -> dict[str, object]:
+    """The JSON object the environment's API answers `PUT path` with, the open file `body` sent as the body.
+
+    The file is read as it is sent, never whole into memory, with its length declared and
+    `headers` added. Raises `UsedWronglyError` for every way the call fails, as `call` does.
+    """
+    request = urllib.request.Request(  # noqa: S310 - the address is checked: https, or http to this machine
+        environment.url.rstrip("/") + path,
+        data=body,
+        method="PUT",
+        headers={
+            **headers,
+            "Authorization": f"Bearer {environment.token}",
+            "Accept": "application/json",
+            "Content-Type": "application/octet-stream",
+            "Content-Length": str(os.fstat(body.fileno()).st_size),
+        },
+    )
+    return _answer(environment, request, timeout_s, uploading=True)
+
+
+def _answer(
+    environment: Environment, request: urllib.request.Request, timeout_s: float, *, uploading: bool
+) -> dict[str, object]:
+    """The JSON object the environment answers `request` with; raises `UsedWronglyError` for every way it fails.
+
+    `uploading` sends a file's body through `_opener`'s connections that stop when the server stops reading.
+    """
     try:
-        status, raw = _exchange(environment, request, timeout_s)
+        status, raw = _exchange(environment, request, timeout_s, uploading=uploading)
     except ValueError, http.client.InvalidURL:  # an address or header http.client refuses (a
         # UnicodeError for a bad host name among them); its text may quote the token, so none is said
         raise _cannot_reach(environment) from None
