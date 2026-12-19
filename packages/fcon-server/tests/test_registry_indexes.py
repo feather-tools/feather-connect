@@ -9,16 +9,12 @@ every call. The indexes here are `http.server` threads on 127.0.0.1: no network.
 """
 
 import base64
-import hashlib
 import json
-import threading
 from collections.abc import Iterator
-from dataclasses import dataclass, field
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+from registry_kit import JSON_TYPE, TIDY_DATES, Answer, Index, serve
 
-from fcon_sdk.package_file import LockedWheel
 from fcon_server.registry.indexes import (
     PYPI,
     Fetching,
@@ -33,58 +29,9 @@ from fcon_server.registry.indexes import (
     project_name,
 )
 
-WHEEL = b"the bytes of tidy-dates 2.1's wheel"
-FILENAME = "tidy_dates-2.1-py3-none-any.whl"
-LOCKED = LockedWheel(FILENAME, hashlib.sha256(WHEEL).hexdigest(), "https://elsewhere.invalid/tidy.whl", None)
-JSON_TYPE = "application/vnd.pypi.simple.v1+json"
-
-
-@dataclass
-class Answer:
-    status: int
-    content_type: str = "text/plain"
-    body: bytes = b""
-    headers: dict[str, str] = field(default_factory=dict[str, str])
-
-
-@dataclass
-class Index:
-    """A package index on 127.0.0.1: its answers by path, and every request it was asked, with its authorization."""
-
-    answers: dict[str, Answer]
-    asked: list[tuple[str, str | None]] = field(default_factory=list[tuple[str, str | None]])
-    port: int = 0
-
-    @property
-    def url(self) -> str:
-        return f"http://127.0.0.1:{self.port}/simple/"
-
-
-def serve(index: Index) -> Iterator[Index]:
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:
-            index.asked.append((self.path, self.headers.get("authorization")))
-            answer = index.answers.get(self.path, Answer(404))
-            self.send_response(answer.status)
-            self.send_header("content-type", answer.content_type)
-            for name, value in answer.headers.items():
-                self.send_header(name, value)
-            self.send_header("content-length", str(len(answer.body)))
-            self.end_headers()
-            self.wfile.write(answer.body)
-
-        def log_message(self, format: str, *args: object) -> None:
-            """Quiet."""
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    index.port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
-    thread.start()
-    try:
-        yield index
-    finally:
-        server.shutdown()
-        server.server_close()
+WHEEL = TIDY_DATES.data
+FILENAME = TIDY_DATES.wheel.filename
+LOCKED = TIDY_DATES.wheel
 
 
 @pytest.fixture
