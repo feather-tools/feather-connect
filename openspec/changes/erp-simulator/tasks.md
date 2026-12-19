@@ -17,7 +17,7 @@
 - [x] 2.10 erp-simulator "No security token to change the Espresso machine while its fetch fails"
 - [x] 2.11 erp-simulator "No Espresso machine while the allow-list refuses every call"
 - [x] 2.12 erp-simulator "The business partners are refused"
-- [ ] 2.13 erp-simulator "The hub hears of the Espresso machine's new price"
+- [x] 2.13 erp-simulator "The hub hears of the Espresso machine's new price"
 - [x] 2.14 erp-simulator "The read of the Espresso machine shows "product-feed" as its source"
 
 ## 3. What no scenario drives: each arrives with the inner test that needs it
@@ -32,7 +32,7 @@
 - [x] 3.8 SAP entries (decision 3): the starting set; automatic mode's products and prices, valid from today up to 30 days ahead, from the seed
 - [x] 3.9 ERP 1 webhook (decision 7, Threats): a price added or changed pushed once, in the body A7 gives, with `X-Fcon-Source: erp-1`; nothing on a delete; "not sent: no hub address" when unset; a refused or failed push recorded; an address that is not http or https refuses the start
 - [x] 3.10 Docs: `simulator/README.md` (the kit's three additions, ERP 1 and its setting), `simulator/compose.yaml` (the setting passed through), `docs/architecture.md` (one line), `docs/requirements.md` § 7: R9.3 and R13.21 stay Partial, naming #132 done and #133 to come
-- [ ] 3.11 `openspec validate erp-simulator --type change --strict` before archive
+- [x] 3.11 `openspec validate erp-simulator --type change --strict` before archive: no errors; `--strict` only flags the fenced Gherkin scenarios as missing WHEN/THEN bullets (spec-as-source)
 - [x] 3.12 One package (R13.21, decision 1): the package folded into `fcon_simulator.erp`, its tests into `tests/erp/`, its entry point a line of `fcon-simulator`'s `pyproject.toml`; the workspace, lock file, coverage and CI's deptry step lose the second package
 - [x] 3.13 Kept across a restart (decision 9): revisions and the last one given, events sent and call headers in the state file (schema 2); the sign-ins kept through `state.keep`, so a program signed in before a restart is still signed in after it
 

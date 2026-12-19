@@ -6,23 +6,23 @@
 ## 2. Step definitions: one task per scenario; each fails for the right reason, then passes, then commit
 
 - [x] 2.1 simulator "The simulator refuses to start in production"
-- [ ] 2.2 simulator "The page shows ERP 1's prices"
-- [ ] 2.3 simulator "A program gets the same prices as the page"
-- [ ] 2.4 simulator "A price changed on the page is read by a program"
-- [ ] 2.5 simulator "A deleted product is gone for a program"
+- [x] 2.2 simulator "The page shows ERP 1's prices"
+- [x] 2.3 simulator "A program gets the same prices as the page"
+- [x] 2.4 simulator "A price changed on the page is read by a program"
+- [x] 2.5 simulator "A deleted product is gone for a program"
 - [x] 2.6 simulator "Products are added every second"
 - [x] 2.7 simulator "Back in manual mode, the products stay as they are"
-- [ ] 2.8 simulator "A price changed by a test shows on the open page"
+- [x] 2.8 simulator "A price changed by a test shows on the open page"
 - [x] 2.9 simulator "Too many calls"
 - [x] 2.10 simulator "Switched off, the calls are answered again"
 - [x] 2.11 simulator "Only a share of the calls fail"
 - [x] 2.12 simulator "The Coffee grinder's price is served twice"
-- [ ] 2.13 simulator "The page shows the item it was sent"
-- [ ] 2.14 simulator "The refused read shows among the calls"
-- [ ] 2.15 simulator "Reset brings the Coffee grinder back"
+- [x] 2.13 simulator "The page shows the item it was sent"
+- [x] 2.14 simulator "The refused read shows among the calls"
+- [x] 2.15 simulator "Reset brings the Coffee grinder back"
 - [x] 2.16 simulator "Two runs from one seed end with the same prices"
 - [x] 2.17 simulator "A deleted product stays deleted after a restart"
-- [ ] 2.18 simulator "The page shows a system failing on purpose at a glance"
+- [x] 2.18 simulator "The page shows a system failing on purpose at a glance"
 - [x] 2.19 simulator "Every failure scenario on, for a quarter of the calls"
 - [x] 2.20 simulator "Flaky calls off, the prices are read again"
 - [x] 2.21 simulator "Flaky calls on again, the calls fail again"
@@ -43,4 +43,4 @@
 - [x] 3.12 The control page redesigned (decision 9): the strip, a card per system, pills, the mode switch, tabs kept in the query, redirects built from known names only, the Flaky and API tabs, no vendor's product name on any page
 - [x] 3.13 Flaky calls (decisions 3, 5, 6): the master switch, kept in the state file (schema 3, a version 2 file migrated), on again at reset; every scenario set at once; both on the page and in the API
 - [x] 3.14 Each system's description of its calls (decision 10): ERP 1's and POS 1's `openapi.json`, served by the API, listed on the API tab, an inner test that every route is described and every described call is a route
-- [ ] 3.8 `openspec validate simulator-app --type change --strict` before archive
+- [x] 3.8 `openspec validate simulator-app --type change --strict` before archive: no errors; `--strict` only flags the fenced Gherkin scenarios as missing WHEN/THEN bullets (spec-as-source)

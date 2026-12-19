@@ -14,7 +14,7 @@
 - [x] 2.7 pos-simulator "The program is told the organization 60002 does not exist"
 - [x] 2.8 pos-simulator "The program gets only INV-000001, changed to 1500.00"
 - [x] 2.9 pos-simulator "The 5 invoices come in pages of 2, 2 and 1"
-- [ ] 2.10 pos-simulator "The item and its new price show among what POS 1 was sent"
+- [x] 2.10 pos-simulator "The item and its new price show among what POS 1 was sent"
 - [x] 2.11 pos-simulator "Ginger tea at -5.00 is refused, Masala tea kept"
 - [x] 2.12 pos-simulator "Masala tea is refused and not kept"
 - [x] 2.13 pos-simulator "The read is told to try again after midnight UTC"
@@ -27,7 +27,7 @@
 - [x] 3.3 The tokens (decisions 2 and 3): the token address's checks (grant type, refresh token), a missing, unknown or expired access token refused, the expiry after 3600 seconds on the kit's clock, the 1,000 newest kept, tokens not drawn from the seeded random numbers, no token in the call log; `access-tokens-expired` expiring the tokens given before it was switched on and none after, again after off and on
 - [x] 3.4 The scenarios (decisions 4 and 7): `record-refused` for its share of item calls only; `day-limit-reached` with `Retry-After` the seconds to midnight UTC on the kit's clock; the common call limit as the per-minute one (429, `Retry-After: 60`, code 44: the simulator-app spec's "Too many calls" covers the limit itself); `refresh-refused` on the token address only
 - [x] 3.5 Docs: `simulator/README.md` (POS 1 in a list of the simulated systems, with its address, its calls and its own scenarios); `docs/requirements.md` § 7, R9.3 and R13.21 still Partial, naming #133 done and #132 open (or both done, whichever merges second)
-- [ ] 3.6 `openspec validate pos-simulator --type change --strict` before archive
+- [x] 3.6 `openspec validate pos-simulator --type change --strict` before archive: no errors; `--strict` only flags the fenced Gherkin scenarios as missing WHEN/THEN bullets (spec-as-source)
 - [x] 3.7 One package (R13.21): the package folded into `fcon_simulator.pos`, its tests into `tests/pos/`, its entry point in `fcon-simulator`'s `pyproject.toml`; the workspace, lock file, coverage and CI's deptry step lose the package
 - [x] 3.8 Access tokens kept with the state (decision 2): kept through `state.keep`, taken up at start, kept again after a reset, forgotten when they expire or past the 1,000 newest
 
