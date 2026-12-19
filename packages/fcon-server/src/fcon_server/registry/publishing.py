@@ -16,7 +16,6 @@ environment: it changes nothing that runs.
 """
 
 import logging
-import re
 import zipfile
 import zlib
 from collections.abc import Callable, Iterable, Iterator
@@ -24,7 +23,6 @@ from dataclasses import dataclass, field
 from typing import Literal
 from uuid import UUID
 
-from fcon_sdk import SUPPORTED_CONTRACTS
 from fcon_sdk.package_file import (
     LockedLibrary,
     LockedWheel,
@@ -36,6 +34,7 @@ from fcon_sdk.package_file import (
 )
 from fcon_server.connections.sealing import CannotOpenError, EncryptionKey
 from fcon_server.registry.administration import NoKeyForPasswordError, indexes_to_ask
+from fcon_server.registry.checks import check_address, check_described
 from fcon_server.registry.indexes import (
     Fetching,
     IndexUnreachableError,
@@ -63,15 +62,12 @@ from fcon_server.registry.storage import (
     reserve_file,
 )
 from fcon_server.store.tables import PACKAGE, PACKAGE_LIBRARY, PUBLISHED_VERSION, PUBLISHED_VERSION_LIBRARY
-from fcon_server.store.transaction import Store, Transaction
+from fcon_server.store.transaction import Store
 from fcon_server.users.rights import Action, Caller, require
 
 logger = logging.getLogger("fcon.registry")
 
 INCOMPLETE, PUBLISHED = "incomplete", "published"
-_PACKAGE = re.compile(r"[a-z][a-z0-9-]{0,63}")  # as the table's check, and the manifest's
-_VERSION = re.compile(r"[A-Za-z0-9.!+_-]{1,64}")  # the manifest's own check is PEP 440's
-_SHA256 = re.compile(r"[0-9a-f]{64}")
 _REBUILD = "Build the package file again with fcon build, then publish it."
 _BUNDLE = "build the file with its libraries: fcon build --bundle"
 _DAMAGED = (zipfile.BadZipFile, zipfile.LargeZipFile, zlib.error, EOFError, NotImplementedError)
@@ -122,38 +118,6 @@ class Registry:
     fetching: Fetching
 
 
-def check_address(package: str, version: str, checksum: str) -> None:
-    """Refuses an address naming a package or version a registry could not keep, or a checksum not 64 hex digits."""
-    if not _PACKAGE.fullmatch(package) or not _VERSION.fullmatch(version):
-        raise PublishRefusedError(
-            "description",
-            "the address's package name or version is not one a registry keeps",
-            "Publish the file with fcon publish, which takes both from the file.",
-        )
-    if not _SHA256.fullmatch(checksum):
-        raise PublishRefusedError(
-            "checksum", "the checksum is not 64 lower-case hex digits", "Send the file's SHA-256, as fcon publish does."
-        )
-
-
-def check_described(manifest: Manifest, package: str, version: str, environment: str) -> None:
-    """Refuses a file whose manifest is not the address's package and version, or targets a contract not supported."""
-    if (manifest.package, manifest.version) != (package, version):
-        raise PublishRefusedError(
-            "description",
-            f"the file is {manifest.package} {manifest.version}, and the address says {package} {version}",
-            "Publish the file with fcon publish, which takes the address from the file.",
-        )
-    if manifest.contract not in SUPPORTED_CONTRACTS:
-        supported = " and ".join(str(each) for each in SUPPORTED_CONTRACTS)
-        raise PublishRefusedError(
-            "contract",
-            f'the flow library\'s version (contract {manifest.contract}) is not supported by "{environment}",'
-            f" which supports contract {supported}",
-            "Upgrade the server, or build with an older flow library.",
-        )
-
-
 def publish(registry: Registry, caller: Caller, upload: Upload) -> Published:
     """Publishes the upload for an operator or above, or a publishing token, and gives what was kept.
 
@@ -199,17 +163,8 @@ _VERSION_ROW = """
     SELECT id, checksum, state, row_version FROM fcon.published_version
     WHERE tenant_id = %(tenant_id)s AND package_id = %(package_id)s AND version = %(version)s FOR UPDATE
 """
-_VERSION_BY_ID = """
-    SELECT id, checksum, state, row_version FROM fcon.published_version
-    WHERE tenant_id = %(tenant_id)s AND id = %(id)s FOR UPDATE
-"""
 _LIBRARY_KEPT = """
     SELECT true AS found FROM fcon.package_library WHERE tenant_id = %(tenant_id)s AND sha256 = %(sha256)s
-"""
-_FILE_USED = """
-    SELECT true AS found FROM fcon.published_version WHERE tenant_id = %(tenant_id)s AND checksum = %(sha256)s
-    UNION ALL
-    SELECT true FROM fcon.package_library WHERE tenant_id = %(tenant_id)s AND sha256 = %(sha256)s
 """
 
 
@@ -345,7 +300,7 @@ class _Attempt:
         try:
             self._store_library(library, wheel, chunks, limits)
         except PublishRefusedError:
-            self._remove_file(wheel.sha256)
+            self._storage.remove(wheel.sha256)  # no row names it yet: its library row comes once it is kept
             raise
         with self._store.transaction(self._context) as tx:
             values = {"sha256": wheel.sha256, "filename": wheel.filename}
@@ -430,16 +385,11 @@ class _Attempt:
         )
         if self._version is None:
             return
+        # At the row version this attempt wrote: a publish that took the version over since
+        # keeps it, and this one fails as changed by someone else.
         with self._store.transaction(self._context) as tx:
-            _remove_version(tx, self._version.id)
-        self._remove_file(upload.checksum)
-
-    def _remove_file(self, sha256: str) -> None:
-        """Removes the stored file `sha256` unless a version or a library row names it."""
-        with self._store.transaction(self._context) as tx:
-            used = tx.fetch_one(_Found, _FILE_USED, {"sha256": sha256}) is not None
-        if not used:
-            self._storage.remove(sha256)
+            tx.delete(PUBLISHED_VERSION, {"id": self._version.id}, self._version.row_version)
+        self._storage.remove(upload.checksum)
 
 
 def _read[T](archive: zipfile.ZipFile, reader: Callable[[zipfile.ZipFile], T]) -> T:
@@ -448,13 +398,6 @@ def _read[T](archive: zipfile.ZipFile, reader: Callable[[zipfile.ZipFile], T]) -
         return reader(archive)
     except PackageFileError as err:
         raise PublishRefusedError(err.check, err.problem, err.fix) from None
-
-
-def _remove_version(tx: Transaction, version_id: UUID) -> None:
-    """Removes an incomplete version, audited; one published since, by another publish, is left as it is."""
-    found = tx.fetch_one(_Row, _VERSION_BY_ID, {"id": version_id})
-    if found is not None and found.state == INCOMPLETE:
-        tx.delete(PUBLISHED_VERSION, {"id": version_id}, found.row_version)
 
 
 def _unreachable(err: IndexUnreachableError) -> PublishRefusedError:
