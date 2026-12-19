@@ -38,5 +38,5 @@
 - [x] 4.3 pos-simulator "The new invoice sells Masala tea at 120.00"
 - [x] 4.4 Inner tests: the answer's shape, 404 code 1002, the sign-in and organization checks, the data faults, the starting lines adding up to each total, lines drawn from the seed once per state, kept across a restart and after a reset, forgotten with their invoice
 - [x] 4.5 The new path in the API description (`openapi.json`)
-- [ ] 4.6 B7 confirmed by the owner on #123
+- [x] 4.6 B7 confirmed by the owner on #123: confirmed by the owner, 19-Dec-2026, on #123
 

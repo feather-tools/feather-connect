@@ -291,3 +291,4 @@ To check against #123 point 7 (the planned Zakya simulator) and #88 (OAuth2):
    movement by SKU. Does the hub read `line_items` this way, which of Zoho's other line fields
    (`line_item_id`, `unit`, `discount`, `tax_id`) does it need, and is 1002 POS 1's code for an
    unknown invoice?
+   Confirmed by the owner, 19-Dec-2026, on #123.

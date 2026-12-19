@@ -412,6 +412,7 @@ To check against #124 point 12 (and #125's needs) and #58; drafted as comments o
   API and the iFlow the hub posts a POS sale through (or a billing document, or a sales order
   without charge), which order type and sales area the customer uses, and whether the hub sends
   its own item numbers or a `PurchaseOrderByCustomer` to find an order again?
+  Confirmed by the owner, 19-Dec-2026, on #124.
 - **A10. Material documents (decision 10).** Follows SAP's `API_MATERIAL_DOCUMENT_SRV` (Material
   Documents - Read, Create): a `POST` to `A_MaterialDocumentHeader` through the write iFlow, with
   `X-CSRF-Token`, a deep insert of the header (`GoodsMovementCode`, `PostingDate` optional) and
@@ -422,3 +423,4 @@ To check against #124 point 12 (and #125's needs) and #58; drafted as comments o
   #124: does the hub post goods issues for POS sales at all (or does the sales order's delivery
   move the stock in SAP), with which movement type (`251`?), plant and storage location, and
   should the simulator keep stock and refuse an issue that would make it negative?
+  Confirmed by the owner, 19-Dec-2026, on #124.

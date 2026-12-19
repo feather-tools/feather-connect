@@ -46,5 +46,5 @@
 - [x] 4.6 erp-simulator "The business partners are refused" (in place of the sales orders, now on the allow-list)
 - [x] 4.7 Inner tests: the deep insert's every check (400, nothing kept), numbering and number ranges, `Location` and `ETag`, reads with `$expand` and `$select`, keys of two fields, the call faults, a full kind, a restart and a reset; automatic mode's documents; the allow-list's new methods and paths
 - [x] 4.8 The new paths in the API description (`openapi.json`), by whoever owns it now: done: the paths are in erp/openapi.json
-- [ ] 4.9 A9 and A10 confirmed by the owner on #124
+- [x] 4.9 A9 and A10 confirmed by the owner on #124: confirmed by the owner, 19-Dec-2026, on #124
 
