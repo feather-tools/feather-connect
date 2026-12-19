@@ -21,7 +21,7 @@
 
 - [ ] 3.1 The migration (adds only): `stored_file`, `stored_file_chunk`, `package`, `published_version`, `package_library`, `published_version_library`, `package_index`, `registry_limit`; `api_token.scope`; the store's table descriptions
 - [ ] 3.2 The storage interface and its Postgres implementation: write a stream in chunks hashed as it goes, read a file as a stream and a member of a zip within a cap, remove a file
-- [ ] 3.3 The package file in `fcon_sdk`: the manifest's fields and reading it back; the lock read with `tomllib`, every library pinned with a hash and a Linux wheel for both processor families
+- [x] 3.3 The package file in `fcon_sdk`: the manifest's fields and reading it back; the lock read with `tomllib`, every library pinned with a hash and a Linux wheel for both processor families
 - [ ] 3.4 The publish service: the checks in order (size, checksum, description, contract, lock), the libraries fetched or taken from the file, the states, the version number never reused, the audit of every publish and refusal
 - [ ] 3.5 The index client: the simple API (JSON, else HTML), HTTPS only, no redirect to another index, a size cap and a timeout per file, the hash checked; the password sealed (ADR 0036)
 - [ ] 3.6 The limits: the size cap before reading, the quota under the tenant's lock, the rate counted from the token's publishes in the last hour
