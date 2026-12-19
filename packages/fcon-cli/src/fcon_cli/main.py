@@ -18,6 +18,7 @@ from typing import Any, NoReturn
 
 from fcon_cli import catalog as catalog_commands
 from fcon_cli import connections as connection_commands
+from fcon_cli import connectors as connector_commands
 from fcon_cli import data as data_commands
 from fcon_cli import deliveries as ledger_commands
 from fcon_cli import delivering, problems, pushing, server_commands
@@ -211,9 +212,12 @@ def _add_connections_parser(commands: Any) -> None:
 
 
 def _add_connectors_parser(commands: Any) -> None:
-    """`fcon connectors`: check a connector package's connection, the same test as `fcon connections test`."""
-    connectors = commands.add_parser("connectors", help="check the connections of the connector packages the code uses")
+    """`fcon connectors`: list the connector packages in use; check one's connection, as `fcon connections test` does."""
+    connectors = commands.add_parser(
+        "connectors", help="list the connector packages the code uses, and check their connections"
+    )
     parser = connectors.add_subparsers(dest="connectors_command", required=True, metavar="command")
+    parser.add_parser("list", help="list the connector packages the recorded code uses, with what each can do")
     check = parser.add_parser("check", help="run a connection's self-check with a package's code; exit 1 when it fails")
     check.add_argument("name", help="the connection's name, such as shop-till")
     check.add_argument("--package", type=Path, required=True, help="the folder of a package that uses it")
@@ -503,6 +507,8 @@ def _operator_command(args: argparse.Namespace, clock: Clock | None) -> int | No
             return _data_command(args)
         case "catalog" | "settings" | "readiness":
             _CATALOG_COMMANDS[args.command](args)
+        case "connectors" if args.connectors_command == "list":
+            connector_commands.show_list(load_database_settings(os.environ, Path.cwd()), sys.stdout)
         case "connections" | "connectors":
             return _connections_command(args)
         case "worker":

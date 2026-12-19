@@ -25,8 +25,14 @@ PRODUCT = "Feather Connect"
 OVERVIEW_PATH = "/"
 RUNS_PATH = "/runs"
 CONNECTIONS_PATH = "/connections"
+CONNECTORS_PATH = "/connectors"
 # The sidebar's items, in order: the one plain menu every role sees until #108 narrows it by role.
-MENU = (("Overview", OVERVIEW_PATH), ("Runs", RUNS_PATH), ("Connections", CONNECTIONS_PATH))
+MENU = (
+    ("Overview", OVERVIEW_PATH),
+    ("Runs", RUNS_PATH),
+    ("Connections", CONNECTIONS_PATH),
+    ("Connectors", CONNECTORS_PATH),
+)
 STYLESHEET_PATH = "/static/fcon.css"
 SIGN_OUT_PATH = "/sign-out"
 WHO_SEPARATOR = " · "

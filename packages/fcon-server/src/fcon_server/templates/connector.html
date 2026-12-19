@@ -1,0 +1,53 @@
+{#- A connector package's page: what it can do and what uses it, its connections linked, then its streams
+    and its operations (connector-packages, design decision 8). It changes nothing. -#}
+{% extends "app.html" %}
+{% block content %}
+<table class="compact values about">
+<caption>About</caption>
+<tbody>
+{% for line in view.about %}
+<tr>
+<th scope="row">{{ line.label }}</th>
+<td class="value">{% if line.links %}{% for link in line.links %}<a href="{{ link.href }}">{{ link.text }}</a>{% if not loop.last %}, {% endif %}{% endfor %}{% else %}{{ line.text }}{% endif %}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% if view.streams %}
+<table class="compact values">
+<caption>Streams</caption>
+<thead><tr><th scope="col">Stream</th><th scope="col">Key</th><th scope="col">Read by</th><th scope="col">A flow may set</th></tr></thead>
+<tbody>
+{% for line in view.streams %}
+<tr>
+<th scope="row">{{ line.name }}</th>
+<td>{{ line.key }}</td>
+<td>{{ line.read_by }}</td>
+<td>{{ line.may_set }}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}
+<p>{{ view.no_streams }}</p>
+{% endif %}
+{% if view.operations %}
+<table class="compact values">
+<caption>Operations</caption>
+<thead><tr><th scope="col">Operation</th><th scope="col">Key</th><th scope="col">Safe to repeat</th><th scope="col">Deletes</th><th scope="col">A flow may set</th></tr></thead>
+<tbody>
+{% for line in view.operations %}
+<tr>
+<th scope="row">{{ line.name }}</th>
+<td>{{ line.key }}</td>
+<td>{{ line.safe_to_repeat }}</td>
+<td>{{ line.deletes }}</td>
+<td>{{ line.may_set }}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}
+<p>{{ view.no_operations }}</p>
+{% endif %}
+{% endblock %}
