@@ -7,7 +7,7 @@ Skipped: `acceptance-tests/` already exists.
 - [x] 2.1 dashboard-basics: `Given the user is signed in as "ann", <role>` for every role, widening today's administrator-only step — red → green → commit
 - [x] 2.2 dashboard-basics: `Then the menu shows <items>` — the menu holds the planned items too, drawn without a link — red → green → commit
 - [x] 2.3 dashboard-basics: `And the menu does not show <items>` — each item names the action its page needs, shown through `Who.may()` (design decision 1) — red → green → commit
-  - [ ] 2.3.1 (added) inner: the menu is grouped under headings (Monitor, Approvals, Configure, Build, Admin), and a group with no item the person may use is left out
+  - [x] 2.3.1 (added) inner: the menu is grouped under headings (Monitor, Approvals, Configure, Build, Admin), and a group with no item the person may use is left out
 - [ ] 2.4 dashboard-basics: `Given the user is signed in as "ann", an operator with the approver grant` — `Who` learns the grant, read fresh with the role, and `Who.may("decide holds")` needs both (design decision 2) — red → green → commit
 - [ ] 2.5 dashboard-basics: `Then the menu shows <item> as not available yet, planned for <release>` — red → green → commit
 - [ ] 2.6 dashboard-basics: `And choosing <item> leaves the user on the same page` — red → green → commit

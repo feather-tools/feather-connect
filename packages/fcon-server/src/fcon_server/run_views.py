@@ -25,15 +25,17 @@ PRODUCT = "Feather Connect"
 OVERVIEW_PATH = "/"
 RUNS_PATH = "/runs"
 CONNECTIONS_PATH = "/connections"
-# The sidebar's items, in order, each with its address (none for an item not built yet) and the
-# action its page needs: an item shows only to a person who may do it, as the server's own check
-# decides (menu-by-role, design decision 1). A planned item names the nearest existing action.
+# The sidebar's items, in order, each with its group, its address (none for an item not built yet)
+# and the action its page needs: an item shows only to a person who may do it, as the server's own
+# check decides (menu-by-role, design decision 1). A planned item names the nearest existing
+# action. The groups come in the order of their first item.
 MENU = (
-    ("Overview", OVERVIEW_PATH, Action.SEE_OVERVIEW),
-    ("Runs", RUNS_PATH, Action.SEE_RUNS),
-    ("Connections", CONNECTIONS_PATH, Action.SEE_CONNECTIONS),
-    ("Flows", "", Action.RECORD_CATALOG),
-    ("Users", "", Action.MANAGE_USERS),
+    ("Monitor", "Overview", OVERVIEW_PATH, Action.SEE_OVERVIEW),
+    ("Monitor", "Runs", RUNS_PATH, Action.SEE_RUNS),
+    ("Monitor", "Deliveries", "", Action.SEE_RUNS),
+    ("Configure", "Connections", CONNECTIONS_PATH, Action.SEE_CONNECTIONS),
+    ("Build", "Flows", "", Action.RECORD_CATALOG),
+    ("Admin", "Users", "", Action.MANAGE_USERS),
 )
 STYLESHEET_PATH = "/static/fcon.css"
 SIGN_OUT_PATH = "/sign-out"
@@ -73,6 +75,14 @@ class MenuItem:
 
 
 @dataclass(frozen=True)
+class MenuGroup:
+    """A heading of the sidebar and the items under it that the person may use."""
+
+    heading: str
+    items: tuple[MenuItem, ...]
+
+
+@dataclass(frozen=True)
 class Shell:
     """What every dashboard page shows around its content (design decision 4, the scope cut of 14-Dec-2026).
 
@@ -86,6 +96,7 @@ class Shell:
     environment: str
     who: str
     menu: tuple[MenuItem, ...]
+    groups: tuple[MenuGroup, ...]
     crumbs: tuple[Link, ...]
     reload_path: str
     reload_fields: Fields
@@ -127,13 +138,15 @@ def shell(  # noqa: PLR0913  # the page's place: who, where in the menu, its hea
     fields: Fields = (),
 ) -> Shell:
     """The shell of a page at `path` (with `fields` as its query), under the menu item whose address is `current`."""
-    menu = tuple(MenuItem(text, href, href == current) for text, href, action in MENU if who.may(action))
+    shown = [(group, MenuItem(text, href, href == current)) for group, text, href, action in MENU if who.may(action)]
+    headings = dict.fromkeys(group for group, _ in shown)  # each group once, in the order of its first item
     return Shell(
         title=page_title(heading),
         heading=heading,
         environment=who.environment,
         who=who.text(),
-        menu=menu,
+        menu=tuple(item for _, item in shown),
+        groups=tuple(MenuGroup(name, tuple(item for group, item in shown if group == name)) for name in headings),
         crumbs=tuple(crumbs),
         reload_path=path,
         reload_fields=fields,

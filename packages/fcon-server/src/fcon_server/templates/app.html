@@ -16,11 +16,14 @@
 </header>
 <div class="shell">
 <nav class="sidebar" aria-label="Main">
+{% for group in shell.groups %}
+<h2>{{ group.heading }}</h2>
 <ul>
-{% for item in shell.menu %}
+{% for item in group.items %}
 <li>{% if item.href %}<a href="{{ item.href }}"{% if item.is_current %} aria-current="page"{% endif %}>{{ item.text }}</a>{% else %}<span>{{ item.text }}</span>{% endif %}</li>
 {% endfor %}
 </ul>
+{% endfor %}
 </nav>
 <main class="page">
 {% if shell.crumbs %}
