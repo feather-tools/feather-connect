@@ -120,6 +120,30 @@ INBOX_KEY = Table("fcon.inbox_key", key=("tenant_id", "dataset_id", "key"), chan
 READINESS_PERIOD = Table("fcon.readiness_period", key=("tenant_id", "id"), changes=True)
 EVENTS_AND_READINESS = (INBOX_EVENT, INBOX_EVENT_ID, INBOX_KEY, READINESS_PERIOD)
 
+# The package registry (package-registry, design decision 4; ADR 0042). A stored file's chunks hold its
+# bytes: written set-based, never audited, so the audit log never holds a file's contents. An index's
+# password is sealed under FCON_ENCRYPTION_KEY (ADR 0036) and never shown.
+STORED_FILE = Table("fcon.stored_file", key=("tenant_id", "sha256"), changes=True)
+STORED_FILE_CHUNK = Table("fcon.stored_file_chunk", key=("tenant_id", "sha256", "number"), changes=False)
+PACKAGE = Table("fcon.package", key=("tenant_id", "id"), changes=False)
+PUBLISHED_VERSION = Table("fcon.published_version", key=("tenant_id", "id"), changes=True)
+PACKAGE_LIBRARY = Table("fcon.package_library", key=("tenant_id", "sha256"), changes=False)
+PUBLISHED_VERSION_LIBRARY = Table(
+    "fcon.published_version_library", key=("tenant_id", "version_id", "library_sha256"), changes=False
+)
+PACKAGE_INDEX = Table("fcon.package_index", key=("tenant_id", "id"), changes=True, secret=frozenset({"password"}))
+REGISTRY_LIMIT = Table("fcon.registry_limit", key=("tenant_id",), changes=True)
+REGISTRY = (
+    STORED_FILE,
+    STORED_FILE_CHUNK,
+    PACKAGE,
+    PUBLISHED_VERSION,
+    PACKAGE_LIBRARY,
+    PUBLISHED_VERSION_LIBRARY,
+    PACKAGE_INDEX,
+    REGISTRY_LIMIT,
+)
+
 # The tables whose rows the engine adds as its own work, without an audit record (ADR 0030): its
 # runs and tasks, and the readiness periods its checks make (events-and-readiness, decision 6).
 ENGINE_WORK = (*ENGINE, READINESS_PERIOD)
@@ -143,4 +167,5 @@ TABLES = (
     LOOKUP_PIN,
     *CONNECTIONS,
     *EVENTS_AND_READINESS,
+    *REGISTRY,
 )
