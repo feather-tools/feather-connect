@@ -243,3 +243,24 @@ def test_a_lock_not_in_utf_8_is_refused(tmp_path: Path) -> None:
     with zipfile.ZipFile(path) as archive, pytest.raises(PackageFileError) as raised:
         read_lock(archive)
     assert (raised.value.check, raised.value.problem) == ("lock", "pylock.toml is not TOML")
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["//10.0.0.1:8443/x", "/admin", "../other", "tidy dates", "-tidy", "tidy-", "tidy/dates", "tidy?x"],
+    ids=["another-host", "another-path", "a-parent", "a-space", "a-leading-dash", "a-trailing-dash", "a-slash", "a-query"],
+)
+def test_a_library_named_other_than_python_names_a_project_is_refused(name: str) -> None:
+    lock = HEADER + library("tidy-dates", "2.1", "tidy_dates-2.1-py3-none-any.whl").replace(
+        'name = "tidy-dates"', f'name = "{name}"'
+    )
+    err = lock_refusal(lock)
+    assert err.problem == f"the lock names a library {name}, which is not a Python project's name (PEP 508)"
+
+
+@pytest.mark.parametrize("name", ["T", "Tidy.Dates_2", "tidy-dates", "a1"])
+def test_a_library_named_as_python_names_a_project_is_read(name: str) -> None:
+    lock = HEADER + library("tidy-dates", "2.1", "tidy_dates-2.1-py3-none-any.whl").replace(
+        'name = "tidy-dates"', f'name = "{name}"'
+    )
+    assert [each.name for each in parse_lock(lock)] == [name]
