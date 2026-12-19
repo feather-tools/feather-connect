@@ -31,5 +31,5 @@
 
 ## 4. Completion
 
-- [ ] 4.1 Run the full suite: every scenario passes, zero pending/undefined steps, HTML report generated
-- [ ] 4.2 Every end-of-change check of the Python column passes (ruff, format, pyright strict, vulture, deptry per package, pytest with 100% coverage)
+- [x] 4.1 Run the full suite: every scenario passes, zero pending/undefined steps, HTML report generated (19-Dec-2026, locally with videos: 309 passed; "Stopping mid-read" failed once on timing and passed re-run; connector and connections features 37/37 after the #141 fixes)
+- [x] 4.2 Every end-of-change check of the Python column passes (ruff, format, pyright strict, vulture, deptry per package, pytest with 100% coverage)
