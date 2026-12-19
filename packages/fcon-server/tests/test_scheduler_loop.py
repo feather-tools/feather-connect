@@ -300,7 +300,13 @@ def test_each_sweeper_job_runs_whatever_the_tick_and_the_other_jobs_did(
     failed = [record.getMessage() for record in caplog.records if "sweeper's job" in record.getMessage()]
     assert failed == [
         f"the sweeper's job {job} failed; it runs again in 30 s"
-        for job in ("reclaim_expired_leases", "catch_missed_wakes", "close_ended_day_runs", "add_missing_seal_tasks")
+        for job in (
+            "reclaim_expired_leases",
+            "catch_missed_wakes",
+            "close_ended_day_runs",
+            "add_missing_seal_tasks",
+            "remove_incomplete_uploads",
+        )
     ]
 
 
