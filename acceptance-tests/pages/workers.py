@@ -895,11 +895,35 @@ class Workers:
         name = "%s.%s" % (package_of(dataset), dataset)
         return [(number, added) for number, added in self._select(_SEALED_VERSIONS, name=name)]
 
-    def deliveries(self, route, dataset="orders"):
-        """The route's deliveries, each a dict: id, version (its number), kind, state, reason, messages, tasks."""
-        name = "%s.%s" % (package_of(dataset), route)
+    def deliveries_of(self, name):
+        """The deliveries of the route named in full ("shop-flows.prices"), each a dict: id, version (its number),
+        kind, state, reason, messages, tasks."""
         columns = ("id", "version", "kind", "state", "reason", "messages", "tasks")
         return [dict(zip(columns, row, strict=True)) for row in self._select(_DELIVERIES, name=name)]
+
+    def deliveries(self, route, dataset="orders"):
+        """The route's deliveries, each a dict: id, version (its number), kind, state, reason, messages, tasks."""
+        return self.deliveries_of("%s.%s" % (package_of(dataset), route))
+
+    def route_delivery_failed_saying(self, name, *texts):
+        """Why no delivery of the route named in full ended failed, saying every one of `texts`, within
+        DELIVERED_WITHIN_S of the latest run's end, if none did."""
+        if self.runs:
+            self._run_ended(self.last_run())
+        deadline = time.monotonic() + DELIVERED_WITHIN_S
+        while (not any(each["state"] in DELIVERY_ENDED_STATES for each in self.deliveries_of(name))
+               and time.monotonic() < deadline):  # fmt: skip
+            if self.process is not None and self.process.poll() is not None:
+                break
+            time.sleep(POLL_S)
+        deliveries = self.deliveries_of(name)
+        for delivery in deliveries:
+            said = "%s %s" % (delivery["reason"] or "", delivery["messages"] or "")
+            if delivery["state"] == DELIVERY_FAILED and all(text in said for text in texts):
+                return None
+        run = self._run_shown(self.last_run()) if self.runs else "no run queued"
+        return "no delivery of %s ended failed, saying %r, within %d s; its deliveries: %r; %s" % (
+            name, texts, DELIVERED_WITHIN_S, deliveries, run)  # fmt: skip
 
     def received(self, route):
         """The records the route's destination wrote to its folder, by their key."""

@@ -6,10 +6,10 @@ system the till package talks to.
   scenario's till, and the secret "api-key"), the stream "invoices" (key
   `invoice_id`, its changes found by `updated_at`; a flow may set its
   look-back), the operations "prices" (key `sku`; a flow may set its price
-  list, not its batch size) and "stock" (key `sku`), a sign-in `check` and,
-  for "prices" only, a `check_write` that asks the till to check a price
-  without keeping it (written in the package's code; its package object names
-  them once the kit runs a self-check, tasks 3.5); versions 1.2 and 1.3.
+  list, not its batch size) and "stock" (key `sku`), a sign-in `check` (the
+  package's `check=`) and, for "prices" only, a `check_write` that asks the
+  till to check a price without keeping it (the operation's `check_write=`),
+  which the self-check runs; versions 1.2 and 1.3.
 - The customer's own loyalty connector package, `loyalty-connector`, which the
   product does not ship: the stream "members" (key `member_id`) on a
   connection class of its own.
@@ -58,6 +58,10 @@ READ_KEY = "r34d-k3y"
 WRITE_KEY = "wr1te-k3y"
 ACCEPTED_KEYS = (READ_KEY, WRITE_KEY)
 TILL_REFUSED = "the till refused the key"
+SHARED_KEY = READ_KEY  # what both sides are given when a scenario gives them one key
+
+# The prices the till holds before a scenario checks or sends a price, by SKU.
+STARTING_PRICES = {"SKU-1": {PRICE_KEY: "SKU-1", "price": "4.50"}}
 
 # The till system's files, and the calls it notes.
 TILL_FOLDER = "till"
@@ -176,9 +180,10 @@ class Prices(fc.Destination):
         _keep(_till(ctx, "%(write_price)s"), "%(prices_file)s", change.key, change.record)
         return fc.Outcome("applied")
 
-    def check_write(self, ctx):
-        """Asks the till to check a price without keeping it: a write that changes nothing."""
-        _till(ctx, "%(check_price)s")
+
+def check_price(ctx):
+    """Asks the till to check a price without keeping it: a write that changes nothing."""
+    _till(ctx, "%(check_price)s")
 
 
 class Stock(fc.Destination):
@@ -196,6 +201,7 @@ package = ConnectorPackage(
     "%(package)s",
     system="%(system)s",
     connection=TillConnection,
+    check=check,
     capabilities=Capabilities(
         read_modes=("cursor",), repeat_safe="update_by_key", calls_per_minute=%(calls_per_minute)d
     ),
@@ -210,7 +216,8 @@ package = ConnectorPackage(
         )
     ],
     operations=[
-        Operation("%(prices)s", Prices, key="%(price_key)s", defaults={"price_list": "Store"}, overridable=%(prices_overridable)r),
+        Operation("%(prices)s", Prices, key="%(price_key)s", defaults={"price_list": "Store"}, overridable=%(prices_overridable)r,
+                  check_write=check_price),
         Operation("%(stock)s", Stock, key="%(price_key)s", overridable=%(stock_overridable)r),
     ],
 )
@@ -347,6 +354,10 @@ class TillSystem:
         ]  # fmt: skip
         self._write(INVOICES_FILE, invoices)
 
+    def holds_prices(self, prices):
+        """The till's prices, by SKU."""
+        self._write(PRICES_FILE, prices)
+
     def prices(self):
         """The prices the till holds, by SKU."""
         return self._read(PRICES_FILE)
@@ -356,3 +367,7 @@ class TillSystem:
         path = self.folder / CALLS_FILE
         lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
         return [json.loads(line) for line in lines if line.strip()]
+
+    def calls_with(self, key):
+        """The calls the till answered that were made with `key`, in order: each its call's name."""
+        return [each[CALL] for each in self.calls() if each[CALL_KEY_DIGEST] == digest(key)]

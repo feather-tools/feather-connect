@@ -23,8 +23,18 @@ a package host do; a refusal comes back as its code, message and fix.
 A flow that reads runs on a worker for the flow package's folder
 (pages/workers.py), the till connection's read side given a key the till
 accepts first (`fcon connections set-secret`, through the connections' page
-object, by the side's name as the server keeps it: `read.api-key`, design
-decision 4); what the read stored is read back through support/engine_work.py.
+object, which names a side's secret as the server keeps it, `read.api-key`,
+design decision 4); what the read stored is read back through
+support/engine_work.py.
+
+The connections scenarios use one version of the flow package
+(`ensure_recorded`): the dataset "invoices" reading the till's stream and the
+flow "invoices-in" copying it into memory; the dataset "price-list", read from
+the flow's own code (not from the till), and the flow "prices-to-till" sending
+it through the till's operation "prices". The till connection's sides are set
+through the connections' page object, and the connection is tested with
+`fcon connections test --package <the flow package's folder>`. Whether the till
+was called, and with which side's key, is read from the calls it noted.
 
 Every name, code text and phrase of the flow package and the recorded catalog
 that the steps rely on lives here.
@@ -51,7 +61,10 @@ from pages.connector_packages import (
     OPTIONS,
     OVERRIDABLE,
     PRICES,
+    PRICE_KEY,
     READ_KEY,
+    SHARED_KEY,
+    STARTING_PRICES,
     TILL_CONNECTION,
     TILL_FOLDER,
     TILL_MODULE,
@@ -59,6 +72,7 @@ from pages.connector_packages import (
     TILL_SECRET,
     TILL_VERSION,
     TILL_VERSIONS,
+    WRITE_KEY,
     TillSystem,
     loyalty_code,
     till_code,
@@ -76,6 +90,8 @@ REFUND_KEY = "refund_id"
 PRICES_FLOW = "prices-out"
 INVOICES_FLOW = "invoices-in"  # reads the invoices, built on the till's stream, into a copy of the flow's own
 INVOICE_COPIES = "invoice-copies"
+PRICE_LIST = "price-list"  # the flow's own prices, read from its code, not from the till
+PRICES_TO_TILL = "prices-to-till"  # sends the price list through the till's operation "prices"
 
 # How the binding of a bound source or destination is kept in the catalog (fcon_sdk.catalog).
 BINDING = "binding"
@@ -85,8 +101,8 @@ CONNECTION = "connection"
 SOURCE, DESTINATION = "source", "destination"
 KEY, CHANGE, CHANGE_FIELD = "key", "change", "field"
 
-# The read side's secret, as the server keeps a side's values (design decision 4).
-READ_SIDE = "read.%s"
+# A connection's sides, and the reason a scenario's setup gives for setting one.
+READ, WRITE = "read", "write"
 SETUP_REASON = "set up by the acceptance suite"
 
 _DEFINITION = """
@@ -160,6 +176,20 @@ invoices = fc.Dataset(
 invoices_in = fc.Flow("%(flow)s", invoices, to=[MemoryDestination("%(copies)s")])
 '''
 _MEMBERS = '\nmembers = fc.Dataset("%(members)s", source=loyalty.stream("%(members)s", connection="%(connection)s"))\n'
+_INVOICES_COPIED = '\ninvoices_in = fc.Flow("%(flow)s", invoices, to=[MemoryDestination("%(copies)s")])\n'
+_PRICE_LIST = '''
+
+class PriceList(fc.Source):
+    """The shop's own price list, written in the flow's code: one price."""
+
+    def read(self, ctx, pos, partition=None):
+        """The one price, in one block."""
+        yield fc.Block([{"%(price_key)s": "SKU-2", "price": "7.25"}], last=True)
+
+
+price_list = fc.Dataset("%(price_list)s", source=PriceList(), key="%(price_key)s", change=fc.Full())
+prices_to_till = fc.Flow("%(flow)s", price_list, to=[till.operation("%(prices)s", connection="%(connection)s")])
+'''
 
 # The flow library's side, run with the workspace's Python: write the definitions, or only load the code.
 _LIBRARY_SCRIPT = """
@@ -231,6 +261,7 @@ class ConnectorProject:
         self.library_answer = None  # the latest run of the flow library
         self.recorded = []  # the flow package's versions recorded, in order
         self.read_side_set = False
+        self.prices_before = None  # what the till held before the scenario's test
 
     # -- the scenario's folder ---------------------------------------------------------
 
@@ -353,6 +384,13 @@ class ConnectorProject:
     def declare_members(self):
         """The dataset "members" reading the loyalty package's stream "members"."""
         self.declared["members"] = _MEMBERS % {"members": MEMBERS, "connection": LOYALTY_CONNECTION}
+
+    def declare_for_connections(self):
+        """What the connections scenarios use: the invoices read and copied, the price list sent to the till."""
+        self.declare_invoices()
+        self.declared["invoices_in"] = _INVOICES_COPIED % self._names(flow=INVOICES_FLOW, copies=INVOICE_COPIES)
+        names = self._names(price_key=PRICE_KEY, price_list=PRICE_LIST, flow=PRICES_TO_TILL, prices=PRICES)
+        self.declared["price_list"] = _PRICE_LIST % names
 
     # -- writing, loading and recording the flow package --------------------------------
 
@@ -479,22 +517,92 @@ class ConnectorProject:
             return "expected the refusal to say %r; it is %r" % (wanted, refusal)
         return None
 
-    # -- a flow that reads --------------------------------------------------------------
+    # -- the till connection's sides ----------------------------------------------------
 
-    def give_read_side(self):
+    @staticmethod
+    def is_connection(name):
+        """Whether a connection the words name is the till's."""
+        return name == TILL_CONNECTION
+
+    def ensure_recorded(self):
+        """The connections scenarios' version of the flow package recorded, unless the scenario recorded one."""
+        if not self.recorded:
+            self.declare_for_connections()
+            self.write_catalog("%s %s" % (PACKAGE, FIRST_VERSION))
+
+    def give_side(self, side, key):
+        """As setup: the till connection's side given `key` for its secret, by the operator."""
+        self.ensure_recorded()
+        self.connections.has_set_side_secret(TILL_CONNECTION, side, TILL_SECRET, key, reason=SETUP_REASON)
+        if side == READ:
+            self.read_side_set = True
+
+    def give_read_side(self, key=READ_KEY):
         """As setup: the till connection's read side given a key the till accepts, by the operator."""
         if not self.read_side_set:
-            self.connections.has_set_secret(TILL_CONNECTION, READ_SIDE % TILL_SECRET, READ_KEY, reason=SETUP_REASON)
-            self.read_side_set = True
+            self.give_side(READ, key)
+
+    def give_both_sides(self, shared=False):
+        """As setup: both sides given keys the till accepts, one each or the same; the till holding its first prices."""
+        self.give_side(READ, SHARED_KEY if shared else READ_KEY)
+        self.give_side(WRITE, SHARED_KEY if shared else WRITE_KEY)
+        self.till.holds_prices(STARTING_PRICES)
+        self.prices_before = self.till.prices()
+
+    def set_side_secret(self, side, value, reason):
+        """The operator sets the side's secret of the till connection to `value`."""
+        self.ensure_recorded()
+        return self.connections.set_side_secret(TILL_CONNECTION, side, TILL_SECRET, value, reason=reason)
+
+    def test(self):
+        """The operator tests the till connection with the flow package's code."""
+        return self.connections.test(TILL_CONNECTION, folder=self.folder)
+
+    def prices_unchanged(self):
+        """Why the till's prices differ from before the scenario's test, if they do."""
+        now = self.till.prices()
+        return None if now == self.prices_before else "the till's prices were %r, now %r" % (self.prices_before, now)
+
+    # -- runs ------------------------------------------------------------------------------
+
+    def _run(self, flow):
+        """A run of the flow at the latest version recorded, on a worker for the flow package's folder: its id."""
+        return self.workers.run_project_flow(self.folder, PACKAGE, flow, self.recorded[-1])
 
     def run_read(self):
         """The flow reading the invoices recorded at the latest version, run on a worker to its end."""
         self.give_read_side()
-        version = self.recorded[-1]
-        run_id = self.workers.run_project_flow(self.folder, PACKAGE, INVOICES_FLOW, version)
-        why = self.workers.run_succeeded(run_id)
+        why = self.workers.run_succeeded(self._run(INVOICES_FLOW))
         if why:
             raise AssertionError(why)
+
+    def run_prices(self):
+        """A run of the flow sending the price list through the till's operation "prices", queued and on a worker."""
+        self.ensure_recorded()
+        return self._run(PRICES_TO_TILL)
+
+    def delivery_failed_saying(self, *texts):
+        """Why no delivery of the prices ended failed saying every one of `texts`, if none did."""
+        return self.workers.route_delivery_failed_saying(self.full_name(PRICES), *texts)
+
+    def till_not_called(self):
+        """Why the till answered a call, if it did."""
+        calls = self.till.calls()
+        return None if not calls else "the till was called: %r" % calls
+
+    def read_used_key(self, key):
+        """Why the invoices read did not call the till with `key`, and with it only, if it did not."""
+        calls = self.till.calls()
+        with_key = self.till.calls_with(key)
+        if not with_key or len(with_key) != len(calls):
+            return "expected every call to the till made with the key %s; the calls: %r" % (key, calls)
+        return None
+
+    def read_never_given(self, key):
+        """Why the till was called with `key`, or the worker's output holds it, if either did."""
+        if self.till.calls_with(key):
+            return "the till was called with the key %s: %r" % (key, self.till.calls())
+        return "the worker's output holds the key" if key in self.workers.output() else None
 
     def stored_invoices(self):
         """The invoice ids the dataset "invoices" holds, as the run sealed them, in order."""
