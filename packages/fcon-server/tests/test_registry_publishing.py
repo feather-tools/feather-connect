@@ -18,7 +18,7 @@ from uuid import UUID
 
 import psycopg
 import pytest
-from registry_kit import TIDY_DATES, Index, Library, PackageFile, a_package_file, serve
+from registry_kit import TIDY_DATES, FailingBody, Index, Library, PackageFile, a_package_file, serve
 
 from fcon_sdk.package_file import Manifest
 from fcon_server.connections.sealing import EncryptionKey, new_key_text
@@ -403,12 +403,12 @@ def test_a_cut_off_upload_can_simply_be_repeated(
 ):
     file = a_package_file(tmp_path)
 
-    def cut_off() -> Iterator[bytes]:
-        raise ConnectionResetError("the client went away")
-        yield b""
-
     with pytest.raises(ConnectionResetError):
-        publish(registry, operator(tenant), Upload("shop-flows", "1.3", file.checksum, file.length, cut_off()))
+        publish(
+            registry,
+            operator(tenant),
+            Upload("shop-flows", "1.3", file.checksum, file.length, FailingBody(ConnectionResetError("gone"))),
+        )
     publish(registry, operator(tenant), upload_of(file))
 
     assert versions(database_url, tenant) == [("1.3", file.checksum, "published")]
@@ -438,11 +438,11 @@ def test_a_body_shorter_than_its_length_is_refused(registry: Registry, tenant: C
 
 @pytest.mark.database
 def test_a_file_over_the_cap_is_refused_before_a_byte_is_read(registry: Registry, tenant: Context):
-    def never_read() -> Iterator[bytes]:
-        raise AssertionError("the body was read")
-        yield b""
-
-    refused = refused_with(registry, operator(tenant), Upload("shop-flows", "1.3", CHECKSUM, 500_000_001, never_read()))
+    refused = refused_with(
+        registry,
+        operator(tenant),
+        Upload("shop-flows", "1.3", CHECKSUM, 500_000_001, FailingBody(AssertionError("read"))),
+    )
 
     assert refused.check == "size"
 

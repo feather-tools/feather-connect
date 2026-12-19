@@ -112,7 +112,9 @@ def audited(database_url: str, context: Context, table: str) -> list[tuple[str, 
 def test_a_listed_index_shows_its_password_only_as_set(store: Store, tenant: Context):
     add_index(store, administrator(tenant), NewIndex(TEAM, "ci", "hunter2"), KEY)
 
-    assert list_indexes(store, administrator(tenant)) == [ListedIndex(TEAM, "ci", has_password=True)]
+    [listed] = list_indexes(store, administrator(tenant))
+
+    assert (listed, listed.has_password) == (ListedIndex(TEAM, "ci", has_password=True), True)
 
 
 @pytest.mark.database

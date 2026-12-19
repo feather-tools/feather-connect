@@ -3,8 +3,8 @@
 `Index` and `serve`: a package index on 127.0.0.1, an `http.server` thread answering each path
 as the test says, noting every request and its authorization: no network. `a_package_file`: a
 package file, "shop-flows" unless told, written with `fcon_sdk.package_file`, its lock pinning the
-libraries given and, when told, carrying them. `a_library`: a library's wheel, with the lock's
-view of it.
+libraries given and, when told, carrying them. `Library`: a library's wheel, with the lock's
+view of it. `FailingBody`: a body that raises once it is read.
 """
 
 import hashlib
@@ -82,6 +82,17 @@ def serve(index: Index) -> Iterator[Index]:
     finally:
         server.shutdown()
         server.server_close()
+
+
+class FailingBody:
+    """A body that raises `error` once it is read: a client that went away, or one a test must not read."""
+
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+    def __iter__(self) -> Iterator[bytes]:
+        """Raises the error."""
+        raise self.error
 
 
 @dataclass(frozen=True)

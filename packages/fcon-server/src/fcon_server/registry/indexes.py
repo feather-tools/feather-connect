@@ -84,8 +84,8 @@ class Answer(Protocol):
         """The answer's headers."""
         ...
 
-    def read(self, amt: int, /) -> bytes:
-        """At most `amt` more bytes of the body; empty at its end."""
+    def read(self, size: int) -> bytes:
+        """At most `size` more bytes of the body; empty at its end."""
         ...
 
     def __enter__(self) -> Self:

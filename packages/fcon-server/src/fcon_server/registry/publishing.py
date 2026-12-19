@@ -59,6 +59,7 @@ from fcon_server.registry.storage import (
     ChecksumMismatchError,
     FileTooLargeError,
     PostgresStorage,
+    RegistryStorage,
     reserve_file,
 )
 from fcon_server.store.tables import PACKAGE, PACKAGE_LIBRARY, PUBLISHED_VERSION, PUBLISHED_VERSION_LIBRARY
@@ -175,7 +176,7 @@ class _Attempt:
         self._registry = registry
         self._context = caller.context
         self._upload = upload
-        self._storage = PostgresStorage(registry.store, caller.context)
+        self._storage: RegistryStorage = PostgresStorage(registry.store, caller.context)
         self._version: _Row | None = None  # the incomplete version this attempt made or took over
         self._indexes: list[PackageIndex] | None = None
         self._kept: list[str] = []  # the SHA-256 of each library wheel kept for the version

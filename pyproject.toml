@@ -105,7 +105,7 @@ paths = ["packages", "scripts"]
 min_confidence = 60
 # Called by the framework, not by our code: routes, fixtures, and the transforms a flow's
 # dataset or route registers, which its engine calls.
-ignore_decorators = ["@routes.get", "@routes.post", "@pytest.fixture", "@*.transform", "@*.transform_table"]
+ignore_decorators = ["@routes.get", "@routes.post", "@routes.put", "@pytest.fixture", "@*.transform", "@*.transform_table"]
 # The short reviewed list of names only something outside our code reads.
 ignore_names = [
     "format",  # logging.Formatter.format, called by the logging module
@@ -158,6 +158,12 @@ ignore_names = [
     # reads a test server's `should_exit`; FastAPI reads the API's answers' fields as it writes them as JSON.
     "redirect_request",
     "should_exit",
+    # Called by the standard library (package-registry): html.parser's handlers of a page's tags, and io's
+    # `readinto` of a stored file opened for zipfile.
+    "handle_starttag",
+    "handle_data",
+    "handle_endtag",
+    "readinto",
     "failed_tasks",
     "last_run_state",
     "last_run_at",

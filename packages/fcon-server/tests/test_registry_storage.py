@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterator
 
 import psycopg
 import pytest
+from registry_kit import FailingBody
 
 from fcon_server.registry.storage import (
     CHUNK_BYTES,
@@ -259,11 +260,9 @@ def test_writing_a_file_kept_already_reads_nothing(store: Store, tenant: Context
     storage = PostgresStorage(store, tenant)
     storage.write(sha256(DATA), stream(DATA), len(DATA))
 
-    def never_read() -> Iterator[bytes]:
-        raise AssertionError("the stream was read")
-        yield b""
-
-    assert storage.write(sha256(DATA), never_read(), len(DATA)) == StoredFile(sha256(DATA), len(DATA))
+    assert storage.write(sha256(DATA), FailingBody(AssertionError("read")), len(DATA)) == StoredFile(
+        sha256(DATA), len(DATA)
+    )
 
 
 @pytest.mark.database
