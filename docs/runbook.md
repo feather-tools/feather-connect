@@ -256,6 +256,24 @@ when the event was stored).
 - **When to escalate:** events waiting while a hosting worker is alive and its log shows no seal,
   or seals that fail with an error naming the product.
 
+### Webhooks are refused
+
+A source's system sends its events to `/hooks/<dataset>`, signed with the webhook's secret. Every
+request the hub can't verify is answered 401 `not-signed`, whatever the reason, so the sender
+learns nothing; the reason is only in the server's log.
+
+- **First checks:** the `fcon.webhooks` log lines name the dataset asked for, the request id and
+  the reason: no such dataset or not fed by events, no webhook secret in its code, the secret not
+  set (or not openable with this server's `FCON_ENCRYPTION_KEY`), or a missing or wrong signature.
+  A 413 is a request over 1 MiB; a 400 names the event, by its place, the hub could not take.
+- **What to do:** set the secret on the dataset's source's connection
+  (`fcon connections set-secret <connection> <secret>`), the same value the sender signs with;
+  check the sender signs the exact body with HMAC-SHA256 into `X-Fcon-Signature: sha256=<hex>`.
+  A secret that clashes with a connector's secret of the same name is never given to that
+  connector's tasks: rename one of them in the code.
+- **When to escalate:** refusals for a bad signature while the sender and the hub hold the same
+  secret: send the log lines (never the secret) to the developers.
+
 ### A period of a waiting flow stays waiting
 
 A flow that waits for its data (`fc.Ready`) starts once per period and value of its split field,
