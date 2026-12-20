@@ -13,7 +13,7 @@ import pytest
 from fcon_server.worker import pool as pool_module
 from fcon_server.worker.heartbeats import Hosted
 from fcon_server.worker.hosts import HostedCode
-from fcon_server.worker.pool import HostPool
+from fcon_server.worker.pool import HostPool, NoFreeSlotError
 
 DATASETS = """
 import fcon_sdk as fc
@@ -126,3 +126,63 @@ def test_a_host_that_fails_to_start_gives_its_slot_back(
     pool.stop_all()
 
     assert host.is_spent
+
+
+# Starting a host ahead of its first task (package-switch, design decision 3).
+
+
+def test_a_host_started_ahead_is_taken_by_its_versions_first_task(code_of: dict[Hosted, HostedCode]):
+    pool = HostPool(code_of, size=2)
+
+    started = pool.start_idle(TENANT_A, code_of[ORDERS_2])
+    taken = pool.take(TENANT_A, ORDERS_2)
+    pool.give_back(TENANT_A, ORDERS_2, taken)
+    pool.stop_all()
+
+    assert taken is started
+
+
+def test_a_host_started_ahead_in_a_full_pool_stops_an_idle_host(code_of: dict[Hosted, HostedCode]):
+    pool = HostPool(code_of, size=1)
+    idle = pool.take(TENANT_A, ORDERS_1)
+    pool.give_back(TENANT_A, ORDERS_1, idle)
+
+    started = pool.start_idle(TENANT_A, code_of[ORDERS_2])
+    pool.stop_all()
+
+    assert idle.is_spent
+    assert started.is_spent  # stopped with the worker
+
+
+def test_a_pool_whose_hosts_are_all_busy_has_no_free_slot(code_of: dict[Hosted, HostedCode]):
+    pool = HostPool(code_of, size=1)
+    busy = pool.take(TENANT_A, ORDERS_1)
+
+    with pytest.raises(NoFreeSlotError, match="no free host slot"):
+        pool.start_idle(TENANT_A, code_of[ORDERS_2])
+
+    pool.give_back(TENANT_A, ORDERS_1, busy)
+    pool.stop_all()
+
+
+def test_new_code_stops_the_idle_hosts_of_versions_no_longer_hosted(code_of: dict[Hosted, HostedCode]):
+    pool = HostPool(code_of, size=2)
+    old = pool.take(TENANT_A, ORDERS_1)
+    pool.give_back(TENANT_A, ORDERS_1, old)
+
+    pool.replace_code({ORDERS_2: code_of[ORDERS_2]})
+
+    assert old.is_spent
+    assert list(pool.code_of) == [ORDERS_2]
+    pool.stop_all()
+
+
+def test_a_host_given_back_after_its_version_was_dropped_is_stopped(code_of: dict[Hosted, HostedCode]):
+    pool = HostPool(code_of, size=2)
+    running = pool.take(TENANT_A, ORDERS_1)
+    pool.replace_code({ORDERS_2: code_of[ORDERS_2]})
+
+    pool.give_back(TENANT_A, ORDERS_1, running)
+
+    assert running.is_spent
+    pool.stop_all()
