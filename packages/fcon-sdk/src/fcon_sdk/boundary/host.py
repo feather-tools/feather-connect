@@ -7,7 +7,8 @@ the package prints cannot corrupt them (host-boundary decision 2).
 
 For a `read` task it imports the package, refuses a contract it does not support, resolves the
 source's settings with the secrets handed over, and reads, or, for a pushed dataset's scheduled
-comparison (`list_all`), lists every record and keeps the slice's own (an event seal's read, of events given
+comparison (`list_all`), lists every record and keeps the slice's own, passing on no closed-through
+time, as each bucket lists for itself (an event seal's read, of events given
 or keys fetched, is `event_reads.py`'s): a slice of a dataset read from a table
 through its row's source, the table's field set on each record to the row's name (#94). Each block's records go through the
 dataset transforms and the shape check (an invalid record is marked with its reason, not dropped,
@@ -238,7 +239,8 @@ def _read(task: ReadTask, dataset: Dataset, ctx: HostContext, wire: Wire) -> dic
                 last=block.last,
                 read=len(block.records),
                 calls=calls,
-                **closing(block.closed_through),
+                # a listing read is one bucket's: its source's word would close the whole dataset (webhooks review 2)
+                **closing(None if task.list_all else block.closed_through),
             )
             answer = wire.receive()
             if answer.type == "stop":

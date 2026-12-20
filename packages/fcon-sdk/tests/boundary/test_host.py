@@ -287,6 +287,22 @@ def broken(change, ctx):
 
         assert [each.record["order_id"] for each in decode_block(block.body)] == [1001, 1002, 1003]
 
+    def test_a_listing_read_closes_nothing_though_its_source_says_so(self, package: WritePackage) -> None:
+        module = package("""
+            from datetime import UTC, datetime
+            import fcon_sdk as fc
+            class Shop(fc.Source):
+                def read(self, ctx, pos, partition=None):
+                    yield fc.Block(last=True)
+                def list_all(self, ctx):
+                    yield fc.Block([{"order_id": 1}], last=True, closed_through=datetime(2026, 10, 19, tzinfo=UTC))
+            orders = fc.Dataset("orders", source=Shop(), key="order_id", change=fc.Events())
+        """)
+
+        (block, _) = host(read_task(module, list_all=True, position=None), ACK)
+
+        assert "closed_through" not in block.header  # one bucket's read must not close the whole dataset
+
     def test_a_slice_listed_keeps_only_its_own_records(self, package: WritePackage) -> None:
         partition = {"values": {"bucket": 0}, "starts_at": None, "ends_at": None}
 
