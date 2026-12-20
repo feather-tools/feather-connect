@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from fcon_server.store.context import Context
+from fcon_server.store.transaction import Store
 from fcon_server.worker.environments import BUILDING, USED
 
 log = logging.getLogger("fcon.worker")
@@ -88,3 +90,29 @@ def clean_cache(cache: Path, kept_of: KeptOf, now: datetime) -> int:
             _remove(folder, f"unused for {UNUSED_FOR.days} days")
             removed += 1
     return removed
+
+
+@dataclass(frozen=True)
+class _KeptRow:
+    """A cached folder's version in one tenant, as the registry gives it."""
+
+    tenant_id: str
+    checksum: str
+    is_installed: bool
+    is_needed: bool
+
+
+def registry_kept(store: Store, context: Context) -> KeptOf:
+    """`kept_of` for `clean_cache`: the registry asked across tenants in one statement (`kept_environments`)."""
+
+    def kept_of(checksums: Sequence[str]) -> Mapping[str, Kept]:
+        """What the registry says of the versions of `checksums`, in any tenant: installed or needed in one is enough."""
+        with store.transaction(context) as tx:
+            rows = tx.fetch_across_tenants(_KeptRow, "kept_environments", {"checksums": list(checksums)})
+        kept: dict[str, Kept] = {}
+        for row in rows:
+            before = kept.get(row.checksum, Kept(is_installed=False, is_needed=False))
+            kept[row.checksum] = Kept(before.is_installed or row.is_installed, before.is_needed or row.is_needed)
+        return kept
+
+    return kept_of
