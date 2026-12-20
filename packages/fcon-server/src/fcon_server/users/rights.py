@@ -56,6 +56,10 @@ class Action(StrEnum):
     # The package registry (package-registry, design decisions 6 and 7).
     PUBLISH = "publish package versions"
     MANAGE_REGISTRY = "manage the package registry"
+    # Installing, withdrawing and uninstalling (package-install, design decision 5).
+    INSTALL_VERSIONS = "install package versions"
+    WITHDRAW_VERSIONS = "withdraw package versions"
+    UNINSTALL_VERSIONS = "uninstall package versions"
 
 
 RIGHTS = {
@@ -75,6 +79,9 @@ RIGHTS = {
     Action.TEST_CONNECTIONS: Role.OPERATOR,
     Action.PUBLISH: Role.OPERATOR,
     Action.MANAGE_REGISTRY: Role.ADMINISTRATOR,
+    Action.INSTALL_VERSIONS: Role.OPERATOR,
+    Action.WITHDRAW_VERSIONS: Role.OPERATOR,
+    Action.UNINSTALL_VERSIONS: Role.OPERATOR,
 }
 
 
