@@ -1,0 +1,100 @@
+"""The switch-on checks as plain rules (package-switch, design decision 5).
+
+`needed_values` finds the settings and secrets a version's connectors require with no default;
+`missing_values` says which have no value in the environment; `never_served` refuses going back
+to an older version that has not served.
+"""
+
+from fcon_server.registry.switch_checks import Needed, missing_values, needed_values, never_served
+from fcon_server.registry.version_order import is_older
+
+SCHEMA = {
+    "title": "Shop API",
+    "properties": {
+        "base_address": {"type": "string"},
+        "page_size": {"type": "integer", "default": 100},
+        "api_key": {"type": "string", "x-fcon-secret": "api-key"},
+        "region": {"type": "string"},
+    },
+    "required": ["base_address", "page_size", "api_key"],
+}
+ORDERS = {"name": "shop-flows.orders", "source": {"connection": "shop-api", "settings_schema": SCHEMA}}
+
+
+def test_a_required_setting_and_secret_without_default_are_needed():
+    assert needed_values([("shop-flows.orders", ORDERS)]) == [
+        Needed("shop-api", "base_address", is_secret=False),
+        Needed("shop-api", "api-key", is_secret=True),
+    ]
+
+
+def test_a_connector_without_a_connection_needs_nothing():
+    assert needed_values([("shop-flows.orders", {"source": {"settings_schema": SCHEMA}})]) == []
+
+
+def test_a_route_needs_its_destinations_values():
+    route = {
+        "destination": {
+            "connection": "crm",
+            "settings_schema": {"properties": {"token": {"x-fcon-secret": "t"}}, "required": ["token"]},
+        }
+    }
+
+    assert needed_values([("shop-flows.to-crm", route)]) == [Needed("crm", "t", is_secret=True)]
+
+
+def test_a_sides_values_are_named_by_side():
+    source = {"connection": "erp", "side": "read", "settings_schema": {"properties": {"key": {}}, "required": ["key"]}}
+
+    assert needed_values([("shop-flows.orders", {"source": source})]) == [Needed("erp", "read.key", is_secret=False)]
+
+
+def test_a_table_datasets_rows_each_need_their_sources_values():
+    row_source = {"connection": "store", "settings_schema": {"properties": {"key": {}}, "required": ["key"]}}
+    table = {"slices": {"field": "store", "rows": [{"name": "north", "source": row_source}]}, "source": None}
+
+    assert needed_values([("shop-flows.stock", table)]) == [Needed("store", "key", is_secret=False)]
+
+
+def test_a_value_needed_twice_is_named_once():
+    assert needed_values([("a", ORDERS), ("b", ORDERS)]) == [
+        Needed("shop-api", "base_address", is_secret=False),
+        Needed("shop-api", "api-key", is_secret=True),
+    ]
+
+
+def test_the_missing_values_are_those_with_no_value_in_the_environment():
+    needed = needed_values([("shop-flows.orders", ORDERS)])
+
+    missing = missing_values(needed, settings={("shop-api", "base_address")}, secrets=set())
+
+    assert [each.problem() for each in missing] == ["the connection shop-api has no value for its secret api-key"]
+
+
+def test_a_setting_without_a_value_is_named_as_a_setting():
+    assert Needed("shop-api", "base_address", is_secret=False).problem() == (
+        "the connection shop-api has no value for its setting base_address"
+    )
+
+
+def test_going_forward_is_always_allowed():
+    assert never_served("1.3", live="1.2", has_served=False) is False
+
+
+def test_going_back_to_a_version_that_served_is_allowed():
+    assert never_served("1.1", live="1.3", has_served=True) is False
+
+
+def test_going_back_to_a_version_that_never_served_is_refused():
+    assert never_served("1.1", live="1.3", has_served=False) is True
+
+
+def test_the_first_switch_is_never_going_back():
+    assert never_served("1.1", live=None, has_served=False) is False
+
+
+def test_python_orders_versions_for_going_back():
+    assert is_older("1.10", "1.9") is False
+    assert is_older("1.3rc1", "1.3") is True
+    assert is_older("1.3", "1.3") is False
+    assert is_older("not a version", "1.3") is False
