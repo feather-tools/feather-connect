@@ -53,7 +53,9 @@ def test_the_authorities_named_by_ssl_cert_file_come_first(monkeypatch: pytest.M
 
 
 def test_a_machine_without_trusted_authorities_fails_before_connecting(monkeypatch: pytest.MonkeyPatch):
-    nowhere = ssl.DefaultVerifyPaths(None, None, "SSL_CERT_FILE", "/nowhere/cert.pem", "SSL_CERT_DIR", "/nowhere")
+    nowhere = ssl.DefaultVerifyPaths(
+        "/nowhere/cert.pem", "/nowhere", "SSL_CERT_FILE", "/nowhere/cert.pem", "SSL_CERT_DIR", "/nowhere"
+    )
     monkeypatch.setattr(ssl, "get_default_verify_paths", lambda: nowhere)
     monkeypatch.setattr(connecting, "SYSTEM_AUTHORITIES", ("/nowhere/ca-certificates.crt",))
 
