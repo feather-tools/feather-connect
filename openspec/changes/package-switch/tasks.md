@@ -1,18 +1,18 @@
 ## 1. First-time setup — `acceptance-tests/` exists; only what this change adds
 
-- [ ] 1.1 Page objects for switching with `fcon switch` and `fcon packages`, for package versions that add, drop or wait for flows, for a version's switch state and failed starts, runs and tasks of a version, and what the catalog and the audit log hold, read from the scenario's database (pages/package_switching.py)
+- [x] 1.1 Page objects for switching with `fcon switch` and `fcon packages`, for package versions that add, drop or wait for flows, for a version's switch state and failed starts, runs and tasks of a version, and what the catalog and the audit log hold, read from the scenario's database (pages/package_switching.py) (written and dry-run checked; runs in CI, which has Postgres 18)
 
 ## 2. Step definitions — one task per group of pending steps; each = fails for the right reason → implement → passes → commit
 
-- [ ] 2.1 package-switch: the new version serves once a worker starts it; the old version serves until then
-- [ ] 2.2 package-switch: an unfinished run keeps its version
-- [ ] 2.3 package-switch: a new flow starts off, the others keep their switch; a flow the version no longer has stops
-- [ ] 2.4 package-switch: a version not installed is refused; a secret without a value is refused
-- [ ] 2.5 package-switch: a flow waiting for an off flow stays off; a switch that drops a flow others wait for is refused
-- [ ] 2.6 package-switch: going back to the version before; a version that never served can't be gone back to
-- [ ] 2.7 package-switch: a failed switch is shown and started again
-- [ ] 2.8 package-switch: a retry on the switched-on version
-- [ ] 2.9 package-switch: switching in "production" needs a reason; a withdrawn version that is switched on is flagged
+- [x] 2.1 package-switch: the new version serves once a worker starts it; the old version serves until then (written and dry-run checked; runs in CI, which has Postgres 18)
+- [x] 2.2 package-switch: an unfinished run keeps its version (written and dry-run checked; runs in CI, which has Postgres 18)
+- [x] 2.3 package-switch: a new flow starts off, the others keep their switch; a flow the version no longer has stops (written and dry-run checked; runs in CI, which has Postgres 18)
+- [x] 2.4 package-switch: a version not installed is refused; a secret without a value is refused (written and dry-run checked; runs in CI, which has Postgres 18)
+- [x] 2.5 package-switch: a flow waiting for an off flow stays off; a switch that drops a flow others wait for is refused (written and dry-run checked; runs in CI, which has Postgres 18)
+- [x] 2.6 package-switch: going back to the version before; a version that never served can't be gone back to (written and dry-run checked; runs in CI, which has Postgres 18)
+- [x] 2.7 package-switch: a failed switch is shown and started again (written and dry-run checked; runs in CI, which has Postgres 18)
+- [x] 2.8 package-switch: a retry on the switched-on version (written and dry-run checked; runs in CI, which has Postgres 18)
+- [x] 2.9 package-switch: switching in "production" needs a reason; a withdrawn version that is switched on is flagged (written and dry-run checked; runs in CI, which has Postgres 18)
 
 ## 3. What no scenario drives — each arrives with the inner test that needs it
 

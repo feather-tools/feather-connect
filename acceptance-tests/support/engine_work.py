@@ -10,7 +10,7 @@ dataset's whole partition on a package version, through the engine's own
 functions (`add_run`, `start_run`, `add_task`, `ensure_partition`), in the
 default tenant, as the scheduler will. `queue-run` adds a run of a flow,
 started by hand and waiting, with its plan task on a package version
-(`add_run`, `add_task`): the worker takes it from there. `past-start` adds a start of a flow
+(`add_run`, `add_task`), not before `delay_s` seconds when given: the worker takes it from there. `past-start` adds a start of a flow
 on its schedule, hours before the top of this hour, recorded skipped as an earlier leader would
 have written it (`add_run`): the scheduler's timetable resumes after it. `stored` gives the
 records in the dataset's open versions: read, not yet sealed (or, given
@@ -147,11 +147,14 @@ def queue_read(store, context, asked):
 
 
 def queue_run(store, context, asked):
-    """A run of the flow, started by hand and queued, with its plan task on the version."""
+    """A run of the flow, started by hand and queued, with its plan task on the version, not before `delay_s` seconds
+    from now (0 unless given)."""
+    delay = timedelta(seconds=asked.get("delay_s", 0))
     with store.transaction(context) as tx:
         flow_id = _entry_id(tx, asked["package"], asked["flow"], "flow")
         run_id = add_run(tx, NewRun(flow_id=flow_id, started_by="hand", start_key=str(uuid4())))
-        task_id = add_task(tx, NewTask(kind="plan", flow_id=flow_id, package_version=asked["version"], run_id=run_id))
+        task_id = add_task(tx, NewTask(kind="plan", flow_id=flow_id, package_version=asked["version"], run_id=run_id,
+                                       delay=delay))  # fmt: skip
     return {"run_id": str(run_id), "task_id": str(task_id)}
 
 

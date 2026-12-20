@@ -112,6 +112,7 @@ class PackageInstalling:
         self.answer = None  # the latest command's
         self._cache = None  # the worker's cache of environments, a folder of the scenario's own
         self.checksums = {}  # "shop-flows 1.3" -> the checksum of the file published
+        self.runs = {}  # flow -> the id of its run that has not finished
 
     # -- the developer's versions -------------------------------------------------
 
@@ -145,8 +146,13 @@ class PackageInstalling:
             return connection.execute(query, params).fetchone()[0]
 
     def worker_running(self, environment):
-        """A worker with no package of its own, its cache in the scenario's folder, listed by the database."""
+        """A worker with no package of its own, its cache in the scenario's folder, listed by the database.
+
+        One already running is the one (package-switch's steps ask for it more than once).
+        """
         self.publishing.environment(environment)
+        if self.workers.is_running():
+            return
         if self._cache is None:
             self._cache = Path(tempfile.mkdtemp(prefix="fcon-environments-"))
         self.workers.settings[CACHE_SETTING] = str(self._cache)
@@ -156,9 +162,20 @@ class PackageInstalling:
             assert time.monotonic() < deadline, "no worker listed: %s" % self.workers.output()
             time.sleep(0.2)
 
+    def _stop_worker(self):
+        """The scenario's worker asked to stop, and waited for, when it runs."""
+        if not self.workers.is_running():
+            return
+        self.workers.ask_to_stop()
+        deadline = time.monotonic() + WORKER_STARTS_WITHIN_S
+        while self.workers.is_running():
+            assert time.monotonic() < deadline, "the worker did not stop: %s" % self.workers.output()
+            time.sleep(0.2)
+
     def no_worker(self, environment):
-        """The environment, and no worker of it."""
+        """The environment, and no worker of it: the scenario's stopped when one runs (package-switch)."""
         self.publishing.environment(environment)
+        self._stop_worker()
         assert self._count(_LIVE_WORKERS) == 0, "a worker is running"
 
     # -- the operator's commands -------------------------------------------------------
@@ -199,15 +216,11 @@ class PackageInstalling:
     def unfinished_run(self, flow, package_version):
         """A run of the flow, started by hand and queued, with its plan task on the version, once the worker has
         stopped, so nothing takes it."""
-        if self.workers.is_running():
-            self.workers.ask_to_stop()
-            deadline = time.monotonic() + WORKER_STARTS_WITHIN_S
-            while self.workers.is_running():
-                assert time.monotonic() < deadline, "the worker did not stop: %s" % self.workers.output()
-                time.sleep(0.2)
+        self._stop_worker()
         package, version = pp.split(package_version)
         local = flow.split(".", 1)[1]
         run = self.workers.engine_work("queue-run", {"package": package, "flow": local, "version": version})
+        self.runs[flow] = run["run_id"]
         self.world.screen.note("a run of %s waiting on %s (run %s)" % (flow, package_version, run["run_id"]))
 
     # -- what came back -----------------------------------------------------------------
@@ -241,11 +254,15 @@ class PackageInstalling:
         return None if found else "no install of %s with its checksum is in the audit log" % package_version
 
     def lists_flow_off(self, flow, package_version=None):
-        """Why the catalog does not list the flow in the code, switched off (at the version), if it does not."""
+        """Why the catalog does not hold the flow switched off (at the version), if it does not.
+
+        An installed version's flows are kept in the catalog; they come into the code once a switch
+        to the version takes effect (package-switch, design decision 4), so this does not ask that.
+        """
         with psycopg.connect(self.world.scenario_database, autocommit=True) as connection:
             rows = connection.execute(_FLOW, {"name": flow}).fetchall()
         wanted_version = None if package_version is None else pp.split(package_version)[1]
-        if len(rows) != 1 or not rows[0][0] or rows[0][1] != "off":
+        if len(rows) != 1 or rows[0][1] != "off":
             return "the catalog holds the flow %s as %r" % (flow, rows)
         if wanted_version is not None and rows[0][2] != wanted_version:
             return "the flow %s is at version %s, not %s" % (flow, rows[0][2], wanted_version)

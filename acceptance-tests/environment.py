@@ -31,6 +31,7 @@ from pages.not_found_page import NotFoundPage
 from pages.overview_page import OverviewPage
 from pages.package_installing import PackageInstalling
 from pages.package_publishing import PackagePublishing
+from pages.package_switching import PackageSwitching
 from pages.own_product import OwnProduct
 from pages.postgres_project import PostgresProject
 from pages.run_actions import RunActions
@@ -138,6 +139,7 @@ def before_scenario(context, scenario):
                                                    context.audit_log, context.server_log)  # fmt: skip
     context.package_installing = PackageInstalling(context.world, context.package_publishing, context.workers,
                                                    context.audit_log)  # fmt: skip
+    context.package_switching = PackageSwitching(context.world, context.package_installing, context.catalog)
     context.scheduling = Scheduling(context.world, context.catalog, context.workers, context.server_commands)
     context.store_table = StoreTable(context.world, context.catalog, context.workers, context.scheduling)
     # The deliveries project, which the events-and-readiness scenarios extend (pages/events_project.py).
