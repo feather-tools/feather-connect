@@ -1,0 +1,90 @@
+"""The worker's cache of environments, and its clean-up (package-install, design decision 8).
+
+The cache (`FCON_WORKER_CACHE`, `default_cache` unless set) holds one folder per package file,
+named by its SHA-256 (`fcon_server.worker.environments`). `clean_cache` runs when the worker
+starts and every `CLEAN_EVERY_S`: it asks the registry, in one statement across tenants
+(`kept_environments`), which of its folders' versions are installed and which are needed by an
+open install or an unfinished task, then removes each folder no one needs whose version is
+installed nowhere or that was unused for `UNUSED_FOR`, and each temporary folder left building
+for a day (a worker that died mid-build). One `fcon.worker` line per folder removed.
+"""
+
+import logging
+import re
+import shutil
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from fcon_server.worker.environments import BUILDING, USED
+
+log = logging.getLogger("fcon.worker")
+
+UNUSED_FOR = timedelta(days=7)  # #67: an environment unused for 7 days goes
+CLEAN_EVERY_S = 3600.0  # #67: at the worker's start and hourly
+_LEFT_BUILDING_FOR = timedelta(days=1)
+_CHECKSUM = re.compile(r"[0-9a-f]{64}")
+
+
+def default_cache() -> Path:
+    """The cache when `FCON_WORKER_CACHE` is unset: `~/.cache/fcon/environments`."""
+    return Path.home() / ".cache" / "fcon" / "environments"
+
+
+@dataclass(frozen=True)
+class Kept:
+    """What the registry says of a cached folder's version: installed in some tenant, needed by unfinished work."""
+
+    is_installed: bool
+    is_needed: bool
+
+
+type KeptOf = Callable[[Sequence[str]], Mapping[str, Kept]]
+
+
+def _changed_at(path: Path) -> datetime:
+    """When `path` was last changed, in UTC."""
+    return datetime.fromtimestamp(path.stat().st_mtime, UTC)
+
+
+def _remove(folder: Path, why: str) -> None:
+    """Removes the folder, saying why in one log line."""
+    shutil.rmtree(folder, ignore_errors=True)
+    log.info("removed %s from the environments' cache: %s", folder.name, why)
+
+
+def _is_unused(folder: Path, now: datetime) -> bool:
+    """Whether the environment was last built or used `UNUSED_FOR` ago or more."""
+    used = folder / USED
+    return not used.exists() or now - _changed_at(used) >= UNUSED_FOR
+
+
+def clean_cache(cache: Path, kept_of: KeptOf, now: datetime) -> int:
+    """Removes from `cache` the environments no one needs and the folders left building; gives how many it removed.
+
+    `kept_of` gives, for some checksums, what the registry says of their versions; a checksum it
+    leaves out is installed nowhere and needed by nothing.
+    """
+    if not cache.is_dir():
+        return 0
+    removed = 0
+    for left in cache.glob(f"{BUILDING}*"):
+        if now - _changed_at(left) >= _LEFT_BUILDING_FOR:
+            _remove(left, "left building for a day")
+            removed += 1
+    environments = [each for each in cache.iterdir() if each.is_dir() and _CHECKSUM.fullmatch(each.name)]
+    if not environments:
+        return removed
+    kept = kept_of([each.name for each in environments])
+    for folder in environments:
+        found = kept.get(folder.name, Kept(is_installed=False, is_needed=False))
+        if found.is_needed:
+            continue
+        if not found.is_installed:
+            _remove(folder, "its version is installed nowhere")
+            removed += 1
+        elif _is_unused(folder, now):
+            _remove(folder, f"unused for {UNUSED_FOR.days} days")
+            removed += 1
+    return removed
