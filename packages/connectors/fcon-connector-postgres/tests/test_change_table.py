@@ -50,6 +50,15 @@ def test_order_1002_gets_its_total_of_50_back(shop: Shop, context: MakeContext):
     assert (outcomes, _orders(shop)) == (Outcomes.all_applied(CHANGED), [(1002, Decimal(50))])
 
 
+def test_a_total_of_many_places_is_put_back_exactly(shop: Shop, context: MakeContext):
+    _ready(shop, "INSERT INTO order_copy VALUES (1002, 1234567890123456.78)")
+    _writer(shop).write(context(shop.settings()), CHANGED)
+
+    _writer(shop).reverse(context(shop.settings()), CHANGED)
+
+    assert _orders(shop) == [(1002, Decimal("1234567890123456.78"))]
+
+
 def test_a_reverse_sent_again_changes_nothing_twice(shop: Shop, context: MakeContext):
     _ready(shop, "INSERT INTO order_copy VALUES (1002, 50)")
     _writer(shop).write(context(shop.settings()), CHANGED)

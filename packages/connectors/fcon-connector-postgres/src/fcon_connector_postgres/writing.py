@@ -200,8 +200,8 @@ class SliceReplacer(TableWriter):
         self.time_column = time_column
 
     def _before_rows(self, writing: Writing) -> None:
-        """Refuses a block that is not part of a slice's whole; with the delivery's first block, removes the slice's rows."""
-        if writing.block.kind != "complete":
+        """Refuses a block that is not part of a slice's whole (complete, or a route's starting state); with the delivery's first block, removes the slice's rows."""
+        if writing.block.kind not in {"complete", "starting"}:
             raise Fail("the route must replace slices: replace_slice writes a slice's complete records")
         if writing.block.block_no == 0:
             self._remove_slice(writing)

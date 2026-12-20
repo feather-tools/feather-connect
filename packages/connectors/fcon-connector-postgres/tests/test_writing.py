@@ -214,6 +214,25 @@ def test_a_write_user_with_the_rights_the_readme_names_writes(shop: Shop, contex
     assert outcomes == Outcomes({"1001#0": Outcome("applied")})
 
 
+def test_a_json_value_with_decimals_is_written_with_them_exactly(shop: Shop, context: MakeContext):
+    _ready(shop, "ALTER TABLE order_copy ADD COLUMN note jsonb")
+    writer = TableWriter("upsert", table=shop.table("order_copy"), key="order_id")
+
+    writer.write(context(shop.settings()), block(upsert({"order_id": 1001, "note": {"price": Decimal("12.50")}})))
+
+    assert shop.rows("SELECT note->>'price' AS price FROM order_copy") == [{"price": "12.50"}]
+
+
+def test_a_routes_starting_state_replaces_the_slice(shop: Shop, context: MakeContext):
+    _ready(shop, *SLICED)
+    replacer = SliceReplacer("replace_slice", table=shop.table("order_copy"), key="order_id")
+    north = upsert({"order_id": 1001, "total": 11, "store": "north"})
+
+    replacer.write(context(shop.settings()), block(north, kind="starting", partition=NORTH))
+
+    assert _stores(shop) == [(1001, 11, "north"), (2001, 40, "south")]
+
+
 def test_a_block_that_is_not_a_slices_whole_is_refused_by_replace_slice(shop: Shop, context: MakeContext):
     _ready(shop)
     replacer = SliceReplacer("replace_slice", table=shop.table("order_copy"), key="order_id")

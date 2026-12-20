@@ -2,7 +2,8 @@
 
 `connected` gives a connection made from a side's `PostgresSettings`, with Postgres's errors turned
 into `Retry` or `Fail` and logged (`fcon_connector_postgres.errors`). A read side's connection is
-read-only and repeatable-read, whatever its user may do (R13.20); every session is in UTC.
+read-only and repeatable-read, whatever its user may do (R13.20); every session is in UTC, and
+its JSON keeps decimals exact both ways, so a `numeric` in a recorded row is put back as it was.
 `verify-full` names a file of the machine's trusted authorities (`trusted_authorities`): the
 OpenSSL bundled with psycopg's binary looks for them in a folder no machine has. The password is
 revealed only here, for the connection. `identifier` quotes a table's name, schema-qualified or
@@ -10,19 +11,24 @@ not, so no name is ever formatted into SQL as text (Threats). No pool: a host is
 (design 6).
 """
 
+import json
 import ssl
 from collections.abc import Generator
 from contextlib import contextmanager
+from decimal import Decimal
+from functools import partial
 from pathlib import Path
 from typing import cast
 
 import psycopg
 from psycopg import IsolationLevel, conninfo, sql
+from psycopg.types.json import set_json_dumps, set_json_loads
 
 from fcon_connector_postgres.errors import Where, reported
 from fcon_connector_postgres.settings import PostgresSettings
 from fcon_sdk.changes import Fail
 from fcon_sdk.connectors import Context
+from fcon_sdk.core.exact_json import exact_json
 
 CONNECT_TIMEOUT_S = 10  # design decision 6
 APPLICATION_NAME = "fcon"  # what Postgres shows for Feather Connect's sessions (convention 10)
@@ -91,6 +97,8 @@ def connected(ctx: Context, where: Where) -> Generator[Connection]:
         if where.side == "read":
             connection.set_read_only(True)
             connection.set_isolation_level(IsolationLevel.REPEATABLE_READ)
+        set_json_dumps(exact_json, connection)
+        set_json_loads(partial(json.loads, parse_float=Decimal), connection)
         connection.execute(IN_UTC)
         yield connection
 
