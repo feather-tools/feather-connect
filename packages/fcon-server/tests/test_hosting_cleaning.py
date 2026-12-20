@@ -95,13 +95,23 @@ def test_cleaning_refuses_to_run_as_a_user_outside_the_pool(tmp_path: Path) -> N
     assert f"cleans only a pool user's own processes and folder ({POOL_PREFIX}N)" in finished.stderr
 
 
+def _a_pool_user(uid: int) -> str:
+    """The name the user database gives every uid in these tests: the pool's first user's."""
+    return f"{POOL_PREFIX}1" if uid >= 0 else ""
+
+
 def test_cleaning_as_a_pool_user_kills_its_leftovers_and_empties_its_folder(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     found: list[int] = []
-    monkeypatch.setattr(cleaning, "_user_name", lambda uid: f"{POOL_PREFIX}1" if uid == 20001 else "")
+
+    def none_left(uid: int) -> tuple[int, ...]:
+        found.append(uid)
+        return ()
+
+    monkeypatch.setattr(cleaning, "_user_name", _a_pool_user)
     monkeypatch.setattr(os, "getuid", lambda: 20001)
-    monkeypatch.setattr(cleaning, "leftover_processes", lambda uid: (found.append(uid), ())[1])
+    monkeypatch.setattr(cleaning, "leftover_processes", none_left)
     (tmp_path / "left.txt").write_text("x")
     assert cleaning.main([str(tmp_path)]) == 0
     assert found == [20001]
@@ -111,7 +121,10 @@ def test_cleaning_as_a_pool_user_kills_its_leftovers_and_empties_its_folder(
 def test_a_cleaning_that_fails_says_why(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(cleaning, "_user_name", lambda _uid: f"{POOL_PREFIX}1")
-    monkeypatch.setattr(cleaning, "leftover_processes", lambda _uid: ())  # never this test's own processes
+    def none_left(_uid: int) -> tuple[int, ...]:  # never this test's own processes
+        return ()
+
+    monkeypatch.setattr(cleaning, "_user_name", _a_pool_user)
+    monkeypatch.setattr(cleaning, "leftover_processes", none_left)
     assert cleaning.main([str(tmp_path / "missing")]) == 1
     assert "could not clean" in capsys.readouterr().err
