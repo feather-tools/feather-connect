@@ -6,7 +6,8 @@ without a live token, and a route that takes a body checks the caller's right be
 it. `ApiRoute` answers every refusal in the API's form. The gate opens
 `PREFIX` to this check; no session or cookie is read here. The publish route
 (package-registry, design decision 3) streams its body into the publish service, which runs in a
-worker thread, as every store call does, off the event loop.
+worker thread, as every store call does, off the event loop. The install route waits a bounded
+time for its outcome, in a worker thread too (package-install, design decision 5).
 """
 
 import asyncio
@@ -24,13 +25,16 @@ from starlette.requests import ClientDisconnect, Request
 from fcon_server.api import runs
 from fcon_server.api.access import api_caller, json_body
 from fcon_server.api.check import CheckFinding, ProjectToCheck, check_project
-from fcon_server.api.environment import LONGEST_REASON, Environment
+from fcon_server.api.environment import LONGEST_REASON, Environment, require_a_reason
 from fcon_server.api.errors import ApiError, ApiRoute, bad_request
 from fcon_server.api.status import Status, environment_status
 from fcon_server.catalog.definitions import CodeValueError, NotDefinitionsError, read_definitions
 from fcon_server.delivery import holds
 from fcon_server.registry.indexes import Fetching
+from fcon_server.registry.installing import InstallAsked, InstallShown, install, wait_for_install
 from fcon_server.registry.publishing import Published, Registry, Upload, publish
+from fcon_server.registry.removing import Removed, uninstall, withdraw
+from fcon_server.store.tables import PUBLISHED_VERSION
 from fcon_server.store.transaction import Store
 from fcon_server.users.rights import Action, Caller, require, require_hold_approver
 
@@ -39,6 +43,7 @@ logger = logging.getLogger("fcon.api")
 PREFIX = "/api/"  # what the gate opens to the API's own check (design decision 2)
 CONTROL = re.compile("[\x00-\x1f]")  # C0 controls: Postgres refuses NUL in a text, and none belongs in a name or reason
 LONGEST_FLOW_NAME = 300  # characters: a flow's full name asked for is never longer
+LONGEST_VERSION = 64  # characters: a package version's number is never longer (package-registry)
 CHECKSUM = re.compile("[0-9a-f]{64}")  # X-Fcon-Checksum: the package file's SHA-256
 
 type Calling = Annotated[Caller, Depends(api_caller)]
@@ -190,6 +195,63 @@ def _add_publishing(routes: APIRouter, environment: Environment) -> None:
         return await _publish(request, caller, environment, (package, version))
 
 
+def _install_asked(package: str, body: dict[str, object]) -> InstallAsked:
+    """The install the body asks for: a `version` (a text) or none, and `trial` (true or false); 422 otherwise."""
+    version, trial = body.get("version"), body.get("trial", False)
+    if version is not None and not _is_plain_text(version, LONGEST_VERSION):
+        raise bad_request(
+            f"version is not a version's number: at most {LONGEST_VERSION} characters, no control character",
+            "Give the version as fcon publish showed it, or none for the newest.",
+        )
+    if not isinstance(trial, bool):
+        raise bad_request("trial is not true or false", "Send trial as true to let a trial version be chosen.")
+    return InstallAsked(package, version if isinstance(version, str) else None, trial)
+
+
+def _add_installing(routes: APIRouter, environment: Environment) -> None:
+    """Adds the routes that install, withdraw and uninstall a version (package-install, design decision 5)."""
+
+    @routes.post("/packages/{package}/install")
+    def install_version(
+        request: Request,
+        caller: Calling,
+        package: str,
+        _: Annotated[None, Depends(_allowed(Action.INSTALL_VERSIONS))],
+        body: Body,
+    ) -> InstallShown:
+        """Installs the version the body names, or the newest; answers once it is done, or after a bounded wait."""
+        store = _store(request)
+        return wait_for_install(store, caller, install(store, caller, _install_asked(package, body)))
+
+    @routes.post("/packages/{package}/{version}/withdraw")
+    def withdraw_version(
+        request: Request,
+        caller: Calling,
+        package: str,
+        version: str,
+        _: Annotated[None, Depends(_allowed(Action.WITHDRAW_VERSIONS))],
+        body: Body,
+    ) -> Removed:
+        """Withdraws the version, with the body's reason, which a protected environment needs."""
+        with_reason = _with_reason(caller, body)
+        require_a_reason(_store(request), with_reason, environment, (PUBLISHED_VERSION, f"{package}/{version}"))
+        return withdraw(_store(request), with_reason, package, version)
+
+    @routes.post("/packages/{package}/{version}/uninstall")
+    def uninstall_version(
+        request: Request,
+        caller: Calling,
+        package: str,
+        version: str,
+        _: Annotated[None, Depends(_allowed(Action.UNINSTALL_VERSIONS))],
+        body: Body,
+    ) -> Removed:
+        """Uninstalls the version, with the body's reason, which a protected environment needs."""
+        with_reason = _with_reason(caller, body)
+        require_a_reason(_store(request), with_reason, environment, (PUBLISHED_VERSION, f"{package}/{version}"))
+        return uninstall(_store(request), with_reason, package, version)
+
+
 def router(environment: Environment) -> APIRouter:
     """The API's routes, for the server's `environment`."""
     routes = APIRouter(prefix="/api/v1", dependencies=[Depends(api_caller)], route_class=ApiRoute)
@@ -258,5 +320,6 @@ def router(environment: Environment) -> APIRouter:
         return {"findings": check_project(_store(request), caller, environment, _project(body))}
 
     _add_publishing(routes, environment)
+    _add_installing(routes, environment)
 
     return routes
