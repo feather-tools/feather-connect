@@ -122,6 +122,12 @@ a secret of the dataset source's connection (ADR 0043, still proposed until acce
 (6) `closed_through` closes the whole dataset, not one split value; (7) a request is at most
 1 MiB. The owner also agreed to an adversarial review of the receiver and the signature check.
 
+**Question 8, recommended and built, awaiting the owner** (posted on issue 58 by the adversarial
+review): two datasets on one connection can't share a webhook secret, since a body signed for one
+would be taken by the other. The SDK's catalog and the server's recording refuse it
+(`shared-webhook-secret`), across the tenant's packages; a version recorded already stays
+recorded already.
+
 ## Threats (security-baseline)
 
 | Threat | Answer |
@@ -131,8 +137,9 @@ a secret of the dataset source's connection (ADR 0043, still proposed until acce
 | Learning which datasets exist | one `401` for every refusal before a good signature (decision 4) |
 | Exhausting memory or the database | the 1 MiB cap before reading on; #37's limits per event; one short transaction |
 | Many requests | not handled here: Caddy in front, and a question for the owner (R10.6's rate limit) |
-| Replaying a captured request | harmless (decision 6) |
-| The secret leaking | sealed at rest; opened in the server only for the check; never logged, never in an answer; the log names the dataset and reason only |
+| Replaying a captured request | harmless (decision 6); not into another dataset, since no two share a secret (question 8); rotate the secret when a webhook moves to another dataset (runbook) |
+| A sender's own `Origin` header | `/hooks/` skips the gate's foreign-Origin check: it carries no cookie, its signature is its check |
+| The secret leaking | sealed at rest; opened in the server only for the check; never logged, never in an answer, never given to a host, even once its dataset is retired or the secret renamed; the log names the dataset and reason only |
 | A payload in the log | log lines carry counts, the dataset and the reason, never a key, payload or signature |
 
 Checklist: input checked at the edge (#37's rules, after the signature); no secret in logs,
