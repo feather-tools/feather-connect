@@ -45,6 +45,7 @@ def claim(
     settings: Settings,
     hosted: Sequence[tuple[str, str]] | None = None,
     kinds: Sequence[str] | None = None,
+    hosted_tenant: str | None = None,
 ) -> ClaimedTask | None:
     """Claims the next task any tenant has to do, or gives None when there is none.
 
@@ -54,12 +55,14 @@ def claim(
     pairs it `hosted`, so it claims read and deliver tasks only of those (engine-workers, design
     decision 5), and plan and seal tasks whatever it hosts (engine-tasks, decision 1), but for a
     hosted seal task, taken as a read task is (events-and-readiness, decision 3); and the `kinds`
-    it runs.
+    it runs. With `hosted_tenant`, the hosted versions are that tenant's only (package-switch,
+    decision 2).
     """
     params = {
         "packages": None if hosted is None else [package for package, _ in hosted],
         "versions": None if hosted is None else [version for _, version in hosted],
         "kinds": None if kinds is None else list(kinds),
+        "hosted_tenant": hosted_tenant,
         "claim_token": new_id(),
         "lease": settings.lease,
         "cap_per_flow": settings.cap_per_flow,

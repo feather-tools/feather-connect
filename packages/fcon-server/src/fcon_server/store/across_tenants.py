@@ -46,8 +46,10 @@ type AcrossTenants = Literal[
 # (engine-workers, decision 5); both null, any task. Plan and seal tasks run no package code, so
 # any worker takes them, one hosting nothing included (engine-tasks, decision 1); but a hosted
 # seal task, of a pushed slice, runs in its package's host, so it is taken as a read task is
-# (events-and-readiness, decision 3). It takes only the `kinds` it runs, null for every kind.
-# Params: claim_token, lease, cap_per_flow, now, engine, packages, versions, kinds.
+# (events-and-readiness, decision 3). It takes only the `kinds` it runs, null for every kind. With
+# `hosted_tenant`, its hosted versions are of that tenant only: two tenants may hold the same package
+# and number with other code (package-switch, decision 2).
+# Params: claim_token, lease, cap_per_flow, now, engine, packages, versions, hosted_tenant, kinds.
 _CLAIM = """
     WITH claimed_per_flow AS (
         SELECT tenant_id, flow_id, count(*) AS claimed
@@ -77,12 +79,15 @@ _CLAIM = """
             AND (
                 %(packages)s::text[] IS NULL
                 OR (task.kind IN ('plan', 'seal') AND NOT task.is_hosted)
-                OR EXISTS (
-                    SELECT FROM fcon.catalog_entry AS flow
-                    WHERE flow.tenant_id = task.tenant_id AND flow.id = task.flow_id
-                        AND (flow.package, task.package_version) IN (
-                            SELECT * FROM unnest(%(packages)s::text[], %(versions)s::text[])
-                        )
+                OR (
+                    (%(hosted_tenant)s::text IS NULL OR task.tenant_id = %(hosted_tenant)s::text)
+                    AND EXISTS (
+                        SELECT FROM fcon.catalog_entry AS flow
+                        WHERE flow.tenant_id = task.tenant_id AND flow.id = task.flow_id
+                            AND (flow.package, task.package_version) IN (
+                                SELECT * FROM unnest(%(packages)s::text[], %(versions)s::text[])
+                            )
+                    )
                 )
             )
             AND (

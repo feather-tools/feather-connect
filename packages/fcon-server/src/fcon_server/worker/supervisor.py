@@ -11,8 +11,11 @@ pushed slice, likewise, its events sealed by `event_seals.py`. Each kind is run 
 worker claims the kinds those name. Before a task, it claims an install of any tenant
 (`installs.py`; package-install), then a connection's test asked for on a page, for a version it
 hosts, and runs it on a thread of its own (`connection_tests.py`). At its start and every hour it
-cleans its cache of environments (`environment_cache.py`). Once stopped, it lets the tasks it is running end, stops its
-hosts, and marks its row stopped.
+cleans its cache of environments (`environment_cache.py`). A thread of its own refreshes the
+installed versions it hosts from the registry beside the folders it was given, and starts a
+switch's target (`versions.py`; package-switch); its heartbeat says what it hosts now. Its claim
+takes hosted tasks of its own tenant only. Once stopped, it lets the tasks it is running end,
+stops its hosts, and marks its row stopped.
 """
 
 import logging
@@ -42,6 +45,7 @@ from fcon_server.worker.pool import HostPool
 from fcon_server.worker.reads import RunningTask, package_of, run_read
 from fcon_server.worker.renewal import Renewal
 from fcon_server.worker.seals import run_seal
+from fcon_server.worker.versions import REFRESH_EVERY_S, RegistryHosting, registry_source
 
 log = logging.getLogger("fcon.worker")
 
@@ -77,17 +81,25 @@ class WorkerSettings:
     engine: Settings = field(default_factory=default_settings)
     encryption_key: EncryptionKey | None = field(default=None, repr=False)
     cache: Path = field(default_factory=default_cache)
+    refresh_every_s: float = REFRESH_EVERY_S
 
 
-def _beat_until(store: Store, context: Context, worker_id: UUID, stop: threading.Event, beat_every_s: float) -> None:
-    """Marks the worker as heard from every `beat_every_s` until `stop` is set: the heartbeat thread's work.
+def _beat_until(  # noqa: PLR0913  # the worker, when to stop, how often, and what it hosts now
+    store: Store,
+    context: Context,
+    worker_id: UUID,
+    stop: threading.Event,
+    beat_every_s: float,
+    hosts: HostPool,
+) -> None:
+    """Marks the worker as heard from, with what it hosts now, every `beat_every_s` until `stop` is set.
 
-    A beat that fails (the database out of reach) is logged and tried again at the next one, so a
-    worker that is running is not shown as gone once the database is back.
+    The heartbeat thread's work. A beat that fails (the database out of reach) is logged and tried
+    again at the next one, so a worker that is running is not shown as gone once the database is back.
     """
     while not stop.wait(beat_every_s):
         try:
-            beat(store, context, worker_id)
+            beat(store, context, worker_id, tuple(hosts.code_of))
         except StoreError as err:
             log.warning("worker %s: a heartbeat failed, tried again in %.0f s: %s", worker_id, beat_every_s, err)
 
@@ -203,22 +215,21 @@ def _claimed(
 ) -> ClaimedTask | None:
     """The next task the worker runs, claimed; None when there is none, or the database is out of reach.
 
-    Plan and seal tasks whatever the worker hosts, read and deliver tasks only of the versions it hosts: a
-    worker hosting no package still plans and seals (engine-tasks, decision 1).
+    Plan and seal tasks whatever the worker hosts, read and deliver tasks only of the versions it hosts,
+    of its own tenant: a worker hosting no package still plans and seals (engine-tasks, decision 1).
     """
     hosted = [(each.package, each.version) for each in code_of]
     try:
         with store.transaction(context) as tx:
-            return claim(tx, settings, hosted=hosted, kinds=CLAIMED_KINDS)
+            return claim(tx, settings, hosted=hosted, kinds=CLAIMED_KINDS, hosted_tenant=context.tenant_id)
     except StoreError as err:
         log.warning("a claim failed, tried again in %.1f s: %s", STOP_CHECK_S, err)
         return None
 
 
-def _next_work(
-    store: Store, context: Context, code_of: Mapping[Hosted, HostedCode], hosts: HostPool, settings: WorkerSettings
-) -> threading.Thread | None:
+def _next_work(store: Store, context: Context, hosts: HostPool, settings: WorkerSettings) -> threading.Thread | None:
     """The thread of the worker's next work, not started: an install, a connection's test, else a task; None when none."""
+    code_of = hosts.code_of  # the versions hosted now, as one claim reads them
     install = claim_install(store, context)
     if install is not None:
         return threading.Thread(
@@ -241,6 +252,14 @@ def _next_work(
     )
 
 
+def _host_versions_until(hosting: RegistryHosting, stop: threading.Event, refresh_every_s: float) -> None:
+    """Refreshes the registry's versions the worker hosts, at once and every `refresh_every_s`, until `stop` is set."""
+    while True:
+        hosting.refresh()
+        if stop.wait(refresh_every_s):
+            return
+
+
 def _clean_cache(store: Store, context: Context, cache: Path) -> None:
     """Removes the environments of the cache no one needs (`clean_cache`); a failure is logged and tried at the next."""
     try:
@@ -261,16 +280,24 @@ def run_worker(
     Once stopped, its row says so, and the list of workers leaves it out.
     """
     worker_id = start_worker(store, context, CODE_VERSION, tuple(each.hosted for each in code))
+    folders = {each.hosted: each for each in code}
+    hosts = HostPool(folders, settings.tasks_at_once)
     beating = threading.Event()  # set once the running tasks have ended: a stopping worker beats until then
     heartbeat = threading.Thread(
         target=_beat_until,
-        args=(store, context, worker_id, beating, settings.beat_every_s),
+        args=(store, context, worker_id, beating, settings.beat_every_s, hosts),
         name="fcon-heartbeat",
         daemon=True,
     )
     heartbeat.start()
-    code_of = {each.hosted: each for each in code}
-    hosts = HostPool(code_of, settings.tasks_at_once)
+    installer = Installer(settings.cache)
+    hosting = RegistryHosting(
+        registry_source(store, context, installer), context.tenant_id, hosts, folders, load=installer.load
+    )
+    versions = threading.Thread(
+        target=_host_versions_until, args=(hosting, stop, settings.refresh_every_s), name="fcon-versions"
+    )
+    versions.start()
     running: list[threading.Thread] = []
     cleaned_at: float | None = None
     while not stop.is_set():
@@ -279,7 +306,7 @@ def run_worker(
             cleaned_at = time.monotonic()
         running = [each for each in running if each.is_alive()]
         is_full = len(running) >= settings.tasks_at_once
-        work = None if is_full else _next_work(store, context, code_of, hosts, settings)
+        work = None if is_full else _next_work(store, context, hosts, settings)
         if work is None:
             stop.wait(STOP_CHECK_S)
             continue
@@ -287,6 +314,7 @@ def run_worker(
         running.append(work)
     for each in running:
         each.join()
+    versions.join()
     beating.set()
     hosts.stop_all()
     heartbeat.join()

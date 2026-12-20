@@ -47,17 +47,21 @@ def start_worker(store: Store, context: Context, code_version: str, hosted: tupl
     return UUID(str(key["id"]))
 
 
-# Only when it was last heard from moves: no new row version, no audit record (see above).
+# Only when it was last heard from, and what it hosts, move: no new row version, no audit record (see above).
 _BEAT = """
-    UPDATE fcon.worker SET last_heard_at = statement_timestamp()
+    UPDATE fcon.worker SET last_heard_at = statement_timestamp(), hosts = coalesce(%(hosts)s, hosts)
     WHERE tenant_id = %(tenant_id)s AND id = %(id)s
 """
 
 
-def beat(store: Store, context: Context, worker_id: UUID) -> None:
-    """Marks the worker as heard from now, by the database's clock, in a short transaction of its own."""
+def beat(store: Store, context: Context, worker_id: UUID, hosted: tuple[Hosted, ...] | None = None) -> None:
+    """Marks the worker as heard from now, by the database's clock, with the versions it `hosted` now when given.
+
+    In a short transaction of its own. A worker's hosted versions change as switches take effect
+    (package-switch, design decision 2).
+    """
     with store.transaction(context) as tx:
-        tx.execute(_BEAT, {"id": worker_id})
+        tx.execute(_BEAT, {"id": worker_id, "hosts": None if hosted is None else hosts_json(hosted)})
 
 
 _STOP = """
