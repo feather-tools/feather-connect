@@ -350,3 +350,14 @@ def test_a_webhook_secret_on_a_source_with_a_connection_is_written(crm: fc.Desti
     )
 
     assert item(written, "datasets", "shop-flows.orders")["change"]["secret"] == "shop_webhook"
+
+
+def test_two_datasets_sharing_a_connections_webhook_secret_are_refused(crm: fc.Destination):
+    events = fc.Events(secret=fc.Secret("shop_webhook"), signature="hmac-sha256")
+    orders = fc.Dataset("orders", PricesApi(), key="order_id", change=events)
+    refunds = fc.Dataset("refunds", PricesApi(), key="refund_id", change=events)
+
+    with pytest.raises(fc.FlowCodeError) as caught:
+        catalog(fc.Flow("orders-sync", orders, to=[crm]), datasets=[refunds])
+
+    assert caught.value.code == "shared-webhook-secret"
