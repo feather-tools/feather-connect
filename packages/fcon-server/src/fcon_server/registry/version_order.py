@@ -1,4 +1,4 @@
-"""Python's order of package versions, for an install that names none (package-install, design decision 6).
+"""Python's order of package versions: an install that names none, and going back (package-install, decision 6; package-switch, 5).
 
 PEP 440's public versions, as the package file's manifest is checked to have them
 (`fcon_sdk.package_file`): `[N!]N(.N)*[{a|b|rc}N][.postN][.devN]`. `packaging` is not a
@@ -50,3 +50,9 @@ def newest(versions: Iterable[str], *, trial: bool) -> str | None:
     keyed = [(key, version) for version in versions if (key := _key(version)) is not None]
     candidates = [(key, version) for key, version in keyed if trial or not is_trial(version)]
     return max(candidates)[1] if candidates else None
+
+
+def is_older(version: str, than: str) -> bool:
+    """Whether `version` comes before `than` by PEP 440; False when either is not a version Python accepts."""
+    mine, theirs = _key(version), _key(than)
+    return mine is not None and theirs is not None and mine < theirs

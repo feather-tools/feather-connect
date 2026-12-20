@@ -44,14 +44,24 @@ def test_a_route_needs_its_destinations_values():
 
 
 def test_a_sides_values_are_named_by_side():
-    source = {"connection": "erp", "side": "read", "settings_schema": {"properties": {"key": {}}, "required": ["key"]}}
+    source: dict[str, object] = {
+        "connection": "erp",
+        "side": "read",
+        "settings_schema": {"properties": {"key": {}}, "required": ["key"]},
+    }
 
     assert needed_values([("shop-flows.orders", {"source": source})]) == [Needed("erp", "read.key", is_secret=False)]
 
 
 def test_a_table_datasets_rows_each_need_their_sources_values():
-    row_source = {"connection": "store", "settings_schema": {"properties": {"key": {}}, "required": ["key"]}}
-    table = {"slices": {"field": "store", "rows": [{"name": "north", "source": row_source}]}, "source": None}
+    row_source: dict[str, object] = {
+        "connection": "store",
+        "settings_schema": {"properties": {"key": {}}, "required": ["key"]},
+    }
+    table: dict[str, object] = {
+        "slices": {"field": "store", "rows": [{"name": "north", "source": row_source}]},
+        "source": None,
+    }
 
     assert needed_values([("shop-flows.stock", table)]) == [Needed("store", "key", is_secret=False)]
 
