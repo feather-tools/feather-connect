@@ -30,6 +30,7 @@ from connections_kit import (
     till_shop,
 )
 
+from fcon_server.catalog.definitions import PackageDefinitions, read_definitions
 from fcon_server.catalog.recording import record
 from fcon_server.connections.changing import Target, clear_setting, set_secret, set_setting
 from fcon_server.connections.for_tasks import TaskValues, task_values
@@ -220,3 +221,27 @@ def test_a_task_of_a_packages_stream_is_handed_its_read_side(store: Store, till:
     invoices = next(each.body for each in till_shop().definitions if each.name == INVOICES)
 
     assert connection_values(store, till, invoices, KEY).secrets == {API_KEY: READ_KEY}
+
+
+def orders_signed_with(secret: str) -> PackageDefinitions:
+    """orders-flows 1.0: pushed orders on `ERP`, sent by a webhook signed with `secret`."""
+    source = {"class": "shop.Orders", "described": {}, "settings_schema": None, "connection": ERP}
+    change = {"kind": "events", "secret": secret, "signature": "hmac-sha256"}
+    dataset = {"name": "orders-flows.orders", "key": ["order_id"], "source": source, "change": change}
+    return read_definitions(
+        {"package": "orders-flows", "version": "1.0", "flows": [], "datasets": [dataset], "routes": []}
+    )
+
+
+def test_a_secret_that_is_also_a_webhooks_is_never_given_to_a_host(
+    store: Store, recorded: Context, caplog: pytest.LogCaptureFixture
+):
+    record(store, developer(recorded), orders_signed_with(API_KEY))
+    set_secret(store, operator(recorded), Target(ERP, API_KEY), SECRET_VALUE, key=KEY)
+
+    with caplog.at_level(logging.WARNING, logger="fcon.worker"):
+        values = task_values(store, recorded, ERP, ErpSettings.schema(), KEY)
+
+    [line] = [each.getMessage() for each in caplog.records if each.name == "fcon.worker"]
+    assert values.secrets == {}
+    assert all(word in line for word in (ERP, API_KEY, "webhook"))
