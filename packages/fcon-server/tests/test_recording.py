@@ -367,21 +367,29 @@ def test_the_catalog_is_empty_before_anything_is_recorded(store: Store, tenant: 
     assert names(store, tenant) == []
 
 
-def pushed_by_webhook(package: str, secret: str = "shop_webhook", version: str = "1.0") -> PackageDefinitions:  # noqa: S107  # a secret's name
-    """`package`'s orders, pushed by a webhook signed with `secret` of the connection shop-orders."""
+def pushed_by_webhook(
+    package: str,
+    secret: str = "shop_webhook",  # noqa: S107  # a secret's name, not its value
+    version: str = "1.0",
+    datasets: tuple[str, ...] = ("orders",),
+) -> PackageDefinitions:
+    """`package`'s `datasets`, each pushed by a webhook signed with `secret` of the connection shop-orders; none: none."""
     source: dict[str, object] = {
         "class": "shop.Orders",
         "described": {},
         "settings_schema": None,
         "connection": "shop-orders",
     }
-    dataset: dict[str, object] = {
-        "name": f"{package}.orders",
-        "key": ["order_id"],
-        "source": source,
-        "change": {"kind": "events", "secret": secret, "signature": "hmac-sha256"},
-    }
-    return read_definitions({"package": package, "version": version, "flows": [], "datasets": [dataset], "routes": []})
+    items: list[dict[str, object]] = [
+        {
+            "name": f"{package}.{name}",
+            "key": ["order_id"],
+            "source": source,
+            "change": {"kind": "events", "secret": secret, "signature": "hmac-sha256"},
+        }
+        for name in datasets
+    ]
+    return read_definitions({"package": package, "version": version, "flows": [], "datasets": items, "routes": []})
 
 
 def test_a_webhook_secret_another_packages_dataset_has_on_the_connection_is_refused(store: Store, tenant: Context):
@@ -403,3 +411,13 @@ def test_a_packages_own_next_version_keeps_its_webhook_secret(store: Store, tena
     record(store, developer(tenant), pushed_by_webhook("shop-flows"))
 
     assert not record(store, developer(tenant), pushed_by_webhook("shop-flows", version="2.0")).already
+
+
+def test_a_version_recorded_already_is_recorded_already_though_its_secret_is_another_packages_since(
+    store: Store, tenant: Context
+):
+    record(store, developer(tenant), pushed_by_webhook("shop-flows"))
+    record(store, developer(tenant), pushed_by_webhook("shop-flows", version="2.0", datasets=()))  # lets it go
+    record(store, developer(tenant), pushed_by_webhook("refund-flows"))  # and another package takes it
+
+    assert record(store, developer(tenant), pushed_by_webhook("shop-flows")).already

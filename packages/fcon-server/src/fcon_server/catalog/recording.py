@@ -319,13 +319,13 @@ def _record(tx: Transaction, definitions: PackageDefinitions) -> Recorded:
     package, version = definitions.package, definitions.version
     counts = Counter(each.kind for each in definitions.definitions)
     tx.execute(_LOCK, {"package": package})
-    _refuse_shared_webhooks(tx, definitions)
     values = {"package": package, "version": version, "checksum": definitions.checksum}
     key = tx.insert_if_absent(PACKAGE_VERSION, values)
     if key is None:
         if recorded_checksum(tx, package, version) != definitions.checksum:
             raise ChangedDefinitionsError(package, version)
         return Recorded(package, version, already=True, counts=dict(counts))
+    _refuse_shared_webhooks(tx, definitions)  # only a version written now: one recorded already changes nothing
     recording = _Recording(tx, definitions, cast(UUID, key["id"]))
     for definition in definitions.definitions:
         recording.declare(definition)
