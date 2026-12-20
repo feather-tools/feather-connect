@@ -27,8 +27,8 @@
 - [x] 3.5 The sources: `table` and `query`, cursor and full reads, a named cursor in a read-only transaction, blocks of `block_size`, values as Feather Connect keeps them (design 5)
 - [x] 3.6 The change table: its SQL, written with each block, pruned past 30 days; `find`; `reverse` (design 7; ADR 0042)
 - [x] 3.7 The writers: upsert by key with savepoints per row, deletes apply, skip and soft, replace a slice, append safe to repeat (design 3, 4)
-- [ ] 3.8 The self-check: `check` signs each side in; each operation's `check_write` writes a probe row to the change table and rolls back
-- [ ] 3.9 Logs: a failed read or block names the connection, the table and Postgres's message, never a value or a password
+- [x] 3.8 The self-check: `check` signs each side in; each operation's `check_write` writes a probe row to the change table and rolls back
+- [x] 3.9 Logs: a failed read or block names the connection, the table and Postgres's message, never a value or a password
 - [ ] 3.10 Docs: the package's README (what it supports, its limits, support level, the change table's SQL and size, the read and write users' rights, the trademark notice), `docs/architecture.md` (an outside database), `docs/runbook.md` (the missing change table, a refused right, a TLS refusal), `docs/requirements.md` § 7 (R13.3, R13.14), ADR 0042 accepted
 
 ## 4. Completion

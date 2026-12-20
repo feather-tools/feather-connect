@@ -34,16 +34,22 @@ _REFUSED_SIGN_IN = ("authentication failed", "does not exist", "no pg_hba.conf e
 
 @dataclass(frozen=True)
 class Where:
-    """What a call works on, for its reasons and its log line: the side, its settings, the table (None for a query) and key."""
+    """What a call works on, for its reasons and its log line: the side, its settings, the table (None for a query) and key.
+
+    `about` names what a call works on that is neither a table nor a query, such as a check's.
+    """
 
     side: Side | None
     settings: PostgresSettings
     table: str | None
     key: str | None = None
+    about: str | None = None
 
     @property
     def subject(self) -> str:
-        """What the call works on, as a reason names it: "the table orders" or "the query"."""
+        """What the call works on, as a reason names it: "the table orders", "the query", or what `about` says."""
+        if self.about is not None:
+            return self.about
         return "the query" if self.table is None else f"the table {self.table}"
 
     @property
