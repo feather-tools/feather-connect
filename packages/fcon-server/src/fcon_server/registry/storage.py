@@ -239,6 +239,21 @@ def remove_file(tx: Transaction, sha256: str) -> bool:
     return True
 
 
+def empty_file(tx: Transaction, sha256: str) -> bool:
+    """Removes a file's bytes but keeps its row, emptied and incomplete, for the rows that name it; whether it did.
+
+    For a withdrawn version's file and a library no kept version uses (package-install, design
+    decision 7): their rows stay, so the file's row they name stays too. Nothing reads an
+    incomplete file, and a publish that needs it again stores it again.
+    """
+    found = tx.fetch_one(_File, _LOCKED_FILE, {"sha256": sha256})
+    if found is None or not found.is_complete:
+        return False
+    tx.execute(_REMOVE_CHUNKS, {"sha256": sha256})
+    tx.update(STORED_FILE, {"sha256": sha256}, {"size": 0, "is_complete": False}, found.row_version)
+    return True
+
+
 def reserve_file(tx: Transaction, sha256: str) -> None:
     """Adds the file's row, incomplete and empty, unless the tenant has one: for a row that names it before it is written."""
     tx.insert_if_absent(STORED_FILE, {"sha256": sha256, "size": 0, "is_complete": False})

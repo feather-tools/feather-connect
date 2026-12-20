@@ -135,6 +135,11 @@ PACKAGE_INDEX = Table("fcon.package_index", key=("tenant_id", "id"), changes=Tru
 REGISTRY_LIMIT = Table("fcon.registry_limit", key=("tenant_id",), changes=True)
 # A publish that passed the rate check, counted by the rate (review round 1).
 PUBLISH_ATTEMPT = Table("fcon.publish_attempt", key=("tenant_id", "id"), changes=False)
+# An install of a version, claimed by a worker (package-install, design decision 2). A claim token is
+# never shown; nor is the load check's answer, up to 1 MB, which the catalog it records holds.
+INSTALL_REQUEST = Table(
+    "fcon.install_request", key=("tenant_id", "id"), changes=True, secret=frozenset({"claim_token", "answer"})
+)
 REGISTRY = (
     STORED_FILE,
     STORED_FILE_CHUNK,
@@ -145,6 +150,7 @@ REGISTRY = (
     PACKAGE_INDEX,
     REGISTRY_LIMIT,
     PUBLISH_ATTEMPT,
+    INSTALL_REQUEST,
 )
 
 # The tables whose rows the engine adds as its own work, without an audit record (ADR 0030): its

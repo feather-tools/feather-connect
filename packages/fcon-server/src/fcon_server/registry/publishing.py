@@ -179,8 +179,13 @@ _VERSION_ROW = """
     SELECT id, checksum, state, row_version FROM fcon.published_version
     WHERE tenant_id = %(tenant_id)s AND package_id = %(package_id)s AND version = %(version)s FOR UPDATE
 """
+# A library is kept when its row is there and its file is whole: a library no kept version used
+# has had its bytes removed (package-install, design decision 7), and is stored again.
 _LIBRARY_KEPT = """
-    SELECT true AS found FROM fcon.package_library WHERE tenant_id = %(tenant_id)s AND sha256 = %(sha256)s
+    SELECT true AS found FROM fcon.package_library AS library
+    JOIN fcon.stored_file AS file ON file.tenant_id = library.tenant_id AND file.sha256 = library.sha256
+    WHERE library.tenant_id = %(tenant_id)s AND file.tenant_id = %(tenant_id)s AND library.sha256 = %(sha256)s
+        AND file.is_complete
 """
 
 
