@@ -13,6 +13,7 @@ from uuid import UUID
 
 from fcon_server.api.environment import Environment, require_a_reason
 from fcon_server.engine.operators import retry_task
+from fcon_server.registry.retries import task_version, version_to_run
 from fcon_server.store.errors import NotFoundError
 from fcon_server.store.tables import TASK
 from fcon_server.store.transaction import Store, Transaction
@@ -142,15 +143,30 @@ def task(store: Store, caller: Caller, task_id: UUID) -> ShownTask:
         return _shown(tx, task_id)
 
 
-def retry(store: Store, caller: Caller, environment: Environment, task_id: UUID, row_version: int) -> ShownTask:
+def retry(  # noqa: PLR0913  # who, where, which task at which version, and where it runs
+    store: Store,
+    caller: Caller,
+    environment: Environment,
+    task_id: UUID,
+    row_version: int,
+    *,
+    on_switched_on_version: bool = False,
+) -> ShownTask:
     """Requeues the failed task `task_id` at `row_version` for an operator, and gives it as it is now.
 
-    Raises `NeedsAReasonError` in a protected environment when the caller's context gives no
-    reason (audited), `NotFoundError`, `ChangedBySomeoneElseError` when the task is no longer at
-    `row_version`, and the engine's `StateMoveError` for a task a retry cannot requeue.
+    A task of a version the registry no longer installs runs on the package's switched-on version
+    when `on_switched_on_version`, its audit record showing the move (package-switch, design
+    decision 6). Raises `NeedsAReasonError` in a protected environment when the caller's context
+    gives no reason (audited), `NotFoundError`, `ChangedBySomeoneElseError` when the task is no
+    longer at `row_version`, the engine's `StateMoveError` for a task a retry cannot requeue, and
+    `NotInstalledError` for a task of a version no longer installed, unless asked to move it.
     """
     require(store, caller, Action.RETRY_TASKS)
     require_a_reason(store, caller, environment, (TASK, str(task_id)))
     with store.transaction(caller.context) as tx:
+        found = task_version(tx, task_id)
+        moved_to = None if found is None else version_to_run(found, on_switched_on_version=on_switched_on_version)
         retry_task(tx, task_id, row_version)
+        if moved_to is not None:
+            tx.update(TASK, {"id": task_id}, {"package_version": moved_to}, row_version + 1)
         return _shown(tx, task_id)
