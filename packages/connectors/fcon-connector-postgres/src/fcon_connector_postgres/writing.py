@@ -207,14 +207,15 @@ class SliceReplacer(TableWriter):
             self._remove_slice(writing)
 
     def _remove_slice(self, writing: Writing) -> None:
-        """Removes the slice's rows, recording each as it was."""
+        """Removes the slice's rows, recording each as it was, by its key as text as `_key_of` spells a change's."""
         conditions, params = self._slice(writing.block)
-        statement = sql.SQL("DELETE FROM {} AS r WHERE {} RETURNING r.{}::text, to_jsonb(r)").format(
+        statement = sql.SQL("DELETE FROM {} AS r WHERE {} RETURNING r.{}, to_jsonb(r)").format(
             identifier(self.table), sql.SQL(" AND ").join(conditions), sql.Identifier(self.key)
         )
-        for key, before in writing.connection.execute(statement, params).fetchall():
-            ref = change_table.removed_ref(writing.block, cast(str, key))
-            recorded = Recorded(ref, self.table, {self.key: cast(str, key)}, "removed", cast(Row, before))
+        for value, before in writing.connection.execute(statement, params).fetchall():
+            key = str(value)
+            ref = change_table.removed_ref(writing.block, key)
+            recorded = Recorded(ref, self.table, {self.key: key}, "removed", cast(Row, before))
             change_table.record(writing, recorded)
 
     def _slice(self, block: ChangeBlock) -> tuple[list[sql.Composable], list[object]]:

@@ -4,7 +4,7 @@ Spec: postgres-connector, "A delivery written to Postgres can be reversed for 30
 table `order_copy` is keyed by `order_id`; `order_log` is appended to.
 """
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import psycopg
@@ -151,6 +151,30 @@ def test_a_row_a_slice_removed_and_a_later_block_wrote_again_is_put_back(shop: S
         replacer.reverse(context(shop.settings()), each)
 
     assert _orders(shop) == [(1001, Decimal(10)), (1003, Decimal(30)), (2001, Decimal(40))]
+
+
+def test_a_row_keyed_by_a_time_a_slice_removed_and_a_later_block_wrote_again_is_put_back(
+    shop: Shop, context: MakeContext
+):
+    _ready(
+        shop,
+        "CREATE TABLE taking (taken_at timestamptz PRIMARY KEY, total numeric, store text)",
+        "INSERT INTO taking VALUES ('2026-12-19 10:00+00', 10, 'north'), ('2026-12-19 11:00+00', 40, 'south')",
+    )
+    replacer = SliceReplacer("replace_slice", table=shop.table("taking"), key="taken_at")
+    taken_at = datetime(2026, 12, 19, 10, 0, tzinfo=UTC)
+    again = upsert({"taken_at": taken_at, "total": 11, "store": "north"}, key="taken_at", block_no=1)
+    first, second = block(kind="complete", partition=NORTH), block(again, block_no=1, kind="complete", partition=NORTH)
+    for each in (first, second):
+        replacer.write(context(shop.settings()), each)
+
+    for each in (first, second):
+        replacer.reverse(context(shop.settings()), each)
+
+    assert [(row["taken_at"], row["total"]) for row in shop.rows("SELECT * FROM taking ORDER BY taken_at")] == [
+        (taken_at, Decimal(10)),
+        (taken_at + timedelta(hours=1), Decimal(40)),
+    ]
 
 
 def test_a_block_is_pruned_whole_so_its_reverse_fails_rather_than_undoing_part_of_it(
