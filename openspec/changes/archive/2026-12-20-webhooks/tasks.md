@@ -22,6 +22,6 @@
 
 ## 4. Reconcile
 
-- [ ] 4.1 The end-of-change checks (ruff, pyright, vulture, deptry per package, pytest 100%), the acceptance features changed (`-i`)
+- [x] 4.1 The end-of-change checks (ruff, pyright, vulture, deptry per package, pytest 100%), the acceptance features changed (`-i`)
 - [x] 4.2 Docs: `docs/architecture.md` (the receiver), `docs/runbook.md` ("webhooks refused"), `docs/requirements.md` § 7 (R3.2, R3.19, R5.2, R10.6, R13.3)
-- [ ] 4.3 The events-and-readiness Purpose loses "Until the hub receives webhooks itself, a developer sends events from the command line" when the specs are synced
+- [x] 4.3 The events-and-readiness Purpose loses "Until the hub receives webhooks itself, a developer sends events from the command line" when the specs are synced

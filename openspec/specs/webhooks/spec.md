@@ -1,4 +1,4 @@
-# Webhooks
+# webhooks Specification
 
 ## Purpose
 A *webhook* is a system telling the hub about a change as it happens, such as a shop saying that
