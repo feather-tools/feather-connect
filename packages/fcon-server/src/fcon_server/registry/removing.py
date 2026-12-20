@@ -5,11 +5,12 @@ skips it and it can't be installed; a withdrawn version that is installed stays 
 a switched-on one). When it is not installed, its file's bytes go, its row staying (`empty_file`),
 and so do the bytes of each library wheel no version with a file links, unless a publish is under
 way in the tenant, which might be about to link one. `uninstall` takes an installed version out of
-use when no unfinished task of it is queued, claimed or waiting: workers then remove its
+use when it is not switched on and no unfinished task of it is queued, claimed or waiting: workers then remove its
 environments (`fcon_server.worker.environment_cache`); its catalog, runs, data and audit stay,
 and so does its file, so it can be installed again, unless it is withdrawn, whose file then goes.
 Both are audited with the caller's reason, which the API asks for where the environment needs
-one; a refusal is audited too. One `fcon.registry` line each.
+one; a refusal is audited too. Either cancels a switch to the version in progress (package-switch,
+#64 round 1). One `fcon.registry` line each.
 """
 
 import logging
@@ -20,6 +21,7 @@ from uuid import UUID
 from fcon_server.registry.install_refusals import Action as VersionAction
 from fcon_server.registry.install_refusals import VersionActionRefusedError
 from fcon_server.registry.storage import empty_file
+from fcon_server.registry.switching import cancel_switch_to, is_switched_on
 from fcon_server.store.tables import PUBLISHED_VERSION
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Action, Caller, require
@@ -34,7 +36,8 @@ class Removed:
     """What withdrawing or uninstalling did: the version, its checksum, whether its file's bytes went.
 
     `already` when the version was withdrawn before this asked; `libraries_removed`, how many
-    library wheels no kept version uses had their bytes removed with it.
+    library wheels no kept version uses had their bytes removed with it; `switched_on` when a
+    withdrawn version stays the package's switched-on version (package-switch).
     """
 
     package: str
@@ -43,6 +46,7 @@ class Removed:
     file_removed: bool
     already: bool = False
     libraries_removed: int = 0
+    switched_on: bool = False
 
 
 @dataclass(frozen=True)
@@ -50,6 +54,7 @@ class _Version:
     """A version's row, locked, with its package's name."""
 
     id: UUID
+    package_id: UUID
     package: str
     version: str
     checksum: str
@@ -73,7 +78,7 @@ class _Sha256:
 
 
 _LOCKED_VERSION = """
-    SELECT version.id, package.name AS package, version.version, version.checksum, version.state,
+    SELECT version.id, version.package_id, package.name AS package, version.version, version.checksum, version.state,
         version.installed_at, version.row_version
     FROM fcon.published_version AS version
     JOIN fcon.package AS package ON package.tenant_id = version.tenant_id AND package.id = version.package_id
@@ -172,12 +177,16 @@ def _changed(store: Store, caller: Caller, action: VersionAction, address: tuple
 
 
 def _withdrawn(tx: Transaction, row: _Version) -> Removed:
-    """Marks the version withdrawn; removes its bytes when it is not installed."""
+    """Marks the version withdrawn, cancelling a switch to it; removes its bytes when it is not installed."""
+    switched_on = is_switched_on(tx, row.package_id, row.id)
     if row.state == WITHDRAWN:
-        return Removed(row.package, row.version, row.checksum, file_removed=False, already=True)
+        return Removed(
+            row.package, row.version, row.checksum, file_removed=False, already=True, switched_on=switched_on
+        )
     tx.update(PUBLISHED_VERSION, {"id": row.id}, {"state": WITHDRAWN}, row.row_version)
+    cancel_switch_to(tx, row.package_id, row.id)
     file_removed, libraries = (False, 0) if row.installed_at is not None else _remove_bytes(tx, row)
-    return Removed(row.package, row.version, row.checksum, file_removed, libraries_removed=libraries)
+    return Removed(row.package, row.version, row.checksum, file_removed, False, libraries, switched_on)
 
 
 def _uninstalled(tx: Transaction, row: _Version) -> Removed:
@@ -187,6 +196,14 @@ def _uninstalled(tx: Transaction, row: _Version) -> Removed:
         raise VersionActionRefusedError(
             "uninstall", "not-installed", f"{named} is not installed", "There is nothing to uninstall."
         )
+    if is_switched_on(tx, row.package_id, row.id):
+        raise VersionActionRefusedError(
+            "uninstall",
+            "switched-on",
+            f"{named} is switched on",
+            f"Switch {row.package} to another version first: fcon switch {row.package} <version>.",
+        )
+    cancel_switch_to(tx, row.package_id, row.id)
     unfinished = tx.fetch_one(_Count, _UNFINISHED_TASKS, {"package": row.package, "version": row.version})
     if unfinished is not None and unfinished.count:
         raise VersionActionRefusedError(

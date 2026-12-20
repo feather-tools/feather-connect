@@ -60,6 +60,9 @@ class Action(StrEnum):
     INSTALL_VERSIONS = "install package versions"
     WITHDRAW_VERSIONS = "withdraw package versions"
     UNINSTALL_VERSIONS = "uninstall package versions"
+    # Switching a package's version, and seeing each package's (package-switch, design decision 7).
+    SWITCH_VERSIONS = "switch package versions"
+    SEE_PACKAGES = "see packages"
 
 
 RIGHTS = {
@@ -82,6 +85,8 @@ RIGHTS = {
     Action.INSTALL_VERSIONS: Role.OPERATOR,
     Action.WITHDRAW_VERSIONS: Role.OPERATOR,
     Action.UNINSTALL_VERSIONS: Role.OPERATOR,
+    Action.SWITCH_VERSIONS: Role.OPERATOR,
+    Action.SEE_PACKAGES: Role.VIEWER,
 }
 
 

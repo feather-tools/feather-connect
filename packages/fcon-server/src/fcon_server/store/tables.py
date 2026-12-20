@@ -140,6 +140,8 @@ PUBLISH_ATTEMPT = Table("fcon.publish_attempt", key=("tenant_id", "id"), changes
 INSTALL_REQUEST = Table(
     "fcon.install_request", key=("tenant_id", "id"), changes=True, secret=frozenset({"claim_token", "answer"})
 )
+# A package's switched-on version and its switch in progress (package-switch, design decision 1).
+PACKAGE_STATE = Table("fcon.package_state", key=("tenant_id", "id"), changes=True)
 REGISTRY = (
     STORED_FILE,
     STORED_FILE_CHUNK,
@@ -151,6 +153,7 @@ REGISTRY = (
     REGISTRY_LIMIT,
     PUBLISH_ATTEMPT,
     INSTALL_REQUEST,
+    PACKAGE_STATE,
 )
 
 # The tables whose rows the engine adds as its own work, without an audit record (ADR 0030): its
