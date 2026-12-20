@@ -336,6 +336,16 @@ def test_tasks_at_once_that_are_not_a_whole_number_from_1_are_a_settings_mistake
     assert raised.value.problem == problems.worker_tasks_not_a_number(text)
 
 
+def test_a_workers_cache_is_the_users_own_when_unset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    assert load_worker_settings({}, tmp_path).cache == tmp_path / ".cache" / "fcon" / "environments"
+
+
+def test_a_workers_cache_is_read_from_fcon_worker_cache(tmp_path: Path):
+    assert load_worker_settings({"FCON_WORKER_CACHE": "/var/cache/fcon"}, tmp_path).cache == Path("/var/cache/fcon")
+
+
 def test_a_workers_read_time_limit_is_an_hour_when_unset(tmp_path: Path):
     assert load_worker_settings({}, tmp_path).read_time_limit_s == 3600
 
