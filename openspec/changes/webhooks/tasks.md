@@ -14,10 +14,10 @@
 
 ## 3. What no scenario drives — each arrives with the inner test that needs it
 
-- [ ] 3.1 SDK: `Events` refuses an unknown scheme (`unknown-signature`); the catalog refuses a webhook secret on a source with no connection (`webhook-without-connection`); `Block(closed_through=...)` takes an aware datetime only
-- [ ] 3.2 The migration: `fcon.dataset_closure`, and its table description in the store
-- [ ] 3.3 The receiver's edge cases unit-tested: `Content-Length` over the cap, a chunked body over it, a signature without `sha256=`, a body that is not JSON after a good signature, an unopenable secret
-- [ ] 3.4 `fcon data push` reads through `fcon_server.events.envelope`, its answers unchanged
+- [x] 3.1 SDK: `Events` refuses an unknown scheme (`unknown-signature`); the catalog refuses a webhook secret on a source with no connection (`webhook-without-connection`); `Block(closed_through=...)` takes an aware datetime only
+- [x] 3.2 The migration: `fcon.dataset_closure`, and its table description in the store
+- [x] 3.3 The receiver's edge cases unit-tested: `Content-Length` over the cap, a chunked body over it, a signature without `sha256=`, a body that is not JSON after a good signature, an unopenable secret
+- [x] 3.4 `fcon data push` reads through `fcon_server.events.envelope`, its answers unchanged
 
 ## 4. Reconcile
 
