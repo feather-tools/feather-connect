@@ -426,12 +426,16 @@ def step_reads_one_shop(context, shop, day, other):
 
 
 def _read_from_closing_shop(context, day, closed_through):
-    """The orders now read by a worker from a shop that says it is closed through that time, then the day read."""
-    _project(context).declare(orders_kind=ep.CLOSING)
+    """The day's orders named by events and fetched from a shop that says it is closed through that time."""
+    _project(context).declare_closing_shop()
     _project(context).record_declared()
-    _project(context).shop_holds_day(ORDERS_OF_A_DAY, SHOP, day)
+    at = rd.day_start(day) + timedelta(hours=9)
+    _project(context).shop_holds_day(ORDERS_OF_A_DAY, SHOP, at)
     _project(context).shop_closes_through(closed_through)
-    _ok(_engine(context).run_succeeded(_engine(context).queue_run(dp.ORDERS_FLOW)))
+    events = [ec.trigger_event(order_id, time=at) for order_id in ORDERS_OF_A_DAY]
+    _push(context, *events)
+    for event in events:  # fetched and sealed: the shop's word is kept
+        _ok(context.event_commands.event_done_within(event["id"], WITHIN_A_ROUTE_S))
 
 
 @when("the user reads the orders of {day:Day} from a shop that says the day is closed")

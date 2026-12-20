@@ -16,10 +16,11 @@ The orders come one of seven ways, as the scenario says:
   signature="hmac-sha256")`), which the operator sets;
 - pushed as full events by a shop whose system can list every order
   (`list_all()`), its flow on a schedule, so the hub compares them in full;
-- read by a worker by their change time from a shop that says the day is closed
-  (`fc.Block(closed_through=...)`), through the time in `closed-through.txt`.
-  Its look-back is longer than the time since any day the scenarios name, so a
-  read alone never counts a past day as read through: only the shop's word does.
+- pushed as trigger events, fetched from a shop whose system says the day is
+  closed (`fc.Block(closed_through=...)` on each block its `fetch` gives),
+  through the time in `closed-through.txt`. The reports that wait for these
+  orders get a quiet time of an hour, so the events alone never count a day as
+  read through in a scenario: only the shop's word does.
 
 The shop system is a JSON file in the scenario's folder (the warehouse's
 folder), `shop-system.json`, by order number; the marker `shop-down` makes it
@@ -53,8 +54,8 @@ WEBHOOK_SECRET = "shop_webhook"
 WEBHOOK_SIGNATURE = "hmac-sha256"
 # The listed orders' schedule: daily at 03:00, so it never fires in a scenario; the scenario queues the run itself.
 LISTED_SCHEDULE = "0 3 * * *"
-# The closing shop's look-back: longer than the time since any day a scenario names (October 2026).
-CLOSING_LOOK_BACK_HOURS = 400 * 24
+# The quiet time of a report waiting for the closing shop's orders: longer than any scenario waits.
+CLOSING_QUIET_S = 3600
 
 # The other datasets and routes, by their names in the package.
 ORDER_LINES = "order-lines"
@@ -146,18 +147,14 @@ def _closed_through():
     return datetime.fromisoformat(path.read_text(encoding="utf-8").strip())
 
 
-class ClosingShop(MemorySource):
-    """The shop system's orders, read by their change time; its last block says through when the shop is closed."""
+class ClosingShop(ShopSystem):
+    """The shop's system, fetching orders as ShopSystem does; each block says through when the shop is closed."""
 
-    def read(self, ctx, pos, partition=None):
-        """The orders changed at or after the position; the last block carries the shop's closed-through time."""
-        self.put(*_shop_records().values())
+    def fetch(self, ctx, keys):
+        """The current order of each key, or Deleted(key), with the shop's closed-through time."""
         closed = _closed_through()
-        for block in super().read(ctx, pos, partition):
-            if block.last and closed is not None:
-                block = fc.Block(block.records, cursor=block.cursor, deletes=block.deletes, last=True,
-                                 closed_through=closed)
-            yield block
+        for block in super().fetch(ctx, keys):
+            yield fc.Block(block.records, deletes=block.deletes, last=block.last, closed_through=closed)
 
 
 class ChangedOrders(MemorySource):
@@ -183,11 +180,7 @@ _ORDERS_BY_KIND = {
     ),
     # allow_empty: the one order of its slice the shop no longer lists empties that slice.
     LISTED: 'orders = fc.Dataset("%(orders)s", source=ListingShop(), key="order_id", change=fc.Events(), allow_empty=True)',
-    CLOSING: (
-        'orders = fc.Dataset("%(orders)s", source=ClosingShop(key="order_id", cursor="%(change_field)s"),'
-        ' key="order_id", partition=[fc.ByValue("shop"), fc.ByDay("ordered_at")],'
-        ' change=fc.Cursor("%(change_field)s", overlap=timedelta(hours=%(closing_look_back_hours)d)))'
-    ),
+    CLOSING: 'orders = fc.Dataset("%(orders)s", source=ClosingShop(), key="order_id", change=fc.Events())',
 }
 
 _ORDERS_FLOW = '\norders_flow = fc.Flow("%(orders_flow)s", orders, to=[%(routes)s]%(schedule)s)\n'
@@ -278,7 +271,6 @@ class EventsProject(dp.DeliveryProject):
             "products_flow": PRODUCTS_FLOW, "products_route": PRODUCTS_ROUTE, "products_done": PRODUCTS_DONE,
             "slow_blocks": SLOW_PRODUCT_BLOCKS, "webhook_connection": WEBHOOK_CONNECTION,
             "webhook_secret": WEBHOOK_SECRET, "webhook_signature": WEBHOOK_SIGNATURE, "closed_through": CLOSED_THROUGH,
-            "closing_look_back_hours": CLOSING_LOOK_BACK_HOURS,
             "schedule": ', schedule="%s"' % LISTED_SCHEDULE if self.orders_kind == LISTED else "",
         }  # fmt: skip
 
@@ -365,11 +357,16 @@ class EventsProject(dp.DeliveryProject):
         self._shop_path().write_text(json.dumps(records), encoding="utf-8")
         self.world.screen.note("the shop's system no longer has order %s" % order_id)
 
-    def shop_holds_day(self, order_ids, shop, day):
-        """The shop's system holds those orders of the shop, ordered and changed on that day at 09:00 UTC."""
-        at = "%sT09:00:00+00:00" % day.isoformat()
+    def declare_closing_shop(self):
+        """The orders fetched from a shop that closes the day; every report waiting gets CLOSING_QUIET_S."""
+        self.declare(orders_kind=CLOSING)
+        for report in self.reports.values():
+            report.quiet_s = CLOSING_QUIET_S
+
+    def shop_holds_day(self, order_ids, shop, at):
+        """The shop's system holds those orders of the shop, ordered at `at` (an aware datetime)."""
         for order_id in order_ids:
-            self.shop_holds(order_id, shop=shop, ordered_at=at, **{CHANGE_FIELD: at})
+            self.shop_holds(order_id, shop=shop, ordered_at=at.isoformat())
 
     def shop_closes_through(self, moment):
         """The closing shop says from now on that no more orders will come with a time before `moment`."""
