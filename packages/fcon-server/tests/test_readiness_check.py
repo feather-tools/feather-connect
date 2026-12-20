@@ -976,6 +976,59 @@ def test_a_seal_committing_while_the_facts_are_read_never_fires_a_period_its_rou
     assert shop.period(DAY + timedelta(hours=9)).state == "waiting"
 
 
+class ClosedAfterTheDeliveries:
+    """A transaction whose read of the open deliveries is followed by a seal committing elsewhere.
+
+    The seal closes the dataset through `closed_through` and makes its deliveries waiting, in one
+    commit, as a seal of a read saying the source closed does.
+    """
+
+    def __init__(self, tx: Transaction, database_url: str, dataset_id: UUID, closed_through: datetime) -> None:
+        self._tx = tx
+        self._database_url = database_url
+        self._row = {"tenant_id": tx.tenant_id, "dataset_id": dataset_id, "closed_through": closed_through}
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._tx, name)
+
+    def fetch_all(self, row: type[Any], query: Any, params: Any = None) -> list[Any]:
+        found = self._tx.fetch_all(row, query, params)
+        if query == readiness_facts._OPEN_DELIVERIES:  # pyright: ignore[reportPrivateUsage]
+            with psycopg.connect(self._database_url) as connection:
+                connection.execute(
+                    "INSERT INTO fcon.dataset_closure (tenant_id, dataset_id, closed_through, created_at, created_by,"
+                    " updated_at, updated_by, row_version) VALUES (%(tenant_id)s, %(dataset_id)s, %(closed_through)s,"
+                    " now(), 'system:test', now(), 'system:test', 1)",
+                    self._row,
+                )
+                connection.execute("UPDATE fcon.delivery SET state = 'waiting' WHERE tenant_id = %(tenant_id)s",
+                                   self._row)  # fmt: skip
+        return found
+
+
+def test_a_closure_committing_while_the_facts_are_read_never_fires_a_period_its_route_has_not_caught_up(
+    shop: Shop, check: Callable[[], None], database_url: str, monkeypatch: pytest.MonkeyPatch
+):
+    by_stamp = {"key": "order_id", "change": {"kind": "cursor"}, "settings": {"readiness-interval": "0s"}}
+    shop.record({"datasets": waiting_for(shop.name("orders"), route=shop.name("warehouse"))}, {"orders": by_stamp})
+    shop.switch_on()
+    shop.clock.at = DAY + timedelta(hours=20)
+    shop.read("orders", an_order(1001), scheme=Scheme())  # a delivery to the route, applied below
+    with shop.store.transaction(shop.tenant) as tx:
+        tx.execute("UPDATE fcon.delivery SET state = 'applied' WHERE tenant_id = %(tenant_id)s")
+    dataset_id = shop.ids["orders"]
+
+    def read_while_closed(tx: Transaction, flow: WaitingFlow, now: datetime) -> FlowFacts:
+        closing = ClosedAfterTheDeliveries(tx, database_url, dataset_id, DAY + timedelta(days=1))
+        return read_facts(cast(Transaction, closing), flow, now)
+
+    monkeypatch.setattr(readiness, "read_facts", read_while_closed)
+
+    check()
+
+    assert shop.period().state == "waiting"
+
+
 # -- what a check leaves alone ----------------------------------------------------------------------------
 
 

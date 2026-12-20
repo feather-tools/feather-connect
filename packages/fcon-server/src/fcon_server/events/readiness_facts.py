@@ -496,8 +496,9 @@ def read_facts(tx: Transaction, flow: WaitingFlow, now: datetime) -> FlowFacts:
     found_routes = {each.name: each for each in tx.fetch_all(_Route, _ROUTES, {"names": routes})}
     split = flow.split or ""
     by_period = {"length": flow.length, "time_zone": flow.time_zone, "split": split, "ids": ids}
-    # In this order: a seal moves a slice's last read, or an event to done, and makes the route's
-    # delivery in one commit, so the deliveries are read after what says data is in (review D16).
+    # In this order: a seal moves a slice's last read, or an event to done, or the dataset's closure,
+    # and makes the route's delivery in one commit, so the deliveries are read after what says data
+    # is in (review D16).
     by_id = {each.id: each for each in datasets.values()}
     # a row taken out of its table is read no more, so never waited for (#37 review C10)
     slices = [
@@ -512,6 +513,7 @@ def read_facts(tx: Transaction, flow: WaitingFlow, now: datetime) -> FlowFacts:
     last_events = {
         each.dataset_id: each.last_stored_at for each in tx.fetch_all(_LastEvent, _LAST_EVENTS, {"ids": ids})
     }
+    closures = {each.dataset_id: each.closed_through for each in tx.fetch_all(_Closure, _CLOSURES, {"ids": ids})}
     route_ids = [each.id for each in found_routes.values()]
     open_deliveries = {
         (each.route_id, each.partition_id) for each in tx.fetch_all(_Open, _OPEN_DELIVERIES, {"routes": route_ids})
@@ -534,7 +536,7 @@ def read_facts(tx: Transaction, flow: WaitingFlow, now: datetime) -> FlowFacts:
         events=events,
         last_events=last_events,
         unread_rows=unread_rows,
-        closures={each.dataset_id: each.closed_through for each in tx.fetch_all(_Closure, _CLOSURES, {"ids": ids})},
+        closures=closures,
     )
     starts = sorted({start for start, _ in facts.periods_to_check()})
     rows = tx.fetch_all(PeriodRow, _PERIODS, {"flow_id": flow.flow_id, "starts": starts})
