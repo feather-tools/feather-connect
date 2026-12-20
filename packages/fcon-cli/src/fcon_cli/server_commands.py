@@ -1,4 +1,4 @@
-"""The server commands `fcon status`, `runs`, `retry`, `holds`, `publish`, `install`, `withdraw` and `uninstall` (server-commands, 4 to 6).
+"""The server commands `fcon status`, `runs`, `retry`, `holds`, `publish`, `install`, `withdraw`, `uninstall`, `switch` and `packages`.
 
 Each reaches the server `--env` names (`fcon_cli.environments`) through its API
 (`fcon_cli.api_client`), and answers as the project commands do: a report, as text or `--json`
@@ -7,7 +7,8 @@ or token, a server out of reach, a token refused, not allowed, no reason in a pr
 environment, an answer not of the API's shape). The rules are the server's; this module asks and prints.
 `fcon publish` (package-registry, design decision 3) is in `fcon_cli.publishing`; `fcon install`,
 `withdraw` and `uninstall`, and `fcon publish --install` (package-install, design decision 5), in
-`fcon_cli.installing`. ADR 0032.
+`fcon_cli.installing`; `fcon switch` and `fcon packages` (package-switch, design decision 7) in
+`fcon_cli.switching`. Server-commands, design decisions 4 to 6; ADR 0032.
 """
 
 import argparse
@@ -25,9 +26,10 @@ from fcon_cli.environments import Environment, environment
 from fcon_cli.installing import install, install_after_publish, uninstall, withdraw
 from fcon_cli.project.findings import Report, UsedWronglyError
 from fcon_cli.publishing import publish
+from fcon_cli.switching import packages, switch
 from fcon_cli.table import print_table
 
-COMMANDS = ("status", "runs", "retry", "holds", "publish", "install", "withdraw", "uninstall")
+COMMANDS = ("status", "runs", "retry", "holds", "publish", "install", "withdraw", "uninstall", "switch", "packages")
 JSON_HELP = "answer with one JSON object (docs/server-commands.md)"
 ENV_HELP = "the environment's name: its address and token are FCON_ENV_<NAME>_URL and _TOKEN, or in fcon.local.toml"
 MOST_RUNS = 100
@@ -53,6 +55,15 @@ def _add_package_parsers(commands: Any) -> None:
         removing.add_argument("package", help="the package's name, such as shop-flows")
         removing.add_argument("version", help="its version, such as 1.3")
         removing.add_argument("--reason", help="why, for the audit log (needed in a protected environment)")
+    switching = commands.add_parser(
+        "switch", help="switch a package to an installed version, or cancel or restart its switch (an operator's token)"
+    )
+    switching.add_argument("package", help="the package's name, such as shop-flows")
+    switching.add_argument("version", nargs="?", help="the installed version to switch to, such as 1.3")
+    switching.add_argument("--cancel", action="store_true", help="cancel the switch in progress or failed")
+    switching.add_argument("--restart", action="store_true", help="start a failed switch again")
+    switching.add_argument("--reason", help="why, for the audit log (needed in a protected environment)")
+    commands.add_parser("packages", help="each package's switched-on version and checksum, and its switch")
 
 
 def add_parsers(commands: Any) -> None:
@@ -64,6 +75,11 @@ def add_parsers(commands: Any) -> None:
     retry = commands.add_parser("retry", help="queue a failed task to run again (an operator's token)")
     retry.add_argument("task", type=UUID, help="the task's id, as fcon runs shows it")
     retry.add_argument("--reason", help="why, for the audit log (needed in a protected environment)")
+    retry.add_argument(
+        "--on-switched-on-version",
+        action="store_true",
+        help="run a task of a version no longer installed on the package's switched-on version",
+    )
     holds = commands.add_parser("holds", help="list the holds, or approve or reject one (an approver's token)")
     holds.add_argument("decision", nargs="?", choices=("approve", "reject"), help="approve or reject the hold")
     holds.add_argument("hold", nargs="?", type=UUID, help="the hold's id, as fcon holds shows it")
@@ -127,13 +143,20 @@ def runs(env: Environment, report: Report, flow: str | None, limit: int) -> None
             report.lines.append(f"  failed {task['kind']} task {task['id']}: fcon retry {task['id']} --env {env.name}")
 
 
-def retry(env: Environment, report: Report, task_id: UUID, reason: str | None) -> None:
-    """`fcon retry`: reads the task's row version, then asks to requeue it at that version, with the reason."""
+def retry(env: Environment, report: Report, task_id: UUID, reason: str | None, *, on_switched_on: bool = False) -> None:
+    """`fcon retry`: reads the task's row version, then asks to requeue it at that version, with the reason.
+
+    With `on_switched_on`, a task of a version no longer installed runs on the package's switched-on version.
+    """
     path = f"/api/v1/tasks/{quote(str(task_id))}"
     row_version = call(env, "GET", path).get("row_version")
-    task = call(env, "POST", f"{path}/retry", {"row_version": row_version, "reason": reason})
+    body: dict[str, object] = {"row_version": row_version, "reason": reason}
+    if on_switched_on:
+        body["on_switched_on_version"] = True
+    task = call(env, "POST", f"{path}/retry", body)
     report.data = {"task": task}
-    report.closing = f"the {task.get('kind')} task {task.get('id')} is queued to run again."
+    where = ", on the switched-on version" if on_switched_on else ""
+    report.closing = f"the {task.get('kind')} task {task.get('id')} is queued to run again{where}."
 
 
 def holds(env: Environment, report: Report, decision: str | None, hold: UUID | None, reason: str | None) -> None:
@@ -158,6 +181,23 @@ def holds(env: Environment, report: Report, decision: str | None, hold: UUID | N
     report.closing = f"the hold {hold} is {decided.get('state')}."
 
 
+def _run_package_command(args: argparse.Namespace, env: Environment, report: Report) -> None:
+    """Runs `install`, `withdraw`, `uninstall`, `switch` or `packages` against `env`, into `report`."""
+    match args.command:
+        case "install":
+            install(env, report, args.package, args.version, trial=args.trial)
+        case "withdraw":
+            withdraw(env, report, args.package, args.version, args.reason)
+        case "uninstall":
+            uninstall(env, report, args.package, args.version, args.reason)
+        case "switch":
+            switch(
+                env, report, args.package, args.version, cancel=args.cancel, restart=args.restart, reason=args.reason
+            )
+        case _:
+            packages(env, report)
+
+
 def _run(args: argparse.Namespace, env: Environment, report: Report, cwd: Path) -> None:
     """Runs the server command `args` names against `env`, into `report`."""
     match args.command:
@@ -171,14 +211,10 @@ def _run(args: argparse.Namespace, env: Environment, report: Report, cwd: Path) 
             package, version = publish(env, report, cwd / args.file, str(args.file))
             if args.install:
                 install_after_publish(env, report, package, version)
-        case "install":
-            install(env, report, args.package, args.version, trial=args.trial)
-        case "withdraw":
-            withdraw(env, report, args.package, args.version, args.reason)
-        case "uninstall":
-            uninstall(env, report, args.package, args.version, args.reason)
+        case "retry":
+            retry(env, report, args.task, args.reason, on_switched_on=args.on_switched_on_version)
         case _:
-            retry(env, report, args.task, args.reason)
+            _run_package_command(args, env, report)
 
 
 def run_command(args: argparse.Namespace, *, cwd: Path, environ: Mapping[str, str], out: TextIO) -> int:

@@ -6,7 +6,7 @@ or the newest (`--trial` lets a trial version be chosen), waits while the server
 outcome, and says: installed, with its checksum and publisher (and that it was chosen when none
 was named), already installed, waiting for a worker, or still installing; a refused version is a
 finding with the server's check, problem and fix, exit code 2. `withdraw` and `uninstall` send
-the reason. `install_after_publish` is `fcon publish --install`'s second step: a token that may
+the reason; withdrawing the switched-on version says it stays on (package-switch). `install_after_publish` is `fcon publish --install`'s second step: a token that may
 only publish is told that installing needs an operator, and the command still ends well, since
 the publish it was given worked. The rules are the server's.
 """
@@ -79,7 +79,12 @@ def withdraw(env: Environment, report: Report, package: str, version: str, reaso
     answer = call(env, "POST", _path(package, version, "withdraw"), {"reason": reason})
     report.data = answer
     named = f"{answer['package']} {answer['version']}"
-    if answer["already"]:
+    if answer.get("switched_on"):
+        report.lines.append(
+            f"withdrew {named}: it stays switched on, running a withdrawn version; switch {answer['package']} to"
+            f" another version: fcon switch {answer['package']} <version> --env {env.name}"
+        )
+    elif answer["already"]:
         report.lines.append(f"{named} is already withdrawn")
     elif answer["file_removed"]:
         libraries = int(cast(int, answer["libraries_removed"]))

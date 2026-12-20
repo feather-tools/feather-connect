@@ -79,8 +79,10 @@ def test_switch_posts_the_version_and_reason_and_says_the_old_version_serves(
     assert (code, output.splitlines()) == (
         0,
         [
-            "switching shop-flows from 1.2 to 1.3: 1.2 serves until a worker has started 1.3;"
-            " fcon packages --env staging shows it"
+            (
+                "switching shop-flows from 1.2 to 1.3: 1.2 serves until a worker has started 1.3;"
+                " fcon packages --env staging shows it"
+            )
         ],
     )
 
@@ -187,8 +189,10 @@ def test_withdrawing_the_switched_on_version_says_it_stays_on(fcon: Fcon, monkey
     output = fcon("withdraw", "shop-flows", "1.2", "--env", "staging")[1]
 
     assert output.splitlines() == [
-        "withdrew shop-flows 1.2: it stays switched on, running a withdrawn version;"
-        " switch shop-flows to another version: fcon switch shop-flows <version> --env staging"
+        (
+            "withdrew shop-flows 1.2: it stays switched on, running a withdrawn version;"
+            " switch shop-flows to another version: fcon switch shop-flows <version> --env staging"
+        )
     ]
 
 
