@@ -8,16 +8,20 @@ tasks run no package code, so any worker claims them and runs them here, against
 version the worker hosts, runs in a host of its version taken from the worker's pool (`pool.py`),
 its read written by `reads.py`, its delivery sent by `deliveries.py`; a hosted seal task, of a
 pushed slice, likewise, its events sealed by `event_seals.py`. Each kind is run by its entry in `_SUPERVISED` or `_HOSTED`, and the
-worker claims the kinds those name. Before a task, it claims a connection's test asked for on a
-page, for a version it hosts, and runs it on a thread of its own (`connection_tests.py`). Once stopped, it lets the tasks it is running end, stops its
+worker claims the kinds those name. Before a task, it claims an install of any tenant
+(`installs.py`; package-install), then a connection's test asked for on a page, for a version it
+hosts, and runs it on a thread of its own (`connection_tests.py`). At its start and every hour it
+cleans its cache of environments (`environment_cache.py`). Once stopped, it lets the tasks it is running end, stops its
 hosts, and marks its row stopped.
 """
 
 import logging
 import threading
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from importlib.metadata import version
+from pathlib import Path
 from uuid import UUID
 
 from fcon_server.connections.sealing import EncryptionKey
@@ -28,9 +32,11 @@ from fcon_server.store.errors import StoreError
 from fcon_server.store.transaction import Store
 from fcon_server.worker.connection_tests import claim_test, run_test_request
 from fcon_server.worker.deliveries import run_deliver
+from fcon_server.worker.environment_cache import CLEAN_EVERY_S, clean_cache, default_cache, registry_kept
 from fcon_server.worker.event_seals import run_event_seal
 from fcon_server.worker.heartbeats import Hosted, beat, start_worker, stop_worker
 from fcon_server.worker.hosts import Host, HostedCode, stopped_past
+from fcon_server.worker.installs import Installer, claim_install, run_install
 from fcon_server.worker.plans import run_plan
 from fcon_server.worker.pool import HostPool
 from fcon_server.worker.reads import RunningTask, package_of, run_read
@@ -58,7 +64,8 @@ class WorkerSettings:
     """How a worker runs: tasks at once, each kind's time limit, its heartbeat's period, the engine's numbers (leases, tries).
 
     `encryption_key` (FCON_ENCRYPTION_KEY) opens the secrets its read and deliver tasks' connections
-    hold; without it they are left out (connection-secrets decision 7).
+    hold; without it they are left out (connection-secrets decision 7). `cache` (FCON_WORKER_CACHE)
+    holds the environments of the versions it installs (package-install, decision 8).
     """
 
     tasks_at_once: int = TASKS_AT_ONCE
@@ -69,6 +76,7 @@ class WorkerSettings:
     beat_every_s: float = BEAT_EVERY_S
     engine: Settings = field(default_factory=default_settings)
     encryption_key: EncryptionKey | None = field(default=None, repr=False)
+    cache: Path = field(default_factory=default_cache)
 
 
 def _beat_until(store: Store, context: Context, worker_id: UUID, stop: threading.Event, beat_every_s: float) -> None:
@@ -210,7 +218,14 @@ def _claimed(
 def _next_work(
     store: Store, context: Context, code_of: Mapping[Hosted, HostedCode], hosts: HostPool, settings: WorkerSettings
 ) -> threading.Thread | None:
-    """The thread of the worker's next work, not started: a connection's test, else a task; None when there is none."""
+    """The thread of the worker's next work, not started: an install, a connection's test, else a task; None when none."""
+    install = claim_install(store, context)
+    if install is not None:
+        return threading.Thread(
+            target=run_install,
+            args=(store, context, install, Installer(settings.cache)),
+            name=f"fcon-install-{install.id}",
+        )
     test = claim_test(store, context, tuple(code_of))
     if test is not None:
         return threading.Thread(
@@ -224,6 +239,14 @@ def _next_work(
     return threading.Thread(
         target=_run_task, args=(store, context, claimed, hosts, settings), name=f"fcon-task-{claimed.id}"
     )
+
+
+def _clean_cache(store: Store, context: Context, cache: Path) -> None:
+    """Removes the environments of the cache no one needs (`clean_cache`); a failure is logged and tried at the next."""
+    try:
+        clean_cache(cache, registry_kept(store, context), store.clock.now())
+    except (StoreError, OSError) as err:
+        log.warning("the environments' cache was not cleaned, tried again in an hour: %s", err)
 
 
 def run_worker(
@@ -249,7 +272,11 @@ def run_worker(
     code_of = {each.hosted: each for each in code}
     hosts = HostPool(code_of, settings.tasks_at_once)
     running: list[threading.Thread] = []
+    cleaned_at: float | None = None
     while not stop.is_set():
+        if cleaned_at is None or time.monotonic() - cleaned_at >= CLEAN_EVERY_S:
+            _clean_cache(store, context, settings.cache)
+            cleaned_at = time.monotonic()
         running = [each for each in running if each.is_alive()]
         is_full = len(running) >= settings.tasks_at_once
         work = None if is_full else _next_work(store, context, code_of, hosts, settings)
