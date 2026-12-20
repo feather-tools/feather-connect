@@ -18,7 +18,7 @@ A route new to its dataset (a new entry, one whose definition names another data
 in the code) starts from the dataset's current state, in the same transaction
 (`fcon_server.delivery.starting`, ADR 0034).
 
-For `fcon catalog record` now, and the install path later.
+For `fcon catalog record`, and an install's finish (package-install, design decision 3).
 """
 
 import logging
@@ -247,8 +247,12 @@ def recorded_checksum(tx: Transaction, package: str, version: str) -> str | None
     return None if recorded is None else recorded.checksum
 
 
-def _record(tx: Transaction, definitions: PackageDefinitions) -> Recorded:
-    """Records the package version in `tx`, holding the package's lock."""
+def record_definitions(tx: Transaction, definitions: PackageDefinitions) -> Recorded:
+    """Records the package version in `tx`, holding the package's lock; for `record`, and an install's finish.
+
+    Raises `ChangedDefinitionsError`, `KindChangedError` or `RenameAcrossKindsError`, after which
+    the caller's transaction must not commit.
+    """
     package, version = definitions.package, definitions.version
     counts = Counter(each.kind for each in definitions.definitions)
     tx.execute(_LOCK, {"package": package})
@@ -280,7 +284,7 @@ def record(store: Store, caller: Caller, definitions: PackageDefinitions) -> Rec
     """
     require(store, caller, Action.RECORD_CATALOG)
     with store.transaction(caller.context) as tx:
-        recorded = _record(tx, definitions)
+        recorded = record_definitions(tx, definitions)
     if recorded.already:
         logger.info("%s %s is recorded already", recorded.package, recorded.version)
         return recorded
