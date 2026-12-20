@@ -7,6 +7,7 @@ from decimal import Decimal
 import pytest
 
 from fcon_connector_postgres.values import kept, position_of, resumed_at
+from fcon_sdk.changes import Fail
 
 AT_TEN = datetime(2026, 12, 20, 10, 0, tzinfo=UTC)
 
@@ -58,3 +59,12 @@ def test_a_read_without_a_look_back_resumes_at_its_position(overlap: timedelta |
 
 def test_a_position_that_is_not_a_time_resumes_as_it_is():
     assert resumed_at(42, timedelta(minutes=10)) == 42
+
+
+def test_a_look_back_from_a_text_position_fails_saying_it_needs_a_time_cursor():
+    with pytest.raises(Fail) as failed:
+        resumed_at("b-17", timedelta(minutes=10))
+
+    assert failed.value.reason == (
+        "the look-back (overlap=) needs a cursor column of dates or times: the read's position is not one"
+    )

@@ -3,7 +3,8 @@
 `kept` gives a value read from Postgres as Feather Connect keeps it: text, numbers, `Decimal`,
 booleans, dates, times with a date, JSON objects and lists pass as they are; anything else (a
 UUID, an interval, bytes) as its text. A cursor read's position is its last cursor value as JSON
-(`position_of`), a time as ISO 8601 text, read back with the look-back taken off (`resumed_at`).
+(`position_of`), a time as ISO 8601 text, read back with the look-back taken off (`resumed_at`):
+a look-back needs a position that is a date or time.
 Pure rules: the reading module calls them; they never connect.
 """
 
@@ -13,7 +14,10 @@ from typing import cast
 
 from psycopg.types.json import Jsonb
 
+from fcon_sdk.changes import Fail
 from fcon_sdk.values import Position
+
+NOT_A_TIME = "the look-back (overlap=) needs a cursor column of dates or times: the read's position is not one"
 
 _KEPT = (str, int, float, Decimal, bool, date, dict, type(None))  # a datetime is a date too
 
@@ -39,10 +43,16 @@ def position_of(value: object) -> Position:
 
 
 def resumed_at(position: Position, overlap: timedelta | None) -> object:
-    """Where a cursor read starts: the position, less the look-back when the position is a time."""
+    """Where a cursor read starts: the position, less the look-back when the position is a time.
+
+    Raises `Fail` for a look-back from a text position that is not a date or time.
+    """
     if not overlap or not isinstance(position, str):
         return position
-    return datetime.fromisoformat(position) - overlap
+    try:
+        return datetime.fromisoformat(position) - overlap
+    except ValueError:
+        raise Fail(NOT_A_TIME) from None
 
 
 def written(value: object) -> object:
