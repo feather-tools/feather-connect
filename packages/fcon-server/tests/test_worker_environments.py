@@ -59,7 +59,14 @@ class Registry:
 
 
 FLOW_WHEEL = a_wheel({"shop_flows/__init__.py": "NAME = 'shop'\n", "shop_flows-1.3.dist-info/METADATA": "x"})
-DATES_WHEEL = a_wheel({"tidy_dates/__init__.py": "DAY = 1\n", "tidy_dates-2.1.data/purelib/tidy_more.py": "M = 2\n"})
+DATES_WHEEL = a_wheel(
+    {
+        "tidy_dates/": "",
+        "tidy_dates/__init__.py": "DAY = 1\n",
+        "tidy_dates-2.1.data/purelib/tidy_more.py": "M = 2\n",
+        "tidy_dates-2.1.data/scripts/tidy": "#!/bin/sh\n",
+    }
+)
 DATES = Library("tidy-dates", "2.1", DATES_WHEEL)
 
 
@@ -67,7 +74,7 @@ def version_files(registry: Registry, tmp_path: Path, libraries: tuple[Library, 
     """shop-flows 1.3's package file and its libraries, kept in `registry`."""
     file = a_package_file(tmp_path / "built", libraries=libraries, flow_code=FLOW_WHEEL)
     registry.keep(file.path.read_bytes())
-    wheels = []
+    wheels: list[LibraryWheel] = []
     for library in libraries:
         registry.keep(library.data)
         wheels.append(LibraryWheel(library.name, library.version, library.wheel.filename, library.wheel.sha256))
@@ -145,6 +152,7 @@ def test_the_package_and_its_libraries_are_unpacked_into_the_versions_folder(tmp
     assert (site / "shop_flows" / "__init__.py").read_text() == "NAME = 'shop'\n"
     assert (site / "tidy_dates" / "__init__.py").exists()
     assert (site / "tidy_more.py").exists()
+    assert not (site / "tidy").exists()
     assert sorted(path.name for path in (tmp_path / "cache").iterdir()) == [files.checksum]
 
 
@@ -237,3 +245,40 @@ def test_a_wheel_past_the_folders_file_count_is_refused(tmp_path: Path, monkeypa
     files = version_files(registry, tmp_path)
 
     assert "more than 2 files" in refused(tmp_path / "cache", files, registry).problem
+
+
+def test_a_package_file_whose_manifest_names_no_wheel_in_it_is_refused(tmp_path: Path):
+    registry = Registry()
+    file = a_package_file(tmp_path / "built", flow_code=FLOW_WHEEL)
+    data = io.BytesIO()
+    with zipfile.ZipFile(file.path) as source, zipfile.ZipFile(data, "w") as copy:
+        for member in source.infolist():
+            if member.filename.endswith(".whl"):
+                continue
+            copy.writestr(member, source.read(member))
+    files = VersionFiles("shop-flows", "1.3", registry.keep(data.getvalue()), ())
+
+    assert refused(tmp_path / "cache", files, registry).problem == (
+        "the package file of shop-flows 1.3 holds no wheel that can be read"
+    )
+
+
+def test_a_package_file_with_no_manifest_is_refused(tmp_path: Path):
+    registry = Registry()
+    files = VersionFiles("shop-flows", "1.3", registry.keep(a_wheel({"other.txt": "x"})), ())
+
+    assert refused(tmp_path / "cache", files, registry).problem.startswith("the package file of shop-flows 1.3: ")
+
+
+def test_a_rename_that_fails_for_another_reason_fails_the_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    registry = Registry()
+    files = version_files(registry, tmp_path)
+
+    def failing(self: Path, target: Path) -> Path:
+        raise PermissionError(target)
+
+    monkeypatch.setattr(Path, "rename", failing)
+
+    with pytest.raises(PermissionError):
+        build_environment(tmp_path / "cache", files, registry, X86)
+    assert list((tmp_path / "cache").iterdir()) == []
