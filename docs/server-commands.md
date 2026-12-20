@@ -140,7 +140,11 @@ fcon registry limits [--file-mb 500] [--quota-gb 10] [--publishes-per-hour 20]
 - An index is the address of its simple API (PEP 691, or PEP 503), over https (http only to this
   machine), with no username, password, query or fragment in it. The indexes are asked in the
   order they were added. With none listed, PyPI's, `https://pypi.org/simple/`, is asked; once
-  one is listed, only the listed ones are: list PyPI's too to keep it.
+  one is listed, only the listed ones are: list PyPI's too to keep it. An index may be on a
+  private network (a company's index); a file it sends the server to on another host must be on
+  the public internet, unless the server reaches the outside through a proxy (`HTTPS_PROXY`),
+  which then decides where it may go. Only Python project names are asked for, and only pages
+  under the index's own address.
 - `--password` asks for the index's password on a terminal (twice), else reads one line of
   stdin. It is sealed with `FCON_ENCRYPTION_KEY` (set it as the server has it) and never shown
   again: `list` says only `set` or `not set`. To change a username or password, remove the
