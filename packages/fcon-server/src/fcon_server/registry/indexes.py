@@ -143,6 +143,12 @@ def resolve_host(host: str) -> tuple[str, ...]:
     return tuple(str(info[4][0]) for info in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM))
 
 
+def through_a_proxy(url: str) -> bool:
+    """Whether `url` is reached through the proxy the environment names (`HTTPS_PROXY` and the like)."""
+    host = urlsplit(url).hostname or ""
+    return urlsplit(url).scheme in urllib.request.getproxies() and not urllib.request.proxy_bypass(host)
+
+
 @dataclass(frozen=True)
 class Fetching:
     """How indexes are asked: the opener, the timeout of each call, the cap on a library's page, and the resolver."""
@@ -151,6 +157,7 @@ class Fetching:
     timeout_s: float = TIMEOUT_S
     most_page_bytes: int = MOST_PAGE_BYTES
     resolve: Resolver = resolve_host
+    proxied: Callable[[str], bool] = through_a_proxy
 
 
 @dataclass(frozen=True)
@@ -188,14 +195,19 @@ def is_public_address(address: str) -> bool:
 
 
 def _check_public(url: str, index: PackageIndex, fetching: Fetching) -> None:
-    """Refuses `url` when its host resolves to an address off the public internet, unless the index is on loopback.
+    """Refuses `url` when its host resolves to an address off the public internet, unless it is the index's own.
 
+    The index's own host is the one an administrator listed, so it may be on a private network (a
+    company's index), and an index on this machine is a test's; any other host a page sends the
+    server to must be public. Behind a proxy no
+    host is resolved here: the proxy reaches it, and the operator's proxy decides where it may go.
     Raises `IndexUnreachableError`, naming the index, for such a host, and `OSError` for one that
     does not resolve, which the caller reports as it reports the index out of reach.
     """
-    if urlsplit(index.url).hostname in _LOOPBACK:
-        return
     host = urlsplit(url).hostname or ""
+    index_host = urlsplit(index.url).hostname
+    if host == index_host or index_host in _LOOPBACK or fetching.proxied(url):
+        return
     addresses = tuple(fetching.resolve(host))
     if not addresses or not all(is_public_address(each) for each in addresses):
         raise IndexUnreachableError(index.url, f"{host} is on a private or reserved network")

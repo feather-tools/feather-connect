@@ -301,6 +301,13 @@ class Canned:
         pass
 
 
+@pytest.fixture(autouse=True)
+def no_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No proxy from the machine running the tests: whether a host is resolved here is each test's choice."""
+    for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+
+
 INDEX = "https://index.example.com/simple/"
 FILE = "https://files.example.com/tidy.whl"
 
@@ -383,19 +390,23 @@ def test_a_file_an_index_gives_on_a_private_network_is_never_fetched(address: st
     assert asked == [INDEX + "tidy-dates/"]
 
 
-def test_a_host_with_one_private_address_among_public_ones_is_refused():
+def test_a_file_host_with_one_private_address_among_public_ones_is_refused():
     fetching = Fetching(canned_opener([]), resolve=lambda host: (PUBLIC, "10.0.0.5"))
+    found = find_wheel([PackageIndex(INDEX)], "tidy-dates", LOCKED, fetching)
 
     with pytest.raises(IndexUnreachableError, match="private or reserved network"):
-        find_wheel([PackageIndex(INDEX)], "tidy-dates", LOCKED, fetching)
+        b"".join(download(found, fetching))
 
 
-def test_a_host_that_does_not_resolve_is_unreachable():
+def test_a_file_host_that_does_not_resolve_is_unreachable():
     def nowhere(host: str) -> tuple[str, ...]:
         raise OSError("no such host")
 
+    fetching = Fetching(canned_opener([]), resolve=nowhere)
+    found = find_wheel([PackageIndex(INDEX)], "tidy-dates", LOCKED, fetching)
+
     with pytest.raises(IndexUnreachableError, match="no such host"):
-        find_wheel([PackageIndex(INDEX)], "tidy-dates", LOCKED, Fetching(canned_opener([]), resolve=nowhere))
+        b"".join(download(found, fetching))
 
 
 def test_an_index_on_this_machine_may_give_files_on_this_machine(team_index: Index, other_index: Index):
@@ -418,6 +429,9 @@ def test_a_host_is_resolved_to_its_addresses():
     assert "127.0.0.1" in resolve_host("127.0.0.1")
 
 
-def test_a_host_that_resolves_to_no_address_is_refused():
+def test_a_file_host_that_resolves_to_no_address_is_refused():
+    fetching = Fetching(canned_opener([]), resolve=lambda host: ())
+    found = find_wheel([PackageIndex(INDEX)], "tidy-dates", LOCKED, fetching)
+
     with pytest.raises(IndexUnreachableError, match="private or reserved network"):
-        find_wheel([PackageIndex(INDEX)], "tidy-dates", LOCKED, Fetching(canned_opener([]), resolve=lambda host: ()))
+        b"".join(download(found, fetching))
