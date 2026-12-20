@@ -141,3 +141,11 @@ def test_the_limits_go_to_the_host_as_arguments_and_back() -> None:
 
 def test_the_capabilities_a_worker_keeps_are_named_by_the_kernels_numbers() -> None:
     assert (CAP_CHOWN, CAP_SETGID, CAP_SETUID, CAP_SETPCAP) == (0, 6, 7, 8)
+
+
+@LINUX_ONLY
+def test_a_call_the_kernel_refuses_raises_its_error() -> None:
+    from fcon_sdk.boundary import lockdown  # its private call, tested alone
+
+    with pytest.raises(OSError, match="Invalid argument"):
+        lockdown._prctl(-1, 0)  # pyright: ignore[reportPrivateUsage]
