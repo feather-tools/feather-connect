@@ -15,7 +15,7 @@
 - [ ] 2.7 postgres-connector: deletes removed, kept or marked, as the flow chose
 - [x] 2.8 postgres-connector: a slice replaced; rows appended
 - [x] 2.9 postgres-connector: a delivery reversed; one 31 days old refused
-- [ ] 2.10 postgres-connector: a missing record of changes stops a delivery and is named by the test; every operation checked without writing
+- [x] 2.10 postgres-connector: a missing record of changes stops a delivery and is named by the test; every operation checked without writing
 - [ ] 2.11 postgres-connector: TLS by mode against a database without TLS; a table the read user may not read is named
 
 ## 3. What no scenario drives — each arrives with the inner test that needs it

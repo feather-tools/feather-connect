@@ -349,3 +349,72 @@ def step_table_holds_total(context, table, order, total):
 def step_reverse_fails(context):
     project = context.postgres_project
     _ok(project.reverse_failed_saying(pg.NO_LONGER_HOLDS % project.reversed.id))
+
+
+# -- the record of changes ------------------------------------------------------------------
+
+
+@given('the record of changes of "{connection:DbText}" has not been created')
+def step_change_table_not_created(context, connection):
+    _is(connection, pg.CONNECTION, "connection")
+    context.postgres_project.shop.make(with_change_table=False)
+
+
+@when('a delivery of "{route:DbText}" sends order {order:d}')
+def step_delivery_sends(context, route, order):
+    _is(route, pg.ORDER_COPY, "route")
+    project = context.postgres_project
+    project.send_to_copy()
+    project.shop.holds_orders(Order(order))
+    project.run_failing()
+
+
+@then("the delivery fails, saying the record of changes is missing and how to create it")
+def step_delivery_fails_missing(context):
+    _ok(context.postgres_project.delivery_failed_saying(*pg.MISSING))
+
+
+@then('the shop\'s table "{table:DbText}" holds no order {order:d}')
+def step_table_holds_no(context, table, order):
+    shop = context.postgres_project.shop
+    assert order not in shop.order_ids(_table(table)), "the shop's %s holds %r" % (table, shop.rows(table))
+
+
+@given('both sides of "{connection:DbText}" have been set with users the shop\'s database accepts, and its record of '
+       "changes has been created")  # fmt: skip
+def step_both_sides_with_change_table(context, connection):
+    _is(connection, pg.CONNECTION, "connection")
+    project = context.postgres_project
+    project.shop.make()
+    project.send_to_copy()
+    project.ensure_recorded()
+
+
+@given('both sides of "{connection:DbText}" have been set, and its record of changes has not been created')
+def step_both_sides_without_change_table(context, connection):
+    _is(connection, pg.CONNECTION, "connection")
+    project = context.postgres_project
+    project.shop.make(with_change_table=False)
+    project.send_to_copy()
+    project.ensure_recorded()
+
+
+@then('the test says OK, with the operations "{first:DbText}", "{second:DbText}" and "{third:DbText}" checked without '
+      "writing")  # fmt: skip
+def step_test_ok_operations(context, first, second, third):
+    _is((first, second, third), pg.OPERATIONS, "Postgres package's operations")
+    commands = context.connections
+    _ok(commands.test_said_ok_with({commands.operation_part(operation): cc.LINE_OK for operation in pg.OPERATIONS}))
+
+
+@then("the shop's record of changes is empty")
+def step_change_table_empty(context):
+    held = context.postgres_project.shop.change_records()
+    assert held == [], "the shop's record of changes holds %r" % held
+
+
+@then('the line for the operation "{operation:DbText}" says it failed, because the record of changes is missing, and '
+      "how to create it")  # fmt: skip
+def step_operation_line_missing(context, operation):
+    commands = context.connections
+    _ok(commands.line_says(commands.operation_part(operation), cc.FAILED, "%s: %s" % pg.MISSING))
