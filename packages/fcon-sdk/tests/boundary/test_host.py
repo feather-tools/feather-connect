@@ -50,6 +50,21 @@ def add_region(change, ctx):
     return fc.SourceChange(change.key, {**change.record, "region": ctx.settings.region})
 """
 
+# A pushed dataset in two buckets of its key's hash, whose source lists every record: 1001 and 1002 hash to
+# bucket 1, 1003 to bucket 0.
+LISTING = """
+import fcon_sdk as fc
+
+class Shop(fc.Source):
+    def read(self, ctx, pos, partition=None):
+        raise AssertionError("a listing read never reads")
+
+    def list_all(self, ctx):
+        yield fc.Block([{"order_id": 1001}, {"order_id": 1002}, {"order_id": 1003}], last=True)
+
+orders = fc.Dataset("orders", source=Shop(), key="order_id", partition=fc.ByKeyHash(2), change=fc.Events())
+"""
+
 type WritePackage = Callable[[str], str]
 
 
@@ -250,6 +265,34 @@ def broken(change, ctx):
             "Partition(values={'day': '2026-10-18'}, starts_at=datetime.datetime(2026, 10, 18, 0, 0, "
             "tzinfo=datetime.timezone.utc), ends_at=None)"
         )
+
+    def test_a_block_closed_through_a_time_says_so_in_its_frame(self, package: WritePackage) -> None:
+        module = package("""
+            from datetime import UTC, datetime
+            import fcon_sdk as fc
+            class Shop(fc.Source):
+                def read(self, ctx, pos, partition=None):
+                    yield fc.Block([{"order_id": 1}], last=True, closed_through=datetime(2026, 10, 19, tzinfo=UTC))
+            orders = fc.Dataset("orders", source=Shop(), key="order_id", change=fc.Full())
+        """)
+
+        (block, _) = host(read_task(module), ACK)
+
+        assert block.header["closed_through"] == "2026-10-19T00:00:00+00:00"
+
+    def test_a_read_asked_to_list_all_lists_every_record_instead_of_reading(self, package: WritePackage) -> None:
+        module = package(LISTING)
+
+        (block, _) = host(read_task(module, list_all=True, position=None), ACK)
+
+        assert [each.record["order_id"] for each in decode_block(block.body)] == [1001, 1002, 1003]
+
+    def test_a_slice_listed_keeps_only_its_own_records(self, package: WritePackage) -> None:
+        partition = {"values": {"bucket": 0}, "starts_at": None, "ends_at": None}
+
+        (block, _) = host(read_task(package(LISTING), list_all=True, position=None, partition=partition), ACK)
+
+        assert [each.record["order_id"] for each in decode_block(block.body)] == [1003]
 
     def test_a_slice_of_a_table_is_read_through_its_rows_source(self, package: WritePackage) -> None:
         module = package("""

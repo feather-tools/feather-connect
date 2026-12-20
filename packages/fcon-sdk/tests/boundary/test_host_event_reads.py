@@ -26,7 +26,7 @@ from fcon_sdk.boundary.host import serve
 PUSHED = """
 import json
 import pathlib
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 import fcon_sdk as fc
 
 ASKED = pathlib.Path(__file__).with_suffix(".asked")
@@ -48,7 +48,8 @@ class Shop(fc.Source):
         unasked = [{"order_id": 99, "status": "paid"}] if "16" in keys else []
         yield fc.Block([{"order_id": int(key), "status": "paid"} for key in keys if key not in ("12", "15")] + unasked,
                        deletes=[fc.Deleted(key) for key in keys if key == "12"]
-                       + ([fc.Deleted("98")] if "16" in keys else []), last=True)
+                       + ([fc.Deleted("98")] if "16" in keys else []), last=True,
+                       closed_through=datetime(2026, 10, 19, tzinfo=UTC) if "21" in keys else None)
 
 orders = fc.Dataset("orders", source=Shop(), key="order_id", change=fc.Events())
 
@@ -191,6 +192,11 @@ class TestAFetchRead:
         (block,) = blocks(host(read_task(package(PUSHED), fetch=["16"], fetch_batch_size=10), ACK))
 
         assert block.header["deleted_keys"] == []
+
+    def test_a_fetch_closed_through_a_time_says_so_in_its_block(self, package: WritePackage) -> None:
+        (block,) = blocks(host(read_task(package(PUSHED), fetch=["21"], fetch_batch_size=10), ACK))
+
+        assert block.header["closed_through"] == "2026-10-19T00:00:00+00:00"
 
     def test_a_batch_that_raises_leaves_its_keys_unanswered(self, package: WritePackage) -> None:
         frames = host(read_task(package(PUSHED), fetch=["13", "14", "1"], fetch_batch_size=2), ACK, ACK)
