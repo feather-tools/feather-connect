@@ -21,7 +21,7 @@
 ## 3. What no scenario drives — each arrives with the inner test that needs it
 
 - [x] 3.1 The kit: `general=` and `needs=` on `Stream` and `Operation`, binding a general part with its key and change from the options, the refusal naming what is missing, the self-check's "not tried" for a general stream (design 1)
-- [ ] 3.2 `Destination.deletes` per instance, its class value kept as the default; the engine and declarations read the instance's (design 2)
+- [x] 3.2 `Destination.deletes` per instance, its class value kept as the default; the engine and declarations read the instance's (design 2)
 - [ ] 3.3 The package's workspace member `packages/connectors/fcon-connector-postgres`: `pyproject.toml` (depends on fcon-sdk and psycopg), the `fcon.connectors` entry point, the package object "Connector for Postgres" with its capabilities; the root `pyproject.toml` runs and measures its tests; the import contract still holds
 - [ ] 3.4 The connection's settings and connecting: TLS modes, `sslrootcert=system`, timeouts, one connection per read or block; errors mapped to `Retry`, `Fail` or a refused row, without Postgres's detail line (design 3, 6)
 - [ ] 3.5 The sources: `table` and `query`, cursor and full reads, a named cursor in a read-only transaction, blocks of `block_size`, values as Feather Connect keeps them (design 5)

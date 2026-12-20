@@ -143,11 +143,13 @@ class Destination(_Connector):
     """A destination, by its name: says how it is repeat-safe, and writes a block, or each change.
 
     `repeat_safe` is how sending a change twice does no harm (#49 round 1, fix 2); `deletes`
-    what it does with a delete; `key_memory` how long it remembers an idempotency key.
+    what it does with a delete: the class's value, unless an instance sets its own, as an
+    operation does from the flow's choice (connector-postgres, design decision 2); `key_memory`
+    how long it remembers an idempotency key.
     """
 
     repeat_safe: ClassVar[RepeatSafe | None] = None
-    deletes: ClassVar[Deletes] = "apply"
+    deletes: Deletes = "apply"
     key_memory: ClassVar[timedelta | None] = None
 
     def __init__(self, name: str) -> None:
