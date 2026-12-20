@@ -223,8 +223,8 @@ def test_a_task_of_a_packages_stream_is_handed_its_read_side(store: Store, till:
     assert connection_values(store, till, invoices, KEY).secrets == {API_KEY: READ_KEY}
 
 
-def orders_signed_with(secret: str) -> PackageDefinitions:
-    """orders-flows 1.0: pushed orders on `ERP`, sent by a webhook signed with `secret`."""
+def orders_signed_with(secret: str | None, version: str = "1.0") -> PackageDefinitions:
+    """orders-flows at `version`: pushed orders on `ERP`, sent by a webhook signed with `secret`; None declares none."""
     source: dict[str, object] = {"class": "shop.Orders", "described": {}, "settings_schema": None, "connection": ERP}
     change = {"kind": "events", "secret": secret, "signature": "hmac-sha256"}
     dataset: dict[str, object] = {
@@ -233,8 +233,9 @@ def orders_signed_with(secret: str) -> PackageDefinitions:
         "source": source,
         "change": change,
     }
+    datasets = [] if secret is None else [dataset]
     return read_definitions(
-        {"package": "orders-flows", "version": "1.0", "flows": [], "datasets": [dataset], "routes": []}
+        {"package": "orders-flows", "version": version, "flows": [], "datasets": datasets, "routes": []}
     )
 
 
@@ -250,3 +251,14 @@ def test_a_secret_that_is_also_a_webhooks_is_never_given_to_a_host(
     [line] = [each.getMessage() for each in caplog.records if each.name == "fcon.worker"]
     assert values.secrets == {}
     assert all(word in line for word in (ERP, API_KEY, "webhook"))
+
+
+@pytest.mark.parametrize("later", ["the-new-webhook", None], ids=["renamed", "retired"])
+def test_a_secret_once_a_webhooks_is_never_given_to_a_host(
+    store: Store, recorded: Context, caplog: pytest.LogCaptureFixture, later: str | None
+):
+    record(store, developer(recorded), orders_signed_with(API_KEY))
+    record(store, developer(recorded), orders_signed_with(later, version="2.0"))
+    set_secret(store, operator(recorded), Target(ERP, API_KEY), SECRET_VALUE, key=KEY)
+
+    assert task_values(store, recorded, ERP, ErpSettings.schema(), KEY).secrets == {}

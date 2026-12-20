@@ -9,8 +9,9 @@ a broken value) is left out with a warning on `fcon.worker` naming the connectio
 the host then ends the task saying the secret has no value. A connector package's connection
 gives a task only its connector's side's values, kept as `<side>.<name>` and handed with the
 prefix taken off, so the host resolves them as any connector's: a read never holds the write
-side's credentials (connector-packages, design decision 4). A secret that is also a dataset's
-webhook secret on the connection is never opened for a host, even when a connector's schema names
+side's credentials (connector-packages, design decision 4). A secret that any recorded
+definition of a dataset on the connection named as its webhook's, retired or renamed since, is never
+opened for a host, even when a connector's schema names
 it too: it is left out with a warning (webhooks decision 3). Never logs a value.
 """
 
@@ -66,20 +67,17 @@ _SEALED = """
 
 @dataclass(frozen=True)
 class _Webhook:
-    """The name of a webhook secret of the connection, as a dataset in the code names it."""
+    """The name of a secret that a dataset on the connection named as its webhook's, in any recorded version."""
 
     secret: str
 
 
-# The webhook secrets the code's datasets on the connection name (their `change`'s `secret`).
+# Every secret a recorded definition of a dataset on the connection ever named as its webhook's,
+# in any package version, the dataset retired or not: a secret once a webhook's never goes to a host.
 _WEBHOOK_SECRETS = """
-    SELECT DISTINCT d.definition -> 'change' ->> 'secret' AS secret
-    FROM fcon.catalog_entry e
-    JOIN fcon.catalog_definition d
-        ON d.tenant_id = e.tenant_id AND d.package_version_id = e.package_version_id AND d.entry_id = e.id
-    WHERE e.tenant_id = %(tenant_id)s AND d.tenant_id = %(tenant_id)s AND e.is_in_code AND e.kind = 'dataset'
-        AND d.definition -> 'source' ->> 'connection' = %(connection)s
-        AND d.definition -> 'change' ->> 'secret' IS NOT NULL
+    SELECT DISTINCT definition -> 'change' ->> 'secret' AS secret FROM fcon.catalog_definition
+    WHERE tenant_id = %(tenant_id)s AND definition -> 'source' ->> 'connection' = %(connection)s
+        AND definition -> 'change' ->> 'secret' IS NOT NULL
 """
 
 
