@@ -266,6 +266,24 @@ def test_a_day_slice_is_the_rows_of_its_time_column_on_that_day(shop: Shop, cont
     assert [order for order, _ in _totals(shop)] == [1001]
 
 
+def test_a_day_slice_of_a_date_column_is_that_day_in_utc_whatever_the_users_time_zone(
+    shop: Shop, context: MakeContext, login_role: MakeRole
+):
+    _ready(
+        shop,
+        "ALTER TABLE order_copy ADD COLUMN ordered_on date",
+        "INSERT INTO order_copy VALUES (1001, 10, NULL, '2026-12-19'), (1002, 20, NULL, '2026-12-20')",
+    )
+    user, password = login_role()
+    shop.execute(f"ALTER ROLE {user} SET TIME ZONE 'Asia/Kolkata'")
+    shop.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON order_copy, fcon_change TO {user}")
+    replacer = SliceReplacer("replace_slice", table=shop.table("order_copy"), key="order_id", time_column="ordered_on")
+
+    replacer.write(context(shop.settings(user=user, password=password)), block(kind="complete", partition=DECEMBER_20))
+
+    assert [order for order, _ in _totals(shop)] == [1001]
+
+
 def test_a_slice_with_a_time_range_needs_the_tables_time_column(shop: Shop, context: MakeContext):
     _ready(shop, *DAYS)
     replacer = SliceReplacer("replace_slice", table=shop.table("order_copy"), key="order_id")

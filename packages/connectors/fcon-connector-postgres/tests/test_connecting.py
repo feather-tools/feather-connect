@@ -39,6 +39,7 @@ def test_verify_full_checks_the_certificate_against_a_file_of_the_machines_autho
         "sslmode": "verify-full",
         "connect_timeout": 10,
         "application_name": "fcon",
+        "options": "-c TimeZone=UTC",
     }
     assert Path(str(options["sslrootcert"])).is_file()
 

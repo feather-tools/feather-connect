@@ -2,11 +2,12 @@
 
 `connected` gives a connection made from a side's `PostgresSettings`, with Postgres's errors turned
 into `Retry` or `Fail` and logged (`fcon_connector_postgres.errors`). A read side's connection is
-read-only and repeatable-read, whatever its user may do (R13.20). `verify-full` names a file of
-the machine's trusted authorities (`trusted_authorities`): the OpenSSL bundled with psycopg's
-binary looks for them in a folder no machine has. The password is revealed only here, for the
-connection. `identifier` quotes a table's name, schema-qualified or not, so no name
-is ever formatted into SQL as text (Threats). No pool: a host is short-lived (design 6).
+read-only and repeatable-read, whatever its user may do (R13.20); every session is in UTC.
+`verify-full` names a file of the machine's trusted authorities (`trusted_authorities`): the
+OpenSSL bundled with psycopg's binary looks for them in a folder no machine has. The password is
+revealed only here, for the connection. `identifier` quotes a table's name, schema-qualified or
+not, so no name is ever formatted into SQL as text (Threats). No pool: a host is short-lived
+(design 6).
 """
 
 import ssl
@@ -25,6 +26,9 @@ from fcon_sdk.connectors import Context
 
 CONNECT_TIMEOUT_S = 10  # design decision 6
 APPLICATION_NAME = "fcon"  # what Postgres shows for Feather Connect's sessions (convention 10)
+# Every session in UTC, whatever the server's or the user's time zone: a slice's time range
+# compared with a date or timestamp column, and a time written without its zone, mean UTC.
+SESSION_OPTIONS = "-c TimeZone=UTC"
 # Where Debian and Ubuntu, Fedora and Red Hat, and Alpine and macOS keep the trusted authorities.
 SYSTEM_AUTHORITIES = ("/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem")
 NO_AUTHORITIES = (
@@ -41,7 +45,7 @@ def side_settings(ctx: Context) -> PostgresSettings:
 
 
 def connection_options(settings: PostgresSettings) -> dict[str, str | int]:
-    """Libpq's options for a side: its address, user and password, TLS by its mode, a timeout and Feather Connect's name.
+    """Libpq's options for a side: its address, user and password, TLS by its mode, a timeout, Feather Connect's name, UTC.
 
     `verify-full` checks the certificate against the machine's trusted authorities and the host's
     name. Raises `Fail` when the machine has no trusted authorities.
@@ -55,6 +59,7 @@ def connection_options(settings: PostgresSettings) -> dict[str, str | int]:
         "sslmode": settings.tls_mode,
         "connect_timeout": CONNECT_TIMEOUT_S,
         "application_name": APPLICATION_NAME,
+        "options": SESSION_OPTIONS,
     }
     if settings.tls_mode == "verify-full":
         options["sslrootcert"] = trusted_authorities()
