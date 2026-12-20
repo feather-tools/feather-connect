@@ -260,3 +260,22 @@ def test_a_failed_start_that_cant_be_counted_is_logged_and_the_rest_hosted(
     assert Hosted("shop-flows", "1.2") in pool.code_of
     assert "can't host shop-flows 1.3 now: the database went away" in caplog.text
     pool.stop_all()
+
+
+def test_a_target_started_here_that_cant_be_taken_live_now_is_not_hosted(
+    registry: Registry, caplog: pytest.LogCaptureFixture
+):
+    registry.versions = [a_version("1.3", is_target=True)]
+    pool = HostPool({}, size=1)
+    worker = RegistryHosting(registry.source(), TENANT, pool, {}, load=lambda _s, _m, _p, _v: b"", clock=Clock())
+    worker.refresh()
+
+    def refused(_version: HostableVersion) -> bool:
+        raise StoreError("the database went away")
+
+    worker._source = replace(registry.source(), take_live=refused)  # pyright: ignore[reportPrivateUsage]
+    worker.refresh()
+
+    assert "can't host shop-flows 1.3 now: the database went away" in caplog.text
+    assert dict(pool.code_of) == {}
+    pool.stop_all()

@@ -185,32 +185,50 @@ class RegistryHosting:
         return HostedCode(version.hosted, site, version.module, version.contract)
 
     def _target_code(self, version: HostableVersion) -> HostedCode | None:
-        """The target's code once this worker has started it and asked to take it live; None until then."""
+        """The target's code once this worker has started it and taken it live; None until then."""
         if version.hosted in self._pool.code_of:  # started here already: the row changed before it went live
-            self._source.take_live(version)
+            try:
+                self._take_live(version)
+            except StoreError as err:
+                log.warning("can't host %s %s now: %s", version.package, version.version, err)
+                return None
             return self._pool.code_of[version.hosted]
         failures, try_at = self._failures.get(version.version_id, (0, 0.0))
         if self._clock() < try_at:
             return None
         try:
             code = self._started(version)
+            self._take_live(version)
         except _StartFailedError as err:
-            counted = self._source.count_failed(version, str(err))
-            self._failures[version.version_id] = (failures + 1, self._clock() + wait_after(failures + 1))
-            log.warning(
-                "a start of %s %s failed (%s of the switch's, so far): %s",
-                version.package,
-                version.version,
-                counted,
-                err,
-            )
+            self._count_failed(version, failures, str(err))
+            return None
+        except StoreError as err:
+            self._count_failed(version, failures, f"the switch could not be taken live: {err}")
             return None
         self._failures.pop(version.version_id, None)
+        return code
+
+    def _take_live(self, version: HostableVersion) -> None:
+        """Takes the switch to `version` live, logged; a store error is raised."""
         took = self._source.take_live(version)
         log.info(
-            "started %s %s: %s", version.package, version.version, "switched on" if took else "switched on already"
+            "started %s %s: %s",
+            version.package,
+            version.version,
+            "switched on" if took else "taken live by another worker, or no longer the target",
         )
-        return code
+
+    def _count_failed(self, version: HostableVersion, failures: int, error: str) -> None:
+        """Counts a failed start on the state row and waits before this worker's next try; a store error is logged."""
+        self._failures[version.version_id] = (failures + 1, self._clock() + wait_after(failures + 1))
+        try:
+            counted = self._source.count_failed(version, error)
+        except StoreError as err:
+            log.warning("can't host %s %s now: %s", version.package, version.version, err)
+            return
+        log.warning(
+            "a start of %s %s failed (%s of the switch's, so far): %s", version.package, version.version, counted, error
+        )
 
     def _started(self, version: HostableVersion) -> HostedCode:
         """Builds the target's environment, loads its code and starts a host of it; raises `_StartFailedError`."""
