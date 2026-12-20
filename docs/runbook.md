@@ -215,6 +215,43 @@ not build the feature. A change that adds an alert adds its entry here (`change-
   caused by the worker's machine (memory, a missing wheel for its processor) is fixed there, and
   the same version installed again.
 
+### A switch waits, or keeps failing
+
+- **What it means:** `fcon packages --env <name>` shows `switching to <version>`: the version
+  switched on still serves, and no worker has started the target yet (`fcon switch` said
+  `waiting for a worker` when none was heard from). `failed to switch to <version>: <error>`:
+  ten starts failed in total, across workers, and the version before it stays on. Each start
+  is counted with its error; each worker waits 1, 2, 4, 8, then 10 minutes before its next try.
+- **First checks:** the error on `fcon packages`, and the worker's `fcon.worker` lines: "a start
+  of <package> <version> failed (N of the switch's, so far): <error>" or "started <package>
+  <version>: switched on". "its code crashed when it was imported" is the load check's error,
+  as at install.
+- **What to do:** fix the cause (the code, the worker's machine, its free host slots), then
+  `fcon switch <package> --restart --env <name>` to try again from no failed starts, or
+  `fcon switch <package> --cancel --env <name>` to give up; a person's own switch to another
+  version replaces it. A cancel needs `--reason` in production, as a switch does.
+
+### A switch fails with "no free host slot"
+
+- **What it means:** the worker had every host slot (`FCON_WORKER_TASKS`) busy with a task when
+  it tried to start the target. Only a free slot, or one whose idle host it can close, takes a
+  new version; a running task is never stopped for a switch.
+- **First checks:** `fcon workers`: how busy each worker is, and how much work waits. Long reads
+  or deliveries keep slots busy.
+- **What to do:** usually nothing: the next try, after its wait, finds a slot when a task ends.
+  If it keeps failing, start another worker, or raise `FCON_WORKER_TASKS` on one, then
+  `fcon switch <package> --restart`.
+
+### A package runs a withdrawn version
+
+- **What it means:** `fcon packages` flags `running a withdrawn version`: the version switched on
+  was withdrawn (`fcon withdraw` warned so). It keeps serving; no install chooses it again, and
+  no switch goes back to it.
+- **First checks:** why it was withdrawn (the audit record of the withdraw, and its reason).
+- **What to do:** switch to another installed version, or install a fixed one and switch to it:
+  `fcon switch <package> <version> --env <name> --reason "<why>"`. Uninstalling it is refused
+  while it is switched on.
+
 ### Reading the connector packages' log lines
 
 - **Where:** every line about connector packages is on the logger `fcon.connectors`, one JSON

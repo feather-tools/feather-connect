@@ -16,21 +16,21 @@
 
 ## 3. What no scenario drives — each arrives with the inner test that needs it
 
-- [ ] 3.1 The migration (adds only): `package_state`, `published_version.first_served_at`; the store's table description
-- [ ] 3.2 The catalog: keeping a version's definitions apart from moving the package's entries; an install keeps only
-- [ ] 3.3 The switch-on checks as plain rules: installed, withdrawn, going back, settings and secrets, R2.20 both ways
-- [ ] 3.4 The switch service: rights, reason, the state row at its row version, a new switch replacing one, cancel, restart, audit and log; the listing
-- [ ] 3.5 Withdraw and uninstall: the target of a switch in progress cancelled; uninstalling the switched-on version refused
-- [ ] 3.6 Taking a switch live: the catalog moved, dropped flows' unstarted tasks cancelled, `first_served_at`, at the row version read; failed starts counted, failed at the tenth
-- [ ] 3.7 The worker: hosting its tenant's versions from the registry, starting a target in a free or freed slot, its back-off, the heartbeat's hosts, the claim bound to its tenant
-- [ ] 3.8 Switching one flow on checks R2.20
-- [ ] 3.9 A retry of a version no longer installed: refused, or on the switched-on version when asked
-- [ ] 3.10 The API's switch and packages routes; `fcon switch`, `fcon packages`, `fcon retry --on-switched-on-version`
+- [x] 3.1 The migration (adds only): `package_state`, `published_version.first_served_at`; the store's table description (its database tests run in CI, which has Postgres 18)
+- [x] 3.2 The catalog: keeping a version's definitions apart from moving the package's entries; an install keeps only (its database tests run in CI, which has Postgres 18)
+- [x] 3.3 The switch-on checks as plain rules: installed, withdrawn, going back, settings and secrets, R2.20 both ways
+- [x] 3.4 The switch service: rights, reason, the state row at its row version, a new switch replacing one, cancel, restart, audit and log; the listing (its database tests run in CI, which has Postgres 18)
+- [x] 3.5 Withdraw and uninstall: the target of a switch in progress cancelled; uninstalling the switched-on version refused (its database tests run in CI, which has Postgres 18)
+- [x] 3.6 Taking a switch live: the catalog moved, dropped flows' unstarted tasks cancelled, `first_served_at`, at the row version read; failed starts counted, failed at the tenth (its database tests run in CI, which has Postgres 18)
+- [x] 3.7 The worker: hosting its tenant's versions from the registry, starting a target in a free or freed slot, its back-off, the heartbeat's hosts, the claim bound to its tenant (its database tests run in CI, which has Postgres 18)
+- [x] 3.8 Switching one flow on checks R2.20 (its database tests run in CI, which has Postgres 18)
+- [x] 3.9 A retry of a version no longer installed: refused, or on the switched-on version when asked (its database tests run in CI, which has Postgres 18)
+- [x] 3.10 The API's switch and packages routes; `fcon switch`, `fcon packages`, `fcon retry --on-switched-on-version` (its database tests run in CI, which has Postgres 18)
 
 ## 4. Completion
 
 - [ ] 4.1 The end-of-change checks (outside-in-tdd § Reconcile): ruff, pyright strict, vulture, deptry per package, pytest with 100% coverage, the dependency audit
-- [ ] 4.2 Docs: `docs/architecture.md`, `docs/runbook.md` (a switch that keeps failing, "no free host slot", a package running a withdrawn version), `docs/server-commands.md`, `docs/requirements.md` § 7 (R2.4, R2.5, R2.9, R2.18, R2.19, R2.20, R2.21; R13.6, R13.16)
+- [x] 4.2 Docs: `docs/architecture.md`, `docs/runbook.md` (a switch that keeps failing, "no free host slot", a package running a withdrawn version), `docs/server-commands.md`, `docs/requirements.md` § 7 (R2.4, R2.5, R2.9, R2.18, R2.19, R2.20, R2.21; R13.6, R13.16)
 - [ ] 4.3 The code review (AGENTS.md § Review guidelines), its findings triaged
 - [ ] 4.4 Run the full suite: every scenario passes, zero pending or undefined steps
 - [ ] 4.5 Archive the change as the branch's last commit, after the owner has watched the review videos

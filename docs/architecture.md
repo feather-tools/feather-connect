@@ -194,7 +194,8 @@ lookups from the state the other datasets had when the run started.
 ## Workers
 
 `fcon worker [--package <dir> ...]` runs a worker: it checks each package folder's code is the
-version the catalog recorded, then claims tasks of four kinds (across tenants), at most
+version the catalog recorded, hosts its tenant's installed versions beside those folders (see
+Switching versions without a restart), then claims tasks of four kinds (across tenants), at most
 `FCON_WORKER_TASKS` at once, each on a thread of its own with its lease renewed every 10 s:
 
 | Kind | Runs | Claimed by | Its effect, ended with the task in one transaction |
@@ -386,9 +387,52 @@ flowchart LR
   of the version is unfinished; the worker's cache, cleaned at its start and hourly, then drops
   its environment, as it drops any unused for 7 days. Its catalog, runs, data and audit stay.
 
-Until #68 hosts installed versions and switches between them, workers still host the folders
-given to `fcon worker --package`, and an install records the catalog as `fcon catalog record`
-does.
+An install keeps the version's definitions in the catalog, each tied to its stable entry (a new
+name gets a new entry, out of the code until the version is switched on); the catalog's entries
+stay on the switched-on version.
+
+## Switching versions without a restart
+
+`fcon switch <package> <version> --env <name> [--reason <text>]` (OpenSpec change
+`package-switch`, #68; ADR 0043 point 4) asks for a switch: the API checks the version and
+writes the package's state row (`fcon.package_state`: the switched-on version, the switch's
+target, `switching` or `failed`, its failed starts and last error, at its row version). The
+version switched on serves until a worker has started the target:
+
+```mermaid
+flowchart LR
+  op["fcon switch"] -- "POST .../packages/{p}/switch" --> api["fcon server<br/>checks the version"]
+  api -- "state row: switching to B" --> pg[("Postgres")]
+  worker["fcon worker<br/>every 10 s"] -- "reads the versions to host" --> pg
+  worker -- "builds B, load check, host in a free slot" --> host["host of B"]
+  worker -- "first started: B switched on,<br/>catalog moved, dropped flows' work cancelled" --> pg
+  worker -- "a failed start, with its error" --> pg
+```
+
+- **The checks at switch-on**: the version is installed and not withdrawn; one older than the
+  version switched on has served here before (`first_served_at`); each connection its entries
+  use has every secret and every required setting; no flow of another package that is on waits
+  for a flow the version drops or has off, and no flow it has on waits for one of another
+  package that is off (R2.20). A refusal names the check and its fix, and is audited.
+- **The workers**: every 10 s each worker reads its tenant's installed versions to host (switched
+  on, a switch's target, or used by an unfinished task) and hosts them beside its folders, a
+  folder winning over the registry's version of the same name and number. A target is started
+  when its environment is built, its code passes the load check, and a host of it starts in a
+  free or freed host slot; the heartbeat then reports it. The first worker that starts it takes
+  the switch live in one transaction at the row version it read; a worker that lost the race
+  carries on. A task is claimed only by a worker hosting its version for its tenant.
+- **Retries and failure**: a failed start is counted on the row with its error; each worker waits
+  1, 2, 4, 8, then 10 minutes before its next try; the tenth failed start fails the switch, and
+  the version before it stays on. `fcon switch --cancel` ends a switch in progress or a failed
+  one; `--restart` starts a failed one again from no failed starts.
+- **The catalog follows the switched-on version**: entries move to it; each flow keeps its on or
+  off switch, a new flow starts off, a flow the version no longer has leaves the code and its
+  queued or waiting tasks are cancelled. Runs started keep the version they started on.
+- **Retries of work** run on the version the task names; `fcon retry` of a task whose version is
+  no longer installed is refused unless `--on-switched-on-version` is given.
+- `fcon packages --env <name>` lists each package's switched-on version, its checksum, and the
+  switch in progress or failed; a withdrawn version still switched on is flagged. Withdraw of
+  the switched-on version is allowed and flagged; uninstall of it is refused.
 
 ## The dashboard's Connectors pages
 
@@ -446,8 +490,9 @@ a rename only when the code names the old name, and each package version's own c
 definition. Later tables (versions, deliveries) point to the stable entry and to the package
 version that made them. Beside the catalog, an operator's value per entry and setting; the value
 in force is the operator's, else the code's, else the product's default
-(`fcon_server.catalog`). Until packages can be installed, `fcon catalog record <file>` records a
-package version from a file of its definitions, the file the flow library writes from the code
+(`fcon_server.catalog`). An install keeps a version's definitions; switching it on moves the
+entries to it (#68). `fcon catalog record <file>` still records a package version from a file of
+its definitions, the file the flow library writes from the code
 (`fcon_sdk.write_catalog`), with each connector's settings described as JSON Schema.
 
 A connector can name its **connection**, such as `erp-prices` (`fcon_server.connections`).

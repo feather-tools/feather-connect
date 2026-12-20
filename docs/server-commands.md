@@ -5,18 +5,21 @@ production — from the command line on any machine: a developer's, CI's or an A
 never need the database's address and never sign in to the dashboard: they call the server's JSON
 API with an API token. Design: OpenSpec change `server-commands` (issue #57), decisions 1 to 6;
 ADR 0032. Publishing: OpenSpec change `package-registry` (issue #65); installing, withdrawing and
-uninstalling: OpenSpec change `package-install` (issue #67); ADR 0043.
+uninstalling: OpenSpec change `package-install` (issue #67); switching versions: OpenSpec change
+`package-switch` (issue #68); ADR 0043.
 
 | Command | What it does | Least role |
 |---|---|---|
 | `fcon status --env <name>` | The environment's name, whether it is protected, its live workers, and each flow in the code with its last run | viewer |
 | `fcon runs --env <name> [--flow <name>] [--limit N]` | The latest runs, newest first (20 unless told, 1 to 100), each with its failed tasks | viewer |
-| `fcon retry <task id> --env <name> [--reason <text>]` | Queues a failed task to run again, at the row version just read | operator |
+| `fcon retry <task id> --env <name> [--reason <text>] [--on-switched-on-version]` | Queues a failed task to run again, at the row version just read; on the switched-on version when its own is no longer installed and the flag is given | operator |
 | `fcon check --env <name>` | The offline check (`docs/project-commands.md`), then what only the environment knows | developer |
 | `fcon publish <file> --env <name> [--install]` | Sends a package file (`fcon build`'s `dist/<package>-<version>.fcon`) to the environment's registry, which keeps it with every library its lock pins ([Publishing](#publishing-a-package-version)); with `--install`, installs it next | operator, or a publishing token |
 | `fcon install <package> [<version>] [--trial] --env <name>` | Installs a published version, the newest not withdrawn when none is named ([Installing](#installing-withdrawing-and-uninstalling)) | operator |
 | `fcon withdraw <package> <version> --env <name> [--reason <text>]` | Withdraws a version, so no install chooses or installs it | operator |
 | `fcon uninstall <package> <version> --env <name> [--reason <text>]` | Uninstalls a version no unfinished work uses, keeping its history | operator |
+| `fcon switch <package> <version> --env <name> [--reason <text>]` | Switches an installed version on, without a restart; `--cancel` ends a switch in progress or failed, `--restart` tries a failed one again ([Switching](#switching-versions)) | operator |
+| `fcon packages --env <name>` | Each package's switched-on version, its checksum, and its switch in progress or failed | viewer |
 
 Every command takes `--json`.
 
@@ -174,6 +177,59 @@ fcon uninstall shop-flows 1.2 --env production --reason "replaced by 1.3"
   publish gets the publish's answer and a last line saying installing needs an operator, exit
   code 0.
 
+## Switching versions
+
+```
+fcon switch shop-flows 1.3 --env production --reason "1.3 fixes the order totals"
+fcon switch shop-flows --cancel --env production --reason "1.3 can't start here"
+fcon switch shop-flows --restart --env production --reason "a worker added"
+fcon packages --env production
+```
+
+- `fcon switch` posts to `POST /api/v1/packages/<package>/switch`. The server checks the version
+  before anything changes: it is installed and not withdrawn; a version older than the one
+  switched on has served here before; each connection its flows, datasets and routes use has
+  every secret and every required setting; no flow that is on waits for the data of a flow that
+  would be off or gone, in either direction across packages. The version switched on serves
+  until a worker has started the new one, then the first worker that has switches it on. Runs
+  started keep their version; each flow keeps its on or off switch, a new flow starts off, and
+  the queued work of a flow the new version no longer has is cancelled.
+- It says where the switch stands, exit code 0:
+
+  ```
+  switching shop-flows from 1.2 to 1.3: 1.2 serves until a worker has started 1.3; fcon packages --env production shows it
+  ```
+
+  or `switching shop-flows from 1.2 to 1.3: waiting for a worker` when no worker is running,
+  `switching shop-flows to 1.3: ...` when no version was on yet, `shop-flows 1.3 is already
+  switched on`, and for `--cancel` `cancelled the switch of shop-flows: 1.2 stays switched on`.
+  Switching to the version switched on cancels a switch in progress.
+- A refusal prints the check, what is wrong and the fix, exit code 2: `switch-not-ready` (not
+  installed, withdrawn, older and never served here, a secret or setting with no value, or a
+  flow waiting for an off one), `switch-not-found`, `switch-no-switch` (a cancel with none in
+  progress) or `switch-not-failed` (a restart of one that has not failed). A version or one of
+  `--cancel` and `--restart` is needed: given none or two, the command says so (`switch-asked-wrongly`).
+- Each worker tries to start the version when it has a free host slot, or an idle one it can
+  free; a failed start is counted with its error, and each worker waits 1, 2, 4, 8, then 10
+  minutes before trying again. After 10 failed starts in total the switch has failed and the
+  version before it stays on, until `--restart` or `--cancel`.
+- `fcon packages` lists each package:
+
+  ```
+  PACKAGE     SWITCHED ON  CHECKSUM     STATE
+  shop-flows  1.2          4f1c...e2    switching to 1.3
+  till-flows  2.0          9a0b...17    failed to switch to 2.1: its code crashed when it was imported: ...
+  ```
+
+  `running a withdrawn version` flags a switched-on version that was withdrawn; `no packages
+  published.` when there are none. Withdrawing the switched-on version is allowed and says so;
+  uninstalling it is refused (`uninstall-switched-on`), as is a switch to an uninstalled one.
+- A switch, cancel and restart need a reason in a protected environment. Each, and each refusal,
+  is in the audit log.
+- `fcon retry <task id> --on-switched-on-version` retries a task whose version is no longer
+  installed on the version switched on instead (`the <kind> task <id> is queued to run again,
+  on the switched-on version.`); without the flag it is refused (`retry-not-installed`).
+
 ## The registry's indexes and limits
 
 An administrator sets, on the server's machine as `fcon tokens` is run there, the package indexes
@@ -229,7 +285,7 @@ answer. A package that cannot be imported, or whose name the catalog cannot take
 |---|---|
 | 0 | Fine |
 | 1 | `fcon check --env`: a finding is an error |
-| 2 | A problem a person fixes: a bad argument, no address or token, an address not https, the server out of reach or silent, the token not valid, a role too low, no reason in a protected environment, a task changed or not retryable, a package file or publish refused, a version refused by its install or a withdraw or uninstall refused |
+| 2 | A problem a person fixes: a bad argument, no address or token, an address not https, the server out of reach or silent, the token not valid, a role too low, no reason in a protected environment, a task changed or not retryable, a package file or publish refused, a version refused by its install or a withdraw, uninstall or switch refused, a retry of a version no longer installed |
 
 ## The JSON answer (schema 1)
 
@@ -269,12 +325,14 @@ asked for is at most 300 characters; neither it nor a reason holds a control cha
 | `GET /api/v1/status` | | the status fields above |
 | `GET /api/v1/runs?flow=<name>&limit=<1-100>` | | `{"runs": [...]}` |
 | `GET /api/v1/tasks/<id>` | | the task |
-| `POST /api/v1/tasks/<id>/retry` | `{"row_version": N, "reason": "..."}` | the task, queued |
+| `POST /api/v1/tasks/<id>/retry` | `{"row_version": N, "reason": "...", "on_switched_on_version": false}` | the task, queued |
 | `POST /api/v1/check` | `{"catalog": {...}, "settings": {"<full name>": ["<setting>", ...]}}` | `{"findings": [...]}` |
 | `PUT /api/v1/packages/<package>/<version>` | the package file, with `Content-Length` and `X-Fcon-Checksum` (its SHA-256, 64 lower-case hex digits) | the `publish` fields above |
 | `POST /api/v1/packages/<package>/install` | `{"version": "1.3" or null, "trial": false}` | the `install` fields above, once installed or refused, or after 45 seconds |
 | `POST /api/v1/packages/<package>/<version>/withdraw` | `{"reason": "..."}` | the `withdraw` fields above |
 | `POST /api/v1/packages/<package>/<version>/uninstall` | `{"reason": "..."}` | the `uninstall` fields above |
+| `GET /api/v1/packages` | | `{"packages": [...]}`, each with `package`, `live`, `checksum`, `target`, `state`, `failed_starts`, `last_error`, `live_withdrawn` |
+| `POST /api/v1/packages/<package>/switch` | `{"version": "1.3"}`, `{"cancel": true}` or `{"restart": true}`, with `"reason"` | the package as listed, with `already` and `waiting_for_worker` |
 
 A refusal is `{"error": {"code", "message", "fix"}}`:
 
@@ -289,6 +347,9 @@ A refusal is `{"error": {"code", "message", "fix"}}`:
 | 409 | `not-retryable` | only a failed deliver task, or a failed seal task of a day's run still open, is retried; a failed run is started again |
 | 409 | `publish-version` | the version is published already with another checksum |
 | 409 | `install-withdrawn`, `<command>-installing`, `uninstall-not-installed`, `uninstall-in-use` | the version is withdrawn, being installed, not installed, or used by unfinished work |
+| 409 | `uninstall-switched-on`, `switch-not-ready`, `switch-no-switch`, `switch-not-failed` | the version is switched on; it fails a switch-on check; no switch to cancel; no failed switch to restart |
+| 404 | `switch-not-found` | no published version, or package, of that name |
+| 409 | `retry-not-installed` | the task's version is no longer installed, and `on_switched_on_version` was not asked |
 | 411 | `length-required` | a publish without `Content-Length` |
 | 413 | `body-too-large` | a JSON body is over 1 MB |
 | 413 | `publish-size`, `publish-quota` | the file is over the file cap, or the registry's quota is used up |
