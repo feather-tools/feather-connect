@@ -7,6 +7,7 @@ or refuses the version naming the check. The registry's rows are written through
 a publish leaves them (`install_kit`).
 """
 
+import json
 from dataclasses import replace
 from uuid import UUID
 
@@ -14,6 +15,8 @@ import psycopg
 import pytest
 from install_kit import a_version, answer_of, answered, requests_of, sha256_of
 
+from fcon_server.catalog.definitions import read_definitions
+from fcon_server.catalog.recording import record
 from fcon_server.registry.install_refusals import VersionActionRefusedError
 from fcon_server.registry.installing import (
     InstallAsked,
@@ -56,6 +59,29 @@ def flows_in_catalog(database_url: str, context: Context) -> list[tuple[object, 
             " WHERE e.tenant_id = %s AND e.kind = 'flow'",
             [context.tenant_id],
         ).fetchall()
+
+
+def record_definitions_of(store: Store, context: Context, answer: bytes) -> None:
+    """The package version recorded in the catalog, its entries moved to it, as `fcon catalog record` does."""
+    record(store, Caller(context, Role.DEVELOPER), read_definitions(json.loads(answer)))
+
+
+def in_code(database_url: str, context: Context) -> list[tuple[object, ...]]:
+    with psycopg.connect(database_url) as connection:
+        return connection.execute(
+            "SELECT e.name, v.version, e.is_in_code FROM fcon.catalog_entry e"
+            " JOIN fcon.package_version v ON v.tenant_id = e.tenant_id AND v.id = e.package_version_id"
+            " WHERE e.tenant_id = %s ORDER BY e.name",
+            [context.tenant_id],
+        ).fetchall()
+
+
+def kept_versions(database_url: str, context: Context) -> list[object]:
+    with psycopg.connect(database_url) as connection:
+        rows = connection.execute(
+            "SELECT version FROM fcon.package_version WHERE tenant_id = %s ORDER BY version", [context.tenant_id]
+        ).fetchall()
+    return [row[0] for row in rows]
 
 
 def refusals(database_url: str, context: Context) -> list[tuple[object, ...]]:
@@ -181,6 +207,24 @@ def test_an_answer_is_recorded_in_the_catalog_its_flow_off(store: Store, tenant:
     assert version_state(database_url, version_id) == ("installed", True, None)
     assert flows_in_catalog(database_url, tenant) == [("shop-flows.orders-sync", "1.3", "off")]
     assert [each.state for each in requests_of(store, tenant, version_id)] == ["done"]
+
+
+def test_an_install_keeps_the_versions_definitions_and_leaves_the_catalog_on_the_switched_on_one(
+    store: Store, tenant: Context, database_url: str
+):
+    record_definitions_of(store, tenant, answer_of(version="1.2"))
+    version_id = a_version(store, tenant)
+    install(store, operator(tenant), InstallAsked("shop-flows", "1.3"))
+    request_id = answered(store, tenant, version_id, answer=answer_of(flow="stock-sync"))
+
+    assert finish_install(store, tenant, request_id)
+
+    assert version_state(database_url, version_id) == ("installed", True, None)
+    assert in_code(database_url, tenant) == [
+        ("shop-flows.orders-sync", "1.2", True),
+        ("shop-flows.stock-sync", "1.3", False),
+    ]
+    assert kept_versions(database_url, tenant) == ["1.2", "1.3"]
 
 
 def test_an_answer_is_finished_once(store: Store, tenant: Context):
