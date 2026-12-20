@@ -24,7 +24,7 @@
 - [x] 3.2 `Destination.deletes` per instance, its class value kept as the default; the engine and declarations read the instance's (design 2)
 - [x] 3.3 The package's workspace member `packages/connectors/fcon-connector-postgres`: `pyproject.toml` (depends on fcon-sdk and psycopg), the `fcon.connectors` entry point, the package object "Connector for Postgres" with its capabilities; the root `pyproject.toml` runs and measures its tests; the import contract still holds
 - [ ] 3.4 The connection's settings and connecting: TLS modes, `sslrootcert=system`, timeouts, one connection per read or block; errors mapped to `Retry`, `Fail` or a refused row, without Postgres's detail line (design 3, 6)
-- [ ] 3.5 The sources: `table` and `query`, cursor and full reads, a named cursor in a read-only transaction, blocks of `block_size`, values as Feather Connect keeps them (design 5)
+- [x] 3.5 The sources: `table` and `query`, cursor and full reads, a named cursor in a read-only transaction, blocks of `block_size`, values as Feather Connect keeps them (design 5)
 - [ ] 3.6 The change table: its SQL, written with each block, pruned past 30 days; `find`; `reverse` (design 7; ADR 0042)
 - [ ] 3.7 The writers: upsert by key with savepoints per row, deletes apply, skip and soft, replace a slice, append safe to repeat (design 3, 4)
 - [ ] 3.8 The self-check: `check` signs each side in; each operation's `check_write` writes a probe row to the change table and rolls back

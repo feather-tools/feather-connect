@@ -4,9 +4,16 @@ The `fcon.connectors` entry point gives the package object, shown as "Connector 
 its connection's settings say what an operator sets for each side.
 """
 
+from datetime import timedelta
+
+import pytest
+
 import fcon_sdk as fc
 from fcon_connector_postgres import PostgresSettings, package
+from fcon_connector_postgres.reading import QuerySource, TableSource
 from fcon_sdk.boundary.self_check import installed_package
+from fcon_sdk.change_detection import Cursor, Full
+from fcon_sdk.errors import FlowCodeError
 
 
 def test_the_entry_point_gives_the_connector_for_postgres():
@@ -24,3 +31,29 @@ def test_a_side_given_its_address_and_user_checks_the_certificate_and_keeps_its_
     assert isinstance(side, PostgresSettings)
     assert (side.port, side.tls_mode, side.change_table) == (5432, "verify-full", "public.fcon_change")
     assert isinstance(side.password, fc.Secret) and side.password.reveal() == "a-password"
+
+
+def test_the_table_stream_takes_its_key_and_cursor_from_the_flow():
+    source = package.stream(
+        "table",
+        connection="shop-db",
+        table="orders",
+        key="order_id",
+        cursor="updated_at",
+        overlap=timedelta(minutes=10),
+    )
+
+    assert isinstance(source, TableSource) and source.binding is not None
+    assert (source.binding.key, source.binding.change) == ("order_id", Cursor("updated_at", timedelta(minutes=10)))
+
+
+def test_a_stream_without_a_cursor_is_read_whole_with_the_flows_delete_cap():
+    source = package.stream("query", connection="shop-db", sql="SELECT 1 AS id", key="id", delete_cap=0.5)
+
+    assert isinstance(source, QuerySource) and source.binding is not None
+    assert source.binding.change == Full(0.5)
+
+
+def test_a_stream_without_its_key_is_refused():
+    with pytest.raises(FlowCodeError, match="the stream table needs a key from the flow"):
+        package.stream("table", connection="shop-db", table="orders")
