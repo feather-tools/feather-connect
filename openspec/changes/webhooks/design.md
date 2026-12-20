@@ -98,7 +98,7 @@ passes it on in the block frame; the worker keeps the latest of the read and, in
 transaction, raises the dataset's row in `fcon.dataset_closure` (`tenant_id`, `dataset_id`,
 `closed_through`, the audit columns, one row per dataset, only ever moved forward, written through
 the store's helpers). The readiness check reads it: a dataset is read through a period that ends at
-or before it. Works for `read()`, `fetch()` and `list_all()` blocks alike. *Rejected:* closing the
+or before it. Works for `read()` and `fetch()` blocks; a `list_all()` comparison passes none on, because it runs one read per slice and the first slice to seal would close the whole dataset (Codex round 2). *Rejected:* closing the
 flows' periods directly (a period is the flow's, and a flow may wait for other datasets too);
 a column on the catalog entry (the catalog is the code's, this is the data's); closing per split
 value (needs the split field on the block; not asked for yet).
