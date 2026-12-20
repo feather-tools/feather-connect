@@ -293,3 +293,59 @@ def step_delivery_sends_one(context, route, order, total):
 @then('the shop\'s table "{table:DbText}" holds two rows for order {order:d}, with the totals {first:d} and {second:d}')
 def step_table_holds_two_rows(context, table, order, first, second):
     _ok(context.postgres_project.shop.holds_totals(_table(table), order, [first, second]))
+
+
+# -- reversing a delivery -------------------------------------------------------------------
+
+
+def _changed_total(project, order, before, after, added=None):
+    """As setup: a delivery of "order-copy" wrote the order with the total `before`, and the next changed it to
+    `after` (and added the order `added`, when given)."""
+    project.shop.make()
+    project.send_to_copy()
+    project.shop.holds_orders(Order(order, total=before, updated_at=db.changed_at("09:00")))
+    project.run()
+    changed = [Order(order, total=after, updated_at=db.changed_at("09:10"))]
+    if added is not None:
+        changed.append(Order(added, updated_at=db.changed_at("09:11")))
+    project.shop.holds_orders(*changed)
+    project.run()
+
+
+@given('a delivery of "{route:DbText}" changed the total of order {order:d} from {before:d} to {after:d} and added '
+       "order {added:d}")  # fmt: skip
+def step_delivery_changed_and_added(context, route, order, before, after, added):
+    _is(route, pg.ORDER_COPY, "route")
+    _changed_total(context.postgres_project, order, before, after, added)
+
+
+@given('a delivery of "{route:DbText}" changed the total of order {order:d} from {before:d} to {after:d}, {days:d} '
+       "days ago")  # fmt: skip
+def step_delivery_changed_days_ago(context, route, order, before, after, days):
+    _is(route, pg.ORDER_COPY, "route")
+    project = context.postgres_project
+    _changed_total(project, order, before, after)
+    project.shop.move_changes_back(days)
+
+
+@when('the operator reverses that delivery, giving the reason "{reason:DbText}"')
+def step_reverses(context, reason):
+    context.postgres_project.reverse_latest(reason)
+
+
+@then('the shop\'s table "{table:DbText}" holds order {order:d} with the total {total:d}, and no order {other:d}')
+def step_table_holds_total_and_not(context, table, order, total, other):
+    shop = context.postgres_project.shop
+    _ok(shop.holds_total(_table(table), order, total))
+    assert other not in shop.order_ids(table), "the shop's %s holds order %d: %r" % (table, other, shop.rows(table))
+
+
+@then('the shop\'s table "{table:DbText}" holds order {order:d} with the total {total:d}')
+def step_table_holds_total(context, table, order, total):
+    _ok(context.postgres_project.shop.holds_total(_table(table), order, total))
+
+
+@then("the reverse fails, saying the record of changes no longer holds that delivery")
+def step_reverse_fails(context):
+    project = context.postgres_project
+    _ok(project.reverse_failed_saying(pg.NO_LONGER_HOLDS % project.reversed.id))
