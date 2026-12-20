@@ -109,7 +109,7 @@ Then the install is refused, saying "shop-flows 1.3" is withdrawn and to publish
 ```gherkin
 Given the developer has published "shop-flows 1.3" to the protected environment "production"
 When the operator withdraws "shop-flows 1.3" on "production", giving no reason
-Then the command fails, saying "production" needs a reason for every change
+Then the withdrawal is refused, saying "production" needs a reason for every change
 ```
 
 ### Requirement: Uninstalling keeps the history
