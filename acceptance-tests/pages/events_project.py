@@ -2,7 +2,7 @@
 (pages/delivery_project.py, the same package "shop-orders" and its test
 warehouse) with what these scenarios add to its code.
 
-The orders come one of four ways, as the scenario says:
+The orders come one of seven ways, as the scenario says:
 
 - read from the source file (the deliveries project's own orders: split by shop
   and by the day they were ordered on, read whole);
@@ -10,7 +10,16 @@ The orders come one of four ways, as the scenario says:
 - pushed as trigger events, which only name the order: the source's `fetch`
   asks a fake "shop system" for the order as it is now;
 - read by a worker by their change time (`fc.Cursor`), with a look-back, from
-  the same fake shop system.
+  the same fake shop system;
+- sent by the shop's webhook (webhooks): full events, signed with the secret
+  "shop_webhook" of the connection "shop-orders" (`fc.Events(secret=...,
+  signature="hmac-sha256")`), which the operator sets;
+- pushed as full events by a shop whose system can list every order
+  (`list_all()`), its flow on a schedule, so the hub compares them in full;
+- read by a worker by their change time from a shop that says the day is closed
+  (`fc.Block(closed_through=...)`), through the time in `closed-through.txt`.
+  Its look-back is longer than the time since any day the scenarios name, so a
+  read alone never counts a past day as read through: only the shop's word does.
 
 The shop system is a JSON file in the scenario's folder (the warehouse's
 folder), `shop-system.json`, by order number; the marker `shop-down` makes it
@@ -35,6 +44,17 @@ from pages import delivery_project as dp
 
 # The ways the orders come.
 FROM_FILE, FULL_EVENTS, TRIGGER_EVENTS, BY_CHANGE_TIME = "file", "full events", "trigger events", "change time"
+WEBHOOK, LISTED, CLOSING = "the shop's webhook", "events the shop can list in full", "a shop that closes the day"
+SENT_WHOLE = (FULL_EVENTS, WEBHOOK, LISTED)  # the kinds whose events carry the whole record
+
+# The shop's webhook (webhooks design decisions 2 and 3): its connection, its secret and its scheme.
+WEBHOOK_CONNECTION = "shop-orders"
+WEBHOOK_SECRET = "shop_webhook"
+WEBHOOK_SIGNATURE = "hmac-sha256"
+# The listed orders' schedule: daily at 03:00, so it never fires in a scenario; the scenario queues the run itself.
+LISTED_SCHEDULE = "0 3 * * *"
+# The closing shop's look-back: longer than the time since any day a scenario names (October 2026).
+CLOSING_LOOK_BACK_HOURS = 400 * 24
 
 # The other datasets and routes, by their names in the package.
 ORDER_LINES = "order-lines"
@@ -58,12 +78,13 @@ SHOP_UNREACHABLE = "the shop's system could not be reached"
 SHOP_REFUSES = "shop-refuses-"  # with an order's number: the shop's system refuses that order for good
 SHOP_REFUSAL = "the order is archived"
 PRODUCTS_DONE = "products-done"
+CLOSED_THROUGH = "closed-through.txt"  # the time, ISO 8601, through which the closing shop says it is closed
 SLOW_PRODUCT_BLOCKS = 300  # a block a second: five minutes, unless the scenario lets it end
 POLL_S = 1.0
 
 _IMPORTS = """
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 """
 
 _SHOP_SYSTEM_CODE = '''
@@ -102,6 +123,43 @@ class ShopSystem(fc.Source):
         yield fc.Block(found, deletes=[fc.Deleted(key) for key in keys if key not in held], last=True)
 
 
+class WebhookShop(fc.Source):
+    """The shop, sending its orders to the hub's webhook through the connection %(webhook_connection)s."""
+
+    connection = "%(webhook_connection)s"
+
+
+class ListingShop(fc.Source):
+    """The shop, pushing its orders as events; its system can also list every order it holds."""
+
+    def list_all(self, ctx):
+        """Every order the shop's system holds now, in one last block."""
+        ctx.log.info("listing every order of the shop's system")
+        yield fc.Block(list(_shop_records().values()), last=True)
+
+
+def _closed_through():
+    """The time the shop says it is closed through, from %(closed_through)s, or None."""
+    path = FOLDER / "%(closed_through)s"
+    if not path.exists():
+        return None
+    return datetime.fromisoformat(path.read_text(encoding="utf-8").strip())
+
+
+class ClosingShop(MemorySource):
+    """The shop system's orders, read by their change time; its last block says through when the shop is closed."""
+
+    def read(self, ctx, pos, partition=None):
+        """The orders changed at or after the position; the last block carries the shop's closed-through time."""
+        self.put(*_shop_records().values())
+        closed = _closed_through()
+        for block in super().read(ctx, pos, partition):
+            if block.last and closed is not None:
+                block = fc.Block(block.records, cursor=block.cursor, deletes=block.deletes, last=True,
+                                 closed_through=closed)
+            yield block
+
+
 class ChangedOrders(MemorySource):
     """The shop system's orders, read by their change time afresh at each read."""
 
@@ -119,9 +177,20 @@ _ORDERS_BY_KIND = {
         'orders = fc.Dataset("%(orders)s", source=ChangedOrders(key="order_id", cursor="%(change_field)s"),'
         ' key="order_id", change=fc.Cursor("%(change_field)s", overlap=timedelta(hours=%(look_back_hours)d)))'
     ),
+    WEBHOOK: (
+        'orders = fc.Dataset("%(orders)s", source=WebhookShop(), key="order_id",'
+        ' change=fc.Events(secret=fc.Secret("%(webhook_secret)s"), signature="%(webhook_signature)s"))'
+    ),
+    # allow_empty: the one order of its slice the shop no longer lists empties that slice.
+    LISTED: 'orders = fc.Dataset("%(orders)s", source=ListingShop(), key="order_id", change=fc.Events(), allow_empty=True)',
+    CLOSING: (
+        'orders = fc.Dataset("%(orders)s", source=ClosingShop(key="order_id", cursor="%(change_field)s"),'
+        ' key="order_id", partition=[fc.ByValue("shop"), fc.ByDay("ordered_at")],'
+        ' change=fc.Cursor("%(change_field)s", overlap=timedelta(hours=%(closing_look_back_hours)d)))'
+    ),
 }
 
-_ORDERS_FLOW = '\norders_flow = fc.Flow("%(orders_flow)s", orders, to=[%(routes)s])\n'
+_ORDERS_FLOW = '\norders_flow = fc.Flow("%(orders_flow)s", orders, to=[%(routes)s]%(schedule)s)\n'
 
 _LINES_CODE = '''
 order_lines = fc.Dataset("%(order_lines)s", source=MemorySource(key="%(line_key)s"), key="%(line_key)s",
@@ -207,7 +276,10 @@ class EventsProject(dp.DeliveryProject):
             "order_lines": ORDER_LINES, "line_key": LINE_KEY, "lines_route": LINES_ROUTE, "lines_flow": LINES_FLOW,
             "products": PRODUCTS,
             "products_flow": PRODUCTS_FLOW, "products_route": PRODUCTS_ROUTE, "products_done": PRODUCTS_DONE,
-            "slow_blocks": SLOW_PRODUCT_BLOCKS,
+            "slow_blocks": SLOW_PRODUCT_BLOCKS, "webhook_connection": WEBHOOK_CONNECTION,
+            "webhook_secret": WEBHOOK_SECRET, "webhook_signature": WEBHOOK_SIGNATURE, "closed_through": CLOSED_THROUGH,
+            "closing_look_back_hours": CLOSING_LOOK_BACK_HOURS,
+            "schedule": ', schedule="%s"' % LISTED_SCHEDULE if self.orders_kind == LISTED else "",
         }  # fmt: skip
 
     def _adds_nothing(self):
@@ -292,6 +364,21 @@ class EventsProject(dp.DeliveryProject):
         records.pop(str(order_id), None)
         self._shop_path().write_text(json.dumps(records), encoding="utf-8")
         self.world.screen.note("the shop's system no longer has order %s" % order_id)
+
+    def shop_holds_day(self, order_ids, shop, day):
+        """The shop's system holds those orders of the shop, ordered and changed on that day at 09:00 UTC."""
+        at = "%sT09:00:00+00:00" % day.isoformat()
+        for order_id in order_ids:
+            self.shop_holds(order_id, shop=shop, ordered_at=at, **{CHANGE_FIELD: at})
+
+    def shop_closes_through(self, moment):
+        """The closing shop says from now on that no more orders will come with a time before `moment`."""
+        (self.warehouse / CLOSED_THROUGH).write_text(moment.isoformat(), encoding="utf-8")
+        self.world.screen.note("the shop says it is closed through %s" % moment.isoformat())
+
+    def sends_whole_records(self):
+        """Whether the orders' events carry the whole order, rather than only naming it."""
+        return self.orders_kind in SENT_WHOLE
 
     def shop_down(self):
         self._put(SHOP_DOWN)

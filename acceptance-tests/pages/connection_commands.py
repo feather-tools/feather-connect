@@ -360,6 +360,15 @@ class ConnectionCommands:
         wrong = {heading: row[heading] for heading, value in expected.items() if row[heading] != value}
         return ("expected %r, got %r\n%s" % (expected, wrong, shown)) if wrong else None
 
+    def lists_secrets(self, name, used_by, secrets):
+        """Why the list does not show the connection used by that entry, with that count of secrets set, if not."""
+        row, shown = self.listed(name)
+        if row is None:
+            return "%s is not listed\n%s" % (name, shown)
+        expected = {"USED BY": used_by, "SECRETS": COUNT % secrets}
+        wrong = {heading: row[heading] for heading, value in expected.items() if row[heading] != value}
+        return ("expected %r, got %r\n%s" % (expected, wrong, shown)) if wrong else None
+
     def shows_from_code(self, name, setting, value):
         """Why the setting does not show that value, from the code, if it does not."""
         row, shown = self.row(name, cp.SETTING_FIELDS[setting])

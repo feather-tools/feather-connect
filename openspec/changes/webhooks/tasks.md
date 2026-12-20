@@ -1,7 +1,7 @@
 ## 1. First-time setup — `acceptance-tests/` exists; only what this change adds
 
-- [ ] 1.1 The events project page object gains: orders sent by the shop's webhook (`Events(secret=Secret("shop_webhook"), signature="hmac-sha256")`, its source naming the connection "shop-orders"); orders whose source can `list_all()` from the fake shop system, with a schedule; an orders source that says the day is closed (in full, or through noon)
-- [ ] 1.2 A page object for the shop's webhook: signs a body with a secret (or another, or none) and posts it to the hub, keeping the answer; and the operator setting the webhook's secret with `fcon connections set-secret`
+- [x] 1.1 The events project page object gains: orders sent by the shop's webhook (`Events(secret=Secret("shop_webhook"), signature="hmac-sha256")`, its source naming the connection "shop-orders"); orders whose source can `list_all()` from the fake shop system, with a schedule; an orders source that says the day is closed (in full, or through noon)
+- [x] 1.2 A page object for the shop's webhook: signs a body with a secret (or another, or none) and posts it to the hub, keeping the answer; and the operator setting the webhook's secret with `fcon connections set-secret`
 
 ## 2. Step definitions — one task per group of pending steps; each = fails for the right reason → implement → passes → commit
 
