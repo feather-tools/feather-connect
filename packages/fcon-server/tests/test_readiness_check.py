@@ -121,10 +121,16 @@ class Shop:
         with self.store.transaction(self.tenant) as tx:
             tx.insert(OPERATOR_SETTING, {"entry_id": self.flow_id, "setting": "on", "value": "on"})
 
-    def read(self, local: str, *records: dict[str, object], scheme: Scheme = BY_SHOP_AND_DAY) -> None:
-        """A changes-only read of the records, sealed as of the clock."""
+    def read(
+        self,
+        local: str,
+        *records: dict[str, object],
+        scheme: Scheme = BY_SHOP_AND_DAY,
+        closed_through: datetime | None = None,
+    ) -> None:
+        """A changes-only read of the records in one block, closing through `closed_through` when given, sealed as of the clock."""
         read = start_read(self.store, self.tenant, Dataset(self.ids[local], "order_id", scheme))
-        read.add(list(records))
+        read.add_block(list(records), closed_through=closed_through)
         read.seal()
 
     def periods(self) -> list[PeriodShown]:
@@ -768,6 +774,35 @@ def test_a_dataset_read_by_change_stamp_is_through_after_its_look_back(shop: Sho
     check()
 
     assert (waited, shop.period().state) == ("waiting", "fired")
+
+
+def by_change_stamp_read_during_the_day(shop: Shop, closed_through: datetime) -> None:
+    """The report waits for orders by change stamp, read in the evening of the day from a source closing through a time."""
+    by_stamp = {
+        "key": "order_id",
+        "change": {"kind": "cursor"},
+        "settings": {"look-back": "1h", "readiness-interval": "0s"},
+    }
+    shop.record({"datasets": waiting_for(shop.name("orders"))}, {"orders": by_stamp})
+    shop.switch_on()
+    shop.clock.at = DAY + timedelta(hours=20)
+    shop.read("orders", an_order(1001), scheme=Scheme(), closed_through=closed_through)
+
+
+def test_a_dataset_whose_source_closed_the_day_starts_the_flow(shop: Shop, check: Callable[[], None]):
+    by_change_stamp_read_during_the_day(shop, closed_through=DAY + timedelta(days=1))
+
+    check()
+
+    assert shop.period().state == "fired"
+
+
+def test_a_dataset_whose_source_closed_through_noon_leaves_the_day_waiting(shop: Shop, check: Callable[[], None]):
+    by_change_stamp_read_during_the_day(shop, closed_through=DAY + timedelta(hours=12))
+
+    check()
+
+    assert (shop.period().state, shop.period().waiting_for) == ("waiting", [shop.name("orders")])
 
 
 def test_a_row_of_a_table_read_by_change_stamp_waits_for_its_own_read(shop: Shop, check: Callable[[], None]):
