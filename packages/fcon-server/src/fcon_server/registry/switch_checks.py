@@ -1,7 +1,7 @@
 """The switch-on checks that are plain rules (package-switch, design decision 5; #64 point 4).
 
-`needed_values` lists the settings and secrets that a version's datasets' and routes' connectors
-mark as required with no default, by connection; `missing_values` keeps those with no value in
+`needed_values` lists the secrets of a version's datasets' and routes' connectors, and the settings
+they mark as required with no default, by connection; `missing_values` keeps those with no value in
 the environment. `never_served` refuses going back to an older version that has never served
 (R2.21). The switch (`switching`) reads the values and asks these; flows waiting for another
 package's data are `fcon_server.catalog.waiting`'s.
@@ -30,18 +30,22 @@ class Needed:
 
 
 def _needed_of(connector: Mapping[str, Any], connection: str) -> list[Needed]:
-    """The values one connector requires with no default, named as the server names them (`<side>.<name>`)."""
+    """The values one connector needs, named as the server names them (`<side>.<name>`).
+
+    Every secret (its field's default is only the secret's name, `fcon_sdk.settings`), and each
+    plain setting its schema requires with no default.
+    """
     schema = cast(Mapping[str, Any], connector.get("settings_schema") or {})
     properties = cast(Mapping[str, Mapping[str, Any]], schema.get("properties", {}))
     required = {str(each) for each in cast(list[object], schema.get("required", []))}
     side = side_of(connector)
     needed: list[Needed] = []
     for field, described in properties.items():
-        if field not in required or "default" in described:
-            continue
         secret = described.get("x-fcon-secret")
-        name = str(field) if secret is None else str(secret)
-        needed.append(Needed(connection, side_name(side, name), is_secret=secret is not None))
+        if secret is not None:
+            needed.append(Needed(connection, side_name(side, str(secret)), is_secret=True))
+        elif field in required and "default" not in described:
+            needed.append(Needed(connection, side_name(side, str(field)), is_secret=False))
     return needed
 
 
