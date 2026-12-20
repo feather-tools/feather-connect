@@ -12,7 +12,7 @@ data: building one checks only what its own fields allow.
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Literal, Protocol, Self, cast
 
 import pyarrow as pa
@@ -41,12 +41,15 @@ class Block:
     An empty read still yields `Block(last=True)`; a read that ends without a last block is
     incomplete and decides no deletes. `cursor` is None where there is none (`fetch`). Records
     are plain mappings; an Arrow table given as the records becomes one mapping per row.
+    `closed_through`, an aware time, says no more data with a time before it will come, so the
+    dataset counts as read through every period that ends by then once the block is kept.
     """
 
     records: tuple[Record, ...] = ()
     cursor: Position = None
     deletes: tuple[Deleted, ...] = ()
     last: bool = False
+    closed_through: datetime | None = None
 
     def __init__(
         self,
@@ -54,12 +57,21 @@ class Block:
         cursor: Position = None,
         deletes: Iterable[Deleted] = (),
         last: bool = False,
+        closed_through: datetime | None = None,
     ) -> None:
+        if closed_through is not None and closed_through.utcoffset() is None:
+            raise FlowCodeError(
+                "naive-closed-through",
+                "Block",
+                f"closed_through={closed_through} has no time zone",
+                "Give an aware time, such as datetime(2026, 10, 19, tzinfo=UTC).",
+            )
         rows = cast(Rows, records).to_pylist() if isinstance(records, pa.Table) else cast(Iterable[Record], records)
         object.__setattr__(self, "records", tuple(rows))
         object.__setattr__(self, "cursor", checked_json(cursor, "a block's read cursor"))
         object.__setattr__(self, "deletes", tuple(deletes))
         object.__setattr__(self, "last", last)
+        object.__setattr__(self, "closed_through", closed_through)
 
 
 @dataclass(frozen=True)

@@ -114,6 +114,23 @@ def _destination(destination: Destination) -> Item:
     }
 
 
+def _webhook_connection(dataset: Dataset) -> None:
+    """Refuse a webhook secret on a source that names no connection: the secret is the connection's.
+
+    Raises `FlowCodeError` (`webhook-without-connection`).
+    """
+    change = dataset.change
+    source = dataset.source
+    secret = change.secret if isinstance(change, Events) else None
+    if secret is not None and isinstance(source, Source) and source.connection is None:
+        raise FlowCodeError(
+            "webhook-without-connection",
+            f"Dataset({dataset.name!r})",
+            f"its webhook secret {secret.name!r} needs a connection to belong to, and its source names none",
+            'Name the connection on the source, such as connection = "shop-orders".',
+        )
+
+
 def _table(table: Slices) -> Item:
     """A dataset's table of slices: its field, and each row's name and source."""
     # every row of a dataset's table has a source (`Slices.needing`)
@@ -123,6 +140,7 @@ def _table(table: Slices) -> Item:
 
 def _dataset(full: Callable[[str], str], dataset: Dataset) -> Item:
     """A dataset's catalog item; one read from a table has no source of its own, and lists its rows instead."""
+    _webhook_connection(dataset)
     change = dataset.change
     source = dataset.source
     settings = {"look-back": length_setting(change.overlap)} if isinstance(change, Cursor) and change.overlap else {}

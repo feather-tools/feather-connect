@@ -1,6 +1,6 @@
 """The contract's types: positions and partitions as capped JSON, blocks, changes, outcomes, `Retry` and `Fail`, `Skip`, the contract's version."""
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -45,6 +45,23 @@ def test_an_empty_read_is_one_last_block():
 def test_a_block_with_a_cursor_json_cannot_hold_is_refused():
     with pytest.raises(fc.FlowCodeError):
         fc.Block(cursor={"at": timedelta(1)})  # pyright: ignore[reportArgumentType] - what the test gives
+
+
+def test_a_block_keeps_the_time_its_source_closed_through():
+    closed = datetime(2026, 10, 19, tzinfo=UTC)
+
+    assert fc.Block(last=True, closed_through=closed).closed_through == closed
+
+
+def test_a_block_closes_nothing_unless_its_source_says_so():
+    assert fc.Block(last=True).closed_through is None
+
+
+def test_a_block_closed_through_a_time_without_its_zone_is_refused():
+    with pytest.raises(fc.FlowCodeError) as caught:
+        fc.Block(last=True, closed_through=datetime(2026, 10, 19))
+
+    assert caught.value.code == "naive-closed-through"
 
 
 def test_a_partition_keeps_its_values_and_checks_them():
