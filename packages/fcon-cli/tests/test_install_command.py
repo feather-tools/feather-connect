@@ -200,10 +200,19 @@ def published(checksum: str) -> dict[str, Any]:
     return {"package": "shop-flows", "version": "1.3", "checksum": checksum, "already": False, "libraries": []}
 
 
+def publishing_answers(monkeypatch: pytest.MonkeyPatch, checksum: str) -> None:
+    """The publish's call answering that shop-flows 1.3 was published with `checksum`."""
+
+    def put_file(*_args: object, **_kwargs: object) -> dict[str, Any]:
+        return published(checksum)
+
+    monkeypatch.setattr(publishing, "put_file", put_file)
+
+
 @pytest.mark.usefixtures("staging")
 def test_publish_then_install_says_both(fcon: Fcon, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     file = a_package_file(tmp_path / "dist")
-    monkeypatch.setattr(publishing, "put_file", lambda *_args, **_kwargs: published(file.checksum))
+    publishing_answers(monkeypatch, file.checksum)
     api = answering(monkeypatch, shown(checksum=file.checksum))
 
     code, output = fcon("publish", str(file.path), "--install", "--env", "staging")
@@ -223,7 +232,7 @@ def test_a_token_that_may_only_publish_is_told_who_installs(
     fcon: Fcon, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
     file = a_package_file(tmp_path / "dist")
-    monkeypatch.setattr(publishing, "put_file", lambda *_args, **_kwargs: published(file.checksum))
+    publishing_answers(monkeypatch, file.checksum)
     refused = UsedWronglyError("not-allowed", "environment staging", "the token may only publish", "Use another.")
     answering(monkeypatch, refused)
 
@@ -231,8 +240,10 @@ def test_a_token_that_may_only_publish_is_told_who_installs(
 
     assert (code, output.splitlines()[-1]) == (
         0,
-        "installing shop-flows 1.3 needs an operator: the token may only publish;"
-        " an operator runs fcon install shop-flows 1.3 --env staging",
+        (
+            "installing shop-flows 1.3 needs an operator: the token may only publish;"
+            " an operator runs fcon install shop-flows 1.3 --env staging"
+        ),
     )
 
 
@@ -241,7 +252,7 @@ def test_another_refusal_of_the_install_after_a_publish_is_said(
     fcon: Fcon, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
     file = a_package_file(tmp_path / "dist")
-    monkeypatch.setattr(publishing, "put_file", lambda *_args, **_kwargs: published(file.checksum))
+    publishing_answers(monkeypatch, file.checksum)
     answering(monkeypatch, UsedWronglyError("cannot-reach", "environment staging", "cannot reach staging", "Check."))
 
     code, output = fcon("publish", str(file.path), "--install", "--env", "staging")
