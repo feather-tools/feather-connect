@@ -485,7 +485,7 @@ registry (issue #65) D-06; `AGENTS.md` § Project lists the stack and the conven
 | D-03 | How durable execution is provided: an existing engine behind a small interface of our own, or our own | **Settled:** [ADR 0028](../adr/0028-our-own-engine-on-postgres.md) |
 | D-04 | The data model: dataset, record, partition, version, route and ledger for both batches and events. Events are not tied to webhooks: database change events (R3.15, M2) must fit in as one more source of events, resumed from where they stopped, with no redesign | Area 3 |
 | D-05 | Environment as deployment, tenant as namespace; how light tenancy is in M1 | **Settled:** [ADR 0009](../adr/0009-tenants-on-every-row.md) |
-| D-06 | How flows are packaged, installed and switched without a restart | **Settled:** [ADR 0042](../adr/0042-packages-published-into-a-registry.md) (proposed, for the owner to accept) |
+| D-06 | How flows are packaged, installed and switched without a restart | **Settled:** [ADR 0043](../adr/0043-packages-published-into-a-registry.md) (proposed, for the owner to accept) |
 | D-07 | How agents reach the product: the protocol, and one service layer under the dashboard, the API and the agent tools | R12.2 |
 | D-08 | How it is deployed: the container setup and the one-command local stack | The container setup is **settled:** [ADR 0015](../adr/0015-container-setup.md). The one-command local stack: R15.1 |
 | D-09 | How long versions are kept by default, and the archive policy | R3.5 |

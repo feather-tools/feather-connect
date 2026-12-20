@@ -318,7 +318,7 @@ only a flow names what it reads. The Postgres package's `table` and `query` stre
 ## The package registry: publishing a package version
 
 A team's flows reach a server as a package version: one file, `<package>-<version>.fcon`, that
-`fcon build` writes (ADR 0042). It is a zip of the project's wheel, `pylock.toml` (every library
+`fcon build` writes (ADR 0043). It is a zip of the project's wheel, `pylock.toml` (every library
 the package uses at one version with its hashes, for Linux on x86-64 and ARM64; the product's
 own packages and what only they need are left out, since a worker's host has them) and
 `manifest.json` (name, version, summary, the flow library's contract version and the catalog).

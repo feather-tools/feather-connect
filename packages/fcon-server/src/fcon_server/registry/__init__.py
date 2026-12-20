@@ -1,4 +1,4 @@
-"""The package registry (package-registry; ADR 0042): published package versions and their libraries, per tenant.
+"""The package registry (package-registry; ADR 0043): published package versions and their libraries, per tenant.
 
 `storage` keeps files in Postgres behind one small interface; `limits` holds the file cap, the
 quota and the publish rate; `indexes` fetches libraries from the tenant's package indexes;

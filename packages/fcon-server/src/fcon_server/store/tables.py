@@ -120,7 +120,7 @@ INBOX_KEY = Table("fcon.inbox_key", key=("tenant_id", "dataset_id", "key"), chan
 READINESS_PERIOD = Table("fcon.readiness_period", key=("tenant_id", "id"), changes=True)
 EVENTS_AND_READINESS = (INBOX_EVENT, INBOX_EVENT_ID, INBOX_KEY, READINESS_PERIOD)
 
-# The package registry (package-registry, design decision 4; ADR 0042). A stored file's chunks hold its
+# The package registry (package-registry, design decision 4; ADR 0043). A stored file's chunks hold its
 # bytes: written set-based, never audited, so the audit log never holds a file's contents. An index's
 # password is sealed under FCON_ENCRYPTION_KEY (ADR 0036) and never shown.
 STORED_FILE = Table("fcon.stored_file", key=("tenant_id", "sha256"), changes=True)

@@ -4,7 +4,7 @@ The server commands reach an environment — one server with its own database, s
 production — from the command line on any machine: a developer's, CI's or an AI agent's. They
 never need the database's address and never sign in to the dashboard: they call the server's JSON
 API with an API token. Design: OpenSpec change `server-commands` (issue #57), decisions 1 to 6;
-ADR 0032. Publishing: OpenSpec change `package-registry` (issue #65); ADR 0042.
+ADR 0032. Publishing: OpenSpec change `package-registry` (issue #65); ADR 0043.
 
 | Command | What it does | Least role |
 |---|---|---|

@@ -82,6 +82,6 @@ gets entries for an unreachable package index, a full registry quota and the pub
 - Data: one migration that only adds: the registry's tables (package, published version, file
   chunk, library and its link to versions), the token's scope, the quota and rate counters.
 - Docs: `docs/architecture.md` (the registry), `docs/runbook.md`, `docs/requirements.md` § 7
-  (R2.1, R2.2, R2.11, R2.12, R2.14, R2.16; D-06 settled). ADR 0042 records #64's design.
+  (R2.1, R2.2, R2.11, R2.12, R2.14, R2.16; D-06 settled). ADR 0043 records #64's design.
 - Size: one PR, over the usual 600 lines.
 - Undoing it: the migration only adds; nothing that runs today uses the registry yet.
