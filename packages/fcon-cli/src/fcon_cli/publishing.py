@@ -45,8 +45,10 @@ def _described(file: Path, where: str) -> tuple[str, str]:
     return manifest.package, manifest.version
 
 
-def publish(env: Environment, report: Report, file: Path, where: str) -> None:
+def publish(env: Environment, report: Report, file: Path, where: str) -> tuple[str, str]:
     """`fcon publish`: the file at `file`, named `where` as the user gave it, published to `env`; says what was kept.
+
+    Gives the package and version published, for `fcon publish --install`.
 
     The answer is checked for its shape: a key missing or of another type raises `KeyError` or
     `TypeError`, which the server commands say is an unexpected answer.
@@ -72,3 +74,4 @@ def publish(env: Environment, report: Report, file: Path, where: str) -> None:
     else:
         report.lines.append(f"published {kept}, checksum {answer['checksum']}")
     report.lines += [f"  {each['name']} {each['version']} ({each['source']})" for each in libraries]
+    return package, version
