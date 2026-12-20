@@ -33,7 +33,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import IO, cast
 
-from fcon_sdk.boundary.blocks import closing, encode_block
+from fcon_sdk.boundary.blocks import CrossingRecord, closing, encode_block
 from fcon_sdk.boundary.context import HostContext, Wire, cut, masked, masked_record
 from fcon_sdk.boundary.crossing import crossing
 from fcon_sdk.boundary.delivering import decode_changes, encode_outcomes
@@ -209,12 +209,24 @@ def _of_slice(dataset: Dataset, partition: Partition | None, records: Sequence[R
     ]
 
 
-def _block_body(task: ReadTask, dataset: Dataset, block: Block, ctx: HostContext, redactor: Redactor) -> bytes:
-    """The block's records as they cross: the slice's when listed, their row's, transformed, checked, masked."""
+def _block_body(
+    task: ReadTask, dataset: Dataset, block: Block, ctx: HostContext, redactor: Redactor
+) -> tuple[bytes, list[str]]:
+    """The block's records as they cross: the slice's when listed, their row's, transformed, checked, masked.
+
+    And the keys of those a transform skipped, masked: read all the same, so a complete read keeps them.
+    """
     listed = _of_slice(dataset, task.partition, block.records) if task.list_all else block.records
     records = _owned(dataset, task.partition, listed)
-    crossed = [each for record in records if (each := crossing(dataset, record, ctx)) is not None]
-    return encode_block([masked_record(redactor, each) for each in crossed])
+    crossed: list[CrossingRecord] = []
+    skipped: list[str] = []
+    for record in records:
+        each = crossing(dataset, record, ctx)
+        if each is None:
+            skipped.append(redactor.text(str(record[dataset.key_field])))
+        else:
+            crossed.append(each)
+    return encode_block([masked_record(redactor, each) for each in crossed]), skipped
 
 
 def _read(task: ReadTask, dataset: Dataset, ctx: HostContext, wire: Wire) -> dict[str, object] | None:
@@ -227,7 +239,7 @@ def _read(task: ReadTask, dataset: Dataset, ctx: HostContext, wire: Wire) -> dic
     blocks: Iterator[Block] = source.list_all(ctx) if task.list_all else source.read(ctx, task.position, task.partition)
     try:
         for block in blocks:
-            body = _block_body(task, dataset, block, ctx, wire.redactor)
+            body, skipped = _block_body(task, dataset, block, ctx, wire.redactor)
             if len(body) > task.block_cap:
                 raise Fail(f"a block of {len(body)} bytes is over the cap of {task.block_cap}: yield smaller blocks")
             calls = ctx.http.take_calls()
@@ -241,6 +253,7 @@ def _read(task: ReadTask, dataset: Dataset, ctx: HostContext, wire: Wire) -> dic
                 calls=calls,
                 # a listing read is one bucket's: its source's word would close the whole dataset (webhooks review 2)
                 **closing(None if task.list_all else block.closed_through),
+                **({"skipped": skipped} if skipped else {}),
             )
             answer = wire.receive()
             if answer.type == "stop":

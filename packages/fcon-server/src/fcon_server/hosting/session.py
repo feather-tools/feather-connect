@@ -420,7 +420,8 @@ class _Session:
         deleted, answered = _keys(frame, "deleted_keys"), _keys(frame, "answered")
         failed = _failed_fetch(frame, self.redactor)
         _check_asked(self.asked, deleted + answered + sorted(failed.keys if failed else ()))
-        read_keys = [each.source_key for each in records if each.source_key and "\x00" not in each.source_key]
+        crossed = [each.source_key for each in records if each.source_key]  # those set aside included
+        read_keys = [key for key in crossed + _keys(frame, "skipped") if "\x00" not in key]  # skipped: by a transform
         refused = self.read.add_block(
             passing, cursor, cursor, fence, closed_through=_closed_through(frame), read_keys=read_keys
         )

@@ -1083,3 +1083,18 @@ class TestACompleteReadsSetAsideRecords:
 
         [result] = read.seal()
         assert result.counts.deleted == 0
+
+    def test_a_stored_record_read_again_and_skipped_by_a_transform_is_not_deleted(
+        self, store: Store, tenant: Context, claimed: ClaimedTask, package: Package
+    ) -> None:
+        dataset = Dataset(id=new_id(), key_field="order_id")
+        first = start_read(store, tenant, dataset, [{}])
+        first.add_block([{"order_id": 1, "amount": 10}, {"order_id": 2, "amount": 20}])
+        first.seal()
+        read = start_read(store, tenant, dataset, [{}])
+        host = ScriptedHost(block(CrossingRecord("1", {"order_id": 1, "amount": 10}), skipped=["2"]), END)
+
+        run_read(host, claimed, ENGINE, read, package.request(), CHECKS, Customers())
+
+        [result] = read.seal()
+        assert result.counts.deleted == 0

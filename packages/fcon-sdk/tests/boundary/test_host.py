@@ -212,6 +212,24 @@ class TestARead:
             CrossingRecord("", {"order_id": None, "amount": 5}, "the record has no order_id, the dataset's key"),
         ]
 
+    def test_a_block_names_the_keys_its_transforms_skipped_so_a_complete_read_counts_them_read(
+        self, package: WritePackage
+    ) -> None:
+        module = package("""
+            import fcon_sdk as fc
+            class Shop(fc.Source):
+                def read(self, ctx, pos, partition=None):
+                    yield fc.Block([{"order_id": 1}, {"order_id": 2}], last=True)
+            orders = fc.Dataset("orders", source=Shop(), key="order_id", change=fc.Full())
+            @orders.transform
+            def drop_first(change, ctx):
+                return fc.Skip if change.key == "1" else change
+        """)
+
+        (block, _) = host(read_task(module), ACK)
+
+        assert block.header["skipped"] == ["1"]
+
     def test_a_record_a_transform_cannot_take_crosses_set_aside_with_the_reason(self, package: WritePackage) -> None:
         module = package("""
             import fcon_sdk as fc
