@@ -238,3 +238,24 @@ def test_the_list_shows_every_entry_in_the_code_with_its_package_version(
 
 def test_an_empty_catalog_says_so(database: str, capsys: pytest.CaptureFixture[str]):
     assert run(capsys, "list")[:2] == (0, "the catalog is empty.\n")
+
+
+def pushed_by_webhook(package: str) -> dict[str, Any]:
+    """`package`'s orders, pushed by a webhook signed with the secret shop_webhook of the connection shop-orders."""
+    source: dict[str, Any] = {"class": "shop.Orders", "described": {}, "settings_schema": None}
+    source["connection"] = "shop-orders"
+    change = {"kind": "events", "secret": "shop_webhook", "signature": "hmac-sha256"}
+    dataset: dict[str, Any] = {"name": f"{package}.orders", "key": ["order_id"], "source": source, "change": change}
+    return {"package": package, "version": "1.0", "flows": [], "datasets": [dataset], "routes": []}
+
+
+def test_a_webhook_secret_another_packages_dataset_has_is_refused_saying_what_to_do(
+    database: str, capsys: pytest.CaptureFixture[str]
+):
+    record(capsys, pushed_by_webhook("shop-flows"))
+
+    code, _, err = record(capsys, pushed_by_webhook("refund-flows"))
+
+    assert code == 2
+    assert "shop-flows.orders of shop-flows" in err
+    assert "its own webhook secret" in err

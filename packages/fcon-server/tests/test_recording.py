@@ -22,6 +22,7 @@ from fcon_server.catalog.recording import (
     KindChangedError,
     RenameAcrossKindsError,
     Renamed,
+    SharedWebhookSecretError,
     counted,
     record,
 )
@@ -364,3 +365,41 @@ def test_a_flagged_value_is_logged_as_a_warning(
 
 def test_the_catalog_is_empty_before_anything_is_recorded(store: Store, tenant: Context):
     assert names(store, tenant) == []
+
+
+def pushed_by_webhook(package: str, secret: str = "shop_webhook", version: str = "1.0") -> PackageDefinitions:  # noqa: S107  # a secret's name
+    """`package`'s orders, pushed by a webhook signed with `secret` of the connection shop-orders."""
+    source: dict[str, object] = {
+        "class": "shop.Orders",
+        "described": {},
+        "settings_schema": None,
+        "connection": "shop-orders",
+    }
+    dataset: dict[str, object] = {
+        "name": f"{package}.orders",
+        "key": ["order_id"],
+        "source": source,
+        "change": {"kind": "events", "secret": secret, "signature": "hmac-sha256"},
+    }
+    return read_definitions({"package": package, "version": version, "flows": [], "datasets": [dataset], "routes": []})
+
+
+def test_a_webhook_secret_another_packages_dataset_has_on_the_connection_is_refused(store: Store, tenant: Context):
+    record(store, developer(tenant), pushed_by_webhook("shop-flows"))
+
+    with pytest.raises(SharedWebhookSecretError) as refused:
+        record(store, developer(tenant), pushed_by_webhook("refund-flows"))
+
+    assert "shop-flows.orders of shop-flows" in str(refused.value)
+
+
+def test_another_webhook_secret_on_the_connection_is_recorded(store: Store, tenant: Context):
+    record(store, developer(tenant), pushed_by_webhook("shop-flows"))
+
+    assert not record(store, developer(tenant), pushed_by_webhook("refund-flows", "refund_webhook")).already
+
+
+def test_a_packages_own_next_version_keeps_its_webhook_secret(store: Store, tenant: Context):
+    record(store, developer(tenant), pushed_by_webhook("shop-flows"))
+
+    assert not record(store, developer(tenant), pushed_by_webhook("shop-flows", version="2.0")).already

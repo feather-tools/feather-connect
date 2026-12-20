@@ -23,6 +23,7 @@ from fcon_server.catalog.recording import (
     KindChangedError,
     Recorded,
     RenameAcrossKindsError,
+    SharedWebhookSecretError,
     counted,
     record,
 )
@@ -53,6 +54,8 @@ def _refusals(file: str) -> Generator[None]:
         raise ProblemError(problems.kind_changed(str(err))) from None
     except RenameAcrossKindsError as err:
         raise ProblemError(problems.rename_across_kinds(str(err))) from None
+    except SharedWebhookSecretError as err:
+        raise ProblemError(problems.shared_webhook_secret(str(err))) from None
 
 
 def _read(file: str) -> bytes:
