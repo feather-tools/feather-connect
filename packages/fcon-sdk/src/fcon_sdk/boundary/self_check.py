@@ -9,7 +9,7 @@ makes one line per side, stream and operation, in that order:
 - a side: not configured when it was given no value; else its settings resolved and the
   package's sign-in `check` run with them (not tried when the package has none);
 - a stream, on the read side: its source made with its defaults, its first block read, then the
-  read stopped;
+  read stopped; a general stream is not tried, since only a flow names what it reads;
 - an operation, on the write side: its `check_write`, a write that changes nothing; not tried
   when it has none.
 
@@ -53,6 +53,7 @@ CHECK_TIME_LIMIT_S = 50.0
 
 NO_SIGN_IN_CHECK = "the package has no sign-in check"
 CANT_CHECK_WITHOUT_WRITING = "it can't be checked without writing"
+FLOW_NAMES_WHAT_IT_READS = "a flow names what it reads"  # a general stream's line (connector-postgres, decision 1)
 ENDED_WITHOUT_RETURNING = "it ended without returning"
 GAVE_WORK_STILL_TO_RUN = "it gave work still to run: a check runs when it is called"
 OUT_OF_TIME = "the self-check ran out of time"
@@ -270,6 +271,13 @@ def _part(  # noqa: PLR0913  # the part, its name and side, the side's state, it
     return CheckLine(part, name, "ok") if failed is None else CheckLine(part, name, "failed", failed)
 
 
+def _stream_line(stream: Stream, side: _Side, run: _Run) -> CheckLine:
+    """A stream's line: not tried for a general stream, whose reads only a flow names; else its first block read."""
+    if stream.general is not None:
+        return CheckLine("stream", stream.name, "not_tried", FLOW_NAMES_WHAT_IT_READS)
+    return _part("stream", stream.name, "read", side, _first_block(stream), run)
+
+
 def check_lines(package: ConnectorPackage, sides: Mapping[str, SideValues], wire: Wire) -> list[CheckLine]:
     """Every line of the package's self-check with these sides' values: the sides, then each stream, then each operation.
 
@@ -277,7 +285,7 @@ def check_lines(package: ConnectorPackage, sides: Mapping[str, SideValues], wire
     """
     run = _Run(wire, time.monotonic() + CHECK_TIME_LIMIT_S)
     read, write = (_side(package, side, sides[side], run) for side in SIDES)
-    streams = [_part("stream", each.name, "read", read, _first_block(each), run) for each in package.streams]
+    streams = [_stream_line(each, read, run) for each in package.streams]
     operations: Sequence[Operation] = package.operations
     writes = [_part("operation", each.name, "write", write, each.check_write, run) for each in operations]
     return [read.line, write.line, *streams, *writes]

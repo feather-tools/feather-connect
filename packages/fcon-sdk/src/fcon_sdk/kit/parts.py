@@ -5,7 +5,9 @@ and how to fix it. A stream names its `Source` class, an operation its `Destinat
 with its key, optional shape, default options and the options a flow may set. *Options* are the
 class's constructor keywords, code-level; the connection's settings are what an operator sets
 (design decision 1). A flow's own stream or operation may be built on the package's
-(`based_on`), keeping what it does not give itself. An operation may name a write that changes
+(`based_on`), keeping what it does not give itself. A *general* stream or operation (`general=`)
+takes its key, and a stream how change is found, from the options a flow binds it with, and may
+name the options it can't do without (`needs=`) (connector-postgres, design decision 1). An operation may name a write that changes
 nothing (`check_write`), which the self-check runs on the connection's write side; it must leave
 the other system as it was (design decision 5). `ConnectorPackage` binds them
 (`fcon_sdk.kit.package`). Never imports the server or the command line.
@@ -25,8 +27,20 @@ from fcon_sdk.values import is_count
 
 type ReadMode = Literal["cursor", "full", "events"]
 type Check = Callable[[Context], None]  # signs in, or tries a write that changes nothing; raises with why it could not
+type MakeGeneral = Callable[[Mapping[str, object]], General]  # a general part's key and change, from the flow's options
 
 READ_MODES: tuple[ReadMode, ...] = ("cursor", "full", "events")  # the kinds of change detection a stream can read by
+
+
+@dataclass(frozen=True)
+class General:
+    """What a general stream or operation takes from the options a flow binds it with: its key, and a stream's change.
+
+    `change` is how a stream's change is found; an operation's is None.
+    """
+
+    key: str
+    change: ChangeDetection | None = None
 
 
 @dataclass(frozen=True)
@@ -112,13 +126,14 @@ def _check_part(kind: str, part: Stream | Operation, base: type) -> None:
             f"it is made by {made_by!r}",
             f"Give a {base.__name__} class, not an instance.",
         )
-    if part.based_on is None and not part.key:
+    if part.based_on is None and part.general is None and not part.key:
         raise FlowCodeError(
             f"{kind}-without-key",
             where,
             f"the {kind} {part.name} has no key",
             'Name the field that identifies a record, such as key="invoice_id", or build on one with based_on=.',
         )
+    _check_general(where, part)
     if part.shape is not None:
         try:
             read_shape(part.shape)
@@ -131,6 +146,25 @@ def _check_part(kind: str, part: Stream | Operation, base: type) -> None:
             ) from None
 
 
+def _check_general(where: str, part: Stream | Operation) -> None:
+    """Refuses a `general` that is not a function, or an option the part `needs` that a flow cannot set."""
+    general = cast(object, part.general)  # the code that made it is not type-checked
+    if general is not None and not callable(general):
+        raise FlowCodeError(
+            "general-not-a-function",
+            where,
+            f"it is given {general!r}",
+            "Give a function of the flow's options that returns General(key, change).",
+        )
+    if unset := [option for option in part.needs if option not in part.overridable]:
+        raise FlowCodeError(
+            "needs-not-overridable",
+            where,
+            f"the {where} needs {', '.join(unset)}, which a flow cannot set",
+            f"Add {', '.join(unset)} to overridable=.",
+        )
+
+
 @dataclass(frozen=True)
 class Stream:
     """A named read a package offers: its `Source` class, key, change detection, shape and options.
@@ -138,6 +172,9 @@ class Stream:
     `defaults` are the options the class is made with; `overridable` names those a flow may set.
     A flow's own stream may give `based_on`, the name of the package's stream it builds on: it
     keeps that one's key, change, shape and defaults unless it gives its own (design decision 3).
+    A general stream gives `general`, which makes its key and change from its defaults and the
+    flow's options when it is bound, and may leave both out here; `needs` are the options binding
+    it can't do without, each one a flow may set.
     """
 
     name: str
@@ -148,11 +185,13 @@ class Stream:
     defaults: Mapping[str, object] = field(default_factory=dict[str, object])
     overridable: tuple[str, ...] = ()
     based_on: str | None = None
+    general: MakeGeneral | None = None
+    needs: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         _check_part("stream", self, Source)
         change = cast(object, self.change)  # the code that made it is not type-checked
-        if self.based_on is None and not isinstance(change, Cursor | Full | Events):
+        if self.based_on is None and self.general is None and not isinstance(change, Cursor | Full | Events):
             raise FlowCodeError(
                 "stream-without-change",
                 f"stream {self.name}",
@@ -176,14 +215,14 @@ class Stream:
         )
 
     def as_json(self) -> dict[str, object]:
-        """The stream as the catalog lists it among its package's."""
+        """The stream as the catalog lists it among its package's; a general one says so, and what it needs."""
         return {
             "name": self.name,
             "key": self.key,
             "change": None if self.change is None else self.change.as_json(),
             "shape": _shape_json(self.shape),
             "overridable": list(self.overridable),
-        }
+        } | _general_json(self)
 
 
 @dataclass(frozen=True)
@@ -194,7 +233,8 @@ class Operation:
     its options as keywords. `defaults`, `overridable` and `based_on` are as a `Stream`'s.
     `check_write`, when given, tries a write that changes nothing on the other system with the
     write side's settings (`ctx.settings`), and raises with why it could not; an operation
-    without one is "not tried" by the self-check.
+    without one is "not tried" by the self-check. `general` and `needs` are as a `Stream`'s; an
+    operation's `General` gives only its key.
     """
 
     name: str
@@ -205,6 +245,8 @@ class Operation:
     overridable: tuple[str, ...] = ()
     based_on: str | None = None
     check_write: Check | None = None
+    general: MakeGeneral | None = None
+    needs: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         _check_part("operation", self, Destination)
@@ -234,7 +276,12 @@ class Operation:
             "repeat_safe": self.destination.repeat_safe,
             "deletes": self.destination.deletes,
             "overridable": list(self.overridable),
-        }
+        } | _general_json(self)
+
+
+def _general_json(part: Stream | Operation) -> dict[str, object]:
+    """That a part is general and what it needs, for the catalog; empty for one that is not, so its listing is unchanged."""
+    return {} if part.general is None else {"general": True, "needs": list(part.needs)}
 
 
 def _shape_json(shape: Mapping[str, object] | None) -> dict[str, dict[str, object]] | None:
