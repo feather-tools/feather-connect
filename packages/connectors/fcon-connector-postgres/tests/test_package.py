@@ -11,6 +11,7 @@ import pytest
 import fcon_sdk as fc
 from fcon_connector_postgres import PostgresSettings, package
 from fcon_connector_postgres.reading import QuerySource, TableSource
+from fcon_connector_postgres.writing import Appender, SliceReplacer, TableWriter
 from fcon_sdk.boundary.self_check import installed_package
 from fcon_sdk.change_detection import Cursor, Full
 from fcon_sdk.errors import FlowCodeError
@@ -57,3 +58,32 @@ def test_a_stream_without_a_cursor_is_read_whole_with_the_flows_delete_cap():
 def test_a_stream_without_its_key_is_refused():
     with pytest.raises(FlowCodeError, match="the stream table needs a key from the flow"):
         package.stream("table", connection="shop-db", table="orders")
+
+
+def test_the_upsert_operation_deletes_as_the_flow_chose():
+    writer = package.operation(
+        "upsert", connection="shop-db", table="order_copy", key="order_id", deletes="soft", soft_column="gone_at"
+    )
+
+    assert isinstance(writer, TableWriter) and writer.binding is not None
+    assert (writer.binding.key, writer.deletes, writer.soft_column) == ("order_id", "soft", "gone_at")
+
+
+def test_the_replace_slice_operation_takes_the_slices_time_column():
+    replacer = package.operation(
+        "replace_slice", connection="shop-db", table="order_copy", key="order_id", time_column="ordered_at"
+    )
+
+    assert isinstance(replacer, SliceReplacer) and replacer.time_column == "ordered_at"
+
+
+def test_the_append_operation_skips_deletes():
+    appender = package.operation("append", connection="shop-db", table="order_log", key="order_id")
+
+    assert isinstance(appender, Appender)
+    assert (appender.deletes, Appender.deletes, appender.repeat_safe) == ("skip", "skip", "same_transaction")
+
+
+def test_an_operation_without_its_table_is_refused():
+    with pytest.raises(FlowCodeError, match="the operation upsert needs a table from the flow"):
+        package.operation("upsert", connection="shop-db", key="order_id")

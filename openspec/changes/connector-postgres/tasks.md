@@ -23,10 +23,10 @@
 - [x] 3.1 The kit: `general=` and `needs=` on `Stream` and `Operation`, binding a general part with its key and change from the options, the refusal naming what is missing, the self-check's "not tried" for a general stream (design 1)
 - [x] 3.2 `Destination.deletes` per instance, its class value kept as the default; the engine and declarations read the instance's (design 2)
 - [x] 3.3 The package's workspace member `packages/connectors/fcon-connector-postgres`: `pyproject.toml` (depends on fcon-sdk and psycopg), the `fcon.connectors` entry point, the package object "Connector for Postgres" with its capabilities; the root `pyproject.toml` runs and measures its tests; the import contract still holds
-- [ ] 3.4 The connection's settings and connecting: TLS modes, `sslrootcert=system`, timeouts, one connection per read or block; errors mapped to `Retry`, `Fail` or a refused row, without Postgres's detail line (design 3, 6)
+- [x] 3.4 The connection's settings and connecting: TLS modes, `sslrootcert=system`, timeouts, one connection per read or block; errors mapped to `Retry`, `Fail` or a refused row, without Postgres's detail line (design 3, 6)
 - [x] 3.5 The sources: `table` and `query`, cursor and full reads, a named cursor in a read-only transaction, blocks of `block_size`, values as Feather Connect keeps them (design 5)
-- [ ] 3.6 The change table: its SQL, written with each block, pruned past 30 days; `find`; `reverse` (design 7; ADR 0042)
-- [ ] 3.7 The writers: upsert by key with savepoints per row, deletes apply, skip and soft, replace a slice, append safe to repeat (design 3, 4)
+- [x] 3.6 The change table: its SQL, written with each block, pruned past 30 days; `find`; `reverse` (design 7; ADR 0042)
+- [x] 3.7 The writers: upsert by key with savepoints per row, deletes apply, skip and soft, replace a slice, append safe to repeat (design 3, 4)
 - [ ] 3.8 The self-check: `check` signs each side in; each operation's `check_write` writes a probe row to the change table and rolls back
 - [ ] 3.9 Logs: a failed read or block names the connection, the table and Postgres's message, never a value or a password
 - [ ] 3.10 Docs: the package's README (what it supports, its limits, support level, the change table's SQL and size, the read and write users' rights, the trademark notice), `docs/architecture.md` (an outside database), `docs/runbook.md` (the missing change table, a refused right, a TLS refusal), `docs/requirements.md` § 7 (R13.3, R13.14), ADR 0042 accepted

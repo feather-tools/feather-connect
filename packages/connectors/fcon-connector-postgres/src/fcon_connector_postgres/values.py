@@ -11,6 +11,8 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import cast
 
+from psycopg.types.json import Jsonb
+
 from fcon_sdk.values import Position
 
 _KEPT = (str, int, float, Decimal, bool, date, dict, type(None))  # a datetime is a date too
@@ -41,3 +43,10 @@ def resumed_at(position: Position, overlap: timedelta | None) -> object:
     if not overlap or not isinstance(position, str):
         return position
     return datetime.fromisoformat(position) - overlap
+
+
+def written(value: object) -> object:
+    """A record's value as a parameter of a write: a JSON object or list as JSON, any other as it is."""
+    if isinstance(value, dict | list):
+        return Jsonb(value)
+    return value

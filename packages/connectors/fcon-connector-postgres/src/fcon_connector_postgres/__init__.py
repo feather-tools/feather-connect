@@ -4,6 +4,8 @@
 "Connector for Postgres". Its connection is `PostgresSettings`, set apart for the read side and
 the write side. Its streams `table` and `query` are general: the flow names the table or the
 query, the key, and a cursor column with its look-back, or none for full reads (design decision 1).
+Its operations `upsert`, `replace_slice` and `append` are general too: the flow names the table
+and its key, and for the first two how a delete is written (design decisions 2 and 4).
 Depends only on the connector kit and psycopg: never on the server, the command line, another
 connector or a flow (R13.16).
 """
@@ -14,10 +16,13 @@ from typing import cast
 
 from fcon_connector_postgres.reading import QuerySource, TableSource
 from fcon_connector_postgres.settings import PostgresSettings
+from fcon_connector_postgres.writing import Appender, SliceReplacer, TableWriter
 from fcon_sdk.change_detection import Cursor, Full
-from fcon_sdk.kit import Capabilities, ConnectorPackage, General, Stream
+from fcon_sdk.kit import Capabilities, ConnectorPackage, General, Operation, Stream
 
 READ_OPTIONS = ("key", "cursor", "overlap", "delete_cap", "block_size")  # what a flow may set on either stream
+WRITE_OPTIONS = ("table", "key", "deletes", "soft_column")  # what a flow may set on upsert and replace_slice
+WRITE_NEEDS = ("table", "key")
 
 
 def _read_general(options: Mapping[str, object]) -> General:
@@ -26,6 +31,11 @@ def _read_general(options: Mapping[str, object]) -> General:
     if cursor is None:
         return General(str(options["key"]), Full(cast(float, options.get("delete_cap", 0.2))))
     return General(str(options["key"]), Cursor(cursor, cast(timedelta | None, options.get("overlap"))))
+
+
+def _write_general(options: Mapping[str, object]) -> General:
+    """An operation's key, from the flow's options."""
+    return General(str(options["key"]))
 
 
 package = ConnectorPackage(
@@ -38,6 +48,17 @@ package = ConnectorPackage(
             "table", TableSource, general=_read_general, needs=("table", "key"), overridable=("table", *READ_OPTIONS)
         ),
         Stream("query", QuerySource, general=_read_general, needs=("sql", "key"), overridable=("sql", *READ_OPTIONS)),
+    ),
+    operations=(
+        Operation("upsert", TableWriter, general=_write_general, needs=WRITE_NEEDS, overridable=WRITE_OPTIONS),
+        Operation(
+            "replace_slice",
+            SliceReplacer,
+            general=_write_general,
+            needs=WRITE_NEEDS,
+            overridable=(*WRITE_OPTIONS, "time_column"),
+        ),
+        Operation("append", Appender, general=_write_general, needs=WRITE_NEEDS, overridable=WRITE_NEEDS),
     ),
 )
 

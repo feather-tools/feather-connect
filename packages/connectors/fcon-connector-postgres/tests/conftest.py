@@ -4,7 +4,8 @@
 made the first time a session needs it (design decision 8). `shop` gives each test a schema of
 its own in it, `s_<hex>`, with helpers to run SQL, read a table back, make a side's settings and
 create the record of changes; the schema is dropped afterwards. `login_role` makes a login role
-with fewer rights, dropped afterwards. `context` makes a connector's `ctx` with a fixed clock. A test
+with fewer rights, dropped afterwards. `context` makes a connector's `ctx` with a fixed clock; `upsert`, `delete` and `block` make the changes and blocks a delivery
+sends, with the keys the hub gives them. A test
 that uses any of them carries the `database` mark: with no server running it fails, never skips.
 """
 
@@ -24,8 +25,11 @@ from psycopg.rows import dict_row
 
 from fcon_cli.settings import ENV_FILE, read_env_file
 from fcon_connector_postgres import PostgresSettings
+from fcon_sdk.changes import BlockKind, Change, ChangeBlock, Record
+from fcon_sdk.core.keys import block_key, change_id, idem_key
 from fcon_sdk.engine.clock import ControlledClock
 from fcon_sdk.engine.context import RunContext
+from fcon_sdk.values import Partition
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 NOW = datetime(2026, 12, 20, 9, 0, tzinfo=UTC)  # the tests' clock
@@ -144,3 +148,32 @@ def context() -> MakeContext:
         return RunContext(settings, logging.getLogger("fcon.flow.postgres-test"), clock or ControlledClock(NOW))
 
     return make
+
+
+DELIVERY = "delivery-1"  # the tests' delivery
+
+
+def upsert(record: Record, *, key: str = "order_id", block_no: int = 0, delivery: str = DELIVERY) -> Change:
+    """The upsert of `record` in a block of the delivery, keyed by its `key` field."""
+    source_key = str(record[key])
+    piece = change_id(source_key)
+    return Change(piece, "upsert", source_key, record, idem_key(block_key(delivery, block_no), piece))
+
+
+def delete(source_key: str, *, block_no: int = 0, delivery: str = DELIVERY) -> Change:
+    """The delete of the record with that key in a block of the delivery."""
+    piece = change_id(source_key)
+    return Change(piece, "delete", source_key, None, idem_key(block_key(delivery, block_no), piece))
+
+
+def block(
+    *changes: Change,
+    block_no: int = 0,
+    delivery: str = DELIVERY,
+    kind: BlockKind = "changes",
+    partition: Partition | None = None,
+) -> ChangeBlock:
+    """A block of the delivery holding `changes`, of the whole dataset unless given its slice."""
+    return ChangeBlock(
+        delivery, block_no, partition or Partition({}), kind, block_key(delivery, block_no), tuple(changes)
+    )
