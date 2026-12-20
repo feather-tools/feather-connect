@@ -349,15 +349,26 @@ PRIVATE = [
 PRIVATE_IDS = ["private", "loopback", "link-local", "unspecified", "reserved", "loopback-v6", "private-v6", "mapped-v4"]
 
 
-@pytest.mark.parametrize("address", PRIVATE, ids=PRIVATE_IDS)
-def test_an_index_whose_host_is_on_a_private_network_is_never_asked(address: str):
+def test_an_index_an_administrator_listed_on_a_private_network_is_asked():
     asked: list[str] = []
-    fetching = Fetching(canned_opener(asked), resolve=resolving(address))
+    fetching = Fetching(canned_opener(asked), resolve=resolving("10.0.0.5"))
 
-    with pytest.raises(IndexUnreachableError, match="index.example.com is on a private or reserved network"):
-        find_wheel([PackageIndex(INDEX)], "tidy-dates", LOCKED, fetching)
+    find_wheel([PackageIndex(INDEX)], "tidy-dates", LOCKED, fetching)
 
-    assert asked == []
+    assert asked == [INDEX + "tidy-dates/"]
+
+
+def test_behind_a_proxy_no_host_is_resolved_here():
+    asked: list[str] = []
+
+    def unresolvable(host: str) -> tuple[str, ...]:
+        raise OSError(f"{host} is not known here")
+
+    fetching = Fetching(canned_opener(asked), resolve=unresolvable, proxied=lambda url: True)
+
+    found = find_wheel([PackageIndex(INDEX)], "tidy-dates", LOCKED, fetching)
+
+    assert b"".join(download(found, fetching)) == WHEEL
 
 
 @pytest.mark.parametrize("address", PRIVATE, ids=PRIVATE_IDS)
