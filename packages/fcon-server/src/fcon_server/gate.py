@@ -5,7 +5,8 @@ forgotten entry makes a page too closed, which shows at once. An address that is
 no route at all is closed too: only a signed-in user is told it is not found, so
 a stranger can't tell which addresses exist. The exception is `/api/`, open here to
 the API's own token check (`fcon_server.api.routes`), so an unknown `/api/` address
-answers 404 to anyone.
+answers 404 to anyone; and `/hooks/`, open to the webhook receiver's own signature check
+(`fcon_server.hooks`).
 
 For every request it makes the context: the request's tenant (decision 2), a
 request id, and `system:anonymous` until a session says who it is. For a closed

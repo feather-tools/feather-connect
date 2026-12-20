@@ -24,6 +24,7 @@ from fcon_sdk.core.exact_json import exact_json
 from fcon_sdk.core.keys import record_key
 from fcon_sdk.core.partitions import Field, Scheme, Values, slice_values, values_key
 from fcon_server.catalog.known_settings import Kind, setting_named
+from fcon_server.connections.named import connection_of, webhook_secret
 from fcon_server.data.partitions import ensure_partition
 from fcon_server.engine import ENGINE
 from fcon_server.engine.runs import NewRun, add_run
@@ -65,13 +66,20 @@ class Event:
 
 @dataclass(frozen=True)
 class PushedDataset:
-    """A dataset fed by events, as storing its events needs it: its id, full name, key field, scheme and event kind."""
+    """A dataset fed by events, as storing its events needs it: its id, full name, key field, scheme and event kind.
+
+    A dataset that takes webhooks also has its secret's name, its signature scheme and its source's
+    connection, the secret's home; one that takes none has None for each (webhooks decision 3).
+    """
 
     id: UUID
     name: str
     key_field: str
     scheme: Scheme
     event_kind: EventKind
+    webhook_secret: str | None = None
+    signature: str | None = None
+    connection: str | None = None
 
 
 @dataclass(frozen=True)
@@ -130,7 +138,17 @@ def pushed_dataset(tx: Transaction, name: str) -> PushedDataset:
     # Any: each a Field's own attributes, as the catalog wrote them
     fields = cast(list[dict[str, Any]], definition.get("partition", []))
     scheme = Scheme(tuple(Field(**each) for each in fields), str(definition.get("time_zone", "UTC")))
-    return PushedDataset(found.id, name, str(definition["key"]), scheme, kind)
+    change = cast(dict[str, Any], definition.get("change") or {})
+    return PushedDataset(
+        found.id,
+        name,
+        str(definition["key"]),
+        scheme,
+        kind,
+        webhook_secret=webhook_secret(definition),
+        signature=change.get("signature"),
+        connection=connection_of(definition),
+    )
 
 
 # -- checked at the edge ------------------------------------------------------------------------------
