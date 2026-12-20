@@ -33,6 +33,7 @@ MENU = (
     ("Monitor", "Overview", OVERVIEW_PATH, Action.SEE_OVERVIEW),
     ("Monitor", "Runs", RUNS_PATH, Action.SEE_RUNS),
     ("Monitor", "Deliveries", "", Action.SEE_RUNS),
+    ("Approvals", "Holds", "", Action.DECIDE_HOLDS),
     ("Configure", "Connections", CONNECTIONS_PATH, Action.SEE_CONNECTIONS),
     ("Build", "Flows", "", Action.RECORD_CATALOG),
     ("Admin", "Users", "", Action.MANAGE_USERS),
@@ -106,15 +107,21 @@ class Shell:
 
 @dataclass(frozen=True)
 class Who:
-    """Who is signed in, and the environment's name, as the header shows them; whether every change needs a reason."""
+    """Who is signed in, and the environment's name, as the header shows them; whether every change needs a reason.
+
+    `is_hold_approver` is the approver grant, read fresh with the role (menu-by-role, design decision 2).
+    """
 
     environment: str
     name: str
     role: str
     protected: bool = False
+    is_hold_approver: bool = False
 
     def may(self, action: Action) -> bool:
-        """Whether the signed-in role may do `action`, so its page shows the form."""
+        """Whether the signed-in role may do `action`, so its page shows the form; deciding holds also needs the grant."""
+        if action is Action.DECIDE_HOLDS and not self.is_hold_approver:
+            return False
         return Role(self.role).rank >= RIGHTS[action].rank
 
     def text(self) -> str:

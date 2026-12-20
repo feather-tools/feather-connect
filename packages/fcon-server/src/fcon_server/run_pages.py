@@ -67,7 +67,13 @@ def who_of(request: Request) -> views.Who:
     """Who is signed in, and where, as the header shows it."""
     signed_in = _signed_in(request)
     environment = _environment(request)
-    return views.Who(environment.name, signed_in.display_name or signed_in.name, signed_in.role, environment.protected)
+    return views.Who(
+        environment.name,
+        signed_in.display_name or signed_in.name,
+        signed_in.role,
+        environment.protected,
+        is_hold_approver=signed_in.is_hold_approver,
+    )
 
 
 def with_reason(caller: Caller, reason: str) -> Caller:

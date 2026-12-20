@@ -88,11 +88,12 @@ class _Session:
     role: str
     state: str
     must_choose_password: bool
+    is_hold_approver: bool
 
 
 @dataclass(frozen=True)
 class SignedIn:
-    """Who a request's session belongs to, read fresh with the request."""
+    """Who a request's session belongs to, read fresh with the request: the role, and the approver grant the menu shows holds by."""
 
     caller: Caller
     session_id: UUID
@@ -102,6 +103,7 @@ class SignedIn:
     role: Role
     must_choose_password: bool
     form_token: str
+    is_hold_approver: bool = False
 
 
 def _id_hash(session_id: str) -> str:
@@ -231,7 +233,7 @@ def sign_in(store: Store, clock: Clock, context: Context, attempt: Attempt) -> s
 
 _SESSION_BY_ID_HASH = """
     SELECT s.id, s.row_version, s.form_token, s.last_seen_at, s.expires_at,
-        u.id AS user_id, u.name, u.display_name, u.role, u.state, u.must_choose_password
+        u.id AS user_id, u.name, u.display_name, u.role, u.state, u.must_choose_password, u.is_hold_approver
     FROM fcon.session s
     JOIN fcon.user u ON u.tenant_id = s.tenant_id AND u.id = s.user_id
     WHERE s.tenant_id = %(tenant_id)s AND u.tenant_id = %(tenant_id)s
@@ -274,6 +276,7 @@ def signed_in(store: Store, clock: Clock, context: Context, session_id: str) -> 
         role=role,
         must_choose_password=session.must_choose_password,
         form_token=session.form_token,
+        is_hold_approver=session.is_hold_approver,
     )
 
 
