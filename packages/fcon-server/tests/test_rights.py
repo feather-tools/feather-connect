@@ -162,6 +162,16 @@ def test_managing_the_registry_needs_an_administrator():
     assert RIGHTS[Action.MANAGE_REGISTRY] is Role.ADMINISTRATOR
 
 
+@pytest.mark.parametrize("action", [Action.INSTALL_VERSIONS, Action.WITHDRAW_VERSIONS, Action.UNINSTALL_VERSIONS])
+def test_installing_withdrawing_and_uninstalling_need_an_operator(action: Action):
+    """package-install, design decision 5: an operator or above."""
+    assert RIGHTS[action] is Role.OPERATOR
+
+
+def test_a_viewers_refusal_to_install_says_it_needs_an_operator():
+    assert NotAllowedError(Action.INSTALL_VERSIONS).needs == "only an operator or above may install package versions"
+
+
 def test_a_caller_that_may_only_publish_may_publish():
     require(NO_DATABASE, Caller(CONTEXT, Role.OPERATOR, may_only_publish=True), Action.PUBLISH)
 
