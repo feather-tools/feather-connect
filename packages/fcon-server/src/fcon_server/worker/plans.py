@@ -6,7 +6,9 @@ a seal task of each, and the plan ended done. A dataset has one slice ("All", va
 read from a table of slices has a slice per row, and a run of one row's slice plans only that one
 (#94, design decision 3). A `Full()`
 dataset's read is complete and a `Cursor()` one's changes-only, as the read task decides; an
-event-fed dataset plans no read (its seals come with events, #37). A dataset split by a day, a
+event-fed dataset plans no read (its seals come with events, #37), unless its source lists every
+record (`list_all`) and its flow has a schedule: then a read and a seal of each bucket of its key's
+hash, its scheduled comparison (webhooks decision 8). A dataset split by a day, a
 month or a value fails the plan with a lasting error, and so its run (the owner's answer A to
 question 1 on #82). When the slice's open seal task is another run's (a second flow
 on the dataset), the plan is rolled back and tried again later, spending no try: this run's read
@@ -15,6 +17,7 @@ lease writes nothing.
 """
 
 from dataclasses import dataclass
+from itertools import product
 from typing import Any, cast
 from uuid import UUID
 
@@ -59,6 +62,30 @@ class _RunOf:
 _TASK_RUN = "SELECT run_id FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
 
 
+@dataclass(frozen=True)
+class _Schedule:
+    """Whether a flow has a schedule in force: the operator's, else its code's."""
+
+    has_schedule: bool
+
+
+# The flow's schedule in force at the task's version: the operator's, else the code's, else none.
+_FLOW_SCHEDULE = """
+    SELECT coalesce(chosen.value, definition.definition -> 'settings' ->> 'schedule', 'none') <> 'none' AS has_schedule
+    FROM fcon.catalog_entry AS flow
+    JOIN fcon.package_version AS version
+        ON version.tenant_id = flow.tenant_id AND version.package = flow.package AND version.version = %(version)s
+    JOIN fcon.catalog_definition AS definition
+        ON definition.tenant_id = version.tenant_id AND definition.package_version_id = version.id
+            AND definition.entry_id = flow.id
+    LEFT JOIN fcon.operator_setting AS chosen
+        ON chosen.tenant_id = %(tenant_id)s AND chosen.entry_id = flow.id AND chosen.setting = 'schedule'
+            AND chosen.value IS NOT NULL
+    WHERE flow.tenant_id = %(tenant_id)s AND version.tenant_id = %(tenant_id)s
+        AND definition.tenant_id = %(tenant_id)s AND flow.id = %(flow_id)s
+"""
+
+
 def run_plan(store: Store, context: Context, task: RunningTask, time_limit_s: float) -> None:
     """Runs the claimed plan task in the task's tenant, each transaction held to `time_limit_s`, and ends it.
 
@@ -98,8 +125,8 @@ def _plan(tx: Transaction, claimed: ClaimedTask) -> str:
     """The plan's effect and its end, in the caller's transaction; gives the state the plan ended in."""
     found = flow_dataset_of(tx, claimed)
     dataset = dataset_of(found.dataset_id, found.definition, found.package_version_id)
-    if change_kind(found.definition) == "events":  # split by its key's hash, but its seals come with events (#37)
-        finish(tx, claimed)
+    if change_kind(found.definition) == "events" and not _compares_in_full(tx, claimed, found.definition):
+        finish(tx, claimed)  # split by its key's hash, but its seals come with events (#37)
         return "done"
     slices = _slices(tx, claimed, found.definition)
     if slices is None:
@@ -111,9 +138,30 @@ def _plan(tx: Transaction, claimed: ClaimedTask) -> str:
     return "done"
 
 
-def _slices(tx: Transaction, claimed: ClaimedTask, definition: dict[str, object]) -> list[dict[str, str]] | None:
-    """The values of each slice the run reads: "All"; the run's one row, or every row of the table; None when not built."""
+def _compares_in_full(tx: Transaction, claimed: ClaimedTask, definition: dict[str, object]) -> bool:
+    """Whether a pushed dataset's run reads it whole: its source lists every record, and its flow has a schedule."""
+    source = cast(dict[str, Any] | None, definition.get("source")) or {}  # Any: as the catalog wrote it
+    if "list_all" not in source.get("implements", []):
+        return False
+    params = {"flow_id": claimed.flow_id, "version": claimed.package_version}
+    found = tx.fetch_one(_Schedule, _FLOW_SCHEDULE, params)
+    return found is not None and found.has_schedule
+
+
+def _buckets(fields: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Every slice of a pushed dataset, by its values: each bucket of its key's hash (the SDK splits it no other way)."""
+    names = [str(field["name"]) for field in fields]
+    return [dict(zip(names, values, strict=True)) for values in product(*(range(f["buckets"]) for f in fields))]
+
+
+def _slices(tx: Transaction, claimed: ClaimedTask, definition: dict[str, object]) -> list[dict[str, Any]] | None:
+    """The values of each slice the run reads; None when not built.
+
+    "All"; each bucket of a pushed dataset; the run's one row, or every row of the table.
+    """
     table = cast(dict[str, Any] | None, definition.get("slices"))  # Any: as the catalog wrote it
+    if table is None and change_kind(definition) == "events":
+        return _buckets(cast(list[dict[str, Any]], definition["partition"]))
     if table is None:
         return None if definition["partition"] else [{}]
     run = tx.fetch_one(_RunSlice, _SLICE, {"id": _run_of(claimed)})

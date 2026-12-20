@@ -51,6 +51,17 @@ stores = fc.Slices(
 )
 sales = fc.Dataset("sales", source=stores, key="id", change=fc.Full())
 sales_flow = fc.Flow("sales-copy", sales, to=[MemoryDestination("sales-copy-destination")])
+
+
+class Listing(MemorySource):  # pushed records whose source can also list them all
+    def list_all(self, ctx):
+        yield fc.Block(list(self.records.values()), last=True)
+
+
+listed = fc.Dataset("listed", source=Listing([], key="id"), key="id", change=fc.Events(), partition=fc.ByKeyHash(2))
+listed_flow = fc.Flow("listed-copy", listed, to=[MemoryDestination("listed-copy-destination")], schedule="0 2 * * *")
+unscheduled = fc.Dataset("unscheduled", source=Listing([], key="id"), key="id", change=fc.Events())
+unscheduled_flow = fc.Flow("unscheduled-copy", unscheduled, to=[MemoryDestination("unscheduled-copy-destination")])
 """
 
 TIME_LIMIT_S = 600.0
@@ -187,6 +198,31 @@ def test_a_plan_of_an_event_fed_dataset_adds_no_read(store: Store, tenant: Conte
 
     assert tasks_of(store, tenant, claimed) == [Task("plan", "done", None)]
     assert run_state(store, tenant, claimed) == "succeeded"
+
+
+def test_a_plan_of_a_scheduled_pushed_dataset_whose_source_lists_all_reads_and_seals_each_bucket(
+    store: Store, tenant: Context, package: str
+):
+    claimed = claimed_plan(store, tenant, package, "listed")
+
+    planned(store, tenant, claimed)
+
+    buckets = [the_slice(store, tenant, package, "listed", "bucket:2", {"bucket": n}) for n in (0, 1)]
+    assert sorted(tasks_of(store, tenant, claimed), key=lambda task: (task.kind, str(task.partition_id))) == sorted(
+        [Task("plan", "done", None)]
+        + [Task(kind, "queued", bucket) for bucket in buckets for kind in ("read", "seal")],
+        key=lambda task: (task.kind, str(task.partition_id)),
+    )
+
+
+def test_a_plan_of_a_pushed_dataset_whose_flow_has_no_schedule_adds_no_read(
+    store: Store, tenant: Context, package: str
+):
+    claimed = claimed_plan(store, tenant, package, "unscheduled")
+
+    planned(store, tenant, claimed)
+
+    assert tasks_of(store, tenant, claimed) == [Task("plan", "done", None)]
 
 
 def test_a_plan_of_a_dataset_split_into_slices_fails_its_run_saying_why(store: Store, tenant: Context, package: str):
