@@ -4,14 +4,21 @@
 and its file's row kept whole, written through the store as a publish leaves them, without its
 bytes, which installing and removing never read. `a_library`: a library wheel kept for a version.
 `answer_of`: a load check's answer declaring one flow. `requests_of` and `answered`: the version's
-install request, and that request answered as a worker answers it.
+install request, and that request answered as a worker answers it. `a_stored_version`: shop-flows
+1.3 with its file stored whole, its wheel holding a module of the test's code.
 """
 
 import hashlib
+import io
 import json
+import zipfile
 from dataclasses import dataclass
+from pathlib import Path
 from uuid import UUID
 
+from registry_kit import a_package_file
+
+from fcon_server.registry.storage import PostgresStorage
 from fcon_server.store.context import Context
 from fcon_server.store.tables import (
     INSTALL_REQUEST,
@@ -65,12 +72,14 @@ def a_version(
     return UUID(str(made["id"]))
 
 
-def a_library(store: Store, context: Context, version_id: UUID, name: str = "tidy-dates") -> str:
-    """A library wheel kept whole, linked to the version; its SHA-256."""
+def a_library(
+    store: Store, context: Context, version_id: UUID, name: str = "tidy-dates", platform: str = "py3-none-any"
+) -> str:
+    """A library wheel kept whole, for `platform`, linked to the version; its SHA-256."""
     sha256 = sha256_of(name)
     with store.transaction(context) as tx:
         tx.insert_if_absent(STORED_FILE, {"sha256": sha256, "size": 10, "is_complete": True})
-        filename = f"{name.replace('-', '_')}-2.1-py3-none-any.whl"
+        filename = f"{name.replace('-', '_')}-2.1-{platform}.whl"
         tx.insert_if_absent(PACKAGE_LIBRARY, {"sha256": sha256, "filename": filename, "name": name, "version": "2.1"})
         tx.insert(PUBLISHED_VERSION_LIBRARY, {"version_id": version_id, "library_sha256": sha256})
     return sha256
@@ -99,3 +108,33 @@ def answered(store: Store, context: Context, version_id: UUID, **answer: object)
     with store.transaction(context) as tx:
         tx.update(INSTALL_REQUEST, {"id": request.id}, {"state": "answered", **answer}, request.row_version)
     return request.id
+
+
+DATASETS = """
+import fcon_sdk as fc
+from fcon_sdk.testing import MemoryDestination, MemorySource
+
+orders = fc.Dataset("orders", source=MemorySource([{"id": 1}], key="id"), key="id", change=fc.Full())
+flow = fc.Flow("orders-copy", orders, to=[MemoryDestination("orders-copy-destination")])
+"""
+
+
+def a_wheel(files: dict[str, str]) -> bytes:
+    """A wheel holding `files`, each name and its text."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, text in files.items():
+            archive.writestr(name, text)
+    return buffer.getvalue()
+
+
+def a_stored_version(store: Store, context: Context, folder: Path, code: str = DATASETS) -> UUID:
+    """shop-flows 1.3 published with its file stored whole: its module `shop_flows` holding `code`; its id."""
+    wheel = a_wheel({"shop_flows/__init__.py": '"""The flows."""\n', "shop_flows/datasets.py": code})
+    file = a_package_file(folder, flow_code=wheel)
+    PostgresStorage(store, context).write(file.checksum, file.chunks(), file.length)
+    with store.transaction(context) as tx:
+        values = {"package_id": _package_id(tx, "shop-flows"), "version": "1.3", "checksum": file.checksum}
+        described = {"summary": "The shop's flows.", "contract": 1, "published_at": tx.now(), "state": "published"}
+        made = tx.insert(PUBLISHED_VERSION, values | described)
+    return UUID(str(made["id"]))
