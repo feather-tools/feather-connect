@@ -1,0 +1,27 @@
+[project]
+name = "fcon-connector-postgres"
+version = "0.1.0"
+description = "Feather Connect's connector for Postgres: reads tables and queries, writes rows into tables."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.14"
+dependencies = [
+    "fcon-sdk",
+    "psycopg[binary]>=3.3.9",
+]
+
+# How a flow package's host finds the package object (ADR 0041).
+[project.entry-points."fcon.connectors"]
+postgres = "fcon_connector_postgres:package"
+
+[tool.uv.sources]
+fcon-sdk = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.13.8,<0.14"]
+build-backend = "uv_build"
+
+[tool.deptry]
+# Run from this directory: uv run --directory packages/connectors/fcon-connector-postgres deptry .
+known_first_party = ["fcon_connector_postgres"]
+extend_exclude = ["tests"]
