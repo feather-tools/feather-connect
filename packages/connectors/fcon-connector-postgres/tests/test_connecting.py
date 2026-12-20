@@ -5,11 +5,13 @@ Postgres container offers no TLS, so it stands for "a database without TLS".
 """
 
 import logging
+import ssl
+from pathlib import Path
 
 import pytest
 from psycopg import sql
 
-from fcon_connector_postgres import PostgresSettings
+from fcon_connector_postgres import PostgresSettings, connecting
 from fcon_connector_postgres.connecting import connected, connection_options, identifier
 from fcon_connector_postgres.errors import Where
 from fcon_sdk.changes import Fail, Retry
@@ -26,19 +28,41 @@ def _side(tls_mode: str) -> PostgresSettings:
     return resolved
 
 
-def test_verify_full_checks_the_certificate_against_the_machines_authorities():
+def test_verify_full_checks_the_certificate_against_a_file_of_the_machines_authorities():
     options = connection_options(_side("verify-full"))
 
-    assert {name: value for name, value in options.items() if name != "password"} == {
+    assert {name: value for name, value in options.items() if name not in ("password", "sslrootcert")} == {
         "host": "db.example.test",
         "port": 5432,
         "dbname": "shop",
         "user": "reader",
         "sslmode": "verify-full",
-        "sslrootcert": "system",
         "connect_timeout": 10,
         "application_name": "fcon",
     }
+    assert Path(str(options["sslrootcert"])).is_file()
+
+
+def test_the_authorities_named_by_ssl_cert_file_come_first(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    bundle = tmp_path / "authorities.pem"
+    bundle.write_text("")
+    monkeypatch.setenv("SSL_CERT_FILE", str(bundle))
+
+    assert connection_options(_side("verify-full"))["sslrootcert"] == str(bundle)
+
+
+def test_a_machine_without_trusted_authorities_fails_before_connecting(monkeypatch: pytest.MonkeyPatch):
+    nowhere = ssl.DefaultVerifyPaths(None, None, "SSL_CERT_FILE", "/nowhere/cert.pem", "SSL_CERT_DIR", "/nowhere")
+    monkeypatch.setattr(ssl, "get_default_verify_paths", lambda: nowhere)
+    monkeypatch.setattr(connecting, "SYSTEM_AUTHORITIES", ("/nowhere/ca-certificates.crt",))
+
+    with pytest.raises(Fail) as failed:
+        connection_options(_side("verify-full"))
+
+    assert failed.value.reason == (
+        "no trusted certificate authorities on this machine: install the system's CA certificates, "
+        "or set tls_mode to require"
+    )
 
 
 @pytest.mark.parametrize("tls_mode", ["require", "disable"])

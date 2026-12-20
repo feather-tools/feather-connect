@@ -75,7 +75,9 @@ flow = fc.Flow("order-copy", orders, to=[order_copy])
 
 Each side, read and write, is set apart: `host`, `port` (5432), `database`, `user`, the secret
 `password`, `tls_mode` and `change_table`. `tls_mode` is `verify-full` unless set: the
-database's certificate is checked against the machine's trusted authorities and the host's name.
+database's certificate is checked against the machine's trusted authorities (the file
+`SSL_CERT_FILE` names, else the system's: the `ca-certificates` package on Debian) and the
+host's name.
 `require` uses TLS without that check; `disable` uses none. Testing the connection signs each
 side in and has each operation write a row to the record of changes and roll it back.
 

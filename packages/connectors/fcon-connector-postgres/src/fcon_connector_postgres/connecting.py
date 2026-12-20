@@ -2,13 +2,17 @@
 
 `connected` gives a connection made from a side's `PostgresSettings`, with Postgres's errors turned
 into `Retry` or `Fail` and logged (`fcon_connector_postgres.errors`). A read side's connection is
-read-only and repeatable-read, whatever its user may do (R13.20). The password is revealed only
-here, for the connection. `identifier` quotes a table's name, schema-qualified or not, so no name
+read-only and repeatable-read, whatever its user may do (R13.20). `verify-full` names a file of
+the machine's trusted authorities (`trusted_authorities`): the OpenSSL bundled with psycopg's
+binary looks for them in a folder no machine has. The password is revealed only here, for the
+connection. `identifier` quotes a table's name, schema-qualified or not, so no name
 is ever formatted into SQL as text (Threats). No pool: a host is short-lived (design 6).
 """
 
+import ssl
 from collections.abc import Generator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import cast
 
 import psycopg
@@ -16,10 +20,17 @@ from psycopg import IsolationLevel, conninfo, sql
 
 from fcon_connector_postgres.errors import Where, reported
 from fcon_connector_postgres.settings import PostgresSettings
+from fcon_sdk.changes import Fail
 from fcon_sdk.connectors import Context
 
 CONNECT_TIMEOUT_S = 10  # design decision 6
 APPLICATION_NAME = "fcon"  # what Postgres shows for Feather Connect's sessions (convention 10)
+# Where Debian and Ubuntu, Fedora and Red Hat, and Alpine and macOS keep the trusted authorities.
+SYSTEM_AUTHORITIES = ("/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem")
+NO_AUTHORITIES = (
+    "no trusted certificate authorities on this machine: install the system's CA certificates, "
+    "or set tls_mode to require"
+)
 
 type Connection = psycopg.Connection[tuple[object, ...]]
 
@@ -32,8 +43,8 @@ def side_settings(ctx: Context) -> PostgresSettings:
 def connection_options(settings: PostgresSettings) -> dict[str, str | int]:
     """Libpq's options for a side: its address, user and password, TLS by its mode, a timeout and Feather Connect's name.
 
-    `verify-full` checks the certificate against the machine's trusted authorities
-    (`sslrootcert=system`, libpq 16 and later) and the host's name.
+    `verify-full` checks the certificate against the machine's trusted authorities and the host's
+    name. Raises `Fail` when the machine has no trusted authorities.
     """
     options: dict[str, str | int] = {
         "host": settings.host,
@@ -46,8 +57,20 @@ def connection_options(settings: PostgresSettings) -> dict[str, str | int]:
         "application_name": APPLICATION_NAME,
     }
     if settings.tls_mode == "verify-full":
-        options["sslrootcert"] = "system"
+        options["sslrootcert"] = trusted_authorities()
     return options
+
+
+def trusted_authorities() -> str:
+    """The file of the machine's trusted authorities: `SSL_CERT_FILE`, else Python's OpenSSL's, else the system's.
+
+    Raises `Fail`, saying what to do, when none of them is there.
+    """
+    paths = ssl.get_default_verify_paths()  # its cafile is SSL_CERT_FILE when that file is there
+    for candidate in (paths.cafile, paths.openssl_cafile, *SYSTEM_AUTHORITIES):
+        if candidate and Path(candidate).is_file():
+            return candidate
+    raise Fail(NO_AUTHORITIES)
 
 
 @contextmanager

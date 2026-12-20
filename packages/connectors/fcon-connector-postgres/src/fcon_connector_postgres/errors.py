@@ -1,8 +1,8 @@
 """What Postgres said, as Feather Connect passes it on: `Retry`, `Fail`, a refused row's reason, one log line (design 3).
 
 A passing problem (the connection lost or timed out, a serialization failure, the server shutting
-down) is `Retry`; a lasting one (a refused sign-in, no TLS, a right the side lacks, a key without
-a unique index) is `Fail`, naming the side and the table. A row Postgres refuses for its data is
+down) is `Retry`; a lasting one (a refused sign-in, no TLS, a certificate not checked, a right the
+side lacks, a key without a unique index) is `Fail`, naming the side and the table. A row Postgres refuses for its data is
 that row's reason (`message`). Only Postgres's primary message, which names the constraint or
 column, is passed on: never its detail line, which can hold a row's values, never a value a data error
 quotes, never a password (Threats). Called by the reading and writing modules through
@@ -29,7 +29,7 @@ PASSING = frozenset({"40001", "40P01", "57P01", "57P02", "57P03", "57014", "55P0
 NOT_ALLOWED = "42501"  # insufficient privilege
 NO_UNIQUE_INDEX = "42P10"  # no unique or exclusion constraint matching the ON CONFLICT specification
 # What libpq says when a sign-in itself is refused, as opposed to a server it could not reach.
-_REFUSED_SIGN_IN = ("authentication failed", "does not exist", "no pg_hba.conf entry", "certificate", "SSL error")
+_REFUSED_SIGN_IN = ("authentication failed", "does not exist", "no pg_hba.conf entry", "SSL error")
 
 
 @dataclass(frozen=True)
@@ -89,7 +89,10 @@ def mapped(err: psycopg.Error, where: Where) -> Retry | Fail:
 
 
 def _before_postgres_answered(err: psycopg.Error, where: Where) -> Retry | Fail:
-    """A problem libpq or psycopg met itself: no TLS or a refused sign-in fails; a server not reached is tried again."""
+    """A problem libpq or psycopg met itself: no TLS, a certificate not checked or a refused sign-in fails.
+
+    A server not reached is tried again.
+    """
     said = _libpq_line(err)
     if not isinstance(err, psycopg.OperationalError):
         return Fail(f"{where.subject}: {said}")
@@ -97,6 +100,8 @@ def _before_postgres_answered(err: psycopg.Error, where: Where) -> Retry | Fail:
         return Fail(
             f"the database at {where.server} offers no TLS, and the tls_mode {where.settings.tls_mode} needs it"
         )
+    if "certificate" in said:
+        return Fail(f"the database's certificate could not be checked: {said}")
     if any(words in said for words in _REFUSED_SIGN_IN):
         return Fail(f"the database at {where.server} refused the sign-in: {said}")
     return Retry(reason=f"the database at {where.server} could not be reached: {said}")

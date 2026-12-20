@@ -49,6 +49,16 @@ def test_a_connection_lost_mid_call_is_tried_again():
     )
 
 
+def test_a_certificate_that_cannot_be_checked_is_a_tls_problem():
+    unchecked = psycopg.OperationalError(
+        'connection to server at "db.example.test" (10.0.0.5), port 5432 failed: SSL error: certificate verify failed'
+    )
+
+    assert mapped(unchecked, WRITING).reason == (
+        "the database's certificate could not be checked: SSL error: certificate verify failed"
+    )
+
+
 def test_a_table_the_write_side_may_not_write_is_named():
     refused = mapped(errors.InsufficientPrivilege("permission denied for table order_copy"), WRITING)
 
