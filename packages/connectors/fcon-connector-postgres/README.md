@@ -52,13 +52,21 @@ from fcon_connector_postgres import package as postgres
 orders = fc.Dataset(
     "orders",
     postgres.stream(
-        "table", connection="shop-db", table="shop.orders", key="order_id",
-        cursor="updated_at", overlap=timedelta(minutes=10),
+        "table",
+        connection="shop-db",
+        table="shop.orders",
+        key="order_id",
+        cursor="updated_at",
+        overlap=timedelta(minutes=10),
     ),
 )
 order_copy = postgres.operation(
-    "upsert", connection="shop-db", table="reporting.order_copy", key="order_id",
-    deletes="soft", soft_column="deleted_at",
+    "upsert",
+    connection="shop-db",
+    table="reporting.order_copy",
+    key="order_id",
+    deletes="soft",
+    soft_column="deleted_at",
 )
 flow = fc.Flow("order-copy", orders, to=[order_copy])
 ```

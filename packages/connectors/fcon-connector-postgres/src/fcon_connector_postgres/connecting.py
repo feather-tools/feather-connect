@@ -61,8 +61,8 @@ def connected(ctx: Context, where: Where) -> Generator[Connection]:
         psycopg.connect(conninfo.make_conninfo("", **connection_options(where.settings))) as connection,
     ):
         if where.side == "read":
-            connection.read_only = True
-            connection.isolation_level = IsolationLevel.REPEATABLE_READ
+            connection.set_read_only(True)
+            connection.set_isolation_level(IsolationLevel.REPEATABLE_READ)
         yield connection
 
 
