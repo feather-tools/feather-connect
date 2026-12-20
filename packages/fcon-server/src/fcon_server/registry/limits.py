@@ -1,8 +1,10 @@
 """The registry's limits (package-registry, design decision 6; spec: Publishing has limits).
 
 A file's cap, checked against the declared length before a byte is read; the tenant's quota,
-checked by adding up its stored files under a lock on its `fcon.registry_limit` row; the rate,
-counted from the versions the same token or user created in the last hour. Each limit is the
+checked by adding up the bytes of every chunk it keeps, complete files and incomplete ones alike,
+under a lock on its `fcon.registry_limit` row; the rate, counted from the publish attempts the same
+token or user made in the last hour, refused and cut-off ones included (`note_attempt`), so a leaked
+token can't fill the disk with uploads it breaks off (review round 1). Each limit is the
 tenant's row's value, or the default when the row or its value is missing. A refusal names the
 limit and that an administrator can raise it (`fcon registry limits`). The checks are pure; the
 reads take the caller's transaction.
@@ -12,7 +14,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 from fcon_server.registry.refusals import PublishRefusedError
-from fcon_server.store.tables import REGISTRY_LIMIT
+from fcon_server.store.tables import PUBLISH_ATTEMPT, REGISTRY_LIMIT
 from fcon_server.store.transaction import Transaction
 
 RAISE_IT = "an administrator can raise it on the server's machine with fcon registry limits"
@@ -53,13 +55,13 @@ def check_file_size(length: int, limits: Limits) -> None:
 
 
 def check_rate(published: int, limits: Limits, actor: str) -> None:
-    """Refuses a publish by `actor` when it has `published` as many versions in the last hour as it may (check "rate")."""
+    """Refuses a publish by `actor` when it has tried `published` times in the last hour, as many as it may (check "rate")."""
     if published < limits.publishes_per_hour:
         return
     who = "token" if actor.startswith("token:") else "user"
     raise PublishRefusedError(
         "rate",
-        f"the {who} may publish {limits.publishes_per_hour} versions an hour, and has published {published}",
+        f"the {who} may publish {limits.publishes_per_hour} versions an hour, and has tried {published} times",
         f"Publish again within the hour, or ask an administrator: {RAISE_IT}.",
     )
 
@@ -86,7 +88,7 @@ class _Row:
 
 @dataclass(frozen=True)
 class _Stored:
-    """The bytes of every file the tenant stores."""
+    """The bytes of every chunk the tenant keeps."""
 
     stored: int
 
@@ -101,9 +103,12 @@ class _Count:
 _LIMITS = """
     SELECT file_bytes, quota_bytes, publishes_per_hour FROM fcon.registry_limit WHERE tenant_id = %(tenant_id)s
 """
-_STORED = "SELECT coalesce(sum(size), 0)::bigint AS stored FROM fcon.stored_file WHERE tenant_id = %(tenant_id)s"
-_PUBLISHED = """
-    SELECT count(*) AS count FROM fcon.published_version
+_STORED = """
+    SELECT coalesce(sum(octet_length(data)), 0)::bigint AS stored FROM fcon.stored_file_chunk
+    WHERE tenant_id = %(tenant_id)s
+"""
+_ATTEMPTS = """
+    SELECT count(*) AS count FROM fcon.publish_attempt
     WHERE tenant_id = %(tenant_id)s AND created_by = %(actor)s AND created_at > %(since)s
 """
 
@@ -125,7 +130,7 @@ def read_limits(tx: Transaction) -> Limits:
 
 
 def lock_and_measure(tx: Transaction) -> tuple[Limits, int]:
-    """The tenant's limits and the bytes of every file it stores, read under a lock on its limits row.
+    """The tenant's limits and the bytes it keeps, incomplete files' included, read under a lock on its limits row.
 
     The row is added first if it is missing, so two publishes measuring at once take turns, and
     the second sees the first's file.
@@ -136,7 +141,12 @@ def lock_and_measure(tx: Transaction) -> tuple[Limits, int]:
     return limits, 0 if measured is None else measured.stored
 
 
+def note_attempt(tx: Transaction) -> None:
+    """Records a publish attempt by the context's actor, which the rate counts whatever becomes of it."""
+    tx.insert(PUBLISH_ATTEMPT, {})
+
+
 def publishes_in_the_last_hour(tx: Transaction, actor: str) -> int:
-    """How many versions `actor` created in the hour before the store's time, by the store's clock."""
-    found = tx.fetch_one(_Count, _PUBLISHED, {"actor": actor, "since": tx.now() - _HOUR})
+    """How many publishes `actor` attempted in the hour before the store's time, by the store's clock."""
+    found = tx.fetch_one(_Count, _ATTEMPTS, {"actor": actor, "since": tx.now() - _HOUR})
     return 0 if found is None else found.count

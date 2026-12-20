@@ -133,6 +133,8 @@ PUBLISHED_VERSION_LIBRARY = Table(
 )
 PACKAGE_INDEX = Table("fcon.package_index", key=("tenant_id", "id"), changes=True, secret=frozenset({"password"}))
 REGISTRY_LIMIT = Table("fcon.registry_limit", key=("tenant_id",), changes=True)
+# A publish that passed the rate check, counted by the rate (review round 1).
+PUBLISH_ATTEMPT = Table("fcon.publish_attempt", key=("tenant_id", "id"), changes=False)
 REGISTRY = (
     STORED_FILE,
     STORED_FILE_CHUNK,
@@ -142,6 +144,7 @@ REGISTRY = (
     PUBLISHED_VERSION_LIBRARY,
     PACKAGE_INDEX,
     REGISTRY_LIMIT,
+    PUBLISH_ATTEMPT,
 )
 
 # The tables whose rows the engine adds as its own work, without an audit record (ADR 0030): its

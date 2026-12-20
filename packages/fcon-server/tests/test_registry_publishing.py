@@ -525,7 +525,8 @@ def test_refused_and_cut_off_publishes_count_toward_the_rate(registry: Registry,
     set_limits(registry.store, administrator(tenant), LimitsChange(publishes_per_hour=2))
     file = a_package_file(tmp_path)
     refused_with(registry, operator(tenant), replace(upload_of(file), checksum="0" * 64))
-    refused_with(registry, operator(tenant), replace(upload_of(file), body=FailingBody(ConnectionResetError("gone"))))
+    with pytest.raises(ConnectionResetError):
+        publish(registry, operator(tenant), replace(upload_of(file), body=FailingBody(ConnectionResetError("gone"))))
 
     refused = refused_with(registry, operator(tenant), upload_of(file))
 

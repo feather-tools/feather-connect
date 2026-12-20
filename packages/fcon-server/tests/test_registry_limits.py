@@ -156,7 +156,7 @@ def test_the_rate_counts_the_actors_attempts_of_the_last_hour(at_now: Store, ten
 @pytest.mark.database
 def test_the_quota_counts_the_bytes_of_an_incomplete_file(store: Store, tenant: Context):
     with pytest.raises(FileTooLargeError):
-        PostgresStorage(store, tenant).write(_sha(DATA), iter([DATA]), CHUNK_BYTES)
+        PostgresStorage(store, tenant).write(_sha(DATA), iter([DATA[:CHUNK_BYTES], DATA[CHUNK_BYTES:]]), CHUNK_BYTES)
 
     with store.transaction(tenant) as tx:
         assert lock_and_measure(tx) == (DEFAULTS, CHUNK_BYTES)
@@ -166,4 +166,4 @@ def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-DATA = b"x" * (CHUNK_BYTES + 10)  # one whole chunk, kept before the cap is passed
+DATA = b"x" * (CHUNK_BYTES + 10)  # sent as a whole chunk, kept, then 10 bytes that pass the cap

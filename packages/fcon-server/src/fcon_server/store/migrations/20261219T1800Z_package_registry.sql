@@ -91,7 +91,6 @@ CREATE TABLE fcon.published_version (
 );
 
 CREATE INDEX published_version_checksum ON fcon.published_version (tenant_id, checksum);
-CREATE INDEX published_version_creator ON fcon.published_version (tenant_id, created_by, created_at);
 -- The sweeper's scan of versions left incomplete reads only those.
 CREATE INDEX published_version_incomplete ON fcon.published_version (tenant_id, updated_at)
     WHERE state = 'incomplete';
@@ -165,6 +164,18 @@ CREATE TABLE fcon.registry_limit (
     row_version bigint NOT NULL,
     PRIMARY KEY (tenant_id)
 );
+
+-- Each publish that passed the rate check, refused or not, so the rate counts attempts
+-- (review round 1): a cut-off or refused upload still took the server's time and disk.
+CREATE TABLE fcon.publish_attempt (
+    tenant_id text COLLATE pg_c_utf8 NOT NULL REFERENCES fcon.tenant (tenant_id),
+    id uuid NOT NULL,
+    created_at timestamptz NOT NULL,
+    created_by text NOT NULL,
+    PRIMARY KEY (tenant_id, id)
+);
+
+CREATE INDEX publish_attempt_creator ON fcon.publish_attempt (tenant_id, created_by, created_at);
 
 -- A token may do all its role allows, or only publish (design decision 7).
 -- Every token made before may do all.

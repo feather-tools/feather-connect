@@ -342,8 +342,8 @@ def test_a_writer_whose_file_another_started_over_fails(store: Store, tenant: Co
 
     def started_over_meanwhile() -> Iterator[bytes]:
         yield DATA[:CHUNK_BYTES]
-        with pytest.raises(FileTooLargeError):
-            storage.write(sha256(DATA), stream(DATA), 1)
+        with pytest.raises(FileTooLargeError):  # another writer starts over and keeps the same first chunk
+            storage.write(sha256(DATA), stream(DATA), CHUNK_BYTES + 5)
         yield DATA[CHUNK_BYTES:]
 
     with pytest.raises(ChangedBySomeoneElseError):

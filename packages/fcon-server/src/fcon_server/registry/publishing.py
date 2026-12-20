@@ -2,10 +2,11 @@
 
 The API's publish route calls `publish` with the caller and the upload: the address's package
 and version, the declared checksum and length, and the body as it arrives. In order: the caller's
-right; the address; the declared length against the file cap, before a byte is read; the rate;
-then the version row, created incomplete (a version published with the same checksum is
-"already published", with another is refused, an incomplete one is taken over). The body is
-stored chunk by chunk and its hash compared; the quota checked; the manifest and lock read with
+right; the address; the declared length against the file cap, before a byte is read; the rate,
+which counts every attempt that passes it; then the version row, created incomplete (a version
+published with the same checksum is "already published", with another is refused, an incomplete
+one is taken over); the declared length against the quota's room. The body is stored chunk by
+chunk and its hash compared, then what was kept is read back and checked; the quota checked; the manifest and lock read with
 `fcon_sdk.package_file`, never the code; each library wheel the lock pins taken from the file or
 fetched from the tenant's indexes, or linked when the tenant keeps it already; and the version
 marked published in a short last transaction. Every refusal names its check, is audited in a
@@ -52,6 +53,7 @@ from fcon_server.registry.limits import (
     check_quota,
     check_rate,
     lock_and_measure,
+    note_attempt,
     publishes_in_the_last_hour,
     read_limits,
 )
@@ -207,6 +209,7 @@ class _Attempt:
         if started is None:
             return Published(upload.package, upload.version, upload.checksum, already=True)
         self._version = started
+        self._check_room()
         self._store_body()
         self._check_quota()
         with self._opened() as archive:
@@ -229,11 +232,15 @@ class _Attempt:
         return Published(upload.package, upload.version, upload.checksum, already=False, libraries=kept)
 
     def _check_size_and_rate(self) -> Limits:
-        """Refuses a declared length over the file cap, before a byte is read, then a caller over its rate."""
+        """Refuses a declared length over the file cap, before a byte is read, then a caller over its rate.
+
+        A publish that passes is noted as an attempt, which the rate counts however it ends.
+        """
         with self._store.transaction(self._context) as tx:
             limits = read_limits(tx)
             check_file_size(self._upload.length, limits)
             check_rate(publishes_in_the_last_hour(tx, self._context.actor), limits, self._context.actor)
+            note_attempt(tx)
         return limits
 
     def _start(self) -> _Row | None:
@@ -283,6 +290,12 @@ class _Attempt:
                 f"the file that arrived has {stored.size} bytes, not the {upload.length} declared",
                 "Publish it again.",
             )
+
+    def _check_room(self) -> None:
+        """Refuses a file whose declared length would take the registry over its quota, before a byte is read."""
+        with self._store.transaction(self._context) as tx:
+            limits, stored = lock_and_measure(tx)
+            check_quota(stored + self._upload.length, limits)
 
     def _check_quota(self) -> None:
         """Refuses a publish that took the registry over its quota, measured under the tenant's lock."""

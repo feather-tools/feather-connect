@@ -264,16 +264,34 @@ class PostgresStorage:
             if found.is_complete:
                 return StoredFile(sha256, found.size)
             tx.execute(_REMOVE_CHUNKS, {"sha256": sha256})
+            # Starting over takes a new row version, so a writer still busy with the file fails at the end.
+            started = tx.update(STORED_FILE, {"sha256": sha256}, {"size": 0}, found.row_version)
         pieces = CheckedPieces(chunks, sha256, most_bytes)
         for number, piece in enumerate(pieces):
             with self._store.transaction(self._context) as tx:
                 tx.execute(_ADD_CHUNK, {"sha256": sha256, "number": number, "data": piece, **tx.stamp()})
-        # At the row version read at the start: a writer that started the file over since, or
+        self._check_kept(sha256, pieces.size)
+        # At the row version this writer started at: a writer that started the file over since, or
         # the sweeper's removal, makes this one fail rather than mark another's chunks complete.
         with self._store.transaction(self._context) as tx:
             completed = {"size": pieces.size, "is_complete": True}
-            tx.update(STORED_FILE, {"sha256": sha256}, completed, found.row_version)
+            tx.update(STORED_FILE, {"sha256": sha256}, completed, started)
         return StoredFile(sha256, pieces.size)
+
+    def _check_kept(self, sha256: str, size: int) -> None:
+        """Reads back what was kept and refuses it unless it is `size` bytes with the SHA-256 `sha256`.
+
+        What arrived was hashed on the way in; this checks what the database holds, so no chunk
+        another writer put there, or changed, is ever marked complete (review round 1).
+        """
+        digest = hashlib.sha256()
+        kept = 0
+        for number in range(-(-size // CHUNK_BYTES)):
+            chunk = self._chunk(sha256, number)
+            digest.update(chunk)
+            kept += len(chunk)
+        if kept != size or digest.hexdigest() != sha256:
+            raise ChecksumMismatchError(sha256, digest.hexdigest())
 
     def read(self, sha256: str) -> Iterator[bytes]:
         """The complete file's bytes, each chunk read in its own transaction (`RegistryStorage.read`)."""
