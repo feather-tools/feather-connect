@@ -97,6 +97,7 @@ WARNING_LINE = re.compile(r"^warning: (?P<text>.+)$")
 SIDE_PART, STREAM_PART, OPERATION_PART = "%s side", "stream %s", "operation %s"
 LINE_OK, LINE_NOT_TRIED, LINE_NOT_CONFIGURED = "ok", "not tried", "not configured"
 CANT_CHECK_WITHOUT_WRITING = "it can't be checked without writing"
+FLOW_NAMES_WHAT_IT_READS = "a flow names what it reads"  # a general stream's line
 NOT_SEPARATED = "writes are not separated from reads"
 
 # What a refusal's "error:" line names, lower case, by what it refuses.
@@ -280,6 +281,11 @@ class ConnectionCommands:
     def has_set_secret(self, name, secret, value, reason=SETUP_REASON):
         """As setup: the operator's value of the secret."""
         self._done(self.set_secret(name, secret, value, reason=reason), "setting the secret %s of %s" % (secret, name))
+
+    def has_set_side_setting(self, name, side, setting, value, reason=SETUP_REASON):
+        """As setup: the operator's value of a side's setting, by its field's name (`host`)."""
+        result = self._run([CONNECTIONS, SET, name, self.side_name(side, setting), value, REASON_FLAG, reason])
+        self._done(result, "setting the %s side's %s of %s" % (side, setting, name))
 
     def has_set_side_secret(self, name, side, secret, value, reason=SETUP_REASON):
         """As setup: the operator's value of a side's secret."""
@@ -496,6 +502,20 @@ class ConnectionCommands:
         lines, _warnings = self.check_lines()
         if lines.get(part) != (outcome, detail):
             return "expected the line %r: %s, %s; %r" % (part, outcome, detail, self.test_result)
+        return None
+
+    def line_outcome(self, part, outcome):
+        """Why the latest test's line for that part does not say that outcome, whatever its detail, if it does not."""
+        lines, _warnings = self.check_lines()
+        if (lines.get(part) or (None,))[0] != outcome:
+            return "expected the line %r to say %s; %r" % (part, outcome, self.test_result)
+        return None
+
+    def line_failed_saying(self, part, text):
+        """Why the latest test's line for that part does not say it failed, its detail holding `text`, if it does not."""
+        outcome, detail = self.check_lines()[0].get(part) or (None, None)
+        if outcome != FAILED or text not in (detail or ""):
+            return "expected the line %r to say it failed, saying %r; %r" % (part, text, self.test_result)
         return None
 
     def test_warned(self, text):

@@ -9,7 +9,11 @@ system the till package talks to.
   list, not its batch size) and "stock" (key `sku`), a sign-in `check` (the
   package's `check=`) and, for "prices" only, a `check_write` that asks the
   till to check a price without keeping it (the operation's `check_write=`),
-  which the self-check runs; versions 1.2 and 1.3.
+  which the self-check runs; the general stream "report" (the flow names the
+  report, its key and its change column) and the general operation "sheet"
+  (the flow names the sheet and its key), whose `general=` makes their key
+  from the flow's options and whose `needs=` refuses a use without them
+  (connector-postgres, design decision 1); versions 1.2 and 1.3.
 - The customer's own loyalty connector package, `loyalty-connector`, which the
   product does not ship: the stream "members" (key `member_id`) on a
   connection class of its own.
@@ -46,6 +50,13 @@ STOCK = "stock"
 PRICE_KEY = "sku"
 TILL_STREAMS = (INVOICES,)
 TILL_OPERATIONS = (PRICES, STOCK)
+REPORT = "report"  # the general stream: the flow names the report, its key and its change column
+SHEET = "sheet"  # the general operation: the flow names the sheet and its key
+GENERAL_STREAMS = (REPORT,)
+GENERAL_OPERATIONS = (SHEET,)
+# What each general part needs from the flow, and what a flow may set on it, by the keyword of its class.
+GENERAL_NEEDS = {REPORT: ("report", "key"), SHEET: ("sheet", "key")}
+GENERAL_OVERRIDABLE = {REPORT: ("report", "key", "cursor"), SHEET: ("sheet", "key")}
 WITHOUT_HARMLESS_WRITE = (STOCK,)  # the operations with no write that changes nothing
 
 # The options of the till's streams and operations, as the scenario's words name them,
@@ -115,7 +126,7 @@ import json
 from pathlib import Path
 
 import fcon_sdk as fc
-from fcon_sdk.kit import Capabilities, ConnectorPackage, Operation, Stream
+from fcon_sdk.kit import Capabilities, ConnectorPackage, General, Operation, Stream
 
 
 class TillConnection(fc.Settings):
@@ -197,6 +208,45 @@ class Stock(fc.Destination):
         return fc.Outcome("applied")
 
 
+class Report(fc.Source):
+    """One of the till's reports, as the flow names it, with the key and the change column the flow gives."""
+
+    def __init__(self, report, key, cursor=None):
+        self.report = report
+        self.key = key
+        self.cursor = cursor
+
+    def read(self, ctx, pos, partition=None):
+        """No row: the scenarios only declare this read."""
+        yield fc.Block(last=True)
+
+
+def report_general(options):
+    """The report's key, and its changes found by the flow's cursor column, else by full reads."""
+    cursor = options.get("cursor")
+    return General(options["key"], fc.Cursor(cursor) if cursor else fc.Full())
+
+
+class Sheet(fc.Destination):
+    """One of the till's sheets, as the flow names it, written by the key the flow gives."""
+
+    repeat_safe = "update_by_key"
+
+    def __init__(self, name, sheet, key):
+        super().__init__(name)
+        self.sheet = sheet
+        self.key = key
+
+    def write_each(self, ctx, change):
+        """Keeps nothing: the scenarios only declare this write."""
+        return fc.Outcome("applied")
+
+
+def sheet_general(options):
+    """The sheet's key, as the flow gives it."""
+    return General(options["key"])
+
+
 package = ConnectorPackage(
     "%(package)s",
     system="%(system)s",
@@ -213,12 +263,14 @@ package = ConnectorPackage(
             change=fc.Cursor("%(change)s"),
             defaults={"page_size": 200},
             overridable=%(invoices_overridable)r,
-        )
+        ),
+        Stream("%(report)s", Report, general=report_general, needs=%(report_needs)r, overridable=%(report_overridable)r),
     ],
     operations=[
         Operation("%(prices)s", Prices, key="%(price_key)s", defaults={"price_list": "Store"}, overridable=%(prices_overridable)r,
                   check_write=check_price),
         Operation("%(stock)s", Stock, key="%(price_key)s", overridable=%(stock_overridable)r),
+        Operation("%(sheet)s", Sheet, general=sheet_general, needs=%(sheet_needs)r, overridable=%(sheet_overridable)r),
     ],
 )
 '''
@@ -283,6 +335,8 @@ def till_code(version, till_folder):
         "calls_per_minute": TILL_CALLS_PER_MINUTE, "invoices": INVOICES, "invoice_key": INVOICE_KEY,
         "invoices_overridable": OVERRIDABLE[INVOICES], "prices": PRICES, "price_key": PRICE_KEY,
         "prices_overridable": OVERRIDABLE[PRICES], "stock": STOCK, "stock_overridable": OVERRIDABLE[STOCK],
+        "report": REPORT, "report_needs": GENERAL_NEEDS[REPORT], "report_overridable": GENERAL_OVERRIDABLE[REPORT],
+        "sheet": SHEET, "sheet_needs": GENERAL_NEEDS[SHEET], "sheet_overridable": GENERAL_OVERRIDABLE[SHEET],
     }  # fmt: skip
     return _TILL_MODULE % names
 
@@ -301,6 +355,18 @@ def offers_stream(name, key=None, change=None):
     if (key or INVOICE_KEY, change or INVOICE_CHANGE) != (INVOICE_KEY, INVOICE_CHANGE):
         return "the stream %s is keyed by %s, its changes found by %s" % (name, INVOICE_KEY, INVOICE_CHANGE)
     return None
+
+
+def offers_general_stream(name):
+    """Why the till package does not offer that general stream, if it does not."""
+    return None if name in GENERAL_STREAMS else "the suite's till package offers the general streams %r" % (GENERAL_STREAMS,)
+
+
+def offers_general_operation(name):
+    """Why the till package does not offer that general operation, if it does not."""
+    if name in GENERAL_OPERATIONS:
+        return None
+    return "the suite's till package offers the general operations %r" % (GENERAL_OPERATIONS,)
 
 
 def offers_no_stream(name):

@@ -53,24 +53,32 @@ class Capabilities:
 
 @dataclass(frozen=True)
 class StreamInUse:
-    """A stream a package offers: its name, key, how it finds changes (the kind, and a cursor's field), the options a flow may set."""
+    """A stream a package offers: its name, key, how it finds changes (the kind, and a cursor's field), the options a flow may set.
+
+    A `general` stream takes its key and how it finds changes from the flow that binds it.
+    """
 
     name: str
     key: str | None
     change: str | None
     change_field: str | None
     overridable: tuple[str, ...]
+    general: bool = False
 
 
 @dataclass(frozen=True)
 class OperationInUse:
-    """An operation a package offers: its name, key, how its writes are safe to repeat, its deletes, the options a flow may set."""
+    """An operation a package offers: its name, key, how its writes are safe to repeat, its deletes, the options a flow may set.
+
+    A `general` operation takes its key from the flow that binds it.
+    """
 
     name: str
     key: str | None
     repeat_safe: str | None
     deletes: str | None
     overridable: tuple[str, ...]
+    general: bool = False
 
 
 @dataclass(frozen=True)
@@ -190,6 +198,7 @@ def _stream(item: Json) -> StreamInUse:
         change=_text(found.get("kind")),
         change_field=_text(found.get("field")),
         overridable=_texts(item.get("overridable")),
+        general=item.get("general") is True,
     )
 
 
@@ -201,6 +210,7 @@ def _operation(item: Json) -> OperationInUse:
         repeat_safe=_text(item.get("repeat_safe")),
         deletes=_text(item.get("deletes")),
         overridable=_texts(item.get("overridable")),
+        general=item.get("general") is True,
     )
 
 
@@ -282,6 +292,8 @@ def package_in_use(store: Store, caller: Caller, name: str, version: str) -> Pac
 # -- the words people read ------------------------------------------------------------------
 
 NOT_SAID = "not said"
+GIVEN_BY_FLOW = "given by the flow"  # a general part's key (connector-postgres, design decision 1)
+FLOWS_CHOICE = "the flow's choice"  # how a general stream finds changes
 _READS = {"cursor": "changes since a time", "full": "full reads, compared", "events": "events sent to the hub"}
 _READ_MODES = {"cursor": "changes since a time", "full": "full reads", "events": "events"}
 _BECAUSE = {
@@ -294,10 +306,17 @@ _BECAUSE = {
 _DELETES = {"apply": "applied", "skip": "skipped", "soft": "marked as deleted"}
 
 
-def reading_text(kind: str | None, change_field: str | None = None) -> str:
-    """How a stream finds its changes: "changes since a time, by updated_at", "full reads, compared", ..."""
+def key_text(key: str | None, *, general: bool) -> str:
+    """A stream's or operation's key: its field, "given by the flow" for a general one, else "not said"."""
+    if key is not None:
+        return key
+    return GIVEN_BY_FLOW if general else NOT_SAID
+
+
+def reading_text(kind: str | None, change_field: str | None = None, *, general: bool = False) -> str:
+    """How a stream finds its changes: "changes since a time, by updated_at", "full reads, compared", "the flow's choice", ..."""
     if kind is None:
-        return NOT_SAID
+        return FLOWS_CHOICE if general else NOT_SAID
     said = _READS.get(kind, kind)
     return f"{said}, by {change_field}" if kind == "cursor" and change_field else said
 

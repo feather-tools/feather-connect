@@ -82,6 +82,14 @@ def test_a_cursors_overlap_is_the_codes_look_back(shop: fc.Source, crm: fc.Desti
     }
 
 
+def test_a_route_item_holds_the_deletes_its_destination_was_given(orders: fc.Dataset, crm: fc.Destination):
+    crm.deletes = "soft"
+
+    route = item(catalog(fc.Flow("orders-sync", orders, to=[crm])), "routes", "shop-flows.crm")
+
+    assert route["destination"]["deletes"] == "soft"
+
+
 def test_a_route_item_holds_its_destination_with_its_settings_schema(orders: fc.Dataset, crm: fc.Destination):
     route = item(catalog(fc.Flow("orders-sync", orders, to=[crm])), "routes", "shop-flows.crm")
 

@@ -179,6 +179,12 @@ def test_a_destination_that_does_deletes_some_other_way_is_refused():
     refused("bad-deletes", fc.Route, Erasing("erp"))
 
 
+def test_a_destination_whose_own_deletes_are_some_other_way_is_refused(crm: fc.Destination):
+    crm.deletes = "erase"  # pyright: ignore[reportAttributeAccessIssue] - what the test gives
+
+    refused("bad-deletes", fc.Route, crm)
+
+
 def test_a_destination_that_cannot_write_is_refused():
     class Silent(fc.Destination):
         repeat_safe = "update_by_key"

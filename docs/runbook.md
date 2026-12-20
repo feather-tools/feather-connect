@@ -127,6 +127,41 @@ not build the feature. A change that adds an alert adds its entry here (`change-
   (`fcon connections set-secret <name> read.<secret> --reason "..."`) and test again. Where it
   cannot, leave it, and say so in the reason of the change.
 
+### A Postgres delivery fails because the record of changes is missing
+
+- **What it means:** a route writing through the Postgres connector failed its block, or the
+  connection's test failed its operations, with "the record of changes <table> is missing". Every
+  Postgres write keeps a record of what it changed, in a table of the operator's database
+  (`public.fcon_change` unless the connection's `change_table` names another), written with the
+  rows; nothing is written without it (ADR 0042).
+- **First checks:** `fcon connections show <name>` gives the connection's `change_table`; the
+  last test's lines say which operations failed.
+- **What to do:** create the table with the SQL in the package's README
+  (`fcon_connector_postgres/change_table.sql`), as a user that may create tables, and give the
+  write side's user `SELECT`, `INSERT`, `UPDATE` and `DELETE` on it. Test the connection again,
+  then retry the delivery.
+
+### A Postgres read or delivery fails because a side may not use a table
+
+- **What it means:** "the read side may not read the table <table>" or "the write side may not
+  write the table <table>": the database user of that side lacks the right. The read side needs
+  only `SELECT` on what flows read; the write side needs `SELECT`, `INSERT`, `UPDATE` and
+  `DELETE` on the tables its routes write, and on the record of changes.
+- **First checks:** the task's log line names the connection's host and database, the table and
+  what Postgres said (never a row's value or a password).
+- **What to do:** grant the right to that side's user in the operator's database (never give the
+  read side's user a right to change data, R13.20), then retry.
+
+### A Postgres connection fails because of TLS
+
+- **What it means:** the connection's test or a task says the database offers no TLS, or that
+  the certificate could not be checked. The connection's `tls_mode` is `verify-full` unless set:
+  TLS, with the database's certificate checked against the machine's trusted authorities and
+  the host's name.
+- **First checks:** whether the database offers TLS, and whose authority signed its certificate.
+- **What to do:** turn TLS on at the database; for a certificate from a private authority, set
+  `tls_mode` to `require` on both sides until the connector takes that authority's certificate;
+  only for a database on the same private network, and with a reason, set `disable`.
 ### A publish fails because a package index can't be reached
 
 - **What it means:** `fcon publish` was refused with `publish-index`: the server could not reach

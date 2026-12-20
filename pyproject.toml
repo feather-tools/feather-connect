@@ -18,9 +18,13 @@ members = ["packages/fcon-*", "packages/connectors/*", "packages/templates/*"]
 fcon-sdk = { workspace = true }
 fcon-server = { workspace = true }
 fcon-cli = { workspace = true }
+fcon-connector-postgres = { workspace = true }
 
 [dependency-groups]
+# The built-in connector packages are in development's environment only, for their tests: the
+# product's image installs none of them (R13.16).
 dev = [
+    "fcon-connector-postgres",
     "pytest",
     "pytest-cov",
     "ruff",
@@ -33,7 +37,13 @@ dev = [
 
 [tool.pytest.ini_options]
 minversion = "9.0"
-testpaths = ["packages/fcon-sdk/tests", "packages/fcon-server/tests", "packages/fcon-cli/tests", "tests"]
+testpaths = [
+    "packages/fcon-sdk/tests",
+    "packages/fcon-server/tests",
+    "packages/fcon-cli/tests",
+    "packages/connectors/fcon-connector-postgres/tests",
+    "tests",
+]
 # The repo's own scripts (scripts/worktree_env.py) and the server tests' kit (server_kit.py) are imported by name.
 pythonpath = ["scripts", "packages/fcon-server/tests"]
 addopts = [
@@ -43,6 +53,7 @@ addopts = [
     "--cov=fcon_sdk",
     "--cov=fcon_server",
     "--cov=fcon_cli",
+    "--cov=fcon_connector_postgres",
     "--cov=scripts",
     "--cov-branch",
     "--cov-report=term-missing:skip-covered",
@@ -83,7 +94,7 @@ convention = "google"
 max-complexity = 10
 
 [tool.ruff.lint.isort]
-known-first-party = ["fcon_sdk", "fcon_server", "fcon_cli", "worktree_env", "check_migrations"]
+known-first-party = ["fcon_sdk", "fcon_server", "fcon_cli", "fcon_connector_postgres", "worktree_env", "check_migrations"]
 
 [tool.ruff.lint.per-file-ignores]
 # Tests assert, start the command they test, and use made-up passwords.

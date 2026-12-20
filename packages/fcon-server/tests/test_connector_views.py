@@ -196,6 +196,16 @@ def test_a_part_with_no_key_says_so() -> None:
     assert {line.label: line.text for line in view.about}["Writes"] == "nothing"
 
 
+def test_a_general_part_s_key_and_reads_are_given_by_the_flow() -> None:
+    table = StreamInUse("table", None, None, None, ("table", "key"), general=True)
+    upsert = OperationInUse("upsert", None, "update_by_key", "apply", ("table", "key"), general=True)
+
+    view = package_view(WHO, a_package(streams=(table,), operations=(upsert,)))
+
+    assert [(s.key, s.read_by) for s in view.streams] == [("given by the flow", "the flow's choice")]
+    assert [o.key for o in view.operations] == ["given by the flow"]
+
+
 def test_a_package_s_page_is_under_connectors_in_the_crumbs() -> None:
     shell = package_view(WHO, a_package()).shell
 

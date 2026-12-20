@@ -68,6 +68,23 @@ def test_its_streams_and_operations_come_with_their_keys(store: Store, tenant: C
     ]
 
 
+def test_a_general_stream_or_operation_comes_marked_general(store: Store, tenant: Context):
+    table = {"name": "table", "key": None, "change": None, "shape": None, "overridable": ["table", "key"]}
+    upsert = {"name": "upsert", "key": None, "shape": None, "repeat_safe": "update_by_key", "deletes": "apply"}
+    general = {"general": True, "needs": ["table", "key"]}
+    till = TILL_ITEM | {"streams": [table | general], "operations": [upsert | general, *TILL_ITEM["operations"]]}
+    record(store, developer(tenant), shop(till=till))
+
+    [package] = in_use(store, viewer(tenant))
+
+    assert [(each.name, each.general) for each in (*package.streams, *package.operations)] == [
+        ("table", True),
+        ("upsert", True),
+        ("prices", False),
+        ("stock", False),
+    ]
+
+
 def test_it_comes_with_what_uses_it(store: Store, tenant: Context):
     record(store, developer(tenant), shop())
 
