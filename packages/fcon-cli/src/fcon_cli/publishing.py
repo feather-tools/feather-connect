@@ -36,7 +36,7 @@ def _described(file: Path, where: str) -> tuple[str, str]:
                 read_lock(archive)
     except PackageFileError as err:
         raise UsedWronglyError(f"publish-{err.check}", where, err.problem, err.fix) from None
-    except zipfile.BadZipFile, zipfile.LargeZipFile, ValueError, EOFError, NotImplementedError:
+    except zipfile.BadZipFile, zipfile.LargeZipFile, ValueError, EOFError, NotImplementedError, RuntimeError:
         raise UsedWronglyError("publish-file", where, f"{where} is not a package file", _BUILD_IT) from None
     except OSError as err:
         raise UsedWronglyError(

@@ -85,6 +85,7 @@ _DAMAGED = (
     OSError,
     EOFError,
     NotImplementedError,
+    RuntimeError,  # an encrypted member
 )
 
 

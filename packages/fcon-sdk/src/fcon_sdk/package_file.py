@@ -179,7 +179,8 @@ def _small_member(archive: zipfile.ZipFile, name: str, check: Check) -> bytes:
             content = member.read(MOST_SMALL_FILE + 1)
     except KeyError:
         raise PackageFileError(check, f"the package file holds no {name}", _REBUILD) from None
-    except zipfile.BadZipFile, zlib.error, EOFError, OSError:
+    # An encrypted member raises RuntimeError, an unknown compression NotImplementedError.
+    except zipfile.BadZipFile, zlib.error, EOFError, OSError, RuntimeError, NotImplementedError:
         raise PackageFileError(check, f"the package file's {name} is damaged", _REBUILD) from None
     if len(content) > MOST_SMALL_FILE:
         raise _too_large(name, check)
