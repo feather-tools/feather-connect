@@ -8,9 +8,9 @@ read from a table of slices has a slice per row, and a run of one row's slice pl
 dataset's read is complete and a `Cursor()` one's changes-only, as the read task decides; an
 event-fed dataset plans no read (its seals come with events, #37), unless its source lists every
 record (`list_all`) and its flow has a schedule: then a read and a seal of each bucket of its key's
-hash, its scheduled comparison (webhooks decision 8), leaving out a bucket whose events wait for
-their seal, so events that keep coming never hold the comparison back; when every bucket's do, it
-waits as any plan does for another run's seal. A dataset split by a day, a
+hash, its scheduled comparison (webhooks decision 8). A bucket whose events wait for their seal is
+planned on a later try of the plan, which comes back spending no try until every bucket is
+planned: events that keep coming never hold the free buckets back, and no bucket is skipped. A dataset split by a day, a
 month or a value fails the plan with a lasting error, and so its run (the owner's answer A to
 question 1 on #82). When the slice's open seal task is another run's (a second flow
 on the dataset), the plan is rolled back and tried again later, spending no try: this run's read
@@ -28,6 +28,7 @@ from fcon_server.engine.attempts import LastingError, PassingError, fail, finish
 from fcon_server.engine.claims import ClaimedTask
 from fcon_server.engine.errors import LeaseLostError, StateMoveError
 from fcon_server.engine.runs import start_run
+from fcon_server.engine.settings import Settings
 from fcon_server.engine.tasks import NewTask, add_seal_task, add_task
 from fcon_server.store.context import Context
 from fcon_server.store.errors import StoreError
@@ -65,6 +66,11 @@ _OPEN_SEAL_RUN = """
     SELECT run_id FROM fcon.task
     WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND partition_id = %(partition_id)s
         AND state IN ('queued', 'waiting')
+"""
+# The run's read of the slice, once its plan added it.
+_PLANNED = """
+    SELECT run_id FROM fcon.task
+    WHERE tenant_id = %(tenant_id)s AND run_id = %(run_id)s AND kind = 'read' AND partition_id = %(partition_id)s
 """
 _TASK_RUN = "SELECT run_id FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
 
@@ -107,7 +113,7 @@ def run_plan(store: Store, context: Context, task: RunningTask, time_limit_s: fl
             start_run(tx, _run_of(claimed))
         with store.transaction(context) as tx:
             limit_time(tx, time_limit_s)
-            ended = _plan(tx, claimed)
+            ended = _plan(tx, claimed, task.settings)
     except LeaseLostError:
         raise
     except _SealOfAnotherRun:  # a seal that took this run's read would end the other run's
@@ -128,7 +134,7 @@ def _run_of(claimed: ClaimedTask) -> UUID:
     return claimed.run_id
 
 
-def _plan(tx: Transaction, claimed: ClaimedTask) -> str:
+def _plan(tx: Transaction, claimed: ClaimedTask, settings: Settings) -> str:
     """The plan's effect and its end, in the caller's transaction; gives the state the plan ended in."""
     found = flow_dataset_of(tx, claimed)
     dataset = dataset_of(found.dataset_id, found.definition, found.package_version_id)
@@ -140,12 +146,34 @@ def _plan(tx: Transaction, claimed: ClaimedTask) -> str:
         fail(tx, claimed, LastingError(SLICED))
         return "failed"
     partition_ids = [ensure_partition(tx, dataset.id, dataset.scheme, values).id for values in slices]
-    if change_kind(found.definition) == "events":  # events keep coming: compare the buckets no event seal holds
-        partition_ids = [each for each in partition_ids if not _sealing_events(tx, claimed, each)] or partition_ids
+    if change_kind(found.definition) == "events":
+        return _compare(tx, claimed, settings, partition_ids)
     for partition_id in partition_ids:
         _read_and_seal(tx, claimed, partition_id)
     finish(tx, claimed)
     return "done"
+
+
+def _compare(tx: Transaction, claimed: ClaimedTask, settings: Settings, partition_ids: list[UUID]) -> str:
+    """A pushed dataset's comparison: a read and seal of each bucket not yet planned that no event seal holds.
+
+    While a bucket's events wait for their seal, the plan comes back for it later, spending no try,
+    so events that keep coming never hold the free buckets back, and no bucket is left uncompared.
+    """
+    to_plan = [each for each in partition_ids if tx.fetch_one(_RunOf, _PLANNED, _planned(claimed, each)) is None]
+    waiting = [each for each in to_plan if _sealing_events(tx, claimed, each)]
+    for partition_id in to_plan:
+        if partition_id not in waiting:
+            _read_and_seal(tx, claimed, partition_id)
+    if waiting:
+        return retry(tx, claimed, settings, PassingError(ANOTHER_RUNS_SEAL, spends_try=False))
+    finish(tx, claimed)
+    return "done"
+
+
+def _planned(claimed: ClaimedTask, partition_id: UUID) -> dict[str, object]:
+    """The parameters of `_PLANNED`: the plan's run and the slice."""
+    return {"run_id": _run_of(claimed), "partition_id": partition_id}
 
 
 def _sealing_events(tx: Transaction, claimed: ClaimedTask, partition_id: UUID) -> bool:

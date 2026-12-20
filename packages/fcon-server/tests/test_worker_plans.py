@@ -10,6 +10,7 @@ import threading
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from uuid import UUID
 
 import pytest
@@ -105,6 +106,10 @@ _ENTRY = "SELECT id FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND 
 _TASKS = """
     SELECT kind, state, partition_id FROM fcon.task WHERE tenant_id = %(tenant_id)s AND run_id = %(run_id)s
     ORDER BY CASE kind WHEN 'plan' THEN 0 WHEN 'read' THEN 1 ELSE 2 END
+"""
+_OPEN_SEAL = """
+    SELECT id FROM fcon.task WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND partition_id = %(partition_id)s
+        AND state IN ('queued', 'waiting')
 """
 _RUN = "SELECT state FROM fcon.run WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
 _ATTEMPTS = """
@@ -230,7 +235,7 @@ def events_waiting(store: Store, tenant: Context, package: str, *order_ids: int)
         store_events(tx, dataset, [Event(f"evt-{each}", record={"id": each}) for each in order_ids])
 
 
-def test_a_comparison_reads_the_buckets_whose_events_are_not_waiting_for_a_seal(
+def test_a_comparison_reads_the_buckets_whose_events_are_not_waiting_for_a_seal_first(
     store: Store, tenant: Context, package: str
 ):
     events_waiting(store, tenant, package, 1001)
@@ -240,10 +245,32 @@ def test_a_comparison_reads_the_buckets_whose_events_are_not_waiting_for_a_seal(
 
     free = the_slice(store, tenant, package, "listed", "bucket:2", {"bucket": 0})
     assert tasks_of(store, tenant, claimed) == [
-        Task("plan", "done", None),
+        Task("plan", "queued", None),  # back later for the bucket whose events wait
         Task("read", "queued", free),
         Task("seal", "queued", free),
     ]
+
+
+def test_a_comparison_reads_a_bucket_whose_events_waited_once_they_are_sealed(
+    store: Store, tenant: Context, package: str, force_task: Callable[..., None]
+):
+    events_waiting(store, tenant, package, 1001)
+    claimed = claimed_plan(store, tenant, package, "listed")
+    planned(store, tenant, claimed)
+    busy = the_slice(store, tenant, package, "listed", "bucket:2", {"bucket": 1})
+    with store.transaction(tenant) as tx:
+        [event_seal] = tx.fetch_all(Id, _OPEN_SEAL, {"partition_id": busy})
+    force_task(tenant, event_seal.id, state="done")
+    force_task(tenant, claimed.id, not_before=datetime(2000, 1, 1, tzinfo=UTC))
+    with store.transaction(tenant) as tx:
+        again = claim(tx, default_settings(), kinds=["plan"])
+    assert again is not None and again.id == claimed.id
+
+    planned(store, tenant, again)
+
+    tasks = tasks_of(store, tenant, claimed)
+    assert tasks[0] == Task("plan", "done", None)
+    assert [task.kind for task in tasks if task.partition_id == busy] == ["read", "seal"]
 
 
 def test_a_comparison_whose_every_bucket_waits_for_a_seal_waits_for_them(store: Store, tenant: Context, package: str):
