@@ -32,7 +32,7 @@
 ## 4. Completion
 
 - [ ] 4.1 The end-of-change checks (outside-in-tdd § Reconcile): ruff, pyright strict, vulture, deptry per package, pytest with 100% coverage, the dependency audit
-- [ ] 4.2 Docs: `docs/architecture.md` (the registry), `docs/runbook.md` (an unreachable index, a full quota, the publish rate), `docs/requirements.md` § 7 (R2.1, R2.2, R2.11, R2.12, R2.14, R2.16; D-06 settled by ADR 0042), the README's build and publish lines
+- [x] 4.2 Docs: `docs/architecture.md` (the registry), `docs/runbook.md` (an unreachable index, a full quota, the publish rate), `docs/requirements.md` § 7 (R2.1, R2.2, R2.11, R2.12, R2.14, R2.16; D-06 settled by ADR 0042), the README's build and publish lines
 - [ ] 4.3 The code review (AGENTS.md § Review guidelines), its findings triaged; an adversarial review proposed to the owner (security: code arriving from outside)
 - [ ] 4.4 Run the full suite: every scenario passes, zero pending or undefined steps
 - [ ] 4.5 Archive the change as the branch's last commit, after the owner has watched the review videos
