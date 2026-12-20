@@ -7,13 +7,11 @@ queues one install request for any worker to claim (`fcon_server.worker.installs
 version's row, audited, names its checksum and publisher. `wait_for_install` then waits a
 bounded time, finishing the request once a worker has answered. `finish_install`, called by the
 route and by the sweeper, whoever comes first, checks the worker's answer in the server
-(`load_answers`, and no name another package's) and records the catalog in the same transaction
-as the version becomes installed (`fcon_server.catalog.recording.keep_definitions`), or marks it
-refused with the
-check that failed. The catalog keeps the version's definitions; its entries move to them when a
-switch to the version takes effect (package-switch, design decision 4). The server never imports
-package code. One `fcon.registry` line per install
-asked, finished or refused.
+(`load_answers`, and no name another package's) and keeps its definitions in the catalog in the
+same transaction as the version becomes installed (`fcon_server.catalog.recording`), or marks it
+refused with the check that failed; the catalog's entries move to them only when a switch to the
+version takes effect (package-switch, design decision 4). The server never imports package code.
+One `fcon.registry` line per install asked, finished or refused.
 """
 
 import logging
