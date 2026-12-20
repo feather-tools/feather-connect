@@ -31,8 +31,8 @@ class Registry:
     """A fake registry: the versions it gives, and what the worker told it."""
 
     versions: list[HostableVersion]
-    taken: list[str] = field(default_factory=list)
-    failed: list[tuple[str, str]] = field(default_factory=list)
+    taken: list[str] = field(default_factory=list[str])
+    failed: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])
     refusal: InstallRefusedError | None = None
     folder: Path = Path()
 
@@ -84,7 +84,7 @@ def hosting(
         TENANT,
         pool,
         {each.hosted: each for each in folders},
-        load=lambda *_: loaded,
+        load=lambda _site, _module, _package, _version: loaded,
         clock=clock or Clock(),
     )
 
@@ -215,7 +215,7 @@ def test_a_store_error_leaves_the_versions_hosted_as_they_were(registry: Registr
         raise StoreError("the database went away")
 
     replace_source = replace(registry.source(), versions=down)
-    RegistryHosting(replace_source, TENANT, pool, {}, load=lambda *_: b"", clock=Clock()).refresh()
+    RegistryHosting(replace_source, TENANT, pool, {}, load=lambda _s, _m, _p, _v: b"", clock=Clock()).refresh()
 
     assert Hosted("shop-flows", "1.2") in pool.code_of
     assert "the versions to host were not read" in caplog.text
