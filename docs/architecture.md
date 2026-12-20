@@ -15,8 +15,11 @@ flowchart LR
   fc --> dst["Destinations: the systems flows deliver to"]
 ```
 
-Sources and destinations arrive with the first connectors; each has a fake and a contract test
-(#28).
+Sources and destinations are reached through connector packages. The first built in is the
+Postgres connector (`packages/connectors/fcon-connector-postgres`, #121): it reads tables and
+queries of a Postgres database outside Feather Connect, with the read side's user, and writes
+rows with the write side's, keeping a record of its changes, `fcon_change`, in that database so a
+delivery can be reversed (ADR 0042). That database is the operator's, never the product's.
 
 ## Containers: what runs, and where data lives
 
@@ -305,6 +308,12 @@ package's connection runs the package's self-check there, the only task given bo
 side signs in, each stream reads one block, each operation tries a write that changes nothing
 where it can; the server adds a warning when both sides share their credentials, and keeps the
 lines with the test. Each self-check and each refused binding logs one line on `fcon.connectors`.
+
+A package may offer *general* streams and operations, for any table or report of its system: the
+flow names what it reads or writes, its key and how change is found when it binds one (`general=`,
+`needs=` on `Stream` and `Operation`); the self-check reports a general stream as not tried, since
+only a flow names what it reads. The Postgres package's `table` and `query` streams and its
+`upsert`, `replace_slice` and `append` operations are general.
 
 ## The dashboard's Connectors pages
 
