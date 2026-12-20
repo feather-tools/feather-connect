@@ -222,11 +222,13 @@ def _started(
     if not complete:
         _cleaned_up_orphans(store, context, partition_id=task.partition_id)
     try:
-        return start_read(store, context, dataset, slices, read_id=task.id)
+        read = start_read(store, context, dataset, slices, read_id=task.id)
     except ReadInProgressError as err:
         if not _cleaned_up_orphans(store, context, version_id=err.version_id):
             raise
-    return start_read(store, context, dataset, slices, read_id=task.id)
+        read = start_read(store, context, dataset, slices, read_id=task.id)
+    read.home = cast(Values, partition.values)  # a block closing a time with no version open keeps it there
+    return read
 
 
 def fenced_clean_up(store: Store, context: Context, task: RunningTask, read_id: UUID) -> bool:

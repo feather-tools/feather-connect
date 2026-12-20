@@ -11,6 +11,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from uuid import UUID
 
 import pytest
@@ -18,6 +19,7 @@ import pytest
 from fcon_server.data.blocks import decode_records
 from fcon_server.data.partitions import ensure_partition, parse_scheme
 from fcon_server.data.reading import start_read
+from fcon_server.data.sealing import seal_in
 from fcon_server.data.versions import Dataset
 from fcon_server.engine.claims import ClaimedTask, claim
 from fcon_server.engine.runs import NewRun, add_run, start_run
@@ -133,6 +135,18 @@ class Listing(MemorySource):
         yield fc.Block(list(self.records.values()), last=True)
 
 
+class Closing(MemorySource):
+    # A source with nothing new that says the day of 18 Oct 2026 is closed.
+
+    def read(self, ctx, pos, partition=None):
+        from datetime import UTC, datetime
+
+        yield fc.Block(last=True, closed_through=datetime(2026, 10, 19, tzinfo=UTC))
+
+
+closing = fc.Dataset("closing", source=Closing([], key="id"), key="id", change=fc.Cursor("at"))
+closing_flow = fc.Flow("closing-copy", closing, to=[MemoryDestination("closing-copy-destination")])
+
 listed = fc.Dataset(
     "listed", source=Listing([{"id": 1}, {"id": 2}], key="id"), key="id", change=fc.Events(), partition=fc.ByKeyHash(1)
 )
@@ -230,6 +244,30 @@ def test_a_read_writes_the_hosts_blocks_and_ends_done_with_its_count(
         ended = tx.fetch_one(Ended, _ENDED, {"id": claimed.id})
     assert ended == Ended("done", 3)
     assert stored_ids(store, tenant, recorded.hosted.package) == [1, 2, 3]
+
+
+@dataclass(frozen=True)
+class Closure:
+    closed_through: datetime
+
+
+def test_an_empty_changes_read_closing_a_day_closes_its_dataset_when_its_seal_task_seals_it(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host
+):
+    package = recorded.hosted.package
+    claimed = claimed_read(store, tenant, package, "closing")
+    run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
+
+    with store.transaction(tenant) as tx:
+        dataset = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.closing"})
+        assert dataset is not None
+        seal_in(tx, Dataset(dataset.id, "id"), claimed.id)
+        found = tx.fetch_one(
+            Closure,
+            "SELECT closed_through FROM fcon.dataset_closure WHERE tenant_id = %(tenant_id)s AND dataset_id = %(id)s",
+            {"id": dataset.id},
+        )
+    assert found == Closure(datetime(2026, 10, 19, tzinfo=UTC))
 
 
 @dataclass(frozen=True)

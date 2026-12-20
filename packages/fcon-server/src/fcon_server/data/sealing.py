@@ -176,6 +176,7 @@ def seal_in(  # noqa: PLR0913  # the read's parts, each said by name past `posit
     started_at: datetime | None = None,
     read_through: bool = True,
     slices_read: Sequence[UUID] = (),
+    closed_through: datetime | None = None,
 ) -> list[SliceResult]:
     """Seals every open version of the read in the caller's transaction, logs each slice's seal, and gives its result.
 
@@ -183,7 +184,9 @@ def seal_in(  # noqa: PLR0913  # the read's parts, each said by name past `posit
     recorded; `started_at` when the read started, when its caller knows (an in-process read).
     `read_through` is false for a seal partway through a changes-only read: it keeps no last
     read, as the read may still fail (#37 review C9); the read's last seal keeps it on every
-    slice of its versions and of `slices_read`, those its earlier seals sealed.
+    slice of its versions and of `slices_read`, those its earlier seals sealed. `closed_through`
+    is the time the read's blocks said their source closed through, when the read seals in the
+    process that read it; its versions keep it for a seal elsewhere.
     The read's lookups' snapshot pins are let go; its lookup pins stay, naming what its versions
     looked up (route-transforms, decision 4).
 
@@ -193,7 +196,7 @@ def seal_in(  # noqa: PLR0913  # the read's parts, each said by name past `posit
     one; then the versions stay open and record state as it was.
     """
     started = _timer()
-    ending = _Ending(started_at, read_through, tuple(slices_read))
+    ending = _Ending(started_at, read_through, tuple(slices_read), closed_through)
     results = _seal(tx, dataset, read_id, position, ending)
     lookups.release(tx, lookups.of_read(read_id))  # its versions keep the pins' commits
     seconds = _timer() - started
@@ -248,6 +251,7 @@ class _Ending:
     started_at: datetime | None
     read_through: bool
     slices_read: tuple[UUID, ...]
+    closed_through: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -280,9 +284,12 @@ def _seal(tx: Transaction, dataset: Dataset, read_id: UUID, position: object, en
     slices_read = _slices_read(tx, read_id, ending)
     if not versions:
         if said is not None and ending.read_through:  # a read that found nothing still read the dataset through
-            # slices then progress, as a seal that stores a version locks them: never a deadlock (#37 adversarial B7)
+            # slices, closure, then progress, as a seal that stores a version locks them: never a deadlock (#37 adversarial B7)
             _note_slices(tx, slices_read, said)
+            _close(tx, dataset.id, versions, ending.closed_through)
             _note_read(tx, dataset.id, said)
+        else:
+            _close(tx, dataset.id, versions, ending.closed_through)
         return []
     if position is None:
         position = next((version.position for version in versions if version.position is not None), None)
@@ -298,7 +305,7 @@ def _seal(tx: Transaction, dataset: Dataset, read_id: UUID, position: object, en
     _compare(tx, sealing, blocks)
     _delete(tx, sealing, blocks)
     _number(tx, sealing)
-    _close(tx, dataset.id, versions)
+    _close(tx, dataset.id, versions, ending.closed_through)
     commit_number = _commit(tx, sealing)
     results = _finish(tx, sealing, commit_number)
     add_deliveries(tx, dataset.id, _stored(sealing, results))
@@ -596,12 +603,14 @@ _CLOSURE = """
 """
 
 
-def _close(tx: Transaction, dataset_id: UUID, versions: Sequence[VersionRow]) -> None:
-    """Moves the dataset's closure forward to the latest time the read's versions closed through; never back.
+def _close(tx: Transaction, dataset_id: UUID, versions: Sequence[VersionRow], told: datetime | None) -> None:
+    """Moves the dataset's closure forward to the latest time the read closed through; never back.
 
-    Locked before the progress row, which stays the seal's last lock (webhooks decision 7).
+    The time is the latest its versions kept, or `told`, the read's own when it seals in its own
+    process. Locked before the progress row, which stays the seal's last lock (webhooks decision 7).
     """
-    said = max((version.closed_through for version in versions if version.closed_through is not None), default=None)
+    kept = (version.closed_through for version in versions if version.closed_through is not None)
+    said = max((*kept, *(() if told is None else (told,))), default=None)
     if said is None:
         return
     if tx.insert_if_absent(DATASET_CLOSURE, {"dataset_id": dataset_id, "closed_through": said}) is None:

@@ -13,7 +13,8 @@ import pytest
 
 from fcon_sdk.boundary.blocks import latest
 from fcon_sdk.core.partitions import Field, Scheme
-from fcon_server.data.reading import start_read
+from fcon_server.data.reading import ReadSettings, start_read
+from fcon_server.data.sealing import seal_in
 from fcon_server.data.versions import Dataset
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
@@ -98,6 +99,42 @@ def test_a_read_whose_blocks_close_nothing_keeps_no_closure(store: Store, tenant
     read_closing(store, tenant, dataset, None)
 
     assert closure(store, tenant, dataset) is None
+
+
+def test_an_empty_read_whose_last_block_closes_a_time_closes_the_dataset(store: Store, tenant: Context):
+    dataset = orders()
+    read = start_read(store, tenant, dataset)
+    read.add_block([], closed_through=MIDNIGHT)
+
+    read.seal()
+
+    found = closure(store, tenant, dataset)
+    assert found is not None and found.closed_through == MIDNIGHT
+
+
+def test_an_empty_closing_block_after_a_seal_partway_closes_the_dataset(store: Store, tenant: Context):
+    dataset = orders()
+    read = start_read(store, tenant, dataset, settings=ReadSettings(seal_every=1))
+    read.add_block([ORDER])  # its one candidate seals the read partway
+    read.add_block([], closed_through=MIDNIGHT)
+
+    read.seal()
+
+    found = closure(store, tenant, dataset)
+    assert found is not None and found.closed_through == MIDNIGHT
+
+
+def test_an_empty_read_of_its_own_slice_sealed_by_another_task_closes_the_dataset(store: Store, tenant: Context):
+    dataset = orders()
+    read = start_read(store, tenant, dataset)
+    read.home = {"day": "2026-10-18"}  # a read task's slice
+    read.add_block([], closed_through=MIDNIGHT)
+
+    with store.transaction(tenant) as tx:  # a seal task seals it, without the read in hand
+        seal_in(tx, dataset, read.read_id)
+
+    found = closure(store, tenant, dataset)
+    assert found is not None and found.closed_through == MIDNIGHT
 
 
 def test_a_read_cleaned_up_closes_nothing(store: Store, tenant: Context):

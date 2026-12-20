@@ -168,6 +168,10 @@ class Read:
         self.cursor: object = None
         self.results: list[sealing.SliceResult] = []
         self.started_at = store.clock.now()  # the read's start, before its first record; kept by its seals
+        # A read task's own slice: a block closing a time when no version is open opens one there, so
+        # a seal elsewhere finds the time; and the latest time its blocks closed through, for its own seals.
+        self.home: Values | None = None
+        self.closed_through: datetime | None = None
         self._store = store
         self._context = context
         self._dataset = dataset
@@ -219,6 +223,8 @@ class Read:
             versions = {version.partition_id: version for version in open_versions(tx, self.read_id)}
             slices = {partition_id: _SliceOfBlock(version) for partition_id, version in versions.items()}
             partition_ids = [self._version_for(tx, row.values, slices).version.partition_id for row in rows]
+            if closed_through is not None and not slices and self.home is not None:
+                self._version_for(tx, self.home, slices)
             states = self._look_up(tx, rows)
             every_slice = list(partition_ids)
             rows, partition_ids, refused = self._own_keys(tx, rows, partition_ids, states)
@@ -233,6 +239,7 @@ class Read:
         self._records_read += sum(part.records_read for part in slices.values())
         self._unchanged += sum(part.unchanged for part in slices.values())
         self.cursor = cursor if cursor is not None else self.cursor
+        self.closed_through = latest(self.closed_through, closed_through)
         if not self._is_complete and len(self._candidates) >= self._settings.seal_every:
             self.results += self._seal(position, read_through=False)
         return refused
@@ -331,6 +338,7 @@ class Read:
                 started_at=self.started_at,
                 read_through=read_through,
                 slices_read=sealed_before,
+                closed_through=self.closed_through,
             )
         self._candidates.clear()
         return results
