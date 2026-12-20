@@ -23,6 +23,7 @@ from fcon_server.catalog.operator_settings import (
     NeedsAReasonError,
     NoSuchEntryError,
     NotInCodeError,
+    WaitsForAnOffFlowError,
     clear_setting,
     effective_settings,
     list_operator_values,
@@ -51,6 +52,8 @@ def _refusals(name: str) -> Generator[None]:
         raise ProblemError(problems.not_in_code(str(err))) from None
     except NeedsAReasonError as err:
         raise ProblemError(problems.needs_a_reason(str(err))) from None
+    except WaitsForAnOffFlowError as err:
+        raise ProblemError(problems.waits_for_off_flows(str(err))) from None
 
 
 def _title(shown: EntrySettings) -> str:

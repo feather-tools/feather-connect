@@ -715,6 +715,11 @@ def not_in_code(reason: str) -> Problem:
     return Problem(Level.ERROR, f"{reason}.")
 
 
+def waits_for_off_flows(reason: str) -> Problem:
+    """The problem when a flow switched on waits for another package's flow that is off (R2.20); `reason` names both."""
+    return Problem(Level.ERROR, f"{reason}.", ("Switch on the flow it waits for first, or leave this flow off.",))
+
+
 def needs_a_reason(reason: str) -> Problem:
     """The problem when a protected environment refuses a change without a reason; `reason` says which."""
     return Problem(Level.ERROR, f"{reason}.", ("Say why with --reason.",))
