@@ -5,6 +5,7 @@ its connection's settings say what an operator sets for each side.
 """
 
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 
@@ -87,3 +88,18 @@ def test_the_append_operation_skips_deletes():
 def test_an_operation_without_its_table_is_refused():
     with pytest.raises(FlowCodeError, match="the operation upsert needs a table from the flow"):
         package.operation("upsert", connection="shop-db", key="order_id")
+
+
+def _statements(sql: str) -> list[str]:
+    """The SQL's lines without comments and blank lines, each trimmed of trailing space."""
+    lines = (line.split("--", 1)[0].rstrip() for line in sql.splitlines())
+    return [line for line in lines if line.strip()]
+
+
+def test_the_readmes_sql_is_the_change_table_the_package_ships():
+    root = Path(__file__).parent.parent
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    shown = readme.split("```sql\n", 1)[1].split("```", 1)[0]
+    shipped = (root / "src" / "fcon_connector_postgres" / "change_table.sql").read_text(encoding="utf-8")
+
+    assert [line for line in _statements(shown) if not line.startswith("GRANT")] == _statements(shipped)
