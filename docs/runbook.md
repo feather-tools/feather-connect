@@ -127,6 +127,33 @@ not build the feature. A change that adds an alert adds its entry here (`change-
   (`fcon connections set-secret <name> read.<secret> --reason "..."`) and test again. Where it
   cannot, leave it, and say so in the reason of the change.
 
+### A publish fails because a package index can't be reached
+
+- **What it means:** `fcon publish` was refused with `publish-index`: the server could not reach
+  one of the environment's package indexes to fetch a library the package's lock pins. Nothing
+  of the version was kept; the same command can be run again.
+- **First checks:** `fcon registry indexes list` on the server's machine shows the indexes, in
+  the order they are asked (PyPI's when none is listed). The `fcon.registry` log line of the
+  refusal names the index's address, never its password. Check the server's network route to it,
+  and its proxy settings.
+- **What to do:** fix the route, or the index's address or password (`fcon registry indexes
+  remove`, then `add`), and publish again; or build the file with its libraries (`fcon build
+  --bundle`), which needs no index.
+
+### A publish fails because the registry's quota is used up or the publish rate is reached
+
+- **What it means:** `publish-quota`: the tenant's registry holds as much as its quota allows
+  (10 GB unless set), counting uploads that haven't finished. `publish-rate`: the token or user
+  has tried as many publishes in the last hour as it may (20 unless set), refused and broken-off
+  ones included. A rate reached by a CI token no one expected to publish that often may mean the
+  token leaked.
+- **First checks:** `fcon registry limits` on the server's machine shows the limits. For the
+  rate, the audit log shows who published and when.
+- **What to do:** for the quota, an administrator raises it (`fcon registry limits --quota-gb
+  <n>`); versions can be removed once uninstalling exists (#67). For the rate, wait for the hour
+  to pass or raise it (`--publishes-per-hour <n>`); if the token may have leaked, revoke it
+  (`fcon tokens revoke`) and make a new one.
+
 ### Reading the connector packages' log lines
 
 - **Where:** every line about connector packages is on the logger `fcon.connectors`, one JSON

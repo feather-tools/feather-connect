@@ -144,8 +144,8 @@ The change that closes an issue updates the Issues and Status of its requirement
 
 | ID | Requirement | M | Issues | Status |
 |---|---|---|---|---|
-| R2.1 | Flows are deployed as a versioned package, built in the team's own repository. Packages are the only way to deploy. | M1 | #65 | Planned |
-| R2.2 | The server has a package registry built in. A team's own package index can be added beside it. | M1 | #65 | Planned |
+| R2.1 | Flows are deployed as a versioned package, built in the team's own repository. Packages are the only way to deploy. | M1 | #65 | Partial: one package file, built (`fcon build`) and published (`fcon publish`) into the registry (#65); installing it is #67 |
+| R2.2 | The server has a package registry built in. A team's own package index can be added beside it. | M1 | #65 | Done: the registry in Postgres, per tenant, behind one storage interface; an administrator lists the package indexes, PyPI by default (#65) |
 | R2.3 | Installing checks the package and stores it. Its flows start switched off. | M1 | #67 | Planned |
 | R2.4 | Each flow is switched on and off per environment. Runs in progress finish. Switching on another version replaces the current one, and going back works the same way. | M1 | #68 | Planned |
 | R2.5 | Installing, upgrading, going back and switching off need no restart, and other packages keep running with no run lost or doubled. | M1 | #68 | Planned |
@@ -154,12 +154,12 @@ The change that closes an issue updates the Issues and Status of its requirement
 | R2.8 | A package can be signed, and an environment can refuse unsigned ones. A version installed before signing was required is checked again when it is switched on. | M2 | #69 | Planned |
 | R2.9 | A flow's schedule can be changed, and the flow switched off, per environment without a new package version. | M1 | #34, #44, #68 | Partial: the scheduler acts on a flow's schedule and switch (#44); switching versions without a restart is #68 |
 | R2.10 | A command shows how flows and settings differ between two environments before promoting. | M2 | — | None |
-| R2.11 | A package records the exact versions of everything it depends on, so an install runs what was tested. Each package runs in an environment of its own, so two packages can need different versions of a library. | M1 | #65, #67 | Planned |
-| R2.12 | A token can be limited to publishing: it can add a new version and nothing else. A published version is never replaced; it can be withdrawn. | M1 | #34, #65, #67 | Partial: a recorded version never changes; no publish token or withdraw |
+| R2.11 | A package records the exact versions of everything it depends on, so an install runs what was tested. Each package runs in an environment of its own, so two packages can need different versions of a library. | M1 | #65, #67 | Partial: the lock pins every library with its hashes, and publishing keeps each one, checked (#65); an environment of its own per package is #67 |
+| R2.12 | A token can be limited to publishing: it can add a new version and nothing else. A published version is never replaced; it can be withdrawn. | M1 | #34, #65, #67 | Partial: a token that may only publish; a published version number is never reused (#65); withdrawing is #67 |
 | R2.13 | A version is checked by loading it in isolation before it can be switched on; one that fails the check can't be. | M1 | #67 | Planned |
-| R2.14 | A package can be installed from a file, behind the same checks, where the registry can't be reached. | M1 | #65 | Planned |
+| R2.14 | A package can be installed from a file, behind the same checks, where the registry can't be reached. | M1 | #65 | Partial: a file built with its libraries publishes with no index, behind the same checks (#65); installing it is #67 |
 | R2.15 | A version can be uninstalled only when none of its flows is switched on. Its history stays. | M1 | #67 | Planned |
-| R2.16 | Installing checks a package's size, checksum, description, product compatibility and pinned dependencies, and names the check that failed. Without a version, the newest one not withdrawn is installed; trial versions only when asked for. | M1 | #65, #67 | Planned |
+| R2.16 | Installing checks a package's size, checksum, description, product compatibility and pinned dependencies, and names the check that failed. Without a version, the newest one not withdrawn is installed; trial versions only when asked for. | M1 | #65, #67 | Partial: publishing checks the size, checksum, description, compatibility and pinned libraries, naming the check that failed (#65); choosing the version to install is #67 |
 | R2.17 | A package's code runs with no access to the server's secrets, users, tokens or audit log, nor to another package's secrets. A package that hangs or floods its output while being checked is stopped. | M1.1 | #45, #53, #66, #67, #76 | Partial: hosts kept apart; no separate users, install checks or output cap |
 | R2.18 | A package that keeps failing to start is shown as failing and restarted after a pause; the version before it keeps serving meanwhile. | M1 | #45, #68 | Partial: failing host retried; no version switching |
 | R2.19 | A run finishes on the code it started on, whatever version is switched on meanwhile. | M1 | #45, #68 | Partial: workers do it; switching is #68 |
@@ -475,8 +475,8 @@ Each must pass before the milestone it belongs to is released.
 
 Each is settled by the first change that needs it, through that change's ADR step, and recorded
 in `adr/`. The walking skeleton (issue #4) settled D-01, D-12 and the first half of D-02, the
-storage foundation (issue #12) D-05, and the engine's core (issue #43) D-03; `AGENTS.md` § Project
-lists the stack and the conventions that follow from them.
+storage foundation (issue #12) D-05, the engine's core (issue #43) D-03, and the package
+registry (issue #65) D-06; `AGENTS.md` § Project lists the stack and the conventions that follow from them.
 
 | ID | Decision | Needed by |
 |---|---|---|
@@ -485,7 +485,7 @@ lists the stack and the conventions that follow from them.
 | D-03 | How durable execution is provided: an existing engine behind a small interface of our own, or our own | **Settled:** [ADR 0028](../adr/0028-our-own-engine-on-postgres.md) |
 | D-04 | The data model: dataset, record, partition, version, route and ledger for both batches and events. Events are not tied to webhooks: database change events (R3.15, M2) must fit in as one more source of events, resumed from where they stopped, with no redesign | Area 3 |
 | D-05 | Environment as deployment, tenant as namespace; how light tenancy is in M1 | **Settled:** [ADR 0009](../adr/0009-tenants-on-every-row.md) |
-| D-06 | How flows are packaged, installed and switched without a restart | Area 2 |
+| D-06 | How flows are packaged, installed and switched without a restart | **Settled:** [ADR 0042](../adr/0042-packages-published-into-a-registry.md) (proposed, for the owner to accept) |
 | D-07 | How agents reach the product: the protocol, and one service layer under the dashboard, the API and the agent tools | R12.2 |
 | D-08 | How it is deployed: the container setup and the one-command local stack | The container setup is **settled:** [ADR 0015](../adr/0015-container-setup.md). The one-command local stack: R15.1 |
 | D-09 | How long versions are kept by default, and the archive policy | R3.5 |

@@ -306,6 +306,41 @@ side signs in, each stream reads one block, each operation tries a write that ch
 where it can; the server adds a warning when both sides share their credentials, and keeps the
 lines with the test. Each self-check and each refused binding logs one line on `fcon.connectors`.
 
+## The package registry: publishing a package version
+
+A team's flows reach a server as a package version: one file, `<package>-<version>.fcon`, that
+`fcon build` writes (ADR 0042). It is a zip of the project's wheel, `pylock.toml` (every library
+the package uses at one version with its hashes, for Linux on x86-64 and ARM64; the product's
+own packages and what only they need are left out, since a worker's host has them) and
+`manifest.json` (name, version, summary, the flow library's contract version and the catalog).
+`fcon build --bundle` adds the libraries' wheels, for a server that reaches no package index.
+
+`fcon publish <file> --env <name>` streams the file to the server (`PUT
+/api/v1/packages/<package>/<version>`), which keeps it in its **registry**, per tenant, in
+Postgres (`fcon_server.registry`):
+
+- **Storage** behind one small interface (`RegistryStorage`): a file is kept once per tenant,
+  keyed by its SHA-256, in 1 MB chunks written each in a short transaction, marked complete only
+  once what was kept is read back with the right hash. Chunks are never audited; the file's and
+  the version's rows are.
+- **Checks**, in order: the caller's right (an operator or above, or a token that may only
+  publish), the declared length against the file cap, the rate (attempts by the token or user in
+  the last hour), the version number (never reused), the quota's room, the checksum, the zip's
+  directory before it is opened, the manifest and lock (read with caps; the code is never
+  unpacked or run), then each library wheel.
+- **Libraries** come only from the environment's package indexes (`fcon registry indexes`, PyPI
+  when none is listed), asked for the lock's file name and hash through the simple repository
+  API; an address in the lock is ignored, and no page outside an index's own address or on a
+  private network is fetched. A bundled file's libraries are taken from it behind the same hash
+  check. Each wheel is kept once per tenant and linked to every version that uses it.
+- **Limits**, set by an administrator with `fcon registry limits`: a 500 MB file, a 10 GB
+  registry and 20 publishes an hour unless set.
+- **The sweeper** removes versions and files left incomplete for a day, so a publish that broke
+  can simply be run again.
+
+Publishing only keeps a version. Installing it (#67) and switching it on (#68) come later; until
+then `fcon catalog record` and workers hosting a project's folder work as before.
+
 ## The dashboard's Connectors pages
 
 The Connectors list (`/connectors`) and a package's page (`/connectors/<package>/<version>`) are
