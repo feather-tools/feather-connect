@@ -43,3 +43,14 @@ class Sidebar:
         text starts with its label and goes on with when it is expected."""
         shown = self.shown()
         return [name for name in names if any(text.split()[:1] == [LABELS[name]] for text in shown)]
+
+    def planned(self, name):
+        """(its text, marked not available?) of the item the spec names, or
+        (None, False) when the menu does not show it. Not available is what a
+        screen reader hears: an element in the item with aria-disabled="true"."""
+        menu = self.page.get_by_role("navigation", name=MENU)
+        for item in menu.get_by_role("listitem").all():
+            text = item.inner_text().strip()
+            if text.split()[:1] == [LABELS[name]]:
+                return text, item.locator('[aria-disabled="true"]').count() > 0
+        return None, False

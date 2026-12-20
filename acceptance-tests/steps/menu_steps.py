@@ -29,4 +29,12 @@ def step_menu_does_not_show(context, items):
     assert not present, "the menu shows %s; it shows %s" % (present, context.sidebar.shown())
 
 
+@then(r"the menu shows (?P<item>[a-z]+) as not available yet, planned for (?P<release>\S+)")
+def step_menu_shows_planned(context, item, release):
+    text, not_available = context.sidebar.planned(item)
+    assert text is not None, "the menu does not show %s; it shows %s" % (item, context.sidebar.shown())
+    assert not_available, "the menu shows %s as available: %r" % (item, text)
+    assert release in text.split(), "the menu shows %s without %s: %r" % (item, release, text)
+
+
 use_step_matcher("parse")  # back to the matcher every other steps file expects
