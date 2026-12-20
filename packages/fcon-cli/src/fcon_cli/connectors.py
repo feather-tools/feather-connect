@@ -19,6 +19,7 @@ from fcon_server.catalog.connector_packages import (
     StreamInUse,
     deletes_text,
     in_use,
+    key_text,
     limits_text,
     reading_text,
     reads_text,
@@ -26,18 +27,19 @@ from fcon_server.catalog.connector_packages import (
 )
 
 NONE_IN_USE = "no connector package is in use: none of the recorded code uses one."
-NOT_SAID = "not said"
 
 
 def _stream_line(stream: StreamInUse) -> str:
     """A stream's line: its key and how it finds changes."""
-    return f"  stream {stream.name}: key {stream.key or NOT_SAID}, read by {reading_text(stream.change, stream.change_field)}"
+    read_by = reading_text(stream.change, stream.change_field, general=stream.general)
+    return f"  stream {stream.name}: key {key_text(stream.key, general=stream.general)}, read by {read_by}"
 
 
 def _operation_line(operation: OperationInUse) -> str:
     """An operation's line: its key and how its writes are safe to repeat."""
     return (
-        f"  operation {operation.name}: key {operation.key or NOT_SAID}, {safe_to_repeat_text(operation.repeat_safe)}"
+        f"  operation {operation.name}: key {key_text(operation.key, general=operation.general)}, "
+        f"{safe_to_repeat_text(operation.repeat_safe)}"
     )
 
 

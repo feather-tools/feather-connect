@@ -12,7 +12,7 @@ from collections.abc import Mapping
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Any, ClassVar
+from typing import Any
 
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -48,7 +48,7 @@ def _sent(result: RunResult, route: str = "dw") -> list[tuple[str, str]]:
 class KeepsDeletes(MemoryDestination):
     """A destination that never applies a delete."""
 
-    deletes: ClassVar[Deletes] = "skip"
+    deletes: Deletes = "skip"
 
 
 class Slices(MemoryDestination):
@@ -128,6 +128,15 @@ def test_a_destination_that_skips_deletes_gets_none_and_the_ledger_says_so() -> 
     assert [(each.key, each.status, each.reason) for each in result.ledger("dw")] == [
         ("1002", "skipped", "the destination skips deletes")
     ]
+
+
+def test_a_destination_given_its_own_deletes_skips_them() -> None:
+    source, dw, engine = _source(), MemoryDestination("dw"), MemoryEngine(ControlledClock())
+    dw.deletes = "skip"
+    engine.run(_flow(source, dw), destinations={"dw": dw})
+    source.delete("1002")
+    result = engine.run(_flow(source, dw), destinations={"dw": dw})
+    assert _sent(result) == []
 
 
 def test_the_last_try_fails_the_delivery_and_says_how_many_tries() -> None:

@@ -7,7 +7,9 @@ its sign-in `check`, which the self-check runs once per side of a connection.
 the package lets a flow set, make today's `Source` or `Destination` with the defaults and the
 options, and set its connection, its settings class and its `Binding`. `own_stream` and
 `own_operation` bind a flow's own one on the package's connection, built on the package's when
-it says `based_on`. The version is the installed distribution's, never written by hand.
+it says `based_on`. A general stream or operation is bound with the key and change its `general`
+makes from the defaults and options, once every option it `needs` is given (connector-postgres,
+design decision 1). The version is the installed distribution's, never written by hand.
 
 Each refused binding raises `FlowCodeError` and logs one line on `fcon.connectors`, naming the
 binding and what is wrong, never a value given. Never imports the server or the command line.
@@ -16,7 +18,7 @@ binding and what is wrong, never a value given. Never imports the server or the 
 import logging
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from importlib.metadata import PackageNotFoundError, version
 from typing import Literal, cast
 
@@ -174,7 +176,9 @@ class ConnectorPackage:
 
     def _bound_source(self, stream: Stream, connection: str, options: Mapping[str, object], *, own: bool) -> Source:
         """A source made from `stream` with its defaults and `options`, bound to `connection`."""
-        source = stream.source(**{**stream.defaults, **options})
+        given = {**stream.defaults, **options}
+        stream = self._made_general(stream, given)
+        source = stream.source(**given)
         self._bind(source, Binding(self, self._version(stream), stream, own), connection)
         return source
 
@@ -182,9 +186,31 @@ class ConnectorPackage:
         self, operation: Operation, connection: str, options: Mapping[str, object], *, own: bool
     ) -> Destination:
         """A destination made from `operation`, named after it, with its defaults and `options`, bound to `connection`."""
-        destination = operation.destination(operation.name, **{**operation.defaults, **options})
+        given = {**operation.defaults, **options}
+        operation = self._made_general(operation, given)
+        destination = operation.destination(operation.name, **given)
         self._bind(destination, Binding(self, self._version(operation), operation, own), connection)
         return destination
+
+    def _made_general[P: (Stream, Operation)](self, part: P, given: Mapping[str, object]) -> P:
+        """A general part with the key (and a stream's change) its `general` makes from `given`; any other as it is.
+
+        Refused when `given` lacks an option the part needs, naming each one.
+        """
+        if missing := [option for option in part.needs if option not in given]:
+            kind = "stream" if isinstance(part, Stream) else "operation"
+            raise self._refused(
+                part,
+                "needs-option",
+                f"the {kind} {part.name} needs {_listed(missing)} from the flow",
+                f"Give {', '.join(f'{option}=' for option in missing)} when the flow binds the {kind} {part.name}.",
+            )
+        if part.general is None:
+            return part
+        made = part.general(given)
+        if isinstance(part, Stream):
+            return replace(part, key=made.key, change=made.change)
+        return replace(part, key=made.key)
 
     def _bind(self, connector: Source | Destination, binding: Binding, connection: str) -> None:
         """Sets the connector's connection, its settings class (the package's connection's) and its binding."""
@@ -239,3 +265,9 @@ class ConnectorPackage:
         """The refusal of binding the `kind` `name`, for `raise`, logged once on `fcon.connectors` without a value given."""
         log.warning("refused binding the %s %s of %s: %s: %s", kind, name, self.name, code, message)
         return FlowCodeError(code, f"{kind} {name} of {self.name}", message, fix)
+
+
+def _listed(options: Sequence[str]) -> str:
+    """Options as a sentence names them, each with its article: "a table and a key", "a sheet, a key and an outlet"."""
+    named = [f"{'an' if option[0] in 'aeiou' else 'a'} {option}" for option in options]
+    return named[0] if len(named) == 1 else f"{', '.join(named[:-1])} and {named[-1]}"

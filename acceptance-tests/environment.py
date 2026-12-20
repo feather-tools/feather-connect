@@ -30,6 +30,7 @@ from pages.monitor import Monitor
 from pages.not_found_page import NotFoundPage
 from pages.overview_page import OverviewPage
 from pages.own_product import OwnProduct
+from pages.postgres_project import PostgresProject
 from pages.run_actions import RunActions
 from pages.run_monitoring import RunMonitoring
 from pages.erp_control_api import ErpControlApi
@@ -72,6 +73,7 @@ SCREEN_FEATURES = (
     "Connections",
     "Events and Readiness",
     "Connector Packages",
+    "Postgres Connector",
 )
 
 
@@ -147,6 +149,7 @@ def before_scenario(context, scenario):
     context.shop_webhook = ShopWebhook(context.world, context.events_project, context.scenario_engine,
                                        context.connections, context.event_commands, context.server_log)  # fmt: skip
     context.connector_project = ConnectorProject(context.world, context.catalog, context.workers, context.connections)
+    context.postgres_project = PostgresProject(context.world, context.catalog, context.workers, context.connections)
     context.dashboard = Dashboard(context.world, context.user_commands)
     context.connections_list = ConnectionsListPage(context.world)
     context.connector_listing = ConnectorListing(context.world, context.connections, context.dashboard,
@@ -200,6 +203,9 @@ def after_scenario(context, scenario):
     connector_project = getattr(context, "connector_project", None)
     if connector_project is not None:
         connector_project.close()  # the scenario's connector packages, flow package and till
+    postgres_project = getattr(context, "postgres_project", None)
+    if postgres_project is not None:
+        postgres_project.close()  # the scenario's flow package, and its shop database with its users
     project_commands = getattr(context, "project_commands", None)
     if project_commands is not None:
         project_commands.close()  # the scenario's project folder

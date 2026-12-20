@@ -7,7 +7,9 @@ on the package "shop-flows" whose dataset reads through the connection
 Testing a connection and a run of the flow that reads are shared with the
 steps of a connector package's connection (connection_sides_steps.py): given
 the till's connection or the dataset "shop-flows.invoices", they go to the
-connector packages' project (pages/connector_project.py).
+connector packages' project (pages/connector_project.py); given the shop
+database's connection "shop-db", testing it goes to the Postgres connector's
+project (pages/postgres_project.py).
 
 Five step texts are shared with catalog-and-settings: '"shop-flows 1.0" has
 been recorded', 'the operator has set the ... of ... to ...', 'the operator
@@ -197,6 +199,8 @@ def step_second_sets(context, value):
 def step_tests(context, name):
     if context.connector_project.is_connection(name):
         context.connector_project.test()
+    elif context.postgres_project.is_connection(name):
+        context.postgres_project.test()
     else:
         context.connections.test(name)
 

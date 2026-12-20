@@ -86,6 +86,22 @@ def test_a_package_that_says_little_prints_what_it_lacks(store: Store, fcon: Fco
     ]
 
 
+def test_a_general_stream_or_operation_prints_its_key_as_given_by_the_flow(store: Store, fcon: Fcon) -> None:
+    general = {"key": None, "general": True, "needs": ["table", "key"]}
+    till = TILL_ITEM | {
+        "streams": [{"name": "table", "change": None} | general],
+        "operations": [{"name": "upsert", "repeat_safe": "update_by_key"} | general],
+    }
+    record(store, developer(), shop(till=till))
+
+    _, output = fcon("connectors", "list")
+
+    assert output.splitlines()[6:] == [
+        "  stream table: key given by the flow, read by the flow's choice",
+        "  operation upsert: key given by the flow, safe to repeat because it updates by key",
+    ]
+
+
 def test_with_none_in_use_it_says_so(store: Store, fcon: Fcon) -> None:
     record(store, developer(), shop(till=None))
 
