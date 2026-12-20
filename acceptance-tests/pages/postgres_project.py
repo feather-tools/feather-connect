@@ -36,6 +36,7 @@ import psycopg
 from pages import shop_database as db
 from pages.connector_project import FIRST_VERSION, MODULE, PACKAGE, ConnectorProject
 from pages.database_commands import Result
+from pages.workers import DELIVERY_ENDED_STATES
 from support import stack
 
 POSTGRES_PACKAGE = "fcon-connector-postgres"
@@ -60,7 +61,6 @@ DELETES = {"remove the row": "apply", "leave the row": "skip", "mark it in": "so
 
 # The hub's words and states for a delivery and a reverse (the deliveries' ledger).
 APPLIED, REVERSED = "applied", "reversed"
-DELIVERY_ENDED = ("applied", "failed", "skipped", "superseded", "reversed", "lost", "held")
 DATA, REVERSE, REASON_FLAG = "data", "reverse", "--reason"
 REVERSE_ENDS_WITHIN_S = 90  # the worker's next look for work, its host's start and the reverse
 POLL_S = 1.0
@@ -319,7 +319,7 @@ class PostgresProject(ConnectorProject):
         deadline = time.monotonic() + stack.COMMAND_TIMEOUT_S
         while time.monotonic() < deadline:
             made = self.deliveries()[before:]
-            if made and all(delivery.state in DELIVERY_ENDED for delivery in made):
+            if made and all(delivery.state in DELIVERY_ENDED_STATES for delivery in made):
                 return made
             time.sleep(POLL_S)
         raise AssertionError("the route %s's deliveries did not end: %r\n%s" % (self.route, self.deliveries(),
