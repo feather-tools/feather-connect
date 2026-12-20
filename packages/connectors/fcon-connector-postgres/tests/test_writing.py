@@ -68,7 +68,7 @@ def test_a_value_postgres_cannot_read_refuses_the_row_without_quoting_it(shop: S
 
     outcomes = writer.write(context(shop.settings()), block(upsert({"order_id": 1001, "total": "a-secret-total"})))
 
-    assert outcomes["1001#0"] == Outcome("refused", reason="invalid input syntax for type numeric")
+    assert outcomes["1001#0"] == Outcome("refused", reason='invalid input syntax for type numeric: "…"')
 
 
 def test_a_value_of_a_type_the_column_cannot_take_refuses_the_row(shop: Shop, context: MakeContext):

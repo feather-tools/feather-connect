@@ -4,12 +4,13 @@ A passing problem (the connection lost or timed out, a serialization failure, th
 down) is `Retry`; a lasting one (a refused sign-in, no TLS, a certificate not checked, a right the
 side lacks, a key without a unique index) is `Fail`, naming the side and the table. A row Postgres refuses for its data is
 that row's reason (`message`). Only Postgres's primary message, which names the constraint or
-column, is passed on: never its detail line, which can hold a row's values, never a value a data error
-quotes, never a password (Threats). Called by the reading and writing modules through
+column, is passed on: never its detail line, which can hold a row's values, never a value a data
+error quotes (masked as `"…"`), never a password (Threats). Called by the reading and writing modules through
 `reported`; never connects itself.
 """
 
 import logging
+import re
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -28,6 +29,7 @@ type Side = Literal["read", "write"]
 PASSING = frozenset({"40001", "40P01", "57P01", "57P02", "57P03", "57014", "55P03", "53300"})
 NOT_ALLOWED = "42501"  # insufficient privilege
 NO_UNIQUE_INDEX = "42P10"  # no unique or exclusion constraint matching the ON CONFLICT specification
+QUOTED = re.compile(r'"[^"]*"')  # a double-quoted part of Postgres's message: a value, in a data error
 # What libpq says when a sign-in itself is refused, as opposed to a server it could not reach.
 _REFUSED_SIGN_IN = ("authentication failed", "does not exist", "no pg_hba.conf entry", "SSL error")
 
@@ -59,12 +61,12 @@ class Where:
 
 
 def message(err: psycopg.Error) -> str:
-    """Postgres's primary message, without a value a data error quotes after it; libpq's own line when it has none."""
+    """Postgres's primary message, each value a data error quotes masked as `"…"`; libpq's own line when it has none."""
     primary = err.diag.message_primary
     if primary is None:
         return _libpq_line(err)
-    if (err.sqlstate or "").startswith("22"):  # a data error quotes the value it refused: `...: "abc"`
-        return primary.split(': "', 1)[0]
+    if (err.sqlstate or "").startswith("22"):  # a data error quotes the value it refused: `value "99999999999" is ...`
+        return QUOTED.sub('"…"', primary)
     return primary
 
 

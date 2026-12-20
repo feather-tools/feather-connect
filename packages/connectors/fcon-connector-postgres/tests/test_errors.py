@@ -91,7 +91,15 @@ def test_a_data_error_leaves_out_the_value_it_quotes(shop: Shop):
     with psycopg.connect(shop.url) as connection, pytest.raises(psycopg.DataError) as refused:
         connection.execute("SELECT 'a-secret-value'::int")
 
-    assert message(refused.value) == "invalid input syntax for type integer"
+    assert message(refused.value) == 'invalid input syntax for type integer: "…"'
+
+
+@pytest.mark.database
+def test_a_data_error_masks_a_value_it_quotes_inside_its_message(shop: Shop):
+    with psycopg.connect(shop.url) as connection, pytest.raises(psycopg.DataError) as refused:
+        connection.execute("SELECT '99999999999'::int")
+
+    assert message(refused.value) == 'value "…" is out of range for type integer'
 
 
 @pytest.mark.database
