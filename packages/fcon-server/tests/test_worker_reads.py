@@ -275,6 +275,30 @@ class VersionKind:
     kind: str
 
 
+def test_a_comparison_read_cleans_up_a_read_left_open_by_a_failed_event_seal_and_reads(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host, force_task: Callable[..., None]
+):
+    package = recorded.hosted.package
+    with store.transaction(tenant) as tx:
+        flow = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.listed-copy"})
+        dataset = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.listed"})
+        assert flow is not None and dataset is not None
+        bucket = ensure_partition(tx, dataset.id, parse_scheme("bucket:1"), {"bucket": 0})
+        run_id = add_run(tx, NewRun(flow_id=flow.id, started_by="backfill"))
+        seal = NewTask("seal", flow.id, "1.0", run_id=run_id, partition_id=bucket.id, is_hosted=True)
+        seal_id = add_task(tx, seal)
+    assert seal_id is not None
+    force_task(tenant, seal_id, state="failed")  # its worker crashed for the third time, its read open
+    start_read(store, tenant, Dataset(dataset.id, "id"), read_id=seal_id).open_changes({"bucket": 0})
+    claimed = claimed_read(store, tenant, package, "listed", scheme="bucket:1", values={"bucket": 0})
+
+    run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
+
+    with store.transaction(tenant) as tx:
+        ended = tx.fetch_one(Ended, _ENDED, {"id": claimed.id})
+    assert ended == Ended("done", 2)
+
+
 def test_a_read_of_a_pushed_dataset_lists_every_record_as_a_complete_read(
     store: Store, tenant: Context, recorded: HostedCode, host: Host
 ):

@@ -40,9 +40,10 @@ from fcon_server.store.errors import StoreError
 from fcon_server.store.ids import new_id
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.worker.definitions import dataset_of, partition_of
-from fcon_server.worker.event_seals import _clean_up_orphans, run_event_seal  # pyright: ignore[reportPrivateUsage]
+from fcon_server.worker.event_seals import run_event_seal
 from fcon_server.worker.hosts import Host, HostedCode, start_host
 from fcon_server.worker.reads import RunningTask
+from fcon_server.worker.seal_orphans import clean_up_seal_orphans
 
 pytestmark = [pytest.mark.database, pytest.mark.usefixtures("empty_queue")]
 
@@ -1355,7 +1356,7 @@ def test_a_read_whose_seal_task_is_claimed_again_during_the_clean_up_is_left_to_
             {"tenant_id": shop.tenant.tenant_id, "id": returned.id},
         )
         cleaning = threading.Thread(
-            target=_clean_up_orphans, args=(shop.store, shop.tenant, _partition(shop, returned))
+            target=clean_up_seal_orphans, args=(shop.store, shop.tenant, _partition(shop, returned))
         )
         cleaning.start()
         cleaning.join(timeout=2)  # long enough for a clean-up that does not wait to end

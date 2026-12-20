@@ -80,6 +80,7 @@ from fcon_server.worker.reads import (
     is_given_up,
     partition_of_task,
 )
+from fcon_server.worker.seal_orphans import clean_up_seal_orphans
 from fcon_server.worker.supervised import limit_time
 
 log = logging.getLogger("fcon.worker")
@@ -223,7 +224,7 @@ def run_event_seal(  # noqa: PLR0913  # a hosted task's own arguments, and the s
             "task %s of tenant %s: given up, its lease is lost; nothing more written", claimed.id, claimed.tenant_id
         )
         return
-    _clean_up_orphans(store, context, _partition_id(claimed.partition_id))
+    clean_up_seal_orphans(store, context, _partition_id(claimed.partition_id))
     clean_up_ended_reads(store, context, partition_id=claimed.partition_id)  # a cancelled comparison's, say
     dataset = dataset_of(partition.dataset_id, partition.definition, partition.package_version_id)
     read = start_read(store, context, dataset, read_id=claimed.id)
@@ -427,44 +428,6 @@ _NEXT_SEAL = """
 def _has_next_seal(tx: Transaction, partition_id: UUID) -> bool:
     """Whether the slice has its next seal task queued or waiting: the one open seal a slice may have."""
     return tx.fetch_one(_NextSeal, _NEXT_SEAL, {"partition_id": partition_id}) is not None
-
-
-@dataclass(frozen=True)
-class _Orphan:
-    """A read left open by a hosted seal task of the slice that no longer runs, and the token of its last claim."""
-
-    read_id: UUID
-    claim_token: UUID | None
-
-
-# The slice's open versions held by a hosted seal task not claimed now: it failed, or was cancelled
-# or returned, with its read open. Only one seal of a slice runs at a time, so nothing else holds them.
-# The task is locked, so one being claimed again is waited for and then left out, and none is
-# claimed while its read is cleaned up (review F1).
-_ORPHANS = """
-    SELECT version.read_id, task.claim_token FROM fcon.version AS version
-    JOIN fcon.task AS task ON task.tenant_id = version.tenant_id AND task.id = version.read_id
-    WHERE version.tenant_id = %(tenant_id)s AND task.tenant_id = %(tenant_id)s
-        AND version.partition_id = %(partition_id)s AND version.state = 'open'
-        AND task.kind = 'seal' AND task.is_hosted AND task.state <> 'claimed'
-    FOR UPDATE OF task
-"""
-
-
-def _clean_up_orphans(store: Store, context: Context, partition_id: UUID) -> None:
-    """Cleans up the reads other seal tasks of the slice left open, and gives back the events they held."""
-    with store.transaction(context) as tx:
-        found = tx.fetch_all(_Orphan, _ORPHANS, {"partition_id": partition_id})
-        for orphan in found:
-            clean_up_in(tx, orphan.read_id)
-            release_events(tx, partition_id, orphan.claim_token)
-    for orphan in found:
-        log.info(
-            "seal task %s of tenant %s, which no longer runs, held slice %s open: cleaned up",
-            orphan.read_id,
-            context.tenant_id,
-            partition_id,
-        )
 
 
 def _seal(

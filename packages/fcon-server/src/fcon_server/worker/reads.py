@@ -48,6 +48,7 @@ from fcon_server.worker.definitions import PartitionDefinition, change_kind, dat
 from fcon_server.worker.handing import connection_values
 from fcon_server.worker.hosts import Host, HostedCode
 from fcon_server.worker.log_lines import TaskLogLines
+from fcon_server.worker.seal_orphans import clean_up_seal_orphans
 
 log = logging.getLogger("fcon.worker")
 
@@ -224,7 +225,9 @@ def _started(
     try:
         read = start_read(store, context, dataset, slices, read_id=task.id)
     except ReadInProgressError as err:
-        if not clean_up_ended_reads(store, context, version_id=err.version_id):
+        cleaned = clean_up_ended_reads(store, context, version_id=err.version_id)
+        partition_id = cast(UUID, task.partition_id)  # a read task names its slice
+        if not cleaned and not clean_up_seal_orphans(store, context, partition_id):  # a failed event seal's
             raise
         read = start_read(store, context, dataset, slices, read_id=task.id)
     read.home = cast(Values, partition.values)  # a block closing a time with no version open keeps it there
