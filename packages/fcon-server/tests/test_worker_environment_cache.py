@@ -10,7 +10,9 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from fcon_server.worker.environment_cache import Kept, clean_cache, default_cache
+import pytest
+
+from fcon_server.worker.environment_cache import Kept, KeptOf, clean_cache, default_cache
 from fcon_server.worker.environments import BUILDING, SITE, USED
 
 NOW = datetime(2026, 12, 20, 12, tzinfo=UTC)
@@ -27,7 +29,7 @@ def cached(cache: Path, checksum: str, used_days_ago: float) -> Path:
     return folder
 
 
-def answering(kept: Mapping[str, Kept]):
+def answering(kept: Mapping[str, Kept]) -> tuple[KeptOf, list[Sequence[str]]]:
     asked: list[Sequence[str]] = []
 
     def kept_of(checksums: Sequence[str]) -> Mapping[str, Kept]:
@@ -82,7 +84,7 @@ def test_what_is_not_an_environment_is_left_alone(tmp_path: Path):
     assert len(list(tmp_path.iterdir())) == 2
 
 
-def test_the_default_cache_is_under_the_users_cache_folder(monkeypatch):
+def test_the_default_cache_is_under_the_users_cache_folder(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("HOME", "/home/worker")
 
     assert default_cache() == Path("/home/worker/.cache/fcon/environments")
