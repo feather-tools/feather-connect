@@ -17,6 +17,7 @@ from fcon_server.catalog.connector_packages import (
     PackageInUse,
     StreamInUse,
     deletes_text,
+    key_text,
     limits_text,
     reading_text,
     reads_text,
@@ -27,7 +28,6 @@ from fcon_server.connection_views import connection_path
 from fcon_server.run_views import CONNECTORS_PATH, Link, Shell, Who, shell
 
 LIST_COMMAND = "fcon connectors list"
-NOT_SAID = "not said"
 
 
 def package_path(name: str, version: str) -> str:
@@ -135,8 +135,8 @@ def _stream_line(stream: StreamInUse) -> StreamLine:
     """A stream's row on its package's page: its name, key, how it reads changes, what a flow may set."""
     return StreamLine(
         name=stream.name,
-        key=stream.key or NOT_SAID,
-        read_by=reading_text(stream.change, stream.change_field),
+        key=key_text(stream.key, general=stream.general),
+        read_by=reading_text(stream.change, stream.change_field, general=stream.general),
         may_set=_may_set(stream.overridable),
     )
 
@@ -145,7 +145,7 @@ def _operation_line(operation: OperationInUse) -> OperationLine:
     """An operation's row on its package's page: its name, key, whether it is safe to repeat and deletes, what a flow may set."""
     return OperationLine(
         name=operation.name,
-        key=operation.key or NOT_SAID,
+        key=key_text(operation.key, general=operation.general),
         safe_to_repeat=repeat_text(operation.repeat_safe),
         deletes=deletes_text(operation.deletes),
         may_set=_may_set(operation.overridable),

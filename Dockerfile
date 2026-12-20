@@ -14,12 +14,15 @@ ENV UV_COMPILE_BYTECODE=1 \
     UV_PROJECT_ENVIRONMENT=/app/.venv
 WORKDIR /src
 
-# The dependencies first, from the lock file and the four pyproject.toml
-# files only: a change to the code reuses this layer.
+# The dependencies first, from the lock file and the pyproject.toml files
+# only: a change to the code reuses this layer. The connector packages'
+# files are here only so the lock file matches the workspace: they are in
+# development's group, which --no-dev leaves out of the image.
 COPY pyproject.toml uv.lock ./
 COPY packages/fcon-sdk/pyproject.toml packages/fcon-sdk/README.md packages/fcon-sdk/
 COPY packages/fcon-server/pyproject.toml packages/fcon-server/README.md packages/fcon-server/
 COPY packages/fcon-cli/pyproject.toml packages/fcon-cli/README.md packages/fcon-cli/
+COPY packages/connectors/fcon-connector-postgres/pyproject.toml packages/connectors/fcon-connector-postgres/README.md packages/connectors/fcon-connector-postgres/
 RUN uv sync --locked --no-dev --no-editable --no-install-workspace
 
 # Then the three packages, installed as built wheels.

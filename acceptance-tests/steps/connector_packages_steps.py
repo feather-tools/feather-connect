@@ -18,6 +18,7 @@ safe to repeat ("updates by key"), a PRepeat; a limit's period, a PPer."""
 import parse
 from behave import given, register_type, then, when
 
+from pages import connection_commands as cc
 from pages import connector_packages as cpk
 from pages import connector_project as kp
 
@@ -79,6 +80,18 @@ def _is(given, expected, what):
        '"{change:PText}"')  # fmt: skip
 def step_till_offers_stream(context, stream, key, change):
     _ok(cpk.offers_stream(stream, key=key, change=change))
+    context.connector_project.ensure_installed()
+
+
+@given('the till connector package offers the general stream "{stream:PText}"')
+def step_till_offers_general_stream(context, stream):
+    _ok(cpk.offers_general_stream(stream))
+    context.connector_project.ensure_installed()
+
+
+@given('the till connector package offers the general operation "{operation:PText}"')
+def step_till_offers_general_operation(context, operation):
+    _ok(cpk.offers_general_operation(operation))
     context.connector_project.ensure_installed()
 
 
@@ -168,6 +181,31 @@ def step_declares_dataset_keyed(context, dataset, stream, key, package_version):
     context.connector_project.write_catalog(package_version)
 
 
+@when('the developer declares the dataset "{dataset:PText}" reading the stream "{stream:PText}" for the report '
+      '"{report:PText}", keyed by "{key:PText}", its changes found by "{change:PText}", and writes the catalog of '
+      '"{package_version:PText}"')  # fmt: skip
+def step_declares_general_dataset(context, dataset, stream, report, key, change, package_version):
+    _is((dataset, stream), (kp.DAILY_TAKINGS, cpk.REPORT), "dataset reading the general stream")
+    context.connector_project.declare_daily_takings(report, key, change)
+    context.connector_project.write_catalog(package_version)
+
+
+@when('the developer declares the dataset "{dataset:PText}" reading the stream "{stream:PText}" for the report '
+      '"{report:PText}", its changes found by "{change:PText}", without a key')  # fmt: skip
+def step_declares_general_dataset_without_key(context, dataset, stream, report, change):
+    _is((dataset, stream), (kp.DAILY_TAKINGS, cpk.REPORT), "dataset reading the general stream")
+    context.connector_project.declare_daily_takings(report, None, change)
+    context.connector_project.load()
+
+
+@when('the developer sends the dataset "{dataset:PText}" to the operation "{operation:PText}" for the sheet '
+      '"{sheet:PText}", keyed by "{key:PText}", and writes the catalog of "{package_version:PText}"')  # fmt: skip
+def step_sends_to_general_operation(context, dataset, operation, sheet, key, package_version):
+    _is((dataset, operation), (kp.DAILY_TAKINGS, cpk.SHEET), "dataset and general operation")
+    context.connector_project.send_takings_to_sheet(sheet, key)
+    context.connector_project.write_catalog(package_version)
+
+
 @when('the developer sends the dataset "{dataset:PText}" to the operation "{operation:PText}" through the connection '
       '"{connection:PText}", and writes the catalog of "{package_version:PText}"')  # fmt: skip
 def step_sends_to_operation(context, dataset, operation, connection, package_version):
@@ -223,9 +261,22 @@ def step_shows_reading_loyalty_stream(context, dataset, stream):
     _ok(context.connector_project.reads_stream(dataset, stream, package=cpk.LOYALTY_PACKAGE))
 
 
+@then('the catalog shows the dataset "{dataset:PText}" reading the report "{report:PText}" through the stream '
+      '"{stream:PText}" of the till connector package')  # fmt: skip
+def step_shows_reading_report(context, dataset, report, stream):
+    _ok(context.connector_project.reads_general(dataset, stream, {"report": report}))
+
+
+@then('the catalog shows the route "{route:PText}" writing the sheet "{sheet:PText}" through the operation '
+      '"{operation:PText}" of the till connector package, keyed by "{key:PText}"')  # fmt: skip
+def step_shows_writing_sheet(context, route, sheet, operation, key):
+    _ok(context.connector_project.writes_general(route, operation, {"sheet": sheet, "key": key}))
+
+
 @then('it shows the dataset keyed by "{key:PText}", its changes found by "{change:PText}"')
 def step_shows_keyed_and_change(context, key, change):
-    _ok(context.connector_project.keyed(context.connector_project.full_name(cpk.INVOICES), key, change))
+    project = context.connector_project
+    _ok(project.keyed(project.full_name(project.latest_dataset), key, change))
 
 
 @then('the catalog shows the dataset "{dataset:PText}" keyed by "{key:PText}"')
@@ -313,6 +364,28 @@ def step_loading_refused(context, operation, option):
     _ok(context.connector_project.refused_option(operation, option))
 
 
+@then('loading the flow is refused, saying the stream "{stream:PText}" needs a key from the flow')
+def step_loading_refused_needing_key(context, stream):
+    _ok(context.connector_project.refused_needing("stream", stream, "key"))
+
+
 @then("it says a flow can set the {option:POption}")
 def step_says_settable(context, option):
     _ok(context.connector_project.refusal_says_settable(cpk.PRICES, option))
+
+
+# -- the self-check of a general stream --------------------------------------------------
+
+
+@given('both sides of "{name:PText}" have been set with keys the till accepts, and the till connector package offers the '
+       'general stream "{stream:PText}"')  # fmt: skip
+def step_both_sides_and_general_stream(context, name, stream):
+    _is(name, cpk.TILL_CONNECTION, "connection")
+    _ok(cpk.offers_general_stream(stream))
+    context.connector_project.give_both_sides()
+
+
+@then('the line for the stream "{stream:PText}" says it was not tried, because a flow names what it reads')
+def step_general_stream_not_tried(context, stream):
+    commands = context.connections
+    _ok(commands.line_says(commands.stream_part(stream), cc.LINE_NOT_TRIED, cc.FLOW_NAMES_WHAT_IT_READS))

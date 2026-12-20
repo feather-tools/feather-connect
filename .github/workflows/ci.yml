@@ -45,6 +45,7 @@ jobs:
       - run: uv run --directory packages/fcon-sdk deptry .
       - run: uv run --directory packages/fcon-server deptry .
       - run: uv run --directory packages/fcon-cli deptry .
+      - run: uv run --directory packages/connectors/fcon-connector-postgres deptry .
       # A migration on main is never edited, renamed or removed (design decision 6).
       - run: uv run scripts/check_migrations.py origin/main
 
@@ -78,7 +79,7 @@ jobs:
           enable-cache: true
           cache-dependency-glob: "**/uv.lock"
       - run: uv sync --locked
-      # 100% coverage across the three packages and scripts/ (pyproject.toml).
+      # 100% coverage across the three packages, the connector packages and scripts/ (pyproject.toml).
       - run: uv run pytest
 
   # The simulator (#131): a uv project of its own, apart from the product's
