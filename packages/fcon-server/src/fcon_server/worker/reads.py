@@ -188,7 +188,7 @@ _ORPHAN = """
 """
 
 
-def _cleaned_up_orphans(
+def clean_up_ended_reads(
     store: Store, context: Context, *, version_id: UUID | None = None, partition_id: UUID | None = None
 ) -> bool:
     """Cleans up the reads holding `version_id`, or a version of `partition_id`, that are read tasks' whose run ended.
@@ -220,11 +220,11 @@ def _started(
     complete = _is_complete(partition)
     slices = [cast(Values, partition.values)] if complete else None
     if not complete:
-        _cleaned_up_orphans(store, context, partition_id=task.partition_id)
+        clean_up_ended_reads(store, context, partition_id=task.partition_id)
     try:
         read = start_read(store, context, dataset, slices, read_id=task.id)
     except ReadInProgressError as err:
-        if not _cleaned_up_orphans(store, context, version_id=err.version_id):
+        if not clean_up_ended_reads(store, context, version_id=err.version_id):
             raise
         read = start_read(store, context, dataset, slices, read_id=task.id)
     read.home = cast(Values, partition.values)  # a block closing a time with no version open keeps it there

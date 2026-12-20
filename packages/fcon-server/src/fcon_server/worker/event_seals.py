@@ -72,7 +72,14 @@ from fcon_server.worker.definitions import PartitionDefinition, dataset_of
 from fcon_server.worker.handing import connection_values
 from fcon_server.worker.hosts import Host, HostedCode, stopped_past
 from fcon_server.worker.log_lines import TaskLogLines
-from fcon_server.worker.reads import RunningTask, end_attempt, fenced_clean_up, is_given_up, partition_of_task
+from fcon_server.worker.reads import (
+    RunningTask,
+    clean_up_ended_reads,
+    end_attempt,
+    fenced_clean_up,
+    is_given_up,
+    partition_of_task,
+)
 from fcon_server.worker.supervised import limit_time
 
 log = logging.getLogger("fcon.worker")
@@ -217,6 +224,7 @@ def run_event_seal(  # noqa: PLR0913  # a hosted task's own arguments, and the s
         )
         return
     _clean_up_orphans(store, context, _partition_id(claimed.partition_id))
+    clean_up_ended_reads(store, context, partition_id=claimed.partition_id)  # a cancelled comparison's, say
     dataset = dataset_of(partition.dataset_id, partition.definition, partition.package_version_id)
     read = start_read(store, context, dataset, read_id=claimed.id)
     try:

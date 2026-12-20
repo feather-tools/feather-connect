@@ -22,11 +22,14 @@ from uuid import UUID
 import psycopg
 import pytest
 
+from fcon_sdk.core.partitions import Values
 from fcon_server.data.blocks import decode_records
 from fcon_server.data.reading import Read, start_read
 from fcon_server.engine.claims import ClaimedTask, claim
 from fcon_server.engine.errors import LeaseLostError
+from fcon_server.engine.runs import NewRun, add_run
 from fcon_server.engine.settings import default_settings
+from fcon_server.engine.tasks import NewTask, add_task
 from fcon_server.events.claims import RETRY_WAITS, ClaimedEvent, claim_events, keep_newest, kept_marks, still_held
 from fcon_server.events.inbox import Event, pushed_dataset, store_events
 from fcon_server.events.ordering import EventMark
@@ -1312,6 +1315,27 @@ def test_a_read_left_open_by_a_failed_seal_task_is_cleaned_up_by_the_next_seal_o
     shop.push_and_seal("orders", an_order("evt-2", "shipped"))
 
     assert (version_states(shop, "orders"), sealed_records(shop)) == (["cleaned_up", "sealed"], [("shipped", False)])
+
+
+def test_a_read_left_open_by_a_cancelled_comparison_is_cleaned_up_by_the_next_seal_of_its_slice(
+    shop: Shop, force_task: Callable[..., None], force_run: Callable[..., None]
+):
+    shop.push("orders", an_order("evt-1", "paid"))
+    seal = shop.claimed()
+    with shop.store.transaction(shop.tenant) as tx:
+        partition = partition_of(tx, seal)
+        run_id = add_run(tx, NewRun(flow_id=shop.entry("orders-copy"), started_by="backfill"))
+        assert run_id is not None
+        read_id = add_task(tx, NewTask("read", shop.entry("orders-copy"), "1.0", run_id, seal.partition_id))
+    assert read_id is not None
+    dataset = dataset_of(partition.dataset_id, partition.definition, partition.package_version_id)
+    start_read(shop.store, shop.tenant, dataset, [cast(Values, partition.values)], read_id=read_id)  # read, unsealed
+    force_task(shop.tenant, read_id, state="cancelled")
+    force_run(shop.tenant, run_id, state="cancelled")
+
+    shop.sealed(seal)
+
+    assert (version_states(shop, "orders"), sealed_records(shop)) == (["cleaned_up", "sealed"], [("paid", False)])
 
 
 def test_a_read_whose_seal_task_is_claimed_again_during_the_clean_up_is_left_to_it(
