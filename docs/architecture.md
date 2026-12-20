@@ -347,8 +347,48 @@ Postgres (`fcon_server.registry`):
 - **The sweeper** removes versions and files left incomplete for a day, so a publish that broke
   can simply be run again.
 
-Publishing only keeps a version. Installing it (#67) and switching it on (#68) come later; until
-then `fcon catalog record` and workers hosting a project's folder work as before.
+Publishing only keeps a version.
+
+## Installing, withdrawing and uninstalling a version
+
+`fcon install <package> [<version>] --env <name>` (OpenSpec change `package-install`, #67) posts
+to the API, which marks the version installing and adds one row to `fcon.install_request`; any
+worker claims it, across tenants, with a lease, as it claims a connection's test:
+
+```mermaid
+flowchart LR
+  op["fcon install"] -- "POST .../install" --> api["fcon server<br/>install route"]
+  api -- "installing; one request" --> pg[("Postgres")]
+  worker["fcon worker"] -- "claims; reads the file and wheels" --> pg
+  worker -- "unpacks into" --> cache[("FCON_WORKER_CACHE<br/>one folder per file")]
+  worker -- "describe, time limit, 1 MB output" --> check["load check<br/>package code, no secrets"]
+  worker -- "the answer, as bytes" --> pg
+  api -- "checks the answer, records the catalog" --> pg
+```
+
+- **The environment** is a folder of the worker's cache (`FCON_WORKER_CACHE`, default
+  `~/.cache/fcon/environments`), named by the package file's SHA-256: the project's wheel and,
+  for each library, the wheel this machine loads, read from the registry with every hash
+  checked again and unpacked as an install into a folder would (no member may leave it; 100,000
+  files and 4 GB at most), built in a temporary folder and renamed into place. No index is asked.
+- **The load check** runs `python -m fcon_server.worker.describe` on the worker's Python with
+  that folder on its path and a host's environment (no `FCON_*` variable), for 60 seconds at
+  most, its output read up to 1 MB. Code that fails on import refuses the install; a crash
+  gives it back, and the third refuses it.
+- **The server** reads the worker's answer as untrusted: JSON within 1 MB and 64 levels, every
+  name under the package's own and no other package's, no flow switched on by its code. It
+  records the catalog as `fcon catalog record` does, every new flow off, and marks the version
+  installed, in one transaction; or refused, naming the check. The install route finishes an
+  answer while it waits (45 seconds); the scheduler's sweep finishes any other.
+- **Withdraw** marks a version withdrawn: no install chooses or installs it. Unless it is
+  installed, its file's bytes are removed (its row stays, as the version names it), and so are
+  those of each library wheel no version with a file uses. **Uninstall** is refused while a task
+  of the version is unfinished; the worker's cache, cleaned at its start and hourly, then drops
+  its environment, as it drops any unused for 7 days. Its catalog, runs, data and audit stay.
+
+Until #68 hosts installed versions and switches between them, workers still host the folders
+given to `fcon worker --package`, and an install records the catalog as `fcon catalog record`
+does.
 
 ## The dashboard's Connectors pages
 

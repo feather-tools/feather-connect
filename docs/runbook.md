@@ -185,9 +185,35 @@ not build the feature. A change that adds an alert adds its entry here (`change-
 - **First checks:** `fcon registry limits` on the server's machine shows the limits. For the
   rate, the audit log shows who published and when.
 - **What to do:** for the quota, an administrator raises it (`fcon registry limits --quota-gb
-  <n>`); versions can be removed once uninstalling exists (#67). For the rate, wait for the hour
+  <n>`); a withdrawn version that is not installed gives back its file's space (`fcon withdraw`). For the rate, wait for the hour
   to pass or raise it (`--publishes-per-hour <n>`); if the token may have leaked, revoke it
   (`fcon tokens revoke`) and make a new one.
+
+### An install waits for a worker
+
+- **What it means:** `fcon install` says `waiting for a worker`: no worker of the environment has
+  been heard from in the last 30 seconds, so no one has taken the install. It stays queued and
+  starts as soon as a worker runs; nothing is lost.
+- **First checks:** `fcon workers` (or `fcon status --env <name>`'s live workers). The worker's
+  log names each install it takes (`install request …, try N: …`) under `fcon.worker`.
+- **What to do:** start a worker (any worker installs, whatever it hosts), then run the same
+  `fcon install` again to see the outcome. An install still `installing` after its worker ran it
+  is finished by the scheduler within 30 seconds.
+
+### An install is refused by its load check
+
+- **What it means:** `install-load`: the version's code failed when the worker imported it (the
+  answer gives its last error line), its process crashed three times (killed, out of memory, or
+  past 60 seconds), or what it declares is wrong. `install-environment`: a file or library wheel
+  is missing from the registry or doesn't match its hash, or a library has no wheel for the
+  worker's machine. The version can't be used; the version before it is not touched.
+- **First checks:** the `fcon.registry` log line of the refusal, and the worker's `fcon.worker`
+  lines for the request (each try and its time). Run `fcon test` and `fcon build` on the
+  project at that version: the load check imports the code as they do, without the server's
+  settings.
+- **What to do:** fix the code or the lock, publish a new version, and install that. A refusal
+  caused by the worker's machine (memory, a missing wheel for its processor) is fixed there, and
+  the same version installed again.
 
 ### Reading the connector packages' log lines
 
@@ -209,7 +235,7 @@ not build the feature. A change that adds an alert adds its entry here (`change-
 Run `fcon workers` (with `docker compose -f deploy/compose.yaml exec worker` before it on one
 machine). A worker shown as gone has been silent for 30 s: look at its logs, and restart it. A
 version listed as one no worker hosts needs a worker started with that package's folder; until
-packages are installed by the product, the setup's worker hosts none. A read that ends with "its
+installed versions are hosted (#68), the setup's worker hosts none, though it installs them. A read that ends with "its
 package crashed" counts against its task; at the third it fails: read the worker's log lines
 naming the task (`package host … said:`) for the package's own output.
 
