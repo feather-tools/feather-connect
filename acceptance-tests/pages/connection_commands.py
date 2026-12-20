@@ -97,6 +97,7 @@ WARNING_LINE = re.compile(r"^warning: (?P<text>.+)$")
 SIDE_PART, STREAM_PART, OPERATION_PART = "%s side", "stream %s", "operation %s"
 LINE_OK, LINE_NOT_TRIED, LINE_NOT_CONFIGURED = "ok", "not tried", "not configured"
 CANT_CHECK_WITHOUT_WRITING = "it can't be checked without writing"
+FLOW_NAMES_WHAT_IT_READS = "a flow names what it reads"  # a general stream's line
 NOT_SEPARATED = "writes are not separated from reads"
 
 # What a refusal's "error:" line names, lower case, by what it refuses.

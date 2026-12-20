@@ -6,9 +6,9 @@
 
 ## 2. Step definitions — one task per group of pending steps; each = fails for the right reason → implement → passes → commit
 
-- [ ] 2.1 connector-packages: a flow names what a general stream or operation reads or writes; the catalog shows it
-- [ ] 2.2 connector-packages: a general stream without its key is refused at load
-- [ ] 2.3 connector-packages: the self-check reports a general stream as not tried
+- [x] 2.1 connector-packages: a flow names what a general stream or operation reads or writes; the catalog shows it
+- [x] 2.2 connector-packages: a general stream without its key is refused at load
+- [x] 2.3 connector-packages: the self-check reports a general stream as not tried
 - [ ] 2.4 postgres-connector: a table read by its changes; order 1003, committed late, read inside the look-back
 - [ ] 2.5 postgres-connector: a table read whole; the rows a query gives
 - [ ] 2.6 postgres-connector: rows written by key

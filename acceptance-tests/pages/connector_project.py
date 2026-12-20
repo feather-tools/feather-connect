@@ -36,6 +36,12 @@ through the connections' page object, and the connection is tested with
 `fcon connections test --package <the flow package's folder>`. Whether the till
 was called, and with which side's key, is read from the calls it noted.
 
+The till's general stream "report" is read by the dataset "daily-takings" for
+the report, key and change column the words give, and its general operation
+"sheet" written by the flow "takings-out" for the sheet and key they give; what
+the flow named is read back from the catalog's `described` of the source or
+destination, beside its binding.
+
 Every name, code text and phrase of the flow package and the recorded catalog
 that the steps rely on lives here.
 """
@@ -63,7 +69,9 @@ from pages.connector_packages import (
     PRICES,
     PRICE_KEY,
     READ_KEY,
+    REPORT,
     SHARED_KEY,
+    SHEET,
     STARTING_PRICES,
     TILL_CONNECTION,
     TILL_FOLDER,
@@ -92,6 +100,10 @@ INVOICES_FLOW = "invoices-in"  # reads the invoices, built on the till's stream,
 INVOICE_COPIES = "invoice-copies"
 PRICE_LIST = "price-list"  # the flow's own prices, read from its code, not from the till
 PRICES_TO_TILL = "prices-to-till"  # sends the price list through the till's operation "prices"
+DAILY_TAKINGS = "daily-takings"  # reads the till's general stream "report"
+TAKINGS_FLOW = "takings-out"  # sends the daily takings through the till's general operation "sheet"
+# What the daily takings are read by when a scenario declares them only to send them on.
+TAKINGS_REPORT, TAKINGS_KEY, TAKINGS_CHANGE = "takings", "day", "closed_at"
 
 # How the binding of a bound source or destination is kept in the catalog (fcon_sdk.catalog).
 BINDING = "binding"
@@ -100,6 +112,7 @@ BOUND_STREAM, BOUND_OPERATION = "stream", "operation"
 CONNECTION = "connection"
 SOURCE, DESTINATION = "source", "destination"
 KEY, CHANGE, CHANGE_FIELD = "key", "change", "field"
+DESCRIBED = "described"  # what a source or destination says of itself: for a general one, what the flow named
 
 # A connection's sides, and the reason a scenario's setup gives for setting one.
 READ, WRITE = "read", "write"
@@ -175,6 +188,10 @@ invoices = fc.Dataset(
 )
 invoices_in = fc.Flow("%(flow)s", invoices, to=[MemoryDestination("%(copies)s")])
 '''
+_DAILY_TAKINGS = ('\ndaily_takings = fc.Dataset("%(dataset)s", source=till.stream("%(report)s", connection="%(connection)s"'
+                  '%(options)s))\n')  # fmt: skip
+_TAKINGS_OUT = ('\ntakings_out = fc.Flow("%(flow)s", daily_takings, to=[till.operation("%(sheet)s", connection="%(connection)s"'
+                '%(options)s)])\n')  # fmt: skip
 _MEMBERS = '\nmembers = fc.Dataset("%(members)s", source=loyalty.stream("%(members)s", connection="%(connection)s"))\n'
 _INVOICES_COPIED = '\ninvoices_in = fc.Flow("%(flow)s", invoices, to=[MemoryDestination("%(copies)s")])\n'
 _PRICE_LIST = '''
@@ -212,7 +229,9 @@ except fc.FlowCodeError as err:
 """
 LOAD, CATALOG = "load", "catalog"
 
-# What the flow library says of an option the package does not let a flow set.
+# What the flow library says of an option the package does not let a flow set, and of one a general part needs.
+NEEDS_OPTION = "needs-option"
+NEEDS_FROM_THE_FLOW = "the %s %s needs a %s from the flow"
 NOT_SETTABLE = "option-not-overridable"
 DOES_NOT_LET = "the operation %s does not let a flow set %s"
 CAN_SET = "A flow can set: %s."
@@ -262,6 +281,7 @@ class ConnectorProject:
         self.recorded = []  # the flow package's versions recorded, in order
         self.read_side_set = False
         self.prices_before = None  # what the till held before the scenario's test
+        self.latest_dataset = INVOICES  # the dataset the developer declared last
 
     # -- the scenario's folder ---------------------------------------------------------
 
@@ -381,6 +401,27 @@ class ConnectorProject:
         names = self._names(is_test=IS_TEST, flow=INVOICES_FLOW, copies=INVOICE_COPIES)
         self.declared["invoices"] = _LIVE_INVOICES % names
 
+    @staticmethod
+    def _options(**given):
+        """The options a flow binds a general part with, in the code's words: ', report="takings", key="day"'."""
+        return "".join(", %s=%r" % (name, value) for name, value in given.items() if value is not None)
+
+    def declare_daily_takings(self, report, key, cursor):
+        """The dataset "daily-takings" reading the till's general stream "report" for `report`, keyed by `key` (left out
+        when None), its changes found by `cursor`."""
+        options = self._options(report=report, key=key, cursor=cursor)
+        self.declared["daily_takings"] = _DAILY_TAKINGS % self._names(dataset=DAILY_TAKINGS, report=REPORT,
+                                                                      options=options)  # fmt: skip
+        self.latest_dataset = DAILY_TAKINGS
+
+    def send_takings_to_sheet(self, sheet, key):
+        """The flow "takings-out" sending the daily takings to the till's general operation "sheet" for `sheet`, by `key`;
+        the daily takings declared first, unless the scenario declared them."""
+        if "daily_takings" not in self.declared:
+            self.declare_daily_takings(TAKINGS_REPORT, TAKINGS_KEY, TAKINGS_CHANGE)
+        options = self._options(sheet=sheet, key=key)
+        self.declared["takings_out"] = _TAKINGS_OUT % self._names(flow=TAKINGS_FLOW, sheet=SHEET, options=options)
+
     def declare_members(self):
         """The dataset "members" reading the loyalty package's stream "members"."""
         self.declared["members"] = _MEMBERS % {"members": MEMBERS, "connection": LOYALTY_CONNECTION}
@@ -459,9 +500,10 @@ class ConnectorProject:
         return connector, connector.get(BINDING) or {}
 
     @staticmethod
-    def _expected(binding, wanted):
-        missing = {field: value for field, value in wanted.items() if binding.get(field) != value}
-        return None if not missing else "expected the binding to hold %r; it is %r" % (missing, binding)
+    def _expected(held, wanted):
+        """Why what the catalog holds (a binding, or what a connector describes) lacks one of `wanted`'s values, if it does."""
+        missing = {field: value for field, value in wanted.items() if held.get(field) != value}
+        return None if not missing else "expected the catalog to hold %r; it holds %r" % (missing, held)
 
     def reads_stream(self, dataset, stream, package=TILL_PACKAGE, version=None, package_version=None):
         """Why the dataset is not recorded reading the package's stream (at that package version, when given)."""
@@ -485,6 +527,20 @@ class ConnectorProject:
             return "the dataset reads through %r, not %s" % (source.get(CONNECTION), connection)
         return why
 
+    def reads_general(self, dataset, stream, named):
+        """Why the dataset is not recorded reading the till package's general stream for what the flow named (option ->
+        value), if it is not."""
+        source, binding = self._bound(dataset, SOURCE)
+        why = self._expected(binding, {BOUND_PACKAGE: TILL_PACKAGE, BOUND_STREAM: stream, OWN: False})
+        return why or self._expected(source.get(DESCRIBED) or {}, named)
+
+    def writes_general(self, route, operation, named):
+        """Why the route is not recorded writing through the till package's general operation for what the flow named
+        (option -> value), if it is not."""
+        destination, binding = self._bound(route, DESTINATION)
+        why = self._expected(binding, {BOUND_PACKAGE: TILL_PACKAGE, BOUND_OPERATION: operation, OWN: False})
+        return why or self._expected(destination.get(DESCRIBED) or {}, named)
+
     def keyed(self, dataset, key, change=None):
         """Why the dataset is not recorded keyed by `key` (and its changes found by `change`), if it is not."""
         item = self.definition(dataset)
@@ -507,6 +563,15 @@ class ConnectorProject:
         wanted = DOES_NOT_LET % (operation, OPTIONS[option])
         if refusal.get("code") != NOT_SETTABLE or refusal.get("message") != wanted:
             return "expected the refusal %s %r; it is %r" % (NOT_SETTABLE, wanted, refusal)
+        return None
+
+    def refused_needing(self, kind, name, option):
+        """Why loading the flow was not refused because the general `kind` `name` needs `option` from the flow, if it was
+        not."""
+        refusal = self.library_answer.refusal() if self.library_answer else None
+        wanted = NEEDS_FROM_THE_FLOW % (kind, name, option)
+        if refusal is None or refusal.get("code") != NEEDS_OPTION or refusal.get("message") != wanted:
+            return "expected the refusal %s %r; the flow library answered %r" % (NEEDS_OPTION, wanted, self.library_answer)
         return None
 
     def refusal_says_settable(self, operation, option):
