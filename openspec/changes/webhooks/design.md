@@ -139,5 +139,7 @@ answers or errors; refusals logged with the request id; no new dependency.
 
 ## Migration Plan
 
-One migration that only adds `fcon.dataset_closure`. Undoing: the previous version ignores the
+One migration that only adds: `fcon.dataset_closure`, and the optional column
+`fcon.version.closed_through`, where a read keeps its latest closing word until its seal (read and
+seal are separate tasks, possibly on different workers). Undoing: the previous version ignores the
 table; removing `Events(secret=...)` from the code closes a dataset's webhook.
