@@ -88,3 +88,9 @@ def test_a_long_error_line_is_cut(tmp_path: Path):
     site, module = a_site(tmp_path, "raise ValueError('x' * 5000)\n")
 
     assert len(refused(site, module).problem) < 600
+
+
+def test_code_that_exits_saying_nothing_is_refused_with_its_exit_code(tmp_path: Path):
+    site, module = a_site(tmp_path, "import os\nos._exit(3)\n")
+
+    assert refused(site, module).problem == "the package's code failed when it was imported: it ended with exit code 3"
