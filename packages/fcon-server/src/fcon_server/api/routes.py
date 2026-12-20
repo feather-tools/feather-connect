@@ -7,7 +7,8 @@ it. `ApiRoute` answers every refusal in the API's form. The gate opens
 `PREFIX` to this check; no session or cookie is read here. The publish route
 (package-registry, design decision 3) streams its body into the publish service, which runs in a
 worker thread, as every store call does, off the event loop. The install route waits a bounded
-time for its outcome, in a worker thread too (package-install, design decision 5).
+time for its outcome, in a worker thread too (package-install, design decision 5). The switch route
+switches a package's version, or cancels or restarts its switch (package-switch, design decision 7).
 """
 
 import asyncio
@@ -34,7 +35,8 @@ from fcon_server.registry.indexes import Fetching
 from fcon_server.registry.installing import InstallAsked, InstallShown, install, wait_for_install
 from fcon_server.registry.publishing import Published, Registry, Upload, publish
 from fcon_server.registry.removing import Removed, uninstall, withdraw
-from fcon_server.store.tables import PUBLISHED_VERSION
+from fcon_server.registry.switching import PackageShown, cancel_switch, list_packages, restart_switch, switch
+from fcon_server.store.tables import PACKAGE_STATE, PUBLISHED_VERSION
 from fcon_server.store.transaction import Store
 from fcon_server.users.rights import Action, Caller, require, require_hold_approver
 
@@ -265,6 +267,62 @@ def _add_installing(routes: APIRouter, environment: Environment) -> None:
         return uninstall(_store(request), with_reason, package, version)
 
 
+def _flag(body: dict[str, object], name: str) -> bool:
+    """The body's `name`, true or false, false when absent; raises `ApiError` (422) for anything else."""
+    value = body.get(name, False)
+    if not isinstance(value, bool):
+        raise bad_request(f"{name} is not true or false", f"Send {name} as true, or leave it out.")
+    return value
+
+
+def _switch_asked(body: dict[str, object]) -> str | None:
+    """What a switch's body asks: a `version` to switch to, or `cancel` or `restart` (None); exactly one; 422 otherwise."""
+    version = body.get("version")
+    cancel, restart = _flag(body, "cancel"), _flag(body, "restart")
+    if version is not None and not (_is_plain_text(version, LONGEST_VERSION) and version):
+        raise bad_request(
+            f"version is not a version's number: 1 to {LONGEST_VERSION} characters, no control character",
+            "Give the version as fcon install showed it.",
+        )
+    if [version is not None, cancel, restart].count(True) != 1:
+        raise bad_request("a switch asks for one of a version, cancel or restart", "Send one of them.")
+    return version if isinstance(version, str) else None
+
+
+def _switched(store: Store, caller: Caller, package: str, body: dict[str, object]) -> PackageShown:
+    """Switches the package to the body's version, or cancels or restarts its switch, as the body asks."""
+    version = _switch_asked(body)
+    if version is not None:
+        return switch(store, caller, package, version)
+    if body.get("cancel"):
+        return cancel_switch(store, caller, package)
+    return restart_switch(store, caller, package)
+
+
+def _add_switching(routes: APIRouter, environment: Environment) -> None:
+    """Adds the routes that switch a package's version and list the packages (package-switch, design decision 7)."""
+
+    @routes.get("/packages")
+    def listed_packages(request: Request, caller: Calling) -> dict[str, list[PackageShown]]:
+        """Every package, with its switched-on version and checksum and its switch in progress or failed."""
+        return {"packages": list_packages(_store(request), caller)}
+
+    @routes.post("/packages/{package}/switch")
+    def switch_package(
+        request: Request,
+        caller: Calling,
+        package: str,
+        _: Annotated[None, Depends(_allowed(Action.SWITCH_VERSIONS))],
+        body: Body,
+    ) -> PackageShown:
+        """Switches the package to the body's version, or cancels or restarts its switch, with the body's reason."""
+        _check_address(package)
+        _switch_asked(body)
+        with_reason = _with_reason(caller, body)
+        require_a_reason(_store(request), with_reason, environment, (PACKAGE_STATE, package))
+        return _switched(_store(request), with_reason, package, body)
+
+
 def router(environment: Environment) -> APIRouter:
     """The API's routes, for the server's `environment`."""
     routes = APIRouter(prefix="/api/v1", dependencies=[Depends(api_caller)], route_class=ApiRoute)
@@ -302,9 +360,11 @@ def router(environment: Environment) -> APIRouter:
         _: Annotated[None, Depends(_allowed(Action.RETRY_TASKS))],
         body: Body,
     ) -> runs.ShownTask:
-        """Requeues a failed task at the row version the body names, with its reason."""
+        """Requeues a failed task at the row version the body names, with its reason; on the switched-on version if asked."""
         row_version = _row_version(body)
-        return runs.retry(_store(request), _with_reason(caller, body), environment, task_id, row_version)
+        moved = _flag(body, "on_switched_on_version")
+        with_reason = _with_reason(caller, body)
+        return runs.retry(_store(request), with_reason, environment, task_id, row_version, on_switched_on_version=moved)
 
     @routes.get("/holds")
     def listed_holds(request: Request, caller: Calling) -> dict[str, list[holds.HoldShown]]:
@@ -334,5 +394,6 @@ def router(environment: Environment) -> APIRouter:
 
     _add_publishing(routes, environment)
     _add_installing(routes, environment)
+    _add_switching(routes, environment)
 
     return routes

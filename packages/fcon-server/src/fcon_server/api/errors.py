@@ -2,7 +2,8 @@
 
 `ApiRoute` is the route class of every API route: whatever a route or its dependencies raise
 that the services define (not allowed, no reason, not found, changed by someone else, a task that
-cannot move, a refused publish, install, withdraw or uninstall, the database out of reach) or FastAPI's own refusal of a parameter becomes that form,
+cannot move, a refused publish, install, withdraw, uninstall or switch, a retry of a version no longer
+installed, the database out of reach) or FastAPI's own refusal of a parameter becomes that form,
 with its status code, in this one place. A bug stays a bug: it reaches the server's error page.
 """
 
@@ -19,6 +20,7 @@ from fcon_server.delivery.holds import HoldDecidedError, NoSuchHoldError
 from fcon_server.engine.errors import StateMoveError
 from fcon_server.registry.install_refusals import VersionActionRefusedError
 from fcon_server.registry.refusals import PublishRefusedError
+from fcon_server.registry.retries import NotInstalledError
 from fcon_server.store.errors import ChangedBySomeoneElseError, NotFoundError, StoreError
 from fcon_server.users.rights import GrantMissingError, MayOnlyPublishError, NotAllowedError
 
@@ -92,6 +94,15 @@ def _version_refused(err: VersionActionRefusedError) -> ApiError:
     return ApiError(404 if err.reason == "not-found" else 409, f"{err.action}-{err.reason}", err.problem, err.fix)
 
 
+def _registry_refused(err: PublishRefusedError | VersionActionRefusedError | NotInstalledError) -> ApiError:
+    """The API's refusal of a publish, an install, withdraw, uninstall or switch, or a retry of a version no longer installed."""
+    if isinstance(err, PublishRefusedError):
+        return _publish_refused(err)
+    if isinstance(err, VersionActionRefusedError):
+        return _version_refused(err)
+    return ApiError(409, "retry-not-installed", err.problem, err.fix)
+
+
 def as_api_error(err: Exception) -> ApiError | None:
     """The API's refusal for an error a service or FastAPI raised; None for anything else, a bug."""
     if isinstance(err, ApiError):
@@ -100,10 +111,8 @@ def as_api_error(err: Exception) -> ApiError | None:
         return _parameter_refused(err)
     if isinstance(err, NotAllowedError):
         return _not_allowed(err)
-    if isinstance(err, PublishRefusedError):
-        return _publish_refused(err)
-    if isinstance(err, VersionActionRefusedError):
-        return _version_refused(err)
+    if isinstance(err, (PublishRefusedError, VersionActionRefusedError, NotInstalledError)):
+        return _registry_refused(err)
     if isinstance(err, (GrantMissingError, NoSuchHoldError, HoldDecidedError)):
         return _hold_error(err)
     if isinstance(err, NeedsAReasonError):
