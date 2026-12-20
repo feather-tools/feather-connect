@@ -1058,3 +1058,28 @@ class TestASourceClosingAPeriod:
 
 
 MIDNIGHT = "2026-10-19T00:00:00+00:00"
+
+
+class TestACompleteReadsSetAsideRecords:
+    """A record a complete read set aside was still read: its stored record is not deleted (webhooks review 2, A)."""
+
+    def test_a_stored_record_read_again_and_set_aside_is_not_deleted(
+        self, store: Store, tenant: Context, claimed: ClaimedTask, package: Package
+    ) -> None:
+        dataset = Dataset(id=new_id(), key_field="order_id")
+        first = start_read(store, tenant, dataset, [{}])
+        first.add_block([{"order_id": 1, "amount": 10}, {"order_id": 2, "amount": 20}])
+        first.seal()
+        read = start_read(store, tenant, dataset, [{}])
+        host = ScriptedHost(
+            block(
+                CrossingRecord("1", {"order_id": 1, "amount": 10}),
+                CrossingRecord("2", {"order_id": 2, "amount": "twenty"}),
+            ),
+            END,
+        )
+
+        run_read(host, claimed, ENGINE, read, package.request(), CHECKS, Customers())
+
+        [result] = read.seal()
+        assert result.counts.deleted == 0

@@ -420,7 +420,10 @@ class _Session:
         deleted, answered = _keys(frame, "deleted_keys"), _keys(frame, "answered")
         failed = _failed_fetch(frame, self.redactor)
         _check_asked(self.asked, deleted + answered + sorted(failed.keys if failed else ()))
-        refused = self.read.add_block(passing, cursor, cursor, fence, closed_through=_closed_through(frame))
+        read_keys = [each.source_key for each in records if each.source_key and "\x00" not in each.source_key]
+        refused = self.read.add_block(
+            passing, cursor, cursor, fence, closed_through=_closed_through(frame), read_keys=read_keys
+        )
         self.read.add_deletes(deleted, fence)
         if refused and checks.fail_version:  # a key another store holds is a misfit too (slice-table, decision 2)
             raise _Lasting(f"the read failed: record {refused[0].key}: {refused[0].reason}", refused[0].key)
