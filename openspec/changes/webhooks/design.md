@@ -118,12 +118,11 @@ The owner accepted the seven recommended answers posted on issue 58 (relayed by 
 session): (1) a dataset with no webhook secret takes no webhook; (2) one scheme, `hmac-sha256`,
 in `X-Fcon-Signature: sha256=<hex>`; (3) replays are made harmless by the inbox, with no timestamp
 window; (4) no rate limit per source in this build, R10.6 stays Partial; (5) the webhook secret is
-a secret of the dataset source's connection (ADR 0043, still proposed until accepted on its own);
+a secret of the dataset source's connection (ADR 0043, accepted by the owner the same day);
 (6) `closed_through` closes the whole dataset, not one split value; (7) a request is at most
 1 MiB. The owner also agreed to an adversarial review of the receiver and the signature check.
 
-**Question 8, recommended and built, awaiting the owner** (posted on issue 58 by the adversarial
-review): two datasets on one connection can't share a webhook secret, since a body signed for one
+**Question 8, the owner's answer (20-Dec-2026)** (raised on issue 58 by the adversarial review): two datasets on one connection can't share a webhook secret, since a body signed for one
 would be taken by the other. The SDK's catalog and the server's recording refuse it
 (`shared-webhook-secret`), across the tenant's packages; a version recorded already stays
 recorded already.

@@ -6,7 +6,7 @@
 ## Review Summary
 
 One choice of this change is hard to undo once senders are set up: how a webhook is verified and
-where its secret lives. It is ADR 0043, **proposed**, for the owner to accept on issue 58. The rest
+where its secret lives. It is ADR 0043, **accepted** by the owner on 20-Dec-2026. The rest
 are in `design.md`.
 
 ## In-Force ADRs Reviewed

@@ -1,6 +1,6 @@
 # 0043. Webhooks are verified on the server with their connection's secret, by HMAC-SHA256 over the exact body
 
-- Status: proposed
+- Status: accepted (the owner, 20-Dec-2026)
 - Date: 2026-12-20
 - Decision-makers: the project owner
 - Decided in: issue #58 (issue #49 points 2 and 8, rounds 3 and 4)
