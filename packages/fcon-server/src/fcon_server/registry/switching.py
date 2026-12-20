@@ -356,11 +356,7 @@ def _switched(tx: Transaction, package: str, version: str) -> PackageShown:
         if state.state != NONE:
             _no_switch(tx, state)
         return _shown(tx, package, already=True)
-    problems = _problems(tx, row, state)
-    if problems:
-        raise _refused(
-            "not-ready", "; ".join(each.problem for each in problems), " ".join(each.fix for each in problems)
-        )
+    _refuse_unready(_problems(tx, row, state))
     _switching_to(tx, state, row.id)
     return _shown(tx, package)
 
@@ -415,11 +411,7 @@ def _restarted(tx: Transaction, package: str) -> PackageShown:
     state = _locked_state(tx, row.package_id)
     if state.state != FAILED or state.target_version_id != row.id:
         raise _not_failed(package)
-    problems = _problems(tx, row, state)
-    if problems:
-        raise _refused(
-            "not-ready", "; ".join(each.problem for each in problems), " ".join(each.fix for each in problems)
-        )
+    _refuse_unready(_problems(tx, row, state))
     _switching_to(tx, state, row.id)
     return _shown(tx, package)
 
