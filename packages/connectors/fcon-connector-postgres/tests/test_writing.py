@@ -307,3 +307,16 @@ def test_an_append_postgres_refuses_is_set_aside(shop: Shop, context: MakeContex
     outcomes = appender.write(context(shop.settings()), block(upsert({"order_id": 1002})))
 
     assert outcomes["1002#0"].status == "refused"
+
+
+def test_a_delete_sent_to_an_append_leaves_the_rows(shop: Shop, context: MakeContext):
+    # An append skips deletes, and a worker's delivery sends it them too (issue #146).
+    _ready(shop, ORDER_LOG, "INSERT INTO order_log VALUES (1002, 50)")
+    appender = Appender("append", table=shop.table("order_log"), key="order_id")
+
+    outcomes = appender.write(context(shop.settings()), block(delete("1002")))
+
+    assert (outcomes, _totals(shop, "order_log")) == (
+        Outcomes({"1002#0": Outcome("already_current")}),
+        [(1002, Decimal(50))],
+    )

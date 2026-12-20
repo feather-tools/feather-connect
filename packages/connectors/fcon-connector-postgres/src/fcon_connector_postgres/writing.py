@@ -239,7 +239,7 @@ class Appender(TableWriter):
     """Adds a row for each record a delivery sends, never changing a row already there (the `append` operation).
 
     Its change's record is written first, and the row only when that record is new, so a block
-    sent again appends nothing twice; deletes are skipped.
+    sent again appends nothing twice; a delete is skipped, writing nothing (already current).
     """
 
     repeat_safe: ClassVar[RepeatSafe | None] = "same_transaction"
@@ -249,7 +249,9 @@ class Appender(TableWriter):
         super().__init__(name, table=table, key=key, deletes="skip")
 
     def _change(self, writing: Writing, change: Change) -> Outcome:
-        """Appends the change's row, unless an earlier attempt of the block did."""
+        """Appends the change's row, unless an earlier attempt of the block did; skips a delete."""
+        if change.op == "delete":
+            return self._delete(writing, change)
         recorded = Recorded(change.idem_key, self.table, {self.key: self._key_of(change)}, "appended")
         if not change_table.record(writing, recorded):
             return Outcome("already_current")
