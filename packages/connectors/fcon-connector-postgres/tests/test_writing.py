@@ -99,6 +99,17 @@ def test_a_delete_marks_the_row_with_the_time_of_the_delivery_when_the_flow_chos
     assert shop.rows("SELECT order_id, gone_at FROM order_copy") == [{"order_id": 1002, "gone_at": NOW}]
 
 
+def test_a_delete_leaves_the_row_when_the_flow_chose_to_skip_deletes(shop: Shop, context: MakeContext):
+    # A worker's delivery sends a skipping destination its deletes too (only the in-memory engine drops them).
+    _ready(shop, "INSERT INTO order_copy VALUES (1001, 20), (1002, 50)")
+    writer = TableWriter("upsert", table=shop.table("order_copy"), key="order_id", deletes="skip")
+
+    assert writer.write(context(shop.settings()), block(delete("1002"))) == Outcomes(
+        {"1002#0": Outcome("already_current")}
+    )
+    assert _totals(shop) == [(1001, Decimal(20)), (1002, Decimal(50))]
+
+
 @pytest.mark.parametrize("deletes", ["apply", "soft"])
 def test_a_delete_of_a_row_not_there_is_already_current(shop: Shop, context: MakeContext, deletes: str):
     _ready(shop)

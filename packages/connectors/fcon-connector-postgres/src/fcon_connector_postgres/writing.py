@@ -4,8 +4,8 @@ A block is written on the write side in one transaction: its rows and the record
 (`fcon_connector_postgres.change_table`) commit together or not at all. Each row is written in a
 savepoint, so a row Postgres refuses for its data comes back `refused` with Postgres's message
 and the block's other rows are written. A delete removes the row, or marks it in `soft_column`
-with the time of the delivery, as the flow chose (`deletes`); a destination that skips deletes is
-sent none. Every table and column is a quoted identifier, every value a parameter (Threats).
+with the time of the delivery, as the flow chose (`deletes`), or leaves it when the flow skips
+deletes. Every table and column is a quoted identifier, every value a parameter (Threats).
 Bound through the package's `upsert`, `replace_slice` and `append` operations.
 """
 
@@ -93,10 +93,20 @@ class TableWriter(Destination):
         except (psycopg.IntegrityError, psycopg.DataError) as err:
             return Outcome("refused", reason=message(err))
 
+    def _delete(self, writing: Writing, change: Change) -> Outcome:
+        """Writes a delete as the flow chose: removes the row, marks it, or leaves it (already current).
+
+        A worker's delivery sends a destination that skips deletes its deletes too, so a skipped one
+        is answered here, writing nothing.
+        """
+        if self.deletes == "skip":
+            return Outcome("already_current")
+        return self._mark(writing, change) if self.deletes == "soft" else self._remove(writing, change)
+
     def _change(self, writing: Writing, change: Change) -> Outcome:
         """Upserts the change's row, or deletes it as the flow chose, recording what it was before."""
         if change.op == "delete":
-            return self._mark(writing, change) if self.deletes == "soft" else self._remove(writing, change)
+            return self._delete(writing, change)
         key = self._key_of(change)
         before = self._before(writing, key)
         self._upsert(writing, cast(Record, change.record))
