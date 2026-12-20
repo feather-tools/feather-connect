@@ -14,7 +14,7 @@ Skipped: `acceptance-tests/` already exists.
 
 ## 3. Completion
 
-- [ ] 3.1 `docs/requirements.md` § 7: R10.2 names #114 (convention 18)
+- [x] 3.1 `docs/requirements.md` § 7: R10.2 names #114 (convention 18)
 - [ ] 3.2 Run the full suite: every scenario passes, zero pending/undefined steps, HTML report generated
 - [ ] 3.3 The end-of-change checks are clean (`outside-in-tdd` § Reconcile, Python column): ruff, pyright strict, 100% inner coverage, vulture, deptry per package
 - [ ] 3.4 `openspec validate menu-by-role --type change` passes (without `--strict`, whose scenario check cannot read fenced Gherkin)
