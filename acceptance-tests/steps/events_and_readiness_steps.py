@@ -5,6 +5,10 @@ and closed with `fcon readiness` (pages/events_project.py,
 pages/event_commands.py, pages/scenario_engine.py, pages/readiness.py). The
 reads of orders reuse the stored-data page object (pages/data_commands.py).
 
+The webhooks change adds a shop that closes the day (`Block(closed_through=...)`,
+read by a worker) and the scheduled full comparison of pushed orders the shop
+can list (`list_all()`); the webhook itself is in webhooks_steps.py.
+
 Every quoted value is a Name: text with no quote in it."""
 
 from datetime import UTC, datetime, timedelta
@@ -124,15 +128,28 @@ def step_products_read_running(context):
     context.products_read = _engine(context).read_claimed(run_id)
 
 
+@given('a dataset of orders pushed by the shop as events, which the shop can list in full, delivered to the route '
+       '"{route:Name}"')  # fmt: skip
+def step_orders_listed(context, route):
+    _warehouse(route)
+    _orders_given(context, ep.LISTED)
+
+
 @given("the shop's system holds order {order_id:d}, status \"{status:Name}\"")
 def step_shop_holds(context, order_id, status):
     _project(context).shop_holds(order_id, status=status)
 
 
+@given("the shop's system holds order {order_id:d}, status \"{status:Name}\", whose event was lost")
+def step_shop_holds_lost(context, order_id, status):
+    _project(context).shop_holds(order_id, status=status)  # and no event of it is pushed
+
+
 @given("the warehouse holds order {order_id:d}, which the shop's system no longer has")
 def step_warehouse_holds_forgotten(context, order_id):
     _project(context).shop_holds(order_id, status="paid")
-    _push(context, ec.trigger_event(order_id))
+    whole = _project(context).sends_whole_records()
+    _push(context, ec.full_event(order_id, "paid") if whole else ec.trigger_event(order_id))
     _ok(_project(context).holds_within(order_id, "paid", WITHIN_A_ROUTE_S))
     _project(context).shop_forgets(order_id)
 
@@ -283,6 +300,7 @@ def step_inbox_waiting(context, count):
 @then("the inbox shows no event of orders waiting")
 def step_inbox_empty(context):
     _ok(context.event_commands.comes_to_wait(0, WITHIN_A_ROUTE_S))
+    _ok(context.shop_webhook.nothing_kept_of_refused())  # and none of a request the webhook refused was kept
 
 
 @then('once the shop\'s system is back, holding order {order_id:d}, status "{status:Name}", the warehouse holds order '
@@ -310,6 +328,12 @@ def step_burst_held(context):
 def step_products_still_running(context):
     state = _engine(context).task_state(context.products_read)
     assert state == "claimed", "the read of the products is %s" % state
+
+
+@when("the orders' scheduled comparison runs")
+def step_scheduled_comparison(context):
+    # Queued by hand, as the scheduler queues it: the flow's schedule never comes round in a scenario.
+    context.comparison_run = _engine(context).queue_run(dp.ORDERS_FLOW)
 
 
 # -- readiness: the flows that wait ---------------------------------------------------------
@@ -401,6 +425,25 @@ def step_reads_one_shop(context, shop, day, other):
     _read_orders_of(context, day, shop=shop)
 
 
+def _read_from_closing_shop(context, day, closed_through):
+    """The orders now read by a worker from a shop that says it is closed through that time, then the day read."""
+    _project(context).declare(orders_kind=ep.CLOSING)
+    _project(context).record_declared()
+    _project(context).shop_holds_day(ORDERS_OF_A_DAY, SHOP, day)
+    _project(context).shop_closes_through(closed_through)
+    _ok(_engine(context).run_succeeded(_engine(context).queue_run(dp.ORDERS_FLOW)))
+
+
+@when("the user reads the orders of {day:Day} from a shop that says the day is closed")
+def step_reads_closed_day(context, day):
+    _read_from_closing_shop(context, day, rd.day_start(day) + timedelta(days=1))
+
+
+@when("the user reads the orders of {day:Day} from a shop that says the day is closed through noon")
+def step_reads_closed_through_noon(context, day):
+    _read_from_closing_shop(context, day, rd.day_start(day) + timedelta(hours=12))
+
+
 @when("the user reads the orders of {first:d} and {day:Day}, after both days have ended")
 def step_reads_two_days(context, first, day):
     _read_orders_of(context, day.replace(day=first))
@@ -450,6 +493,11 @@ def step_reads_late_twice(context, order_id, day, again):
 # -- readiness: what started and what waits ----------------------------------------------------
 
 
+@then('the day {day:Day} of "{flow:Name}" is waiting for orders')
+def step_waiting_for_orders(context, day, flow):
+    _ok(context.readiness.stays(flow, rd.day_start(day), None, rd.WAITING, dp.ORDERS))
+
+
 @then('the day {day:Day} of "{flow:Name}" is waiting for order lines')
 def step_waiting_for_lines(context, day, flow):
     _ok(context.readiness.comes_to(flow, rd.day_start(day), None, rd.WAITING, ep.ORDER_LINES))
@@ -497,6 +545,7 @@ def step_not_started(context, flow):
 
 @then('"{flow:Name}" has run once, for {day:Day}')
 @then('"{flow:Name}" has run once for {day:Day}')
+@then('"{flow:Name}" starts once for {day:Day}')
 def step_ran_once(context, flow, day):
     _ok(context.readiness.ran(flow, rd.day_start(day), 1))
 

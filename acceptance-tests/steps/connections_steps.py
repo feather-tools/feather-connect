@@ -62,6 +62,14 @@ def step_recorded_reading_through(context, package_version, dataset, name):
     assert dataset == context.connection_project.dataset, "the suite's dataset is %s" % context.connection_project.dataset
 
 
+@given('"{package_version:CText}" has been recorded, its dataset "{dataset:CText}" sent by a webhook through the '
+       'connection "{name:CText}"')  # fmt: skip
+def step_recorded_webhook_through(context, package_version, dataset, name):
+    assert name == cp.WEBHOOK_CONNECTION, "the suite's webhook comes through the connection %r" % cp.WEBHOOK_CONNECTION
+    context.connection_project.record_as(package_version, webhook=True)
+    assert dataset == context.connection_project.dataset, "the suite's dataset is %s" % context.connection_project.dataset
+
+
 @given('"{package_version:CText}" has been recorded, its code giving the connection "{name:CText}" the base address '
        '"{address:CText}" and no client id')  # fmt: skip
 def step_recorded_base_address_no_client(context, package_version, name, address):
@@ -214,6 +222,11 @@ def step_run_ends(context, dataset):
       "set, {secrets:d} of {secrets_total:d} secrets set, and no test yet")  # fmt: skip
 def step_list_shows(context, name, used_by, settings, settings_total, secrets, secrets_total):
     _ok(context.connections.lists(name, used_by, (settings, settings_total), (secrets, secrets_total)))
+
+
+@then('the list shows "{name:CText}", used by "{used_by:CText}", with {secrets:d} of {secrets_total:d} secrets set')
+def step_list_shows_secrets(context, name, used_by, secrets, secrets_total):
+    _ok(context.connections.lists_secrets(name, used_by, (secrets, secrets_total)))
 
 
 @then('it shows the {setting:CSetting} "{value:CText}", from the code')
