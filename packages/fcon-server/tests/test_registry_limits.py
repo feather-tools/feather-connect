@@ -7,9 +7,8 @@ publishes an hour. The checks are pure; reading the limits and what is stored ar
 """
 
 import hashlib
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from uuid import UUID
 
 import pytest
 
@@ -20,16 +19,17 @@ from fcon_server.registry.limits import (
     check_quota,
     check_rate,
     lock_and_measure,
+    note_attempt,
     publishes_in_the_last_hour,
     read_limits,
     shown_bytes,
 )
 from fcon_server.registry.refusals import PublishRefusedError
-from fcon_server.registry.storage import PostgresStorage, reserve_file
+from fcon_server.registry.storage import CHUNK_BYTES, FileTooLargeError, PostgresStorage
 from fcon_server.store.clock import FixedClock
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
-from fcon_server.store.tables import PACKAGE, PUBLISHED_VERSION, REGISTRY_LIMIT
+from fcon_server.store.tables import REGISTRY_LIMIT
 from fcon_server.store.transaction import ConnectionSource, Store
 
 
@@ -137,38 +137,33 @@ def test_measuring_the_registry_twice_adds_its_row_once(store: Store, tenant: Co
 
 
 @pytest.mark.database
-def test_the_rate_counts_the_actors_versions_of_the_last_hour(at_now: Store, tenant: Context, clock: FixedClock):
+def test_the_rate_counts_the_actors_attempts_of_the_last_hour(at_now: Store, tenant: Context, clock: FixedClock):
     token = replace(tenant, actor="token:ci")
-    clock.at = NOW - timedelta(minutes=61)
-    _a_version(at_now, token, "1.0")
-    clock.at = NOW - timedelta(minutes=59)
-    _a_version(at_now, token, "1.1")
-    _a_version(at_now, replace(tenant, actor="user:someone"), "1.2")
+    for at, context in (
+        (NOW - timedelta(minutes=61), token),
+        (NOW - timedelta(minutes=59), token),
+        (NOW - timedelta(minutes=59), replace(tenant, actor="user:someone")),
+    ):
+        clock.at = at
+        with at_now.transaction(context) as tx:
+            note_attempt(tx)
     clock.at = NOW
 
     with at_now.transaction(token) as tx:
         assert publishes_in_the_last_hour(tx, "token:ci") == 1
 
 
+@pytest.mark.database
+def test_the_quota_counts_the_bytes_of_an_incomplete_file(store: Store, tenant: Context):
+    with pytest.raises(FileTooLargeError):
+        PostgresStorage(store, tenant).write(_sha(DATA), iter([DATA]), CHUNK_BYTES)
+
+    with store.transaction(tenant) as tx:
+        assert lock_and_measure(tx) == (DEFAULTS, CHUNK_BYTES)
+
+
 def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-@dataclass(frozen=True)
-class PackageId:
-    id: UUID
-
-
-def _a_version(store: Store, context: Context, version: str) -> None:
-    """Adds an incomplete version of "shop-flows", created by the context's actor at the store's time."""
-    with store.transaction(context) as tx:
-        tx.insert_if_absent(PACKAGE, {"name": "shop-flows"})
-        package = tx.fetch_one(
-            PackageId, "SELECT id FROM fcon.package WHERE tenant_id = %(tenant_id)s AND name = 'shop-flows'"
-        )
-        assert package is not None
-        reserve_file(tx, "a" * 64)
-        tx.insert(
-            PUBLISHED_VERSION,
-            {"package_id": package.id, "version": version, "checksum": "a" * 64, "state": "incomplete"},
-        )
+DATA = b"x" * (CHUNK_BYTES + 10)  # one whole chunk, kept before the cap is passed

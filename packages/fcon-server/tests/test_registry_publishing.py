@@ -14,9 +14,8 @@ import io
 import logging
 import zipfile
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from pathlib import Path
-from uuid import UUID
 
 import psycopg
 import pytest
@@ -37,11 +36,10 @@ from fcon_server.connections.sealing import EncryptionKey, new_key_text
 from fcon_server.registry.administration import LimitsChange, NewIndex, add_index, set_limits
 from fcon_server.registry.checks import check_address, check_described
 from fcon_server.registry.indexes import Fetching, index_opener
+from fcon_server.registry.limits import note_attempt
 from fcon_server.registry.publishing import KeptLibrary, Published, Registry, Upload, open_package_file, publish
 from fcon_server.registry.refusals import PublishRefusedError
-from fcon_server.registry.storage import reserve_file
 from fcon_server.store.context import Context
-from fcon_server.store.tables import PACKAGE, PUBLISHED_VERSION
 from fcon_server.store.transaction import Store
 from fcon_server.users.rights import Caller, NotAllowedError, Role
 
@@ -513,12 +511,38 @@ def test_a_body_longer_than_its_length_is_refused(registry: Registry, tenant: Co
 
 @pytest.mark.database
 def test_a_tokens_twenty_first_publish_in_an_hour_is_refused(registry: Registry, tenant: Context, tmp_path: Path):
-    for number in range(20):
-        _a_version_by(registry.store, operator(tenant).context, f"0.{number}")
+    for _ in range(20):
+        with registry.store.transaction(operator(tenant).context) as tx:
+            note_attempt(tx)
 
     refused = refused_with(registry, operator(tenant), upload_of(a_package_file(tmp_path)))
 
     assert (refused.check, refused.problem.startswith("the token may publish 20 versions an hour")) == ("rate", True)
+
+
+@pytest.mark.database
+def test_refused_and_cut_off_publishes_count_toward_the_rate(registry: Registry, tenant: Context, tmp_path: Path):
+    set_limits(registry.store, administrator(tenant), LimitsChange(publishes_per_hour=2))
+    file = a_package_file(tmp_path)
+    refused_with(registry, operator(tenant), replace(upload_of(file), checksum="0" * 64))
+    refused_with(registry, operator(tenant), replace(upload_of(file), body=FailingBody(ConnectionResetError("gone"))))
+
+    refused = refused_with(registry, operator(tenant), upload_of(file))
+
+    assert refused.check == "rate"
+
+
+@pytest.mark.database
+def test_a_file_that_would_not_fit_the_quota_is_refused_before_it_is_read(
+    registry: Registry, tenant: Context, database_url: str
+):
+    set_limits(registry.store, administrator(tenant), LimitsChange(quota_bytes=100))
+
+    refused = refused_with(
+        registry, operator(tenant), Upload("shop-flows", "1.3", CHECKSUM, 101, FailingBody(AssertionError("read")))
+    )
+
+    assert (refused.check, stored_files(database_url, tenant)) == ("quota", [])
 
 
 @pytest.mark.database
@@ -591,11 +615,6 @@ def test_the_same_file_published_by_two_tenants_is_kept_twice(
     assert stored_files(database_url, tenant) == stored_files(database_url, other) == [(file.checksum,)]
 
 
-@dataclass(frozen=True)
-class PackageId:
-    id: UUID
-
-
 def damaged(file: PackageFile, member: str) -> PackageFile:
     """The package file with a byte of the member whose name starts with `member` changed, and its new checksum."""
     data = bytearray(file.path.read_bytes())
@@ -605,18 +624,3 @@ def damaged(file: PackageFile, member: str) -> PackageFile:
     data[start + info.compress_size // 2] ^= 0xFF
     file.path.write_bytes(bytes(data))
     return PackageFile(file.path, hashlib.sha256(bytes(data)).hexdigest())
-
-
-def _a_version_by(store: Store, context: Context, version: str) -> None:
-    """An incomplete version of "shop-flows" created by the context's actor now."""
-    with store.transaction(context) as tx:
-        tx.insert_if_absent(PACKAGE, {"name": "shop-flows"})
-        package = tx.fetch_one(
-            PackageId, "SELECT id FROM fcon.package WHERE tenant_id = %(tenant_id)s AND name = 'shop-flows'"
-        )
-        assert package is not None
-        reserve_file(tx, CHECKSUM)
-        tx.insert(
-            PUBLISHED_VERSION,
-            {"package_id": package.id, "version": version, "checksum": CHECKSUM, "state": "incomplete"},
-        )

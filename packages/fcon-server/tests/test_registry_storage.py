@@ -25,6 +25,7 @@ from fcon_server.registry.storage import (
     StoredFile,
 )
 from fcon_server.store.context import Context
+from fcon_server.store.errors import ChangedBySomeoneElseError
 from fcon_server.store.transaction import Store
 
 
@@ -317,3 +318,33 @@ def test_the_same_file_of_two_tenants_is_kept_twice(store: Store, tenant: Contex
     PostgresStorage(store, tenant).remove(sha256(DATA))
 
     assert b"".join(PostgresStorage(store, other).read(sha256(DATA))) == DATA
+
+
+@pytest.mark.database
+def test_a_file_whose_kept_bytes_were_changed_is_left_incomplete(store: Store, tenant: Context, database_url: str):
+    def changed_once_kept() -> Iterator[bytes]:
+        yield from stream(DATA)
+        with psycopg.connect(database_url) as connection:  # the first chunk, kept by now, overwritten
+            connection.execute(
+                "UPDATE fcon.stored_file_chunk SET data = %s WHERE tenant_id = %s AND number = 0",
+                [b"x" * CHUNK_BYTES, tenant.tenant_id],
+            )
+
+    with pytest.raises(ChecksumMismatchError):
+        PostgresStorage(store, tenant).write(sha256(DATA), changed_once_kept(), len(DATA))
+
+    assert file_rows(database_url, tenant) == [(sha256(DATA), 0, False)]
+
+
+@pytest.mark.database
+def test_a_writer_whose_file_another_started_over_fails(store: Store, tenant: Context):
+    storage = PostgresStorage(store, tenant)
+
+    def started_over_meanwhile() -> Iterator[bytes]:
+        yield DATA[:CHUNK_BYTES]
+        with pytest.raises(FileTooLargeError):
+            storage.write(sha256(DATA), stream(DATA), 1)
+        yield DATA[CHUNK_BYTES:]
+
+    with pytest.raises(ChangedBySomeoneElseError):
+        storage.write(sha256(DATA), started_over_meanwhile(), len(DATA))
