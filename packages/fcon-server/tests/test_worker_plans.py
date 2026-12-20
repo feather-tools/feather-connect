@@ -20,8 +20,10 @@ from fcon_server.engine.errors import LeaseLostError
 from fcon_server.engine.runs import NewRun, add_run
 from fcon_server.engine.settings import default_settings
 from fcon_server.engine.tasks import NewTask, add_task
+from fcon_server.events.inbox import Event, pushed_dataset, store_events
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
+from fcon_server.store.tables import OPERATOR_SETTING
 from fcon_server.store.transaction import Store
 from fcon_server.worker.hosts import HostedCode
 from fcon_server.worker.plans import run_plan
@@ -213,6 +215,44 @@ def test_a_plan_of_a_scheduled_pushed_dataset_whose_source_lists_all_reads_and_s
         + [Task(kind, "queued", bucket) for bucket in buckets for kind in ("read", "seal")],
         key=lambda task: (task.kind, str(task.partition_id)),
     )
+
+
+def events_waiting(store: Store, tenant: Context, package: str, *order_ids: int) -> None:
+    """Events of the listed orders kept in the inbox, each waiting for its bucket's hosted seal: 1001 in bucket 1, 1003 in 0.
+
+    The flow is switched on, so the events get their seals.
+    """
+    with store.transaction(tenant) as tx:
+        flow = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.listed-copy"})
+        assert flow is not None
+        tx.insert(OPERATOR_SETTING, {"entry_id": flow.id, "setting": "on", "value": "on"})
+        dataset = pushed_dataset(tx, f"{package}.listed")
+        store_events(tx, dataset, [Event(f"evt-{each}", record={"id": each}) for each in order_ids])
+
+
+def test_a_comparison_reads_the_buckets_whose_events_are_not_waiting_for_a_seal(
+    store: Store, tenant: Context, package: str
+):
+    events_waiting(store, tenant, package, 1001)
+    claimed = claimed_plan(store, tenant, package, "listed")
+
+    planned(store, tenant, claimed)
+
+    free = the_slice(store, tenant, package, "listed", "bucket:2", {"bucket": 0})
+    assert tasks_of(store, tenant, claimed) == [
+        Task("plan", "done", None),
+        Task("read", "queued", free),
+        Task("seal", "queued", free),
+    ]
+
+
+def test_a_comparison_whose_every_bucket_waits_for_a_seal_waits_for_them(store: Store, tenant: Context, package: str):
+    events_waiting(store, tenant, package, 1001, 1003)
+    claimed = claimed_plan(store, tenant, package, "listed")
+
+    planned(store, tenant, claimed)
+
+    assert attempts_of(store, tenant, claimed) == [Attempt("retried", "another run's seal of the slice is still open")]
 
 
 def test_a_plan_of_a_pushed_dataset_whose_flow_has_no_schedule_adds_no_read(

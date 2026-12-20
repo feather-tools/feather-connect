@@ -8,7 +8,9 @@ read from a table of slices has a slice per row, and a run of one row's slice pl
 dataset's read is complete and a `Cursor()` one's changes-only, as the read task decides; an
 event-fed dataset plans no read (its seals come with events, #37), unless its source lists every
 record (`list_all`) and its flow has a schedule: then a read and a seal of each bucket of its key's
-hash, its scheduled comparison (webhooks decision 8). A dataset split by a day, a
+hash, its scheduled comparison (webhooks decision 8), leaving out a bucket whose events wait for
+their seal, so events that keep coming never hold the comparison back; when every bucket's do, it
+waits as any plan does for another run's seal. A dataset split by a day, a
 month or a value fails the plan with a lasting error, and so its run (the owner's answer A to
 question 1 on #82). When the slice's open seal task is another run's (a second flow
 on the dataset), the plan is rolled back and tried again later, spending no try: this run's read
@@ -59,6 +61,11 @@ class _RunOf:
     run_id: UUID | None
 
 
+_OPEN_SEAL_RUN = """
+    SELECT run_id FROM fcon.task
+    WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND partition_id = %(partition_id)s
+        AND state IN ('queued', 'waiting')
+"""
 _TASK_RUN = "SELECT run_id FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
 
 
@@ -132,10 +139,19 @@ def _plan(tx: Transaction, claimed: ClaimedTask) -> str:
     if slices is None:
         fail(tx, claimed, LastingError(SLICED))
         return "failed"
-    for values in slices:
-        _read_and_seal(tx, claimed, ensure_partition(tx, dataset.id, dataset.scheme, values).id)
+    partition_ids = [ensure_partition(tx, dataset.id, dataset.scheme, values).id for values in slices]
+    if change_kind(found.definition) == "events":  # events keep coming: compare the buckets no event seal holds
+        partition_ids = [each for each in partition_ids if not _sealing_events(tx, claimed, each)] or partition_ids
+    for partition_id in partition_ids:
+        _read_and_seal(tx, claimed, partition_id)
     finish(tx, claimed)
     return "done"
+
+
+def _sealing_events(tx: Transaction, claimed: ClaimedTask, partition_id: UUID) -> bool:
+    """Whether the slice's open seal task is another run's: its events wait for it, so this comparison leaves it."""
+    found = tx.fetch_one(_RunOf, _OPEN_SEAL_RUN, {"partition_id": partition_id})
+    return found is not None and found.run_id != _run_of(claimed)
 
 
 def _compares_in_full(tx: Transaction, claimed: ClaimedTask, definition: dict[str, object]) -> bool:
