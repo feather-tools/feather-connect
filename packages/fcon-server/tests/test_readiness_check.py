@@ -977,28 +977,34 @@ def test_a_seal_committing_while_the_facts_are_read_never_fires_a_period_its_rou
 
 
 class ClosedAfterTheDeliveries:
-    """A transaction whose read of the open deliveries is followed by a seal committing elsewhere.
+    """A transaction whose read of the open deliveries (or of `after`) is followed by a seal committing elsewhere.
 
     The seal closes the dataset through `closed_through` and makes its deliveries waiting, in one
     commit, as a seal of a read saying the source closed does.
     """
 
-    def __init__(self, tx: Transaction, database_url: str, dataset_id: UUID, closed_through: datetime) -> None:
+    def __init__(
+        self, tx: Transaction, database_url: str, dataset_id: UUID, closed_through: datetime, after: str | None = None
+    ) -> None:
         self._tx = tx
         self._database_url = database_url
         self._row = {"tenant_id": tx.tenant_id, "dataset_id": dataset_id, "closed_through": closed_through}
+        self._after = after or readiness_facts._OPEN_DELIVERIES  # pyright: ignore[reportPrivateUsage]
+        self._done = False
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._tx, name)
 
     def fetch_all(self, row: type[Any], query: Any, params: Any = None) -> list[Any]:
         found = self._tx.fetch_all(row, query, params)
-        if query == readiness_facts._OPEN_DELIVERIES:  # pyright: ignore[reportPrivateUsage]
+        if query == self._after and not self._done:
+            self._done = True
             with psycopg.connect(self._database_url) as connection:
                 connection.execute(
                     "INSERT INTO fcon.dataset_closure (tenant_id, dataset_id, closed_through, created_at, created_by,"
                     " updated_at, updated_by, row_version) VALUES (%(tenant_id)s, %(dataset_id)s, %(closed_through)s,"
-                    " now(), 'system:test', now(), 'system:test', 1)",
+                    " now(), 'system:test', now(), 'system:test', 1)"
+                    " ON CONFLICT (tenant_id, dataset_id) DO UPDATE SET closed_through = excluded.closed_through",
                     self._row,
                 )
                 connection.execute("UPDATE fcon.delivery SET state = 'waiting' WHERE tenant_id = %(tenant_id)s",
@@ -1020,6 +1026,24 @@ def test_a_closure_committing_while_the_facts_are_read_never_fires_a_period_its_
 
     def read_while_closed(tx: Transaction, flow: WaitingFlow, now: datetime) -> FlowFacts:
         closing = ClosedAfterTheDeliveries(tx, database_url, dataset_id, DAY + timedelta(days=1))
+        return read_facts(cast(Transaction, closing), flow, now)
+
+    monkeypatch.setattr(readiness, "read_facts", read_while_closed)
+
+    check()
+
+    assert shop.period().state == "waiting"
+
+
+def test_a_closure_committing_after_the_slices_were_read_waits_for_the_next_check(
+    shop: Shop, check: Callable[[], None], database_url: str, monkeypatch: pytest.MonkeyPatch
+):
+    by_change_stamp_read_during_the_day(shop, closed_through=DAY)  # closed through the day's start only
+    dataset_id = shop.ids["orders"]
+    slices = readiness_facts._SLICES  # pyright: ignore[reportPrivateUsage]
+
+    def read_while_closed(tx: Transaction, flow: WaitingFlow, now: datetime) -> FlowFacts:
+        closing = ClosedAfterTheDeliveries(tx, database_url, dataset_id, DAY + timedelta(days=1), after=slices)
         return read_facts(cast(Transaction, closing), flow, now)
 
     monkeypatch.setattr(readiness, "read_facts", read_while_closed)

@@ -500,6 +500,9 @@ def read_facts(tx: Transaction, flow: WaitingFlow, now: datetime) -> FlowFacts:
     # and makes the route's delivery in one commit, so the deliveries are read after what says data
     # is in (review D16).
     by_id = {each.id: each for each in datasets.values()}
+    # the closures first: a seal that closes the dataset has sealed its slices and events, so these, read
+    # after, are never older than the closure (webhooks review 3)
+    closures = {each.dataset_id: each.closed_through for each in tx.fetch_all(_Closure, _CLOSURES, {"ids": ids})}
     # a row taken out of its table is read no more, so never waited for (#37 review C10)
     slices = [
         each
@@ -513,7 +516,6 @@ def read_facts(tx: Transaction, flow: WaitingFlow, now: datetime) -> FlowFacts:
     last_events = {
         each.dataset_id: each.last_stored_at for each in tx.fetch_all(_LastEvent, _LAST_EVENTS, {"ids": ids})
     }
-    closures = {each.dataset_id: each.closed_through for each in tx.fetch_all(_Closure, _CLOSURES, {"ids": ids})}
     route_ids = [each.id for each in found_routes.values()]
     open_deliveries = {
         (each.route_id, each.partition_id) for each in tx.fetch_all(_Open, _OPEN_DELIVERIES, {"routes": route_ids})
