@@ -326,3 +326,25 @@ def test_a_signed_body_that_is_not_json_is_refused(hooks: TestClient, webhook: P
     answer = hooks.post(f"/hooks/{webhook.dataset}", content=body, headers=signed(body))
 
     assert (answer.status_code, answer.json()["error"]) == (400, "event-refused")
+
+
+def test_an_event_refused_is_logged_by_its_place_never_with_what_the_sender_wrote(
+    hooks: TestClient, webhook: PushedCatalog, caplog: pytest.LogCaptureFixture
+):
+    with caplog.at_level(logging.INFO, logger="fcon.webhooks"):
+        answer = send(hooks, webhook.dataset, [EVENT, {"id": "evt-2", "card_number\nforged": "4111"}])
+
+    [line] = refusals(caplog)
+    assert line.endswith("event 2 was refused")
+    assert "card_number" not in line
+    assert "card_number" in answer.json()["message"]  # the sender is told what is wrong
+
+
+def test_a_body_that_is_not_json_is_logged_as_such(
+    hooks: TestClient, webhook: PushedCatalog, caplog: pytest.LogCaptureFixture
+):
+    body = b"order 1001 paid"
+    with caplog.at_level(logging.INFO, logger="fcon.webhooks"):
+        hooks.post(f"/hooks/{webhook.dataset}", content=body, headers=signed(body))
+
+    assert refusals(caplog)[0].endswith("its body is not an event object or a list of them")
