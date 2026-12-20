@@ -10,7 +10,9 @@ recorded with `fcon catalog record`, and runs on a worker for the flow package's
 till's own methods are not used here.
 
 What the developer declares follows the scenario's words: the dataset "orders" reading the
-table `orders` (by its change column with a look-back, or whole; sliced by store), the dataset
+table `orders` (by its change column with a look-back, or whole), or sliced by store as a table of
+slices whose rows each read their store's orders by a query (the hub plans no dataset split by a
+value it reads itself: "read it from a table"), the dataset
 "paid-orders" reading the query of the paid orders; a flow reading a dataset into memory, or the
 flow "orders-out" sending the orders to the route "order-copy" (upsert or replace a slice, its
 deletes as the words choose) or the route "order-log" (append), each through the connection
@@ -92,10 +94,13 @@ from fcon_sdk.testing import MemoryDestination
 from fcon_connector_postgres import package as postgres
 '''
 _ORDERS = ('\norders = fc.Dataset("%(dataset)s", source=postgres.stream("table", connection="%(connection)s", '
-           'table="%(table)s", key="%(key)s"%(options)s)%(partition)s)\n')  # fmt: skip
+           'table="%(table)s", key="%(key)s"%(options)s))\n')  # fmt: skip
 _PAID_ORDERS = ('\npaid_orders = fc.Dataset("%(dataset)s", source=postgres.stream("query", connection="%(connection)s", '
                 'sql=%(sql)r, key="%(key)s", cursor="%(cursor)s"))\n')  # fmt: skip
-_BY_STORE = ', partition=[fc.ByValue("%s")]' % db.STORE
+_BY_STORE = ('\norders = fc.Dataset("%(dataset)s", source=fc.Slices("%(field)s", [\n%(rows)s]), key="%(key)s", '
+             'change=fc.Full())\n')  # fmt: skip
+_STORE_ROW = '    fc.Slice("%(store)s", source=postgres.stream("query", connection="%(connection)s", sql=%(sql)r, key="%(key)s")),\n'
+STORE_QUERY = "SELECT * FROM orders WHERE store = '%s'"
 # A flow reading a dataset into memory, by the dataset: the flow, the dataset's variable in the code, the copy's name.
 _INTO_MEMORY_OF = {ORDERS: (ORDERS_IN, "orders", "order-copies"), PAID_ORDERS: (PAID_ORDERS_IN, "paid_orders", "paid-copies")}
 _INTO_MEMORY = '\n%(variable)s = fc.Flow("%(flow)s", %(dataset)s, to=[MemoryDestination("%(copies)s")])\n'
@@ -192,13 +197,20 @@ class PostgresProject(ConnectorProject):
 
     # -- what the developer declares ----------------------------------------------------
 
-    def declare_orders(self, cursor=db.CHANGE_COLUMN, overlap=None, by_store=False, delete_cap=None):
+    def declare_orders(self, cursor=db.CHANGE_COLUMN, overlap=None, delete_cap=None):
         """The dataset "orders" reading the shop's table of orders, by the change column `cursor` with the look-back
-        `overlap`, or whole when `cursor` is None; sliced by store when asked."""
+        `overlap`, or whole when `cursor` is None."""
         options = _code_options(cursor=cursor, overlap=overlap, delete_cap=delete_cap)
         names = {"dataset": ORDERS, "connection": CONNECTION, "table": db.ORDERS, "key": db.ORDER_KEY,
-                 "options": options, "partition": _BY_STORE if by_store else ""}  # fmt: skip
+                 "options": options}  # fmt: skip
         self.declared["orders"] = _ORDERS % names
+        self.latest_dataset = ORDERS
+
+    def declare_orders_by_store(self, stores):
+        """The dataset "orders" sliced by store: a table of slices, a row per store reading that store's orders whole."""
+        rows = "".join(_STORE_ROW % {"store": store, "connection": CONNECTION, "sql": STORE_QUERY % store,
+                                     "key": db.ORDER_KEY} for store in stores)  # fmt: skip
+        self.declared["orders"] = _BY_STORE % {"dataset": ORDERS, "field": db.STORE, "rows": rows, "key": db.ORDER_KEY}
         self.latest_dataset = ORDERS
 
     def read_into_memory(self, dataset=ORDERS):

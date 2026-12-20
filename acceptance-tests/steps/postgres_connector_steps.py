@@ -171,3 +171,125 @@ def step_declares_query(context, dataset, connection, key):
 def step_dataset_holds_only(context, dataset, order):
     held = context.postgres_project.order_ids_stored(dataset)
     assert held == [order], "the dataset %s holds the orders %r" % (dataset, held)
+
+
+# -- writing by key, deletes, slices, appends ----------------------------------------------
+
+
+@given('the route "{route:DbText}" writes the dataset "{dataset:DbText}" into the shop\'s table "{table:DbText}" by '
+       '"{key:DbText}", which holds order {order:d} with the total {total:d}')  # fmt: skip
+def step_route_writes_by_key(context, route, dataset, table, key, order, total):
+    _is((route, dataset, _table(table), key), (pg.ORDER_COPY, pg.ORDERS, db.ORDER_COPY, db.ORDER_KEY), "route")
+    project = context.postgres_project
+    project.shop.make()
+    project.shop.copy_holds(Order(order, total=total))
+    project.send_to_copy()
+
+
+@when('a delivery of "{route:DbText}" sends order {first:d}, and order {second:d} with the total {total:d}')
+def step_delivery_sends_two(context, route, first, second, total):
+    project = context.postgres_project
+    _is(route, project.route, "route")
+    project.shop.holds_orders(Order(first), Order(second, total=total, updated_at=db.changed_at("09:05")))
+    project.run()
+
+
+@then('the shop\'s table "{table:DbText}" holds order {first:d}, and one row for order {second:d}, its total {total:d}')
+def step_copy_holds_changed(context, table, first, second, total):
+    shop = context.postgres_project.shop
+    _ok(shop.holds_only(_table(table), [first, second]))
+    _ok(shop.holds_total(table, second, total))
+
+
+@given('the route "{route:DbText}" writes into the shop\'s table "{table:DbText}", which holds the orders {first:d} and '
+       "{second:d}, its deletes set to {deletes:DbDeletes}")  # fmt: skip
+def step_route_with_deletes(context, route, table, first, second, deletes):
+    _is((route, _table(table)), (pg.ORDER_COPY, db.ORDER_COPY), "route")
+    project = context.postgres_project
+    project.shop.make()
+    project.shop.holds_orders(Order(first), Order(second))
+    project.declare_orders(cursor=None, delete_cap=pg.WHOLE_DELETE_CAP)
+    chosen, column = deletes
+    project.send_to_copy(deletes=chosen, soft_column=column)
+    project.run()
+    _ok(project.shop.holds_only(table, [first, second]))
+
+
+@when('order {order:d} is deleted from the dataset "{dataset:DbText}", and the route delivers it')
+def step_order_deleted(context, order, dataset):
+    _is(dataset, pg.ORDERS, "dataset")
+    project = context.postgres_project
+    project.shop.delete_order(order)
+    project.run()
+
+
+@then('the shop\'s table "{table:DbText}" holds order {order:d} only')
+def step_table_holds_only(context, table, order):
+    _ok(context.postgres_project.shop.holds_only(_table(table), [order]))
+
+
+@then('the shop\'s table "{table:DbText}" still holds the orders {first:d} and {second:d}')
+def step_table_still_holds(context, table, first, second):
+    _ok(context.postgres_project.shop.holds_only(_table(table), [first, second]))
+
+
+@then('the shop\'s table "{table:DbText}" holds order {order:d} with the time of the delivery in "{column:DbText}"')
+def step_table_marks_delete(context, table, order, column):
+    project = context.postgres_project
+    started, ended = project.delivered_between()
+    margin = db.CLOCK_MARGIN
+    _ok(project.shop.marked_between(_table(table), order, column, started - margin, ended + margin))
+
+
+@given('the dataset "{dataset:DbText}" is sliced by store, and the shop\'s table "{table:DbText}" holds the orders '
+       '{first:d} and {second:d} of the store "{store:DbText}" and order {other:d} of the store "{other_store:DbText}"')  # fmt: skip
+def step_sliced_by_store(context, dataset, table, first, second, store, other, other_store):
+    _is((dataset, _table(table)), (pg.ORDERS, db.ORDER_COPY), "dataset and table")
+    project = context.postgres_project
+    project.shop.make()
+    project.shop.copy_holds(Order(first, store=store), Order(second, store=store), Order(other, store=other_store))
+    project.shop.holds_orders(Order(other, store=other_store))  # the other store's order, as its slice reads it
+    project.declare_orders_by_store((store, other_store))
+
+
+@when('the route "{route:DbText}", which replaces slices, delivers the slice "{store:DbText}" with the orders {first:d} '
+      "and {second:d}")  # fmt: skip
+def step_replaces_slice(context, route, store, first, second):
+    _is(route, pg.ORDER_COPY, "route")
+    project = context.postgres_project
+    project.shop.holds_orders(Order(first, store=store), Order(second, store=store))
+    project.send_to_copy(pg.REPLACE_SLICE)
+    project.run()
+
+
+@then('the shop\'s table "{table:DbText}" holds the orders {first:d} and {second:d} of the store "{store:DbText}", and '
+      'order {other:d} of the store "{other_store:DbText}"')  # fmt: skip
+def step_table_holds_slices(context, table, first, second, store, other, other_store):
+    shop = context.postgres_project.shop
+    _ok(shop.holds_only(_table(table), [first, second, other]))
+    stores = {order: shop.store_of(table, order) for order in (first, second, other)}
+    wanted = {first: store, second: store, other: other_store}
+    assert stores == wanted, "the shop's %s holds the orders of the stores %r, not %r" % (table, stores, wanted)
+
+
+@given('the route "{route:DbText}" appends the dataset "{dataset:DbText}" to the shop\'s table "{table:DbText}", which '
+       "holds order {order:d} with the total {total:d}")  # fmt: skip
+def step_route_appends(context, route, dataset, table, order, total):
+    _is((route, dataset, _table(table)), (pg.ORDER_LOG, pg.ORDERS, db.ORDER_LOG), "route")
+    project = context.postgres_project
+    project.shop.make()
+    project.shop.log_holds(Order(order, total=total))
+    project.send_to_log()
+
+
+@when('a delivery of "{route:DbText}" sends order {order:d} with the total {total:d}')
+def step_delivery_sends_one(context, route, order, total):
+    project = context.postgres_project
+    _is(route, project.route, "route")
+    project.shop.holds_orders(Order(order, total=total, updated_at=db.changed_at("09:05")))
+    project.run()
+
+
+@then('the shop\'s table "{table:DbText}" holds two rows for order {order:d}, with the totals {first:d} and {second:d}')
+def step_table_holds_two_rows(context, table, order, first, second):
+    _ok(context.postgres_project.shop.holds_totals(_table(table), order, [first, second]))
