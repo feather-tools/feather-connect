@@ -101,8 +101,11 @@ paging, which skips or repeats rows as the table changes.
 
 The connection's `Settings`: `host`, `port` (5432), `database`, `user`, `password` (a `Secret`),
 `tls_mode` (`disable`, `require`, `verify-full`; `verify-full` when unset) and `change_table`
-(`public.fcon_change`). `verify-full` passes `sslrootcert=system`, so the database's certificate
-is checked against the machine's trusted authorities and the host's name. Each read or block
+(`public.fcon_change`). `verify-full` passes `sslrootcert` the file of the machine's trusted
+authorities (`SSL_CERT_FILE`, else Python's OpenSSL's, else the system's bundle; none fails before
+connecting), so the database's certificate is checked against them and the host's name:
+`sslrootcert=system` would ask the OpenSSL bundled with psycopg's binary, which looks in a folder
+no machine has. Every session runs in UTC (`-c TimeZone=UTC`). Each read or block
 opens its own connection (10 s to connect, `application_name` `fcon`) and closes it. Rejected: a
 pool kept by the package (hosts are short-lived; a pool outlives nothing). A database whose
 certificate comes from a private authority uses `require` until a setting for its certificate is
