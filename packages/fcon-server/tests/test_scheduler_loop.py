@@ -306,6 +306,7 @@ def test_each_sweeper_job_runs_whatever_the_tick_and_the_other_jobs_did(
             "close_ended_day_runs",
             "add_missing_seal_tasks",
             "remove_incomplete_uploads",
+            "finish_answered_installs",
         )
     ]
 
