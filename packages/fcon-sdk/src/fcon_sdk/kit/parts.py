@@ -115,7 +115,7 @@ def check_function(code: str, where: str, given: object) -> None:
 
 
 def _check_part(kind: str, part: Stream | Operation, base: type) -> None:
-    """Refuses a stream or operation whose name, class, key or shape cannot be used; `base` is the class it needs."""
+    """Refuses a stream or operation whose name, class, key, general part or shape cannot be used; `base` is the class it needs."""
     check_name(kind, part.name)
     where = f"{kind} {part.name}"
     made_by = cast(object, part.made_by)  # the code that made it is not type-checked
