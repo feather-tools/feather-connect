@@ -25,18 +25,21 @@ PRODUCT = "Feather Connect"
 OVERVIEW_PATH = "/"
 RUNS_PATH = "/runs"
 CONNECTIONS_PATH = "/connections"
-# The sidebar's items, in order, each with its group, its address (none for an item not built yet)
-# and the action its page needs: an item shows only to a person who may do it, as the server's own
-# check decides (menu-by-role, design decision 1). A planned item names the nearest existing
+# The sidebar's items, in order, each with its group, its address, the action its page needs, and,
+# for an item not built yet, when it is expected (its milestone, or "later" when none is set) in
+# place of an address. An item shows only to a person who may do its action, as the server's own
+# check decides (menu-by-role, design decision 1); a planned item names the nearest existing
 # action. The groups come in the order of their first item.
 MENU = (
-    ("Monitor", "Overview", OVERVIEW_PATH, Action.SEE_OVERVIEW),
-    ("Monitor", "Runs", RUNS_PATH, Action.SEE_RUNS),
-    ("Monitor", "Deliveries", "", Action.SEE_RUNS),
-    ("Approvals", "Holds", "", Action.DECIDE_HOLDS),
-    ("Configure", "Connections", CONNECTIONS_PATH, Action.SEE_CONNECTIONS),
-    ("Build", "Flows", "", Action.RECORD_CATALOG),
-    ("Admin", "Users", "", Action.MANAGE_USERS),
+    ("Monitor", "Overview", OVERVIEW_PATH, Action.SEE_OVERVIEW, ""),
+    ("Monitor", "Runs", RUNS_PATH, Action.SEE_RUNS, ""),
+    ("Monitor", "Deliveries", "", Action.SEE_RUNS, "M1.1"),
+    ("Approvals", "Holds", "", Action.DECIDE_HOLDS, "M1"),
+    ("Configure", "Connections", CONNECTIONS_PATH, Action.SEE_CONNECTIONS, ""),
+    ("Build", "Flows", "", Action.RECORD_CATALOG, "M1.1"),
+    ("Build", "Datasets", "", Action.RECORD_CATALOG, "M1.1"),
+    ("Admin", "Users", "", Action.MANAGE_USERS, "later"),
+    ("Admin", "Tokens", "", Action.MANAGE_TOKENS, "later"),
 )
 STYLESHEET_PATH = "/static/fcon.css"
 SIGN_OUT_PATH = "/sign-out"
@@ -68,11 +71,12 @@ class Link:
 
 @dataclass(frozen=True)
 class MenuItem:
-    """An item of the sidebar, its address (empty for an item not built yet), and whether it is the page shown."""
+    """An item of the sidebar, its address, and whether it is the page shown; for one not built yet, when it is expected."""
 
     text: str
     href: str
     is_current: bool
+    planned: str = ""
 
 
 @dataclass(frozen=True)
@@ -144,7 +148,11 @@ def shell(  # noqa: PLR0913  # the page's place: who, where in the menu, its hea
     fields: Fields = (),
 ) -> Shell:
     """The shell of a page at `path` (with `fields` as its query), under the menu item whose address is `current`."""
-    shown = [(group, MenuItem(text, href, href == current)) for group, text, href, action in MENU if who.may(action)]
+    shown = [
+        (group, MenuItem(text, href, href == current, planned))
+        for group, text, href, action, planned in MENU
+        if who.may(action)
+    ]
     headings = dict.fromkeys(group for group, _ in shown)  # each group once, in the order of its first item
     return Shell(
         title=page_title(heading),
