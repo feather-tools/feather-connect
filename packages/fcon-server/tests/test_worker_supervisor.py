@@ -26,6 +26,7 @@ from fcon_server.engine.runs import NewRun, add_run, start_run
 from fcon_server.engine.tasks import NewTask, add_task
 from fcon_server.events.inbox import Event, pushed_dataset, store_events
 from fcon_server.registry.installing import InstallAsked, finish_install, install
+from fcon_server.registry.switching import list_packages, switch
 from fcon_server.store.clock import SystemClock
 from fcon_server.store.context import Context, bound
 from fcon_server.store.errors import StoreError
@@ -42,7 +43,7 @@ pytestmark = [pytest.mark.database, pytest.mark.usefixtures("empty_queue")]
 
 ORDERS_1 = HostedCode(Hosted("orders", "1.0"), Path("src"), "orders")  # its code never runs: no task is queued
 CACHE = Path(tempfile.mkdtemp(prefix="fcon-test-environments-"))  # never the user's own cache, which a worker cleans
-QUICK = WorkerSettings(beat_every_s=0.05, cache=CACHE)
+QUICK = WorkerSettings(beat_every_s=0.05, refresh_every_s=0.05, cache=CACHE)
 WITHIN_S = 10
 
 
@@ -682,3 +683,22 @@ def test_a_starting_worker_removes_an_environment_installed_nowhere(store: Store
 
     with worker_running(store, tenant, settings=replace(QUICK, cache=cache)):
         assert wait_for(lambda: not (cache / ("e" * 64)).exists())
+
+
+# Hosting installed versions and switching (package-switch, design decisions 2 and 3).
+
+
+def test_a_worker_starts_a_switchs_target_takes_it_live_and_reports_it_hosted(
+    store: Store, tenant: Context, tmp_path: Path
+):
+    version_id = a_stored_version(store, tenant, tmp_path)
+    operator = Caller(replace(tenant, actor="user:7"), Role.OPERATOR)
+    install(store, operator, InstallAsked("shop-flows", "1.3"))
+
+    with worker_running(store, tenant, settings=replace(QUICK, cache=tmp_path / "cache")):
+        assert wait_for(lambda: [each.state for each in requests_of(store, tenant, version_id)] == ["answered"])
+        assert finish_install(store, tenant, requests_of(store, tenant, version_id)[0].id)
+        switch(store, operator, "shop-flows", "1.3")
+
+        assert wait_for(lambda: list_packages(store, operator)[0].live == "1.3")
+        assert wait_for(lambda: [each.hosts for each in listed(store, tenant)] == [(Hosted("shop-flows", "1.3"),)])
