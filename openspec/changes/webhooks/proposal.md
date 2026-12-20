@@ -32,8 +32,8 @@ record whose event was lost is caught.
   existing breaks).
 - **The scheduled full comparison of a pushed dataset**: when its source has `list_all()` and its
   flow a schedule, the scheduled run reads every record through `list_all()` as a complete read,
-  so records no longer listed become deletes, held above the delete cap like any complete read.
-- ADR 0042, proposed: webhooks verified on the server with the connection's secret.
+  so records no longer listed become deletes, as for any complete read (the mass-delete guard comes with #103).
+- ADR 0043, proposed: webhooks verified on the server with the connection's secret.
 
 ## Capabilities
 

@@ -107,8 +107,8 @@ value (needs the split field on the block; not asked for yet).
 
 A plan makes read tasks for a pushed dataset when its source implements `list_all` and its flow
 has a schedule, one per slice; the host calls `list_all()` and keeps the slice's own records, and
-the read counts as complete, so records no longer listed become deletes under the delete cap, as
-for `Full()`. Events keep coming meanwhile; the sealing lock orders the two. *Rejected:* a task
+the read counts as complete, so records no longer listed become deletes, as
+for `Full()` (no delete cap is applied yet: the mass-delete guard is #103). Events keep coming meanwhile; the sealing lock orders the two. *Rejected:* a task
 kind of its own (the engine keeps four, ADR 0038); one call of `list_all()` for every slice at
 once (the read and its seal are per slice).
 

@@ -1,4 +1,4 @@
-# 0042. Webhooks are verified on the server with their connection's secret, by HMAC-SHA256 over the exact body
+# 0043. Webhooks are verified on the server with their connection's secret, by HMAC-SHA256 over the exact body
 
 - Status: proposed
 - Date: 2026-12-20
