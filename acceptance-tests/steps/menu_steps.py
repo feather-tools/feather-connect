@@ -37,4 +37,10 @@ def step_menu_shows_planned(context, item, release):
     assert release in text.split(), "the menu shows %s without %s: %r" % (item, release, text)
 
 
+@then(r"choosing (?P<item>[a-z]+) leaves the user on the same page")
+def step_choosing_leaves_on_same_page(context, item):
+    before, after = context.sidebar.choose(item)
+    assert after == before, "choosing %s took the user from %s to %s" % (item, before, after)
+
+
 use_step_matcher("parse")  # back to the matcher every other steps file expects

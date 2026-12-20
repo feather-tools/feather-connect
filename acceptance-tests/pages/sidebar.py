@@ -3,8 +3,10 @@ names the specs use for the items, and the labels the page shows for them,
 live here; the steps only ask questions."""
 
 from playwright.sync_api import Page
+from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
 MENU = "Main"  # the sidebar's accessible name (its `aria-label`)
+NAVIGATION_WAIT_MS = 1500  # how long a click is given to start loading another page
 
 # What the specs call an item -> the label the menu shows for it.
 LABELS = {
@@ -44,13 +46,33 @@ class Sidebar:
         shown = self.shown()
         return [name for name in names if any(text.split()[:1] == [LABELS[name]] for text in shown)]
 
+    def _item(self, name):
+        """The menu's list item for the item the spec names (its text starts
+        with the label), or None when the menu does not show it."""
+        menu = self.page.get_by_role("navigation", name=MENU)
+        for item in menu.get_by_role("listitem").all():
+            if item.inner_text().split()[:1] == [LABELS[name]]:
+                return item
+        return None
+
     def planned(self, name):
         """(its text, marked not available?) of the item the spec names, or
         (None, False) when the menu does not show it. Not available is what a
         screen reader hears: an element in the item with aria-disabled="true"."""
-        menu = self.page.get_by_role("navigation", name=MENU)
-        for item in menu.get_by_role("listitem").all():
-            text = item.inner_text().strip()
-            if text.split()[:1] == [LABELS[name]]:
-                return text, item.locator('[aria-disabled="true"]').count() > 0
-        return None, False
+        item = self._item(name)
+        if item is None:
+            return None, False
+        return item.inner_text().strip(), item.locator('[aria-disabled="true"]').count() > 0
+
+    def choose(self, name):
+        """Click the item the spec names: (the page's address before, after).
+        The click itself must work; then another page has NAVIGATION_WAIT_MS to start loading."""
+        item = self._item(name)
+        assert item is not None, "the menu does not show %s; it shows %s" % (name, self.shown())
+        before = self.page.url
+        item.click()
+        try:
+            self.page.wait_for_url(lambda url: url != before, timeout=NAVIGATION_WAIT_MS)
+        except PlaywrightTimeout:
+            pass  # no other page was loaded: the address stays as it was
+        return before, self.page.url
