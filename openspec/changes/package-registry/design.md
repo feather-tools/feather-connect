@@ -98,7 +98,11 @@ definitions, not of the file).
 After the file is stored, the server asks each configured index's simple API (PEP 691 JSON,
 PEP 503 HTML otherwise) for each library of the lock, in order, takes the file whose name and
 SHA-256 are the lock's, downloads it with a size cap and a timeout, checks the hash and stores
-it. Any address written in the lock is ignored; the download address is the one the index gives
+it. Library names must be Python project names, and a page is asked only under the index's own
+address. The index's own host may be on a private network (a company's index, listed by an
+administrator); any other host an index sends the server to must be public, unless the server
+reaches the outside through a proxy, which then decides (review rounds 1 and 2). Any address
+written in the lock is ignored; the download address is the one the index gives
 for that file, so a file the index serves from its own file host is found (PyPI serves its
 files from another host). A library already kept by the tenant is not fetched again. A bundled
 file's libraries are taken from the file, behind the same checks. The command waits for the
