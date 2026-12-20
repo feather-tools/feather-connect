@@ -28,6 +28,15 @@ def test_a_required_setting_and_secret_without_default_are_needed():
     ]
 
 
+def test_a_secret_is_needed_whether_or_not_its_field_has_a_default():
+    """A secret's field defaults to the secret's name (`fcon_sdk.settings`); its value is the environment's."""
+    schema = {"properties": {"token": {"type": "string", "x-fcon-secret": "crm-token"}}, "required": []}
+
+    assert needed_values(
+        [("shop-flows.to-crm", {"destination": {"connection": "crm", "settings_schema": schema}})]
+    ) == [Needed("crm", "crm-token", is_secret=True)]
+
+
 def test_a_connector_without_a_connection_needs_nothing():
     assert needed_values([("shop-flows.orders", {"source": {"settings_schema": SCHEMA}})]) == []
 
