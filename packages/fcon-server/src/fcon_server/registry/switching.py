@@ -171,6 +171,19 @@ def _refused(reason: Reason, problem: str, fix: str) -> VersionActionRefusedErro
     return VersionActionRefusedError("switch", reason, problem, fix)
 
 
+def _refuse_unready(problems: list[_Problem]) -> None:
+    """Refuses a switch to a version failing any switch-on check, naming each one and its fix."""
+    if problems:
+        raise _refused(
+            "not-ready", "; ".join(each.problem for each in problems), " ".join(each.fix for each in problems)
+        )
+
+
+def _not_failed(package: str) -> VersionActionRefusedError:
+    """The refusal of restarting a switch that has not failed."""
+    return _refused("not-failed", f"the switch of {package} has not failed", "fcon packages shows each package.")
+
+
 def _locked_version(tx: Transaction, package: str, version: str) -> _Version:
     """The version asked for, locked; refuses one the registry does not hold published."""
     row = tx.fetch_one(_Version, _LOCKED_VERSION, {"package": package, "version": version})
@@ -391,12 +404,17 @@ def cancel_switch(store: Store, caller: Caller, package: str) -> PackageShown:
 
 
 def _restarted(tx: Transaction, package: str) -> PackageShown:
-    """Starts the package's failed switch again in `tx`, its version checked again."""
-    state = _locked_state_of(tx, package)
+    """Starts the package's failed switch again in `tx`, its version checked again.
+
+    The version is locked before the state row, in the order every switch and withdrawal locks them.
+    """
     shown = tx.fetch_one(PackageShown, _ONE, {"package": package})
-    if state.state != FAILED or shown is None or shown.target is None:
-        raise _refused("not-failed", f"the switch of {package} has not failed", "fcon packages shows each package.")
+    if shown is None or shown.state != FAILED or shown.target is None:
+        raise _not_failed(package)
     row = _locked_version(tx, package, shown.target)
+    state = _locked_state(tx, row.package_id)
+    if state.state != FAILED or state.target_version_id != row.id:
+        raise _not_failed(package)
     problems = _problems(tx, row, state)
     if problems:
         raise _refused(
