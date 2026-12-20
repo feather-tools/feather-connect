@@ -112,6 +112,16 @@ for `Full()` (no delete cap is applied yet: the mass-delete guard is #103). Even
 kind of its own (the engine keeps four, ADR 0038); one call of `list_all()` for every slice at
 once (the read and its seal are per slice).
 
+## The owner's answers (20-Dec-2026)
+
+The owner accepted the seven recommended answers posted on issue 58 (relayed by the manager
+session): (1) a dataset with no webhook secret takes no webhook; (2) one scheme, `hmac-sha256`,
+in `X-Fcon-Signature: sha256=<hex>`; (3) replays are made harmless by the inbox, with no timestamp
+window; (4) no rate limit per source in this build, R10.6 stays Partial; (5) the webhook secret is
+a secret of the dataset source's connection (ADR 0043, still proposed until accepted on its own);
+(6) `closed_through` closes the whole dataset, not one split value; (7) a request is at most
+1 MiB. The owner also agreed to an adversarial review of the receiver and the signature check.
+
 ## Threats (security-baseline)
 
 | Threat | Answer |
