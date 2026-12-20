@@ -1,0 +1,391 @@
+"""Switching a package to an installed version (package-switch, design decisions 1, 5 and 7; spec: package-switch).
+
+`switch` checks the version and writes the package's state row at the row version it read:
+switching to the version, which a worker then takes live (`going_live`); `cancel_switch` and
+`restart_switch` act on a switch in progress or failed; `list_packages` shows each package. The
+registry's rows are written as a publish and an install leave them (`install_kit`, `switch_kit`).
+"""
+
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass
+from uuid import UUID
+
+import psycopg
+import pytest
+from install_kit import a_version
+from switch_kit import definitions_of, installed, operator, state_of, switched_on
+
+from fcon_server.registry.install_refusals import VersionActionRefusedError
+from fcon_server.registry.removing import uninstall, withdraw
+from fcon_server.registry.switching import PackageShown, cancel_switch, list_packages, restart_switch, switch
+from fcon_server.store.context import Context
+from fcon_server.store.tables import CONNECTION_SECRET, OPERATOR_SETTING, PACKAGE_STATE
+from fcon_server.store.transaction import Store
+from fcon_server.users.rights import Caller, NotAllowedError, Role
+from fcon_server.worker.heartbeats import start_worker
+
+pytestmark = pytest.mark.database
+
+SECRET_SCHEMA = {"properties": {"api_key": {"x-fcon-secret": "api-key"}}, "required": ["api_key"]}
+
+
+def audited_switches(database_url: str, context: Context) -> list[tuple[object, ...]]:
+    with psycopg.connect(database_url) as connection:
+        return connection.execute(
+            "SELECT created_by, after ->> 'state', after ->> 'target_version_id' FROM fcon.audit"
+            " WHERE tenant_id = %s AND table_name = 'fcon.package_state' AND action = 'update' ORDER BY created_at, id",
+            [context.tenant_id],
+        ).fetchall()
+
+
+def refused(database_url: str, context: Context) -> list[object]:
+    with psycopg.connect(database_url) as connection:
+        rows = connection.execute(
+            "SELECT reason FROM fcon.audit WHERE tenant_id = %s AND action = 'refused'", [context.tenant_id]
+        ).fetchall()
+    return [row[0] for row in rows]
+
+
+# Asking for a switch.
+
+
+def test_a_switch_waits_for_a_worker_to_start_the_version(store: Store, tenant: Context, database_url: str):
+    installed(store, tenant, "1.2")
+    switched_on(store, tenant, "1.2")
+    target = installed(store, tenant, "1.3")
+
+    shown = switch(store, operator(tenant), "shop-flows", "1.3")
+
+    assert (shown.live, shown.target, shown.state, shown.waiting_for_worker) == ("1.2", "1.3", "switching", True)
+    state = state_of(store, tenant)
+    assert (state.state, state.target_version_id, state.failed_starts) == ("switching", target, 0)
+    assert state.started_at is not None
+    assert audited_switches(database_url, tenant)[-1] == ("user:7", "switching", str(target))
+
+
+def test_a_live_worker_means_no_wait_for_a_worker(store: Store, tenant: Context):
+    installed(store, tenant, "1.3")
+    start_worker(store, tenant, "1.0", ())
+
+    assert not switch(store, operator(tenant), "shop-flows", "1.3").waiting_for_worker
+
+
+def test_a_package_first_switch_has_no_version_on_before_it(store: Store, tenant: Context):
+    installed(store, tenant, "1.3")
+
+    shown = switch(store, operator(tenant), "shop-flows", "1.3")
+
+    assert (shown.live, shown.checksum, shown.target) == (None, None, "1.3")
+
+
+def test_a_new_switch_replaces_one_in_progress(store: Store, tenant: Context):
+    installed(store, tenant, "1.3")
+    later = installed(store, tenant, "1.4")
+    switch(store, operator(tenant), "shop-flows", "1.3")
+
+    switch(store, operator(tenant), "shop-flows", "1.4")
+
+    assert state_of(store, tenant).target_version_id == later
+
+
+def test_switching_to_the_version_on_says_so_and_cancels_a_switch_in_progress(store: Store, tenant: Context):
+    installed(store, tenant, "1.2")
+    switched_on(store, tenant, "1.2")
+    installed(store, tenant, "1.3")
+    switch(store, operator(tenant), "shop-flows", "1.3")
+
+    shown = switch(store, operator(tenant), "shop-flows", "1.2")
+
+    assert (shown.already, shown.live, shown.state, shown.target) == (True, "1.2", "none", None)
+
+
+def test_a_switch_is_logged(store: Store, tenant: Context, caplog: pytest.LogCaptureFixture):
+    installed(store, tenant, "1.3")
+
+    with caplog.at_level(logging.INFO, "fcon.registry"):
+        switch(store, operator(tenant), "shop-flows", "1.3")
+
+    assert any("switch of shop-flows from none to 1.3" in each.getMessage() for each in caplog.records)
+
+
+# The checks.
+
+
+def test_a_version_not_installed_is_refused(store: Store, tenant: Context, database_url: str):
+    a_version(store, tenant, "1.3")
+
+    with pytest.raises(VersionActionRefusedError, match="shop-flows 1.3 is not installed") as refusal:
+        switch(store, operator(tenant), "shop-flows", "1.3")
+
+    assert (refusal.value.reason, refusal.value.fix) == ("not-ready", "Install it first: fcon install shop-flows 1.3.")
+    assert refused(database_url, tenant) == ["switch refused: shop-flows 1.3 is not installed"]
+
+
+def test_a_version_not_published_is_not_found(store: Store, tenant: Context):
+    with pytest.raises(VersionActionRefusedError, match="shop-flows 1.3 is not published here") as refusal:
+        switch(store, operator(tenant), "shop-flows", "1.3")
+
+    assert refusal.value.reason == "not-found"
+
+
+def test_a_withdrawn_version_is_refused(store: Store, tenant: Context):
+    installed(store, tenant, "1.3")
+    withdraw(store, operator(tenant), "shop-flows", "1.3")
+
+    with pytest.raises(VersionActionRefusedError, match="shop-flows 1.3 is withdrawn"):
+        switch(store, operator(tenant), "shop-flows", "1.3")
+
+
+def test_going_back_to_a_version_that_never_served_is_refused(store: Store, tenant: Context):
+    installed(store, tenant, "1.1")
+    installed(store, tenant, "1.3")
+    switched_on(store, tenant, "1.3")
+
+    with pytest.raises(VersionActionRefusedError, match="shop-flows 1.1 is older than 1.3 and has never served here"):
+        switch(store, operator(tenant), "shop-flows", "1.1")
+
+
+def test_going_back_to_a_version_that_served_is_allowed(store: Store, tenant: Context):
+    installed(store, tenant, "1.2")
+    switched_on(store, tenant, "1.2")
+    installed(store, tenant, "1.3")
+    switched_on(store, tenant, "1.3")
+
+    assert switch(store, operator(tenant), "shop-flows", "1.2").target == "1.2"
+
+
+def test_a_secret_without_a_value_is_refused_naming_it(store: Store, tenant: Context):
+    datasets = [{"name": "shop-flows.orders", "source": {"connection": "shop-api", "settings_schema": SECRET_SCHEMA}}]
+    installed(store, tenant, "1.3", definitions_of("1.3", datasets=datasets))
+
+    with pytest.raises(VersionActionRefusedError, match="the connection shop-api has no value for its secret api-key"):
+        switch(store, operator(tenant), "shop-flows", "1.3")
+
+
+def test_a_secret_with_a_value_passes(store: Store, tenant: Context):
+    datasets = [{"name": "shop-flows.orders", "source": {"connection": "shop-api", "settings_schema": SECRET_SCHEMA}}]
+    installed(store, tenant, "1.3", definitions_of("1.3", datasets=datasets))
+    with store.transaction(tenant) as tx:
+        tx.insert(CONNECTION_SECRET, {"connection": "shop-api", "secret": "api-key", "sealed": b"x", "key_id": "k"})
+
+    assert switch(store, operator(tenant), "shop-flows", "1.3").target == "1.3"
+
+
+def test_every_failing_check_is_named(store: Store, tenant: Context):
+    installed(store, tenant, "1.1")
+    installed(store, tenant, "1.3")
+    switched_on(store, tenant, "1.3")
+    withdraw(store, operator(tenant), "shop-flows", "1.1")
+
+    with pytest.raises(VersionActionRefusedError) as refusal:
+        switch(store, operator(tenant), "shop-flows", "1.1")
+
+    assert refusal.value.problem == (
+        "shop-flows 1.1 is withdrawn; shop-flows 1.1 is older than 1.3 and has never served here"
+    )
+
+
+@dataclass(frozen=True)
+class _Id:
+    id: UUID
+
+
+STOCK = [{"name": "stock-flows.stock-feed", "dataset": "stock-flows.stock"}]
+WAITING = [
+    {
+        "name": "shop-flows.orders-sync",
+        "dataset": "shop-flows.orders",
+        "ready": {"datasets": [{"dataset": "stock-flows.stock", "route": None}], "period": "day"},
+    }
+]
+
+
+def switch_on_flow(store: Store, context: Context, flow: str) -> None:
+    """The operator's value `on` for the flow, written through the store as the settings service writes it."""
+    with store.transaction(context) as tx:
+        entry = tx.fetch_one(
+            _Id, "SELECT id FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND name = %(name)s", {"name": flow}
+        )
+        assert entry is not None
+        tx.insert(OPERATOR_SETTING, {"entry_id": entry.id, "setting": "on", "value": "on"})
+
+
+def test_a_switch_leaving_its_on_flow_waiting_for_an_off_flow_is_refused(store: Store, tenant: Context):
+    installed(store, tenant, "2.0", definitions_of("2.0", package="stock-flows", flows=STOCK), package="stock-flows")
+    switched_on(store, tenant, "2.0", package="stock-flows")
+    installed(store, tenant, "1.2", definitions_of("1.2", flows=WAITING))
+    switched_on(store, tenant, "1.2")
+    switch_on_flow(store, tenant, "shop-flows.orders-sync")
+    installed(store, tenant, "1.3", definitions_of("1.3", flows=WAITING))
+
+    with pytest.raises(
+        VersionActionRefusedError,
+        match="shop-flows.orders-sync waits for the data of stock-flows.stock-feed, which is off",
+    ):
+        switch(store, operator(tenant), "shop-flows", "1.3")
+
+
+def test_a_switch_dropping_a_flow_another_package_waits_for_is_refused(store: Store, tenant: Context):
+    installed(store, tenant, "2.0", definitions_of("2.0", package="stock-flows", flows=STOCK), package="stock-flows")
+    switched_on(store, tenant, "2.0", package="stock-flows")
+    switch_on_flow(store, tenant, "stock-flows.stock-feed")
+    installed(store, tenant, "1.3", definitions_of("1.3", flows=WAITING))
+    switched_on(store, tenant, "1.3")
+    switch_on_flow(store, tenant, "shop-flows.orders-sync")
+    installed(store, tenant, "2.1", definitions_of("2.1", package="stock-flows", flows=[]), package="stock-flows")
+
+    with pytest.raises(VersionActionRefusedError) as refusal:
+        switch(store, operator(tenant), "stock-flows", "2.1")
+
+    assert refusal.value.problem == (
+        "shop-flows.orders-sync waits for the data of stock-flows.stock-feed, which the new version no longer has"
+    )
+
+
+# Cancelling and restarting.
+
+
+def test_cancelling_ends_the_switch_and_keeps_the_version_on(store: Store, tenant: Context, database_url: str):
+    installed(store, tenant, "1.2")
+    switched_on(store, tenant, "1.2")
+    installed(store, tenant, "1.3")
+    switch(store, operator(tenant), "shop-flows", "1.3")
+
+    shown = cancel_switch(store, operator(tenant), "shop-flows")
+
+    assert (shown.live, shown.state, shown.target) == ("1.2", "none", None)
+    assert audited_switches(database_url, tenant)[-1] == ("user:7", "none", None)
+
+
+def test_cancelling_with_no_switch_in_progress_is_refused(store: Store, tenant: Context):
+    installed(store, tenant, "1.3")
+
+    with pytest.raises(VersionActionRefusedError, match="shop-flows has no switch in progress"):
+        cancel_switch(store, operator(tenant), "shop-flows")
+
+
+def failed(store: Store, context: Context, error: str = "no free host slot") -> None:
+    """The package's switch marked failed after ten starts, as workers mark it."""
+    state = state_of(store, context)
+    with store.transaction(context) as tx:
+        values = {"state": "failed", "failed_starts": 10, "last_error": error}
+        tx.update(PACKAGE_STATE, {"id": state.id}, values, state.row_version)
+
+
+def test_a_failed_switch_is_listed_with_its_last_error(store: Store, tenant: Context):
+    installed(store, tenant, "1.2")
+    switched_on(store, tenant, "1.2")
+    installed(store, tenant, "1.3")
+    switch(store, operator(tenant), "shop-flows", "1.3")
+    failed(store, tenant)
+
+    [shown] = list_packages(store, Caller(tenant, Role.VIEWER))
+
+    assert shown == PackageShown(
+        "shop-flows", "1.2", shown.checksum, "1.3", "failed", 10, "no free host slot", live_withdrawn=False
+    )
+
+
+def test_restarting_a_failed_switch_starts_its_count_again(store: Store, tenant: Context):
+    installed(store, tenant, "1.3")
+    switch(store, operator(tenant), "shop-flows", "1.3")
+    failed(store, tenant)
+
+    shown = restart_switch(store, operator(tenant), "shop-flows")
+
+    assert (shown.state, shown.failed_starts, shown.last_error) == ("switching", 0, None)
+
+
+def test_restarting_a_switch_that_has_not_failed_is_refused(store: Store, tenant: Context):
+    installed(store, tenant, "1.3")
+    switch(store, operator(tenant), "shop-flows", "1.3")
+
+    with pytest.raises(VersionActionRefusedError, match="the switch of shop-flows has not failed"):
+        restart_switch(store, operator(tenant), "shop-flows")
+
+
+def test_restarting_checks_the_version_again(store: Store, tenant: Context):
+    installed(store, tenant, "1.3")
+    switch(store, operator(tenant), "shop-flows", "1.3")
+    failed(store, tenant)
+    withdraw(store, operator(tenant), "shop-flows", "1.3")  # cancels the switch: nothing left to restart
+
+    with pytest.raises(VersionActionRefusedError, match="has not failed"):
+        restart_switch(store, operator(tenant), "shop-flows")
+
+
+# Withdrawing and uninstalling.
+
+
+def test_withdrawing_the_target_cancels_the_switch(store: Store, tenant: Context):
+    installed(store, tenant, "1.3")
+    switch(store, operator(tenant), "shop-flows", "1.3")
+
+    withdraw(store, operator(tenant), "shop-flows", "1.3")
+
+    assert (state_of(store, tenant).state, state_of(store, tenant).target_version_id) == ("none", None)
+
+
+def test_uninstalling_the_target_cancels_the_switch(store: Store, tenant: Context):
+    installed(store, tenant, "1.3")
+    switch(store, operator(tenant), "shop-flows", "1.3")
+
+    uninstall(store, operator(tenant), "shop-flows", "1.3")
+
+    assert state_of(store, tenant).state == "none"
+
+
+def test_uninstalling_the_version_on_is_refused(store: Store, tenant: Context):
+    installed(store, tenant, "1.3")
+    switched_on(store, tenant, "1.3")
+
+    with pytest.raises(VersionActionRefusedError, match="shop-flows 1.3 is switched on") as refusal:
+        uninstall(store, operator(tenant), "shop-flows", "1.3")
+
+    assert refusal.value.reason == "switched-on"
+
+
+def test_withdrawing_the_version_on_keeps_it_on_and_flags_it(store: Store, tenant: Context):
+    installed(store, tenant, "1.3")
+    switched_on(store, tenant, "1.3")
+
+    removed = withdraw(store, operator(tenant), "shop-flows", "1.3")
+
+    assert removed.switched_on
+    [shown] = list_packages(store, Caller(tenant, Role.VIEWER))
+    assert (shown.live, shown.live_withdrawn) == ("1.3", True)
+
+
+# Who may, and the listing.
+
+
+def test_a_viewer_may_not_switch(store: Store, tenant: Context):
+    with pytest.raises(NotAllowedError):
+        switch(store, Caller(tenant, Role.VIEWER), "shop-flows", "1.3")
+
+
+def test_a_viewer_may_not_cancel_or_restart(store: Store, tenant: Context):
+    with pytest.raises(NotAllowedError):
+        cancel_switch(store, Caller(tenant, Role.VIEWER), "shop-flows")
+    with pytest.raises(NotAllowedError):
+        restart_switch(store, Caller(tenant, Role.VIEWER), "shop-flows")
+
+
+def test_the_listing_shows_every_package_by_name(store: Store, tenant: Context):
+    installed(store, tenant, "1.3")
+    installed(store, tenant, "2.0", package="stock-flows")
+    switched_on(store, tenant, "2.0", package="stock-flows")
+
+    listed = list_packages(store, Caller(tenant, Role.VIEWER))
+
+    assert [(each.package, each.live, each.state) for each in listed] == [
+        ("shop-flows", None, "none"),
+        ("stock-flows", "2.0", "none"),
+    ]
+
+
+def test_another_tenants_packages_are_not_listed(store: Store, tenant: Context, new_tenant: Callable[[], Context]):
+    installed(store, tenant, "1.3")
+
+    assert list_packages(store, Caller(new_tenant(), Role.VIEWER)) == []
