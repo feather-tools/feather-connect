@@ -97,7 +97,7 @@ def claim_install(store: Store, context: Context) -> ClaimedInstall | None:
     return claimed[0] if claimed else None
 
 
-def _version_files(store: Store, context: Context, version_id: UUID) -> VersionFiles:
+def version_files(store: Store, context: Context, version_id: UUID) -> VersionFiles:
     """The version's package file and the library wheels it links, as its environment is built from them."""
     with store.transaction(context) as tx:
         version = tx.fetch_one(_Version, _VERSION, {"id": version_id})
@@ -121,7 +121,7 @@ def _outcome(
     """What the install comes to on this worker: the load check's output, a crash to try again, or a refusal."""
     if claimed.tries > MOST_TRIES:
         return _crashed_too_often("stopped with its worker")
-    files = _version_files(store, context, claimed.version_id)
+    files = version_files(store, context, claimed.version_id)
     try:
         site = build_environment(installer.cache, files, PostgresStorage(store, context), installer.machine)
         loaded = installer.load(site, files.package.replace("-", "_"), files.package, files.version)
