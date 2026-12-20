@@ -1,7 +1,7 @@
 ## 1. First-time setup — `acceptance-tests/` exists; only what this change adds
 
-- [ ] 1.1 The shop's database for the scenarios (a page object): a database of its own in the Postgres 18 container, its orders table, a read user and a write user, the record of changes created or not, and questions about what its tables hold (pages/shop_database.py)
-- [ ] 1.2 A scenario project that installs `fcon-connector-postgres` into the flow package "shop-flows" (as pages/connector_project.py installs the till package), binds its streams and operations through the connection "shop-db", records it, sets both sides, reads, delivers and reverses (pages/postgres_project.py)
+- [x] 1.1 The shop's database for the scenarios (a page object): a database of its own in the Postgres 18 container, its orders table, a read user and a write user, the record of changes created or not, and questions about what its tables hold (pages/shop_database.py)
+- [x] 1.2 A scenario project that installs `fcon-connector-postgres` into the flow package "shop-flows" (as pages/connector_project.py installs the till package), binds its streams and operations through the connection "shop-db", records it, sets both sides, reads, delivers and reverses (pages/postgres_project.py)
 - [x] 1.3 The till package of the connector-packages scenarios gains the general stream "report" and the general operation "sheet" (pages/connector_packages.py)
 
 ## 2. Step definitions — one task per group of pending steps; each = fails for the right reason → implement → passes → commit

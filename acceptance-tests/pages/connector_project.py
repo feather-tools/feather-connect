@@ -480,7 +480,11 @@ class ConnectorProject:
         if not result.ended_well():
             raise AssertionError("%s was not recorded: %r" % (package_version, result))
         self.recorded.append(version)
-        self.world.screen.note("%s recorded, with the till connector package %s" % (package_version, self.till_version))
+        self.world.screen.note("%s recorded, %s" % (package_version, self._installed_note()))
+
+    def _installed_note(self):
+        """What the screen notes was installed when a version is recorded."""
+        return "with the till connector package %s" % self.till_version
 
     # -- what the recorded catalog holds ------------------------------------------------
 
