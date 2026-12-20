@@ -86,11 +86,15 @@ class TableWriter(Destination):
         """What the block does before its rows: nothing for an upsert."""
 
     def _row(self, writing: Writing, change: Change) -> Outcome:
-        """Writes one change in a savepoint; a row Postgres refuses for its data is refused with Postgres's message."""
+        """Writes one change in a savepoint; a row Postgres refuses for its data is refused with Postgres's message.
+
+        Its data is refused when it breaks a constraint, Postgres cannot read a value, or a value's
+        type is one its column cannot take (a boolean for a number).
+        """
         try:
             with writing.connection.transaction():
                 return self._change(writing, change)
-        except (psycopg.IntegrityError, psycopg.DataError) as err:
+        except (psycopg.IntegrityError, psycopg.DataError, psycopg.errors.DatatypeMismatch) as err:
             return Outcome("refused", reason=message(err))
 
     def _delete(self, writing: Writing, change: Change) -> Outcome:
