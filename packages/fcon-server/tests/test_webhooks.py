@@ -348,3 +348,13 @@ def test_a_body_that_is_not_json_is_logged_as_such(
         hooks.post(f"/hooks/{webhook.dataset}", content=body, headers=signed(body))
 
     assert refusals(caplog)[0].endswith("its body is not an event object or a list of them")
+
+
+def test_a_signed_request_naming_another_sites_origin_is_taken(hooks: TestClient, webhook: PushedCatalog):
+    body = json.dumps(EVENT).encode()
+
+    answer = hooks.post(
+        f"/hooks/{webhook.dataset}", content=body, headers=signed(body) | {"Origin": "https://shop.example.test"}
+    )
+
+    assert answer.status_code == 202
