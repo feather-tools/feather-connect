@@ -110,7 +110,7 @@ def events_in(body: bytes) -> list[Event]:
     except ValueError:  # UnicodeDecodeError and json's JSONDecodeError are both ValueErrors
         raise BodyNotJsonError("the body is not JSON") from None
     if isinstance(found, dict):
-        found = [found]
+        found = [cast(object, found)]
     if not isinstance(found, list):
         raise BodyNotJsonError("the body is neither an event object nor a list of them")
     events: list[Event] = []
