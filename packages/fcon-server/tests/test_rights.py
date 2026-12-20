@@ -168,6 +168,11 @@ def test_installing_withdrawing_and_uninstalling_need_an_operator(action: Action
     assert RIGHTS[action] is Role.OPERATOR
 
 
+def test_switching_needs_an_operator_and_seeing_packages_a_viewer():
+    """package-switch, design decision 7: switch, cancel and restart, an operator or above; the listing, a viewer."""
+    assert (RIGHTS[Action.SWITCH_VERSIONS], RIGHTS[Action.SEE_PACKAGES]) == (Role.OPERATOR, Role.VIEWER)
+
+
 def test_a_viewers_refusal_to_install_says_it_needs_an_operator():
     assert NotAllowedError(Action.INSTALL_VERSIONS).needs == "only an operator or above may install package versions"
 
