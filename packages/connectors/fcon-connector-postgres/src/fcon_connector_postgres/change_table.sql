@@ -2,12 +2,12 @@
 --
 -- Every block the write side writes records here, in the same transaction, each change and the
 -- row as it was before, so a delivery can be reversed for 30 days; rows older than that are
--- removed as writes go on. Create it once, as a user that may create tables, in the schema the
--- connection's change_table names (public.fcon_change unless set): the table is made in the first
--- schema of the search_path. Then let the write side's user write it:
+-- removed as writes go on. Create it once, as a user that may create tables, as the connection's
+-- change_table names it (public.fcon_change unless set: change the name below to match when it is
+-- set). Then let the write side's user write it:
 --
---     GRANT SELECT, INSERT, UPDATE, DELETE ON fcon_change TO <the write side's user>;
-CREATE TABLE fcon_change (
+--     GRANT SELECT, INSERT, UPDATE, DELETE ON public.fcon_change TO <the write side's user>;
+CREATE TABLE public.fcon_change (
     -- the change's idempotency key; <block key>:removed:<row key> for a slice's removed row; the block key for the
     -- block itself, which says the block was written
     change_ref text PRIMARY KEY,
@@ -22,5 +22,5 @@ CREATE TABLE fcon_change (
     written_at timestamptz NOT NULL,
     reversed_at timestamptz
 );
-CREATE INDEX fcon_change_delivery ON fcon_change (delivery_id, block_no);
-CREATE INDEX fcon_change_written ON fcon_change (written_at);
+CREATE INDEX fcon_change_delivery ON public.fcon_change (delivery_id, block_no);
+CREATE INDEX fcon_change_written ON public.fcon_change (written_at);

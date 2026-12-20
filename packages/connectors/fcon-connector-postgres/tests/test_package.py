@@ -103,3 +103,12 @@ def test_the_readmes_sql_is_the_change_table_the_package_ships():
     shipped = (root / "src" / "fcon_connector_postgres" / "change_table.sql").read_text(encoding="utf-8")
 
     assert [line for line in _statements(shown) if not line.startswith("GRANT")] == _statements(shipped)
+
+
+def test_the_shipped_sql_creates_the_record_of_changes_a_side_names_unless_set():
+    shipped = (Path(__file__).parent.parent / "src" / "fcon_connector_postgres" / "change_table.sql").read_text()
+    side = PostgresSettings.resolve(
+        environment={"host": "db.example.test", "database": "shop", "user": "writer"}, secrets={"password": "p"}
+    ).values
+
+    assert f"CREATE TABLE {side.change_table} (" in _statements(shipped)

@@ -79,8 +79,9 @@ class Shop:
             return cursor.execute(cast(LiteralString, query)).fetchall()
 
     def create_change_table(self) -> None:
-        """Creates the record of changes in the test's schema from the SQL the package ships."""
-        self.execute((files("fcon_connector_postgres") / "change_table.sql").read_text())
+        """Creates the record of changes in the test's schema from the SQL the package ships, renamed as an operator would."""
+        shipped = (files("fcon_connector_postgres") / "change_table.sql").read_text()
+        self.execute(shipped.replace("public.fcon_change", self.table("fcon_change")))
 
     def settings(self, **given: str) -> PostgresSettings:
         """A side's settings for the shop's database as its owner, TLS off, the record of changes in the test's schema."""

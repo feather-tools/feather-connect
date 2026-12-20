@@ -97,13 +97,13 @@ reversed, and an append sent again append nothing twice. Changes older than 30 d
 as writes go on. Each change takes about 360 bytes with its indexes, plus the row as it was, as
 JSON.
 
-Create it once, as a user that may create tables, in the schema `change_table` names
-(`public.fcon_change` unless set: the table is made in the first schema of the search path), and
-let the write side's user write it. The SQL ships with the package as
+Create it once, as a user that may create tables, as `change_table` names it
+(`public.fcon_change` unless set: when it is set, change the name in the SQL to match), and let the
+write side's user write it. The SQL ships with the package as
 `fcon_connector_postgres/change_table.sql`:
 
 ```sql
-CREATE TABLE fcon_change (
+CREATE TABLE public.fcon_change (
     change_ref text PRIMARY KEY,
     change_no bigint GENERATED ALWAYS AS IDENTITY,
     delivery_id text NOT NULL,
@@ -116,10 +116,10 @@ CREATE TABLE fcon_change (
     written_at timestamptz NOT NULL,
     reversed_at timestamptz
 );
-CREATE INDEX fcon_change_delivery ON fcon_change (delivery_id, block_no);
-CREATE INDEX fcon_change_written ON fcon_change (written_at);
+CREATE INDEX fcon_change_delivery ON public.fcon_change (delivery_id, block_no);
+CREATE INDEX fcon_change_written ON public.fcon_change (written_at);
 
-GRANT SELECT, INSERT, UPDATE, DELETE ON fcon_change TO <the write side's user>;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.fcon_change TO <the write side's user>;
 ```
 
 A delivery without it fails before writing anything, saying the record of changes is missing,
