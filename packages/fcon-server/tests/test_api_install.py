@@ -116,6 +116,25 @@ def test_an_install_of_another_form_is_refused(api: TestClient, make_token: Make
 
 
 @pytest.mark.database
+@pytest.mark.parametrize("path", ["shop%00flows/install", "shop-flows/1.3%0A/withdraw", "shop-flows/1.3%0A/uninstall"])
+def test_an_address_with_a_control_character_is_refused(api: TestClient, make_token: MakeToken, path: str):
+    answer = api.post(f"/api/v1/packages/{path}", json={"reason": "x"}, headers=as_(make_token(Role.OPERATOR)))
+
+    assert (answer.status_code, answer.json()["error"]["code"]) == (422, "bad-request")
+
+
+@pytest.mark.database
+def test_an_empty_version_asks_for_the_newest(api: TestClient, make_token: MakeToken, tmp_path: Path):
+    package = published(api, make_token, tmp_path)
+
+    answer = api.post(
+        f"/api/v1/packages/{package}/install", json={"version": ""}, headers=as_(make_token(Role.OPERATOR))
+    )
+
+    assert answer.json()["chosen"] is True
+
+
+@pytest.mark.database
 def test_a_version_not_published_here_is_answered_404(api: TestClient, make_token: MakeToken):
     answer = api.post(
         "/api/v1/packages/shop-none/install", json={"version": "1.3"}, headers=as_(make_token(Role.OPERATOR))
