@@ -160,11 +160,15 @@ def is_read_through(waited: Waited, seen: Seen, period: Period, now: datetime, q
     By change stamp: the dataset's last read started at or after the period's end plus its look
     back, and it has a slice of the value; read from a table of slices, every slice of the value
     was (#37 review C10). Whole: every slice of the value overlapping the period was read starting
-    at or after its end, and there is one. Fed by events: see `_pushed_through`. However it is
-    read, a dataset whose source closed through the period's end or later is read through it.
+    at or after its end, and there is one. Fed by events: see `_pushed_through`. A dataset whose
+    source closed through the period's end or later is read through it; one fed by events still
+    waits while an event of the period is waiting, being fetched or set aside.
     """
+    closed = _closed_through(seen, period)
     match waited.change:
-        case _ if _closed_through(seen, period):
+        case "events" if closed:  # the source's word waives the wait and the quiet time, not the events kept
+            through = seen.events.open == 0
+        case _ if closed:
             through = True
         case "cursor" if waited.read_per_slice:
             through = _every_slice_read_after(seen, period.ends_at + waited.look_back)

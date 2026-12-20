@@ -176,6 +176,18 @@ def test_a_dataset_whose_source_closed_through_the_periods_end_is_read_through(w
     assert is_read_through(waited, seen, DAY, DURING)
 
 
+def test_pushed_data_closed_through_the_periods_end_waits_while_an_event_of_it_is_open():
+    seen = Seen(events=events(open=1), closed_through=DAY.ends_at)
+
+    assert not is_read_through(PUSHED, seen, DAY, NOW)
+
+
+def test_pushed_data_closed_through_the_periods_end_needs_no_quiet_time():
+    seen = Seen(events=events(last_stored_at=NOW), closed_through=DAY.ends_at)
+
+    assert is_read_through(PUSHED, seen, DAY, NOW, quiet=timedelta(hours=1))
+
+
 def test_a_dataset_whose_source_closed_through_noon_is_not_read_through_the_day():
     seen = Seen(slices=(day_slice(DURING),), closed_through=DAY.starts_at + timedelta(hours=12))
 
