@@ -12,7 +12,7 @@
 - [x] 2.4 postgres-connector: a table read by its changes; order 1003, committed late, read inside the look-back
 - [x] 2.5 postgres-connector: a table read whole; the rows a query gives
 - [x] 2.6 postgres-connector: rows written by key
-- [ ] 2.7 postgres-connector: deletes removed, kept or marked, as the flow chose
+- [x] 2.7 postgres-connector: deletes removed, kept or marked, as the flow chose
 - [x] 2.8 postgres-connector: a slice replaced; rows appended
 - [x] 2.9 postgres-connector: a delivery reversed; one 31 days old refused
 - [x] 2.10 postgres-connector: a missing record of changes stops a delivery and is named by the test; every operation checked without writing
