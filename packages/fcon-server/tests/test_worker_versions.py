@@ -227,3 +227,36 @@ def test_a_versions_hosted_names_its_package_and_number():
 
     assert version.hosted == Hosted("shop-flows", "1.3")
     assert version.module == "shop_flows"
+
+
+def test_a_switch_that_cant_be_taken_live_is_a_failed_start(registry: Registry):
+    registry.versions = [a_version("1.3", is_target=True)]
+    pool = HostPool({}, size=1)
+
+    def refused(_version: HostableVersion) -> bool:
+        raise StoreError("a name the catalog holds already")
+
+    source = replace(registry.source(), take_live=refused)
+    RegistryHosting(source, TENANT, pool, {}, load=lambda _s, _m, _p, _v: b"", clock=Clock()).refresh()
+
+    assert registry.failed == [("1.3", "the switch could not be taken live: a name the catalog holds already")]
+    assert dict(pool.code_of) == {}
+    pool.stop_all()
+
+
+def test_a_failed_start_that_cant_be_counted_is_logged_and_the_rest_hosted(
+    registry: Registry, caplog: pytest.LogCaptureFixture
+):
+    registry.versions = [a_version("1.2"), a_version("1.3", is_target=True)]
+    registry.refusal = None
+    pool = HostPool({}, size=1)
+
+    def down(_version: HostableVersion, _error: str) -> int | None:
+        raise StoreError("the database went away")
+
+    source = replace(registry.source(), count_failed=down)
+    RegistryHosting(source, TENANT, pool, {}, load=lambda _s, _m, _p, _v: Crashed("killed"), clock=Clock()).refresh()
+
+    assert Hosted("shop-flows", "1.2") in pool.code_of
+    assert "can't host shop-flows 1.3 now: the database went away" in caplog.text
+    pool.stop_all()
