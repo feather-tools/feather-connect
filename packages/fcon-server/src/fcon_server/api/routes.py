@@ -195,8 +195,18 @@ def _add_publishing(routes: APIRouter, environment: Environment) -> None:
         return await _publish(request, caller, environment, (package, version))
 
 
+def _check_address(package: str, version: str = "") -> None:
+    """Refuses (422) a package or version in the address longer than a version's number may be, or with a control character."""
+    if not _is_plain_text(package, LONGEST_VERSION) or not _is_plain_text(version, LONGEST_VERSION):
+        raise bad_request(
+            f"the package or version is not a name: at most {LONGEST_VERSION} characters, no control character",
+            "Give the package and version as fcon publish showed them.",
+        )
+
+
 def _install_asked(package: str, body: dict[str, object]) -> InstallAsked:
-    """The install the body asks for: a `version` (a text) or none, and `trial` (true or false); 422 otherwise."""
+    """The install the body asks for: a `version` (a text; none or "" for the newest) and `trial`; 422 otherwise."""
+    _check_address(package)
     version, trial = body.get("version"), body.get("trial", False)
     if version is not None and not _is_plain_text(version, LONGEST_VERSION):
         raise bad_request(
@@ -205,7 +215,8 @@ def _install_asked(package: str, body: dict[str, object]) -> InstallAsked:
         )
     if not isinstance(trial, bool):
         raise bad_request("trial is not true or false", "Send trial as true to let a trial version be chosen.")
-    return InstallAsked(package, version if isinstance(version, str) else None, trial)
+    named = version if isinstance(version, str) and version else None
+    return InstallAsked(package, named, trial)
 
 
 def _add_installing(routes: APIRouter, environment: Environment) -> None:
@@ -233,6 +244,7 @@ def _add_installing(routes: APIRouter, environment: Environment) -> None:
         body: Body,
     ) -> Removed:
         """Withdraws the version, with the body's reason, which a protected environment needs."""
+        _check_address(package, version)
         with_reason = _with_reason(caller, body)
         require_a_reason(_store(request), with_reason, environment, (PUBLISHED_VERSION, f"{package}/{version}"))
         return withdraw(_store(request), with_reason, package, version)
@@ -247,6 +259,7 @@ def _add_installing(routes: APIRouter, environment: Environment) -> None:
         body: Body,
     ) -> Removed:
         """Uninstalls the version, with the body's reason, which a protected environment needs."""
+        _check_address(package, version)
         with_reason = _with_reason(caller, body)
         require_a_reason(_store(request), with_reason, environment, (PUBLISHED_VERSION, f"{package}/{version}"))
         return uninstall(_store(request), with_reason, package, version)
