@@ -39,6 +39,7 @@ from fcon_server.registry.indexes import Fetching, index_opener
 from fcon_server.registry.limits import note_attempt
 from fcon_server.registry.publishing import KeptLibrary, Published, Registry, Upload, open_package_file, publish
 from fcon_server.registry.refusals import PublishRefusedError
+from fcon_server.registry.storage import empty_file
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store
 from fcon_server.users.rights import Caller, NotAllowedError, Role
@@ -209,6 +210,23 @@ def test_a_version_and_its_library_are_kept(
     )
     assert versions(database_url, tenant) == [("1.3", file.checksum, "published")]
     assert libraries(database_url, tenant) == [("tidy-dates", "2.1")]
+
+
+@pytest.mark.database
+def test_a_library_whose_bytes_were_removed_is_fetched_again(
+    registry: Registry, tenant: Context, team_index: Index, tmp_path: Path
+):
+    """package-install, design decision 7: a withdrawn version's unused library loses its bytes, not its row."""
+    only_index(registry.store, tenant, team_index.url)
+    team_index.offer(TIDY_DATES)
+    publish(registry, operator(tenant), upload_of(a_package_file(tmp_path / "1.3", libraries=[TIDY_DATES])))
+    with registry.store.transaction(tenant) as tx:
+        empty_file(tx, TIDY_DATES.wheel.sha256)
+    later = a_package_file(tmp_path / "1.4", version="1.4", libraries=[TIDY_DATES])
+
+    published = publish(registry, operator(tenant), upload_of(later, "1.4"))
+
+    assert [each.source for each in published.libraries] == ["fetched"]
 
 
 @pytest.mark.database
