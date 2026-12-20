@@ -115,11 +115,14 @@ like `fcon users` and `fcon tokens`, as an administrator (round 1's roles table)
 is audited. An index's password is sealed with the secrets key, as connection secrets are (ADR
 0036), and is never shown again. Defaults: PyPI, a 500 MB file, a 10 GB registry, 20 publishes an
 hour a token. The quota is checked by adding up the tenant's stored files under a lock on the
-tenant's registry row; the rate by counting the versions the token published in the last hour.
+tenant's registry row, adding up every chunk kept, complete or not, and checked against a
+publish's declared length before a byte is read; the rate by counting the token's publish
+attempts in the last hour, refused and cut-off ones included (`publish_attempt`, a row per
+attempt), so broken-off uploads can't fill the disk (review round 1).
 
 Rejected: `FCON_*` environment variables (a change would need a restart and would go unaudited,
 against round 1's audit of the index list); counters on the token's and tenant's rows (round 2
-allows them, but a count of what is stored is always right and needs no reset).
+allows them, but a count of what is stored and of attempts is always right and needs no reset).
 
 ### 7. The publish token is a token with a scope
 
