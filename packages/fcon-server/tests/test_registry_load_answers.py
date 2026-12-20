@@ -75,7 +75,7 @@ def test_an_answer_for_another_version_is_refused():
 
 
 def test_a_name_outside_the_package_is_refused():
-    assert 'is not a name of shop-flows' in refused(answer(flows=[{"name": "other-flows.orders"}])).problem
+    assert "is not a name of shop-flows" in refused(answer(flows=[{"name": "other-flows.orders"}])).problem
 
 
 def test_a_flow_its_code_switches_on_is_refused():
@@ -94,4 +94,7 @@ def test_a_flow_its_code_leaves_off_is_read():
 
 
 def test_a_wrong_code_value_is_refused():
-    assert "shop-flows.orders-sync" in refused(answer(flows=[{"name": "shop-flows.orders-sync", "settings": {"tries": "x"}}])).problem
+    assert (
+        "shop-flows.orders-sync"
+        in refused(answer(flows=[{"name": "shop-flows.orders-sync", "settings": {"tries": "x"}}])).problem
+    )
