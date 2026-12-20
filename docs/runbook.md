@@ -270,7 +270,11 @@ learns nothing; the reason is only in the server's log.
   (`fcon connections set-secret <connection> <secret>`), the same value the sender signs with;
   check the sender signs the exact body with HMAC-SHA256 into `X-Fcon-Signature: sha256=<hex>`.
   A secret that clashes with a connector's secret of the same name is never given to that
-  connector's tasks: rename one of them in the code.
+  connector's tasks: rename one of them in the code. Two datasets on one connection can't share
+  a webhook secret: recording the catalog refuses it (`shared-webhook-secret`).
+- **Rotate the secret** (set a new value at the sender and with `set-secret`) when a webhook moves
+  to another dataset, or takes a secret a connector's tasks were once given: deliveries signed with
+  the old value would otherwise still be taken.
 - **When to escalate:** refusals for a bad signature while the sender and the hub hold the same
   secret: send the log lines (never the secret) to the developers.
 
