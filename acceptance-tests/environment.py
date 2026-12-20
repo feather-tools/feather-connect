@@ -29,6 +29,7 @@ from pages.form_expired_page import FormExpiredPage
 from pages.monitor import Monitor
 from pages.not_found_page import NotFoundPage
 from pages.overview_page import OverviewPage
+from pages.package_installing import PackageInstalling
 from pages.package_publishing import PackagePublishing
 from pages.own_product import OwnProduct
 from pages.postgres_project import PostgresProject
@@ -135,6 +136,8 @@ def before_scenario(context, scenario):
     context.server_commands = ServerCommands(context.world, context.catalog, context.project_commands, context.user_commands)
     context.package_publishing = PackagePublishing(context.world, context.project_commands, context.server_commands,
                                                    context.audit_log, context.server_log)  # fmt: skip
+    context.package_installing = PackageInstalling(context.world, context.package_publishing, context.workers,
+                                                   context.audit_log)  # fmt: skip
     context.scheduling = Scheduling(context.world, context.catalog, context.workers, context.server_commands)
     context.store_table = StoreTable(context.world, context.catalog, context.workers, context.scheduling)
     # The deliveries project, which the events-and-readiness scenarios extend (pages/events_project.py).
@@ -192,6 +195,9 @@ def after_scenario(context, scenario):
     workers = getattr(context, "workers", None)
     if workers is not None:
         workers.close()  # the scenario's workers, stopped, and its package folders
+    package_installing = getattr(context, "package_installing", None)
+    if package_installing is not None:
+        package_installing.close()  # the workers' cache of environments, once they have stopped
     server_commands = getattr(context, "server_commands", None)
     if server_commands is not None:
         server_commands.close()  # the scenario's listener and scratch folder
