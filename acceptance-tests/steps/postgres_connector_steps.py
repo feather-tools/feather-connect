@@ -418,3 +418,50 @@ def step_change_table_empty(context):
 def step_operation_line_missing(context, operation):
     commands = context.connections
     _ok(commands.line_says(commands.operation_part(operation), cc.FAILED, "%s: %s" % pg.MISSING))
+
+
+# -- TLS, and a right the read side lacks --------------------------------------------------
+
+
+@given('the shop\'s database offers no TLS, and the TLS mode of both sides of "{connection:DbText}" is '
+       "{mode:DbTlsMode}")  # fmt: skip
+def step_tls_mode(context, connection, mode):
+    _is(connection, pg.CONNECTION, "connection")
+    project = context.postgres_project
+    project.shop.make()
+    project.tls_mode = mode
+    project.declare_orders()
+    project.read_into_memory()
+    project.ensure_recorded()
+
+
+@then("the line for the read side says {signed_in:DbSideOutcome}")
+def step_read_side_line(context, signed_in):
+    commands = context.connections
+    part = commands.side_part("read")
+    if signed_in:
+        _ok(commands.line_outcome(part, cc.LINE_OK))
+    else:
+        _ok(commands.line_failed_saying(part, pg.OFFERS_NO_TLS))
+
+
+@given('the read side\'s user of "{connection:DbText}" may not read the shop\'s table "{table:DbText}"')
+def step_read_user_may_not_read(context, connection, table):
+    _is(connection, pg.CONNECTION, "connection")
+    project = context.postgres_project
+    project.shop.make()
+    project.shop.holds_orders(Order(1001))
+    project.shop.forbid_reading(_table(table))
+    project.declare_orders()
+    project.read_into_memory()
+
+
+@when('the flow reads the dataset "{dataset:DbText}"')
+def step_flow_reads(context, dataset):
+    _is(dataset, context.postgres_project.latest_dataset, "dataset")
+    context.postgres_project.run_failing()
+
+
+@then('the read fails, saying the read side may not read the table "{table:DbText}"')
+def step_read_fails(context, table):
+    _ok(context.postgres_project.read_failed_saying(pg.MAY_NOT_READ % table))
