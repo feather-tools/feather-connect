@@ -421,3 +421,10 @@ def test_a_version_recorded_already_is_recorded_already_though_its_secret_is_ano
     record(store, developer(tenant), pushed_by_webhook("refund-flows"))  # and another package takes it
 
     assert record(store, developer(tenant), pushed_by_webhook("shop-flows")).already
+
+
+def test_two_datasets_of_one_version_sharing_a_webhook_secret_are_refused(store: Store, tenant: Context):
+    with pytest.raises(SharedWebhookSecretError) as refused:
+        record(store, developer(tenant), pushed_by_webhook("shop-flows", datasets=("orders", "refunds")))
+
+    assert "shop-flows.orders of shop-flows" in str(refused.value)

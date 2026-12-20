@@ -189,13 +189,19 @@ def _webhook_of(definition: Definition) -> tuple[str, str] | None:
 
 
 def _refuse_shared_webhooks(tx: Transaction, definitions: PackageDefinitions) -> None:
-    """Refuses a webhook secret another package's dataset in the code names on the same connection.
+    """Refuses a webhook secret another dataset of the version, or of another package in the code, names on the same connection.
 
+    The version's own are checked too, as a definitions file need not come from today's SDK.
     Raises `SharedWebhookSecretError`. Holds the tenant's webhook lock till the transaction ends.
     """
     webhooks = [(each.name, found) for each in definitions.definitions if (found := _webhook_of(each))]
     if not webhooks:
         return
+    first: dict[tuple[str, str], str] = {}
+    for name, place in webhooks:
+        if place in first:
+            raise SharedWebhookSecretError(name, place[1], place[0], first[place], definitions.package)
+        first[place] = name
     tx.execute(_WEBHOOK_LOCK, {"lock_class": WEBHOOK_LOCK_CLASS})
     for name, (connection, secret) in webhooks:
         params = {"package": definitions.package, "connection": connection, "secret": secret}
