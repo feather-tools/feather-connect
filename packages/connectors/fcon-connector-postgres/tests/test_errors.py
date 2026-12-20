@@ -110,3 +110,11 @@ def test_a_refused_row_names_its_constraint_without_the_detail_line(shop: Shop):
         connection.execute(sql.SQL("INSERT INTO {} VALUES (1002, -5)").format(identifier(shop.table("orders"))))
 
     assert message(refused.value) == 'new row for relation "orders" violates check constraint "total_is_positive"'
+
+
+@pytest.mark.database
+def test_a_data_error_masks_a_value_holding_a_double_quote_whole(shop: Shop):
+    with psycopg.connect(shop.url) as connection, pytest.raises(psycopg.DataError) as refused:
+        connection.execute("""SELECT 'ab"secret-part'::int""")
+
+    assert message(refused.value) == 'invalid input syntax for type integer: "…"'

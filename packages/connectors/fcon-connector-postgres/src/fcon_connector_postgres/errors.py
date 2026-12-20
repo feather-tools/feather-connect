@@ -29,7 +29,9 @@ type Side = Literal["read", "write"]
 PASSING = frozenset({"40001", "40P01", "57P01", "57P02", "57P03", "57014", "55P03", "53300"})
 NOT_ALLOWED = "42501"  # insufficient privilege
 NO_UNIQUE_INDEX = "42P10"  # no unique or exclusion constraint matching the ON CONFLICT specification
-QUOTED = re.compile(r'"[^"]*"')  # a double-quoted part of Postgres's message: a value, in a data error
+# The double-quoted part of Postgres's message, from its first quote to its last: a data error's
+# value, whose own quotes Postgres does not escape, so it is masked whole.
+QUOTED = re.compile(r'".*"')
 # What libpq says when a sign-in itself is refused, as opposed to a server it could not reach.
 _REFUSED_SIGN_IN = ("authentication failed", "does not exist", "no pg_hba.conf entry", "SSL error")
 

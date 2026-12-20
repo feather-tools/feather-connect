@@ -6,6 +6,7 @@ Postgres container offers no TLS, so it stands for "a database without TLS".
 
 import logging
 import ssl
+import sys
 from pathlib import Path
 
 import pytest
@@ -28,6 +29,7 @@ def _side(tls_mode: str) -> PostgresSettings:
     return resolved
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows keeps its authorities in a store, not a file")
 def test_verify_full_checks_the_certificate_against_a_file_of_the_machines_authorities():
     options = connection_options(_side("verify-full"))
 
@@ -39,7 +41,6 @@ def test_verify_full_checks_the_certificate_against_a_file_of_the_machines_autho
         "sslmode": "verify-full",
         "connect_timeout": 10,
         "application_name": "fcon",
-        "options": "-c TimeZone=UTC",
     }
     assert Path(str(options["sslrootcert"])).is_file()
 
@@ -64,7 +65,7 @@ def test_a_machine_without_trusted_authorities_fails_before_connecting(monkeypat
 
     assert failed.value.reason == (
         "no trusted certificate authorities on this machine: install the system's CA certificates, "
-        "or set tls_mode to require"
+        "or set SSL_CERT_FILE to a file of them, or set tls_mode to require"
     )
 
 

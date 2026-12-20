@@ -77,7 +77,8 @@ Each side, read and write, is set apart: `host`, `port` (5432), `database`, `use
 `password`, `tls_mode` and `change_table`. `tls_mode` is `verify-full` unless set: the
 database's certificate is checked against the machine's trusted authorities (the file
 `SSL_CERT_FILE` names, else the system's: the `ca-certificates` package on Debian) and the
-host's name.
+host's name. Windows keeps its authorities in a store, not a file: there, set `SSL_CERT_FILE` to
+a file of them. Every call runs in UTC, whatever the server's or the user's time zone.
 `require` uses TLS without that check; `disable` uses none. Testing the connection signs each
 side in and has each operation write a row to the record of changes and roll it back.
 
