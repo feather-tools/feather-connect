@@ -2,8 +2,8 @@
 
 The task names its partition: a slice of a dataset, the whole dataset being its one partition.
 From it come the dataset's definition at the task's package version and the slice's values. A
-`Full()` read is a complete read of the slice; any other a changes-only read from the slice's
-position. #53's session (`fcon_server.hosting.session.run_read`) hands the read to the host,
+`Full()` read is a complete read of the slice, and so is a pushed dataset's, which lists every
+record (`list_all`, webhooks decision 8); any other a changes-only read from the slice's position. #53's session (`fcon_server.hosting.session.run_read`) hands the read to the host,
 checks each block again and writes it fenced by the task's token, so a worker that lost its
 claim writes nothing; its transforms' lookups are pinned per read, under the task's id, which
 every attempt shares (route-transforms, decision 4). Here its ending becomes the engine's: done with the read's counts on the
@@ -79,9 +79,14 @@ def _dataset(partition: PartitionDefinition) -> Dataset:
     return dataset_of(partition.dataset_id, partition.definition, partition.package_version_id)
 
 
+def _lists_all(partition: PartitionDefinition) -> bool:
+    """Whether the read is a pushed dataset's scheduled comparison: its plan reads it only when its source lists all."""
+    return change_kind(partition.definition) == "events"
+
+
 def _is_complete(partition: PartitionDefinition) -> bool:
-    """Whether the dataset's change is found by reading it whole (`Full()`), so its read is complete."""
-    return change_kind(partition.definition) == "full"
+    """Whether the read is complete: the dataset's change is found by reading it whole (`Full()`), or it lists all."""
+    return change_kind(partition.definition) == "full" or _lists_all(partition)
 
 
 @dataclass(frozen=True)
@@ -118,6 +123,7 @@ def _request(code: HostedCode, partition: PartitionDefinition, complete: bool, v
         settings=values.settings,
         secrets=values.secrets,
         partition=Partition(partition.values) if partition.values else None,
+        list_all=_lists_all(partition),
     )
 
 

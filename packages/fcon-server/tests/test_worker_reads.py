@@ -121,6 +121,22 @@ def with_its_orders_note(change, ctx):
     # Each record gets its note, looked up in the package's dataset "notes".
     note = ctx.lookup("notes").get(change.key)
     return fc.SourceChange(change.key, {**change.record, "note": note["note"]})
+
+
+class Listing(MemorySource):
+    # Pushed records whose source can also list them all; it is never read.
+
+    def read(self, ctx, pos, partition=None):
+        raise AssertionError("a listing read never reads")
+
+    def list_all(self, ctx):
+        yield fc.Block(list(self.records.values()), last=True)
+
+
+listed = fc.Dataset(
+    "listed", source=Listing([{"id": 1}, {"id": 2}], key="id"), key="id", change=fc.Events(), partition=fc.ByKeyHash(1)
+)
+listed_flow = fc.Flow("listed-copy", listed, to=[MemoryDestination("listed-copy-destination")], schedule="0 2 * * *")
 """
 
 
@@ -142,9 +158,16 @@ def recorded(record_package: Callable[[str], HostedCode]) -> HostedCode:
 
 
 def claimed_read(
-    store: Store, tenant: Context, package: str, dataset: str = "orders", *, with_seal: bool = False
+    store: Store,
+    tenant: Context,
+    package: str,
+    dataset: str = "orders",
+    *,
+    with_seal: bool = False,
+    scheme: str = "",
+    values: dict[str, object] | None = None,
 ) -> ClaimedTask:
-    """A run of the dataset's flow with a read of the whole dataset on version 1.0, claimed.
+    """A run of the dataset's flow with a read of the whole dataset, or its slice of `values`, on version 1.0, claimed.
 
     `with_seal` adds the run's seal task too, so the run stays open once its read is done.
     """
@@ -152,7 +175,7 @@ def claimed_read(
         flow_id = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.{dataset}-copy"})
         dataset_id = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.{dataset}"})
         assert flow_id is not None and dataset_id is not None
-        partition = ensure_partition(tx, dataset_id.id, parse_scheme(""), {})
+        partition = ensure_partition(tx, dataset_id.id, parse_scheme(scheme), values or {})
         run_id = add_run(tx, NewRun(flow_id=flow_id.id, started_by="backfill"))
         assert run_id is not None
         start_run(tx, run_id)
@@ -207,6 +230,30 @@ def test_a_read_writes_the_hosts_blocks_and_ends_done_with_its_count(
         ended = tx.fetch_one(Ended, _ENDED, {"id": claimed.id})
     assert ended == Ended("done", 3)
     assert stored_ids(store, tenant, recorded.hosted.package) == [1, 2, 3]
+
+
+@dataclass(frozen=True)
+class VersionKind:
+    kind: str
+
+
+def test_a_read_of_a_pushed_dataset_lists_every_record_as_a_complete_read(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host
+):
+    package = recorded.hosted.package
+    claimed = claimed_read(store, tenant, package, "listed", scheme="bucket:1", values={"bucket": 0})
+
+    run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
+
+    with store.transaction(tenant) as tx:
+        ended = tx.fetch_one(Ended, _ENDED, {"id": claimed.id})
+        kinds = tx.fetch_all(
+            VersionKind,
+            "SELECT kind FROM fcon.version WHERE tenant_id = %(tenant_id)s AND read_id = %(id)s",
+            {"id": claimed.id},
+        )
+    assert (ended, kinds) == (Ended("done", 2), [VersionKind("complete")])
+    assert stored_ids(store, tenant, package, "listed") == [1, 2]
 
 
 @dataclass(frozen=True)
