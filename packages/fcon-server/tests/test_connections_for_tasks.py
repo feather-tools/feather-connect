@@ -225,9 +225,14 @@ def test_a_task_of_a_packages_stream_is_handed_its_read_side(store: Store, till:
 
 def orders_signed_with(secret: str) -> PackageDefinitions:
     """orders-flows 1.0: pushed orders on `ERP`, sent by a webhook signed with `secret`."""
-    source = {"class": "shop.Orders", "described": {}, "settings_schema": None, "connection": ERP}
+    source: dict[str, object] = {"class": "shop.Orders", "described": {}, "settings_schema": None, "connection": ERP}
     change = {"kind": "events", "secret": secret, "signature": "hmac-sha256"}
-    dataset = {"name": "orders-flows.orders", "key": ["order_id"], "source": source, "change": change}
+    dataset: dict[str, object] = {
+        "name": "orders-flows.orders",
+        "key": ["order_id"],
+        "source": source,
+        "change": change,
+    }
     return read_definitions(
         {"package": "orders-flows", "version": "1.0", "flows": [], "datasets": [dataset], "routes": []}
     )
