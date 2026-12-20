@@ -1,4 +1,4 @@
-"""The webhook receiver, `POST /hooks/<dataset>` (webhooks decisions 1, 2, 4 and 5; ADR 0042).
+"""The webhook receiver, `POST /hooks/<dataset>` (webhooks decisions 1, 2, 4 and 5; ADR 0043).
 
 A request is checked against its `X-Fcon-Signature`, an HMAC-SHA256 of its exact body under the
 dataset's webhook secret, before anything is read from it; every refusal before a good signature

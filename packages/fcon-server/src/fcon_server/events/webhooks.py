@@ -1,4 +1,4 @@
-"""Taking a webhook's request: checking its signature, then storing its events (webhooks decisions 2 to 5; ADR 0042).
+"""Taking a webhook's request: checking its signature, then storing its events (webhooks decisions 2 to 5; ADR 0043).
 
 `take_webhook` does it all in one short transaction, as `system:webhook` in the request's tenant:
 it reads the pushed dataset asked for, its signature scheme and its secret's name, opens the

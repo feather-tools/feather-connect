@@ -1,4 +1,4 @@
-"""The webhook receiver's route, `POST /hooks/<dataset's full name>` (webhooks decisions 1, 4 and 5; ADR 0042).
+"""The webhook receiver's route, `POST /hooks/<dataset's full name>` (webhooks decisions 1, 4 and 5; ADR 0043).
 
 The gate opens `PREFIX` as it opens `/api/`: no session, cookie or form token is read; the
 signature is the receiver's own check (`fcon_server.events.webhooks`). The body is read in chunks
