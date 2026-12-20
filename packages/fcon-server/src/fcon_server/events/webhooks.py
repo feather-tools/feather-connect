@@ -63,8 +63,8 @@ _SEALED = """
 def _webhook(tx: Transaction, name: str) -> tuple[PushedDataset, str, str, Check]:
     """The pushed dataset `name`, its connection, its secret's name and its scheme's check.
 
-    Raises `NotSignedError` when the catalog has no such dataset, it is not fed by events, or its
-    code names no webhook secret.
+    Raises `NotSignedError` when the catalog has no such dataset, it is not fed by events, the code
+    no longer declares it, or its code names no webhook secret.
     """
     try:
         dataset = pushed_dataset(tx, name)
@@ -72,6 +72,8 @@ def _webhook(tx: Transaction, name: str) -> tuple[PushedDataset, str, str, Check
         raise NotSignedError("the catalog has no such dataset") from None
     except NotPushedError:
         raise NotSignedError("the dataset is not fed by events") from None
+    if not dataset.is_in_code:
+        raise NotSignedError("the dataset is no longer in the code")
     check = SCHEMES.get(dataset.signature or "")
     if dataset.webhook_secret is None or dataset.connection is None or check is None:
         raise NotSignedError("its code names no webhook secret")

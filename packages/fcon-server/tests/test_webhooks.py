@@ -13,6 +13,7 @@ import logging
 from collections.abc import Iterator
 from dataclasses import dataclass
 
+import psycopg
 import pytest
 from connections_kit import KEY_TEXT, OTHER_KEY_TEXT, operator
 from fastapi.testclient import TestClient
@@ -217,6 +218,18 @@ def test_a_dataset_not_fed_by_events_is_refused_alike(
 
     assert answer.status_code == 401
     assert refusals(caplog)[0].endswith("the dataset is not fed by events")
+
+
+def test_a_dataset_taken_out_of_the_code_is_refused_alike(
+    hooks: TestClient, database_url: str, webhook: PushedCatalog, caplog: pytest.LogCaptureFixture
+):
+    with psycopg.connect(database_url) as connection:  # as recording a version without it retires it
+        connection.execute("UPDATE fcon.catalog_entry SET is_in_code = false WHERE id = %s", (webhook.dataset_id,))
+    with caplog.at_level(logging.INFO, logger="fcon.webhooks"):
+        answer = send(hooks, webhook.dataset, EVENT)
+
+    assert (answer.status_code, answer.json()) == (401, {"error": "not-signed"})
+    assert refusals(caplog)[0].endswith("the dataset is no longer in the code")
 
 
 def test_a_pushed_dataset_whose_code_names_no_webhook_secret_is_refused_alike(

@@ -80,6 +80,7 @@ class PushedDataset:
     webhook_secret: str | None = None
     signature: str | None = None
     connection: str | None = None
+    is_in_code: bool = True  # false once a package version without it was recorded: it takes no webhook
 
 
 @dataclass(frozen=True)
@@ -109,14 +110,15 @@ class EventRefusedError(ValueError):
 
 @dataclass(frozen=True)
 class _Definition:
-    """A dataset's id and its current definition in the catalog."""
+    """A dataset's id, its current definition in the catalog, and whether the code still declares it."""
 
     id: UUID
     definition: dict[str, Any]
+    is_in_code: bool
 
 
 _DATASET = """
-    SELECT e.id, d.definition FROM fcon.catalog_entry e
+    SELECT e.id, d.definition, e.is_in_code FROM fcon.catalog_entry e
     JOIN fcon.catalog_definition d
         ON d.tenant_id = e.tenant_id AND d.package_version_id = e.package_version_id AND d.entry_id = e.id
     WHERE e.tenant_id = %(tenant_id)s AND d.tenant_id = %(tenant_id)s AND e.kind = 'dataset' AND e.name = %(name)s
@@ -148,6 +150,7 @@ def pushed_dataset(tx: Transaction, name: str) -> PushedDataset:
         webhook_secret=webhook_secret(definition),
         signature=change.get("signature"),
         connection=connection_of(definition),
+        is_in_code=found.is_in_code,
     )
 
 
