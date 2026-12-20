@@ -188,10 +188,9 @@ class ShopWebhook:
 
     def nothing_kept_of_refused(self):
         """Why the inbox holds an event of a request the hub refused, if it does."""
-        kept = {event_id: self.event_commands.event_states(event_id)
-                for answer in self.answers if answer.status != TAKEN_STATUS
-                for event_id in answer.event_ids if event_id is not None}  # fmt: skip
-        kept = {event_id: states for event_id, states in kept.items() if states}
+        refused = {event_id for answer in self.answers if answer.status != TAKEN_STATUS
+                   for event_id in answer.event_ids if event_id is not None}  # fmt: skip
+        kept = self.event_commands.states_of(refused)
         return "the inbox kept events of a refused request: %r" % kept if kept else None
 
     # -- the server's log -----------------------------------------------------------------
