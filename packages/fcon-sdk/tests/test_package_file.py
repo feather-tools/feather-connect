@@ -152,6 +152,19 @@ def test_a_zip_bomb_is_read_no_further_than_the_cap(tmp_path: Path) -> None:
     assert refusal(path).problem == f"manifest.json is larger than {MOST_SMALL_FILE:,} bytes"
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("flag_bits", 0x1), ("compress_type", 99)],
+    ids=["said-to-be-encrypted", "an-unknown-compression"],
+)
+def test_a_manifest_zipfile_will_not_read_is_refused_as_damaged(tmp_path: Path, field: str, value: int) -> None:
+    with zipfile.ZipFile(by_hand(tmp_path, {MANIFEST: manifest_json()})) as archive:
+        setattr(archive.getinfo(MANIFEST), field, value)  # as a crafted central directory would say
+        with pytest.raises(PackageFileError) as raised:
+            read_manifest(archive)
+    assert (raised.value.check, raised.value.problem) == ("file", "the package file's manifest.json is damaged")
+
+
 def test_a_manifest_whose_declared_size_lies_is_refused(tmp_path: Path) -> None:
     with zipfile.ZipFile(by_hand(tmp_path, {MANIFEST: manifest_json()})) as archive:
         info = archive.getinfo(MANIFEST)
