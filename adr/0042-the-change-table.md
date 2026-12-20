@@ -1,6 +1,6 @@
 # 0042. A database connector keeps a record of its changes in the operator's database
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-20
 - Decision-makers: the project owner
 - Decided in: issue #121 (`openspec/changes/connector-postgres`)
