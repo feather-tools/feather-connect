@@ -7,14 +7,17 @@ table `order_copy` is keyed by `order_id`; `order_log` is appended to.
 from datetime import timedelta
 from decimal import Decimal
 
+import psycopg
 import pytest
+from psycopg import sql
 
+from fcon_connector_postgres import change_table
 from fcon_connector_postgres.writing import Appender, SliceReplacer, TableWriter
 from fcon_sdk.changes import Fail, Outcome, Outcomes
 from fcon_sdk.engine.clock import ControlledClock
 from fcon_sdk.values import Partition
 
-from .conftest import NOW, MakeContext, Shop, block, delete, upsert
+from .conftest import NOW, MakeContext, MakeRole, Shop, block, delete, upsert
 
 pytestmark = pytest.mark.database
 
@@ -148,6 +151,51 @@ def test_a_row_a_slice_removed_and_a_later_block_wrote_again_is_put_back(shop: S
         replacer.reverse(context(shop.settings()), each)
 
     assert _orders(shop) == [(1001, Decimal(10)), (1003, Decimal(30)), (2001, Decimal(40))]
+
+
+def test_a_block_is_pruned_whole_so_its_reverse_fails_rather_than_undoing_part_of_it(
+    shop: Shop, context: MakeContext, monkeypatch: pytest.MonkeyPatch
+):
+    _ready(shop, SLICED, "CREATE TABLE other (order_id int PRIMARY KEY)")
+    monkeypatch.setattr(change_table, "PRUNED_PER_BLOCK", 1)
+    clock = ControlledClock(NOW)
+    replacer = SliceReplacer("replace_slice", table=shop.table("order_copy"), key="order_id")
+    replaced = block(upsert({"order_id": 1001, "total": 11, "store": "north"}), kind="complete", partition=NORTH)
+    replacer.write(context(shop.settings(), clock), replaced)
+    clock.advance(timedelta(days=31))
+    later = TableWriter("upsert", table=shop.table("other"), key="order_id")
+    later.write(context(shop.settings(), clock), block(upsert({"order_id": 1}), delivery="delivery-2"))
+
+    with pytest.raises(Fail, match="the record of changes no longer holds delivery delivery-1"):
+        replacer.reverse(context(shop.settings(), clock), replaced)
+
+    assert _orders(shop) == [(1001, Decimal(11)), (2001, Decimal(40))]
+
+
+def test_a_prune_skips_a_block_another_transaction_holds_rather_than_waiting(
+    shop: Shop, context: MakeContext, login_role: MakeRole
+):
+    _ready(shop, "CREATE TABLE other (order_id int PRIMARY KEY)")
+    user, password = login_role()
+    shop.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON order_copy, other, fcon_change TO {user}")
+    shop.execute(f"ALTER ROLE {user} SET lock_timeout = '5s'")  # a prune that waited would fail, not hang
+    clock = ControlledClock(NOW)
+    _writer(shop).write(context(shop.settings(), clock), CHANGED)
+    clock.advance(timedelta(days=31))
+    later = TableWriter("upsert", table=shop.table("other"), key="order_id")
+
+    with psycopg.connect(shop.url) as reversing:  # holds delivery-1's block, as a reverse does
+        held = sql.SQL("SELECT 1 FROM {} WHERE delivery_id = 'delivery-1' AND op = 'written' FOR SHARE")
+        reversing.execute(held.format(sql.Identifier(shop.schema, "fcon_change")))
+        later.write(
+            context(shop.settings(user=user, password=password), clock),
+            block(upsert({"order_id": 1}), delivery="delivery-2"),
+        )
+
+    assert [row["delivery_id"] for row in shop.rows("SELECT DISTINCT delivery_id FROM fcon_change ORDER BY 1")] == [
+        "delivery-1",
+        "delivery-2",
+    ]
 
 
 ORDER_LOG = "CREATE TABLE order_log (order_id int, total numeric)"

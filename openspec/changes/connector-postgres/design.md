@@ -116,7 +116,9 @@ later issues). `reverse(block)` takes the block's changes' rows from the change 
 transaction puts each row back as it was before (or removes it, when it was added) and marks the
 change table's rows as reversed, so a reverse sent again does nothing twice. A block of a
 delivery the change table no longer holds fails, "the record of changes no longer holds delivery
-…", changing nothing. Each block's write removes up to 1,000 rows older than 30 days.
+…", changing nothing. Each block's write removes up to two blocks older than 30 days, each whole
+with its `written` row, so a reverse finds a block whole or not at all; a block another
+transaction holds is skipped (`FOR UPDATE SKIP LOCKED`), and a reverse holds its own.
 
 ### 8. Tests
 

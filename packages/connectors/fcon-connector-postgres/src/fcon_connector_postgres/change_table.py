@@ -4,11 +4,11 @@ Each change a block writes is recorded in the same transaction as the rows, by i
 (`change_ref`): the table, the row's key, what was done and the row as it was before. A slice's
 rows removed by a delivery's first block are recorded as `<block key>:removed:<row key>`, and
 each block itself by its block key (`written`), so a reverse knows whether the block's record is
-still kept. A
-reverse undoes a block's changes, the last written first, and marks them reversed, so a reverse
-sent again does nothing twice; rows older than `KEPT_FOR` are removed as writes go on, at most
-`PRUNED_PER_BLOCK` a block. The operator creates the table from `change_table.sql`. Called by the
-writers (`fcon_connector_postgres.writing`) on their connection; never connects itself.
+still kept. A reverse undoes a block's changes, the last written first, and marks them reversed,
+so a reverse sent again does nothing twice. Blocks older than `KEPT_FOR` are removed whole as
+writes go on, at most `PRUNED_PER_BLOCK` a block, so a reverse finds a block whole or not at all.
+The operator creates the table from `change_table.sql`. Called by the writers
+(`fcon_connector_postgres.writing`) on their connection; never connects itself.
 """
 
 from collections.abc import Mapping
@@ -28,7 +28,9 @@ type Op = Literal["written", "added", "changed", "deleted", "marked", "appended"
 type Row = Mapping[str, object]  # a table's row, as `to_jsonb` gives it
 
 KEPT_FOR = timedelta(days=30)  # how long a delivery can be reversed (ADR 0042)
-PRUNED_PER_BLOCK = 1_000  # the most rows past KEPT_FOR a block's write removes (design 7)
+# The most blocks past KEPT_FOR a block's write removes, each whole: more than the one it adds, so
+# the record keeps up, and each no bigger than one transaction already wrote (design 7).
+PRUNED_PER_BLOCK = 2
 MISSING = (
     "the record of changes {table} is missing: create it with the SQL in the package's README "
     "(fcon_connector_postgres/change_table.sql)"
@@ -71,9 +73,15 @@ def require(connection: Connection, settings: PostgresSettings) -> None:
 
 
 def prune(writing: Writing) -> None:
-    """Removes up to `PRUNED_PER_BLOCK` changes written more than `KEPT_FOR` before the delivery."""
+    """Removes up to `PRUNED_PER_BLOCK` blocks written more than `KEPT_FOR` before the delivery, the oldest first, each whole.
+
+    A block goes with its `written` record, so a reverse finds it whole or not at all. A block
+    another transaction holds (a reverse, or another write's prune) is skipped, never waited on.
+    """
     statement = sql.SQL(
-        "DELETE FROM {table} WHERE change_ref IN (SELECT change_ref FROM {table} WHERE written_at < %s LIMIT %s)"
+        "WITH pruned AS (SELECT delivery_id, block_no FROM {table} WHERE op = 'written' AND written_at < %s"
+        " ORDER BY written_at LIMIT %s FOR UPDATE SKIP LOCKED)"
+        " DELETE FROM {table} AS c USING pruned WHERE (c.delivery_id, c.block_no) = (pruned.delivery_id, pruned.block_no)"
     ).format(table=writing.change_table)
     writing.connection.execute(statement, (writing.now - KEPT_FOR, PRUNED_PER_BLOCK))
 
@@ -142,12 +150,18 @@ def reverse(writing: Writing) -> None:
     longer holds the block: it was removed past `KEPT_FOR`.
     """
     block = writing.block
-    if block.changes and not holds(writing.connection, writing.settings, block.block_key):
+    if not _hold(writing) and block.changes:
         raise Fail(f"the record of changes no longer holds delivery {block.delivery_id}")
     marked = sql.SQL("UPDATE {} SET reversed_at = %s WHERE change_ref = %s").format(writing.change_table)
     for undo in _to_undo(writing):
         _undo(writing.connection, undo)
         writing.connection.execute(marked, (writing.now, undo.change_ref))
+
+
+def _hold(writing: Writing) -> bool:
+    """Whether the record of changes holds the block, keeping it from a prune until the reverse commits."""
+    statement = sql.SQL("SELECT 1 FROM {} WHERE change_ref = %s FOR SHARE").format(writing.change_table)
+    return writing.connection.execute(statement, (writing.block.block_key,)).fetchone() is not None
 
 
 def _to_undo(writing: Writing) -> list[_Undo]:
