@@ -8,12 +8,14 @@ the request done. Each test records a package of its own, its dataset `prices` r
 """
 
 import logging
+import tempfile
 import threading
 import time
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from uuid import UUID
 
 import psycopg
@@ -37,6 +39,7 @@ from fcon_server.worker.supervisor import WorkerSettings, run_worker
 
 pytestmark = pytest.mark.database
 
+CACHE = Path(tempfile.mkdtemp(prefix="fcon-test-environments-"))  # never the user's own cache, which a worker cleans
 KEY = EncryptionKey(KEY_TEXT)
 ACCEPTED = "k3y-0f-the-trial"
 WORKER = Context(request_tenant(), "system:worker", "worker-test")
@@ -218,7 +221,7 @@ def test_a_running_worker_runs_a_queued_request(store: Store, tenant: Context, c
     set_secret(store, operator(tenant), Target("erp-prices", "erp-api-key"), ACCEPTED, key=KEY)
     request_id = queue(store, tenant, "erp-prices", code.hosted)
     stop = threading.Event()
-    settings = WorkerSettings(beat_every_s=0.05, encryption_key=KEY)
+    settings = WorkerSettings(beat_every_s=0.05, encryption_key=KEY, cache=CACHE)
     worker = threading.Thread(target=run_worker, args=(store, WORKER, (code,), stop, settings))
     worker.start()
     try:

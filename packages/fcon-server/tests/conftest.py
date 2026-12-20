@@ -185,12 +185,17 @@ def force_test_request(database_url: str) -> Callable[..., None]:
 
 @pytest.fixture
 def empty_queue(database_url: str) -> None:
-    """Cancels every queued task of every tenant, so a claim, which reads across tenants, sees only the test's own.
+    """Cancels every queued task, and ends every open install, of every tenant, so a claim, which reads across tenants, sees only the test's own.
 
     Earlier tests leave their tasks queued; none of them looks at its tasks again.
     """
     with psycopg.connect(database_url) as connection:
         connection.execute("UPDATE fcon.task SET state = 'cancelled' WHERE state = 'queued'")
+        # And every open install, which any worker claims (package-install, design decision 2).
+        connection.execute(
+            "UPDATE fcon.install_request SET state = 'done', claim_token = NULL, lease_ends_at = NULL"
+            " WHERE state <> 'done'"
+        )
 
 
 KEYS = SecretKeys("a-test-secret-key-of-32-characters-or-more")

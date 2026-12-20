@@ -5,6 +5,7 @@ to stop through the event a stop signal sets.
 """
 
 import logging
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Generator, Iterator
@@ -16,6 +17,7 @@ from uuid import UUID
 
 import psycopg
 import pytest
+from install_kit import a_stored_version, requests_of
 
 from fcon_server.data.partitions import ensure_partition, parse_scheme
 from fcon_server.engine.claims import ClaimedTask
@@ -23,6 +25,7 @@ from fcon_server.engine.errors import LeaseLostError
 from fcon_server.engine.runs import NewRun, add_run, start_run
 from fcon_server.engine.tasks import NewTask, add_task
 from fcon_server.events.inbox import Event, pushed_dataset, store_events
+from fcon_server.registry.installing import InstallAsked, finish_install, install
 from fcon_server.store.clock import SystemClock
 from fcon_server.store.context import Context, bound
 from fcon_server.store.errors import StoreError
@@ -38,7 +41,8 @@ from fcon_server.worker.supervisor import WorkerSettings, run_worker
 pytestmark = [pytest.mark.database, pytest.mark.usefixtures("empty_queue")]
 
 ORDERS_1 = HostedCode(Hosted("orders", "1.0"), Path("src"), "orders")  # its code never runs: no task is queued
-QUICK = WorkerSettings(beat_every_s=0.05)
+CACHE = Path(tempfile.mkdtemp(prefix="fcon-test-environments-"))  # never the user's own cache, which a worker cleans
+QUICK = WorkerSettings(beat_every_s=0.05, cache=CACHE)
 WITHIN_S = 10
 
 
@@ -657,3 +661,24 @@ def test_a_task_runs_bound_to_its_tenant_for_the_log(store: Store, tenant: Conte
     supervisor._run_task(store, worker, claimed, None, WorkerSettings())  # pyright: ignore[reportPrivateUsage, reportArgumentType]  # no host needed
 
     assert seen == [tenant.tenant_id]
+
+
+# Installs (package-install, design decisions 2 and 8).
+
+
+def test_a_worker_hosting_nothing_answers_an_install_of_any_version(store: Store, tenant: Context, tmp_path: Path):
+    version_id = a_stored_version(store, tenant, tmp_path)
+    install(store, Caller(replace(tenant, actor="user:7"), Role.OPERATOR), InstallAsked("shop-flows", "1.3"))
+
+    with worker_running(store, tenant):
+        assert wait_for(lambda: [each.state for each in requests_of(store, tenant, version_id)] == ["answered"])
+
+    assert finish_install(store, tenant, requests_of(store, tenant, version_id)[0].id)
+
+
+def test_a_starting_worker_removes_an_environment_installed_nowhere(store: Store, tenant: Context, tmp_path: Path):
+    cache = tmp_path / "cache"
+    (cache / ("e" * 64) / "site").mkdir(parents=True)
+
+    with worker_running(store, tenant, settings=replace(QUICK, cache=cache)):
+        assert wait_for(lambda: not (cache / ("e" * 64)).exists())
