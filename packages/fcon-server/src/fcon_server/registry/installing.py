@@ -8,8 +8,11 @@ version's row, audited, names its checksum and publisher. `wait_for_install` the
 bounded time, finishing the request once a worker has answered. `finish_install`, called by the
 route and by the sweeper, whoever comes first, checks the worker's answer in the server
 (`load_answers`, and no name another package's) and records the catalog in the same transaction
-as the version becomes installed (`fcon_server.catalog.recording`), or marks it refused with the
-check that failed. The server never imports package code. One `fcon.registry` line per install
+as the version becomes installed (`fcon_server.catalog.recording.keep_definitions`), or marks it
+refused with the
+check that failed. The catalog keeps the version's definitions; its entries move to them when a
+switch to the version takes effect (package-switch, design decision 4). The server never imports
+package code. One `fcon.registry` line per install
 asked, finished or refused.
 """
 
@@ -25,7 +28,7 @@ from fcon_server.catalog.recording import (
     ChangedDefinitionsError,
     KindChangedError,
     RenameAcrossKindsError,
-    record_definitions,
+    keep_definitions,
 )
 from fcon_server.registry.install_refusals import InstallRefusedError, VersionActionRefusedError
 from fcon_server.registry.load_answers import read_answer
@@ -338,7 +341,7 @@ def _definitions_of(tx: Transaction, answered: _Answered, row: _Version) -> None
     if taken is not None:
         raise InstallRefusedError("load", f"the name {taken.name} belongs to another package", _FIX_THE_CODE)
     try:
-        record_definitions(tx, definitions)
+        keep_definitions(tx, definitions)
     except (ChangedDefinitionsError, KindChangedError, RenameAcrossKindsError) as err:
         raise InstallRefusedError("load", f"the catalog can't record it: {err}", _FIX_THE_CODE) from None
 
