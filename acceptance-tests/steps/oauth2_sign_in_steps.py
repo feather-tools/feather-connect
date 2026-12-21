@@ -62,7 +62,7 @@ NEW_CLIENT_SECRET = "acceptance-secret-renewed"  # what an operator replaces a c
 SECRET_REASON = "a new client secret"  # the reason an operator gives when the words give none
 WRITE_SIDE_REFRESH_TOKEN = "1000.write-side-refresh-token"  # a refresh token of the write side's own
 READ_SIDE_REFRESH_TOKEN = "1000.read-side-refresh-token"
-WAITS_FOR_S = 20  # how long a run that waits for a token is watched
+WAITS_FOR_S = 20  # how long a run put off for a token is watched
 
 
 def _ok(problem):
@@ -291,15 +291,12 @@ def step_never_given_sign_in_secrets(context):
     _ok(_project(context).never_given_problem())
 
 
-@then("the run's log shows the access token only masked")
-def step_log_masks_access_token(context):
+@then("the run's log never shows the access token")
+def step_log_never_shows_access_token(context):
     access_tokens = _project(context).access_tokens()
     assert access_tokens, "the token address gave no access token"
-    output = context.workers.output()
-    places = ["the worker's output" for value in access_tokens if value in output]
-    places += [place for value in access_tokens for place in context.connections.places_holding(value)]
-    places += [place for value in access_tokens for place in context.connections.database_places_holding(value)]
-    assert not places, "the access token is held in plain in: %s" % "; ".join(places)
+    places = sorted({place for value in access_tokens for place in context.connections.logs_holding(value)})
+    assert not places, "the access token shows in: %s" % "; ".join(places)
 
 
 # -- 2.4 renewed before it runs out, a busy token address, a replaced refresh token ---------------------------
@@ -369,10 +366,11 @@ def step_read_with_held_token(context, count):
     assert context.given_tokens.tokens_given(POS_SYSTEM) == 0, "POS 1 gave a new token: %r" % given_
 
 
-@then("the connection's page doesn't show the sign-in as failed")
-@then("the connection's page no longer shows the sign-in as failed")
-def step_page_not_failed(context):
-    _ok(_open_connection_page(context).not_failed_problem(op.READ))
+@then('the connection "{name:AText}" doesn\'t show the read side\'s sign-in as failed')
+@then('the connection "{name:AText}" no longer shows the read side\'s sign-in as failed')
+def step_sign_in_not_failed(context, name):
+    _is(name, o2.POS_CONNECTION, "connection")
+    _ok(context.connections.sign_in_not_failed(name, op.READ))
 
 
 @then("the second run signed in with the refresh token the first sign-in was given")
@@ -385,13 +383,11 @@ def step_signed_in_with_rotated(context):
     assert sent == given_[0], "the last sign-in sent another refresh token than the first sign-in was given"
 
 
-@then("the connection's page still shows the refresh token as set, never its value")
-def step_page_refresh_token_set(context):
-    page = _open_connection_page(context)
-    _ok(page.shows_secret_problem(context.connections.side_name(op.READ, o2.REFRESH_TOKEN_NAME), "Set"))
-    places = [place for value in _project(context).sign_in_secrets()
-              for place in cpages.sources_holding(value, page)]  # fmt: skip
-    assert not places, "a refresh token's value is shown in: %s" % "; ".join(places)
+@then('the connection "{name:AText}" still shows the read side\'s refresh token as set, never its value')
+def step_refresh_token_still_set(context, name):
+    _is(name, o2.POS_CONNECTION, "connection")
+    secrets = _project(context).sign_in_secrets()
+    _ok(context.connections.side_secret_without_values(name, op.READ, o2.REFRESH_TOKEN_NAME, secrets))
 
 
 # -- 2.5 a token turned down gets one more try ----------------------------------------------------------------
@@ -546,17 +542,17 @@ def step_read_run_starts_at(context, name, start):
     project.wait_until_rescheduled(run_id, WAITS_FOR_S)
 
 
-@then("the token address is not called again before {until:AClock}")
-def step_not_called_before(context, until):
+@then("the token address is not called again, and the read is put off until {until:AClock}")
+def step_not_called_put_off(context, until):
     calls = _project(context).stand_in(op.READ).token_calls()
     assert len(calls) == context.token_calls_before, "the token address was called again: %r" % calls
     earliest = context.run_started_at + timedelta(minutes=_minutes("00:00", until) - context.start_minute)
     _ok(_project(context).waits_until_problem(_last_run(context), earliest))
 
 
-@then("the read waits for a token without spending a try")
-def step_waits_without_try(context):
-    _ok(_project(context).waiting_problem(_last_run(context)))
+@then("the read spends no try")
+def step_spends_no_try(context):
+    _ok(_project(context).spent_no_try_problem(_last_run(context)))
 
 
 @given('the read side of "{name:AText}" signs in at a token address that gives access tokens lasting {seconds:d} '

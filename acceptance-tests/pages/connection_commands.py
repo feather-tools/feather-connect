@@ -29,6 +29,11 @@ one line per side, stream and operation, "  <part>: <outcome>[, <detail>]"
 failed, not tried or not configured), then a line "warning: <text>" for each
 warning.
 
+A side that signs in with OAuth2 (openspec/changes/oauth2-tokens) has a Sign-in line in `show`, one per
+side, "Sign-in (<side> side): <words>", the words the connection's page uses (pages/connection_pages.py):
+"signed in until <when>", "sign-in failed at <when>: <reason>", "paused until <when>: <why>" or "not
+signed in yet".
+
 The commands, their flags, the headings and every text the steps rely on live
 here; the steps only ask questions.
 """
@@ -41,6 +46,7 @@ import psycopg
 from psycopg import sql
 
 from pages import connection_project as cp
+from pages.connection_pages import PAUSED_UNTIL, SIGN_IN_FAILED_AT
 from pages.database_commands import Result
 from support import stack
 
@@ -97,6 +103,7 @@ WARNING_LINE = re.compile(r"^warning: (?P<text>.+)$")
 SIDE_PART, STREAM_PART, OPERATION_PART = "%s side", "stream %s", "operation %s"
 LINE_OK, LINE_NOT_TRIED, LINE_NOT_CONFIGURED = "ok", "not tried", "not configured"
 CANT_CHECK_WITHOUT_WRITING = "it can't be checked without writing"
+SIGN_IN_LINE = re.compile(r"^Sign-in \((?P<side>read|write) side\): (?P<words>.+)$")  # a side's, in `show`
 FLOW_NAMES_WHAT_IT_READS = "a flow names what it reads"  # a general stream's line
 NOT_SEPARATED = "writes are not separated from reads"
 
@@ -419,6 +426,32 @@ class ConnectionCommands:
             return "expected the %s side's secret %s shown as %r, got %r\n%s" % (side, secret, wanted, row, shown)
         return None
 
+    def side_secret_without_values(self, name, side, secret, values):
+        """Why `show` does not print the side's secret as set, or prints one of `values` anywhere, if either."""
+        problem = self.shows_side_secret(name, side, secret, is_set=True)
+        if problem is not None:
+            return problem
+        shown = self.result
+        if any(value in shown.output + shown.errors for value in values):
+            return "the output of `fcon %s` holds a sign-in secret's value" % shown.command  # never the value itself
+        return None
+
+    def sign_in_line(self, name, side):
+        """The words of the side's Sign-in line in `show`, or None when it prints none or more than one; and what was shown."""
+        result = self.show(name)
+        if not result.ended_well():
+            raise AssertionError("the connection %s could not be shown: %r" % (name, result))
+        words = [found["words"] for line in result.lines()
+                 if (found := SIGN_IN_LINE.match(line.strip())) and found["side"] == side]  # fmt: skip
+        return (words[0] if len(words) == 1 else None), repr(result)
+
+    def sign_in_not_failed(self, name, side):
+        """Why `show` prints no Sign-in line for the side, or one saying its sign-in failed or is paused, if it does."""
+        words, shown = self.sign_in_line(name, side)
+        if words is None or SIGN_IN_FAILED_AT.search(words) or PAUSED_UNTIL in words:
+            return "expected the %s side's Sign-in line, not failed or paused; it reads %r\n%s" % (side, words, shown)
+        return None
+
     def lists_secrets_set(self, name, secrets):
         """Why the list does not show the connection with (set, total) of its secrets set, if it does not."""
         row, shown = self.listed(name)
@@ -597,11 +630,15 @@ class ConnectionCommands:
             found.append(("the worker", self.workers.output()))
         return found
 
+    def logs_holding(self, value):
+        """Every log of the run's servers and the scenario's workers that holds `value`."""
+        return ["the log %s" % where for where, text in self._logs() if value in text]
+
     def places_holding(self, value):
         """Every command output, log and audit record of the scenario that holds `value`."""
         places = ["the output of `fcon %s`" % result.command for result in self.results
                   if value in result.output + result.errors]  # fmt: skip
-        places += ["the log %s" % where for where, text in self._logs() if value in text]
+        places += self.logs_holding(value)
         places += ["the audit record %s %s" % (record.get("table_name"), record.get("action"))
                    for record in self.audit_log.records() if value in json.dumps(record, default=str)]  # fmt: skip
         return places

@@ -488,13 +488,13 @@ class OAuth2Project:
             return "expected the run's read put off until %s; its read tasks: %r" % (earliest, tasks)
         return None
 
-    def waiting_problem(self, run_id):
-        """Why the run's read is not waiting with no try spent, if it is not."""
+    def spent_no_try_problem(self, run_id):
+        """Why the run's read, put off, has spent a try or ended, if it has."""
         tasks = self.tokens.read_tasks(run_id)
         state = self.workers.run_state(run_id)
         ended = [task for task in tasks if task["state"] in ("done", "failed", "cancelled") or task["tries_spent"]]
         if not tasks or ended or state in (SUCCEEDED, FAILED):
-            return "expected the run (%s) to wait for a token, no try spent; its read tasks: %r" % (state, tasks)
+            return "expected the run (%s) put off, no try spent; its read tasks: %r" % (state, tasks)
         return None
 
     def read_problem(self, run_id, count=POS_INVOICES):

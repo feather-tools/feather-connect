@@ -42,7 +42,8 @@ What the page adds for a test (openspec/changes/run-actions, design decisions 3 
 What the page adds for a connection whose package signs in with OAuth2 (openspec/changes/oauth2-tokens,
 the UI checklist in #88): one Sign-in line per side, an element of class `sign-in` whose
 `data-side` is the side, reading "signed in until <when>", "sign-in failed at <when>: <reason>"
-(the reason in the hub's words), "paused until <when>: <why>" or "not signed in yet".
+(the reason in the hub's words), "paused until <when>: <why>" or "not signed in yet". `fcon connections
+show` prints the same words (pages/connection_commands.py), which shares them from here.
 
 Every route, caption, label, column and text the steps rely on lives here; the steps only ask
 questions.
@@ -537,14 +538,6 @@ class ConnectionPage(DashboardScreen):
         if found is None or found["at"][11:16] != clock_time or found["reason"] != reason:
             return "expected the %s side's sign-in failed at %s, %r; its Sign-in line reads %r at %s" % (
                 side, clock_time, reason, line, self.where())  # fmt: skip
-        return None
-
-    def not_failed_problem(self, side):
-        """Why the side's Sign-in line is missing or says its sign-in failed or is paused, if it is or does."""
-        line = self.sign_in_line(side)
-        if line is None or SIGN_IN_FAILED_AT.search(line) or PAUSED_UNTIL in line:
-            return "expected the %s side's Sign-in line, not failed or paused; it reads %r at %s" % (
-                side, line, self.where())  # fmt: skip
         return None
 
     def refused_for_no_reason(self):
