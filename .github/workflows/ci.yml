@@ -112,7 +112,7 @@ jobs:
     runs-on: ubuntu-latest
     # The suite takes 21-27 minutes and grows with every change; 45 leaves room
     # until it is split into parallel jobs.
-    timeout-minutes: 45
+    timeout-minutes: 60
     services:
       postgres:
         image: postgres:18
