@@ -1,18 +1,28 @@
-# The checks every change passes (issue 4, point 9). Eight jobs side by side;
-# "other-systems" shows red when it fails but blocks nothing until M1 (#5);
-# "image-arm64" runs on pushes to main only.
+# The checks every change passes (issue 4, point 9).
+# When they run (#152): a push to a pull request runs only the quick checks,
+# Checks and Specs. The merge queue (merge_group) runs everything, once, on the
+# pull request combined with the latest main; a manual run (workflow_dispatch)
+# does the same on any branch. A push to main runs only "image-arm64": the
+# queue already tested what lands. A job a trigger skips reports as skipped,
+# which a required check accepts.
+# Acceptance runs as 4 parallel shards; the job named "Acceptance" needs them
+# all, so main's required check names stay the same.
+# "other-systems" shows red when it fails but blocks nothing until M1 (#5).
 # Safety: every action pinned to its full commit id, a read-only token, no
 # secrets.
 name: CI
 
 on:
   pull_request:
+  merge_group:
+  workflow_dispatch:
   push:
     branches: [main]
 
-# A newer push cancels the older run on the same branch.
+# A newer push cancels the older run on the same branch; a manual run and a
+# push to the same branch do not cancel each other.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.head_ref || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -24,6 +34,7 @@ env:
 jobs:
   checks:
     name: Checks
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -51,6 +62,7 @@ jobs:
 
   tests:
     name: Tests
+    if: github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
@@ -86,6 +98,7 @@ jobs:
   # workspace and lock (ADR 0040); the same checks, run from simulator/.
   simulator:
     name: Simulator
+    if: github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -107,12 +120,18 @@ jobs:
       - run: uv run --directory packages/fcon-simulator deptry .
       - run: uv run pytest
 
-  acceptance:
-    name: Acceptance
+  # One shard of the suite: whole features, balanced by the recorded seconds
+  # in acceptance-tests/feature-seconds.json (scripts/acceptance_shards.py).
+  acceptance-shard:
+    name: Acceptance (shard ${{ matrix.shard }}/4)
+    if: github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    # The suite takes about 38 minutes and grows with every change; 60 leaves room
-    # until it is split into parallel jobs.
-    timeout-minutes: 60
+    # About 10 minutes each; the whole suite in one job took 38 (20-Dec-2026).
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     services:
       postgres:
         image: postgres:18
@@ -150,19 +169,32 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('acceptance-tests/uv.lock') }}
       - run: uv run --project acceptance-tests playwright install --with-deps chromium
-      - run: uv run --project acceptance-tests python acceptance-tests/run_acceptance.py
+      - run: uv run --project acceptance-tests python acceptance-tests/run_acceptance.py --shard ${{ matrix.shard }}/4
       # The HTML report, screenshots, recordings and traces, for download.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: acceptance-reports
+          name: acceptance-reports-${{ matrix.shard }}
           path: acceptance-tests/reports/
           if-no-files-found: warn
+
+  # The required check: passes only when every shard passed.
+  acceptance:
+    name: Acceptance
+    needs: acceptance-shard
+    if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "$SHARDS" = success
+        env:
+          SHARDS: ${{ needs.acceptance-shard.result }}
 
   # The product's image (issue 17): built, then smoke-tested against the
   # job's Postgres 18 (scripts/smoke-image.sh).
   image:
     name: Image (amd64)
+    if: github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
@@ -239,6 +271,7 @@ jobs:
 
   other-systems:
     name: Tests (${{ matrix.os }}, no database)
+    if: github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     # Relaxed until M1 (#5): shows red when it fails, blocks nothing.
@@ -262,6 +295,7 @@ jobs:
 
   specs:
     name: Specs
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
