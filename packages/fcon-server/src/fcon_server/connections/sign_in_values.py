@@ -4,8 +4,9 @@ A connector bound from a package whose connection signs in with OAuth2 names, th
 package's declaration, the fields of each sign-in part (`side_sign_in`). `read_side_values` reads
 the side's sign-in settings and secrets in one statement, so its addresses and its secrets are of
 one moment, an unset setting taking the pinned definition's default, and opens the secrets with
-the worker's key (issue 88, C1); `addresses_now` gives the fingerprint of the addresses in force,
-which an operator's edit keeps with a sign-in secret (`sign_in_edits`). `ready` gives what to
+the worker's key (issue 88, C1); `is_sign_in_stored` says whether any of them is stored, none
+opened, so the self-check knows a side is set (A14); `addresses_now` gives the fingerprint of the
+addresses in force, which an operator's edit keeps with a sign-in secret (`sign_in_edits`). `ready` gives what to
 sign in with, or the failure found before any call: a part not set, a secret not saved under the
 side's token and base addresses (under others, or before they were kept), a token address that
 isn't https without the development setting. Used by the token service (`tokens`) and the edits;
@@ -176,6 +177,37 @@ def read_side_values(tx: Transaction, context: Context, side: SideSignIn, key: E
     return SideValues(
         parts, secret_parts, hashlib.sha256(json.dumps(spelled, sort_keys=True).encode()).hexdigest(), bool(saved)
     )
+
+
+@dataclass(frozen=True)
+class _Stored:
+    """Whether a side's sign-in has any value stored."""
+
+    is_stored: bool
+
+
+_STORED = """
+    SELECT EXISTS (
+        SELECT 1 FROM fcon.connection_setting
+        WHERE tenant_id = %(tenant_id)s AND connection = %(connection)s AND setting = ANY(%(settings)s)
+            AND value IS NOT NULL
+    ) OR EXISTS (
+        SELECT 1 FROM fcon.connection_secret
+        WHERE tenant_id = %(tenant_id)s AND connection = %(connection)s AND secret = ANY(%(secrets)s)
+    ) AS is_stored
+"""
+
+
+def is_sign_in_stored(tx: Transaction, side: SideSignIn) -> bool:
+    """Whether the operator stored any of the side's sign-in settings or secrets, no secret opened (A14)."""
+    named = stored_names(side)
+    query = {
+        "connection": side.connection,
+        "settings": [stored for stored, is_secret in named.values() if not is_secret],
+        "secrets": [stored for stored, is_secret in named.values() if is_secret],
+    }
+    found = tx.fetch_one(_Stored, _STORED, query)
+    return found is not None and found.is_stored
 
 
 @dataclass(frozen=True)

@@ -12,8 +12,8 @@ both sides' values, this test alone, and gives a line per side, stream and opera
 is added when both sides share their credentials. When the package signs in with OAuth2, each
 set side gets its token through the shared token service before the host starts, as a task's
 does (leaving the side's token row), and the host is handed only the access token and the side's
-sign-in; a side not set is skipped before any call, and a side whose sign-in failed or must wait
-is handed only why, which its line says. Both sides signing in with one client id, compared
+sign-in; a side not set (no value handed, none of its sign-in's stored) is skipped before any
+call, and a side whose sign-in failed or must wait is handed only why, which its line says. Both sides signing in with one client id, compared
 here, are warned about (oauth2-tokens, design decision 10; issue 88, A14). It logs one line on
 `fcon.connectors`: the tenant, the connection and each line's outcome, never a value.
 
@@ -32,12 +32,12 @@ from fcon_sdk.boundary.self_check import SideValues
 from fcon_sdk.kit.sides import is_side_set
 from fcon_sdk.kit.sign_in import ACCESS_TOKEN
 from fcon_server.connections.changing import record_test
-from fcon_server.connections.for_tasks import task_values
+from fcon_server.connections.for_tasks import TaskValues, task_values
 from fcon_server.connections.named import SIDES, Use, connection_of, connector_of, connector_package_of, uses
 from fcon_server.connections.refusals import NoTestError, NotUsedByPackageError
 from fcon_server.connections.sealing import EncryptionKey
 from fcon_server.connections.self_check import SAME_CLIENT_ID, SHARED_CREDENTIALS, shared_credentials, summary
-from fcon_server.connections.sign_in_values import SideSignIn, read_side_values, side_sign_in
+from fcon_server.connections.sign_in_values import SideSignIn, is_sign_in_stored, read_side_values, side_sign_in
 from fcon_server.connections.tokens import SignInFailed, SignInKit, WaitForSignIn, get_side_token
 from fcon_server.hosting.session import (
     TEST_TIME_LIMIT_S,
@@ -180,22 +180,33 @@ def _same_client_id(test: _Test, signing_in: SideSignIn) -> bool:
     return ids[0] is not None and ids[0] == ids[1]
 
 
+def _is_signing_in_set(test: _Test, signing_in: SideSignIn, values: TaskValues) -> bool:
+    """Whether a side that signs in is set: any value handed for it, or any of its sign-in's values stored (A14)."""
+    if is_side_set(values.settings, values.secrets):
+        return True
+    with test.store.transaction(test.caller.context) as tx:
+        return is_sign_in_stored(tx, signing_in)
+
+
 def _sides(test: _Test, connector: dict[str, Any]) -> tuple[dict[str, SideValues], bool]:
     """What each side is handed, and whether to warn that writes are not separated from reads.
 
-    A connection that signs in with OAuth2 signs each set side in first (`_signed_in`).
+    A connection that signs in with OAuth2 signs each set side in first (`_signed_in`); its
+    sign-in's fields are left out of what is read here, so none is warned about as left out.
     """
     schema = cast(dict[str, Any] | None, connector.get("settings_schema"))
     context = test.caller.context
-    values = {side: task_values(test.store, context, test.connection, schema, test.key, side) for side in SIDES}
-    shared = shared_credentials(values["read"].secrets, values["write"].secrets)
     signing_in = side_sign_in(connector)
+    worker_only = frozenset[str]() if signing_in is None else signing_in.declaration.worker_only()
+    values = {
+        side: task_values(test.store, context, test.connection, schema, test.key, side, worker_only) for side in SIDES
+    }
+    shared = shared_credentials(values["read"].secrets, values["write"].secrets)
     if signing_in is None:
         return {side: SideValues(each.settings, each.secrets) for side, each in values.items()}, shared
-    is_set = {side: is_side_set(each.settings, each.secrets) for side, each in values.items()}
-    sides = {
-        side: _signed_in(test, replace(signing_in, side=side)) if is_set[side] else SideValues({}) for side in SIDES
-    }
+    each_side = {side: replace(signing_in, side=side) for side in SIDES}
+    is_set = {side: _is_signing_in_set(test, each_side[side], each) for side, each in values.items()}
+    sides = {side: _signed_in(test, each_side[side]) if is_set[side] else SideValues({}) for side in SIDES}
     return sides, shared or (all(is_set.values()) and _same_client_id(test, signing_in))
 
 

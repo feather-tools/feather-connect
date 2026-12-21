@@ -9,6 +9,7 @@ before any call; a failed sign-in is the side's failed line; the host is handed 
 tokens; both sides signing in with one client id are warned about.
 """
 
+import logging
 import secrets
 import threading
 from collections.abc import Callable, Iterator
@@ -41,6 +42,7 @@ POS = "shop-pos"
 READ_TOKEN, WRITE_TOKEN = "r34d-acc3ss-t0k3n", "wr1te-acc3ss-t0k3n"
 CLIENT_SECRET = "cl13nt-s3cr3t"
 REFUSED = "sign-in failed: the client is not accepted. Fix the connection's secrets"
+NOT_SET_CLIENT_ID = "sign-in failed: the client id isn't set. Fix the connection's settings"
 
 POS_PACKAGE = """
 import fcon_sdk as fc
@@ -239,6 +241,27 @@ def test_a_side_not_set_is_skipped_before_any_call(shop: Shop, token_address: To
     outcome, lines = shop.test()
 
     assert (outcome, lines[1], len(token_address.received)) == ("ok", CheckLine("side", "write", "not_configured"), 1)
+
+
+def test_a_side_set_only_by_its_sign_in_secrets_is_signed_in_not_skipped(shop: Shop):
+    for name, value in (("client-secret", CLIENT_SECRET), ("refresh-token", "r34d-r3fr3sh")):
+        set_secret(shop.store, shop.operator(), Target(POS, f"read.{name}"), value, key=KEY)
+
+    _outcome, lines = shop.test()
+
+    assert lines[0] == CheckLine("side", "read", "failed", NOT_SET_CLIENT_ID)
+
+
+def test_the_self_check_warns_of_no_sign_in_secret_left_out(
+    shop: Shop, token_address: TokenAddress, caplog: pytest.LogCaptureFixture
+):
+    shop.set_side("read", "r34d-r3fr3sh")
+    gives(token_address, READ_TOKEN)
+
+    with caplog.at_level(logging.WARNING, logger="fcon.worker"):
+        shop.test()
+
+    assert [each.getMessage() for each in caplog.records if each.name == "fcon.worker"] == []
 
 
 def test_a_refused_sign_in_is_the_sides_failed_line(shop: Shop, token_address: TokenAddress, api: _Api):
