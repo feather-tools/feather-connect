@@ -19,11 +19,11 @@ def ended(err: Exception | BudgetStop, asked: str) -> dict[str, object]:
     record's key for a `RecordFailed`), a package
     that cannot be used and a programming error are lasting; a signed-in call's token turned
     down is `token_rejected` (oauth2-tokens, design decision 7); a budget's wait is `waiting`
-    and its never lasting (`budget_ended`); any other error is passing (#49
+    and its never lasting (`_budget_ended`); any other error is passing (#49
     round 2 fix 1). A traceback is the reason of the last two.
     """
     if isinstance(err, BudgetStop):
-        return budget_ended(err)
+        return _budget_ended(err)
     if isinstance(err, TokenRejected):
         return {"outcome": "token_rejected", "reason": str(err)}
     if isinstance(err, Retry):
@@ -39,7 +39,7 @@ def ended(err: Exception | BudgetStop, asked: str) -> dict[str, object]:
     return {"outcome": "lasting" if isinstance(err, PROGRAMMING_ERRORS) else "passing", "reason": traceback_text}
 
 
-def budget_ended(stop: BudgetStop) -> dict[str, object]:
+def _budget_ended(stop: BudgetStop) -> dict[str, object]:
     """How a budget's stop ended what it stopped: `waiting` for the budget until its time, or lasting with the never's reason.
 
     Neither is a crash of the package's: the supervisor parks a waiting task, spending no try

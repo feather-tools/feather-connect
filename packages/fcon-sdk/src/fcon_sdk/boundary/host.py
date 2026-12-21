@@ -28,7 +28,7 @@ configured" (`fcon_sdk.kit.sides`; connector-packages, design decision 4).
 A `read` or `deliver` frame naming a `budget` gives the task a web client that asks the supervisor
 for calls (`context.web_client`); a read from a position whose source estimates its calls sends the
 estimate first. A wait ends the read, or the delivery's block, `waiting` for the budget until its
-time, and a never ends it lasting (`endings.budget_ended`). Every ending of a read and every answer
+time, and a never ends it lasting (`endings.ended`). Every ending of a read and every answer
 to a block carries `calls`, those counted since the last report, so the supervisor gives back
 exactly what a block did not spend (call-budgets, design decisions 6 and 7).
 """
