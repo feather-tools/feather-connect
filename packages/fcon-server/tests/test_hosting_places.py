@@ -118,7 +118,7 @@ def test_with_a_pool_a_kill_stops_the_users_processes_by_its_cleaning() -> None:
 class _Started:
     """A stand-in for a started host: what it was started with, its streams, and an end at once."""
 
-    last: "_Started"
+    last: _Started
 
     def __init__(self, arguments: list[str], **options: Any) -> None:
         self.arguments = arguments
@@ -223,3 +223,20 @@ def test_a_load_check_of_a_pool_runs_as_its_user_and_gives_it_back(monkeypatch: 
     assert started.arguments[-len(LIMITS.arguments()) :] == LIMITS.arguments()
     assert (started.options["user"], started.options["cwd"]) == (20001, USER.folder)
     assert cleaned == ["fcon-host-1", "fcon-host-1"]
+
+
+def _refused(arguments: list[str], **_options: Any) -> None:
+    """A process start the machine refuses."""
+    raise PermissionError(1, "Operation not permitted")
+
+
+def test_a_host_that_cannot_start_gives_its_pool_user_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(subprocess, "Popen", _refused)
+    cleaned: list[str] = []
+    pool = _pool(cleaned)
+
+    with pytest.raises(PermissionError):
+        start_host(["/srv/package"], setup=HostSetup(users=pool))
+
+    assert pool.take() == USER
+    assert cleaned == ["fcon-host-1", "fcon-host-1", "fcon-host-1"]  # taken, given back, taken again

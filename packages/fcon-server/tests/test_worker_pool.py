@@ -11,8 +11,8 @@ from pathlib import Path
 import pytest
 
 from fcon_sdk.boundary.lockdown import HostLimits
-from fcon_server.worker import pool as pool_module
 from fcon_server.hosting.process import HostSetup
+from fcon_server.worker import pool as pool_module
 from fcon_server.worker.heartbeats import Hosted
 from fcon_server.worker.hosts import Host, HostedCode, start_host
 from fcon_server.worker.pool import HostPool, NoFreeSlotError
