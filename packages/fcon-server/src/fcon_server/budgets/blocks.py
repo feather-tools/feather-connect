@@ -101,9 +101,14 @@ class _Window:
         return 0 if self.window_start < self.current_start else self.used
 
     @property
+    def start(self) -> datetime:
+        """The window the take counts in: the current one, or the row's when another take has moved it on further."""
+        return max(self.window_start, self.current_start)
+
+    @property
     def ends_at(self) -> datetime:
-        """When the current window ends."""
-        return self.current_start + timedelta(seconds=SECONDS[self.length])
+        """When the window the take counts in ends."""
+        return self.start + timedelta(seconds=SECONDS[self.length])
 
 
 _LIMITS = """
@@ -131,8 +136,17 @@ _ADD_WINDOWS = """
     ON CONFLICT (tenant_id, budget, length) DO NOTHING
 """
 
-# The rows, locked shortest first (ADR 0047's lock order), with the current window's start and the time now.
+# The rows, locked shortest first (ADR 0047's lock order). The time is read in the next statement, once
+# they are held: a take that waited for them across a window's end counts in the window it got them in.
 _LOCK_WINDOWS = """
+    SELECT id FROM fcon.budget_window
+    WHERE tenant_id = %(tenant_id)s AND budget = %(budget)s AND length = ANY(%(lengths)s)
+    ORDER BY CASE length WHEN 'second' THEN 1 WHEN 'minute' THEN 2 WHEN 'hour' THEN 3 ELSE 4 END
+    FOR UPDATE
+"""
+
+# The rows held, with the current window's start and the time now, by the database's clock (ADR 0029).
+_WINDOWS = """
     SELECT length, used, window_start,
         date_bin(
             CASE length WHEN 'second' THEN interval '1 second' WHEN 'minute' THEN interval '1 minute'
@@ -143,14 +157,14 @@ _LOCK_WINDOWS = """
     FROM fcon.budget_window
     WHERE tenant_id = %(tenant_id)s AND budget = %(budget)s AND length = ANY(%(lengths)s)
     ORDER BY CASE length WHEN 'second' THEN 1 WHEN 'minute' THEN 2 WHEN 'hour' THEN 3 ELSE 4 END
-    FOR UPDATE
 """
 
-# The block counted in the windows the take checked: a row of a window that has passed starts afresh.
+# The block counted in the windows the take checked: a row of a window that has passed starts afresh;
+# a start is never moved back.
 _COUNT = """
     UPDATE fcon.budget_window AS window_
     SET used = CASE WHEN window_.window_start < counted.start THEN 0 ELSE window_.used END + %(calls)s,
-        window_start = counted.start,
+        window_start = greatest(window_.window_start, counted.start),
         updated_at = %(now)s, updated_by = %(by)s, row_version = window_.row_version + 1
     FROM unnest(%(lengths)s::text[], %(starts)s::timestamptz[]) AS counted (length, start)
     WHERE window_.tenant_id = %(tenant_id)s AND window_.budget = %(budget)s AND window_.length = counted.length
@@ -185,7 +199,8 @@ def _locked_windows(tx: Transaction, budget: str, lengths: tuple[Length, ...]) -
     params = {"budget": budget, "lengths": list(lengths), "epoch": EPOCH}
     ids = [new_id() for _ in lengths]
     tx.execute(_ADD_WINDOWS, params | {"ids": ids, "now": tx.now(), "by": BUDGETS})
-    return tx.fetch_all(_Window, _LOCK_WINDOWS, params)
+    tx.execute(_LOCK_WINDOWS, params)
+    return tx.fetch_all(_Window, _WINDOWS, params)
 
 
 def _must_wait(budget: str, windows: list[_Window], full: tuple[Length, ...]) -> MustWait:
@@ -202,7 +217,7 @@ def _count(tx: Transaction, budget: str, windows: list[_Window], *, calls: int, 
             "budget": budget,
             "calls": calls,
             "lengths": [window.length for window in windows],
-            "starts": [window.current_start for window in windows],
+            "starts": [window.start for window in windows],
             "now": tx.now(),
             "by": BUDGETS,
         },
@@ -210,7 +225,7 @@ def _count(tx: Transaction, budget: str, windows: list[_Window], *, calls: int, 
     now = windows[0].now
     to_shortest_end_s = (min(window.ends_at for window in windows) - now).total_seconds()
     lasts_s = block_lasts_s(priority, to_shortest_end_s=to_shortest_end_s)
-    started: tuple[tuple[Length, datetime], ...] = tuple((window.length, window.current_start) for window in windows)
+    started: tuple[tuple[Length, datetime], ...] = tuple((window.length, window.start) for window in windows)
     return Block(budget, calls, started, now + timedelta(seconds=lasts_s), lasts_s)
 
 
@@ -254,7 +269,7 @@ def give_back(store: Store, tenant_id: str, block: Block, unused: int) -> None:
     lengths = [length for length, _ in block.windows]
     params = {"budget": block.budget, "lengths": lengths, "epoch": EPOCH}
     with store.transaction(_context(tenant_id)) as tx:
-        tx.fetch_all(_Window, _LOCK_WINDOWS, params)
+        tx.execute(_LOCK_WINDOWS, params)
         tx.execute(
             _GIVE_BACK,
             params

@@ -135,10 +135,11 @@ _NAMES = """
 """
 
 # Each window row's calls used now, and its current window's start (as `fcon_server.budgets.blocks` reckons
-# it): none used in a window that has passed, which the next take resets.
+# it): none used in a window that has passed, which the next take resets; a row a take has moved on
+# further keeps its own start.
 _USE = """
     SELECT budget, length, CASE WHEN window_start < current_start THEN 0 ELSE used END AS used,
-        current_start AS window_start
+        greatest(window_start, current_start) AS window_start
     FROM (
         SELECT budget, length, used, window_start,
             date_bin(('1 ' || length)::interval, statement_timestamp(), %(epoch)s) AS current_start
