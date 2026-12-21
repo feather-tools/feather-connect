@@ -101,6 +101,7 @@ class _Waited:
 
     def __init__(self, *, ends: bool = True) -> None:
         self.ends = ends
+        self.pid = 4242
         self.waits: list[float | None] = []
 
     def wait(self, timeout: float | None = None) -> int:

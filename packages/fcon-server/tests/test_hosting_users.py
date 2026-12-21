@@ -232,6 +232,10 @@ def test_a_process_that_does_not_end_in_time_is_said_to_have_no_exit(monkeypatch
     assert _Started.last.waited
 
 
+def _all_stopped(_user: PoolUser) -> None:
+    """The worker's kill of a pool user's processes, which leaves none."""
+
+
 @pytest.mark.parametrize(
     ("ran", "said"),
     [
@@ -254,7 +258,7 @@ def test_cleaning_a_pool_user_runs_as_that_user_and_says_why_it_failed(
         return ran
 
     monkeypatch.setattr(users, "run_as", run)
-    monkeypatch.setattr(users, "stop_processes", lambda _user: None)
+    monkeypatch.setattr(users, "stop_processes", _all_stopped)
     user = _pool(BASE)[0]
 
     assert clean(user) == said
@@ -385,8 +389,16 @@ def test_cleaning_kills_the_users_processes_before_it_empties_its_folder(monkeyp
 
 def test_cleaning_a_user_whose_processes_outlive_the_kills_empties_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     emptied: list[PoolUser] = []
-    monkeypatch.setattr(users, "stop_processes", lambda _user: "1 process of uid 20001 still runs")
-    monkeypatch.setattr(users, "run_as", lambda user, *_a, **_o: emptied.append(user))
+
+    def outlived(_user: PoolUser) -> str:
+        return "1 process of uid 20001 still runs"
+
+    def run(user: PoolUser, _arguments: list[str], **_options: object) -> Ran:
+        emptied.append(user)
+        return Ran(0, b"", b"")
+
+    monkeypatch.setattr(users, "stop_processes", outlived)
+    monkeypatch.setattr(users, "run_as", run)
 
     assert clean(_pool(BASE)[0]) == "1 process of uid 20001 still runs"
     assert emptied == []
@@ -432,5 +444,6 @@ def test_stopping_a_pool_users_processes_that_all_stop_logs_nothing_and_it_is_fr
     pool.give_back(taken)
 
     assert stopped == ["fcon-host-1"]
+    assert pool.take().name == "fcon-host-2"
     assert pool.take() == taken
     assert caplog.text == ""

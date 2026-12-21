@@ -5,10 +5,12 @@ N in `FCON_HOST_USERS`. A production worker finds them (`find_pool_users`), and 
 folder of its own under `HOSTS_FOLDER`, owned by the user and root's group (`make_folders`), so
 the worker, with no right to read others' files, can still start a host in it. `run_as` starts a
 short process as a pool user: with no other group, its files private by default, its home and
-temporary folder its own, and nothing of the server's in its environment. `clean` runs the
-cleaning (`fcon_server.hosting.cleaning`) that way: the user's leftover processes killed, its
-folder emptied. `HostUsers` gives each host a free user for its life, cleaned first, and takes
-it back cleaned; a user that can't be cleaned is never given out again.
+temporary folder its own, and nothing of the server's in its environment. `clean` cleans a user
+(`fcon_server.hosting.cleaning`): the worker kills its leftover processes itself
+(`stop_processes`, with `CAP_KILL`), then a process run as the user empties its folder.
+`HostUsers` gives each host a free user for its life, cleaned first, and takes it back cleaned; a
+user that can't be cleaned, or whose processes outlive the worker's kill, goes out of service:
+it is never given out again.
 """
 
 import logging
@@ -21,7 +23,13 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from fcon_server.hosting.cleaning import FOLDER_MODE, POOL_PREFIX, TEMPORARY
+from fcon_server.hosting.cleaning import (
+    FOLDER_MODE,
+    POOL_PREFIX,
+    TEMPORARY,
+    CleaningError,
+    kill_leftovers,
+)
 
 if sys.platform != "win32":  # pragma: no branch  # POSIX's user database: the pool is Linux's
     import pwd
@@ -129,9 +137,8 @@ def run_as(
     """Runs `python -I <arguments>` on the worker's own Python as `user`, in its folder (or `cwd`), and says how it ended.
 
     It has no other group, private files by default and a session of its own. One still running
-    after `time_limit_s` is left, waited for on a thread of its own so it never stays a zombie: the
-    worker has no right to kill another user's process, and a user whose process won't end is not
-    given to another host.
+    after `time_limit_s` is left, waited for on a thread of its own so it never stays a zombie;
+    its user's next cleaning kills it.
     """
     process = subprocess.Popen(  # noqa: S603 - this Python, the product's own module, as a pool user
         [sys.executable, "-I", *arguments],
@@ -160,8 +167,24 @@ def last_line(errors: bytes) -> str:
     return lines[-1][:_LAST_ERROR] if lines else ""
 
 
+def stop_processes(user: PoolUser) -> str | None:
+    """Kills every process of `user`, by the worker itself (`CAP_KILL`), until none is left: None when none is, else why not.
+
+    The worker's own kill, not a process run as the user: such a process could be stopped or
+    killed by the very processes it should end (design decision 5).
+    """
+    try:
+        kill_leftovers(user.uid)
+    except CleaningError as err:
+        return str(err)
+    return None
+
+
 def clean(user: PoolUser) -> str | None:
-    """Cleans `user` by a process run as itself: its leftover processes killed, its folder emptied; None when clean, else why not."""
+    """Cleans `user`: the worker kills its processes, then a process run as itself empties its folder; None when clean, else why not."""
+    why = stop_processes(user)
+    if why is not None:
+        return why
     ran = run_as(
         user, ["-m", "fcon_server.hosting.cleaning", str(user.folder)], cwd=Path("/"), time_limit_s=CLEAN_TIME_LIMIT_S
     )
@@ -183,23 +206,40 @@ class HostUsers:
     """The pool's users a worker gives its hosts, one each for the host's life (host-isolation, decision 4).
 
     A user is cleaned (`clean`) before it is given to a host, and again once its host has ended; a
-    user that can't be cleaned is logged and never given out again. With every user taken, `take`
-    asks `make_room` (the worker's pool of hosts stops an idle host, which gives its user back)
-    once. The worker's threads share it.
+    host is stopped by the worker's kill of its user's processes (`stop`). A user that can't be
+    cleaned, or whose processes outlive the kill, goes out of service: logged, never given out
+    again. With every user taken, `take` asks `make_room` (the worker's pool of hosts stops an
+    idle host, which gives its user back) once. The worker's threads share it.
     """
 
-    def __init__(self, users: Sequence[PoolUser], clean: Callable[[PoolUser], str | None] = clean) -> None:
+    def __init__(
+        self,
+        users: Sequence[PoolUser],
+        clean: Callable[[PoolUser], str | None] = clean,
+        stop: Callable[[PoolUser], str | None] = stop_processes,
+    ) -> None:
         self._free = list(users)
         self._clean = clean
+        self._stop = stop
+        self._out_of_service: set[str] = set()
         self._lock = threading.Lock()
         self.make_room: Callable[[], bool] = lambda: False
 
     def _cleaned(self, user: PoolUser) -> bool:
-        """Whether `user` was cleaned; when not, logs that it is not given out again."""
+        """Whether `user` was cleaned, and is in service; when not, logs that it is not given out again."""
+        with self._lock:
+            if user.name in self._out_of_service:
+                return False
         why = self._clean(user)
         if why is not None:
+            self._put_out_of_service(user)
             _log.error("pool user %s is not given to another host: it could not be cleaned: %s", user.name, why)
         return why is None
+
+    def _put_out_of_service(self, user: PoolUser) -> None:
+        """Marks `user` never to be given out again."""
+        with self._lock:
+            self._out_of_service.add(user.name)
 
     def _next_clean(self) -> PoolUser | None:
         """The next free user that is cleaned, taken; None when no free user is left."""
@@ -227,11 +267,12 @@ class HostUsers:
                 self._free.append(user)
 
     def stop(self, user: PoolUser) -> None:
-        """Stops every process of `user`, its host's included, by its cleaning; logs when some were not stopped.
-
-        The worker has no right to kill another user's process (design decision 5): a process run
-        as the user does it. The user is checked again when it is given back.
-        """
-        why = self._clean(user)
+        """Stops every process of `user`, its host's included, by the worker's own kill; a user it fails on goes out of service, logged."""
+        why = self._stop(user)
         if why is not None:
-            _log.error("the processes of pool user %s were not all stopped: %s", user.name, why)
+            self._put_out_of_service(user)
+            _log.error(
+                "the processes of pool user %s were not all stopped: %s; it is not given to another host",
+                user.name,
+                why,
+            )

@@ -221,7 +221,7 @@ def test_a_host_whose_code_kills_every_other_process_of_its_user_is_still_stoppe
     first, _second = pool
     users = HostUsers([first])
     host = start_host([str(worker_folder)], setup=HostSetup("isolated", users, LIMITS))
-    killer = subprocess.Popen(  # noqa: S603 - this Python, the test's own program, as the host's user
+    killer = subprocess.Popen(
         [sys.executable, "-I", "-c", _KILLER, str(host.pid)],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,

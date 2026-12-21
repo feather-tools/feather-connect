@@ -2,8 +2,9 @@
 
 `python -m fcon_sdk.boundary` and the install's load check call `lock_down` before importing any
 package code, with the limits the worker passed in their arguments (`HostLimits.arguments`). On
-Linux it also sets "no new privileges", so no program the package runs can gain a right, and
-clears every capability the process holds. The worker keeps its own few rights with `keep_only`
+Linux it also sets "no new privileges", so no program the package runs can gain a right, clears
+every capability the process holds, and refuses tracing (`refuse_tracing`), so no other process of
+its user can stop, trace or change it. The worker keeps its own few rights with `keep_only`
 (design decision 5). The kernel's calls go through `ctypes`; numbers are from <linux/prctl.h> and
 <linux/capability.h>. Elsewhere only the limits the platform has are set. Never imports the server
 or the command line (R2.17).
@@ -22,9 +23,11 @@ from dataclasses import dataclass
 
 # Capabilities by the kernel's numbers (<linux/capability.h>): the ones the product names.
 CAP_CHOWN = 0  # hand a folder to another user
+CAP_KILL = 5  # kill another user's process
 CAP_SETGID = 6  # switch group
 CAP_SETUID = 7  # switch user
 CAP_SETPCAP = 8  # narrow the bounding set
+_PR_SET_DUMPABLE = 4
 _PR_CAPBSET_DROP = 24
 _PR_SET_NO_NEW_PRIVS = 38
 _PR_CAP_AMBIENT = 47
@@ -68,15 +71,26 @@ def package_path(environment: Mapping[str, str]) -> list[str]:
 
 
 def lock_down(limits: HostLimits) -> None:
-    """Sets the host's limits, soft and hard, then, on Linux, "no new privileges" and no capability at all.
+    """Sets the host's limits, soft and hard, then, on Linux, no tracing, "no new privileges" and no capability at all.
 
     A hard limit can't be raised again without a right the host no longer has, so package code
     can't undo any of it.
     """
     _set_limits(limits)
     if sys.platform == "linux":  # pragma: no branch  # the kernel's interface is Linux's
+        refuse_tracing()
         _prctl(_PR_SET_NO_NEW_PRIVS, 1)
         keep_only(frozenset())
+
+
+def refuse_tracing() -> None:
+    """Makes this process not dumpable (Linux; elsewhere nothing): no process of its own user may trace it, read or change its memory.
+
+    Only a process with a right its user lacks still can. A program it runs later is dumpable
+    again, as the kernel sets at `execve`.
+    """
+    if sys.platform == "linux":  # pragma: no branch  # the kernel's interface is Linux's
+        _prctl(_PR_SET_DUMPABLE, 0)
 
 
 def _set_limits(limits: HostLimits) -> None:

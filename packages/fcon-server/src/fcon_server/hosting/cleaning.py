@@ -1,12 +1,13 @@
-"""Cleaning a pool user before its next host: run as `python -I -m fcon_server.hosting.cleaning <folder>` (host-isolation, decision 4).
+"""Cleaning a pool user before its next host (host-isolation, decision 4): its processes killed, then its folder emptied.
 
-The worker starts this as the pool user itself (`fcon_server.hosting.users`), never as root: it
-kills every process left under that user, so nothing of one host watches the next, and empties the
-user's folder, so nothing one host planted there reaches the next, then makes its private
-temporary folder. Running as the user needs no right beyond switching to it: the kernel lets a user
-kill and delete only what is its own. It refuses to run as a user outside the pool, so it can
-never kill a person's or the worker's own processes. Standard library only: it starts before
-anything else of the product, and is short.
+The worker kills every process left under the user itself, with `CAP_KILL` (`kill_leftovers`,
+called from `fcon_server.hosting.users`), so nothing of one host watches the next, and nothing
+of it can stop or kill the cleaning. Then it runs `python -I -m fcon_server.hosting.cleaning
+<folder>` as the pool user itself, never as root: refusing tracing first, it empties the user's
+folder, so nothing one host planted there reaches the next, then makes its private temporary
+folder. The kernel lets a user delete only what is its own. It refuses to run as a user outside
+the pool. Standard library and the host's lockdown only: it starts before anything else of the
+product, and is short.
 """
 
 import os
@@ -15,6 +16,8 @@ import sys
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
+
+from fcon_sdk.boundary.lockdown import refuse_tracing
 
 if (
     sys.platform != "win32"
@@ -31,7 +34,7 @@ _PROC = Path("/proc")
 
 
 class CleaningError(Exception):
-    """A pool user's leftovers could not all be killed: the user is not given to another host."""
+    """A pool user's leftovers could not all be killed: the user goes out of service."""
 
 
 def leftover_processes(uid: int, proc: Path = _PROC, own: int | None = None) -> tuple[int, ...]:
@@ -63,7 +66,7 @@ def kill_leftovers(
     rounds: int = _ROUNDS,
     pause_s: float = _PAUSE_S,
 ) -> None:
-    """Kills every process left under `uid` (as `find` finds them), round after round, until none is left.
+    """Kills every process left under `uid` (as `find` finds them), round after round, until none is left: the worker's own kill.
 
     Raises `CleaningError` when some still run after `rounds`: a process that keeps starting
     others outruns the kills, so the user is not given out again.
@@ -114,7 +117,12 @@ def _user_name(uid: int) -> str:
 
 
 def main(argv: Sequence[str]) -> int:
-    """Cleans this process's own pool user and its folder `argv[0]`: 0 when clean, 1 when not, 2 outside the pool."""
+    """Empties this process's own pool user's folder `argv[0]`, once the worker has killed its processes: 0 when done, 1 when not, 2 outside the pool.
+
+    It refuses tracing before anything else, so no process of the user could change it, had one
+    outlived the worker's kill.
+    """
+    refuse_tracing()
     uid = os.getuid()
     if not _user_name(uid).startswith(POOL_PREFIX):
         print(
@@ -123,9 +131,8 @@ def main(argv: Sequence[str]) -> int:
         )
         return 2
     try:
-        kill_leftovers(uid)
         empty_folder(Path(argv[0]))
-    except (CleaningError, OSError) as err:
+    except OSError as err:
         print(f"cleaning: could not clean uid {uid}: {err}", file=sys.stderr)
         return 1
     return 0

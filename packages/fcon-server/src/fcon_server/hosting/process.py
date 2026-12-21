@@ -45,6 +45,8 @@ _LONGEST_LINE = 4_096  # characters of one line of the host's output that are lo
 _NEWLINE = b"\n"
 LOGGED_LINES = 10_000  # lines of a host's output that are logged; the rest are dropped, saying so once (#76)
 OUTPUT_WAIT_S = 5.0  # how long closing a host waits for its output to end; a child of the package may hold it open
+KILL_WAIT_S = 10.0  # how long a kill waits for its process to end; one that runs on is waited for on a thread
+_KILLED = -9  # the exit status of a process killed (-SIGKILL), given to one the kill left running
 
 
 def host_environment(parent: Mapping[str, str], package_paths: Sequence[str]) -> dict[str, str]:
@@ -144,11 +146,13 @@ class Place:
             return environment
         return environment | pool_environment(environment, self.user)
 
-    def kill(self, process: subprocess.Popen[bytes]) -> None:
-        """Kills the process and every process it started, then waits for it.
+    def kill(self, process: subprocess.Popen[bytes]) -> int | None:
+        """Kills the process and every process it started, then waits for it up to `KILL_WAIT_S`: its exit status, or None.
 
         As the worker, by its session (POSIX) and itself; as a pool user, every process of that
-        user, by its cleaning, since the worker may not kill another user's process (design decision 5).
+        user, by the worker's own kill (design decision 5). A process still running after the wait
+        is logged and waited for on a thread of its own, never by the caller: its user's next
+        cleaning finds it, and the user goes out of service.
         """
         if self._users is not None and self.user is not None:
             self._users.stop(self.user)
@@ -157,7 +161,12 @@ class Place:
                 with contextlib.suppress(ProcessLookupError):  # one that has ended has no group left
                     os.killpg(process.pid, signal.SIGKILL)  # its own session
             process.kill()
-        process.wait()
+        try:
+            return process.wait(KILL_WAIT_S)
+        except subprocess.TimeoutExpired:
+            _log.error("package process %d did not end within %g s of its kill", process.pid, KILL_WAIT_S)
+            threading.Thread(target=process.wait, name=f"fcon-wait-{process.pid}", daemon=True).start()
+            return None
 
     def free(self) -> None:
         """Removes the temporary folder, or gives the pool user back; once, however often asked."""
@@ -229,9 +238,13 @@ class HostProcess:
         """The host's process id."""
         return self._process.pid
 
-    def _kill(self) -> None:
-        """Kills the host and every process it started, as its place says; waits for the host."""
-        self._place.kill(self._process)
+    def _kill(self) -> int:
+        """Kills the host and every process it started, as its place says; waits for the host, with a time limit.
+
+        Its exit status; a host still running after the wait counts as killed.
+        """
+        ended = self._place.kill(self._process)
+        return _KILLED if ended is None else ended
 
     def is_running(self) -> bool:
         """Whether the host's process is still running."""
@@ -246,8 +259,7 @@ class HostProcess:
         try:
             exit_status = self._process.wait(timeout_s)
         except subprocess.TimeoutExpired:  # it said it crashed, or closed its output, yet runs on
-            self._kill()
-            exit_status = self._process.wait()
+            exit_status = self._kill()
         self._output.join(timeout_s)
         return crash_of(exit_status, self.stopped_for)
 

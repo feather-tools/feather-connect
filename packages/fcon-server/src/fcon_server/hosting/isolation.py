@@ -2,8 +2,8 @@
 
 `fcon worker --check-isolation` prints the steps, and a production worker runs the same ones when
 it starts, so what the check says on a machine is what a worker does there. In order, stopping at
-the first that fails: Linux; the worker is root; it holds the rights to switch user and group and
-to hand a folder over (`KEPT_RIGHTS`); the pool's users exist, each its own; `FCON_WORKER_TASKS`
+the first that fails: Linux; the worker is root; it holds the rights to switch user and group, to
+hand a folder over and to kill a pool user's processes (`KEPT_RIGHTS`); the pool's users exist, each its own; `FCON_WORKER_TASKS`
 is at most the pool's size; the hosts' folders are the worker's alone; and a test host, started
 as the pool's first user once that user is cleaned, says it runs as that user, in no other group,
 with no capability and "no new privileges" (`fcon_sdk.boundary.lockdown`). Each failed step says
@@ -24,7 +24,15 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from fcon_sdk.boundary.lockdown import CAP_CHOWN, CAP_SETGID, CAP_SETUID, HostLimits, held_capabilities, keep_only
+from fcon_sdk.boundary.lockdown import (
+    CAP_CHOWN,
+    CAP_KILL,
+    CAP_SETGID,
+    CAP_SETUID,
+    HostLimits,
+    held_capabilities,
+    keep_only,
+)
 from fcon_server.hosting.process import HostSetup
 from fcon_server.hosting.users import (
     HOSTS_FOLDER,
@@ -39,8 +47,10 @@ from fcon_server.hosting.users import (
 )
 
 _log = logging.getLogger("fcon.worker")
-KEPT_RIGHTS = frozenset({CAP_SETUID, CAP_SETGID, CAP_CHOWN})  # switch a host's user and group; hand it its folder
-_RIGHT_NAMES = {CAP_SETUID: "CAP_SETUID", CAP_SETGID: "CAP_SETGID", CAP_CHOWN: "CAP_CHOWN"}
+# Switch a host's user and group; hand it its folder; kill its user's processes.
+KEPT_RIGHTS = frozenset({CAP_SETUID, CAP_SETGID, CAP_CHOWN, CAP_KILL})
+_RIGHT_NAMES = {CAP_SETUID: "CAP_SETUID", CAP_SETGID: "CAP_SETGID", CAP_CHOWN: "CAP_CHOWN", CAP_KILL: "CAP_KILL"}
+_RIGHTS_SAID = "CAP_SETUID, CAP_SETGID, CAP_CHOWN and CAP_KILL"
 TEST_HOST_TIME_LIMIT_S = 60.0
 _IMAGE = "Run the worker from the product's image, which makes the pool's users and sets FCON_HOST_USERS."
 
@@ -107,7 +117,7 @@ def _root(_machine: _Machine) -> Step:
 
 
 def _rights(_machine: _Machine) -> Step:
-    """The rights: switching user and group, and handing a folder over."""
+    """The rights: switching user and group, handing a folder over, and killing a pool user's processes."""
     held = held_capabilities()
     missing = [number for number in _RIGHT_NAMES if number not in held]
     if missing:
@@ -116,9 +126,9 @@ def _rights(_machine: _Machine) -> Step:
             "rights",
             False,
             f"the worker lacks {names}",
-            "Give the worker's container cap_add CAP_SETUID, CAP_SETGID and CAP_CHOWN, as deploy/compose.yaml does.",
+            f"Give the worker's container cap_add {_RIGHTS_SAID}, as deploy/compose.yaml does.",
         )
-    return Step("rights", True, "the worker holds CAP_SETUID, CAP_SETGID and CAP_CHOWN")
+    return Step("rights", True, f"the worker holds {_RIGHTS_SAID}")
 
 
 def _pool_users(machine: _Machine) -> Step:
