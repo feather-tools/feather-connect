@@ -9,7 +9,8 @@ https (unless the development setting) or one of whose secrets was not saved und
 uses a token with more than 5 minutes left, and fails at once while a refusal or a pause is in
 force. Otherwise one worker claims the right to call, in one `UPDATE` on the database's clock
 (a free or expired lease, the next call's time passed, fewer than 5 calls in 10 minutes, each
-call reserved before it is made), calls the token address outside any transaction
+call reserved before it is made, still no good token), signs in with the refresh token the row
+holds then, calls the token address outside any transaction
 (`oauth2.get_token`) and writes what came back fenced by its lease and the side's generation
 (A3, B5, C2). The others use a token still good, or look again for up to 3 seconds, then put the
 task off (`WaitForSignIn`), spending no try (C6). A token the system turned down in a task is
@@ -129,8 +130,6 @@ class _Row:
     access_key_id: str | None
     expires_at: datetime | None
     stale_token_id: UUID | None
-    refresh_sealed: bytes | None
-    refresh_key_id: str | None
     lease_id: UUID | None
     next_attempt_at: datetime | None
     backoff_s: int | None
@@ -143,7 +142,7 @@ class _Row:
 
 _ROW = """
     SELECT id, generation, fingerprint, token_id, access_sealed, access_key_id, expires_at, stale_token_id,
-        refresh_sealed, refresh_key_id, lease_id, next_attempt_at, backoff_s, recent_calls, failure,
+        lease_id, next_attempt_at, backoff_s, recent_calls, failure,
         paused_until, row_version, statement_timestamp() AS now
     FROM fcon.connection_token
     WHERE tenant_id = %(tenant_id)s AND connection = %(connection)s AND side = %(side)s
@@ -151,7 +150,10 @@ _ROW = """
 _ROW_HELD = _ROW + " FOR UPDATE"
 
 # The claim (decision 5, step 5): one statement on the database's clock, which reserves the call's
-# place among the side's last calls before it is made (C6). An engine move: no audit record.
+# place among the side's last calls before it is made (C6), and claims only a side holding no good
+# token: none, stale, one the worker could not open, 5 minutes or less left, or got with other
+# values; another worker may have renewed it since it was read. It gives back the refresh token
+# the side holds then, the one to sign in with. An engine move: no audit record.
 _CLAIM = """
     UPDATE fcon.connection_token
     SET lease_id = %(lease_id)s, lease_until = statement_timestamp() + %(lease)s::interval,
@@ -168,7 +170,10 @@ _CLAIM = """
         AND (paused_until IS NULL OR paused_until <= statement_timestamp())
         AND (SELECT count(*) FROM unnest(recent_calls) AS called
             WHERE called > statement_timestamp() - %(window)s::interval) < %(kept)s
-    RETURNING id
+        AND (token_id IS NULL OR token_id = stale_token_id OR token_id = %(unopened_token_id)s
+            OR expires_at <= statement_timestamp() + %(good_for)s::interval
+            OR fingerprint IS DISTINCT FROM %(fingerprint)s)
+    RETURNING id, refresh_sealed, refresh_key_id
 """
 
 # A busy answer, fenced by the lease and the generation: the next call's time and back-off; unaudited.
@@ -183,9 +188,11 @@ _PASSING = """
 
 @dataclass(frozen=True)
 class _Claimed:
-    """A claimed row's id, as the claim gives it back."""
+    """A claimed row's id and the refresh token it holds then, sealed, as the claim gives them back."""
 
     id: UUID
+    refresh_sealed: bytes | None
+    refresh_key_id: str | None
 
 
 def _read(tx: Transaction, side: SideSignIn, *, held: bool = False) -> _Row:
@@ -250,11 +257,12 @@ def _wait(row: _Row) -> timedelta:
 
 @dataclass(frozen=True)
 class _Asking:
-    """A side whose worker claimed the right to call: the side and its values, its row as read, the lease it holds."""
+    """A side whose worker claimed the right to call: the side and its values, its row as read, the claim, the lease it holds."""
 
     side: SideSignIn
     values: SideValues
     row: _Row
+    claimed: _Claimed
     lease_id: UUID
 
 
@@ -273,17 +281,23 @@ def get_side_token(store: Store, context: Context, side: SideSignIn, kit: SignIn
         return SignInFailed(signing_in.message)
     key = kit.key
     assert key is not None  # noqa: S101 - the side's secrets opened, so the worker has its key
-    if _good(row, values, GOOD_FOR) and (token := _token(context, (side, values), row, key)) is not None:
-        return token
+    unopened = None
+    if _good(row, values, GOOD_FOR):
+        if (token := _token(context, (side, values), row, key)) is not None:
+            return token
+        unopened = row.token_id  # sealed under a key no longer given: a new one is got
     if (failed := _in_force(row)) is not None:
         return failed
     lease_id = new_id()
     with store.transaction(context) as tx:
         params = {"lease_id": lease_id, "lease": LEASE, "kept": CALLS_KEPT, "window": CALLS_WINDOW}
-        claimed = tx.fetch_one(_Claimed, _CLAIM, {"id": row.id, "generation": row.generation, **params, **tx.stamp()})
+        fresh = {"unopened_token_id": unopened, "good_for": GOOD_FOR, "fingerprint": values.fingerprint}
+        claimed = tx.fetch_one(
+            _Claimed, _CLAIM, {"id": row.id, "generation": row.generation, **params, **fresh, **tx.stamp()}
+        )
     if claimed is None:
         return _waited(store, context, (side, values), (key, kit.sleep), kit.poll_for_s)
-    return _asked(store, context, _Asking(side, values, row, lease_id), signing_in, (key, kit.allow_http))
+    return _asked(store, context, _Asking(side, values, row, claimed, lease_id), signing_in, (key, kit.allow_http))
 
 
 def _record_not_ready(store: Store, context: Context, side: SideSignIn, not_ready: NotReady) -> None:
@@ -322,13 +336,13 @@ def _waited(
 
 
 def _refresh_token(context: Context, asking: _Asking, pasted: str | None, key: EncryptionKey) -> str | None:
-    """The refresh token to sign in with: the one the system last gave, kept on the row (A4), else the operator's."""
-    row = asking.row
-    if row.refresh_sealed is None or row.refresh_key_id is None:
+    """The refresh token to sign in with: the one the system last gave, on the row when claimed (A4), else the operator's."""
+    claimed = asking.claimed
+    if claimed.refresh_sealed is None or claimed.refresh_key_id is None:
         return pasted
     place = Place(context.tenant_id, asking.side.connection, f"{asking.side.side}.#refresh")
     try:
-        return key.open(bytes(row.refresh_sealed), row.refresh_key_id, place)
+        return key.open(bytes(claimed.refresh_sealed), claimed.refresh_key_id, place)
     except CannotOpenError:  # sealed under a key no longer given: the operator's is the starting point again
         return pasted
 

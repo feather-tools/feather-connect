@@ -28,7 +28,7 @@ from fcon_server.catalog.definitions import PackageDefinitions, read_definitions
 from fcon_server.catalog.recording import record
 from fcon_server.connections.changing import Target, set_secret, set_setting
 from fcon_server.connections.sealing import EncryptionKey, Place
-from fcon_server.connections.sign_in_values import SideSignIn, addresses_fingerprint, side_sign_in
+from fcon_server.connections.sign_in_values import SideSignIn, addresses_fingerprint, ready, side_sign_in
 from fcon_server.connections.tokens import (
     HandedToken,
     SignInFailed,
@@ -738,6 +738,40 @@ def test_a_worker_waiting_fails_when_another_worker_records_a_failure(
         )
 
     assert get(store, pos, poll_for_s=3.0, sleep=another_worker_is_refused) == SignInFailed(REFUSED_CLIENT)
+
+
+def meanwhile(monkeypatch: pytest.MonkeyPatch, change: Callable[[], None]) -> None:
+    """Runs `change` once the worker has read the side, before it claims: as another worker's write meanwhile would."""
+
+    def ready_then_changed(*args: Any, **kwargs: Any) -> object:
+        found = ready(*args, **kwargs)
+        change()
+        return found
+
+    monkeypatch.setattr("fcon_server.connections.tokens.ready", ready_then_changed)
+
+
+def test_a_worker_whose_side_was_renewed_after_it_read_takes_that_token_without_calling(
+    store: Store, pos: Context, token_address: TokenAddress, database: Database, monkeypatch: pytest.MonkeyPatch
+):
+    held = signed_in(store, pos, token_address)
+    set_row(database, pos, "expires_at = statement_timestamp() - interval '1 second'")
+    meanwhile(monkeypatch, lambda: set_row(database, pos, "expires_at = statement_timestamp() + interval '1 hour'"))
+
+    assert (get(store, pos), len(token_address.received)) == (held, 1)
+
+
+def test_a_claim_signs_in_with_the_refresh_token_the_side_holds_when_claimed(
+    store: Store, pos: Context, token_address: TokenAddress, database: Database, monkeypatch: pytest.MonkeyPatch
+):
+    signed_in(store, pos, token_address, {**A_TOKEN, "refresh_token": ROTATED})
+    set_row(database, pos, "expires_at = statement_timestamp() - interval '1 second'")
+    newer = KEY.seal("n3w3r-r3fr3sh", Place(pos.tenant_id, POS, "read.#refresh"))
+    meanwhile(monkeypatch, lambda: set_row(database, pos, "refresh_sealed = %(s)s", s=newer))
+
+    signed_in(store, pos, token_address)
+
+    assert token_address.received[1].form["refresh_token"] == ["n3w3r-r3fr3sh"]
 
 
 def test_a_lease_left_by_a_worker_that_stopped_is_taken(
