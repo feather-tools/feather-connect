@@ -1,4 +1,4 @@
-# The checks every change passes (issue 4, point 9). Eight jobs side by side;
+# The checks every change passes (issue 4, point 9). Nine jobs side by side;
 # "other-systems" shows red when it fails but blocks nothing until M1 (#5);
 # "image-arm64" runs on pushes to main only.
 # Safety: every action pinned to its full commit id, a read-only token, no
@@ -79,8 +79,43 @@ jobs:
           enable-cache: true
           cache-dependency-glob: "**/uv.lock"
       - run: uv sync --locked
-      # 100% coverage across the three packages, the connector packages and scripts/ (pyproject.toml).
-      - run: uv run pytest
+      # 100% coverage across the three packages, the connector packages and scripts/ (pyproject.toml),
+      # without the isolation tests, which need root: the Isolation job runs them.
+      - run: uv run pytest -m "not isolation"
+
+  # The isolation tests (host-isolation, design decision 9): two package hosts started as two
+  # users of the pool, which needs root. This job makes the users and the hosts' folder as the
+  # image does, lets them reach the checkout and its Python, and runs only the tests marked
+  # `isolation`, as root; they fail, never skip, without any of it.
+  isolation:
+    name: Isolation
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: "**/uv.lock"
+      - run: uv sync --locked
+      - name: Make the pool's first two users and the hosts' folder, as the Dockerfile does
+        run: |
+          for number in 1 2; do
+            sudo groupadd --system --gid "$((20000 + number))" "fcon-host-$number"
+            sudo useradd --system --uid "$((20000 + number))" --gid "$((20000 + number))" \
+              --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "fcon-host-$number"
+          done
+          sudo install -d -m 0755 -o root -g root /var/lib/fcon /var/lib/fcon/hosts
+      - name: Let the pool's users pass through the folders of the checkout and of its Python (no listing)
+        run: |
+          for folder in "$GITHUB_WORKSPACE" "$(dirname "$(readlink -f .venv/bin/python)")"; do
+            while [ "$folder" != / ]; do sudo chmod o+x "$folder"; folder=$(dirname "$folder"); done
+          done
+      - run: >-
+          sudo --preserve-env=PATH "$(command -v uv)" run --no-sync
+          pytest -m isolation --no-cov -p no:cacheprovider packages/fcon-server/tests/test_isolation.py
 
   # The simulator (#131): a uv project of its own, apart from the product's
   # workspace and lock (ADR 0040); the same checks, run from simulator/.
@@ -256,9 +291,9 @@ jobs:
           enable-cache: true
           cache-dependency-glob: "**/uv.lock"
       - run: uv sync --locked
-      # The tests marked as needing a database run on Linux; without them the
-      # coverage is not complete, so no threshold here.
-      - run: uv run pytest -m "not database" --cov-fail-under=0
+      # The tests marked as needing a database, or root to switch users, run on
+      # Linux; without them the coverage is not complete, so no threshold here.
+      - run: uv run pytest -m "not database and not isolation" --cov-fail-under=0
 
   specs:
     name: Specs
