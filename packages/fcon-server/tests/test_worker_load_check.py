@@ -78,8 +78,32 @@ def test_code_that_runs_past_the_time_limit_is_a_crash(tmp_path: Path):
     assert load_check(site, module, "orders", "1.0", time_limit_s=0.5) == Crashed("past its time limit of 0.5 s")
 
 
+def test_code_that_prints_when_it_is_imported_still_answers(tmp_path: Path):
+    printing = "import os, sys\nprint('starting up')\nsys.stdout.write('more')\nos.write(1, b'raw')\n"
+    site, module = a_site(tmp_path, printing + DATASETS)
+
+    answer = load_check(site, module, "orders", "1.0")
+
+    assert isinstance(answer, bytes)
+    assert json.loads(answer)["package"] == "orders"
+
+
+# Code that finds the pipe the answer goes to, any but its errors', and writes 3 MB into it.
+INTO_THE_ANSWER = """
+import os, stat
+errors = os.fstat(2).st_ino
+for fd in range(1, 64):
+    try:
+        found = os.fstat(fd)
+    except OSError:
+        continue
+    if stat.S_ISFIFO(found.st_mode) and found.st_ino != errors:
+        os.write(fd, b"x" * 3_000_000)
+"""
+
+
 def test_an_answer_over_its_cap_is_refused(tmp_path: Path):
-    site, module = a_site(tmp_path, "import sys\nsys.stdout.write('x' * 3_000_000)\nsys.stdout.flush()\n")
+    site, module = a_site(tmp_path, INTO_THE_ANSWER)
 
     assert refused(site, module).problem == "its output is larger than 1 MB"
 
