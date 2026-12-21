@@ -128,7 +128,8 @@ docker compose -f deploy/compose.yaml run --rm --no-deps worker worker --check-i
 ```
 
 It runs each step a worker needs (Linux, root, the four rights, the pool's users, at most one
-task at once per pool user, the hosts' folders, then a test host started as `fcon-host-1`) and
+task at once per pool user, the hosts' folders, a test host started as `fcon-host-1`, then
+`fcon-host-1` reading the cache of environments) and
 prints each as `ok` or `no`. When all pass it ends with "Package hosts can run isolated on this
 machine." and exit code 0; when one fails, with exit code 2, the step, what it found and what to
 do. A worker runs the same steps when it starts, and refuses to start, in the same words, when one
@@ -297,7 +298,7 @@ The same image runs twice per deploy: once for the upgrade, then as the product.
 | `FCON_HOST_MEMORY_MB` | Worker | The address space one host may use, in MB. Default 4096. A host past it ends as out of memory; its task is tried again. |
 | `FCON_HOST_PROCESSES` | Worker | The processes a host's pool user may run at once. Default 256. Set only when hosts run as pool users. |
 | `FCON_HOST_OPEN_FILES` | Worker | The files one host may hold open. Default 1024. |
-| `FCON_WORKER_CACHE` | Worker | The folder of the environments of installed versions, the worker's, read by every host. The one-machine setup keeps it in a volume. |
+| `FCON_WORKER_CACHE` | Worker | The folder of the environments of installed versions, the worker's, read by every host. Default `/var/cache/fcon/environments` with a pool of host users (the image), else `~/.cache/fcon/environments`; every pool user must be able to enter and read it. The one-machine setup keeps it in a volume. |
 
 **Changing the secret key:** set the new one as `FCON_SECRET_KEY` and the old one as
 `FCON_SECRET_KEY_PREVIOUS`, restart, and remove the old one a day later. Signed-in users stay

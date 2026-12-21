@@ -297,6 +297,8 @@ deliver`; `--json` gives it under `"waiting"`). What piles up says where to look
   `user: "0:0"` or its `cap_add`. `tasks at once`: `FCON_WORKER_TASKS` is above the pool's size.
   `folders`: `/var/lib/fcon/hosts` is not root's, or others can write to it. `test host`: the
   machine or its runtime refuses user switching (a security module, a rootless runtime).
+  `cache`: a pool user can't read `FCON_WORKER_CACHE` (set under root's home, or a folder above it
+  not 0755); leave it unset for `/var/cache/fcon/environments`.
 - **What to do:** fix the step the check names and start the worker again. If the machine can't
   allow it, decide whether to run hosts unisolated (below), or move the worker to one that can.
 

@@ -51,7 +51,8 @@ RUN groupadd --system --gid 10001 fcon \
         && useradd --system --uid "$((20000 + number))" --gid "$((20000 + number))" --no-create-home \
              --home-dir /nonexistent --shell /usr/sbin/nologin "fcon-host-$number"; } || exit 1; \
     done \
- && install -d -m 0755 -o root -g root /var/lib/fcon /var/lib/fcon/hosts /var/cache/fcon
+ && install -d -m 0755 -o root -g root /var/lib/fcon /var/lib/fcon/hosts /var/cache/fcon \
+      /var/cache/fcon/environments
 
 COPY --from=build /app/.venv /app/.venv
 

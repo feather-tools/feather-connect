@@ -388,7 +388,8 @@ flowchart LR
 ```
 
 - **The environment** is a folder of the worker's cache (`FCON_WORKER_CACHE`, default
-  `~/.cache/fcon/environments`), named by the package file's SHA-256: the project's wheel and,
+  `~/.cache/fcon/environments`, or `/var/cache/fcon/environments` with a pool of host users, which
+  every host must read), named by the package file's SHA-256: the project's wheel and,
   for each library, the wheel this machine loads, read from the registry with every hash
   checked again and unpacked as an install into a folder would (no member may leave it; 100,000
   files and 4 GB at most), built in a temporary folder and renamed into place. No index is asked.
