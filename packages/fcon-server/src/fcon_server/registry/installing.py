@@ -333,7 +333,13 @@ def _definitions_of(tx: Transaction, answered: _Answered, row: _Version) -> None
     if answered.refused_check is not None:
         check = "environment" if answered.refused_check == "environment" else "load"
         raise InstallRefusedError(check, str(answered.refused_problem), str(answered.refused_fix))
-    definitions = read_answer(answered.answer or b"", row.package, row.version)
+    try:
+        definitions = read_answer(answered.answer or b"", row.package, row.version)
+    except InstallRefusedError:
+        raise
+    except Exception:  # an answer is untrusted: one the reading did not foresee refuses, never leaves it installing
+        logger.exception("tenant %s: %s %s: reading its answer failed", tx.tenant_id, row.package, row.version)
+        raise InstallRefusedError("load", "its answer could not be read", _FIX_THE_CODE) from None
     names = [each.name for each in definitions.definitions]
     taken = tx.fetch_one(_Name, _NAME_OF_ANOTHER, {"names": names, "package": row.package})
     if taken is not None:

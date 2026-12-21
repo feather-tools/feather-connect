@@ -57,6 +57,8 @@ def _parsed(raw: bytes) -> object:
         raise _refused(f"its answer is not JSON ({err.msg} at line {err.lineno})") from None
     except RecursionError:  # nested deeper than the parser's stack
         raise _refused(f"its answer is nested deeper than {MOST_DEPTH} levels") from None
+    except ValueError:  # an integer longer than Python reads from text (sys.get_int_max_str_digits)
+        raise _refused("its answer is not JSON (a number in it is too long)") from None
     if _depth(data) > MOST_DEPTH:
         raise _refused(f"its answer is nested deeper than {MOST_DEPTH} levels")
     return data
