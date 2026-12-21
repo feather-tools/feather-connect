@@ -55,6 +55,17 @@ class Limits:
         return limit - math.ceil(limit * self.reserved_percent / 100)
 
 
+def leaves_nothing_for_normal(limits: Limits) -> str | None:
+    """Why the reserve leaves no call for normal priority in a limited window, naming it; None when every one leaves some.
+
+    Such limits would make every normal-priority call one that never fits.
+    """
+    for length, limit in limits.limited():
+        if (limits.allowed(length, "normal") or 0) < 1:
+            return f"{limit} {_PER[length]} with {limits.reserved_percent}% reserved leaves no calls for normal-priority work"
+    return None
+
+
 def counted_lengths(limits: Limits) -> tuple[Length, ...]:
     """The windows a take counts, shortest first: each limited one, and the day always (design decision 3)."""
     return tuple(length for length in LENGTHS if length == "day" or limits.limit(length) is not None)

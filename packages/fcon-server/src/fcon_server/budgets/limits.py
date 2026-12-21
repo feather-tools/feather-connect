@@ -18,7 +18,7 @@ from datetime import datetime
 from uuid import UUID
 
 from fcon_server.api.environment import Environment, require_a_reason
-from fcon_server.budgets.rules import LENGTHS, Length, Limits, counted_lengths
+from fcon_server.budgets.rules import LENGTHS, Length, Limits, counted_lengths, leaves_nothing_for_normal
 from fcon_server.budgets.waits import wake
 from fcon_server.budgets.windows import EPOCH, read_limits
 from fcon_server.store.tables import BUDGET
@@ -223,19 +223,32 @@ def set_limits(store: Store, caller: Caller, environment: Environment, name: str
     """Sets the limits `limits` gives of the budget `name`, keeping the others; for an operator.
 
     Wakes the budget's waiters in the same transaction, and gives the budget as it is now. Raises
-    `NotAllowedError` below an operator, `LimitsRefusedError` for a wrong name or value, and, in a
+    `NotAllowedError` below an operator, `LimitsRefusedError` for a wrong name or value or a reserve
+    that, with the limits kept, leaves no call for normal-priority work in a window, and, in a
     protected environment without a reason, `NeedsAReasonError`; each refusal audited.
     """
     require(store, caller, Action.CHANGE_BUDGETS)
     try:
         _check(name, limits)
+        require_a_reason(store, caller, environment, (BUDGET, name))
+        return _set(store, caller, name, limits.given())
     except LimitsRefusedError as refused:
         _refused(store, caller, name, refused)
         raise
-    require_a_reason(store, caller, environment, (BUDGET, name))
-    given = limits.given()
+
+
+def _set(store: Store, caller: Caller, name: str, given: dict[str, int]) -> ListedBudget:
+    """Writes the `given` limits of the budget `name`, wakes its waiters, and gives it as it is now.
+
+    Raises `LimitsRefusedError`, writing nothing, when with the limits kept its reserve would leave
+    no call for normal-priority work in a window.
+    """
     with store.transaction(caller.context) as tx:
         row = tx.fetch_one(_Row, _HELD, {"name": name})
+        kept = {} if row is None else {column: getattr(row, column) for column in (*_PER, "reserved_percent")}
+        reason = leaves_nothing_for_normal(Limits(**(kept | given)))
+        if reason is not None:
+            raise LimitsRefusedError(reason)
         if row is None:
             tx.insert(BUDGET, {"name": name, **given})
         elif any(getattr(row, column) != value for column, value in given.items()):
