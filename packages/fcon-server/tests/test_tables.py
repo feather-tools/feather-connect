@@ -64,7 +64,7 @@ def test_a_described_secret_is_a_column_of_the_table(database_url: str, table: T
 
 
 def looks_secret(column: str) -> bool:
-    return column in {"password", "sealed"} or column.endswith(("_hash", "_token", "_secret"))
+    return column in {"password", "sealed"} or column.endswith(("_hash", "_token", "_secret", "_sealed"))
 
 
 # Columns kept out of the audit log though their names don't look secret: the load check's answer,

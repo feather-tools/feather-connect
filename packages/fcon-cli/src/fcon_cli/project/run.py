@@ -2,10 +2,11 @@
 
 The flow runs with the connectors its code declares, in a new in-memory engine (so every run is
 a first run), with the project's settings and the local file's laid over them, and the secrets
-from the environment or `fcon.local.toml`. The report gives the counts, and per route what was
+from the environment or `fcon.local.toml`. A connector whose package signs in with OAuth2 is
+signed in first, in this process, and given only the access token (`local_sign_in`). The report gives the counts, and per route what was
 received, set aside and held, and each delivery's state. A failed read or delivery is an error;
-a record set aside or a hold is a warning. The secrets' values are masked in all it prints,
-since a connector's error or traceback may hold one.
+a record set aside or a hold is a warning. The secrets' values and the access tokens are masked
+in all it prints, since a connector's error or traceback may hold one.
 """
 
 from collections.abc import Mapping
@@ -15,6 +16,8 @@ from fcon_cli.problems import Level
 from fcon_cli.project.declared_checks import connectors, secret_names
 from fcon_cli.project.findings import Finding, Report, UsedWronglyError
 from fcon_cli.project.layout import Project, importing, load, require_root, run_values, secret_values
+from fcon_cli.project.local_sign_in import sign_in
+from fcon_cli.settings import sign_in_allow_http
 from fcon_sdk import Declarations, Flow, FlowCodeError, import_declarations
 from fcon_sdk.engine import EngineSettings, MemoryEngine, RunResult
 
@@ -111,11 +114,21 @@ def _say(report: Report, flow: Flow, result: RunResult) -> None:
 
 
 def _engine(project: Project, flow: Flow, declared: Declarations, environ: Mapping[str, str]) -> MemoryEngine:
-    """A new in-memory engine with the run's settings values and the secrets the flow's connectors name."""
+    """A new in-memory engine with the run's settings values, the secrets the flow's connectors name, and their sign-ins.
+
+    Each connector that signs in is signed in now; raises `FlowCodeError` when one cannot be.
+    """
     used = {flow.dataset.name, *(route.local_name for route in flow.routes)}
-    names = {secret for name, each in connectors(declared).items() if name in used for secret in secret_names(each)}
-    settings = EngineSettings(values=run_values(project), secrets=secret_values(names, project, environ))
-    return MemoryEngine(settings=settings)
+    found = {name: each for name, each in connectors(declared).items() if name in used}
+    names = {secret for each in found.values() for secret in secret_names(each)}
+    values, secrets = run_values(project), secret_values(names, project, environ)
+    allow_http = sign_in_allow_http(environ)
+    sign_ins = {
+        name: signed
+        for name, each in found.items()
+        if (signed := sign_in(each, values.get(name, {}), secrets, allow_http=allow_http)) is not None
+    }
+    return MemoryEngine(settings=EngineSettings(values=values, secrets=secrets, sign_ins=sign_ins))
 
 
 def run(start: Path, name: str, environ: Mapping[str, str]) -> Report:
@@ -132,7 +145,8 @@ def run(start: Path, name: str, environ: Mapping[str, str]) -> Report:
             declared = import_declarations(project.module)
             flow = _flow_named(project, declared, name)
             engine = _engine(project, flow, declared, environ)
-            report.hidden = tuple(engine.settings.secrets.values())
+            signed_in = (each.access_token for each in engine.settings.sign_ins.values())
+            report.hidden = (*engine.settings.secrets.values(), *signed_in)
             result = engine.run(flow)
     except FlowCodeError as err:
         report.add_error(err)

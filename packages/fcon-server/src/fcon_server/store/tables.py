@@ -105,7 +105,15 @@ CONNECTION_TEST = Table("fcon.connection_test", key=("tenant_id", "id"), changes
 CONNECTION_TEST_REQUEST = Table(
     "fcon.connection_test_request", key=("tenant_id", "id"), changes=True, secret=frozenset({"claim_token"})
 )
-CONNECTIONS = (CONNECTION_SETTING, CONNECTION_SECRET, CONNECTION_TEST, CONNECTION_TEST_REQUEST)
+# A side's OAuth2 sign-in, shared by every worker (oauth2-tokens, design decision 4): its tokens
+# sealed (ADR 0036) and its refresh token's keyed hash are never shown.
+CONNECTION_TOKEN = Table(
+    "fcon.connection_token",
+    key=("tenant_id", "id"),
+    changes=True,
+    secret=frozenset({"access_sealed", "refresh_sealed", "refresh_hash"}),
+)
+CONNECTIONS = (CONNECTION_SETTING, CONNECTION_SECRET, CONNECTION_TEST, CONNECTION_TEST_REQUEST, CONNECTION_TOKEN)
 
 # Events and readiness (events-and-readiness, design § Tables): the engine's own work, written
 # without an audit record (ADR 0030). The inbox is split by day like record blocks (ADR 0023); an
@@ -120,7 +128,7 @@ INBOX_KEY = Table("fcon.inbox_key", key=("tenant_id", "dataset_id", "key"), chan
 READINESS_PERIOD = Table("fcon.readiness_period", key=("tenant_id", "id"), changes=True)
 EVENTS_AND_READINESS = (INBOX_EVENT, INBOX_EVENT_ID, INBOX_KEY, READINESS_PERIOD)
 
-# The package registry (package-registry, design decision 4; ADR 0044). A stored file's chunks hold its
+# The package registry (package-registry, design decision 4; ADR 0045). A stored file's chunks hold its
 # bytes: written set-based, never audited, so the audit log never holds a file's contents. An index's
 # password is sealed under FCON_ENCRYPTION_KEY (ADR 0036) and never shown.
 STORED_FILE = Table("fcon.stored_file", key=("tenant_id", "sha256"), changes=True)

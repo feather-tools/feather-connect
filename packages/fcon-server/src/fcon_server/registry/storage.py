@@ -5,7 +5,7 @@ reads it back as a stream, opens it as a seekable file for `zipfile`, and remove
 storage could replace the Postgres one later (#64 point 2). `PostgresStorage` keeps a file as a
 `fcon.stored_file` row, audited, and its bytes as 1 MB `fcon.stored_file_chunk` rows, each
 written in a short transaction of its own with plain SQL, never audited, so the audit log never
-holds a file's contents (ADR 0044). A file is incomplete until every chunk is in and its hash is
+holds a file's contents (ADR 0045). A file is incomplete until every chunk is in and its hash is
 the one expected; nothing reads an incomplete file, and the sweeper removes one left for a day.
 Files are kept per tenant, keyed by their SHA-256.
 """

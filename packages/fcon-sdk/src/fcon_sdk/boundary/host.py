@@ -42,6 +42,7 @@ from fcon_sdk.boundary.event_reads import EventRecord, events_of, read_events, r
 from fcon_sdk.boundary.frames import BLOCK_CAP, Frame, ProtocolError, read_frame
 from fcon_sdk.boundary.secrets import Redactor
 from fcon_sdk.boundary.self_check import CheckTask, run_check
+from fcon_sdk.boundary.web import SignIn
 from fcon_sdk.changes import (
     Block,
     BlockKind,
@@ -85,6 +86,7 @@ class ReadTask:
     fetch: tuple[str, ...] | None = None  # an event seal's keys to fetch
     fetch_batch_size: int = 1
     list_all: bool = False  # a pushed dataset's scheduled comparison: every record listed, the slice's kept
+    sign_in: JsonValue = None  # a connection that signs in: its scheme and base origin (`web.SignIn`)
 
     @classmethod
     def from_header(cls, header: Mapping[str, JsonValue], body: bytes = b"") -> ReadTask:
@@ -104,6 +106,7 @@ class ReadTask:
             fetch=None if header.get("fetch") is None else tuple(cast(list[str], header["fetch"])),
             fetch_batch_size=cast(int, header.get("fetch_batch_size") or 1),
             list_all=header.get("list_all") is True,
+            sign_in=header.get("sign_in"),
         )
 
 
@@ -138,6 +141,7 @@ class DeliverTask:
     kind: BlockKind
     block_key: str
     reverse: bool
+    sign_in: JsonValue = None  # a connection that signs in: its scheme and base origin (`web.SignIn`)
 
     @classmethod
     def from_header(cls, header: Mapping[str, JsonValue]) -> DeliverTask:
@@ -156,6 +160,7 @@ class DeliverTask:
             kind=cast(BlockKind, header["kind"]),
             block_key=cast(str, header["block_key"]),
             reverse=header.get("reverse") is True,
+            sign_in=header.get("sign_in"),
         )
 
 
@@ -299,17 +304,20 @@ def _dataset(task: ReadTask) -> Dataset:
 def _settings(task: ReadTask | DeliverTask | TestTask, connector: Source | Destination) -> Settings | None:
     """A connector's settings in force for this task: the claim's values and the handed-over secrets.
 
-    Raises `FlowCodeError` for a package's connector whose side the task was given no value of,
-    and for values its settings refuse.
+    The fields a package's sign-in names but its base address are the worker's alone: they are
+    not needed (oauth2-tokens, design decision 6). Raises `FlowCodeError` for a package's
+    connector whose side the task was given no value of, and for values its settings refuse.
     """
     check_side(connector, task.settings, task.secrets)
     settings_class = connector.settings
     if settings_class is None:
         return None
+    sign_in = None if connector.binding is None else connector.binding.package.sign_in
     return settings_class.resolve(
         project=task.settings.get("project", {}),
         environment=cast(Mapping[str, str], task.settings.get("environment", {})),
         secrets=task.secrets,
+        worker_only=frozenset() if sign_in is None else sign_in.worker_only(),
     ).values
 
 
@@ -320,7 +328,8 @@ def _run_read(task: ReadTask, wire: Wire) -> dict[str, object] | None:
     """
     try:
         dataset = _dataset(task)
-        with HostContext(_settings(task, dataset.source_of(task.partition)), dataset.name, wire) as ctx:
+        settings = _settings(task, dataset.source_of(task.partition))
+        with HostContext(settings, dataset.name, wire, SignIn.of_task(task.sign_in, task.secrets)) as ctx:
             ending = _read_of(task, dataset, ctx, wire)
             return None if ending is None else ending | {"calls": ctx.http.take_calls()}
     except ProtocolError, MemoryError:  # a broken wire, or no memory left, ends the host (never an `end` frame)
@@ -438,7 +447,8 @@ def _run_deliver(task: DeliverTask, body: bytes, wire: Wire) -> tuple[str, bytes
     block = ChangeBlock(task.delivery_id, task.block_no, task.partition, task.kind, task.block_key, changes)
     try:
         route, shaping = _route(task)
-        with HostContext(_settings(task, route.connector), route.local_name, wire) as ctx:
+        sign_in = SignIn.of_task(task.sign_in, task.secrets)
+        with HostContext(_settings(task, route.connector), route.local_name, wire, sign_in) as ctx:
             sent = block if task.reverse else shaped_block(block, shaping, ctx)
             outcomes = outcomes_of(route.connector, ctx, sent, reversing=task.reverse)
     except ProtocolError, MemoryError:  # a broken wire, or no memory left, ends the host (never an `end` frame)

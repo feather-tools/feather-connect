@@ -1,0 +1,216 @@
+"""The shared web client's signed-in calls (spec: oauth2-sign-in; oauth2-tokens design decision 7).
+
+A signed-in call carries the side's access token as `Authorization: <scheme> <token>`, goes
+only to the side's base address's origin over https (plain http only with the development
+setting), follows no redirect to another origin, and turns a 401 into `TokenRejected`. The
+tests call two local web APIs: the side's, and another one that must never be sent anything.
+"""
+
+import threading
+from collections.abc import Iterator
+from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import cast
+
+import pytest
+
+from fcon_sdk.boundary.web import SignIn, TokenRejected, WebClient, origin_of
+from fcon_sdk.changes import Fail, Retry
+from fcon_sdk.errors import FlowCodeError
+
+TOKEN = "acc3ss-t0k3n"
+
+
+class _Api(ThreadingHTTPServer):
+    """A local web API: it keeps each request's path and Authorization header, and answers as the path says."""
+
+    asked: list[tuple[str, str | None]]
+    elsewhere: str = ""
+
+
+class _Answers(BaseHTTPRequestHandler):
+    """`/ok` answers 200, `/status/<n>` that status, `/here` redirects to `/ok`, `/away` to the other API."""
+
+    def _answer(self) -> None:
+        server = cast(_Api, self.server)
+        server.asked.append((self.path, self.headers.get("Authorization")))
+        if self.path in ("/here", "/away"):
+            self.send_response(302)
+            self.send_header("Location", "/ok" if self.path == "/here" else f"{server.elsewhere}/ok")
+            self.end_headers()
+            return
+        status = int(self.path.rsplit("/", 1)[1]) if self.path.startswith("/status/") else 200
+        self.send_response(status)
+        self.end_headers()
+        self.wfile.write(b"answer")
+
+    def do_GET(self) -> None:  # noqa: V105  # http.server calls it
+        self._answer()
+
+    def do_PUT(self) -> None:  # noqa: V105  # http.server calls it
+        self._answer()
+
+    def log_message(self, format: str, *args: object) -> None:  # the base class's name
+        """Keeps the test's output quiet."""
+
+
+@dataclass
+class Api:
+    """A local web API a test calls, and what it was asked."""
+
+    server: _Api
+
+    @property
+    def address(self) -> str:
+        return f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    @property
+    def asked(self) -> list[tuple[str, str | None]]:
+        return self.server.asked
+
+
+def _serve() -> _Api:
+    server = _Api(("127.0.0.1", 0), _Answers)
+    server.asked = []
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+@pytest.fixture(scope="module")
+def servers() -> Iterator[tuple[_Api, _Api]]:
+    """The side's web API, and another one, for the module's tests."""
+    side, other = _serve(), _serve()
+    side.elsewhere = Api(other).address
+    yield side, other
+    for server in (side, other):
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.fixture
+def apis(servers: tuple[_Api, _Api]) -> tuple[Api, Api]:
+    """The side's web API, and another one, asked nothing yet."""
+    for server in servers:
+        server.asked.clear()
+    return Api(servers[0]), Api(servers[1])
+
+
+def client(api: Api, *, allow_http: bool = True) -> WebClient:
+    return WebClient(SignIn(TOKEN, "Zoho-oauthtoken", origin_of(api.address), allow_http=allow_http))
+
+
+@pytest.mark.parametrize(
+    ("url", "origin"),
+    [
+        ("https://pos.example.test/api/v1", "https://pos.example.test"),
+        ("HTTPS://POS.Example.Test:8443/api", "https://pos.example.test:8443"),
+        ("http://127.0.0.1:9000", "http://127.0.0.1:9000"),
+    ],
+)
+def test_an_addresss_origin_is_its_scheme_host_and_port(url: str, origin: str):
+    assert origin_of(url) == origin
+
+
+def test_a_signed_in_call_sends_the_access_token_after_its_scheme(apis: tuple[Api, Api]):
+    side, _ = apis
+
+    answer = client(side).signed_in("GET", f"{side.address}/ok")
+
+    assert (answer.status, side.asked) == (200, [("/ok", f"Zoho-oauthtoken {TOKEN}")])
+
+
+def test_a_signed_in_call_takes_a_body_and_headers(apis: tuple[Api, Api]):
+    side, _ = apis
+
+    answer = client(side).signed_in(
+        "PUT", f"{side.address}/ok", headers={"Content-Type": "application/json"}, body=b"{}"
+    )
+
+    assert answer.status == 200
+
+
+def test_a_signed_in_call_is_counted(apis: tuple[Api, Api]):
+    side, _ = apis
+    signed = client(side)
+
+    signed.signed_in("GET", f"{side.address}/ok")
+
+    assert signed.take_calls() == 1
+
+
+def test_a_signed_in_call_to_another_address_is_refused_sending_nothing(apis: tuple[Api, Api]):
+    side, other = apis
+
+    with pytest.raises(Fail, match="a signed-in call may go only to the side's base address"):
+        client(side).signed_in("GET", f"{other.address}/ok")
+
+    assert other.asked == []
+
+
+def test_a_signed_in_call_over_plain_http_is_refused_unless_for_development(apis: tuple[Api, Api]):
+    side, _ = apis
+
+    with pytest.raises(Fail, match="a signed-in call must use https"):
+        client(side, allow_http=False).signed_in("GET", f"{side.address}/ok")
+
+    assert side.asked == []
+
+
+def test_a_redirect_to_another_address_is_refused(apis: tuple[Api, Api]):
+    side, other = apis
+
+    with pytest.raises(Fail, match="a signed-in call may go only to the side's base address"):
+        client(side).signed_in("GET", f"{side.address}/away")
+
+    assert other.asked == []
+
+
+def test_a_redirect_within_the_base_address_is_followed(apis: tuple[Api, Api]):
+    side, _ = apis
+
+    answer = client(side).signed_in("GET", f"{side.address}/here")
+
+    assert (answer.status, [path for path, _ in side.asked]) == (200, ["/here", "/ok"])
+
+
+def test_a_turned_down_token_is_rejected(apis: tuple[Api, Api]):
+    side, _ = apis
+
+    with pytest.raises(TokenRejected):
+        client(side).signed_in("GET", f"{side.address}/status/401")
+
+
+def test_another_refusal_is_answered(apis: tuple[Api, Api]):
+    side, _ = apis
+
+    assert client(side).signed_in("GET", f"{side.address}/status/403").status == 403
+
+
+def test_a_signed_in_call_that_may_change_is_a_retry(apis: tuple[Api, Api]):
+    side, _ = apis
+
+    with pytest.raises(Retry):
+        client(side).signed_in("GET", f"{side.address}/status/503")
+
+
+def test_a_client_not_signed_in_refuses_a_signed_in_call(apis: tuple[Api, Api]):
+    side, _ = apis
+
+    with pytest.raises(FlowCodeError) as refused:
+        WebClient().signed_in("GET", f"{side.address}/ok")
+
+    assert (refused.value.code, side.asked) == ("not-signed-in", [])
+
+
+def test_a_sign_in_never_prints_its_token():
+    assert TOKEN not in repr(SignIn(TOKEN, "Bearer", "https://pos.example.test"))
+
+
+def test_a_task_handed_a_sign_in_has_one_with_its_access_token():
+    spelled = {"scheme": "Bearer", "origin": "https://pos.example.test", "allow_http": False}
+
+    assert SignIn.of_task(spelled, {"access_token": TOKEN}) == SignIn(TOKEN, "Bearer", "https://pos.example.test")
+
+
+def test_a_task_handed_no_sign_in_has_none():
+    assert SignIn.of_task(None, {"access_token": TOKEN}) is None

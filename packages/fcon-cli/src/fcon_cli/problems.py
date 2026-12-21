@@ -95,6 +95,15 @@ def log_format_unknown(text: str) -> Problem:
     )
 
 
+def sign_in_allow_http_unknown(text: str) -> Problem:
+    """The problem when FCON_SIGN_IN_ALLOW_HTTP is neither true nor false."""
+    return Problem(
+        Level.ERROR,
+        f"FCON_SIGN_IN_ALLOW_HTTP is not true or false: {text}.",
+        ("Use true only for development with simulated systems, or leave it unset for false.",),
+    )
+
+
 def worker_tasks_not_a_number(text: str) -> Problem:
     """The problem when FCON_WORKER_TASKS is not a whole number from 1 up."""
     return Problem(
@@ -715,6 +724,20 @@ def shared_webhook_secret(reason: str) -> Problem:
     )
 
 
+def bad_sign_in(reason: str, fix: str) -> Problem:
+    """The problem when a connector's sign-in breaks a rule of the kit; `fix` is the kit's."""
+    return Problem(Level.ERROR, f"{reason}.", (fix,))
+
+
+def sign_in_differs(reason: str) -> Problem:
+    """The problem (`sign-in-differs`) when a connection signs in another way in another package, or in the version."""
+    return Problem(
+        Level.ERROR,
+        f"{reason}.",
+        ("Declare the same sign-in in each package that uses the connection, or give this one another connection.",),
+    )
+
+
 def rename_across_kinds(reason: str) -> Problem:
     """The problem when a package version renames an entry of one kind to a name of another."""
     return Problem(
@@ -903,6 +926,21 @@ def route_not_in_project(name: str, folder: str) -> Problem:
 def project_not_loaded(folder: str, reason: str) -> Problem:
     """The problem when the project in `folder` cannot be loaded; `reason` says why."""
     return Problem(Level.ERROR, f"the project in {folder} cannot be loaded: {reason}.", ("fcon check says more.",))
+
+
+_SET_SIGN_IN_LOCALLY = (
+    "Set the sign-in's settings in fcon.local.toml's [settings.<route>] and its secrets in its [secrets] "
+    "(or as FCON_SECRET_<NAME>), then deliver again."
+)
+
+
+def destination_not_signed_in(route: str, reason: str) -> Problem:
+    """The problem when a route's destination cannot sign in for a local delivery; `reason` says why."""
+    return Problem(
+        Level.ERROR,
+        f"the destination of {route} cannot sign in: {reason}.",
+        (_SET_SIGN_IN_LOCALLY,),
+    )
 
 
 def not_found(what: str) -> Problem:

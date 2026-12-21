@@ -1,6 +1,6 @@
 ## Context
 
-Issue #64 (D-06, ADR 0044 point 4) is the agreed design; #65 publishes versions and #67 installs
+Issue #64 (D-06, ADR 0045 point 4) is the agreed design; #65 publishes versions and #67 installs
 them (`openspec/changes/package-registry`, `openspec/changes/package-install`). Until now a worker
 hosts only the folders given to `fcon worker --package`, and an install moves the catalog's
 entries to the version it installed, as `fcon catalog record` does. This change, issue #68,

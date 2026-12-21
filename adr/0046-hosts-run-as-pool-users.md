@@ -1,4 +1,4 @@
-# 0045. The worker runs as root with four rights and starts each package host as a user of a fixed pool (amends ADR 0015)
+# 0046. The worker runs as root with four rights and starts each package host as a user of a fixed pool (amends ADR 0015)
 
 - Status: proposed
 - Date: 2026-12-20
@@ -11,7 +11,7 @@
 ADR 0015 says the image "runs as an ordinary user", and every container of the standard setup
 drops every capability. A package host (ADR 0031) then runs as that same user: package code can
 read the worker's process, whose environment holds the database password, and every other host's
-processes and folders (R2.17). ADR 0044 point 8 says each running host has its own
+processes and folders (R2.17). ADR 0045 point 8 says each running host has its own
 operating-system user from a fixed pool, drops every capability, and has limits, and that a
 worker that can't switch users refuses to start in production unless `FCON_HOSTS_UNISOLATED` is
 on. Switching users needs a process with the right to do it, which ADR 0015's image does not have.

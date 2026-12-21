@@ -127,6 +127,67 @@ not build the feature. A change that adds an alert adds its entry here (`change-
   (`fcon connections set-secret <name> read.<secret> --reason "..."`) and test again. Where it
   cannot, leave it, and say so in the reason of the change.
 
+### A task fails with "sign-in failed"
+
+- **What it means:** the task's connection signs in with OAuth2 (its package declares
+  `sign_in=`), and the side it uses couldn't get an access token. The reason follows the words
+  "sign-in failed:". "the system refused the sign-in", "the client is not accepted" and the other
+  OAuth2 reasons come from the system's token address; "the client secret and refresh token aren't
+  set" and "the sign-in's secrets were not saved for its token and base addresses" mean the
+  secrets are missing or were set for an address the side no longer uses; "the token address
+  must use https" means the address is plain http on a server not set up for development. Every
+  task of that side fails the same way, without calling the system, and the worker asks the
+  token address again at most every 5 minutes (ADR 0044).
+- **First checks:** the connection's page, or `fcon connections show <name>`, gives a Sign-in
+  line per side: "sign-in failed at <time>: <reason>". The audit log has the failure, naming the
+  connection and side. The worker's log has one line on `fcon.connections` per token call, with
+  its outcome and OAuth2 code, never a token.
+- **What to do:** fix what the reason names, on the side it names: set the client secret or the
+  refresh token again (`fcon connections set-secret <name> <side>.<secret> --reason "..."`), or
+  correct the token address or the client id. Any change to a side's sign-in clears its failure,
+  so the next task signs in at once. Then retry the failed deliveries: a failed sign-in fails
+  them for good, as any lasting error.
+
+### A task fails with "the system refused the sign-in: check the connection's client details"
+
+- **What it means:** the system turned down the access token a task sent, the worker got a new
+  one and ran the task once more, and the system turned that one down too. The side is paused
+  for 5 minutes ("paused until" on its Sign-in line): its tasks fail without calling the system.
+  The usual causes are a client whose rights were taken away on the system, or a token issued for
+  another organization or scope.
+- **First checks:** the Sign-in line and the audit log, as above. Ask who looks after the other
+  system whether the client still has its rights and scopes.
+- **What to do:** fix the client on the system, or change the side's client id, scope or secret
+  (which ends the pause at once). Then retry the failed tasks.
+
+### A refresh token is refused when it is saved
+
+- **What it means:** "already used by the <side> side of <connection>": one refresh token signs
+  in one side only, because the system replaces it with each new token, and two sides holding one
+  would undo each other (R13.20's note).
+- **What to do:** get a refresh token of its own for this side from the system (below), and save
+  that.
+
+### Getting a Zakya refresh token
+
+Zakya (Zoho's POS) signs in by refresh token, which the operator gets once (A15):
+
+1. In Zoho's API console for the account's region (accounts.zoho.com, .in, .eu and so on: the
+   region of the Zakya organization), add a **Self Client**. Note its client id and client secret.
+2. Generate a code for the scopes the flows need (Zakya's read scopes for the read side, its
+   write scopes for the write side), with a short lifetime. This code is **not** a refresh token:
+   it lasts minutes and works once.
+3. Trade the code for a refresh token at the same region's accounts address:
+   `POST https://accounts.zoho.<region>/oauth/v2/token` with `grant_type=authorization_code`,
+   `client_id`, `client_secret` and `code`. The answer's `refresh_token` is the value to save.
+4. Save the client id as a setting and the client secret and refresh token as secrets of the side
+   (`fcon connections set-secret <name> read.refresh-token --reason "..."`), and set the token
+   address to that region's `https://accounts.zoho.<region>/oauth/v2/token`. Do the same, with
+   its own code and refresh token, for the write side.
+
+Pasting the code instead of the refresh token fails the first sign-in with "the system refused
+the sign-in".
+
 ### A Postgres delivery fails because the record of changes is missing
 
 - **What it means:** a route writing through the Postgres connector failed its block, or the

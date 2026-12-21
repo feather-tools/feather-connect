@@ -12,6 +12,7 @@ from pages.choose_password_page import ChoosePasswordPage
 from pages.connection_commands import ConnectionCommands
 from pages.connection_pages import ConnectionPage, ConnectionsListPage, Dashboard
 from pages.connection_project import ConnectionProject
+from pages.connection_token import ConnectionTokens, GivenTokens
 from pages.connector_listing import ConnectorListing
 from pages.connector_project import ConnectorProject
 from pages.container_host import ContainerHost
@@ -29,6 +30,7 @@ from pages.form_expired_page import FormExpiredPage
 from pages.host_isolation import HostIsolation
 from pages.monitor import Monitor
 from pages.not_found_page import NotFoundPage
+from pages.oauth2_project import OAuth2Project
 from pages.overview_page import OverviewPage
 from pages.package_installing import PackageInstalling
 from pages.package_publishing import PackagePublishing
@@ -179,6 +181,11 @@ def before_scenario(context, scenario):
     context.pos_program = PosProgram(context.simulator)
     context.pos_api = PosControlApi(context.simulator)
     context.pos_page = PosControlPage(context.world, context.simulator, context.accessibility)
+    context.connection_tokens = ConnectionTokens(context.world)
+    context.given_tokens = GivenTokens(context.simulator)
+    context.oauth2_project = OAuth2Project(context.world, context.catalog, context.workers, context.connections,
+                                           context.simulator, context.connection_tokens, context.given_tokens,
+                                           context.pos_program)  # fmt: skip
     if scenario.feature.name in SCREEN_FEATURES:
         context.world.screen.open()  # VIDEO=1 only: these scenarios open no web page
 
@@ -220,6 +227,9 @@ def after_scenario(context, scenario):
     connector_project = getattr(context, "connector_project", None)
     if connector_project is not None:
         connector_project.close()  # the scenario's connector packages, flow package and till
+    oauth2_project = getattr(context, "oauth2_project", None)
+    if oauth2_project is not None:
+        oauth2_project.close()  # the scenario's connector packages, flow packages and token addresses
     postgres_project = getattr(context, "postgres_project", None)
     if postgres_project is not None:
         postgres_project.close()  # the scenario's flow package, and its shop database with its users

@@ -1,6 +1,6 @@
 ## Context
 
-Issue #64 (D-06, ADR 0044 point 8) is the agreed design. A host already starts with nothing of
+Issue #64 (D-06, ADR 0045 point 8) is the agreed design. A host already starts with nothing of
 the server's in its environment (#45, #53), but runs as the worker's own operating-system user,
 so package code can read the worker's process (its environment holds the database password) and
 every other host's processes and folders. This change, issue #66, keeps hosts apart on a
@@ -24,7 +24,7 @@ flowchart LR
 Goals: the check; the pool of host users in the image; starting each host as a pool user with no
 capability and no new privileges; private folders, cleaned before reuse; limits; the worker's
 rights; refusing to start without isolation in production; `FCON_HOSTS_UNISOLATED` with the
-heartbeat's mode, the banner and the audit; the isolation tests; ADR 0045 amending ADR 0015.
+heartbeat's mode, the banner and the audit; the isolation tests; ADR 0046 amending ADR 0015.
 
 Non-goals: cutting hosts off the network (an M1 limit, documented); hiding one host's installed
 code from another (environments hold no secret; secrets arrive per task); a container per host.

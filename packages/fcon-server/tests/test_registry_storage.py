@@ -1,4 +1,4 @@
-"""The registry's storage (package-registry, design decisions 3 and 4; ADR 0044).
+"""The registry's storage (package-registry, design decisions 3 and 4; ADR 0045).
 
 A file is written from a stream in 1 MB chunks, hashed as it goes, under a cap, then read back as
 a stream or opened as a seekable file for `zipfile`, chunk by chunk. The pure parts run without a

@@ -18,6 +18,12 @@
 <button type="submit">Test connection</button>
 </form>{% endif %}
 </div>
+{% if view.sign_ins %}<section class="part" aria-labelledby="sign-in">
+<h2 id="sign-in">Sign-in</h2>
+<dl class="facts">
+{% for line in view.sign_ins %}<div><dt>{{ line.label }}</dt><dd class="sign-in" data-side="{{ line.side }}">{{ line.text }}</dd></div>
+{% endfor %}</dl>
+</section>{% endif %}
 <table class="compact values">
 <caption>Settings</caption>
 <thead><tr><th scope="col">Setting</th><th scope="col">Value</th><th scope="col">Source</th><th scope="col"><span class="visually-hidden">Change</span></th></tr></thead>

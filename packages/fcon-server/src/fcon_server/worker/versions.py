@@ -1,4 +1,4 @@
-"""A worker's hosting of installed versions from the registry (package-switch, design decisions 2 and 3; ADR 0044 point 4).
+"""A worker's hosting of installed versions from the registry (package-switch, design decisions 2 and 3; ADR 0045 point 4).
 
 Every `REFRESH_EVERY_S` the supervisor's thread calls `RegistryHosting.refresh`. It reads its
 tenant's versions to host (`hostable_versions`: switched on, the target of a switch in progress,

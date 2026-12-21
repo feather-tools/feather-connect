@@ -16,6 +16,11 @@ keys its transforms skipped, which `run_deliver` checks against the block's sour
 statuses (a host could lie), or with an `end`. The deliver task
 (`fcon_server.worker.deliveries`) records each block's answers through the ledger.
 
+A read or deliver task of a connection that signs in with OAuth2 carries its `sign_in` (the
+scheme and the base address's origin; the access token is among its secrets), and only such a
+task may end `token_rejected`, when the system turned the token down (oauth2-tokens, design
+decision 7; A11); any other ending so breaks the protocol.
+
 A connection's test (connection-secrets decision 6) goes in one `test` frame with the
 connection's values; the host answers with an `end` saying ok, failed with a reason, or no test.
 A host that gives no answer within the time limit is stopped, and the test failed. A connector
@@ -56,11 +61,12 @@ from fcon_server.engine.settings import Settings
 from fcon_server.hosting.process import Crash, StopReason
 from fcon_server.store.transaction import Transaction
 
-type Outcome = Literal["done", "cancelled", "passing", "lasting", "lease_lost", "crashed"]
+type Outcome = Literal["done", "cancelled", "passing", "lasting", "lease_lost", "crashed", "token_rejected"]
 
 _log = logging.getLogger("fcon.hosting")
 DECODED_PER_BODY = 4  # a block may hold this many times its body's cap once read (room for typed columns)
 _OUTCOMES = frozenset({"done", "cancelled", "passing", "lasting"})
+_SIGNED_IN_ENDS = frozenset({"token_rejected"})  # how a task that signs in may end besides (A11)
 _FAILED_OUTCOMES = frozenset({"passing", "lasting"})  # how a fetch batch that raised ended: for now, or for good
 _LONGEST_WAIT_S = 366 * 24 * 3600  # a wait a host may ask for: a year; the engine caps it far lower anyway
 KEPT_SET_ASIDE = 1_000  # set-aside records a read's ending keeps; the rest are counted (#76)
@@ -122,6 +128,9 @@ class ReadRequest:
     fetch: tuple[str, ...] | None = None
     fetch_batch_size: int = 1
     list_all: bool = False  # a pushed dataset's scheduled comparison: every record listed (webhooks decision 8)
+    sign_in: Mapping[str, object] | None = (
+        None  # a connection that signs in: its scheme, base origin, plain http allowed
+    )
 
 
 @dataclass(frozen=True)
@@ -387,6 +396,7 @@ class _Session:
         self.redactor = Redactor(request.secrets.values())
         self.package_log = PackageLog(claimed, self.redactor, keeper)
         self.asked = _asked_keys(request)
+        self.outcomes = _OUTCOMES | (_SIGNED_IN_ENDS if request.sign_in is not None else frozenset[str]())
 
     def send(self, kind: str, body: bytes = b"", /, **fields: object) -> None:
         """Sends the host one frame."""
@@ -463,7 +473,7 @@ class _Session:
 
     def ended(self, frame: Frame) -> ReadEnding:
         """The task's end as the host said it; raises `ProtocolError` for an outcome it does not know."""
-        said = _said_end(frame, _OUTCOMES, "task", self.redactor)
+        said = _said_end(frame, self.outcomes, "task", self.redactor)
         return replace(
             self.done,
             outcome=cast(Outcome, said.outcome),
@@ -617,7 +627,13 @@ def _task(request: ReadRequest) -> dict[str, object]:
         "partition": None if request.partition is None else _spelled(request.partition),
         **_event_fields(request),
         **({"list_all": True} if request.list_all else {}),
+        **_sign_in_field(request.sign_in),
     }
+
+
+def _sign_in_field(sign_in: Mapping[str, object] | None) -> dict[str, object]:
+    """A task frame's `sign_in` field, for a connection that signs in; none for any other."""
+    return {} if sign_in is None else {"sign_in": dict(sign_in)}
 
 
 def _event_fields(request: ReadRequest) -> dict[str, object]:
@@ -684,9 +700,12 @@ class DeliverRequest:
     settings: Mapping[str, Mapping[str, object]] = field(default_factory=dict[str, Mapping[str, object]])
     secrets: Mapping[str, str] = field(default_factory=dict[str, str], repr=False)
     block_cap: int = BLOCK_CAP
+    sign_in: Mapping[str, object] | None = (
+        None  # a connection that signs in: its scheme, base origin, plain http allowed
+    )
 
 
-type DeliverOutcome = Literal["done", "passing", "lasting", "crashed"]
+type DeliverOutcome = Literal["done", "passing", "lasting", "crashed", "token_rejected"]
 _BLOCK_ENDS = frozenset({"passing", "lasting"})  # how a host may say a block could not be sent
 _STATUSES = frozenset(get_args(Status.__value__))
 
@@ -773,6 +792,7 @@ def _deliver_fields(request: DeliverRequest, block: ChangeBlock) -> dict[str, ob
         "kind": block.kind,
         "block_key": block.block_key,
         "reverse": request.reverse,
+        **_sign_in_field(request.sign_in),
     }
 
 
@@ -795,7 +815,8 @@ def _block_answer(
                 outcomes, pieces = _checked_outcomes(block, frame.body, request.block_cap, package_log.redactor)
                 return DeliverEnding("done", outcomes, pieces)
             case "end":
-                said = _said_end(frame, _BLOCK_ENDS, "block", package_log.redactor)
+                ends = _BLOCK_ENDS | (_SIGNED_IN_ENDS if request.sign_in is not None else frozenset[str]())
+                said = _said_end(frame, ends, "block", package_log.redactor)
                 return DeliverEnding(
                     cast(DeliverOutcome, said.outcome), reason=said.reason, retry_after=said.retry_after
                 )

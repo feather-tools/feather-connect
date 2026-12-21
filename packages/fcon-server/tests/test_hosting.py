@@ -1106,3 +1106,49 @@ class TestACompleteReadsSetAsideRecords:
 
         [result] = read.seal()
         assert result.counts.deleted == 0
+
+
+SIGN_IN = {"scheme": "Zoho-oauthtoken", "origin": "https://pos.example.test", "allow_http": False}
+REJECTED: tuple[dict[str, object], bytes] = (
+    {"type": "end", "outcome": "token_rejected", "reason": "the system turned down the access token"},
+    b"",
+)
+
+
+class TestASignedInRead:
+    def test_the_read_frame_carries_the_tasks_sign_in(self, claimed: ClaimedTask, read: Read, package: Package) -> None:
+        host = ScriptedHost(END)
+
+        run_read(host, claimed, ENGINE, read, package.request(sign_in=SIGN_IN), CHECKS, Customers())
+
+        assert host.told()[0].header["sign_in"] == SIGN_IN
+
+    def test_a_read_frame_without_a_sign_in_carries_none(
+        self, claimed: ClaimedTask, read: Read, package: Package
+    ) -> None:
+        host = ScriptedHost(END)
+
+        run_read(host, claimed, ENGINE, read, package.request(), CHECKS, Customers())
+
+        assert "sign_in" not in host.told()[0].header
+
+    def test_a_read_that_signs_in_may_end_with_its_token_rejected(
+        self, claimed: ClaimedTask, read: Read, package: Package
+    ) -> None:
+        host = ScriptedHost(REJECTED)
+
+        ending = run_read(host, claimed, ENGINE, read, package.request(sign_in=SIGN_IN), CHECKS, Customers())
+
+        assert ending.outcome == "token_rejected"
+
+    def test_a_read_that_signs_in_no_way_ending_with_its_token_rejected_breaks_the_protocol(
+        self, claimed: ClaimedTask, read: Read, package: Package
+    ) -> None:
+        host = ScriptedHost(REJECTED)
+
+        ending = run_read(host, claimed, ENGINE, read, package.request(), CHECKS, Customers())
+
+        assert (ending.outcome, ending.reason) == (
+            "lasting",
+            "the package host broke the protocol: a task cannot end token_rejected",
+        )

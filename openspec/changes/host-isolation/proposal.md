@@ -4,7 +4,7 @@ A package's code runs in a host of its own, with nothing of the server's in its 
 (#45, #53), but every host still runs as the worker's own operating-system user. Package code can
 therefore read the worker's process, and with it the worker's database password, and the folders
 and processes of every other package on the same worker. Issue #64 (catalogue decision D-06; the
-owner, 30-Nov-2026, with review rounds 1 and 2; ADR 0044 point 8) says how hosts are kept apart.
+owner, 30-Nov-2026, with review rounds 1 and 2; ADR 0045 point 8) says how hosts are kept apart.
 This change, issue #66, builds that part (R2.17, Q-10).
 
 What people get. In the product's image, each running host is its own operating-system user from
@@ -84,6 +84,6 @@ address and secret key stands; this change adds what holds on a production worke
 - Image and setup: the `Dockerfile` (the pool's users, `FCON_HOST_USERS`, the folders),
   `deploy/compose.yaml` (the worker's user and rights, an init, its folders and cache).
 - Docs: `docs/deploy.md`, `docs/runbook.md`, `docs/architecture.md`, `docs/requirements.md` § 7
-  (R2.17, Q-10); ADR 0045, which amends ADR 0015.
+  (R2.17, Q-10); ADR 0046, which amends ADR 0015.
 - Undoing it: `FCON_HOSTS_UNISOLATED=on` runs hosts as before, shown and audited; the migration
   only adds.

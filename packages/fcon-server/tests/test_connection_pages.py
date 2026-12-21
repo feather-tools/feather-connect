@@ -14,12 +14,16 @@ import psycopg
 import pytest
 from bs4 import BeautifulSoup, Tag
 from connections_kit import API_KEY, CODE_BASE_ADDRESS, ERP, ERP_ORDERS, KEY_TEXT, SECRET_VALUE, developer, shop
+from connections_kit import operator as operator_of
 from fastapi.testclient import TestClient
 
+import fcon_sdk as fc
 from fcon_sdk.boundary.self_check import CheckLine
+from fcon_sdk.kit import OAuth2
 from fcon_server.app import create_app
+from fcon_server.catalog.definitions import PackageDefinitions, read_definitions
 from fcon_server.catalog.recording import record
-from fcon_server.connections.changing import record_test
+from fcon_server.connections.changing import Target, record_test, set_setting
 from fcon_server.connections.sealing import EncryptionKey
 from fcon_server.gate import FORM_TOKEN_FIELD
 from fcon_server.signing import SecretKeys
@@ -42,6 +46,33 @@ PAGE = f"/connections/{ERP}"
 BASE_ADDRESS = f"{PAGE}/settings/base_address"
 SECRET = f"{PAGE}/secrets/{API_KEY}"
 TEST_ADDRESS = "https://erp-test.example.test/api"
+
+
+class PosConnection(fc.Settings):
+    """A side of a POS, which signs in with OAuth2: its addresses, its client details, its refresh token."""
+
+    base_url: str = "https://pos.example.test/api"
+    token_url: str = "https://pos.example.test/oauth/token"
+    client_id: str = "shop-client"
+    client_secret: fc.Secret = fc.Secret("client-secret")
+    refresh_token: fc.Secret = fc.Secret("refresh-token")
+
+
+def signing_in_shop() -> PackageDefinitions:
+    """stock-flows 1.0: its invoices read through `shop-pos`, whose package signs in by refresh token."""
+    sign_in = OAuth2(
+        grant="refresh_token",
+        token_url="token_url",
+        client_id="client_id",
+        client_secret="client_secret",
+        refresh_token="refresh_token",
+        base_url="base_url",
+    )
+    schema = sign_in.marked(PosConnection.schema())
+    source = {"class": "pos.Invoices", "described": {}, "settings_schema": schema, "connection": "shop-pos"}
+    source |= {"side": "read", "sign_in": sign_in.as_json()}
+    datasets = [{"name": "stock-flows.invoices", "key": ["id"], "source": source}]
+    return read_definitions({"package": "stock-flows", "version": "1.0", "datasets": datasets})
 
 
 @dataclass(frozen=True)
@@ -319,6 +350,19 @@ def test_the_page_shows_each_line_of_the_last_test(operator: TestClient, site: S
     shown = page(operator, PAGE)
 
     assert words(shown, ".test-lines li") == ["read side: failed, the ERP refused the key", "write side: ok, signed in"]
+
+
+def test_the_page_of_a_connection_that_signs_in_shows_each_set_sides_sign_in(operator: TestClient, site: Site) -> None:
+    store = Store(OneConnectionEach(site.url, "fcon-test"), SystemClock(), new_id)
+    context = Context(tenant_id=request_tenant(), actor="system:test", request_id="test-sign-in")
+    record(store, developer(context), signing_in_shop())
+    set_setting(store, operator_of(context), Target("shop-pos", "read.client_id"), "shop-client")
+
+    shown = page(operator, "/connections/shop-pos")
+
+    assert [(line["data-side"], line.get_text(strip=True)) for line in shown.select(".sign-in")] == [
+        ("read", "not signed in yet")
+    ]
 
 
 def test_a_test_with_a_live_worker_leads_back_to_the_page_testing(operator: TestClient, site: Site) -> None:

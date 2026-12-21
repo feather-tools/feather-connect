@@ -12,6 +12,7 @@ package's code runs in a real host; its fetch reads the shop's records from a fi
 import json
 import logging
 import threading
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -23,6 +24,8 @@ import psycopg
 import pytest
 
 from fcon_sdk.core.partitions import Values
+from fcon_server.connections.for_tasks import TaskValues
+from fcon_server.connections.tokens import HandedToken, SignInFailed, WaitForSignIn
 from fcon_server.data.blocks import decode_records
 from fcon_server.data.reading import Read, start_read
 from fcon_server.engine.claims import ClaimedTask, claim
@@ -1430,3 +1433,276 @@ def test_an_events_whole_number_past_64_bits_is_sealed_exactly(shop: Shop):
         blocks = tx.fetch_all(Data, _SEALED_RECORDS, {"dataset_id": shop.entry("orders")})
     [record] = [each.fields for block in blocks for each in decode_records(block.data)]
     assert record["reference"] == 123456789012345678901
+
+
+# -- a connection that gives the seal no token (oauth2-tokens, design decision 6) ---------------------------
+
+
+def no_token(outcome: SignInFailed | WaitForSignIn, then: Callable[[], None] = lambda: None) -> Callable[..., object]:
+    """The worker's connection values, as a connection that signs in gives them when it has no token: `outcome`."""
+
+    def given(*_args: object) -> object:
+        then()
+        return outcome
+
+    return given
+
+
+def test_a_seal_whose_sign_in_failed_fails_giving_its_events_back_untried(shop: Shop, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr("fcon_server.worker.event_seals.connection_values", no_token(SignInFailed("sign-in failed")))
+    shop.push("orders", an_order("evt-1", "paid"))
+
+    task = shop.sealed()
+
+    assert (task_state(shop, task.id), events(shop)[0].state, events(shop)[0].tries) == ("failed", "waiting", 0)
+    assert version_states(shop, "orders") == ["cleaned_up"]
+    assert open_seal_tasks(shop) == 1  # the slice's next seal takes its events
+
+
+def test_a_seal_waiting_for_its_sign_in_is_put_off_spending_no_try(shop: Shop, monkeypatch: pytest.MonkeyPatch):
+    waiting = no_token(WaitForSignIn(timedelta(seconds=5)))
+    monkeypatch.setattr("fcon_server.worker.event_seals.connection_values", waiting)
+    shop.push("orders", an_order("evt-1", "paid"))
+
+    task = shop.sealed()
+
+    assert (task_state(shop, task.id), events(shop)[0].tries, open_seal_tasks(shop)) == ("queued", 0, 1)
+
+
+def test_a_seal_whose_sign_in_failed_leaves_its_slices_next_seal_waiting_a_minute(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+):
+    """Codex review: else the next seal takes the events back in 2 seconds and fails the same way, for ever."""
+    monkeypatch.setattr("fcon_server.worker.event_seals.connection_values", no_token(SignInFailed("sign-in failed")))
+    shop.push("orders", an_order("evt-1", "paid"))
+
+    task = shop.sealed()
+
+    with shop.store.transaction(shop.tenant) as tx:
+        found = tx.fetch_one(
+            Wait,
+            "SELECT not_before - statement_timestamp() AS wait FROM fcon.task"
+            " WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND id <> %(id)s AND state = 'queued'",
+            {"id": task.id},
+        )
+    assert found is not None
+    assert found.wait > timedelta(seconds=50)
+
+
+def test_a_seal_waiting_for_its_sign_in_while_its_slices_next_seal_is_queued_is_cancelled_for_it(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+):
+    """Codex review: queuing it again would break the slice's one open seal task, and roll back its ending."""
+    monkeypatch.setattr(
+        "fcon_server.worker.event_seals.connection_values", no_token(WaitForSignIn(timedelta(seconds=5)))
+    )
+    shop.push("orders", an_order("evt-1", "paid"))
+    task = shop.claimed()
+    shop.push_only("orders", an_order("evt-2", "paid"))  # its slice's next seal task is queued
+
+    shop.sealed(task)
+
+    assert (task_state(shop, task.id), open_seal_tasks(shop), [row.tries for row in events(shop)]) == (
+        "cancelled",
+        1,
+        [0, 0],
+    )
+
+
+def test_a_seal_waiting_for_its_sign_in_hands_its_used_rerun_to_its_slices_next_seal(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch, force_task: Callable[..., None]
+):
+    """Codex review round 2: else the next seal is turned down for free again, and the side never pauses."""
+    monkeypatch.setattr(
+        "fcon_server.worker.event_seals.connection_values", no_token(WaitForSignIn(timedelta(seconds=5)))
+    )
+    shop.push("orders", an_order("evt-1", "paid"))
+    task = shop.claimed()
+    force_task(shop.tenant, task.id, sign_in_rerun_used=True)
+    shop.push_only("orders", an_order("evt-2", "paid"))
+
+    shop.sealed(task)
+
+    with shop.store.transaction(shop.tenant) as tx:
+        found = tx.fetch_all(
+            RerunUsed,
+            "SELECT sign_in_rerun_used FROM fcon.task"
+            " WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND state IN ('queued', 'waiting')",
+        )
+    assert found == [RerunUsed(sign_in_rerun_used=True)]
+
+
+def test_a_seal_with_no_token_whose_lease_is_lost_writes_nothing(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch, force_task: Callable[..., None]
+):
+    shop.push("orders", an_order("evt-1", "paid"))
+    task = shop.claimed()
+    lost = no_token(SignInFailed("sign-in failed"), lambda: force_task(shop.tenant, task.id, claim_token=new_id()))
+    monkeypatch.setattr("fcon_server.worker.event_seals.connection_values", lost)
+
+    shop.sealed(task)
+
+    assert (task_state(shop, task.id), version_states(shop, "orders")) == ("claimed", ["open"])
+
+
+# -- a token the system turned down (oauth2-tokens, design decision 8; B4, C4) ------------------------------
+
+REJECTED = "the system turned down the access token"
+PAUSED = "the system refused the sign-in: check the connection's client details"
+
+
+def handed_a_token(token_id: UUID) -> Callable[..., object]:
+    """The worker's connection values, as a connection that signs in gives them: the token `token_id`."""
+
+    def given(*_args: object) -> object:
+        sign_in: dict[str, object] = {"scheme": "Bearer", "origin": "https://shop.example.test", "allow_http": False}
+        return TaskValues(
+            {"environment": {}}, {"access_token": "acc3ss-t0k3n"}, sign_in, HandedToken("shop", "read", token_id)
+        )
+
+    return given
+
+
+def turned_down(*args: object) -> ReadEnding:
+    """A read whose token the system turned down."""
+    return ReadEnding("token_rejected", reason=REJECTED)
+
+
+def holds_token(shop: Shop, token_id: UUID) -> None:
+    """The read side of "shop" holds the token `token_id`, good for an hour."""
+    with psycopg.connect(shop.database_url) as connection:
+        connection.execute(
+            "INSERT INTO fcon.connection_token (tenant_id, id, connection, side, token_id, access_sealed, access_key_id,"
+            " expires_at, created_at, created_by, updated_at, updated_by, row_version)"
+            " VALUES (%(t)s, %(id)s, 'shop', 'read', %(token)s, 'sealed', 'key', now() + interval '1 hour',"
+            " now(), 'test', now(), 'test', 1)",
+            {"t": shop.tenant.tenant_id, "id": new_id(), "token": token_id},
+        )
+
+
+@dataclass(frozen=True)
+class Paused:
+    paused_token_id: UUID | None
+
+
+def test_a_seal_whose_token_is_turned_down_runs_again_at_once(shop: Shop, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr("fcon_server.worker.event_seals.connection_values", handed_a_token(new_id()))
+    monkeypatch.setattr("fcon_server.hosting.session.run_read", turned_down)
+
+    task = shop.push_and_seal("orders", an_order("evt-1", "paid"))
+
+    assert (task_state(shop, task.id), open_seal_tasks(shop)) == ("queued", 1)
+
+
+def test_a_seal_whose_token_is_turned_down_gives_its_events_back_untried(shop: Shop, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr("fcon_server.worker.event_seals.connection_values", handed_a_token(new_id()))
+    monkeypatch.setattr("fcon_server.hosting.session.run_read", turned_down)
+
+    shop.push_and_seal("orders", an_order("evt-1", "paid"))
+
+    assert [(row.state, row.tries) for row in events(shop)] == [("waiting", 0)]
+
+
+@dataclass(frozen=True)
+class RerunUsed:
+    sign_in_rerun_used: bool
+
+
+def test_a_seal_turned_down_while_its_slices_next_seal_is_queued_leaves_that_seal_its_rerun_used(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+):
+    """Review round 1: the next seal runs in its stead, so a second rejection pauses the side, as this one's would."""
+    monkeypatch.setattr("fcon_server.worker.event_seals.connection_values", handed_a_token(new_id()))
+    monkeypatch.setattr("fcon_server.hosting.session.run_read", turned_down)
+    shop.push("orders", an_order("evt-1", "paid"))
+    task = shop.claimed()
+    shop.push_only("orders", an_order("evt-2", "paid"))  # its slice's next seal task is queued
+
+    shop.sealed(task)
+
+    with shop.store.transaction(shop.tenant) as tx:
+        found = tx.fetch_all(
+            RerunUsed,
+            "SELECT sign_in_rerun_used FROM fcon.task"
+            " WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND state IN ('queued', 'waiting')",
+        )
+    assert (task_state(shop, task.id), found) == ("cancelled", [RerunUsed(sign_in_rerun_used=True)])
+
+
+def waits_for_a_lock(database_url: str) -> None:
+    """Returns once a statement on the test database waits for a lock."""
+    deadline = time.monotonic() + 10
+    with psycopg.connect(database_url, autocommit=True) as watching:
+        while time.monotonic() < deadline:
+            row = watching.execute(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+            ).fetchone()
+            if row is not None and row[0] > 0:
+                return
+            watching.execute("SELECT pg_sleep(0.02)")
+    raise AssertionError("no statement waited for a lock")
+
+
+def test_a_seal_turned_down_while_its_slices_next_seal_is_being_claimed_runs_again_itself(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+):
+    """Review round 2: the next seal claimed meanwhile can't take its rerun, so this one is queued again, not cancelled."""
+    monkeypatch.setattr("fcon_server.worker.event_seals.connection_values", handed_a_token(new_id()))
+    monkeypatch.setattr("fcon_server.hosting.session.run_read", turned_down)
+    shop.push("orders", an_order("evt-1", "paid"))
+    task = shop.claimed()
+    shop.push_only("orders", an_order("evt-2", "paid"))  # its slice's next seal task is queued
+    with psycopg.connect(shop.database_url) as claiming:  # a worker claiming that next seal, not yet committed
+        claiming.execute(
+            "UPDATE fcon.task SET state = 'claimed', claim_token = gen_random_uuid(),"
+            " lease_ends_at = now() + interval '1 minute'"
+            " WHERE tenant_id = %(t)s AND kind = 'seal' AND state = 'queued' AND id <> %(id)s",
+            {"t": shop.tenant.tenant_id, "id": task.id},
+        )
+        sealing = threading.Thread(target=shop.sealed, args=(task,))
+        sealing.start()
+        waits_for_a_lock(shop.database_url)
+        claiming.commit()
+        sealing.join(timeout=10)
+
+    assert task_state(shop, task.id) == "queued"
+
+
+def test_a_seal_whose_new_token_is_turned_down_too_fails(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch, force_task: Callable[..., None]
+):
+    token_id = new_id()
+    holds_token(shop, token_id)
+    monkeypatch.setattr("fcon_server.worker.event_seals.connection_values", handed_a_token(token_id))
+    monkeypatch.setattr("fcon_server.hosting.session.run_read", turned_down)
+    shop.push("orders", an_order("evt-1", "paid"))
+    task = shop.claimed()
+    force_task(shop.tenant, task.id, sign_in_rerun_used=True)
+
+    shop.sealed(task)
+
+    assert (task_state(shop, task.id), [(row.state, row.tries) for row in events(shop)]) == (
+        "failed",
+        [("waiting", 0)],
+    )
+    assert open_seal_tasks(shop) == 1  # the slice's next seal takes its events, and reads the pause
+
+
+def test_a_seal_whose_new_token_is_turned_down_too_pauses_the_side(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch, force_task: Callable[..., None]
+):
+    token_id = new_id()
+    holds_token(shop, token_id)
+    monkeypatch.setattr("fcon_server.worker.event_seals.connection_values", handed_a_token(token_id))
+    monkeypatch.setattr("fcon_server.hosting.session.run_read", turned_down)
+    shop.push("orders", an_order("evt-1", "paid"))
+    task = shop.claimed()
+    force_task(shop.tenant, task.id, sign_in_rerun_used=True)
+
+    shop.sealed(task)
+
+    with shop.store.transaction(shop.tenant) as tx:
+        found = tx.fetch_one(
+            Paused, "SELECT paused_token_id FROM fcon.connection_token WHERE tenant_id = %(tenant_id)s"
+        )
+    assert found is not None and found.paused_token_id == token_id

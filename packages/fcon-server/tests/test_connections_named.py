@@ -237,3 +237,25 @@ def test_a_connectors_side_is_read_or_write(side: str | None, found: str | None)
     connector = dataset("shop-till")["source"] | ({} if side is None else {"side": side})
 
     assert side_of(connector) == found
+
+
+def signing_in(definition: dict[str, Any], side: str) -> dict[str, Any]:
+    """The entry's connector bound from a package on `side`, whose connection signs in (a sign_in, as names)."""
+    sided_definition = sided(definition, side)
+    kind = "source" if "source" in sided_definition else "destination"
+    return {**sided_definition, kind: {**sided_definition[kind], "sign_in": {"grant": "client_credentials"}}}
+
+
+def test_a_connection_a_package_signs_in_to_keeps_the_first_connector_by_name_that_does():
+    first = signing_in(dataset("shop-till", ErpSettings.schema()), "read")
+    found = merged(
+        [("shop.prices", signing_in(route("shop-till", ErpWriteSettings.schema()), "write")), ("shop.invoices", first)]
+    )
+
+    assert found["shop-till"].sign_in == first["source"]
+
+
+def test_a_connection_no_connector_signs_in_to_keeps_none():
+    found = merged([("shop.invoices", sided(dataset("shop-till", ErpSettings.schema()), "read"))])
+
+    assert found["shop-till"].sign_in is None

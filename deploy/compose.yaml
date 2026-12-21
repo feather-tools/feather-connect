@@ -74,7 +74,7 @@ services:
   # the secret key that signs sign-in forms; package code it runs gets neither.
   #
   # Each package host runs as its own user of the image's pool (fcon-host-1 to fcon-host-8), with
-  # no right and no way to gain one (host-isolation; ADR 0045, amending ADR 0015). For that the
+  # no right and no way to gain one (host-isolation; ADR 0046, amending ADR 0015). For that the
   # worker alone runs as root, with every capability dropped but the three that switching users
   # and handing each host its folder need; "no-new-privileges" stays (it governs programs started,
   # not the switch). It refuses to start when the machine does not allow it: check a machine first

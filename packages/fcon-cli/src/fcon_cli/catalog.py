@@ -27,6 +27,7 @@ from fcon_server.catalog.recording import (
     counted,
     record,
 )
+from fcon_server.catalog.sign_ins import SignInConflictError, SignInDeclarationError
 
 
 def _code_value_problem(err: CodeValueError) -> problems.Problem:
@@ -56,6 +57,10 @@ def _refusals(file: str) -> Generator[None]:
         raise ProblemError(problems.rename_across_kinds(str(err))) from None
     except SharedWebhookSecretError as err:
         raise ProblemError(problems.shared_webhook_secret(str(err))) from None
+    except SignInDeclarationError as err:
+        raise ProblemError(problems.bad_sign_in(str(err), err.fix)) from None
+    except SignInConflictError as err:
+        raise ProblemError(problems.sign_in_differs(str(err))) from None
 
 
 def _read(file: str) -> bytes:

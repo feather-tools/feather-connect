@@ -357,6 +357,29 @@ def test_a_retry_by_hand_clears_the_host_crash_count(
     assert row == Crashes(0)
 
 
+@dataclass(frozen=True)
+class Rerun:
+    sign_in_rerun_used: bool
+
+
+def test_a_retry_by_hand_gives_the_task_its_rerun_after_a_rejected_token_again(
+    store: Store, tenant: Context, flow_id: UUID, force_task: ForceTask
+):
+    """oauth2-tokens decision 8: the free rerun's allowance is cleared when an operator retries the task."""
+    task_id = failed_deliver_task(store, tenant, flow_id, force_task)
+    force_task(tenant, task_id, sign_in_rerun_used=True)
+
+    retry_by_hand(store, tenant, task_id)
+
+    with store.transaction(tenant) as tx:
+        row = tx.fetch_one(
+            Rerun,
+            "SELECT sign_in_rerun_used FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+            {"id": task_id},
+        )
+    assert row == Rerun(False)
+
+
 def test_a_retry_is_audited(store: Store, tenant: Context, flow_id: UUID, force_task: ForceTask):
     task_id = failed_deliver_task(store, tenant, flow_id, force_task)
 

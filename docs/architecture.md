@@ -41,7 +41,7 @@ flowchart LR
 | `fcon db upgrade` | Applies the database's waiting upgrades, under a lock, before the server starts | Postgres |
 | Postgres 18 | Every table in the schema `fcon`, each keyed by tenant | — |
 | Caddy | In production only: https with automatic certificates, in front of the server | `fcon server` |
-| `fcon worker` | Runs flows: plans and seals runs, reads from sources, delivers to destinations | Postgres, sources, destinations |
+| `fcon worker` | Runs flows: plans and seals runs, reads from sources, delivers to destinations; signs in to systems that use OAuth2 and shares their tokens (ADR 0044) | Postgres, sources, destinations, those systems' token addresses |
 
 One container image, `fcon`, runs every role; the command decides which (`docs/deploy.md`).
 
@@ -181,7 +181,7 @@ A host that breaks the protocol ends its task with a lasting error and is stoppe
 ended without saying is classed as the task's doing (out of memory, a signal, the time limit) or
 not (stopped for a lost lease or a stopping worker).
 
-**Hosts kept apart (host-isolation, ADR 0045).** The image makes a fixed pool of host users,
+**Hosts kept apart (host-isolation, ADR 0046).** The image makes a fixed pool of host users,
 `fcon-host-1` to `fcon-host-N` (`FCON_HOST_USERS`, 8). A worker with a pool runs as root with
 four rights (`CAP_SETUID`, `CAP_SETGID`, `CAP_CHOWN`, `CAP_KILL`) and starts each host as a free
 pool user, for the host's life: no other group, files private by default, its working and
@@ -351,7 +351,7 @@ only a flow names what it reads. The Postgres package's `table` and `query` stre
 ## The package registry: publishing a package version
 
 A team's flows reach a server as a package version: one file, `<package>-<version>.fcon`, that
-`fcon build` writes (ADR 0044). It is a zip of the project's wheel, `pylock.toml` (every library
+`fcon build` writes (ADR 0045). It is a zip of the project's wheel, `pylock.toml` (every library
 the package uses at one version with its hashes, for Linux on x86-64 and ARM64; the product's
 own packages and what only they need are left out, since a worker's host has them) and
 `manifest.json` (name, version, summary, the flow library's contract version and the catalog).
@@ -427,7 +427,7 @@ stay on the switched-on version.
 ## Switching versions without a restart
 
 `fcon switch <package> <version> --env <name> [--reason <text>]` (OpenSpec change
-`package-switch`, #68; ADR 0044 point 4) asks for a switch: the API checks the version and
+`package-switch`, #68; ADR 0045 point 4) asks for a switch: the API checks the version and
 writes the package's state row (`fcon.package_state`: the switched-on version, the switch's
 target, `switching` or `failed`, its failed starts and last error, at its row version). The
 version switched on serves until a worker has started the target:

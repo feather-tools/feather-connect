@@ -12,8 +12,8 @@ The transaction carries the context's tenant and actor.
   engine's claim and the sweeper's scans, the one way across tenants (ADR 0030).
 - `tx.insert` and `tx.update` write one row: they fill the tenant, the
   who-and-when columns and the row version, and write its audit record in the
-  same transaction. `tx.delete` removes one row whose rows change, at the
-  version read, with its audit record. `tx.insert_if_absent` is `tx.insert` for what must happen
+  same transaction. `tx.delete` removes one row, at the version read when one is given, with its
+  audit record. `tx.insert_if_absent` is `tx.insert` for what must happen
   once; `tx.refuse` records a change refused for a rule, and writes nothing else.
 - `tx.insert_engine_work` is `tx.insert_if_absent` without the audit record, for
   the engine's own creation of runs, tasks and readiness periods only (ADR 0030).
@@ -337,29 +337,40 @@ class Transaction:
         self._audit(table, "update", changed)
         return int(str(changed.after["row_version"]))
 
-    def delete(self, table: Table, key: Params, row_version: int) -> None:
-        """Removes one row if it is still at `row_version`, and writes its audit record, the row before with no after.
+    def delete(self, table: Table, key: Params, row_version: int | None = None, *, reason: str | None = None) -> bool:
+        """Removes one row and writes its audit record, the row as it was, its secrets hidden; False when none was there.
 
-        For a table whose rows change, as `update`: `key` names the key's columns besides the
-        tenant. Raises `NotFoundError` when there is no such row, `ChangedBySomeoneElseError` when
-        it is at another version, and `ValueError` for a table whose rows are only added.
+        `key` names the key's columns besides the tenant. With `row_version`, for a table whose rows
+        change, as `update`: the row goes only at that version, and `NotFoundError` is raised when
+        there is no such row, `ChangedBySomeoneElseError` when it is at another version, and
+        `ValueError` for a table whose rows are only added. `reason` stands on the audit record for
+        the context's, when the row goes as a consequence the person did not name (the secrets an
+        address change clears, oauth2-tokens decision 9). Raises `UnscopedQueryError` for a key
+        that gives the tenant.
         """
-        if not table.changes:
+        if row_version is not None and not table.changes:
             raise ValueError(f"the rows of {table.name} are only added")
         if "tenant_id" in key:
             raise UnscopedQueryError("the tenant comes from the context, never from the key")
         where = sql.SQL(" AND ").join([sql.SQL("tenant_id = %(tenant_id)s"), *_equal(list(key), "key_")])
         params: Row = {f"key_{column}": value for column, value in key.items()}
-        params |= {"tenant_id": self._context.tenant_id, "expected": row_version}
-        query = sql.SQL("DELETE FROM {} WHERE {} AND row_version = %(expected)s RETURNING to_jsonb(OLD) AS before")
+        params |= {"tenant_id": self._context.tenant_id}
+        at_version = sql.SQL("")
+        if row_version is not None:
+            params["expected"] = row_version
+            at_version = sql.SQL(" AND row_version = %(expected)s")
+        query = sql.SQL("DELETE FROM {} WHERE {}{} RETURNING to_jsonb(OLD) AS before")
         cursor = self._connection.cursor(row_factory=class_row(_Removed))
-        self._run(cursor, query.format(_table(table), where), params)
+        self._run(cursor, query.format(_table(table), where, at_version), params)
         removed = cursor.fetchone()
         if removed is None:
+            if row_version is None:
+                return False
             raise self._missing_or_changed(table, where, params)
         before, _ = _hide_secrets(table, _Changed(removed.before, {}))
         row_key = "/".join(str(removed.before[column]) for column in table.key if column != "tenant_id")
-        self._write_audit(table, "delete", row_key, rows=(before, None), reason=self._context.reason)
+        self._write_audit(table, "delete", row_key, rows=(before, None), reason=reason or self._context.reason)
+        return True
 
     def _missing_or_changed(self, table: Table, where: sql.Composed, params: Row) -> StoreError:
         """Why a write at a row version found no row: `NotFoundError` when it is not there, else changed since."""

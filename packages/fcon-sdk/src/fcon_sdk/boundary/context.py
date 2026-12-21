@@ -16,7 +16,7 @@ from typing import IO, Self
 from fcon_sdk.boundary.blocks import CrossingRecord, decode_block
 from fcon_sdk.boundary.frames import BLOCK_CAP, Frame, ProtocolError, read_frame, write_frame
 from fcon_sdk.boundary.secrets import Redactor
-from fcon_sdk.boundary.web import WebClient
+from fcon_sdk.boundary.web import SignIn, WebClient
 from fcon_sdk.settings import Settings
 
 type Record = Mapping[str, object]
@@ -106,12 +106,15 @@ class Lookup:
 
 
 class HostContext:
-    """The `ctx` of one task in the host: its settings, logger, clock, cancel flag, lookups and web client."""
+    """The `ctx` of one task in the host: its settings, logger, clock, cancel flag, lookups and web client.
 
-    def __init__(self, settings: Settings | None, name: str, wire: Wire) -> None:
+    `sign_in`, for a task of a connection that signs in, lets the web client make signed-in calls.
+    """
+
+    def __init__(self, settings: Settings | None, name: str, wire: Wire, sign_in: SignIn | None = None) -> None:
         self.settings = settings
         self.cancelled = False
-        self.http = WebClient()
+        self.http = WebClient(sign_in)
         self.log = logging.getLogger(f"fcon.flow.{name}")
         self._handler = _ToSupervisor(wire)
         self._wire = wire

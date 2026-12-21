@@ -13,7 +13,15 @@ from uuid import UUID
 import pytest
 from server_kit import a_delivery
 
-from fcon_server.engine.attempts import LastingError, PassingError, fail, finish, retry
+from fcon_server.engine.attempts import (
+    LastingError,
+    PassingError,
+    fail,
+    finish,
+    rerun_after_rejection,
+    retry,
+    sign_in_rerun_used,
+)
 from fcon_server.engine.claims import ClaimedTask, claim
 from fcon_server.engine.settings import default_settings
 from fcon_server.engine.tasks import NewTask, add_task
@@ -227,6 +235,106 @@ def test_a_fail_records_its_attempt_with_the_lasting_error(store: Store, tenant:
         "lasting",
         "the record was refused",
     )
+
+
+# -- the free rerun after a rejected token (oauth2-tokens, design decision 8) --------------
+
+
+@dataclass(frozen=True)
+class RerunUsed:
+    sign_in_rerun_used: bool
+
+
+def rerun_used(store: Store, tenant: Context, task_id: UUID) -> bool:
+    with store.transaction(tenant) as tx:
+        row = tx.fetch_one(
+            RerunUsed,
+            "SELECT sign_in_rerun_used FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+            {"id": task_id},
+        )
+    assert row is not None
+    return row.sign_in_rerun_used
+
+
+def test_a_rerun_puts_the_task_back_in_the_queue_spending_no_try(store: Store, tenant: Context, flow_id: UUID):
+    claimed = claimed_task(store, tenant, flow_id)
+
+    with store.transaction(tenant) as tx:
+        rerun_after_rejection(tx, claimed, "the system turned down the access token")
+
+    row = read(store, tenant, claimed.id)
+    assert (row.state, row.tries_spent, row.claim_count) == ("queued", 0, 0)
+
+
+def test_a_rerun_is_due_at_once(store: Store, tenant: Context, flow_id: UUID):
+    claimed = claimed_task(store, tenant, flow_id)
+
+    with store.transaction(tenant) as tx:
+        rerun_after_rejection(tx, claimed, "the system turned down the access token")
+
+    assert read(store, tenant, claimed.id).not_before <= database_time(store, tenant)
+
+
+def test_a_rerun_records_its_attempt_as_retried(store: Store, tenant: Context, flow_id: UUID):
+    claimed = claimed_task(store, tenant, flow_id)
+
+    with store.transaction(tenant) as tx:
+        rerun_after_rejection(tx, claimed, "the system turned down the access token")
+
+    [attempt] = attempts(store, tenant, claimed.id)
+    assert (attempt.outcome, attempt.error_class, attempt.error_message) == (
+        "retried",
+        "passing",
+        "the system turned down the access token",
+    )
+
+
+def test_a_rerun_uses_the_tasks_allowance(store: Store, tenant: Context, flow_id: UUID):
+    claimed = claimed_task(store, tenant, flow_id)
+
+    with store.transaction(tenant) as tx:
+        rerun_after_rejection(tx, claimed, "the system turned down the access token")
+
+    assert rerun_used(store, tenant, claimed.id)
+
+
+def test_a_task_has_its_rerun_until_it_uses_it(store: Store, tenant: Context, flow_id: UUID):
+    claimed = claimed_task(store, tenant, flow_id)
+
+    with store.transaction(tenant) as tx:
+        assert not sign_in_rerun_used(tx, claimed)
+
+
+def test_a_task_claimed_again_after_its_rerun_has_used_it(store: Store, tenant: Context, flow_id: UUID):
+    claimed = claimed_task(store, tenant, flow_id)
+    with store.transaction(tenant) as tx:
+        rerun_after_rejection(tx, claimed, "the system turned down the access token")
+    with store.transaction(tenant) as tx:
+        again = claim(tx, SETTINGS)
+    assert again is not None
+
+    with store.transaction(tenant) as tx:
+        assert sign_in_rerun_used(tx, again)
+
+
+def test_a_rerun_of_a_lost_claim_writes_nothing(store: Store, tenant: Context, flow_id: UUID):
+    claimed = claimed_task(store, tenant, flow_id)
+    with store.transaction(tenant) as tx:
+        finish(tx, claimed)
+
+    with pytest.raises(StoreError), store.transaction(tenant) as tx:
+        rerun_after_rejection(tx, claimed, "the system turned down the access token")
+
+    assert not rerun_used(store, tenant, claimed.id)
+
+
+def test_the_rerun_allowance_of_a_lost_claim_is_not_read(store: Store, tenant: Context, flow_id: UUID):
+    claimed = claimed_task(store, tenant, flow_id)
+    with store.transaction(tenant) as tx:
+        finish(tx, claimed)
+
+    with pytest.raises(StoreError), store.transaction(tenant) as tx:
+        sign_in_rerun_used(tx, claimed)
 
 
 # -- waiting and waking (task 4.4) ---------------------------------------------------

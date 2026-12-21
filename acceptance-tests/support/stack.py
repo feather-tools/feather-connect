@@ -50,6 +50,13 @@ SECRET_KEY = secrets.token_urlsafe(32)
 ENCRYPTION_KEY_SETTING = "FCON_ENCRYPTION_KEY"
 ENCRYPTION_KEY = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()
 
+# The simulated systems answer on plain http (127.0.0.1), so every server, worker and command of
+# the run may sign in to them over http (oauth2-tokens, design decision 3). A scenario that needs
+# a server not set up for development gives the setting "false" (SIGN_IN_HTTP_REFUSED).
+SIGN_IN_ALLOW_HTTP_SETTING = "FCON_SIGN_IN_ALLOW_HTTP"
+SIGN_IN_HTTP_ALLOWED = {SIGN_IN_ALLOW_HTTP_SETTING: "true"}
+SIGN_IN_HTTP_REFUSED = {SIGN_IN_ALLOW_HTTP_SETTING: "false"}
+
 # PROJECT: the command that starts the app on this port and on its own,
 # freshly reset database, and a URL that answers 2xx once it is up.
 # A server-rendered app is one service: the server renders the pages itself.
@@ -59,7 +66,7 @@ SERVICES = [
     {
         "name": "server",
         "command": ["uv", "run", "fcon", "server", "--host", "127.0.0.1", "--port", str(PORT)],
-        "env": {SECRET_KEY_SETTING: SECRET_KEY, ENCRYPTION_KEY_SETTING: ENCRYPTION_KEY},  # FCON_DATABASE_URL: the run's own database, set by prepare()
+        "env": {SECRET_KEY_SETTING: SECRET_KEY, ENCRYPTION_KEY_SETTING: ENCRYPTION_KEY, **SIGN_IN_HTTP_ALLOWED},  # FCON_DATABASE_URL: the run's own database, set by prepare()
         "ready_url": BASE_URL + "/readyz",
         "port": (PORT, "ACCEPTANCE_PORT"),
     },
@@ -128,11 +135,12 @@ def drop_database(database_url):
 
 
 def fcon_environment(settings):
-    """The environment of an `fcon` command: none of the developer's FCON_*
-    variables, only the settings given."""
+    """The environment of an `fcon` command (a worker and a local run too): none of the developer's
+    FCON_* variables, only signing in over http allowed and the settings given, which may refuse it."""
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("FCON_")}
     for name in CLEARED_VARIABLES:
         env.pop(name, None)
+    env.update(SIGN_IN_HTTP_ALLOWED)
     env.update(settings)
     return env
 
@@ -303,7 +311,7 @@ def start_server(name, database_url, ready_path="/healthz", settings=None, port=
         "name": name,
         "command": ["uv", "run", "fcon", "server", "--host", "127.0.0.1", "--port", str(port)],
         "env": {"FCON_DATABASE_URL": database_url, SECRET_KEY_SETTING: SECRET_KEY, ENCRYPTION_KEY_SETTING: ENCRYPTION_KEY,
-                **(settings or {})},
+                **SIGN_IN_HTTP_ALLOWED, **(settings or {})},
         "ready_url": base_url + ready_path,
     }
     process, log_path = _start(service)

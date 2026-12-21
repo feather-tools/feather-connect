@@ -110,7 +110,7 @@ host is also its own operating-system user, from a pool the image makes (`fcon-h
 `fcon-host-8`; `FCON_HOST_USERS` says 8): it holds no special right and can gain none, has its own
 working and temporary folder under `/var/lib/fcon/hosts`, and its limits on memory, processes and
 open files. So one package can read neither another's process or files nor the worker's, whose
-environment holds the database password (ADR 0045, which amends ADR 0015).
+environment holds the database password (ADR 0046, which amends ADR 0015).
 
 For that the `worker` container runs as root, with every capability dropped but `CAP_SETUID`,
 `CAP_SETGID` (start a host as its pool user, with no other group), `CAP_CHOWN` (hand each user
@@ -284,6 +284,7 @@ The same image runs twice per deploy: once for the upgrade, then as the product.
 | `FCON_LOG_FORMAT` | Either | `text` or `json`. Unset: text on a terminal, one JSON object per line elsewhere. |
 | `FCON_SECRET_KEY` | Both | At least 32 random characters, signing the sign-in form. Required. Make one with `openssl rand -hex 32`. |
 | `FCON_ENCRYPTION_KEY` | Both, server and worker | A Fernet key (32 random bytes in URL-safe base64, 44 characters), another than `FCON_SECRET_KEY`, encrypting connection secrets in the database (ADR 0036). Unset: secrets can't be set, and tasks get none. Keep a copy apart from the database's backups; losing it means setting every secret again. |
+| `FCON_SIGN_IN_ALLOW_HTTP` | Worker, and `fcon` commands that test connections or run flows | `true` lets an OAuth2 connection sign in, and send its access token, over plain http: only for simulated systems in development. Default `false`: a sign-in at an http address fails (#88). Never set it in production. |
 | `FCON_ENCRYPTION_KEY_PREVIOUS` | Both, while changing the key | The old encryption key, so secrets sealed under it still open. Remove it once every secret was set again. |
 | `FCON_SECRET_KEY_PREVIOUS` | Both, while changing the key | The old key, so sign-in forms already open still work. Remove it a day later. |
 | `FCON_FIRST_ADMIN` | Either | A user name: on a start with no users, made an administrator with a one-time password, written in the log once. |

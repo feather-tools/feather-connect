@@ -32,7 +32,7 @@ COPY packages/fcon-cli/src packages/fcon-cli/src
 RUN uv sync --locked --no-dev --no-editable
 
 # --- the image: the environment only, run by a user who is not root ---------
-# The worker's container alone runs as root (ADR 0045, amending ADR 0015), to start each package
+# The worker's container alone runs as root (ADR 0046, amending ADR 0015), to start each package
 # host as a user of a fixed pool: fcon-host-1 to fcon-host-N, each with a group of its own, no
 # shell and no home, made here; N is the build argument FCON_HOST_USERS, and the image says it in
 # the setting of the same name (host-isolation, design decisions 2 and 4).

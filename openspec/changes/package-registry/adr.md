@@ -5,7 +5,7 @@
 
 ## Review Summary
 
-One new ADR, 0044, records the whole packaging design of #64 (catalogue decision D-06), since
+One new ADR, 0045, records the whole packaging design of #64 (catalogue decision D-06), since
 this change is its first build and the later builds (#66 to #69) rest on it. It waits for the
 owner's acceptance. This change's own choices are in `design.md`.
 

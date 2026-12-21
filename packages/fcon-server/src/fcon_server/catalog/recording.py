@@ -5,7 +5,9 @@ lock, so two packages record in parallel and a package version is either all in 
 not at all. Keeping a version declaring a webhook secret, and moving any package's entries, also
 take the tenant's webhook lock; each is refused when a dataset of the version names a
 connection's secret that another package's dataset in the code names (webhooks review). Two
-versions kept while neither was in the code pass the first check; the second to move is refused:
+versions kept while neither was in the code pass the first check; the second to move is refused.
+A version whose connectors sign in is refused when it is kept, if a sign-in breaks the kit's rules
+or one of its connections signs in another way elsewhere in the code (`fcon_server.catalog.sign_ins`):
 
 1. `keep_definitions`: the package version goes in once (`insert_if_absent`); kept already with
    the same checksum, nothing is written; with another, it is refused. Each definition is tied to
@@ -33,6 +35,7 @@ from psycopg.types.json import Jsonb
 
 from fcon_server.catalog.definitions import Definition, PackageDefinitions
 from fcon_server.catalog.known_settings import Kind
+from fcon_server.catalog.sign_ins import refuse_bad_sign_ins
 from fcon_server.delivery.starting import start_route
 from fcon_server.store.tables import CATALOG_DEFINITION, CATALOG_ENTRY, CONNECTOR_PACKAGE_USE, PACKAGE_VERSION
 from fcon_server.store.transaction import Store, Transaction
@@ -369,6 +372,7 @@ def keep_definitions(tx: Transaction, definitions: PackageDefinitions) -> Kept:
         assert found is not None  # noqa: S101 - just found by its checksum, under the package's lock
         return Kept(found.id, already=True)
     _refuse_shared_webhooks(tx, definitions)  # only a version written now: one kept already changes nothing
+    refuse_bad_sign_ins(tx, definitions)
     version_id = cast(UUID, key["id"])
     found_entries = {entry.name: entry for entry in tx.fetch_all(_Entry, _ENTRIES, {"package": package})}
     for definition in definitions.definitions:
@@ -439,8 +443,9 @@ def record_definitions(tx: Transaction, definitions: PackageDefinitions) -> Reco
     """Records the package version in `tx`: its definitions kept, then the package's entries moved to it; for `record`.
 
     Recorded already with the same definitions, nothing is written. Raises
-    `ChangedDefinitionsError`, `KindChangedError`, `RenameAcrossKindsError` or
-    `SharedWebhookSecretError`, after which the caller's transaction must not commit.
+    `ChangedDefinitionsError`, `KindChangedError`, `RenameAcrossKindsError`,
+    `SharedWebhookSecretError`, `SignInDeclarationError` or `SignInConflictError`, after which the
+    caller's transaction must not commit.
     """
     package, version = definitions.package, definitions.version
     counts = dict(Counter(each.kind for each in definitions.definitions))
@@ -455,8 +460,9 @@ def record(store: Store, caller: Caller, definitions: PackageDefinitions) -> Rec
     """Records one package version's definitions, for a caller who may record the catalog.
 
     Logs one line per recording and a warning per flagged operator value. Raises
-    `ChangedDefinitionsError`, `KindChangedError`, `RenameAcrossKindsError` or
-    `SharedWebhookSecretError`, and then writes nothing.
+    `ChangedDefinitionsError`, `KindChangedError`, `RenameAcrossKindsError`,
+    `SharedWebhookSecretError`, `SignInDeclarationError` or `SignInConflictError`, and then
+    writes nothing.
     """
     require(store, caller, Action.RECORD_CATALOG)
     with store.transaction(caller.context) as tx:
