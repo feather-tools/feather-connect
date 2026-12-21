@@ -13,6 +13,7 @@ from fcon_server.budgets.rules import (
     counted_lengths,
     estimate_never_fits,
     full_windows,
+    leaves_nothing_for_normal,
     never_fits,
 )
 
@@ -128,3 +129,18 @@ def test_a_read_estimated_within_the_longest_limit_fits():
 
 def test_a_read_through_a_budget_without_limits_always_fits():
     assert estimate_never_fits(Limits(), "shop-api", "normal", estimate=10_000) is None
+
+
+def test_a_reserve_that_leaves_no_call_for_normal_priority_says_so():
+    assert leaves_nothing_for_normal(Limits(per_second=1, per_day=100, reserved_percent=10)) == (
+        "1 a second with 10% reserved leaves no calls for normal-priority work"
+    )
+
+
+@pytest.mark.parametrize(
+    "limits",
+    [Limits(per_second=10, reserved_percent=10), Limits(per_second=1), Limits(reserved_percent=90)],
+    ids=["some-left", "no-reserve", "no-limit"],
+)
+def test_a_reserve_that_leaves_calls_for_normal_priority_is_fine(limits: Limits):
+    assert leaves_nothing_for_normal(limits) is None

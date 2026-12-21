@@ -140,8 +140,13 @@ def test_a_protected_environment_takes_a_set_with_a_reason(store: Store, tenant:
         ("shop-api", NewLimits(per_hour=2_000_000_000), "a limit is at most 1000000000 calls: per_hour 2000000000"),
         ("shop-api", NewLimits(reserved_percent=91), "the reserved share is a whole percent from 0 to 90: 91"),
         ("shop-api", NewLimits(), "no limit to set: give at least one"),
+        (
+            "shop-api",
+            NewLimits(per_second=1, reserved_percent=10),
+            "1 a second with 10% reserved leaves no calls for normal-priority work",
+        ),
     ],
-    ids=["name", "zero", "below-zero", "too-many", "reserve", "nothing"],
+    ids=["name", "zero", "below-zero", "too-many", "reserve", "nothing", "nothing-for-normal"],
 )
 def test_a_wrong_set_is_refused_and_audited(  # the fixtures, and one refusal's three facts
     store: Store, tenant: Context, database_url: str, name: str, limits: NewLimits, refused: str
@@ -150,6 +155,17 @@ def test_a_wrong_set_is_refused_and_audited(  # the fixtures, and one refusal's 
         set_limits(store, operator(tenant), OPEN, name, limits)
 
     assert audit(database_url, tenant, "refused") == [(name, f"{refused}.", None)]
+
+
+def test_a_reserve_added_to_limits_there_already_that_leaves_nothing_for_normal_priority_is_refused(
+    store: Store, tenant: Context, database_url: str
+):
+    set_limits(store, operator(tenant), OPEN, "shop-api", NewLimits(per_minute=5))
+
+    with pytest.raises(LimitsRefusedError, match="5 a minute with 90% reserved leaves no calls"):
+        set_limits(store, operator(tenant), OPEN, "shop-api", NewLimits(reserved_percent=90))
+
+    assert (listed(store, tenant).reserved_percent, len(audit(database_url, tenant, "refused"))) == (0, 1)
 
 
 def test_a_viewer_may_not_set_limits(store: Store, tenant: Context):
