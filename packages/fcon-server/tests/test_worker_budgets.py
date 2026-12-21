@@ -423,7 +423,9 @@ class TestABudgetedRead:
 
 
 class TestABudgetedDelivery:
-    def test_reaching_its_limit_its_attempt_ends_kept_spending_no_try_and_its_task_waits(self, shop: Shop):
+    def test_reaching_its_limit_its_attempt_ends_kept_spending_no_try_the_delivery_and_its_task_waiting(
+        self, shop: Shop
+    ):
         shop.limits(per_day=2)
         delivery_id = shop.seal_levels(1, 2, 3)
         claimed = shop.claim(["deliver"])
@@ -432,7 +434,7 @@ class TestABudgetedDelivery:
 
         task = shop.task(claimed.id)
         assert (task.state, task.waits_for_budget, task.tries_spent) == ("waiting", "shop-api", 0)
-        assert shop.delivery_state(delivery_id) == "applying"
+        assert shop.delivery_state(delivery_id) == "waiting"
         midnight = f"{next_midnight():%Y-%m-%d %H:%M:%S} UTC"
         assert shop.delivery_attempts(delivery_id) == [
             AttemptRow("retried", is_chargeable=False, error_message=f"waiting for budget shop-api until {midnight}")
