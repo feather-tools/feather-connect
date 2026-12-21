@@ -86,7 +86,10 @@ def status(env: Environment, report: Report) -> None:
 
 
 def runs(env: Environment, report: Report, flow: str | None, limit: int) -> None:
-    """`fcon runs`: the latest runs, newest first, each followed by why it was skipped, or its failed tasks and how to retry them."""
+    """`fcon runs`: the latest runs, newest first, each followed by why it was skipped, or its failed tasks and how to retry them.
+
+    Then its tasks waiting for a budget: which, and until when (call-budgets, design decision 8).
+    """
     query = urlencode({"limit": limit} | ({"flow": flow} if flow else {}))
     listed = cast(list[Json], call(env, "GET", f"/api/v1/runs?{query}").get("runs", []))
     report.data = {"runs": listed}
@@ -103,6 +106,11 @@ def runs(env: Environment, report: Report, flow: str | None, limit: int) -> None
             report.lines.append(f"  skipped: {run['skip_reason']}")
         for task in cast(list[Json], run["failed_tasks"]):
             report.lines.append(f"  failed {task['kind']} task {task['id']}: fcon retry {task['id']} --env {env.name}")
+        for task in cast(list[Json], run.get("waiting_tasks", [])):
+            report.lines.append(
+                f"  waiting {task['kind']} task {task['id']}: waiting for budget {task['budget']}"
+                f" until {_when(task['until'])}"
+            )
 
 
 def retry(env: Environment, report: Report, task_id: UUID, reason: str | None) -> None:
