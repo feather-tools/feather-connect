@@ -11,6 +11,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import UUID
 
 import pytest
@@ -27,10 +28,12 @@ from fcon_server.engine.runs import NewRun, add_run, cancel_run
 from fcon_server.engine.settings import default_settings
 from fcon_server.engine.tasks import NewTask, add_task
 from fcon_server.engine.waits import wake as wake_task
+from fcon_server.engine.waits import wake_budget_waiters
 from fcon_server.store.context import Context
+from fcon_server.store.errors import StoreError
 from fcon_server.store.ids import new_id
 from fcon_server.store.tables import BUDGET
-from fcon_server.store.transaction import Store
+from fcon_server.store.transaction import Store, Transaction
 
 pytestmark = [pytest.mark.database, pytest.mark.usefixtures("empty_queue")]
 
@@ -340,6 +343,38 @@ def test_the_tick_wakes_every_tenants_due_waiters(
     wake_due(store)
 
     assert [read(store, owner, task_id).state for owner, task_id in waiters] == ["queued", "queued"]
+
+
+def test_the_tick_wakes_the_other_budgets_when_one_fails_and_logs_it(
+    store: Store,
+    tenant: Context,
+    flow_id: UUID,
+    new_tenant: Callable[[], Context],
+    new_flow: Callable[..., UUID],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+):
+    other = new_tenant()
+    due = datetime.now(UTC) - timedelta(seconds=1)
+    task_id = parked(store, tenant, flow_id, until=due)
+    parked(store, other, new_flow(other), until=due)
+    waking = wake_budget_waiters
+
+    def failing_for_the_other(tx: Transaction, budget: str, **kwargs: Any) -> int:
+        if tx.tenant_id == other.tenant_id:
+            raise StoreError("the database could not do this")
+        return waking(tx, budget, **kwargs)
+
+    monkeypatch.setattr("fcon_server.budgets.waits.wake_budget_waiters", failing_for_the_other)
+
+    with caplog.at_level(logging.WARNING, logger="fcon.budgets"):
+        wake_due(store)
+
+    assert read(store, tenant, task_id).state == "queued"
+    assert (
+        f"tenant {other.tenant_id}: budget shop-api: waiting tasks not woken, tried again next time:"
+        " StoreError: the database could not do this"
+    ) in caplog.text
 
 
 # -- other ways out of the wait --------------------------------------------------
