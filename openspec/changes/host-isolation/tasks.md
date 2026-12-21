@@ -24,7 +24,7 @@
 - [x] 3.5 The migration (adds only): `fcon.worker.isolation`; the row written at start, its audit record's reason; the listing and `fcon workers`
 - [x] 3.6 The banner in the dashboard's shell, for an operator or above, through the rights check
 - [x] 3.7 The isolation tests (marked, root on Linux, never skipped): A can't read B's process or folder nor the worker's files; no capability, no new privileges; leftovers gone before reuse; the CI job
-- [ ] 3.8 The image and the standard setup: the pool's users, `FCON_HOST_USERS`, the folders; the worker's user, rights, init, folders and cache
+- [x] 3.8 The image and the standard setup: the pool's users, `FCON_HOST_USERS`, the folders; the worker's user, rights, init, folders and cache
 
 ## 4. Completion
 
