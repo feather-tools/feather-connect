@@ -109,8 +109,8 @@ jobs:
 
   acceptance:
     name: Acceptance
-    runs-on: ubuntu-latest
-    # The suite takes 21-27 minutes and grows with every change; 45 leaves room
+    # The suite takes about 38 minutes and grows with every change; 60 leaves room
+    # until it is split into parallel jobs.
     # until it is split into parallel jobs.
     timeout-minutes: 60
     services:
