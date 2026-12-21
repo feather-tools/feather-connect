@@ -26,9 +26,9 @@ and no try spent (oauth2-tokens, design decisions 5, 6 and 8). A token the syste
 ends the attempt kept but spending no try, and runs the task again at once; turned down again
 after a newer token, it fails the delivery and the task, and the side pauses (design decision 8;
 C5). A route that names a budget asks for its calls through the session: a block that reaches a
-limit ends the attempt kept but spending no try, the delivery still applying, and parks the task
-waiting for the budget; its next attempt sends the block again, its changes' idempotency keys
-making that harmless (call-budgets, design decision 6). One line is logged per ending, naming
+limit ends the attempt kept but spending no try, moves the delivery from applying back to waiting
+and parks the task waiting for the budget, in one transaction; its next start sends the block
+again, its changes' idempotency keys making that harmless (call-budgets, design decision 6). One line is logged per ending, naming
 the tenant, task, delivery and route, never the claim's token or a record.
 """
 
@@ -546,12 +546,15 @@ def _rejected(tx: Transaction, sending_: _Sending, reason: str) -> str:
 
 
 def _waiting(tx: Transaction, sending_: _Sending, waited: budgets.MustWait, reason: str) -> str:
-    """Ends the attempt kept but spending no try, the delivery still applying, and parks the task for its budget; "waiting".
+    """Ends the attempt kept but spending no try, the delivery back to waiting, and parks the task for its budget; "waiting".
 
-    `reason`, the session's, names the budget and the time. The delivery's next attempt, when the
-    task is woken, sends the block again (`order.start`), as after a passing error. In the caller's transaction.
+    `reason`, the session's, names the budget and the time. The delivery's next start, when the
+    task is woken, sends the block again (`order.start`). In the caller's transaction.
     """
     recording.fail(tx, sending_.attempt, "passing", reason, mask=sending_.mask, chargeable=False)
+    delivery = ledger.read(tx, sending_.attempt.delivery_id, held=True)
+    if delivery.state == "applying":  # a reverse stays reversing: its next attempt reverses it again
+        ledger.wait_for_budget(tx, delivery)
     budgets.park(tx, sending_.claimed, waited.budget, waited.until, window=waited.window)
     return "waiting"
 

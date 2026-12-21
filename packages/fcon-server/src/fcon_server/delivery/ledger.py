@@ -12,6 +12,10 @@ live beside it. With every move, as the design's reviews (rounds 2 to 4) say:
 - to a final state: a state delivery's own snapshot pin is let go, and those of its lookups
   (route-transforms, decision 4);
 - a released delivery ending unapplied: its records are given back (`set_aside.give_back`, round 9).
+
+One move is outside the table: applying back to waiting while the delivery's deliver task waits
+for its budget (`wait_for_budget`; call-budgets, #42 round 3), so no other caller, such as an
+operator's retry, can make it.
 """
 
 from collections.abc import Mapping
@@ -129,6 +133,19 @@ def move(tx: Transaction, delivery: Delivery, to: DeliveryState, values: Mapping
     if delivery.kind == "released" and to in _UNAPPLIED:
         give_back(tx, delivery.dataset_id, delivery.id)
     return row_version
+
+
+def wait_for_budget(tx: Transaction, delivery: Delivery) -> int:
+    """Moves an applying delivery back to waiting, its deliver task waiting for its budget; gives the row's new version.
+
+    Its tries count from the next attempt, as with every move to waiting. Its task, parked in the
+    same transaction, is its open one, so none is added. Raises `StateMoveError` for a delivery in
+    any other state, and `ChangedBySomeoneElseError` when the row moved since it was read.
+    """
+    if delivery.state != "applying":
+        raise StateMoveError(f"a {delivery.state} delivery cannot go back to waiting for its budget")
+    moved = {"state": "waiting", "tries_from_attempt": _next_attempt(tx, delivery.id)}
+    return tx.update(DELIVERY, {"id": delivery.id}, moved, delivery.row_version)
 
 
 @dataclass(frozen=True)

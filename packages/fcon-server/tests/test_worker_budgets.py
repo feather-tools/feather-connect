@@ -24,6 +24,7 @@ from fcon_server.data.blocks import decode_records
 from fcon_server.data.partitions import ensure_partition, parse_scheme
 from fcon_server.data.reading import start_read
 from fcon_server.data.versions import Dataset
+from fcon_server.delivery import ledger
 from fcon_server.engine.claims import ClaimedTask, claim
 from fcon_server.engine.errors import LeaseLostError
 from fcon_server.engine.runs import NewRun, add_run, start_run
@@ -84,6 +85,11 @@ class Stock(fc.Destination):
     def write(self, ctx, block):
         for change in block.changes:
             ctx.http.request("POST", API + "/stock/" + change.key)
+        return fc.Outcomes.all_applied(block)
+
+    def reverse(self, ctx, block):
+        for change in block.changes:
+            ctx.http.request("POST", API + "/stock/" + change.key + "/undo")
         return fc.Outcomes.all_applied(block)
 
 
@@ -440,6 +446,19 @@ class TestABudgetedDelivery:
             AttemptRow("retried", is_chargeable=False, error_message=f"waiting for budget shop-api until {midnight}")
         ]
         assert len(shop.api.called) == 2
+
+    def test_a_reverse_reaching_its_limit_stays_reversing_and_its_task_waits(self, shop: Shop):
+        delivery_id = shop.seal_levels(1, 2)
+        shop.deliver(shop.claim(["deliver"]))
+        with shop.store.transaction(shop.tenant) as tx:
+            ledger.move(tx, ledger.read(tx, delivery_id), "reversing")
+        shop.limits(per_day=3)  # 2 used today by the delivery
+        claimed = shop.claim(["deliver"])
+
+        shop.deliver(claimed)
+
+        assert (shop.task(claimed.id).state, shop.delivery_state(delivery_id)) == ("waiting", "reversing")
+        assert shop.api.called[-1] == "POST /stock/1/undo"
 
     def test_raising_the_limit_sends_the_block_again_and_the_delivery_is_applied(self, shop: Shop):
         shop.limits(per_day=2)
