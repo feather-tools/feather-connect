@@ -41,6 +41,7 @@ _PARTS = {
     "base_url": "base address",
 }
 _SECRET_PARTS = ("client_secret", "refresh_token")  # parts kept only as a secret
+_OPTIONAL_PARTS = ("refresh_token", "scope")  # parts a sign-in may leave out
 _WHERE = "OAuth2"
 
 
@@ -122,6 +123,28 @@ class OAuth2:
                 "the refresh-token grant names no refresh token",
                 'Name the secret that holds it, such as refresh_token="refresh_token".',
             )
+
+    @classmethod
+    def from_json(cls, spelled: object, where: str) -> OAuth2:
+        """The declaration a catalog's `sign_in` spells (`as_json`), checked as when it is made; `where` names its owner.
+
+        A definitions file is written by code that is not trusted: raises `FlowCodeError`
+        (`bad-sign-in`) for one that is not an object of the declaration's keys, each a text, or
+        None for an optional part; and as `OAuth2` does.
+        """
+        given: Schema = cast(Schema, spelled) if isinstance(spelled, Mapping) else {}
+        keys = {"grant", *_PARTS, "client_auth", "auth_scheme"}
+        is_text = all(
+            isinstance(value, str) or (value is None and key in _OPTIONAL_PARTS) for key, value in given.items()
+        )
+        if set(given) != keys or not is_text:
+            raise FlowCodeError(
+                "bad-sign-in",
+                where,
+                "its sign-in is not one the hub can read",
+                f"Record definitions written by the kit: a sign_in has {', '.join(sorted(keys))}, each a text.",
+            )
+        return cls(**given)
 
     def fields(self) -> dict[str, str]:
         """Each part of the sign-in that is given, by its name in the declaration, and the field that holds it."""

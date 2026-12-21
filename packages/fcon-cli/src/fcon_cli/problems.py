@@ -673,6 +673,20 @@ def shared_webhook_secret(reason: str) -> Problem:
     )
 
 
+def bad_sign_in(reason: str, fix: str) -> Problem:
+    """The problem when a connector's sign-in breaks a rule of the kit; `fix` is the kit's."""
+    return Problem(Level.ERROR, f"{reason}.", (fix,))
+
+
+def sign_in_differs(reason: str) -> Problem:
+    """The problem (`sign-in-differs`) when a connection signs in another way in another package, or in the version."""
+    return Problem(
+        Level.ERROR,
+        f"{reason}.",
+        ("Declare the same sign-in in each package that uses the connection, or give this one another connection.",),
+    )
+
+
 def rename_across_kinds(reason: str) -> Problem:
     """The problem when a package version renames an entry of one kind to a name of another."""
     return Problem(

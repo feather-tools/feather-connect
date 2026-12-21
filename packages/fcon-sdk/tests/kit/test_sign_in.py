@@ -210,3 +210,32 @@ def test_an_optional_text_setting_is_text():
 )
 def test_a_schema_spelled_wrong_has_no_fields(schema: object):
     assert fields_of_schema(schema) == {}
+
+
+def test_a_sign_in_read_back_from_the_catalog_is_the_one_declared():
+    sign_in = by_refresh_token(scope="scope", client_auth="body")
+
+    assert OAuth2.from_json(sign_in.as_json(), "shop-flows.invoices") == sign_in
+
+
+@pytest.mark.parametrize(
+    "spelled",
+    [
+        ["refresh_token"],
+        {"grant": "refresh_token"},
+        by_refresh_token().as_json() | {"audience": "pos"},
+        by_refresh_token().as_json() | {"token_url": 7},
+        by_refresh_token().as_json() | {"client_id": None},
+    ],
+    ids=["not-an-object", "parts-missing", "a-part-unknown", "a-name-not-text", "a-needed-name-missing"],
+)
+def test_a_sign_in_spelled_wrong_in_the_catalog_is_refused(spelled: object):
+    made = refusal(lambda: OAuth2.from_json(spelled, "shop-flows.invoices"))
+
+    assert (made.code, made.where) == ("bad-sign-in", "shop-flows.invoices")
+
+
+def test_a_sign_in_in_the_catalog_with_an_unknown_grant_is_refused():
+    spelled = by_refresh_token().as_json() | {"grant": "password"}
+
+    assert refusal(lambda: OAuth2.from_json(spelled, "shop-flows.invoices")).code == "bad-sign-in-grant"
