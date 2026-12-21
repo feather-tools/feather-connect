@@ -180,6 +180,9 @@ ignore_names = [
     "handle_data",
     "handle_endtag",
     "readinto",
+    # Read by the kernel (host-isolation): the capability sets a host or worker hands to `capset` through ctypes.
+    "permitted",
+    "inheritable",
     "failed_tasks",
     "last_run_state",
     "last_run_at",
