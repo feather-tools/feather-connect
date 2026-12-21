@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from fcon_server.dashboard.runs import RunRow
-from fcon_server.run_views import address, lasted, run_line, task_name, when
+from fcon_server.run_views import Who, address, lasted, run_line, shell, task_name, when
 
 
 def test_a_duration_is_said_in_hours_minutes_or_seconds() -> None:
@@ -39,3 +39,11 @@ def test_a_running_run_s_duration_says_it_is_not_over() -> None:
     now = started + timedelta(minutes=3)
     assert run_line(row("running"), now).took == "3 min 0 s so far"
     assert run_line(row("succeeded"), now).took == "1 min 0 s"
+
+
+def test_the_shell_warns_when_package_hosts_run_unisolated_and_only_then() -> None:
+    warned = shell(Who("staging", "ann", "operator", unisolated=True), current="/", heading="Overview", path="/")
+    quiet = shell(Who("staging", "ann", "operator"), current="/", heading="Overview", path="/")
+
+    assert warned.warning == "Package code is not isolated: it can read the worker's database password."
+    assert quiet.warning is None

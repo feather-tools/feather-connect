@@ -32,6 +32,7 @@ from fcon_server.store.transaction import Store
 from fcon_server.users.accounts import NewUser, add_user
 from fcon_server.users.rights import Caller, Role
 from fcon_server.users.tenant import request_tenant
+from fcon_server.worker.heartbeats import start_worker
 from fcon_server.worker.log_lines import TaskLogLines
 
 pytestmark = pytest.mark.database
@@ -207,3 +208,42 @@ def test_every_page_loads_the_busy_script_and_the_policy_allows_it(client: TestC
     assert '<script src="/static/fcon.js"></script>' in head  # not deferred: it runs before any button shows
     assert "script-src 'self'" in answer.headers["content-security-policy"]
     assert client.get("/static/fcon.js").status_code == 200
+
+
+# The warning when package hosts run unisolated (host-isolation, design decision 8).
+
+UNISOLATED = "Package code is not isolated: it can read the worker's database password."
+
+
+def _signed_in(app_client: TestClient, name: str) -> TestClient:
+    """`app_client` signed in as the user `name`."""
+    form = BeautifulSoup(app_client.get("/sign-in").text, "html.parser")
+    token = form.find("input", attrs={"name": "sign_in_token"})
+    assert token is not None
+    app_client.post("/sign-in", data={"username": name, "password": PASSWORD, "sign_in_token": token["value"]})
+    return app_client
+
+
+def test_every_page_warns_an_operator_while_a_live_worker_runs_its_hosts_unisolated(
+    client: TestClient, site: Site
+) -> None:
+    assert words(page(client, "/"), "main .unisolated") == []
+    start_worker(site.store, site.context, "0.0.0", (), "unisolated")
+
+    for path in ("/", "/runs", f"/runs/{site.run_id}"):
+        assert words(page(client, path), "main .unisolated") == [UNISOLATED], path
+
+
+def test_a_worker_running_its_hosts_isolated_brings_no_warning(client: TestClient, site: Site) -> None:
+    start_worker(site.store, site.context, "0.0.0", (), "isolated")
+
+    assert words(page(client, "/"), "main .unisolated") == []
+
+
+def test_a_viewer_is_not_warned(site: Site) -> None:
+    add_user(site.store, Caller(site.context, Role.ADMINISTRATOR), NewUser("vic", PASSWORD, Role.VIEWER))
+    start_worker(site.store, site.context, "0.0.0", (), "unisolated")
+    app = create_app(site.url, keys=KEYS, environment="staging", secure_cookies=False, pool_size=1)
+
+    with TestClient(app) as app_client:
+        assert words(page(_signed_in(app_client, "vic"), "/"), "main .unisolated") == []
