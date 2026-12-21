@@ -10,9 +10,9 @@ keep it as simple and secure as possible"); each is written below with the alter
 ```mermaid
 flowchart LR
   owner["Owner<br/>fcon worker --check-isolation"] -- "the same steps" --> probe["The check<br/>(fcon_server.hosting)"]
-  worker["fcon worker (root)<br/>CAP_SETUID, CAP_SETGID, CAP_CHOWN"] -- "at start" --> probe
+  worker["fcon worker (root)<br/>CAP_SETUID, CAP_SETGID, CAP_CHOWN, CAP_KILL"] -- "at start" --> probe
   worker -- "heartbeat row: isolation mode;<br/>audit when unisolated" --> pg[("Postgres")]
-  worker -- "cleans a pool user<br/>(a process run as that user)" --> clean["kill its processes,<br/>empty its folder"]
+  worker -- "kills a pool user's processes,<br/>then a process run as that user" --> clean["empties its folder"]
   worker -- "starts as fcon-host-k,<br/>no groups, umask 077" --> host["Host k<br/>no new privileges,<br/>no capability, limits"]
   host -- "reads, never writes" --> cache[("FCON_WORKER_CACHE<br/>environments")]
   host -- "its own" --> folder[("/var/lib/fcon/hosts/fcon-host-k")]
@@ -74,7 +74,7 @@ Rejected: `preexec_fn` to switch or set limits in the child (unsafe in the worke
 threads); a container or namespace per host (a runtime, against ADR 0015); `setpriv` or `capsh`
 (another binary in the image).
 
-### 4. The pool: users and folders in the image; a pool user is cleaned by a process run as itself
+### 4. The pool: users and folders in the image; a pool user's processes killed by the worker, its folder emptied by a process run as itself
 
 The `Dockerfile` makes `fcon-host-1` to `fcon-host-N` (uid and gid 20001 up, a group each,
 no shell, no home), `N` a build argument, 8 by default, and `/var/lib/fcon/hosts`, root's,
@@ -82,29 +82,44 @@ no shell, no home), `N` a build argument, 8 by default, and `/var/lib/fcon/hosts
 `0770` (root's group is what lets a worker with no `CAP_DAC_READ_SEARCH` make it the host's
 working folder), and refuses a base folder that isn't root's or that others can write. A host
 takes a free pool user for its life; when every user is taken, an idle host is stopped to free
-one. Before a user is given to a new host, and once its host has ended, a short process started
-as that user kills every process of that user, empties its folder and makes its temporary
-folder; a user that can't be cleaned is not given out again, and the worker logs why.
+one. Before a user is given to a new host, and once its host has ended, the worker kills every
+process of that user, then a short process started as that user empties its folder and makes its
+temporary folder; a user that can't be cleaned is not given out again, and the worker logs why.
 
-Rejected: cleaning from the worker (killing and deleting another user's files takes
-`CAP_KILL`, `CAP_DAC_OVERRIDE` and `CAP_FOWNER`: three more rights for the worker); a new
-folder per host (the same deletion problem).
+The killing is the worker's own (decision 5, amended after review): before a user is given to a
+new host, once its host has ended, and to stop a host, the worker sends `SIGKILL` to every
+process of that user, finding them in `/proc`, round after round until none is left (bounded; a
+user whose processes outlive the rounds goes out of service, logged). Only then does the short
+process run as the user, and it only empties the folder and makes its temporary folder: with no
+other process of its user alive, nothing can stop, kill or trace it. It, and every host, first
+makes itself not dumpable (`PR_SET_DUMPABLE` 0), so a process of the same user can't trace it or
+read its memory even where the kernel's ptrace scope allows it. The worker never waits on a pool
+host without a time limit: one still running after its kill is waited for on a thread of its own,
+and its user is found unclean at its next cleaning.
 
-### 5. The worker keeps `CAP_SETUID`, `CAP_SETGID` and `CAP_CHOWN`, and drops the rest itself
+Rejected: deleting the folder from the worker (another user's files take `CAP_DAC_OVERRIDE` and
+`CAP_FOWNER`: two more rights); killing from a process run as the user (review round 3: the
+host's own processes, of the same user, can kill or stop it, and the worker then waits for ever);
+a new folder per host (the same deletion problem).
+
+### 5. The worker keeps `CAP_SETUID`, `CAP_SETGID`, `CAP_CHOWN` and `CAP_KILL`, and drops the rest itself
 
 `CAP_SETUID` and `CAP_SETGID` switch a host's user and groups; `CAP_CHOWN` hands each pool user
-its folder at start. The worker drops every other capability itself when it starts isolated:
-from its bounding set when it holds `CAP_SETPCAP`, then from its own sets, so a worker started
-with a runtime's default rights holds no more than these three. In `deploy/compose.yaml` the
-worker runs as root (`user: "0:0"`), `cap_drop: [ALL]`, `cap_add` of exactly those three,
+its folder at start; `CAP_KILL` kills a pool user's processes (decision 4). `CAP_KILL` adds no
+real power: with `CAP_SETUID` the worker could already become any user and signal its processes.
+The worker drops every other capability itself when it starts isolated: from its bounding set
+when it holds `CAP_SETPCAP`, then from its own sets, so a worker started with a runtime's default
+rights holds no more than these four. It must start them with one thread only, since `capset`
+acts on the calling thread alone. In `deploy/compose.yaml` the
+worker runs as root (`user: "0:0"`), `cap_drop: [ALL]`, `cap_add` of exactly those four,
 `init: true` (reaps a killed host's children, which would otherwise stay as zombies counted
 against the pool user's process limit), a memory-backed `/var/lib/fcon/hosts` and a volume for
 `FCON_WORKER_CACHE`. It keeps `no-new-privileges:true`: that governs `execve` only, never the
 `setuid()` the switch calls. The server's container is unchanged.
 
 Rejected: removing `no-new-privileges` for the worker (not needed, and it is what stops a
-set-user-ID program raising a host's rights); `CAP_KILL`, `CAP_DAC_OVERRIDE`, `CAP_FOWNER`
-(decision 4 does without them).
+set-user-ID program raising a host's rights); `CAP_DAC_OVERRIDE`, `CAP_FOWNER` (decision 4
+does without them).
 
 ### 6. Limits a host sets on itself: memory, processes, open files
 
@@ -167,6 +182,11 @@ suite as root (every other test would then run with rights no deployment has).
 - Package code leaves a process or files for the next host of the same user (a planted module
   on its path, a process that watches): its user is cleaned before reuse (test: a leftover
   process and file are gone).
+- Package code kills, stops or traces the process that cleans its user, so the worker waits for
+  ever, the user is lost, or a leftover survives into the next host: the worker kills the user's
+  processes itself, before the cleaning starts, and waits on a host only with a time limit; the
+  cleaner and every host refuse tracing (test: a host whose code kills every other process of its
+  user is still stopped at its time limit, and its user reused).
 - Package code writes into the cache of environments, changing another version's code: the
   cache is the worker's, not writable by a host (test: a write refused).
 - One package exhausts the machine: memory, processes and open files are limited per host (test:
@@ -181,8 +201,9 @@ suite as root (every other test would then run with rights no deployment has).
 
 - The hosts' folders are memory-backed in the standard setup: a package writing large files uses
   the machine's memory; the memory limit doesn't count it.
-- A pool user that can't be cleaned is lost until the worker restarts; with every user lost the
-  worker can start no host and says so in its log.
+- A pool user that can't be cleaned, or whose processes outlive the worker's kills, is out of
+  service until the worker restarts; with every user lost the worker can start no host and says
+  so in its log.
 - Starting a host now starts a short cleaning process first (tens of milliseconds); hosts are
   kept warm between tasks, so this is paid once per host.
 - `FCON_HOSTS_UNISOLATED=on` is a switch an operator can leave on; the banner is the reminder.

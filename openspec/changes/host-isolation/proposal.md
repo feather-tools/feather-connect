@@ -20,7 +20,8 @@ machine hosts run as the developer, as today.
 ## What Changes
 
 - **The check, first.** `fcon worker --check-isolation` tries, on the machine it runs on, what a
-  worker needs: Linux, root, the rights to switch user and group and to hand a folder over, the
+  worker needs: Linux, root, the rights to switch user and group, to hand a folder over and to
+  kill a pool user's processes, the
   pool's users, the hosts' folders, and a test host started as a pool user with no capability and
   no way to gain one. It prints each step as passed or not, and ends saying whether hosts can run
   isolated here and, if not, why and what to do. The owner runs it on the deployment host before

@@ -1,4 +1,4 @@
-# 0044. The worker runs as root with three rights and starts each package host as a user of a fixed pool (amends ADR 0015)
+# 0044. The worker runs as root with four rights and starts each package host as a user of a fixed pool (amends ADR 0015)
 
 - Status: proposed
 - Date: 2026-12-20
@@ -18,7 +18,7 @@ on. Switching users needs a process with the right to do it, which ADR 0015's im
 
 ## Considered Options
 
-- The worker runs as root with only `CAP_SETUID`, `CAP_SETGID` and `CAP_CHOWN`, and starts each
+- The worker runs as root with only `CAP_SETUID`, `CAP_SETGID`, `CAP_CHOWN` and `CAP_KILL`, and starts each
   host as a user of a pool made in the image; the host drops every capability and sets "no new
   privileges" itself.
 - A container, or Linux namespaces, per host.
@@ -27,7 +27,7 @@ on. Switching users needs a process with the right to do it, which ADR 0015's im
 
 ## Decision Outcome
 
-Chosen option: "the worker runs as root with three rights and switches each host to a pool user",
+Chosen option: "the worker runs as root with four rights and switches each host to a pool user",
 because it keeps hosts apart with the kernel's own user checks, needs nothing beyond the one image
 and Compose (ADR 0015), and the standard library does the switch. In short:
 
@@ -36,21 +36,24 @@ and Compose (ADR 0015), and the standard library does the switch. In short:
    isolated or refuses to start, unless `FCON_HOSTS_UNISOLATED` is on.
 2. This amends ADR 0015: the image's default user stays the ordinary user `fcon`, and the server
    and the upgrade keep running as it; the worker's container runs as root, with every capability
-   dropped but `CAP_SETUID`, `CAP_SETGID` and `CAP_CHOWN`, keeps `no-new-privileges`, and runs an
-   init process. The worker drops any other capability it was started with.
+   dropped but `CAP_SETUID`, `CAP_SETGID`, `CAP_CHOWN` and `CAP_KILL`, keeps `no-new-privileges`,
+   and runs an init process. The worker drops any other capability it was started with.
+   `CAP_KILL` adds no real power to `CAP_SETUID`, which could already become any user.
 3. A host is started as a free pool user, with no extra groups and private files by default, in a
    private folder; it sets its limits, "no new privileges" and an empty capability set before
-   importing any package code. A pool user is cleaned, by a process run as itself, before it is
-   given to the next host.
+   importing any package code, and refuses tracing (not dumpable). Before a pool user is given to
+   the next host, and to stop a host, the worker itself kills every process of that user; a
+   process run as the user then empties its folder. A user whose processes outlive the kills goes
+   out of service.
 
 ### Consequences
 
 - Good, because one package can no longer read another's process or folders, nor the worker's
   database password, on a production worker.
-- Good, because the rights the worker holds are three, named, and checked at its start by the
+- Good, because the rights the worker holds are four, named, and checked at its start by the
   same steps `fcon worker --check-isolation` prints.
 - Bad, because a worker container now runs as root: a flaw in the worker's own code runs with
-  those three rights.
+  those four rights.
 - Bad, because a runtime that forbids switching users (some cloud hosts) needs
   `FCON_HOSTS_UNISOLATED`, shown on every dashboard page and audited.
 - Bad, because hosts still reach the network (an M1 limit).
@@ -59,4 +62,6 @@ and Compose (ADR 0015), and the standard library does the switch. In short:
 
 Rejected: a container or namespaces per host (a runtime or privileges the image doesn't have,
 against ADR 0015); `setpriv` or `capsh` (another binary in the image); hosts as the worker's user
-(package code reads the database password). ADR 0015 itself is not edited; this ADR amends it.
+(package code reads the database password); a process run as the pool user killing that user's
+processes (review round 3: the host's own processes, of the same user, can kill or stop it). ADR
+0015 itself is not edited; this ADR amends it.

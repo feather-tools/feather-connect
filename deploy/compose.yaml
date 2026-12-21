@@ -120,6 +120,7 @@ services:
       - SETUID  # start a host as its pool user
       - SETGID  # with that user's group and no other
       - CHOWN  # hand each pool user its folder
+      - KILL  # kill a pool user's processes, to stop its host and before its next one
     security_opt:
       - "no-new-privileges:true"
     extra_hosts:

@@ -113,8 +113,9 @@ open files. So one package can read neither another's process or files nor the w
 environment holds the database password (ADR 0044, which amends ADR 0015).
 
 For that the `worker` container runs as root, with every capability dropped but `CAP_SETUID`,
-`CAP_SETGID` (start a host as its pool user, with no other group) and `CAP_CHOWN` (hand each user
-its folder), and keeps `no-new-privileges`, which governs the programs a host starts, not the
+`CAP_SETGID` (start a host as its pool user, with no other group), `CAP_CHOWN` (hand each user
+its folder) and `CAP_KILL` (kill a pool user's processes, to stop its host and before its next),
+and keeps `no-new-privileges`, which governs the programs a host starts, not the
 switch. `init: true` reaps what a stopped host leaves. The server and the upgrade still run as the
 ordinary user `fcon`. Hosts still reach the network.
 
@@ -126,7 +127,7 @@ relying on it, run on the machine itself:
 docker compose -f deploy/compose.yaml run --rm --no-deps worker worker --check-isolation
 ```
 
-It runs each step a worker needs (Linux, root, the three rights, the pool's users, at most one
+It runs each step a worker needs (Linux, root, the four rights, the pool's users, at most one
 task at once per pool user, the hosts' folders, then a test host started as `fcon-host-1`) and
 prints each as `ok` or `no`. When all pass it ends with "Package hosts can run isolated on this
 machine." and exit code 0; when one fails, with exit code 2, the step, what it found and what to

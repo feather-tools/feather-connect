@@ -171,16 +171,17 @@ not (stopped for a lost lease or a stopping worker).
 
 **Hosts kept apart (host-isolation, ADR 0044).** The image makes a fixed pool of host users,
 `fcon-host-1` to `fcon-host-N` (`FCON_HOST_USERS`, 8). A worker with a pool runs as root with
-three rights (`CAP_SETUID`, `CAP_SETGID`, `CAP_CHOWN`) and starts each host as a free pool user,
-for the host's life: no other group, files private by default, its working and temporary folder
-`/var/lib/fcon/hosts/<user>`, of that user and root's group. The host is started as
-`python -I -m fcon_sdk.boundary <limits>` and, before anything of the package is on its path,
-sets its limits on itself (memory, processes, open files), "no new privileges" and an empty set
-of capabilities (`fcon_sdk.boundary.lockdown`); the load check and a connection's test start the
-same way (`fcon_server.hosting.process.Place`). A pool user is cleaned before each host and after
-it by a short process run as itself (`fcon_server.hosting.cleaning`): every process left under it
-killed, its folder emptied; the worker, with no right to signal another user's process, stops a
-host the same way. Built environments are the worker's, read by every host. The worker decides
+four rights (`CAP_SETUID`, `CAP_SETGID`, `CAP_CHOWN`, `CAP_KILL`) and starts each host as a free
+pool user, for the host's life: no other group, files private by default, its working and
+temporary folder `/var/lib/fcon/hosts/<user>`, of that user and root's group. The host is started
+as `python -I -m fcon_sdk.boundary <limits>` and, before anything of the package is on its path,
+sets its limits on itself (memory, processes, open files), refuses tracing, sets "no new
+privileges" and an empty set of capabilities (`fcon_sdk.boundary.lockdown`); the load check and a
+connection's test start the same way (`fcon_server.hosting.process.Place`). A pool user is
+cleaned before each host and after it (`fcon_server.hosting.cleaning`): the worker itself kills
+every process left under it, then a short process run as the user empties its folder; the worker
+stops a host by the same kill, and waits on it only with a time limit. A user whose processes
+outlive the kills goes out of service. Built environments are the worker's, read by every host. The worker decides
 its mode once at start (`fcon_server.hosting.isolation.prepare_hosts`): `isolated` after the
 steps `fcon worker --check-isolation` prints all pass, else it refuses to start; `unisolated` on
 purpose (`FCON_HOSTS_UNISOLATED`, hosts as the worker's own user); `development` with no pool. The
