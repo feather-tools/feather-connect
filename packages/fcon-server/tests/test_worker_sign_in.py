@@ -283,9 +283,11 @@ class Shop:
         run_deliver(self.store, self.tenant, running(claimed), self.host, self.code)
         return claimed
 
-    def attempts(self, claimed: ClaimedTask) -> list[Attempt]:
+    def attempts(self, claimed: ClaimedTask) -> list[tuple[str, bool]]:
+        """Each of the delivery's attempts: its state, and whether it spent a try."""
         with self.store.transaction(self.tenant) as tx:
-            return tx.fetch_all(Attempt, _ATTEMPTS, {"id": claimed.delivery_id})
+            found = tx.fetch_all(Attempt, _ATTEMPTS, {"id": claimed.delivery_id})
+        return [(each.state, each.is_chargeable) for each in found]
 
     def task(self, task_id: UUID) -> Task:
         with self.store.transaction(self.tenant) as tx:
@@ -483,7 +485,7 @@ def test_a_delivery_attempt_whose_token_is_turned_down_is_kept_spending_no_try(
 
     claimed = shop.deliver()
 
-    assert shop.attempts(claimed) == [Attempt("retried", False)]
+    assert shop.attempts(claimed) == [("retried", False)]
 
 
 def test_a_delivery_run_again_after_its_token_was_turned_down_is_applied(
@@ -498,7 +500,7 @@ def test_a_delivery_run_again_after_its_token_was_turned_down_is_applied(
 
     assert (shop.delivery(again).state, shop.attempts(again)) == (
         "applied",
-        [Attempt("retried", False), Attempt("succeeded", True)],
+        [("retried", False), ("succeeded", True)],
     )
 
 

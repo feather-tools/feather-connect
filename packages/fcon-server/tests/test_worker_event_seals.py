@@ -1576,4 +1576,4 @@ def test_a_seal_whose_new_token_is_turned_down_too_pauses_the_side(
         found = tx.fetch_one(
             Paused, "SELECT paused_token_id FROM fcon.connection_token WHERE tenant_id = %(tenant_id)s"
         )
-    assert found == Paused(token_id)
+    assert found is not None and found.paused_token_id == token_id

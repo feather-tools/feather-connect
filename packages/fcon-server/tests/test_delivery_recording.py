@@ -451,13 +451,14 @@ def test_an_attempt_that_spends_no_try_is_kept_not_chargeable(warehouse: Ledger)
 
     warehouse.run(lambda tx: recording.fail(tx, attempt, "passing", "token turned down", chargeable=False))
 
-    assert warehouse.run(
+    found = warehouse.run(
         lambda tx: tx.fetch_all(
             Chargeable,
             "SELECT is_chargeable FROM fcon.delivery_attempt WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s",
             {"id": delivery_id},
         )
-    ) == [Chargeable(False)]
+    )
+    assert [row.is_chargeable for row in found] == [False]
 
 
 def test_an_attempt_that_spent_no_try_leaves_the_route_its_tries(warehouse: Ledger, set_setting: SetSetting):
