@@ -55,6 +55,12 @@ STOCK_FLOW, STOCK_ROUTE = "stock-sync", "stock"
 RECORDS_CALLS = 3  # the calls a read makes when the words name none
 STOCK_CHANGES = 6  # the stock changes "stock-sync" sends when the words name none
 PRIORITY_SETTING, HIGH = "priority", "high"
+MIDNIGHT = "00:00"  # the time a day's window frees, in UTC, as the run's page shows it
+
+# What a read that could never fit fails saying (design decision 7): its estimate or its one call, and the window.
+NEEDS_CALLS = "needs %d calls"
+COUNTS_AS = "one call counts as %d"
+ALLOWS = "%s allows %d a %s"  # the budget, its limit and the window's length: "shop-api allows 100 a day"
 
 # Where the package's calls go at the stub shop.
 READ_PATH = "/%s/"  # of a dataset: /orders/<n>, /orders/pages/<p>, /orders/pages/<p>/orders/<n>
@@ -430,6 +436,14 @@ class BudgetProject:
         if task.state == FAILED and len(messages) == 1 and all(text in messages[0] for text in texts):
             return None
         return "the read is %r, its attempts saying %r, not failed at its first try saying %r" % (task, messages, texts)
+
+    def failed_for_estimate(self, task_id, estimate, budget, limit, length):
+        """Why the read did not fail at its first try, saying it needs `estimate` calls and what the budget allows."""
+        return self.failed_at_first_try(task_id, NEEDS_CALLS % estimate, ALLOWS % (budget, limit, length))
+
+    def failed_for_one_call(self, task_id, cost, budget, limit, length):
+        """Why the read did not fail at its first try, saying one call counts as `cost` and what the budget allows."""
+        return self.failed_at_first_try(task_id, COUNTS_AS % cost, ALLOWS % (budget, limit, length))
 
     def one_read_waits_until_midnight(self, budget):
         """Why, of the reads started, not exactly one is waiting for `budget` until 00:00 UTC and the others done."""

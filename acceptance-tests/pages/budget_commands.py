@@ -62,6 +62,7 @@ class BudgetCommands:
         self.server = server_commands  # pages/server_commands.py: the environment, its tokens, the project's `fcon`
         self.audit_log = audit_log
         self.listing = None  # the latest `fcon budgets --json`
+        self.last_set = None  # (budget, limits, reserved, reason) of the latest `fcon budgets set`
 
     def _send(self, *arguments):
         """`fcon budgets <arguments> --env <environment>` with the operator's token: its answer."""
@@ -83,6 +84,7 @@ class BudgetCommands:
             arguments += [REASON_FLAG, reason]
         answer = self._send(*arguments)
         assert answer.exit_code == FINE, "the budget %s was not set: %r" % (budget, answer)
+        self.last_set = (budget, dict(limits), reserved, reason)
 
     def clear(self, budget, reason=None):
         """Clears the budget's limits; fails the step when the command does."""
@@ -124,20 +126,22 @@ class BudgetCommands:
         assert len(rows) == 1, "no token %s in the scenario's database" % OPERATOR_TOKEN
         return BY_A_TOKEN % rows[0][0]
 
-    def change_audited(self, budget, length, calls, reserved, reason):
-        """Why the audit log holds no change of the budget to `calls` a `length` and `reserved`%, by the operator, with
-        `reason`, if it holds none."""
+    def last_change_audited(self):
+        """Why the audit log holds no record of the latest `fcon budgets set`, by the operator, with its reason, if none."""
+        budget, limits, reserved, reason = self.last_set
         records = self.audit_log.records()
         by = self._operator()
+        after = {LIMIT_KEYS[length]: calls for length, calls in limits.items()}
+        if reserved is not None:
+            after[RESERVED] = reserved
         found = [
             r for r in records
             if r.get("table_name") == BUDGET_TABLE and r.get("action") in CHANGES and isinstance(r.get("after"), dict)
-            and r["after"].get(NAME) == budget and r["after"].get(LIMIT_KEYS[length]) == calls
-            and r["after"].get(RESERVED) == reserved and r.get("created_by") == by and r.get("reason") == reason
+            and r["after"].get(NAME) == budget and all(r["after"].get(key) == value for key, value in after.items())
+            and r.get("created_by") == by and r.get("reason") == reason
         ]  # fmt: skip
         if found:
             return None
         changes = [(r.get("action"), r.get("created_by"), r.get("after"), r.get("reason"))
                    for r in records if r.get("table_name") == BUDGET_TABLE]  # fmt: skip
-        return "no change of %s to %d a %s, %d%% reserved, by %s with the reason %r; its changes: %r" % (
-            budget, calls, length, reserved, by, reason, changes)  # fmt: skip
+        return "no change of %s to %r by %s with the reason %r; its changes: %r" % (budget, after, by, reason, changes)
