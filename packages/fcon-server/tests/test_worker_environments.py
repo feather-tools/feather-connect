@@ -8,6 +8,8 @@ outside the folder is written. The registry is a dict here: no database.
 
 import hashlib
 import io
+import stat
+import sys
 import zipfile
 from collections.abc import Iterator
 from pathlib import Path
@@ -154,6 +156,18 @@ def test_the_package_and_its_libraries_are_unpacked_into_the_versions_folder(tmp
     assert (site / "tidy_more.py").exists()
     assert not (site / "tidy").exists()
     assert sorted(path.name for path in (tmp_path / "cache").iterdir()) == [files.checksum]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="folders' modes are POSIX's")
+def test_a_built_environment_is_readable_by_every_host_and_writable_by_the_worker_alone(tmp_path: Path):
+    registry = Registry()
+    files = version_files(registry, tmp_path)
+
+    site = build_environment(tmp_path / "cache", files, registry, X86)
+
+    folders = [site.parent, site, site / "shop_flows"]
+    assert [stat.S_IMODE(folder.stat().st_mode) for folder in folders] == [0o755] * 3  # host-isolation, decision 4
+    assert stat.S_IMODE((site / "shop_flows" / "__init__.py").stat().st_mode) & 0o066 == 0o044  # read, never written
 
 
 def test_a_folder_built_already_is_used_as_it_is(tmp_path: Path):
