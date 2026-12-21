@@ -27,6 +27,7 @@ from importlib.metadata import version
 from pathlib import Path
 from uuid import UUID
 
+from fcon_sdk.boundary.lockdown import HostLimits
 from fcon_server.connections.sealing import EncryptionKey
 from fcon_server.engine.claims import ClaimedTask, claim
 from fcon_server.engine.settings import Settings, default_settings
@@ -57,6 +58,8 @@ PLAN_TIME_LIMIT_S = 600.0
 SEAL_TIME_LIMIT_S = 600.0
 DELIVER_TIME_LIMIT_S = 900.0  # each block's: its host is stopped past it (engine-tasks, decision 8)
 TASKS_AT_ONCE = 4  # an operator's setting, FCON_WORKER_TASKS (design decision 3)
+# A host's limits: FCON_HOST_MEMORY_MB, FCON_HOST_PROCESSES, FCON_HOST_OPEN_FILES (host-isolation, decision 6).
+HOST_LIMITS = HostLimits(memory_mb=4096, processes=256, open_files=1024)
 BEAT_EVERY_S = 10.0  # a heartbeat's period (#42 round 3): three missed, and the worker is shown as gone
 # On Windows a wait with no timeout keeps the main thread from running a signal handler, so the
 # stop signal's handler, which sets `stop`, would never run: the main thread waits in slices.
@@ -70,6 +73,8 @@ class WorkerSettings:
     `encryption_key` (FCON_ENCRYPTION_KEY) opens the secrets its read and deliver tasks' connections
     hold; without it they are left out (connection-secrets decision 7). `cache` (FCON_WORKER_CACHE)
     holds the environments of the versions it installs (package-install, decision 8).
+    `host_users` (FCON_HOST_USERS, set by the image) is the size of the pool of host users, None on
+    a developer's machine; `host_limits` what each host may use (host-isolation, decisions 2 and 6).
     """
 
     tasks_at_once: int = TASKS_AT_ONCE
@@ -82,6 +87,8 @@ class WorkerSettings:
     encryption_key: EncryptionKey | None = field(default=None, repr=False)
     cache: Path = field(default_factory=default_cache)
     refresh_every_s: float = REFRESH_EVERY_S
+    host_users: int | None = None
+    host_limits: HostLimits = HOST_LIMITS
 
 
 def _beat_until(  # noqa: PLR0913  # the worker, when to stop, how often, and what it hosts now

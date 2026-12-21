@@ -1,5 +1,8 @@
 """`fcon worker [--package <dir> ...]`: a worker hosting those package folders, or none yet (running-work).
 
+`fcon worker --check-isolation` runs, on this machine, the steps a production worker needs to
+keep its package hosts apart, and says which passed (host-isolation, decision 1).
+
 Each folder is laid out as `fcon new` lays out a project; its package's name and version are its
 `pyproject.toml`'s. Before it starts, the worker checks each folder's code is the version the
 catalog recorded (`fcon_server.worker.code`), and refuses through the error helper when it is not.
@@ -10,6 +13,7 @@ tenant, until `stop` is set.
 import signal
 import threading
 from pathlib import Path
+from typing import TextIO
 
 from fcon_cli import problems
 from fcon_cli.problems import ProblemError
@@ -18,6 +22,7 @@ from fcon_cli.project.layout import load
 from fcon_cli.services import open_store
 from fcon_cli.settings import DatabaseSettings
 from fcon_sdk import CONTRACT
+from fcon_server.hosting.isolation import check_isolation
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
 from fcon_server.store.transaction import Store
@@ -66,3 +71,17 @@ def run(settings: DatabaseSettings, folders: list[Path], stop: threading.Event, 
     context = Context(tenant_id=request_tenant(), actor=ACTOR, request_id=f"worker-{new_id()}")
     code = tuple(checked_code(store, context, folder) for folder in folders)
     run_worker(store, context, code, stop, worker)
+
+
+def show_isolation(settings: WorkerSettings, out: TextIO) -> None:
+    """Prints on `out` each step of the isolation check, `ok` or `no`, then whether package hosts can run isolated here.
+
+    Raises `ProblemError` naming the step that failed, what to do, and how to run hosts unisolated on purpose.
+    """
+    checked = check_isolation(settings.host_users, settings.tasks_at_once, settings.host_limits)
+    for step in checked.steps:
+        print(f"{'ok' if step.passed else 'no'}  {step.name}: {step.found}", file=out)
+    failed = checked.failed
+    if failed is not None:
+        raise ProblemError(problems.not_isolated(failed.name, failed.found, failed.fix))
+    print("Package hosts can run isolated on this machine.", file=out)

@@ -1,0 +1,166 @@
+"""The pool of host users: who they are, their folders, a process run as one, and cleaning one (host-isolation, decisions 3 and 4).
+
+The image makes the users `fcon-host-1` to `fcon-host-N`, each with a group of its own, and says
+N in `FCON_HOST_USERS`. A production worker finds them (`find_pool_users`), and gives each a
+folder of its own under `HOSTS_FOLDER`, owned by the user and root's group (`make_folders`), so
+the worker, with no right to read others' files, can still start a host in it. `run_as` starts a
+short process as a pool user: with no other group, its files private by default, its home and
+temporary folder its own, and nothing of the server's in its environment. `clean` runs the
+cleaning (`fcon_server.hosting.cleaning`) that way: the user's leftover processes killed, its
+folder emptied.
+"""
+
+import os
+import stat
+import subprocess
+import sys
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from fcon_server.hosting.cleaning import FOLDER_MODE, POOL_PREFIX, TEMPORARY
+
+if sys.platform != "win32":  # pragma: no branch  # POSIX's user database: the pool is Linux's
+    import pwd
+
+HOSTS_FOLDER = Path("/var/lib/fcon/hosts")  # root's, 0755: one folder per pool user in it (the image)
+ROOT = 0  # who must own the hosts' base folder: the worker's own user, root
+PRIVATE_FILES = 0o077  # the umask of a pool user's processes: what they make is theirs alone
+CLEAN_TIME_LIMIT_S = 60.0
+# What a pool user's process keeps of the worker's environment: what Python needs to start, nothing that holds a secret.
+_KEPT = ("PATH", "LANG", "LC_ALL", "LC_CTYPE")
+_LAST_ERROR = 500  # characters of a failed process's last error line said
+
+
+class PoolError(Exception):
+    """The pool's users or folders are not as the image makes them: what is wrong, in a sentence."""
+
+
+@dataclass(frozen=True)
+class PoolUser:
+    """A user of the pool: its name, its user and group ids, and its folder (its host's working and temporary folders)."""
+
+    name: str
+    uid: int
+    gid: int
+    folder: Path
+
+
+@dataclass(frozen=True)
+class Ran:
+    """How a process run as a pool user ended: its exit status (None when it did not end in time), its output and errors."""
+
+    exit: int | None
+    out: bytes
+    err: bytes
+
+
+def find_pool_users(count: int, base: Path = HOSTS_FOLDER) -> tuple[PoolUser, ...]:
+    """The pool's users `fcon-host-1` to `fcon-host-<count>`, each with its folder in `base`.
+
+    Raises `PoolError` for a user that is missing, is root or in root's group, or shares a user
+    or group id with another: each must be its own.
+    """
+    found: list[PoolUser] = []
+    for number in range(1, count + 1):
+        name = f"{POOL_PREFIX}{number}"
+        try:
+            entry = pwd.getpwnam(name)
+        except KeyError:
+            raise PoolError(f"there is no user {name}: the pool is {POOL_PREFIX}1 to {POOL_PREFIX}{count}") from None
+        if entry.pw_uid == ROOT:
+            raise PoolError(f"{name} is root")
+        if entry.pw_gid == ROOT:
+            raise PoolError(f"{name} is in root's group")
+        if any(entry.pw_uid == other.uid or entry.pw_gid == other.gid for other in found):
+            raise PoolError(f"{name} shares a user or group id with another pool user")
+        found.append(PoolUser(name, entry.pw_uid, entry.pw_gid, base / name))
+    return tuple(found)
+
+
+def _check_base(base: Path) -> None:
+    """Raises `PoolError` unless `base` is a folder of root's that no one else can write to."""
+    try:
+        found = base.lstat()
+    except FileNotFoundError:
+        raise PoolError(f"{base} does not exist") from None
+    if not stat.S_ISDIR(found.st_mode):
+        raise PoolError(f"{base} is not a folder")
+    if found.st_uid != ROOT:
+        raise PoolError(f"{base} is not root's")
+    if found.st_mode & 0o022:
+        raise PoolError(f"{base}: others can write to it")
+
+
+def make_folders(users: Sequence[PoolUser], base: Path = HOSTS_FOLDER) -> None:
+    """Makes each pool user's folder in `base`, at `FOLDER_MODE`, and hands it to the user and root's group.
+
+    A folder still the worker's (new, or left so) gets its mode first: once handed over, only its
+    owner may change it, which its cleaning does. Raises `PoolError` for a `base` others could
+    change, or a user's folder that is not a folder.
+    """
+    _check_base(base)
+    for user in users:
+        try:
+            found = user.folder.lstat()
+        except FileNotFoundError:
+            user.folder.mkdir()
+            found = user.folder.lstat()
+        if not stat.S_ISDIR(found.st_mode):
+            raise PoolError(f"{user.folder} is not a folder")
+        if found.st_uid == os.geteuid():
+            user.folder.chmod(FOLDER_MODE)
+        os.chown(user.folder, user.uid, ROOT, follow_symlinks=False)
+
+
+def pool_environment(parent: Mapping[str, str], user: PoolUser) -> dict[str, str]:
+    """The environment of a pool user's process: what Python needs from `parent`, and its home and temporary folder its own."""
+    kept = {name: parent[name] for name in _KEPT if name in parent}
+    return kept | {"HOME": str(user.folder), "TMPDIR": str(user.folder / TEMPORARY)}
+
+
+def run_as(
+    user: PoolUser, arguments: Sequence[str], *, cwd: Path | None = None, time_limit_s: float = CLEAN_TIME_LIMIT_S
+) -> Ran:
+    """Runs `python -I <arguments>` on the worker's own Python as `user`, in its folder (or `cwd`), and says how it ended.
+
+    It has no other group, private files by default and a session of its own. One still running
+    after `time_limit_s` is left: the worker has no right to kill another user's process, and a
+    user whose process won't end is not given to another host.
+    """
+    process = subprocess.Popen(  # noqa: S603 - this Python, the product's own module, as a pool user
+        [sys.executable, "-I", *arguments],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=pool_environment(os.environ, user),
+        cwd=user.folder if cwd is None else cwd,
+        user=user.uid,
+        group=user.gid,
+        extra_groups=[],
+        umask=PRIVATE_FILES,
+        start_new_session=True,
+    )
+    try:
+        out, err = process.communicate(timeout=time_limit_s)
+    except subprocess.TimeoutExpired:
+        return Ran(None, b"", b"")
+    return Ran(process.returncode, out, err)
+
+
+def last_line(errors: bytes) -> str:
+    """The last line a process wrote to its errors, cut to `_LAST_ERROR` characters; "" when it wrote none."""
+    lines = errors.decode(errors="replace").strip().splitlines()
+    return lines[-1][:_LAST_ERROR] if lines else ""
+
+
+def clean(user: PoolUser) -> str | None:
+    """Cleans `user` by a process run as itself: its leftover processes killed, its folder emptied; None when clean, else why not."""
+    ran = run_as(
+        user, ["-m", "fcon_server.hosting.cleaning", str(user.folder)], cwd=Path("/"), time_limit_s=CLEAN_TIME_LIMIT_S
+    )
+    if ran.exit is None:
+        return f"it did not end within {CLEAN_TIME_LIMIT_S:g} s"
+    if ran.exit != 0:
+        return last_line(ran.err).removeprefix("cleaning: ") or f"it ended with {ran.exit}"
+    return None

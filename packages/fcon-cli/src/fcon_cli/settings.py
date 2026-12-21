@@ -288,12 +288,22 @@ def _read_time_limit(variables: Mapping[str, str]) -> float:
     return float(text)
 
 
+def _host_users(variables: Mapping[str, str]) -> int | None:
+    """FCON_HOST_USERS, the image's pool of host users: a whole number from 1 up, or None when unset (a developer's machine)."""
+    text = variables.get("FCON_HOST_USERS", "")
+    if not text:
+        return None
+    if not text.isdigit() or int(text) < 1:
+        raise SettingsError(problems.host_users_not_a_number(text))
+    return int(text)
+
+
 def load_worker_settings(environ: Mapping[str, str], directory: Path) -> WorkerSettings:
     """How `fcon worker` runs: `environ` over the .env file in `directory`, with its key for secrets, if any.
 
     Its cache of environments is FCON_WORKER_CACHE, else the user's own (package-install, decision 8).
-    Raises SettingsError for FCON_WORKER_TASKS or FCON_WORKER_READ_TIME_LIMIT that is not a whole
-    number from 1 up, and for an FCON_ENCRYPTION_KEY or FCON_ENCRYPTION_KEY_PREVIOUS that is not a Fernet key.
+    Raises SettingsError for FCON_WORKER_TASKS, FCON_WORKER_READ_TIME_LIMIT or FCON_HOST_USERS that
+    is not a whole number from 1 up, and for an FCON_ENCRYPTION_KEY or FCON_ENCRYPTION_KEY_PREVIOUS that is not a Fernet key.
     """
     variables = {**read_env_file(directory / ENV_FILE), **environ}
     cache = variables.get("FCON_WORKER_CACHE", "")
@@ -302,4 +312,5 @@ def load_worker_settings(environ: Mapping[str, str], directory: Path) -> WorkerS
         read_time_limit_s=_read_time_limit(variables),
         encryption_key=_encryption_key(variables),
         cache=Path(cache) if cache else default_cache(),
+        host_users=_host_users(variables),
     )

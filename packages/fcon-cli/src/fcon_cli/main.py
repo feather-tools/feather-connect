@@ -133,6 +133,11 @@ def _parser() -> argparse.ArgumentParser:
         default=[],
         help="a package's folder to host (repeatable); with none, the worker plans and seals but reads nothing",
     )
+    worker.add_argument(
+        "--check-isolation",
+        action="store_true",
+        help="check whether this machine lets a worker keep its package hosts apart, then stop",
+    )
     workers = commands.add_parser("workers", help="list the workers, and the package versions no worker hosts")
     workers.add_argument("--json", action="store_true", help="answer in JSON")
     project_commands.add_parsers(commands)
@@ -535,6 +540,8 @@ def _operator_command(args: argparse.Namespace, clock: Clock | None) -> int | No
             connector_commands.show_list(load_database_settings(os.environ, Path.cwd()), sys.stdout)
         case "connections" | "connectors":
             return _connections_command(args)
+        case "worker" if args.check_isolation:
+            worker_command.show_isolation(load_worker_settings(os.environ, Path.cwd()), sys.stdout)
         case "worker":
             stop = threading.Event()
             worker_command.stop_on_signals(stop)

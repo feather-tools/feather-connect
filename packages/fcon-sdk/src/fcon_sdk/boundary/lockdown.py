@@ -7,10 +7,14 @@ clears every capability the process holds. The worker keeps its own few rights w
 (design decision 5). The kernel's calls go through `ctypes`; numbers are from <linux/prctl.h> and
 <linux/capability.h>. Elsewhere only the limits the platform has are set. Never imports the server
 or the command line (R2.17).
+
+Run as `python -I -m fcon_sdk.boundary.lockdown <limits>`, it is the isolation check's test host:
+it locks itself down as a host does, then prints what the kernel says of it (`report`).
 """
 
 import argparse
 import ctypes
+import json
 import os
 import sys
 from collections.abc import Sequence
@@ -27,6 +31,7 @@ _PR_CAP_AMBIENT = 47
 _PR_CAP_AMBIENT_CLEAR_ALL = 4
 _CAPABILITY_VERSION_3 = 0x20080522  # two 32-bit words per set
 _LAST_CAPABILITY = "/proc/sys/kernel/cap_last_cap"
+_STATUS = "/proc/self/status"
 _MB = 1024 * 1024
 
 
@@ -151,3 +156,34 @@ def keep_only(kept: frozenset[int]) -> None:
         data[index].permitted &= word
         data[index].inheritable = 0
     _checked(_libc().capset(ctypes.byref(_Header(_CAPABILITY_VERSION_3, 0)), data))
+
+
+def _no_new_privileges() -> bool:
+    """Whether "no new privileges" is set on this process, as /proc says (Linux)."""
+    with open(_STATUS, encoding="ascii") as status:
+        return any(line.split() == ["NoNewPrivs:", "1"] for line in status)
+
+
+def report() -> dict[str, object]:
+    """What the kernel says of this process: its user, group and other groups, the capabilities it holds, and "no new privileges".
+
+    The last two are Linux's: elsewhere no capability and False.
+    """
+    linux = sys.platform == "linux"
+    return {
+        "uid": os.getuid() if linux else None,
+        "gid": os.getgid() if linux else None,
+        "groups": sorted(os.getgroups()) if linux else [],
+        "capabilities": sorted(held_capabilities()),
+        "no_new_privileges": _no_new_privileges() if linux else False,
+    }
+
+
+def main(arguments: Sequence[str]) -> None:
+    """The isolation check's test host: locks down with the limits in `arguments`, then prints its `report` as JSON."""
+    lock_down(limits_of(arguments))
+    print(json.dumps(report()))
+
+
+if __name__ == "__main__":  # pragma: no cover - run by the isolation check, in a process of its own
+    main(sys.argv[1:])

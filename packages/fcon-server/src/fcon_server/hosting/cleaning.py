@@ -10,12 +10,16 @@ anything else of the product, and is short.
 """
 
 import os
-import pwd
 import signal
 import sys
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
+
+if (
+    sys.platform != "win32"
+):  # pragma: no branch  # POSIX's user database; the worker imports this module's names everywhere
+    import pwd
 
 POOL_PREFIX = "fcon-host-"  # the pool's users are fcon-host-1 to fcon-host-N (the image's Dockerfile)
 TEMPORARY = "tmp"  # the host's temporary folder, inside its folder

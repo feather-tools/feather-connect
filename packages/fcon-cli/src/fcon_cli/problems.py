@@ -104,6 +104,30 @@ def worker_tasks_not_a_number(text: str) -> Problem:
     )
 
 
+def host_users_not_a_number(text: str) -> Problem:
+    """The problem when FCON_HOST_USERS, which the image sets, is not a whole number from 1 up."""
+    return Problem(
+        Level.ERROR,
+        f"FCON_HOST_USERS is not a number of host users: {text}.",
+        ("Leave it as the product's image sets it: the number of host users the image makes.",),
+    )
+
+
+def not_isolated(step: str, found: str, fix: str) -> Problem:
+    """The problem when a worker can't keep its package hosts apart on this machine: the step that failed, and what to do."""
+    return Problem(
+        Level.ERROR,
+        f'Package hosts can\'t run isolated on this machine: the step "{step}" failed: {found}.',
+        (
+            fix,
+            (
+                "Or run the worker with FCON_HOSTS_UNISOLATED=on, on purpose: package code can then read the "
+                "worker's database password, and every dashboard page says so."
+            ),
+        ),
+    )
+
+
 def read_time_limit_not_a_number(text: str) -> Problem:
     """The problem when FCON_WORKER_READ_TIME_LIMIT is not a whole number of seconds from 1 up."""
     return Problem(
