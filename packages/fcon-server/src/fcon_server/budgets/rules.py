@@ -55,6 +55,11 @@ class Limits:
         return limit - math.ceil(limit * self.reserved_percent / 100)
 
 
+def counted_lengths(limits: Limits) -> tuple[Length, ...]:
+    """The windows a take counts, shortest first: each limited one, and the day always (design decision 3)."""
+    return tuple(length for length in LENGTHS if length == "day" or limits.limit(length) is not None)
+
+
 def block_size(limits: Limits, *, want: int, cost: int) -> int:
     """The calls of a block: as many as wanted, at most 50 and a tenth of the smallest limit, never below the cost.
 

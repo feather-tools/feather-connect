@@ -10,6 +10,7 @@ from fcon_server.budgets.rules import (
     Limits,
     block_lasts_s,
     block_size,
+    counted_lengths,
     estimate_never_fits,
     full_windows,
     never_fits,
@@ -30,6 +31,10 @@ def test_a_window_without_a_limit_allows_any_number():
 
 def test_the_limited_windows_come_shortest_first():
     assert Limits(per_day=100, per_second=3, per_hour=50).limited() == (("second", 3), ("hour", 50), ("day", 100))
+
+
+def test_a_take_counts_each_limited_window_and_the_day():
+    assert counted_lengths(Limits(per_minute=10)) == ("minute", "day")
 
 
 @pytest.mark.parametrize(
