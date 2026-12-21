@@ -5,8 +5,8 @@
 
 ## Review Summary
 
-One new ADR, 0044, for where OAuth2 tokens are fetched and kept, accepted by the owner with the
-proposal and specs (21-Dec-2026). The rest is in `design.md`.
+One new ADR, 0044, for where OAuth2 tokens are fetched and kept: accepted (the owner,
+21-Dec-2026). The rest is in `design.md`.
 
 ## In-Force ADRs Reviewed
 

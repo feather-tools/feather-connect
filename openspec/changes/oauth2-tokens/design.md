@@ -9,8 +9,14 @@ and refresh token and ask for a token in every task.
 
 This change builds issue 88's agreed design (owner, 20-Dec-2026): points 1 to 6 and the
 amendments A1 to A16, B1 to B9 and C1 to C8, which win over the points they amend. ADR 0044
-holds the lasting choice (a shared token table, the worker signing in); this file holds the
-technical design inside it.
+holds the lasting choice (a shared token table, the worker signing in), accepted (the owner,
+21-Dec-2026); this file holds the technical design inside it.
+
+A4, as agreed (the owner, 21-Dec-2026, on issue 88): a rotated refresh token is dropped only when
+the operator replaces the refresh token secret, or when a package version that signs in by the
+refresh-token grant finds it was given under another grant. A version that signs in by client
+credentials never uses a refresh token, so it keeps the one the system last gave; refresh token,
+then client credentials, then refresh token again keeps the system's latest (`refresh_grant`).
 
 ```mermaid
 flowchart LR
