@@ -1,0 +1,75 @@
+"""The budget a task counts its calls against, and the priority it takes them at (call-budgets, design decisions 1 and 4).
+
+A read task and an event seal (a seal run in its package's host) count against the budget their
+flow's dataset names; a deliver task against the one its route names; a plan or batch seal makes
+no call. A read or seal takes its flow's `priority` in force; a deliver task its route's, else its
+flow's. In force is the operator's value, else the code's, else the default, normal. Read from
+each entry's current definition, as the claimed task's connection is.
+"""
+
+from dataclasses import dataclass
+from uuid import UUID
+
+from fcon_server.budgets.rules import Priority
+from fcon_server.store.transaction import Transaction
+
+
+@dataclass(frozen=True)
+class TaskBudget:
+    """The budget a task's calls count against, by name, and the priority it takes them at."""
+
+    name: str
+    priority: Priority
+
+
+@dataclass(frozen=True)
+class _Found:
+    """The task's budget, if any, and its priority, as the query reads them."""
+
+    name: str | None
+    priority: Priority
+
+
+_TASK_BUDGET = """
+    SELECT
+        CASE
+            WHEN task.kind = 'deliver' THEN route_code.definition ->> 'budget'
+            WHEN task.kind = 'read' OR (task.kind = 'seal' AND task.is_hosted) THEN dataset_code.definition ->> 'budget'
+        END AS name,
+        coalesce(
+            CASE WHEN task.kind = 'deliver'
+                THEN coalesce(route_operator.value, route_code.definition -> 'settings' ->> 'priority') END,
+            flow_operator.value, flow_code.definition -> 'settings' ->> 'priority', 'normal'
+        ) AS priority
+    FROM fcon.task AS task
+    JOIN fcon.catalog_entry AS flow ON flow.tenant_id = %(tenant_id)s AND flow.id = task.flow_id
+    LEFT JOIN fcon.catalog_definition AS flow_code
+        ON flow_code.tenant_id = %(tenant_id)s AND flow_code.package_version_id = flow.package_version_id
+            AND flow_code.entry_id = flow.id
+    LEFT JOIN fcon.operator_setting AS flow_operator
+        ON flow_operator.tenant_id = %(tenant_id)s AND flow_operator.entry_id = flow.id
+            AND flow_operator.setting = 'priority' AND flow_operator.value IS NOT NULL
+    LEFT JOIN fcon.catalog_entry AS dataset
+        ON dataset.tenant_id = %(tenant_id)s AND dataset.kind = 'dataset'
+            AND dataset.name = flow_code.definition ->> 'dataset'
+    LEFT JOIN fcon.catalog_definition AS dataset_code
+        ON dataset_code.tenant_id = %(tenant_id)s AND dataset_code.package_version_id = dataset.package_version_id
+            AND dataset_code.entry_id = dataset.id
+    LEFT JOIN fcon.delivery AS delivery ON delivery.tenant_id = %(tenant_id)s AND delivery.id = task.delivery_id
+    LEFT JOIN fcon.catalog_entry AS route ON route.tenant_id = %(tenant_id)s AND route.id = delivery.route_id
+    LEFT JOIN fcon.catalog_definition AS route_code
+        ON route_code.tenant_id = %(tenant_id)s AND route_code.package_version_id = route.package_version_id
+            AND route_code.entry_id = route.id
+    LEFT JOIN fcon.operator_setting AS route_operator
+        ON route_operator.tenant_id = %(tenant_id)s AND route_operator.entry_id = route.id
+            AND route_operator.setting = 'priority' AND route_operator.value IS NOT NULL
+    WHERE task.tenant_id = %(tenant_id)s AND task.id = %(id)s
+"""
+
+
+def task_budget(tx: Transaction, task_id: UUID) -> TaskBudget | None:
+    """The budget the task `task_id` counts its calls against, with its priority; None when its work names none."""
+    found = tx.fetch_one(_Found, _TASK_BUDGET, {"id": task_id})
+    if found is None or found.name is None:
+        return None
+    return TaskBudget(found.name, found.priority)
