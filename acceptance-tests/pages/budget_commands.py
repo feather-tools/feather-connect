@@ -7,10 +7,12 @@ an operator's, and the audit records a change leaves.
   [--reserved P] [--reason TEXT] --env <environment>` sets the budget's limits, the reserved share
   in whole percent; `fcon budgets clear <name> [--reason TEXT] --env <environment>` clears them.
   Each ends with exit 0.
-- `fcon budgets --env <environment> --json` prints a JSON list, one object per budget the code
-  names or an operator set: `name`, `per_second`, `per_minute`, `per_hour`, `per_day` (a number,
-  or null when not limited), `reserved_percent` (0 to 90), and `used`, the calls used in each
-  window counted now, by its length (`second`, `minute`, `hour`, `day`; `day` always).
+- `fcon budgets --env <environment> --json` prints the command's JSON report, whose `budgets` is a
+  list, one object per budget the code names, an operator set or a take counted: `name`,
+  `per_second`, `per_minute`, `per_hour`, `per_day` (a number, or null when not limited),
+  `reserved_percent` (0 to 90), and `windows`, one object per window counted now (`length`:
+  `second`, `minute`, `hour` or `day`; `used`, its calls used now). The day's window is counted
+  from a budget's first call: a budget with none has no window, and 0 used today.
 - A change is an `insert` or `update` audit record of `fcon.budget`, by the operator's token
   (`token:<id>`), its `after` holding the budget's `name` and its limits by the column names
   above, with the reason given.
@@ -31,11 +33,12 @@ ENV_FLAG = "--env"
 JSON_FLAG = "--json"
 FINE = 0
 
-# `fcon budgets --json`: one object per budget.
+# `fcon budgets --json`: the report's list of budgets, one object per budget, each with its counted windows.
+BUDGETS_KEY = "budgets"
 NAME = "name"
 LIMIT_KEYS = {"second": "per_second", "minute": "per_minute", "hour": "per_hour", "day": "per_day"}
 RESERVED = "reserved_percent"
-USED = "used"
+WINDOWS, LENGTH, USED = "windows", "length", "used"
 DAY = "day"
 
 # The operator whose token sends the commands, and how the audit log names a token.
@@ -47,6 +50,11 @@ CHANGES = ("insert", "update")
 BY_A_TOKEN = "token:%s"
 
 _TOKEN_ID = "SELECT id FROM fcon.api_token WHERE name = %(name)s"
+
+
+def _used_today(item):
+    """The calls a listed budget has used today: its day window's, 0 while none is counted."""
+    return sum(window.get(USED, 0) for window in item.get(WINDOWS) or [] if window.get(LENGTH) == DAY)
 
 
 def _token_variable(environment):
@@ -95,8 +103,8 @@ class BudgetCommands:
         """(the budget as `fcon budgets --json` lists it, or None; the whole list, for a failure message)."""
         answer = self._send(JSON_FLAG)
         assert answer.exit_code == FINE, "the budgets could not be listed: %r" % answer
-        self.listing = answer.json()
-        assert isinstance(self.listing, list), "`fcon budgets --json` printed no list: %r" % answer
+        self.listing = (answer.json() or {}).get(BUDGETS_KEY)
+        assert isinstance(self.listing, list), "`fcon budgets --json` printed no list of budgets: %r" % answer
         found = [each for each in self.listing if each.get(NAME) == budget]
         return (found[0] if len(found) == 1 else None), repr(self.listing)
 
@@ -106,7 +114,7 @@ class BudgetCommands:
         if item is None:
             return "no budget %s is listed: %s" % (budget, listing)
         wanted = (calls, reserved, used_today)
-        shown = (item.get(LIMIT_KEYS[length]), item.get(RESERVED), (item.get(USED) or {}).get(DAY))
+        shown = (item.get(LIMIT_KEYS[length]), item.get(RESERVED), _used_today(item))
         return None if shown == wanted else "%s is listed with %r (limit, reserved, used today), not %r: %r" % (
             budget, shown, wanted, item)  # fmt: skip
 
@@ -115,7 +123,7 @@ class BudgetCommands:
         item, listing = self.listed(budget)
         if item is None:
             return "no budget %s is listed: %s" % (budget, listing)
-        used = (item.get(USED) or {}).get(DAY)
+        used = _used_today(item)
         return None if used == used_today else "%s is listed with %r used today, not %d: %r" % (
             budget, used, used_today, item)  # fmt: skip
 
