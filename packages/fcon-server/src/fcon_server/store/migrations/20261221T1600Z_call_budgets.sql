@@ -52,10 +52,11 @@ CREATE TABLE fcon.budget_window (
 );
 
 -- The budget a task waiting for one waits for (design decision 8): set when
--- the budget service parks it, cleared when it is woken or cancelled. With
--- the task's "not before", the end of the window that was full.
-ALTER TABLE fcon.task ADD COLUMN waits_for_budget text COLLATE pg_c_utf8
-    CONSTRAINT task_waits_for_budget CHECK (waits_for_budget IS NULL OR waiting_reason = 'budget');
+-- the budget service parks it, cleared when it is woken, cancelled or waits
+-- for anything else. With the task's "not before", the end of the window that
+-- was full. Kept in step with the waiting reason by the code, not by a check:
+-- the previous release wakes and parks tasks knowing nothing of it.
+ALTER TABLE fcon.task ADD COLUMN waits_for_budget text COLLATE pg_c_utf8;
 
 -- A budget's waiters, woken together; the leader's tick reads the due ones.
 CREATE INDEX task_waiting_for_budget ON fcon.task (tenant_id, waits_for_budget)
