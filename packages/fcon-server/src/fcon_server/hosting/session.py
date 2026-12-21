@@ -121,6 +121,7 @@ class ReadRequest:
     events: tuple[EventRecord, ...] | None = None
     fetch: tuple[str, ...] | None = None
     fetch_batch_size: int = 1
+    list_all: bool = False  # a pushed dataset's scheduled comparison: every record listed (webhooks decision 8)
 
 
 @dataclass(frozen=True)
@@ -327,6 +328,23 @@ def _keys(frame: Frame, name: str) -> list[str]:
     return cast(list[str], keys)
 
 
+def _closed_through(frame: Frame) -> datetime | None:
+    """The time a block says its source closed through, None when it says none.
+
+    Raises `ProtocolError` for one that is not an ISO 8601 time with its offset.
+    """
+    said = frame.header.get("closed_through")
+    if said is None:
+        return None
+    try:
+        moment = datetime.fromisoformat(said) if isinstance(said, str) else None
+    except ValueError:
+        moment = None
+    if moment is None or moment.utcoffset() is None:
+        raise ProtocolError("a block's closed_through must be a time with its offset")
+    return moment
+
+
 def _asked_keys(request: ReadRequest) -> frozenset[str] | None:
     """The keys an event seal's read asks about, the events' or the keys to fetch; None for any other read."""
     if request.events is None and request.fetch is None:
@@ -379,7 +397,8 @@ class _Session:
 
         An event seal's block also names the keys it deletes, written as deletes, and the keys it
         answers, kept on the ending (events-and-readiness, decision 4), with the fetch batch that
-        raised, when one did (`FailedFetch`), and its records, each of a key its read asked about. Raises `LeaseLostError` (nothing written), `_Lasting`, and `ProtocolError` for a
+        raised, when one did (`FailedFetch`), and its records, each of a key its read asked about. A
+        block saying its source closed through a time has it kept on the read (`closed_through`). Raises `LeaseLostError` (nothing written), `_Lasting`, and `ProtocolError` for a
         block that does not decode or names, or holds a record of, a key its read did not ask about.
         """
         if frame.header.get("deletes"):
@@ -401,7 +420,11 @@ class _Session:
         deleted, answered = _keys(frame, "deleted_keys"), _keys(frame, "answered")
         failed = _failed_fetch(frame, self.redactor)
         _check_asked(self.asked, deleted + answered + sorted(failed.keys if failed else ()))
-        refused = self.read.add_block(passing, cursor, cursor, fence)
+        crossed = [each.source_key for each in records if each.source_key]  # those set aside included
+        read_keys = [key for key in crossed + _keys(frame, "skipped") if "\x00" not in key]  # skipped: by a transform
+        refused = self.read.add_block(
+            passing, cursor, cursor, fence, closed_through=_closed_through(frame), read_keys=read_keys
+        )
         self.read.add_deletes(deleted, fence)
         if refused and checks.fail_version:  # a key another store holds is a misfit too (slice-table, decision 2)
             raise _Lasting(f"the read failed: record {refused[0].key}: {refused[0].reason}", refused[0].key)
@@ -593,6 +616,7 @@ def _task(request: ReadRequest) -> dict[str, object]:
         "block_cap": request.block_cap,
         "partition": None if request.partition is None else _spelled(request.partition),
         **_event_fields(request),
+        **({"list_all": True} if request.list_all else {}),
     }
 
 

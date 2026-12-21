@@ -10,7 +10,10 @@ its property's name, a secret by its secret's name (`x-fcon-secret`), the name t
 it by. A connector bound from a connector package's stream or operation has a `side`; its
 connection has a read side and a write side, each with every field of the package's connection,
 named `<side>.<name>` (`read.api-key`), so the tables, the sealing and the audit keep them
-unchanged (connector-packages, design decision 4; ADR 0041). Reads the catalog only; never writes.
+unchanged (connector-packages, design decision 4; ADR 0041). A dataset's webhook secret (its
+`change`'s `secret`) is a secret of its source's connection, by its own name, so it is listed,
+set and sealed as any other; no connector's schema names it, so it never goes to a host
+(webhooks decision 3). Reads the catalog only; never writes.
 """
 
 from collections.abc import Iterable, Mapping
@@ -152,6 +155,13 @@ def _fields(connector: Schema) -> tuple[dict[str, Schema], dict[str, str]]:
     return settings, secrets
 
 
+def webhook_secret(definition: Schema) -> str | None:
+    """The name of the secret a dataset's webhook is signed with, or None when it takes no webhook."""
+    change = definition.get("change")
+    secret = cast(Schema, change).get("secret") if isinstance(change, Mapping) else None
+    return secret if isinstance(secret, str) else None
+
+
 def merged(entries: Iterable[tuple[str, Schema]]) -> dict[str, NamedConnection]:
     """The connections that `entries` (name, definition) name, each with its users and merged fields.
 
@@ -164,6 +174,8 @@ def merged(entries: Iterable[tuple[str, Schema]]) -> dict[str, NamedConnection]:
         if connector is None or name is None:
             continue
         settings, secrets = _fields(connector)
+        if (webhook := webhook_secret(definition)) is not None:
+            secrets[webhook] = webhook
         before = found.get(name, NamedConnection(name, (), {}, {}))
         found[name] = NamedConnection(
             name, (*before.users, user), {**settings, **before.settings}, {**secrets, **before.secrets}

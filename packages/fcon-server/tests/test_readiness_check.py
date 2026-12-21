@@ -121,10 +121,16 @@ class Shop:
         with self.store.transaction(self.tenant) as tx:
             tx.insert(OPERATOR_SETTING, {"entry_id": self.flow_id, "setting": "on", "value": "on"})
 
-    def read(self, local: str, *records: dict[str, object], scheme: Scheme = BY_SHOP_AND_DAY) -> None:
-        """A changes-only read of the records, sealed as of the clock."""
+    def read(
+        self,
+        local: str,
+        *records: dict[str, object],
+        scheme: Scheme = BY_SHOP_AND_DAY,
+        closed_through: datetime | None = None,
+    ) -> None:
+        """A changes-only read of the records in one block, closing through `closed_through` when given, sealed as of the clock."""
         read = start_read(self.store, self.tenant, Dataset(self.ids[local], "order_id", scheme))
-        read.add(list(records))
+        read.add_block(list(records), closed_through=closed_through)
         read.seal()
 
     def periods(self) -> list[PeriodShown]:
@@ -770,6 +776,35 @@ def test_a_dataset_read_by_change_stamp_is_through_after_its_look_back(shop: Sho
     assert (waited, shop.period().state) == ("waiting", "fired")
 
 
+def by_change_stamp_read_during_the_day(shop: Shop, closed_through: datetime) -> None:
+    """The report waits for orders by change stamp, read in the evening of the day from a source closing through a time."""
+    by_stamp = {
+        "key": "order_id",
+        "change": {"kind": "cursor"},
+        "settings": {"look-back": "1h", "readiness-interval": "0s"},
+    }
+    shop.record({"datasets": waiting_for(shop.name("orders"))}, {"orders": by_stamp})
+    shop.switch_on()
+    shop.clock.at = DAY + timedelta(hours=20)
+    shop.read("orders", an_order(1001), scheme=Scheme(), closed_through=closed_through)
+
+
+def test_a_dataset_whose_source_closed_the_day_starts_the_flow(shop: Shop, check: Callable[[], None]):
+    by_change_stamp_read_during_the_day(shop, closed_through=DAY + timedelta(days=1))
+
+    check()
+
+    assert shop.period().state == "fired"
+
+
+def test_a_dataset_whose_source_closed_through_noon_leaves_the_day_waiting(shop: Shop, check: Callable[[], None]):
+    by_change_stamp_read_during_the_day(shop, closed_through=DAY + timedelta(hours=12))
+
+    check()
+
+    assert (shop.period().state, shop.period().waiting_for) == ("waiting", [shop.name("orders")])
+
+
 def test_a_row_of_a_table_read_by_change_stamp_waits_for_its_own_read(shop: Shop, check: Callable[[], None]):
     table = {"field": "shop", "rows": [{"name": "12", "source": None}, {"name": "13", "source": None}]}
     by_row = {
@@ -939,6 +974,83 @@ def test_a_seal_committing_while_the_facts_are_read_never_fires_a_period_its_rou
     check()
 
     assert shop.period(DAY + timedelta(hours=9)).state == "waiting"
+
+
+class ClosedAfterTheDeliveries:
+    """A transaction whose read of the open deliveries (or of `after`) is followed by a seal committing elsewhere.
+
+    The seal closes the dataset through `closed_through` and makes its deliveries waiting, in one
+    commit, as a seal of a read saying the source closed does.
+    """
+
+    def __init__(
+        self, tx: Transaction, database_url: str, dataset_id: UUID, closed_through: datetime, after: str | None = None
+    ) -> None:
+        self._tx = tx
+        self._database_url = database_url
+        self._row = {"tenant_id": tx.tenant_id, "dataset_id": dataset_id, "closed_through": closed_through}
+        self._after = after or readiness_facts._OPEN_DELIVERIES  # pyright: ignore[reportPrivateUsage]
+        self._done = False
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._tx, name)
+
+    def fetch_all(self, row: type[Any], query: Any, params: Any = None) -> list[Any]:
+        found = self._tx.fetch_all(row, query, params)
+        if query == self._after and not self._done:
+            self._done = True
+            with psycopg.connect(self._database_url) as connection:
+                connection.execute(
+                    "INSERT INTO fcon.dataset_closure (tenant_id, dataset_id, closed_through, created_at, created_by,"
+                    " updated_at, updated_by, row_version) VALUES (%(tenant_id)s, %(dataset_id)s, %(closed_through)s,"
+                    " now(), 'system:test', now(), 'system:test', 1)"
+                    " ON CONFLICT (tenant_id, dataset_id) DO UPDATE SET closed_through = excluded.closed_through",
+                    self._row,
+                )
+                connection.execute("UPDATE fcon.delivery SET state = 'waiting' WHERE tenant_id = %(tenant_id)s",
+                                   self._row)  # fmt: skip
+        return found
+
+
+def test_a_closure_committing_while_the_facts_are_read_never_fires_a_period_its_route_has_not_caught_up(
+    shop: Shop, check: Callable[[], None], database_url: str, monkeypatch: pytest.MonkeyPatch
+):
+    by_stamp = {"key": "order_id", "change": {"kind": "cursor"}, "settings": {"readiness-interval": "0s"}}
+    shop.record({"datasets": waiting_for(shop.name("orders"), route=shop.name("warehouse"))}, {"orders": by_stamp})
+    shop.switch_on()
+    shop.clock.at = DAY + timedelta(hours=20)
+    shop.read("orders", an_order(1001), scheme=Scheme())  # a delivery to the route, applied below
+    with shop.store.transaction(shop.tenant) as tx:
+        tx.execute("UPDATE fcon.delivery SET state = 'applied' WHERE tenant_id = %(tenant_id)s")
+    dataset_id = shop.ids["orders"]
+
+    def read_while_closed(tx: Transaction, flow: WaitingFlow, now: datetime) -> FlowFacts:
+        closing = ClosedAfterTheDeliveries(tx, database_url, dataset_id, DAY + timedelta(days=1))
+        return read_facts(cast(Transaction, closing), flow, now)
+
+    monkeypatch.setattr(readiness, "read_facts", read_while_closed)
+
+    check()
+
+    assert shop.period().state == "waiting"
+
+
+def test_a_closure_committing_after_the_slices_were_read_waits_for_the_next_check(
+    shop: Shop, check: Callable[[], None], database_url: str, monkeypatch: pytest.MonkeyPatch
+):
+    by_change_stamp_read_during_the_day(shop, closed_through=DAY)  # closed through the day's start only
+    dataset_id = shop.ids["orders"]
+    slices = readiness_facts._SLICES  # pyright: ignore[reportPrivateUsage]
+
+    def read_while_closed(tx: Transaction, flow: WaitingFlow, now: datetime) -> FlowFacts:
+        closing = ClosedAfterTheDeliveries(tx, database_url, dataset_id, DAY + timedelta(days=1), after=slices)
+        return read_facts(cast(Transaction, closing), flow, now)
+
+    monkeypatch.setattr(readiness, "read_facts", read_while_closed)
+
+    check()
+
+    assert shop.period().state == "waiting"
 
 
 # -- what a check leaves alone ----------------------------------------------------------------------------

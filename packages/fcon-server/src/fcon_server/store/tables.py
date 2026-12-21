@@ -120,6 +120,10 @@ INBOX_KEY = Table("fcon.inbox_key", key=("tenant_id", "dataset_id", "key"), chan
 READINESS_PERIOD = Table("fcon.readiness_period", key=("tenant_id", "id"), changes=True)
 EVENTS_AND_READINESS = (INBOX_EVENT, INBOX_EVENT_ID, INBOX_KEY, READINESS_PERIOD)
 
+# The time each dataset's source said it closed through (`Block(closed_through=...)`), moved only
+# forward when a read saying it seals, through the store's helpers, audited (webhooks decision 7).
+DATASET_CLOSURE = Table("fcon.dataset_closure", key=("tenant_id", "dataset_id"), changes=True)
+
 # The tables whose rows the engine adds as its own work, without an audit record (ADR 0030): its
 # runs and tasks, and the readiness periods its checks make (events-and-readiness, decision 6).
 ENGINE_WORK = (*ENGINE, READINESS_PERIOD)
@@ -143,4 +147,5 @@ TABLES = (
     LOOKUP_PIN,
     *CONNECTIONS,
     *EVENTS_AND_READINESS,
+    DATASET_CLOSURE,
 )

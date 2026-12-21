@@ -115,3 +115,10 @@ def test_a_signature_needs_its_secret_and_its_scheme():
         fc.Events(secret=fc.Secret("shop_webhook"))
 
     assert caught.value.code == "half-a-signature"
+
+
+def test_a_signature_scheme_the_hub_does_not_know_is_refused():
+    with pytest.raises(fc.FlowCodeError) as caught:
+        fc.Events(secret=fc.Secret("shop_webhook"), signature="hmac-sha1")
+
+    assert caught.value.code == "unknown-signature"

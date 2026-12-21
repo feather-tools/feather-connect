@@ -262,6 +262,20 @@ _PROGRESS = """
     WHERE tenant_id = %(tenant_id)s AND dataset_id = ANY(%(ids)s)
 """
 
+
+@dataclass(frozen=True)
+class _Closure:
+    """The time a dataset's source closed through (webhooks decision 7)."""
+
+    dataset_id: UUID
+    closed_through: datetime
+
+
+_CLOSURES = """
+    SELECT dataset_id, closed_through FROM fcon.dataset_closure
+    WHERE tenant_id = %(tenant_id)s AND dataset_id = ANY(%(ids)s)
+"""
+
 _OPEN_DELIVERIES = """
     SELECT DISTINCT route_id, partition_id FROM fcon.delivery
     WHERE tenant_id = %(tenant_id)s AND route_id = ANY(%(routes)s)
@@ -319,7 +333,8 @@ class FlowFacts:
 
     `ids` maps each waited dataset's full name to its id (none for a name not in the catalog);
     `unread_rows` each dataset read from a table's field and its rows with no slice yet;
-    `rows` holds the flow's period rows by start and split value.
+    `rows` holds the flow's period rows by start and split value; `closures` each dataset's time its
+    source closed through, for one that said one.
     """
 
     flow: WaitingFlow
@@ -335,6 +350,7 @@ class FlowFacts:
     unread_rows: dict[UUID, tuple[str, list[str]]] = field(default_factory=dict[UUID, tuple[str, list[str]]])
     rows: dict[Key, PeriodRow] = field(default_factory=dict[Key, PeriodRow])
     last_fired_at: datetime | None = None
+    closures: dict[UUID, datetime] = field(default_factory=dict[UUID, datetime])
 
     def period(self, starts_at: datetime) -> Period:
         """The flow's period starting at `starts_at`."""
@@ -411,6 +427,7 @@ class FlowFacts:
                 ),
                 default=None,
             ),
+            closed_through=self.closures.get(dataset_id),
         )
 
     def _never_read(self, dataset_id: UUID, split_value: str) -> tuple[SliceSeen, ...]:
@@ -479,9 +496,13 @@ def read_facts(tx: Transaction, flow: WaitingFlow, now: datetime) -> FlowFacts:
     found_routes = {each.name: each for each in tx.fetch_all(_Route, _ROUTES, {"names": routes})}
     split = flow.split or ""
     by_period = {"length": flow.length, "time_zone": flow.time_zone, "split": split, "ids": ids}
-    # In this order: a seal moves a slice's last read, or an event to done, and makes the route's
-    # delivery in one commit, so the deliveries are read after what says data is in (review D16).
+    # In this order: a seal moves a slice's last read, or an event to done, or the dataset's closure,
+    # and makes the route's delivery in one commit, so the deliveries are read after what says data
+    # is in (review D16).
     by_id = {each.id: each for each in datasets.values()}
+    # the closures first: a seal that closes the dataset has sealed its slices and events, so these, read
+    # after, are never older than the closure (webhooks review 3)
+    closures = {each.dataset_id: each.closed_through for each in tx.fetch_all(_Closure, _CLOSURES, {"ids": ids})}
     # a row taken out of its table is read no more, so never waited for (#37 review C10)
     slices = [
         each
@@ -517,6 +538,7 @@ def read_facts(tx: Transaction, flow: WaitingFlow, now: datetime) -> FlowFacts:
         events=events,
         last_events=last_events,
         unread_rows=unread_rows,
+        closures=closures,
     )
     starts = sorted({start for start, _ in facts.periods_to_check()})
     rows = tx.fetch_all(PeriodRow, _PERIODS, {"flow_id": flow.flow_id, "starts": starts})

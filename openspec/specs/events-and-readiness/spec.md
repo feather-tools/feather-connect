@@ -11,8 +11,8 @@ expected for it, and a flow can be ready per value of a *split* field, such as e
 *inbox* is where events wait until they are kept as a version; a record that cannot be taken is
 *set aside*, kept apart with its reason. Data read for a period after its flow started is *late*.
 An operator can change how many times a fetch is tried, what late data does, and the *readiness
-interval*: how long a flow waits at least between two starts. Until the hub receives webhooks itself, a developer sends events from the
-command line. Covers R3.2's pushed events, R3.7's order per key, R3.13, R3.19, R5.2, R5.3 and
+interval*: how long a flow waits at least between two starts. A system sends its events as
+webhooks (the webhooks capability), or a developer sends them from the command line. Covers R3.2's pushed events, R3.7's order per key, R3.13, R3.19, R5.2, R5.3 and
 R8.4, with the hard cases HC-13, HC-14, HC-16, HC-17 and the event half of HC-21.
 
 ## Requirements
@@ -308,4 +308,44 @@ And the operator has set the readiness interval of orders to "1h"
 When the user reads the orders of 17 and 18 Oct 2026, after both days have ended
 Then "daily-report" has run once, for 17 Oct 2026
 And the day 18 Oct 2026 of "daily-report" is ready, waiting for the readiness interval
+```
+
+### Requirement: A source can say a period is closed
+The system SHALL count a dataset as read through every period that ends by the time its source says no more data will come, once the data read with that word is kept.
+
+#### Scenario: The report starts when the shop closes the day
+
+```gherkin
+Given the flow "daily-report" waits for orders read through the day
+When the user reads the orders of 18 Oct 2026 from a shop that says the day is closed
+Then "daily-report" starts once for 18 Oct 2026
+```
+
+#### Scenario: The report waits while the shop has not closed the day
+
+```gherkin
+Given the flow "daily-report" waits for orders read through the day
+When the user reads the orders of 18 Oct 2026 from a shop that says the day is closed through noon
+Then the day 18 Oct 2026 of "daily-report" is waiting for orders
+```
+
+### Requirement: Pushed data whose source lists every record is compared in full on its schedule
+The system SHALL read every record of a pushed dataset on its flow's schedule when its source can list them all, so a record whose event was lost is delivered and a record the source no longer has is deleted.
+
+#### Scenario: An order whose event was lost reaches the warehouse
+
+```gherkin
+Given a dataset of orders pushed by the shop as events, which the shop can list in full, delivered to the route "warehouse"
+And the shop's system holds order 1001, status "paid", whose event was lost
+When the orders' scheduled comparison runs
+Then within 60 seconds the warehouse holds order 1001, status "paid"
+```
+
+#### Scenario: An order the shop no longer lists is deleted
+
+```gherkin
+Given a dataset of orders pushed by the shop as events, which the shop can list in full, delivered to the route "warehouse"
+And the warehouse holds order 1001, which the shop's system no longer has
+When the orders' scheduled comparison runs
+Then within 60 seconds order 1001 is deleted at the warehouse
 ```

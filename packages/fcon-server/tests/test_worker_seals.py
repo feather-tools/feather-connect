@@ -27,8 +27,10 @@ from fcon_server.engine.errors import LeaseLostError
 from fcon_server.engine.runs import NewRun, add_run, start_run
 from fcon_server.engine.settings import default_settings
 from fcon_server.engine.tasks import NewTask, add_task
+from fcon_server.events.inbox import Event, pushed_dataset, store_events
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
+from fcon_server.store.tables import OPERATOR_SETTING
 from fcon_server.store.transaction import Store
 from fcon_server.worker import seals
 from fcon_server.worker.definitions import dataset_of, partition_of
@@ -44,6 +46,15 @@ from fcon_sdk.testing import MemoryDestination, MemorySource
 
 orders = fc.Dataset("orders", source=MemorySource([], key="id"), key="id", change=fc.Full())
 orders_flow = fc.Flow("orders-copy", orders, to=[MemoryDestination("orders-copy-destination")])
+
+
+class Listing(MemorySource):  # pushed records whose source can also list them all
+    def list_all(self, ctx):
+        yield fc.Block(list(self.records.values()), last=True)
+
+
+listed = fc.Dataset("listed", source=Listing([], key="id"), key="id", change=fc.Events(), partition=fc.ByKeyHash(1))
+listed_flow = fc.Flow("listed-copy", listed, to=[MemoryDestination("listed-copy-destination")], schedule="0 2 * * *")
 """
 
 TIME_LIMIT_S = 600.0
@@ -250,3 +261,38 @@ def test_a_route_naming_no_flow_in_the_catalog_fails_the_seal_saying_so(
     assert attempts_of(store, tenant, work.seal) == [
         Attempt("failed", f"the route {package}.orders-copy-destination names no flow in the catalog")
     ]
+
+
+_HOSTED_SEALS = """
+    SELECT state FROM fcon.task WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND is_hosted AND partition_id = %(id)s
+"""
+
+
+def test_events_that_came_while_a_comparison_held_their_bucket_get_their_seal_when_it_seals(
+    store: Store, tenant: Context, package: str
+):
+    with store.transaction(tenant) as tx:
+        flow = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.listed-copy"})
+        dataset = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.listed"})
+        assert flow is not None and dataset is not None
+        tx.insert(OPERATOR_SETTING, {"entry_id": flow.id, "setting": "on", "value": "on"})
+        partition = ensure_partition(tx, dataset.id, parse_scheme("bucket:1"), {"bucket": 0})
+        run_id = add_run(tx, NewRun(flow_id=flow.id, started_by="backfill"))
+        assert run_id is not None
+        start_run(tx, run_id)
+        add_task(tx, NewTask("read", flow.id, "1.0", run_id=run_id, partition_id=partition.id))
+        add_task(tx, NewTask("seal", flow.id, "1.0", run_id=run_id, partition_id=partition.id))
+        read = claim(tx, default_settings())
+        assert read is not None
+        found = partition_of(tx, read)
+    definition = dataset_of(found.dataset_id, found.definition, found.package_version_id)
+    start_read(store, tenant, definition, [{"bucket": 0}], read_id=read.id).add([{"id": 1}])
+    with store.transaction(tenant) as tx:  # an event comes while the comparison's seal holds the bucket
+        store_events(tx, pushed_dataset(tx, f"{package}.listed"), [Event("evt-2", record={"id": 2})])
+        finish(tx, read)
+        seal = claim(tx, default_settings())
+    assert seal is not None
+
+    sealed(store, tenant, seal)
+
+    assert state(store, tenant, _HOSTED_SEALS, partition.id) == ["queued"]

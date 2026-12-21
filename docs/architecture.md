@@ -114,7 +114,7 @@ the other rows'.
 ## Events and readiness
 
 **Events** (#37, ADR 0038) are pushed into a dataset declared with `fc.Events()`. Storing them
-(`fcon_server.events.inbox`, called by `fcon data push` until #58's receiver) is one short
+(`fcon_server.events.inbox`, called by the webhook receiver and by `fcon data push`) is one short
 transaction: each event's id is taken once in `fcon.inbox_event_id` (a repeat is counted, not
 stored), the event lands in `fcon.inbox_event`, split by day, in the slice its key's hash names,
 and that slice gets its seal task in the flow's day's run, due a few seconds later or at once
@@ -126,11 +126,23 @@ done. A full event older than the newest one kept for its key (`fcon.inbox_key`)
 being sealed. Keys the fetch could not answer wait with a growing wait, then are set aside. Numbers
 stay exact decimals from the pushed file to the version.
 
+**Webhooks** (#58, ADR 0043): `POST /hooks/<dataset>` (`fcon_server.hooks`, opened by the gate
+like `/api/`) takes a dataset declared `fc.Events(secret=..., signature="hmac-sha256")`. The
+receiver (`fcon_server.events.webhooks`) caps the body at 1 MiB, then in one transaction opens the
+webhook secret, a secret of the source's connection, with the server's `FCON_ENCRYPTION_KEY`,
+checks the HMAC-SHA256 of the exact body in constant time, and only then parses the events
+(`fcon_server.events.envelope`, shared with `fcon data push`) and stores them. Every refusal before
+a good signature answers the same 401. A webhook secret is never handed to a package host. A
+pushed dataset whose source has `list_all()` and whose flow has a schedule is compared in full:
+the plan makes one complete read per hash slice, through `list_all()`.
+
 **Readiness** (`fcon_server.events.readiness`): a flow declared with `when_ready=fc.Ready(...)`
 waits for its datasets to be read through a period (an hour or a day, in a time zone), or
 delivered through it to a route, per value of a split field. On each tick the scheduler's leader
 checks the periods holding data read or pushed in the last 7 days, stores each one's state and
-what it waits for in `fcon.readiness_period`, and fires a ready one by adding a run started by
+what it waits for in `fcon.readiness_period` (a source that yields `Block(closed_through=...)`
+moves the dataset's row in `fcon.dataset_closure` forward when the block's version seals, and
+the dataset counts as read through every period ending by then) and fires a ready one by adding a run started by
 `readiness`, keyed by period, split value, firing and try, in the same transaction that marks it
 fired. Late data fires once more, or is warned about or ignored. `fcon readiness` lists and
 closes periods.
