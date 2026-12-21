@@ -21,6 +21,7 @@ from fcon_server.connections.changing import record_test
 from fcon_server.connections.refusals import ConnectionRefusedError
 from fcon_server.connections.sealing import EncryptionKey
 from fcon_server.connections.testing import run_connection_test
+from fcon_server.hosting.process import AS_THE_WORKER, HostSetup
 from fcon_server.hosting.session import TEST_TIME_LIMIT_S
 from fcon_server.store.context import Context
 from fcon_server.store.errors import StoreError
@@ -76,10 +77,15 @@ def claim_test(store: Store, context: Context, hosted: Sequence[Hosted]) -> Clai
     return claimed[0] if claimed else None
 
 
-def run_test_request(
-    store: Store, context: Context, claimed: ClaimedTest, code: HostedCode, key: EncryptionKey | None
+def run_test_request(  # noqa: PLR0913  # the store and worker, the claimed test, its code, the key, how its host starts
+    store: Store,
+    context: Context,
+    claimed: ClaimedTest,
+    code: HostedCode,
+    key: EncryptionKey | None,
+    setup: HostSetup = AS_THE_WORKER,
 ) -> None:
-    """Runs the claimed test as the person who asked, records its outcome, and marks the request done.
+    """Runs the claimed test as the person who asked, in a host started as `setup` says, records its outcome, and marks the request done.
 
     A store error (the database out of reach, the request claimed again meanwhile) gives it up:
     its lease runs out and a worker claims it again, or its new worker ends it.
@@ -88,7 +94,7 @@ def run_test_request(
     asker = Caller(replace(in_tenant, actor=claimed.created_by), Role.OPERATOR)
     try:
         try:
-            run_connection_test(store, asker, claimed.connection, code, key)
+            run_connection_test(store, asker, claimed.connection, code, key, setup=setup)
         except ConnectionRefusedError as cannot_run:
             record_test(store, asker, claimed.connection, str(cannot_run))
         with store.transaction(in_tenant) as tx:

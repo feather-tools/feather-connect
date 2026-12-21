@@ -17,7 +17,7 @@ import ctypes
 import json
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 # Capabilities by the kernel's numbers (<linux/capability.h>): the ones the product names.
@@ -60,6 +60,11 @@ def limits_of(arguments: Sequence[str]) -> HostLimits:
         parser.add_argument(flag, type=int)
     parsed = parser.parse_args(arguments)
     return HostLimits(parsed.memory_mb, parsed.processes, parsed.open_files)
+
+
+def package_path(environment: Mapping[str, str]) -> list[str]:
+    """The package's folders `PYTHONPATH` names: a process started with `-I` puts them on its path itself, once locked down."""
+    return [folder for folder in environment.get("PYTHONPATH", "").split(os.pathsep) if folder]
 
 
 def lock_down(limits: HostLimits) -> None:

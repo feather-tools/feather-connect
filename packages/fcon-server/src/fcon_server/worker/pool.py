@@ -19,6 +19,7 @@ hosted is stopped, and so is a busy one once its task gives it back.
 import threading
 from collections.abc import Mapping
 
+from fcon_server.hosting.process import AS_THE_WORKER, HostSetup
 from fcon_server.worker.heartbeats import Hosted
 from fcon_server.worker.hosts import Host, HostedCode, start_host
 
@@ -31,11 +32,12 @@ class NoFreeSlotError(Exception):
 
 
 class HostPool:
-    """The hosts of a worker's package versions, at most `size` of them; the task threads share it."""
+    """The hosts of a worker's package versions, at most `size` of them, started as `setup` says; the task threads share it."""
 
-    def __init__(self, code_of: Mapping[Hosted, HostedCode], size: int) -> None:
+    def __init__(self, code_of: Mapping[Hosted, HostedCode], size: int, setup: HostSetup = AS_THE_WORKER) -> None:
         self._code_of = dict(code_of)
         self._size = size
+        self._setup = setup
         self._idle: dict[tuple[str, Hosted], list[Host]] = {}
         self._busy = 0
         self._lock = threading.Lock()
@@ -73,7 +75,7 @@ class HostPool:
         try:
             if to_stop is not None:
                 to_stop.close()
-            host = start_host(code)
+            host = start_host(code, self._setup)
         finally:
             with self._lock:
                 self._busy -= 1
@@ -96,7 +98,7 @@ class HostPool:
         try:
             for each in ended if to_stop is None else [*ended, to_stop]:
                 each.close()
-            return start_host(self._code_of[hosted])
+            return start_host(self._code_of[hosted], self._setup)
         except BaseException:
             with self._lock:
                 self._busy -= 1
