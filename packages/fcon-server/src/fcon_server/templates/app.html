@@ -1,4 +1,4 @@
-{#- The shell of every page behind sign-in: the header, one plain sidebar, the breadcrumbs, the heading and Reload. -#}
+{#- The shell of every page behind sign-in: the header, one plain sidebar, a warning when package hosts run unisolated, the breadcrumbs, the heading and Reload. -#}
 {% extends "base.html" %}
 {% block body_attributes %} class="app"{% endblock %}
 {% block body %}
@@ -23,6 +23,7 @@
 </ul>
 </nav>
 <main class="page">
+{% if shell.warning %}<p class="alert unisolated" role="alert">{{ shell.warning }}</p>{% endif %}
 {% if shell.crumbs %}
 <nav class="crumbs" aria-label="Breadcrumb">
 <ol>

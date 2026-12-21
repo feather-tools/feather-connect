@@ -32,8 +32,9 @@ from fcon_server.pages import not_allowed_page, render
 from fcon_server.store.clock import Clock
 from fcon_server.store.errors import ChangedBySomeoneElseError, NotFoundError
 from fcon_server.store.transaction import Store
-from fcon_server.users.rights import Caller, NotAllowedError
+from fcon_server.users.rights import Action, Caller, NotAllowedError
 from fcon_server.users.sessions import SignedIn
+from fcon_server.worker.listing import hosts_unisolated
 
 CHANGED_SINCE_READ = "Someone else changed the {} since it was read: here it is as it is now."
 
@@ -64,10 +65,13 @@ def _environment(request: Request) -> Environment:
 
 
 def who_of(request: Request) -> views.Who:
-    """Who is signed in, and where, as the header shows it."""
+    """Who is signed in, and where, as the header shows it; and, for an operator or above, whether package hosts run unisolated."""
     signed_in = _signed_in(request)
     environment = _environment(request)
-    return views.Who(environment.name, signed_in.display_name or signed_in.name, signed_in.role, environment.protected)
+    who = views.Who(environment.name, signed_in.display_name or signed_in.name, signed_in.role, environment.protected)
+    if who.may(Action.SEE_HOST_ISOLATION) and hosts_unisolated(store_of(request), caller_of(request)):
+        return replace(who, unisolated=True)
+    return who
 
 
 def with_reason(caller: Caller, reason: str) -> Caller:
