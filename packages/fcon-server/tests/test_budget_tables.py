@@ -126,11 +126,11 @@ def test_a_windows_calls_are_never_below_zero(connection: Connection, tenant: Co
 def add_task(database: Connection, tenant: Context, flow_id: UUID, **values: object) -> None:
     """A raw plan task of a run of its own of the flow, with `values` in place of its own."""
     run_id = new_id()
+    run: dict[str, object] = {"tenant_id": tenant.tenant_id, "id": run_id, "flow_id": flow_id, "started_by": "hand"}
     add_row(
         database,
         "run",
-        {"tenant_id": tenant.tenant_id, "id": run_id, "flow_id": flow_id, "started_by": "hand"}
-        | {"state": "running", "start_key": "budget-test"},
+        run | {"state": "running", "start_key": "budget-test"},
     )
     add_row(
         database,

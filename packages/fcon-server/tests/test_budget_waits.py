@@ -242,6 +242,7 @@ def test_an_operators_cancel_clears_the_budget_waited_for(store: Store, tenant: 
 def test_a_cancelled_run_clears_its_tasks_budget_waits(store: Store, tenant: Context, flow_id: UUID):
     with store.transaction(tenant) as tx:
         run_id = add_run(tx, NewRun(flow_id, "hand", start_key="budget-wait"))
+        assert run_id is not None
         add_task(tx, NewTask(kind="read", flow_id=flow_id, package_version="1.0.0", run_id=run_id))
     with store.transaction(tenant) as tx:
         claimed = claim(tx, SETTINGS)

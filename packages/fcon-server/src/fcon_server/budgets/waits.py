@@ -1,0 +1,76 @@
+"""Tasks waiting for a budget: parked until a window frees, woken together (call-budgets, design decision 8).
+
+A claimed task whose block has no room is parked waiting for its budget, spending no try, not
+before the end of the first full window. A budget's waiters are woken together, in one statement:
+when calls are given back, when an operator changes its limits, and from the scheduler leader's
+tick for those whose window has ended. The claim's fairness and priority then apply as for any
+queued task. The engine's own moves: no audit record (ADR 0030).
+"""
+
+import logging
+from dataclasses import dataclass
+from datetime import datetime
+
+from fcon_server.engine.claims import ClaimedTask
+from fcon_server.engine.waits import wait_for_budget, wake_budget_waiters
+from fcon_server.store.context import Context
+from fcon_server.store.ids import new_id
+from fcon_server.store.transaction import Store, Transaction
+from fcon_server.users.tenant import DEFAULT_TENANT
+
+logger = logging.getLogger("fcon.budgets")
+
+WAKER = "system:budgets"  # who the tick's wakes are by
+
+
+@dataclass(frozen=True)
+class _DueBudget:
+    """A budget of one tenant with a waiter whose window has ended, as the tick's scan found it."""
+
+    tenant_id: str
+    budget: str
+
+
+def park(tx: Transaction, claimed: ClaimedTask, budget: str, until: datetime) -> None:
+    """Parks the claimed task as waiting for `budget`, not before `until`, the end of its full window.
+
+    Spends no try and keeps no claim. Raises `LeaseLostError` when the claim is no longer the task's.
+    """
+    wait_for_budget(tx, claimed, budget, until)
+    logger.info(
+        "tenant %s: %s task %s: waiting for budget %s until %s",
+        claimed.tenant_id,
+        claimed.kind,
+        claimed.id,
+        budget,
+        until,
+    )
+
+
+def wake(tx: Transaction, budget: str) -> int:
+    """Queues every task of the transaction's tenant waiting for `budget`, in one statement; gives how many."""
+    woken = wake_budget_waiters(tx, budget)
+    if woken:
+        logger.info("tenant %s: budget %s: %d waiting tasks woken", tx.tenant_id, budget, woken)
+    return woken
+
+
+def wake_due(store: Store) -> int:
+    """Wakes, for every tenant, each task waiting for a budget whose "not before" has passed; gives how many.
+
+    The scheduler leader's tick calls it. The scan reads across tenants as the sweeper's do (ADR
+    0030); each budget's wake runs in a transaction of the tenant the scan found it in, rechecks
+    each task as still due. An error stops the wake; the loop logs it and the next tick tries again.
+    """
+    scanner = Context(tenant_id=DEFAULT_TENANT, actor=WAKER, request_id=f"budgets-{new_id()}")
+    with store.transaction(scanner) as tx:
+        due = tx.fetch_across_tenants(_DueBudget, "due_budget_waits")
+    woken = 0
+    for found in due:
+        with store.transaction(Context(found.tenant_id, WAKER, scanner.request_id)) as tx:
+            count = wake_budget_waiters(tx, found.budget, due_only=True)
+        logger.info(
+            "tenant %s: budget %s: %d waiting tasks woken, their window ended", found.tenant_id, found.budget, count
+        )
+        woken += count
+    return woken

@@ -24,6 +24,7 @@ from fcon_server.budgets.rules import (
     full_windows,
     never_fits,
 )
+from fcon_server.budgets.waits import wake
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
 from fcon_server.store.transaction import Store, Transaction
@@ -243,6 +244,7 @@ def take(  # noqa: PLR0913  # the store, whose budget, its priority, and the two
 def give_back(store: Store, tenant_id: str, block: Block, unused: int) -> None:
     """Gives the `unused` calls of `block` back, in one short transaction, to each window still the one it was counted in.
 
+    The budget's waiters are woken in the same transaction, since there may be room for them now.
     `unused` is kept between none and the block's calls: a host that reported more calls than it
     was granted gives nothing back, and never more than the block held.
     """
@@ -258,6 +260,7 @@ def give_back(store: Store, tenant_id: str, block: Block, unused: int) -> None:
             params
             | {"unused": unused, "starts": [start for _, start in block.windows], "now": tx.now(), "by": BUDGETS},
         )
+        wake(tx, block.budget)
 
 
 def estimate_fits(store: Store, tenant_id: str, budget: str, priority: Priority, estimate: int) -> NeverFits | None:
