@@ -37,7 +37,7 @@ as the engine stamps them with its own clock); `run-state` moves a run to anothe
 `finish`, `fail`), each attempt optionally logging lines through the product's own `PackageLog`
 with a `TaskLogLines` keeper and a `Redactor` holding the task's secret; `records` stores a
 read's records as the product's block format, in a version the read wrote; `live-worker`
-starts a worker and beats; `waiting-reads` adds a run with queued reads; `other-tenant-run`
+starts a worker and beats, running its hosts as asked (host-isolation); `stopped-worker` stops it; `waiting-reads` adds a run with queued reads; `other-tenant-run`
 adds a tenant of its own and a run there.
 
 For the package-registry scenarios: `fill-registry` adds a stored file, complete, of as many bytes
@@ -84,7 +84,7 @@ from fcon_server.store.tables import (
     TENANT,
     VERSION,
 )
-from fcon_server.worker.heartbeats import Hosted, beat, start_worker
+from fcon_server.worker.heartbeats import Hosted, beat, start_worker, stop_worker
 from fcon_server.worker.log_lines import TaskLogLines
 from fcon_server.store.transaction import Store
 from fcon_server.users.tenant import DEFAULT_TENANT
@@ -466,10 +466,17 @@ def records(store, context, asked):
 
 
 def live_worker(store, context, asked):
-    """A worker started and heard from now."""
-    worker_id = start_worker(store, context, "1.0", (Hosted(MONITORING, MONITORING_VERSION),))
+    """A worker started and heard from now, running its hosts as `isolation` says (development when not given)."""
+    hosted = (Hosted(MONITORING, MONITORING_VERSION),)
+    worker_id = start_worker(store, context, "1.0", hosted, asked.get("isolation", "development"))
     beat(store, context, worker_id)
     return {"worker_id": str(worker_id)}
+
+
+def stopped_worker(store, context, asked):
+    """The worker `worker_id` marked stopped, as a clean stop does: no list or page counts it any more."""
+    stop_worker(store, context, UUID(asked["worker_id"]))
+    return {}
 
 
 def waiting_reads(store, context, asked):
@@ -525,6 +532,7 @@ WORK = {
     "attempts": attempts,
     "records": records,
     "live-worker": live_worker,
+    "stopped-worker": stopped_worker,
     "waiting-reads": waiting_reads,
     "other-tenant-run": other_tenant_run,
     "fill-registry": fill_registry,

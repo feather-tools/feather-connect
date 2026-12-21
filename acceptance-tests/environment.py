@@ -26,6 +26,7 @@ from pages.flow_tests import FlowTests
 from pages.project_commands import ProjectCommands
 from pages.readiness import Readiness
 from pages.form_expired_page import FormExpiredPage
+from pages.host_isolation import HostIsolation
 from pages.monitor import Monitor
 from pages.not_found_page import NotFoundPage
 from pages.overview_page import OverviewPage
@@ -134,6 +135,7 @@ def before_scenario(context, scenario):
     context.server_log = ServerLog(context.world)
     context.workers = Workers(context.world, context.catalog)
     context.run_monitoring = RunMonitoring(context.world, context.user_commands)
+    context.host_isolation = HostIsolation(context.world, context.workers, context.run_monitoring)
     context.server_commands = ServerCommands(context.world, context.catalog, context.project_commands, context.user_commands)
     context.package_publishing = PackagePublishing(context.world, context.project_commands, context.server_commands,
                                                    context.audit_log, context.server_log)  # fmt: skip
@@ -197,6 +199,9 @@ def after_scenario(context, scenario):
     workers = getattr(context, "workers", None)
     if workers is not None:
         workers.close()  # the scenario's workers, stopped, and its package folders
+    host_isolation = getattr(context, "host_isolation", None)
+    if host_isolation is not None:
+        host_isolation.close()  # the run's worker running its hosts unisolated, stopped
     package_installing = getattr(context, "package_installing", None)
     if package_installing is not None:
         package_installing.close()  # the workers' cache of environments, once they have stopped

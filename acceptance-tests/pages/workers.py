@@ -61,6 +61,7 @@ HOST_PACKAGE = "package"
 HOST_VERSION = "version"
 LAST_HEARD_FROM = "last_heard_from"  # ISO 8601, with its offset
 GONE = "gone"
+ISOLATION = "isolation"  # how the worker runs its package hosts: isolated, unisolated, development
 UNHOSTED_KEY = "unhosted"  # package versions queued reads need and no live worker hosts
 UNHOSTED_PACKAGE = "package"
 UNHOSTED_VERSION = "version"
@@ -92,6 +93,8 @@ DEFAULT_VERSION = "1.0"  # the version of a package when the words name none
 # What a read does, switched per dataset at read time by the scenario's switches file, which
 # lives outside the package folders: the packages' code never changes with a switch.
 READS, HANGS, CRASHES, SLOW, LOOKS_AROUND = "reads", "hangs", "crashes", "slow", "looks-around"
+TOO_MUCH_MEMORY = "too-much-memory"  # a read that asks for more memory than its host may use
+TOO_MUCH_BYTES = 4 * 1024**3  # what it asks for, at once: past HOST_MEMORY_MB, never really used
 SWITCHES_FILE = "switches.json"
 SLOW_RECORDS = 5
 SLOW_BLOCK_S = 2  # a slow read: one record a block, one block every SLOW_BLOCK_S seconds
@@ -195,6 +198,8 @@ class ScenarioSource(MemorySource):
                 time.sleep(1)
         if switch == "%(crashes)s":
             os._exit(%(crash_exit)d)
+        if switch == "%(too_much_memory)s":
+            bytearray(%(too_much_bytes)d)
         for block in super().read(ctx, pos, partition):
             if switch == "%(slow)s":
                 time.sleep(%(slow_s)d)
@@ -227,6 +232,9 @@ ENGINE_WORK = stack.ACCEPTANCE / "support" / "engine_work.py"
 READ_TIME_LIMIT_SETTING = "FCON_WORKER_READ_TIME_LIMIT"  # seconds
 SHORT_READ_TIME_LIMIT_S = 5
 TASKS_SETTING = "FCON_WORKER_TASKS"  # tasks at once
+HOST_MEMORY_SETTING = "FCON_HOST_MEMORY_MB"  # what a host may use (host-isolation)
+HOST_MEMORY_MB = 512  # room for a host to start (about 200 MB of address space), not for TOO_MUCH_BYTES
+OUT_OF_MEMORY = "(out_of_memory)"  # how the worker's log line names a read's host that ran out of memory
 
 # A task's row (#43's fcon.task and fcon.task_attempt), and what this change adds to it.
 WAITING_STATES = ("queued",)  # waiting to run: no worker has claimed it
@@ -377,6 +385,7 @@ class Workers:
             "package": package, "version": version, "switches": str(self._scenario_folder() / SWITCHES_FILE),
             "received": str(self._received()), "route_switch": ROUTE_SWITCH, "refuses": REFUSES, "refusal": REFUSAL,
             "reads": READS, "hangs": HANGS, "crashes": CRASHES, "slow": SLOW, "looks_around": LOOKS_AROUND,
+            "too_much_memory": TOO_MUCH_MEMORY, "too_much_bytes": TOO_MUCH_BYTES,
             "slow_s": SLOW_BLOCK_S, "crash_exit": CRASH_EXIT, "code_field": CODE_FIELD,
             "database_field": DATABASE_ADDRESS_FIELD, "secret_field": SECRET_KEY_FIELD,
         }  # fmt: skip
@@ -493,9 +502,17 @@ class Workers:
         return {DATABASE_SETTING: self.world.scenario_database, stack.SECRET_KEY_SETTING: stack.SECRET_KEY,
                 stack.ENCRYPTION_KEY_SETTING: stack.ENCRYPTION_KEY, **self.settings}  # fmt: skip
 
+    def worker_settings(self):
+        """The settings a worker of the scenario starts with, for another command run as a worker would be."""
+        return self._settings()
+
     def short_read_time_limit(self):
         """The scenario's workers stop a read after SHORT_READ_TIME_LIMIT_S."""
         self.settings[READ_TIME_LIMIT_SETTING] = str(SHORT_READ_TIME_LIMIT_S)
+
+    def small_host_memory(self):
+        """The scenario's workers' hosts may use HOST_MEMORY_MB of memory."""
+        self.settings[HOST_MEMORY_SETTING] = str(HOST_MEMORY_MB)
 
     def one_task_at_a_time(self):
         """The scenario's workers take one task at once."""
@@ -605,6 +622,15 @@ class Workers:
                 return "after %d s, not %s; the last list: %r\nthe worker printed:\n%s" % (
                     timeout_s, what, result, self.output())  # fmt: skip
             time.sleep(POLL_S)
+
+    def shows_one_worker_running_hosts(self, isolation):
+        """Why the list does not come to show one live worker running its package hosts as `isolation` says, if it does not."""
+
+        def found(listing):
+            live = self.live(listing)
+            return len(live) == 1 and live[0].get(ISOLATION) == isolation
+
+        return self._wait_for(found, START_TIMEOUT_S, "one live worker running its hosts %s" % isolation)
 
     def shows_one_worker_hosting(self, package, version):
         """Why the list does not come to show one live worker hosting that version, if it does not."""
@@ -793,6 +819,17 @@ class Workers:
         if state in WAITING_STATES and later and attempts and attempts[-1][0] == RETRIED:
             return None
         return "the read is %s (to be tried later: %s); its attempts: %r" % (state, later, attempts)
+
+    def stopped_for_memory(self, task_id):
+        """Why the read was not stopped for running out of memory, to be tried again later, if it was not."""
+        deadline = time.monotonic() + READ_ENDS_WITHIN_S
+        while not self._rows(_ATTEMPTS, task_id) and time.monotonic() < deadline and self.is_running():
+            time.sleep(POLL_S)
+        later = self.stopped_for_later(task_id)
+        if later is not None:
+            return later
+        output = self.output()
+        return None if OUT_OF_MEMORY in output else "the worker never said %r of the read:\n%s" % (OUT_OF_MEMORY, output)
 
     def tried_until_ended(self, task_id):
         """Lets the worker try the read until it ends, each wait before a try skipped; None, or why it never ended."""
