@@ -152,6 +152,13 @@ class OAuth2:
         named = {part: cast(object, getattr(self, part)) for part in PARTS}
         return {part: cast(str, field) for part, field in named.items() if field is not None}
 
+    def worker_only(self) -> frozenset[str]:
+        """The connection's fields only the worker is given: every one the sign-in names but the base address.
+
+        A package's code builds its calls' addresses on the base address, so its host is given it.
+        """
+        return frozenset(self.fields().values()) - {self.base_url}
+
     def check_fields(self, schema: Schema, where: str) -> None:
         """Refuses a sign-in that does not fit the connection whose JSON Schema is `schema`; `where` names the package.
 

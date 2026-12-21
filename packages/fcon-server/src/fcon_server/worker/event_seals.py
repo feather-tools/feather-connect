@@ -21,7 +21,10 @@ The seal task of a pushed slice seals its waiting events, in order:
 A read that does not end done is cleaned up and its events given back, in the transaction that
 ends the attempt as a read task's would (`reads.end_attempt`), so a seal that fails for good never
 holds its slice; and each seal first cleans up a read another seal task of its slice left open.
-A fetch batch that raised leaves its keys unanswered: set aside at once when it failed for good
+A pushed dataset whose connection signs in with OAuth2 gets its side's token once its events are
+claimed, before its host starts: with none, the read is cleaned up and the events given back
+untried, then the task failed, lasting, or put off, spending no try (oauth2-tokens, design
+decision 6). A fetch batch that raised leaves its keys unanswered: set aside at once when it failed for good
 (`fc.Fail`, a programming error), else tried once more, waiting the schedule's wait or the
 source's `fc.Retry(after=...)` when longer (the owner, 18-Dec-2026). A fetch is stopped past the
 dataset's `fetch-time-limit` for each batch of keys: the seal then ends done, each key's events
@@ -39,6 +42,7 @@ from fcon_sdk.core.partitions import Values
 from fcon_server.catalog.known_settings import Kind, length_of, setting_named
 from fcon_server.connections.for_tasks import TaskValues
 from fcon_server.connections.named import of_slice
+from fcon_server.connections.tokens import SignInFailed, WaitForSignIn
 from fcon_server.data import lookups
 from fcon_server.data.lookups import PinnedLookups
 from fcon_server.data.reading import Read, clean_up_in, start_read
@@ -73,9 +77,11 @@ from fcon_server.worker.handing import connection_values
 from fcon_server.worker.hosts import Host, HostedCode, stopped_past
 from fcon_server.worker.log_lines import TaskLogLines
 from fcon_server.worker.reads import (
+    PASSING_ENDS,
     RunningTask,
     clean_up_ended_reads,
     end_attempt,
+    end_without_sign_in,
     fenced_clean_up,
     is_given_up,
     partition_of_task,
@@ -190,6 +196,7 @@ def _request(code: HostedCode, partition: PartitionDefinition, claim: _Claim, va
         events=claim.chosen.events,
         fetch=claim.chosen.fetch,
         fetch_batch_size=claim.settings.batch_size,
+        sign_in=values.sign_in,
     )
 
 
@@ -238,7 +245,10 @@ def run_event_seal(  # noqa: PLR0913  # a hosted task's own arguments, and the s
     if not claim.events:
         _end_without_events(store, context, task, partition)
         return
-    values = connection_values(store, context, of_slice(partition.definition, partition.values), task.key)
+    values = connection_values(store, context, of_slice(partition.definition, partition.values), task.sign_in_kit)
+    if not isinstance(values, TaskValues):  # its connection gave it no token
+        _end_without_sign_in(store, context, task, partition, values)
+        return
     host.process.lines_logged = 0
     try:
         with stopped_past(host, _host_time_limit_s(claim, seal_time_limit_s)):
@@ -363,12 +373,40 @@ def _end_unsealed(
         )
 
 
+def _end_without_sign_in(
+    store: Store,
+    context: Context,
+    task: RunningTask,
+    partition: PartitionDefinition,
+    outcome: SignInFailed | WaitForSignIn,
+) -> None:
+    """Ends a seal whose connection gave it no token: read cleaned up, events given back untried, task failed or put off.
+
+    A failed one leaves its slice's next seal task added, as a seal failed for good does. In one
+    transaction fenced by the task's token; a lost lease writes nothing.
+    """
+    claimed = task.claimed
+    partition_id = _partition_id(claimed.partition_id)
+    try:
+        with store.transaction(context) as tx:
+            renew(tx, claimed, task.settings)
+            clean_up_in(tx, claimed.id)
+            release_events(tx, partition_id, claimed.claim_token)
+            end_without_sign_in(tx, task, outcome)
+            if not _has_next_seal(tx, partition_id):  # one put off is its slice's next seal itself
+                _next_task(tx, partition.dataset_name, partition_id)
+    except LeaseLostError:
+        log.warning(
+            "task %s of tenant %s: given up, its lease is lost; nothing more written", claimed.id, claimed.tenant_id
+        )
+
+
 def _is_failure(ending: ReadEnding) -> bool:
     """Whether a seal's ending is a failure of its own: a crash, a lasting error, or a passing one that spends a try.
 
     Not a wait for another read holding a slice, nor a cancel: their events go back untried.
     """
-    return ending.outcome in ("crashed", "lasting") or (ending.outcome == "passing" and ending.spends_try)
+    return ending.outcome in ("crashed", "lasting") or (ending.outcome in PASSING_ENDS and ending.spends_try)
 
 
 def _failed(
@@ -408,7 +446,7 @@ def _failed(
 
 def _would_queue_again(ending: ReadEnding) -> bool:
     """Whether the ending may put the task back in the queue: a crash or a passing error, not a cancel or a lasting error."""
-    return ending.crash is not None or ending.outcome == "passing"
+    return ending.crash is not None or ending.outcome in PASSING_ENDS
 
 
 @dataclass(frozen=True)

@@ -23,6 +23,7 @@ import psycopg
 import pytest
 
 from fcon_sdk.core.partitions import Values
+from fcon_server.connections.tokens import SignInFailed, WaitForSignIn
 from fcon_server.data.blocks import decode_records
 from fcon_server.data.reading import Read, start_read
 from fcon_server.engine.claims import ClaimedTask, claim
@@ -1430,3 +1431,50 @@ def test_an_events_whole_number_past_64_bits_is_sealed_exactly(shop: Shop):
         blocks = tx.fetch_all(Data, _SEALED_RECORDS, {"dataset_id": shop.entry("orders")})
     [record] = [each.fields for block in blocks for each in decode_records(block.data)]
     assert record["reference"] == 123456789012345678901
+
+
+# -- a connection that gives the seal no token (oauth2-tokens, design decision 6) ---------------------------
+
+
+def no_token(outcome: SignInFailed | WaitForSignIn, then: Callable[[], None] = lambda: None) -> Callable[..., object]:
+    """The worker's connection values, as a connection that signs in gives them when it has no token: `outcome`."""
+
+    def given(*_args: object) -> object:
+        then()
+        return outcome
+
+    return given
+
+
+def test_a_seal_whose_sign_in_failed_fails_giving_its_events_back_untried(shop: Shop, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr("fcon_server.worker.event_seals.connection_values", no_token(SignInFailed("sign-in failed")))
+    shop.push("orders", an_order("evt-1", "paid"))
+
+    task = shop.sealed()
+
+    assert (task_state(shop, task.id), events(shop)[0].state, events(shop)[0].tries) == ("failed", "waiting", 0)
+    assert version_states(shop, "orders") == ["cleaned_up"]
+    assert open_seal_tasks(shop) == 1  # the slice's next seal takes its events
+
+
+def test_a_seal_waiting_for_its_sign_in_is_put_off_spending_no_try(shop: Shop, monkeypatch: pytest.MonkeyPatch):
+    waiting = no_token(WaitForSignIn(timedelta(seconds=5)))
+    monkeypatch.setattr("fcon_server.worker.event_seals.connection_values", waiting)
+    shop.push("orders", an_order("evt-1", "paid"))
+
+    task = shop.sealed()
+
+    assert (task_state(shop, task.id), events(shop)[0].tries, open_seal_tasks(shop)) == ("queued", 0, 1)
+
+
+def test_a_seal_with_no_token_whose_lease_is_lost_writes_nothing(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch, force_task: Callable[..., None]
+):
+    shop.push("orders", an_order("evt-1", "paid"))
+    task = shop.claimed()
+    lost = no_token(SignInFailed("sign-in failed"), lambda: force_task(shop.tenant, task.id, claim_token=new_id()))
+    monkeypatch.setattr("fcon_server.worker.event_seals.connection_values", lost)
+
+    shop.sealed(task)
+
+    assert (task_state(shop, task.id), version_states(shop, "orders")) == ("claimed", ["open"])

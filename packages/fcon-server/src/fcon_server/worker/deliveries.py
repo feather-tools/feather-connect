@@ -19,7 +19,10 @@ lease alive, and its answers recorded. A host crash ends the attempt with a pass
 counted on the task, the third failing both; a host over its time limit is a passing error; a
 slice or records that can no longer be read fail both as lasting. A lost task lease writes
 nothing more; a lost attempt lease queues the task again, and the delivery's next start ends the
-attempt. An error of the hub's own leaves the task to the sweeper. One line is logged per ending, naming the tenant, task, delivery and route, never the
+attempt. An error of the hub's own leaves the task to the sweeper. A route whose connection signs
+in with OAuth2 gets its side's token before the delivery starts: a failed sign-in fails the
+delivery and the task, lasting; one to wait for queues the task again, no delivery attempt made
+and no try spent (oauth2-tokens, design decisions 5, 6 and 8). One line is logged per ending, naming the tenant, task, delivery and route, never the
 claim's token or a record.
 """
 
@@ -33,6 +36,8 @@ from uuid import UUID
 from fcon_sdk.boundary.delivering import SentPiece
 from fcon_sdk.boundary.secrets import Redactor
 from fcon_sdk.changes import Outcomes
+from fcon_server.connections.for_tasks import TaskValues
+from fcon_server.connections.tokens import SignInFailed, WaitForSignIn
 from fcon_server.data import lookups
 from fcon_server.data.lookups import PinnedLookups
 from fcon_server.data.snapshot import SnapshotError
@@ -60,7 +65,7 @@ from fcon_server.store.transaction import Store, Transaction
 from fcon_server.worker.handing import connection_values
 from fcon_server.worker.hosts import Host, HostedCode, stopped_past
 from fcon_server.worker.log_lines import TaskLogLines
-from fcon_server.worker.reads import CRASHED, OVER_TIME, RunningTask
+from fcon_server.worker.reads import CRASHED, OVER_TIME, WAITING_FOR_SIGN_IN, RunningTask
 
 log = logging.getLogger("fcon.worker")
 
@@ -137,20 +142,31 @@ def _delivery_of(claimed: ClaimedTask) -> UUID:
     return claimed.delivery_id
 
 
-def _request(store: Store, context: Context, task: RunningTask, code: HostedCode) -> DeliverRequest:
+def _request(
+    store: Store, context: Context, task: RunningTask, code: HostedCode
+) -> DeliverRequest | SignInFailed | WaitForSignIn:
     """What the host is handed for each block: the package, the route by its name in the package, and its values.
 
-    The values are its destination's connection's settings and secrets (`handing.connection_values`).
-    Whether to reverse is set once the delivery has started, from the state it started in.
+    The values are its destination's connection's settings and secrets (`handing.connection_values`),
+    or why its connection gave it no token. Whether to reverse is set once the delivery has
+    started, from the state it started in.
     """
     with store.transaction(context) as tx:
         route_id = ledger.read(tx, _delivery_of(task.claimed)).route_id
         found = tx.fetch_one(_Route, _ROUTE, {"id": route_id, "version": task.claimed.package_version})
     assert found is not None  # noqa: S101 - a delivery's route is in its tenant's catalog at the task's version
     local = found.name.removeprefix(f"{found.package}.")
-    values = connection_values(store, context, found.definition, task.key)
+    values = connection_values(store, context, found.definition, task.sign_in_kit)
+    if not isinstance(values, TaskValues):
+        return values
     return DeliverRequest(
-        code.hosted.package, code.contract, (code.module,), local, settings=values.settings, secrets=values.secrets
+        code.hosted.package,
+        code.contract,
+        (code.module,),
+        local,
+        settings=values.settings,
+        secrets=values.secrets,
+        sign_in=values.sign_in,
     )
 
 
@@ -213,8 +229,11 @@ def run_deliver(  # noqa: PLR0913  # what one deliver task needs, its blocks' ti
     route = "(not read)"
     try:
         request = _request(store, context, task, code)
-        route = request.route
-        ended = _delivered(store, context, task, host, request, _Timing(jitter, block_time_limit_s))
+        if isinstance(request, DeliverRequest):
+            route = request.route
+            ended = _delivered(store, context, task, host, request, _Timing(jitter, block_time_limit_s))
+        else:
+            ended = _without_sign_in(store, context, task, request, jitter)
     except LeaseLostError:
         raise
     except StoreError as err:  # busy, or out of reach: tried again, as a seal is
@@ -242,14 +261,7 @@ def _delivered(  # noqa: PLR0913  # the task, where it runs, its host, what the 
     except StateMoveError:
         return _not_startable(store, context, task, timing.jitter)
     except SnapshotError as err:  # the delivery fails too, so its route and slice do not wait behind it
-        try:
-            with store.transaction(context) as tx:
-                if ledger.read(tx, _delivery_of(task.claimed)).state == "waiting":  # a retried one is failed already
-                    recording.fail_unstarted(tx, _delivery_of(task.claimed), str(err))
-                fail(tx, task.claimed, LastingError(str(err)))
-        except StateMoveError:  # the delivery moved meanwhile: its next start decides
-            return _requeued(store, context, task, timing.jitter, str(err))
-        return "failed"
+        return _failed_unstarted(store, context, task, timing.jitter, str(err))
     if isinstance(answer, Started):
         package_log = PackageLog(
             task.claimed, Redactor(request.secrets.values()), TaskLogLines(store, context, task.claimed)
@@ -261,6 +273,36 @@ def _delivered(  # noqa: PLR0913  # the task, where it runs, its host, what the 
         finally:  # the package's log lines are kept however the task ends
             package_log.flush()
     return _wait(store, context, task, answer, timing.jitter)
+
+
+def _failed_unstarted(store: Store, context: Context, task: RunningTask, jitter: Jitter, reason: str) -> str:
+    """Fails the task, lasting, and its delivery still waiting, so its route and slice do not wait behind it; "failed".
+
+    A delivery that moved meanwhile is left for its next start, and the task queued again, spending no try.
+    """
+    try:
+        with store.transaction(context) as tx:
+            if ledger.read(tx, _delivery_of(task.claimed)).state == "waiting":  # a retried one is failed already
+                recording.fail_unstarted(tx, _delivery_of(task.claimed), reason)
+            fail(tx, task.claimed, LastingError(reason))
+    except StateMoveError:  # the delivery moved meanwhile: its next start decides
+        return _requeued(store, context, task, jitter, reason)
+    return "failed"
+
+
+def _without_sign_in(
+    store: Store, context: Context, task: RunningTask, outcome: SignInFailed | WaitForSignIn, jitter: Jitter
+) -> str:
+    """Ends the task of a route whose connection gave it no token, before its delivery starts; gives its state after.
+
+    A failed sign-in fails the delivery and the task, lasting; one to wait for queues the task
+    again after the wait, spending no try, with no delivery attempt made.
+    """
+    if isinstance(outcome, SignInFailed):
+        return _failed_unstarted(store, context, task, jitter, outcome.message)
+    with store.transaction(context) as tx:
+        error = PassingError(WAITING_FOR_SIGN_IN, outcome.wait, spends_try=False)
+        return retry(tx, task.claimed, task.settings, error, jitter)
 
 
 _TO_GO = frozenset({"waiting", "applying", "reversing"})  # a delivery a sender may start

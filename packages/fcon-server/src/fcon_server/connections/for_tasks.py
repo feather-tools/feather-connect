@@ -12,7 +12,9 @@ prefix taken off, so the host resolves them as any connector's: a read never hol
 side's credentials (connector-packages, design decision 4). A secret that any recorded
 definition of a dataset on the connection named as its webhook's, retired or renamed since, is never
 opened for a host, even when a connector's schema names
-it too: it is left out with a warning (webhooks decision 3). Never logs a value.
+it too: it is left out with a warning (webhooks decision 3). The fields a connection's OAuth2
+sign-in names, but its base address, are the worker's alone and left out too (`worker_only`); the
+worker hands the host the side's access token instead (oauth2-tokens, design decision 6). Never logs a value.
 """
 
 import logging
@@ -31,10 +33,14 @@ log = logging.getLogger("fcon.worker")
 
 @dataclass(frozen=True)
 class TaskValues:
-    """What a task's host is handed: `settings` as the request's `settings` (`{"environment": {...}}`), and `secrets`."""
+    """What a task's host is handed: `settings` as the request's `settings` (`{"environment": {...}}`), and `secrets`.
+
+    `sign_in`, for a connection that signs in, is the request's: the scheme and the base origin.
+    """
 
     settings: dict[str, dict[str, str]]
     secrets: dict[str, str] = field(repr=False)  # never printed, as the requests' secrets
+    sign_in: dict[str, object] | None = None
 
 
 @dataclass(frozen=True)
@@ -107,19 +113,22 @@ def _opened(context: Context, connection: str, sealed: list[_Sealed], key: Encry
     return opened
 
 
-def task_values(  # noqa: PLR0913  # the store and context, the connection, its connector's schema and side, the key
+def task_values(  # noqa: PLR0913  # the store and context, the connection, its connector's schema and side, the key, the worker's fields
     store: Store,
     context: Context,
     connection: str,
     settings_schema: Mapping[str, Any] | None,
     key: EncryptionKey | None,
     side: str | None = None,
+    worker_only: frozenset[str] = frozenset(),
 ) -> TaskValues:
     """The values of `connection` a task whose connector has `settings_schema` gets, in the context's tenant.
 
-    With a `side`, only that side's values, each under its name in the connector's schema.
+    With a `side`, only that side's values, each under its name in the connector's schema. The
+    schema's fields named in `worker_only` are left out.
     """
-    properties = cast(Mapping[str, Mapping[str, Any]], (settings_schema or {}).get("properties", {}))
+    every = cast(Mapping[str, Mapping[str, Any]], (settings_schema or {}).get("properties", {}))
+    properties = {name: schema for name, schema in every.items() if name not in worker_only}
     plain = {side_name(side, name): name for name, schema in properties.items() if "x-fcon-secret" not in schema}
     secrets = [str(schema["x-fcon-secret"]) for schema in properties.values() if "x-fcon-secret" in schema]
     named = {side_name(side, secret): secret for secret in secrets}
@@ -132,4 +141,4 @@ def task_values(  # noqa: PLR0913  # the store and context, the connection, its 
     # Only the schema's secrets are opened, so no other connector's secret is warned about.
     opened = _opened(context, connection, [row for row in sealed if row.secret in named], key)
     by_schema = {named[secret]: value for secret, value in opened.items()}
-    return TaskValues({"environment": environment}, secrets_for_task(settings_schema, by_schema))
+    return TaskValues({"environment": environment}, secrets_for_task({"properties": properties}, by_schema))

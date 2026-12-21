@@ -313,3 +313,37 @@ def test_a_text_for_a_secrets_schema_property_is_refused():
 def test_a_secret_named_like_a_sides_stored_secret_is_refused(name: str):
     # A side's secrets are stored as "read.<name>" and "write.<name>"; a secret named so would be given the other's.
     refused("secret-name-of-a-side", fc.Secret, name)
+
+
+class SignsIn(fc.Settings):
+    """A connection whose client id and secret are the worker's alone."""
+
+    base_url: str = "https://pos.example.test"
+    client_id: str
+    client_secret: fc.Secret = fc.Secret("client-secret")
+
+
+def test_a_field_the_worker_alone_is_given_need_not_have_a_value():
+    values = SignsIn.resolve(worker_only=frozenset({"client_id", "client_secret"})).values
+
+    assert not hasattr(values, "client_id")
+
+
+def test_a_secret_the_worker_alone_is_given_has_no_value_to_reveal():
+    values = SignsIn.resolve(worker_only=frozenset({"client_id", "client_secret"})).values
+
+    assert refused("secret-without-value", values.client_secret.reveal).where == "client-secret"
+
+
+def test_settings_print_without_a_field_the_worker_alone_is_given():
+    values = SignsIn.resolve(worker_only=frozenset({"client_id", "client_secret"})).values
+
+    assert repr(values) == "SignsIn(base_url='https://pos.example.test', client_secret=Secret('client-secret'))"
+
+
+def test_a_field_the_worker_alone_is_given_still_takes_a_value_given():
+    values = SignsIn.resolve(
+        environment={"client_id": "shop"}, worker_only=frozenset({"client_id", "client_secret"})
+    ).values
+
+    assert values.client_id == "shop"

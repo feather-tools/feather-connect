@@ -179,7 +179,9 @@ def _run_hosted(
     host = hosts.take(claimed.tenant_id, hosted)  # gives its slot back itself when a host fails to start
     try:
         renewal = Renewal(store, context, claimed, settings.engine, lambda: host.stop("lease_lost"))
-        task = RunningTask(claimed, settings.engine, renewal.given_up, settings.encryption_key)
+        task = RunningTask(
+            claimed, settings.engine, renewal.given_up, settings.encryption_key, settings.sign_in_allow_http
+        )
         limit_s = None if kind.time_limit_s is None else kind.time_limit_s(settings)
         renewal.start()
         try:

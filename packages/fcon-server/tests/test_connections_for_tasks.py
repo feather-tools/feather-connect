@@ -35,6 +35,7 @@ from fcon_server.catalog.recording import record
 from fcon_server.connections.changing import Target, clear_setting, set_secret, set_setting
 from fcon_server.connections.for_tasks import TaskValues, task_values
 from fcon_server.connections.sealing import EncryptionKey, Place
+from fcon_server.connections.tokens import SignInKit
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store
 from fcon_server.worker.handing import connection_values
@@ -220,7 +221,10 @@ def test_a_task_of_a_packages_stream_is_handed_its_read_side(store: Store, till:
     set_secret(store, operator(till), Target(TILL, f"write.{API_KEY}"), WRITE_KEY_VALUE, key=KEY)
     invoices = next(each.body for each in till_shop().definitions if each.name == INVOICES)
 
-    assert connection_values(store, till, invoices, KEY).secrets == {API_KEY: READ_KEY}
+    values = connection_values(store, till, invoices, SignInKit(KEY))
+
+    assert isinstance(values, TaskValues)
+    assert values.secrets == {API_KEY: READ_KEY}
 
 
 def orders_signed_with(secret: str | None, version: str = "1.0") -> PackageDefinitions:
@@ -262,3 +266,15 @@ def test_a_secret_once_a_webhooks_is_never_given_to_a_host(
     set_secret(store, operator(recorded), Target(ERP, API_KEY), SECRET_VALUE, key=KEY)
 
     assert task_values(store, recorded, ERP, ErpSettings.schema(), KEY).secrets == {}
+
+
+def test_a_sides_fields_the_worker_alone_signs_in_with_are_left_out(store: Store, till: Context):
+    set_setting(store, operator(till), Target(TILL, "read.client_id"), "shop-client")
+    set_setting(store, operator(till), Target(TILL, "read.base_address"), TEST_ADDRESS)
+    set_secret(store, operator(till), Target(TILL, f"read.{API_KEY}"), READ_KEY, key=KEY)
+
+    values = task_values(
+        store, till, TILL, ErpSettings.schema(), KEY, side="read", worker_only=frozenset({"client_id", "api_key"})
+    )
+
+    assert values == TaskValues({"environment": {"base_address": TEST_ADDRESS}}, {})

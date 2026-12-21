@@ -239,3 +239,9 @@ def test_a_sign_in_in_the_catalog_with_an_unknown_grant_is_refused():
     spelled = by_refresh_token().as_json() | {"grant": "password"}
 
     assert refusal(lambda: OAuth2.from_json(spelled, "shop-flows.invoices")).code == "bad-sign-in-grant"
+
+
+def test_the_worker_alone_is_given_every_field_of_the_sign_in_but_the_base_address():
+    assert by_refresh_token(scope="page_size").worker_only() == frozenset(
+        {"token_url", "client_id", "client_secret", "refresh_token", "page_size"}
+    )
