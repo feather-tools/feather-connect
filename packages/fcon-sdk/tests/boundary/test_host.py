@@ -373,6 +373,7 @@ def broken(change, ctx):
             "outcome": "lasting",
             "reason": "the shape check failed the read: record 2: amount is a text, not a whole number",
             "key": "2",
+            "calls": 0,
         }
 
     def test_a_block_over_the_cap_fails_the_read_naming_the_fix(self, package: WritePackage) -> None:
@@ -408,6 +409,7 @@ class TestHowAReadEnds:
             "outcome": "passing",
             "reason": "busy with ****",
             "retry_after_s": 90.0,
+            "calls": 0,
         }
 
     def test_a_bare_retry_says_the_source_asked_to_try_again(self, package: WritePackage) -> None:
@@ -430,7 +432,7 @@ class TestHowAReadEnds:
     def test_fail_is_lasting(self, package: WritePackage) -> None:
         end = ending(host(read_task(package(failing_source('fc.Fail("the table is gone")')))))
 
-        assert end == {"type": "end", "outcome": "lasting", "reason": "the table is gone"}
+        assert end == {"type": "end", "outcome": "lasting", "reason": "the table is gone", "calls": 0}
 
     @pytest.mark.parametrize("error", ["TypeError", "KeyError", "AttributeError", "NameError"])
     def test_a_programming_error_is_lasting_with_its_traceback(self, package: WritePackage, error: str) -> None:
@@ -853,6 +855,7 @@ class TestHowADeliveryEnds:
             "outcome": "passing",
             "reason": "busy with ****",
             "retry_after_s": 90.0,
+            "calls": 0,
         }
 
     def test_a_bare_retry_says_the_destination_asked_to_try_again(self, package: WritePackage) -> None:
@@ -873,7 +876,7 @@ class TestHowADeliveryEnds:
     def test_fail_is_lasting(self, package: WritePackage) -> None:
         end = ending(host(deliver_task(package(failing_destination('fc.Fail("the warehouse is closed")')))))
 
-        assert end == {"type": "end", "outcome": "lasting", "reason": "the warehouse is closed"}
+        assert end == {"type": "end", "outcome": "lasting", "reason": "the warehouse is closed", "calls": 0}
 
     def test_a_programming_error_is_lasting(self, package: WritePackage) -> None:
         end = ending(host(deliver_task(package(failing_destination('KeyError("sku near " + secret)')))))
