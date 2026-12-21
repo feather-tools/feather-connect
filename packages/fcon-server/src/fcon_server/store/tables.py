@@ -105,7 +105,15 @@ CONNECTION_TEST = Table("fcon.connection_test", key=("tenant_id", "id"), changes
 CONNECTION_TEST_REQUEST = Table(
     "fcon.connection_test_request", key=("tenant_id", "id"), changes=True, secret=frozenset({"claim_token"})
 )
-CONNECTIONS = (CONNECTION_SETTING, CONNECTION_SECRET, CONNECTION_TEST, CONNECTION_TEST_REQUEST)
+# A side's OAuth2 sign-in, shared by every worker (oauth2-tokens, design decision 4): its tokens
+# sealed (ADR 0036) and its refresh token's keyed hash are never shown.
+CONNECTION_TOKEN = Table(
+    "fcon.connection_token",
+    key=("tenant_id", "id"),
+    changes=True,
+    secret=frozenset({"access_sealed", "refresh_sealed", "refresh_hash"}),
+)
+CONNECTIONS = (CONNECTION_SETTING, CONNECTION_SECRET, CONNECTION_TEST, CONNECTION_TEST_REQUEST, CONNECTION_TOKEN)
 
 # Events and readiness (events-and-readiness, design § Tables): the engine's own work, written
 # without an audit record (ADR 0030). The inbox is split by day like record blocks (ADR 0023); an
