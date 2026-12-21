@@ -1,0 +1,125 @@
+"""The budget rules, without a database (call-budgets design decisions 4, 5 and 7).
+
+What a priority may take of a limit, how big a block is, which windows lack room for it, how long
+it lasts, and when a call or a read could never fit.
+"""
+
+import pytest
+
+from fcon_server.budgets.rules import (
+    Limits,
+    block_lasts_s,
+    block_size,
+    estimate_never_fits,
+    full_windows,
+    never_fits,
+)
+
+
+def test_high_priority_may_take_a_whole_limit():
+    assert Limits(per_day=10, reserved_percent=30).allowed("day", "high") == 10
+
+
+def test_normal_priority_stops_short_of_the_reserved_share_rounded_up():
+    assert Limits(per_day=10, reserved_percent=25).allowed("day", "normal") == 7
+
+
+def test_a_window_without_a_limit_allows_any_number():
+    assert Limits(per_day=10).allowed("second", "normal") is None
+
+
+def test_the_limited_windows_come_shortest_first():
+    assert Limits(per_day=100, per_second=3, per_hour=50).limited() == (("second", 3), ("hour", 50), ("day", 100))
+
+
+@pytest.mark.parametrize(
+    ("want", "cost", "limits", "size"),
+    [
+        (80, 1, Limits(), 50),
+        (5, 1, Limits(), 5),
+        (5, 20, Limits(), 20),
+        (50, 1, Limits(per_minute=200, per_day=30), 3),
+        (50, 1, Limits(per_second=4), 1),
+        (50, 3, Limits(per_second=10), 3),
+    ],
+    ids=[
+        "at-most-50",
+        "as-wanted",
+        "raised-to-the-cost",
+        "a-tenth-of-the-smallest",
+        "at-least-one",
+        "at-least-the-cost",
+    ],
+)
+def test_a_block_is_what_was_wanted_within_its_bounds(want: int, cost: int, limits: Limits, size: int):
+    assert block_size(limits, want=want, cost=cost) == size
+
+
+def test_a_window_without_room_for_the_block_is_full():
+    limits = Limits(per_second=3, per_day=5)
+
+    assert full_windows(limits, "high", {"second": 0, "day": 5}, calls=1) == ("day",)
+
+
+def test_a_window_with_room_for_the_whole_block_is_not_full():
+    limits = Limits(per_second=3, per_day=5)
+
+    assert full_windows(limits, "high", {"second": 2, "day": 4}, calls=1) == ()
+
+
+def test_normal_priority_finds_a_window_full_at_its_share():
+    limits = Limits(per_day=10, reserved_percent=30)
+
+    assert full_windows(limits, "normal", {"day": 7}, calls=1) == ("day",)
+
+
+def test_a_window_without_a_limit_is_never_full():
+    assert full_windows(Limits(), "normal", {"day": 1_000_000}, calls=50) == ()
+
+
+def test_a_normal_block_lasts_at_most_10_seconds():
+    assert block_lasts_s("normal", to_shortest_end_s=55.0) == 10.0
+
+
+def test_a_high_block_lasts_until_its_shortest_window_ends():
+    assert block_lasts_s("high", to_shortest_end_s=55.0) == 55.0
+
+
+def test_a_normal_block_ends_with_a_window_that_ends_sooner():
+    assert block_lasts_s("normal", to_shortest_end_s=0.4) == 0.4
+
+
+def test_one_call_counted_over_the_shortest_limit_never_fits():
+    assert never_fits(Limits(per_second=10), "shop-api", "high", cost=20) == (
+        "one call counts as 20 and shop-api allows 10 a second"
+    )
+
+
+def test_one_call_over_normal_prioritys_share_never_fits_at_normal_priority():
+    assert never_fits(Limits(per_minute=10, reserved_percent=50), "shop-api", "normal", cost=6) == (
+        "one call counts as 6 and shop-api allows 5 a minute at normal priority"
+    )
+
+
+def test_one_call_within_every_limit_fits():
+    assert never_fits(Limits(per_second=10, per_day=100), "shop-api", "normal", cost=10) is None
+
+
+def test_a_read_estimated_over_the_longest_limit_never_fits():
+    assert estimate_never_fits(Limits(per_second=10, per_day=100), "shop-api", "high", estimate=500) == (
+        "the read needs 500 calls and shop-api allows 100 a day"
+    )
+
+
+def test_a_read_estimated_over_normal_prioritys_share_never_fits_at_normal_priority():
+    assert estimate_never_fits(Limits(per_hour=100, reserved_percent=20), "shop-api", "normal", estimate=90) == (
+        "the read needs 90 calls and shop-api allows 80 an hour at normal priority"
+    )
+
+
+def test_a_read_estimated_within_the_longest_limit_fits():
+    assert estimate_never_fits(Limits(per_second=10, per_day=100), "shop-api", "normal", estimate=100) is None
+
+
+def test_a_read_through_a_budget_without_limits_always_fits():
+    assert estimate_never_fits(Limits(), "shop-api", "normal", estimate=10_000) is None
