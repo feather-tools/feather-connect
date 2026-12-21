@@ -4,20 +4,24 @@
 (resolved from the values read at the claim and the secrets handed over), a logger whose lines
 go to the supervisor with the secrets stripped, the clock, `cancelled`, `lookup(name)` and the
 shared web client. A lookup asks the supervisor once per batch of keys it has not seen in this
-block, and keeps every answer until the block boundary (#49 round 2).
+block, and keeps every answer until the block boundary (#49 round 2). A task whose frame names a
+budget has a web client that asks the supervisor for calls the same way (`web_client`, `ask_calls`;
+call-budgets, design decision 6).
 """
 
 import logging
 import threading
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
-from typing import IO, Self
+from functools import partial
+from typing import IO, Self, cast
 
 from fcon_sdk.boundary.blocks import CrossingRecord, decode_block
 from fcon_sdk.boundary.frames import BLOCK_CAP, Frame, ProtocolError, read_frame, write_frame
 from fcon_sdk.boundary.secrets import Redactor
-from fcon_sdk.boundary.web import SignIn, WebClient
+from fcon_sdk.boundary.web import BudgetNeverFits, BudgetWait, Grant, SignIn, WebClient
 from fcon_sdk.settings import Settings
+from fcon_sdk.values import JsonValue, is_count
 
 type Record = Mapping[str, object]
 
@@ -58,6 +62,60 @@ class Wire:
         if frame is None:
             raise ProtocolError("the supervisor closed the wire")
         return frame
+
+
+def web_client(wire: Wire, sign_in: SignIn | None = None, budget: str | None = None) -> WebClient:
+    """A task's web client: signed in when its connection signs in, asking the supervisor for calls when it has a budget."""
+    return WebClient(sign_in, None if budget is None else partial(ask_calls, wire))
+
+
+def ask_calls(wire: Wire, want: int, estimate: int | None) -> Grant:
+    """Asks the supervisor for `want` calls of the task's budget, with a read's estimate when given, and gives the grant.
+
+    Sends `{"type": "calls", "want": n}` (and `"estimate": e`), and reads the answer. Raises
+    `BudgetWait` or `BudgetNeverFits` when it says to wait or that the calls never fit, and
+    `ProtocolError` for any other frame or an answer spelled wrong.
+    """
+    wire.send("calls", want=want, **({} if estimate is None else {"estimate": estimate}))
+    answer = wire.receive()
+    if answer.type != "calls":
+        raise ProtocolError(f"calls were answered with {answer.type}")
+    header = answer.header
+    if "wait" in header:
+        raise BudgetWait(_waited_budget(header), _until(header.get("until")))
+    if "never" in header:
+        reason = header["never"]
+        if not isinstance(reason, str):
+            raise ProtocolError("a calls answer's never is a reason")
+        raise BudgetNeverFits(reason)
+    return _grant(header)
+
+
+def _grant(header: Mapping[str, JsonValue]) -> Grant:
+    """The calls a `calls` answer grants and their seconds; raises `ProtocolError` for neither a count nor seconds."""
+    calls, for_s = header.get("granted"), header.get("for_s")
+    if not is_count(calls, 0) or not isinstance(for_s, int | float) or isinstance(for_s, bool) or for_s < 0:
+        raise ProtocolError("a calls answer grants a count of calls for a number of seconds, or waits, or never fits")
+    return Grant(cast(int, calls), float(for_s))
+
+
+def _waited_budget(header: Mapping[str, JsonValue]) -> str:
+    """The budget a `calls` answer says to wait for; raises `ProtocolError` for one that is not a text."""
+    budget = header["wait"]
+    if not isinstance(budget, str):
+        raise ProtocolError("a calls answer's wait names a budget")
+    return budget
+
+
+def _until(spelled: JsonValue) -> datetime:
+    """The time a wait lasts until, from ISO 8601 with its offset; raises `ProtocolError` for any other."""
+    try:
+        until = datetime.fromisoformat(spelled) if isinstance(spelled, str) else None
+    except ValueError:
+        until = None
+    if until is None or until.tzinfo is None:
+        raise ProtocolError("a calls answer's wait lasts until a time in ISO 8601 with its offset")
+    return until
 
 
 class _ToSupervisor(logging.Handler):
@@ -108,13 +166,13 @@ class Lookup:
 class HostContext:
     """The `ctx` of one task in the host: its settings, logger, clock, cancel flag, lookups and web client.
 
-    `sign_in`, for a task of a connection that signs in, lets the web client make signed-in calls.
+    `http` is the task's web client (`web_client`): a plain one when none is given.
     """
 
-    def __init__(self, settings: Settings | None, name: str, wire: Wire, sign_in: SignIn | None = None) -> None:
+    def __init__(self, settings: Settings | None, name: str, wire: Wire, http: WebClient | None = None) -> None:
         self.settings = settings
         self.cancelled = False
-        self.http = WebClient(sign_in)
+        self.http = WebClient() if http is None else http
         self.log = logging.getLogger(f"fcon.flow.{name}")
         self._handler = _ToSupervisor(wire)
         self._wire = wire

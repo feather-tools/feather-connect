@@ -9,7 +9,8 @@ write mode and parent; what a flow waits for (`ready`). A dataset read from a ta
 values without importing the code. The code's values of operator settings go under `settings`:
 a flow's `schedule` and a cursor's overlap as the dataset's `look-back`. A connector's
 `connection` is written only when it names one, so the definitions (and their checksum) of code
-that names none are unchanged (connection-secrets decision 1). A connector bound from a connector
+that names none are unchanged (connection-secrets decision 1); a route's `budget` likewise, only
+when it names one (call-budgets, decision 1). A connector bound from a connector
 package's stream or operation (`fcon_sdk.kit`) also has its `binding` (package, version, stream or
 operation, whether the flow's own and what it builds on) and the connection's `side` it uses, and,
 when the package's connection signs in with OAuth2, its `sign_in` as names, its settings schema
@@ -220,19 +221,23 @@ def _route(full: Callable[[str], str], flow: Flow, route: Route) -> Item:
     if route.renamed_from:
         item["renamed_from"] = full(route.renamed_from)
     parent = route.parent
-    return item | {
-        "flow": full(flow.name),
-        "dataset": full(flow.dataset.name),
-        "destination": _destination(route.connector),
-        "write_mode": route.write_mode,
-        "dedupe_key": route.dedupe_key,
-        "parent": None
-        if parent is None
-        else {"dataset": full(parent.dataset.name), "route": full(parent.route), "link_field": parent.link_field},
-        "priority": route.priority,
-        "transforms": [_qualified(each) for each in route.transforms],
-        "table_transforms": [_qualified(each) for each in route.table_transforms],
-    }
+    return (
+        item
+        | {
+            "flow": full(flow.name),
+            "dataset": full(flow.dataset.name),
+            "destination": _destination(route.connector),
+            "write_mode": route.write_mode,
+            "dedupe_key": route.dedupe_key,
+            "parent": None
+            if parent is None
+            else {"dataset": full(parent.dataset.name), "route": full(parent.route), "link_field": parent.link_field},
+            "priority": route.priority,
+            "transforms": [_qualified(each) for each in route.transforms],
+            "table_transforms": [_qualified(each) for each in route.table_transforms],
+        }
+        | ({} if route.budget is None else {"budget": route.budget})
+    )
 
 
 def _ready(full: Callable[[str], str], ready: Ready) -> Item:
