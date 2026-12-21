@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
 
+from fcon_server.hosting.users import NoFreeUserError
 from fcon_server.registry.going_live import count_failed_start, take_live
 from fcon_server.registry.install_refusals import InstallRefusedError
 from fcon_server.registry.storage import PostgresStorage
@@ -241,6 +242,6 @@ class RegistryHosting:
             self._pool.start_idle(self._tenant_id, code)
         except InstallRefusedError as err:
             raise _StartFailedError(err.problem) from None
-        except (NoFreeSlotError, StoreError, OSError) as err:
+        except (NoFreeSlotError, NoFreeUserError, StoreError, OSError) as err:
             raise _StartFailedError(str(err)) from None
         return code

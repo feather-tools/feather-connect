@@ -195,8 +195,12 @@ def clean(user: PoolUser) -> str | None:
     return None
 
 
-class NoFreeUserError(Exception):
-    """Every pool user is taken by a running host, and no idle host could be stopped to free one."""
+class NoFreeUserError(OSError):
+    """Every pool user is taken by a running host, and no idle host could be stopped to free one.
+
+    A system error, as a process that could not start is: an install's load check is tried again,
+    a switch's start is a failed start.
+    """
 
     def __init__(self) -> None:
         super().__init__("every host user is taken")
