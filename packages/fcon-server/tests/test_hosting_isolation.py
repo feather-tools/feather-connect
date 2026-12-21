@@ -212,6 +212,7 @@ def kept(monkeypatch: pytest.MonkeyPatch) -> list[frozenset[int]]:
     """The rights the worker kept, each time it dropped the others, instead of dropping them."""
     calls: list[frozenset[int]] = []
     monkeypatch.setattr(isolation, "keep_only", calls.append)
+    monkeypatch.setattr(isolation, "_threads_running", lambda: 1)  # as at a worker's start; a test run has others
     return calls
 
 
@@ -304,3 +305,14 @@ def test_a_worker_starting_isolated_opens_the_environments_already_in_its_cache_
     assert f"the environment {'b' * 64} stays closed to package hosts: [Errno 1] Operation not permitted" in (
         caplog.text
     )
+
+
+@pytest.mark.usefixtures("machine")
+def test_a_worker_with_another_thread_running_never_drops_its_rights_for_one_thread_alone(
+    kept: list[frozenset[int]], cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(isolation, "_threads_running", lambda: 2)  # capset acts on the calling thread alone
+
+    with pytest.raises(AssertionError, match="one thread"):
+        prepare_hosts(1, unisolated=False, tasks_at_once=1, limits=LIMITS, cache=cache)
+    assert kept == []
