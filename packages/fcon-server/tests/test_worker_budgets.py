@@ -299,9 +299,11 @@ class Shop:
             found = tx.fetch_one(Used, _USED_TODAY)
         return 0 if found is None else found.used
 
-    def open_versions(self, read_id: UUID) -> list[OpenVersion]:
+    def open_versions(self, read_id: UUID) -> list[tuple[object, bool]]:
+        """Each open version of the read: its cursor, and whether a worker holds its lease."""
         with self.store.transaction(self.tenant) as tx:
-            return tx.fetch_all(OpenVersion, _OPEN_VERSIONS, {"id": read_id})
+            found = tx.fetch_all(OpenVersion, _OPEN_VERSIONS, {"id": read_id})
+        return [(each.read_cursor, each.has_lease) for each in found]
 
     def read_ids(self, read_id: UUID) -> list[object]:
         with self.store.transaction(self.tenant) as tx:
@@ -349,7 +351,7 @@ class TestABudgetedRead:
         task = shop.task(claimed.id)
         assert (task.state, task.waiting_reason, task.waits_for_budget) == ("waiting", "budget", "shop-api")
         assert (task.not_before, task.tries_spent) == (next_midnight(), 0)
-        assert shop.open_versions(claimed.id) == [OpenVersion({"page": 2}, has_lease=False)]
+        assert shop.open_versions(claimed.id) == [({"page": 2}, False)]
         assert shop.read_ids(claimed.id) == [1, 2]
         assert (len(shop.api.called), shop.used_today()) == (4, 4)
 
@@ -408,7 +410,7 @@ class TestABudgetedRead:
         shop.read(claimed)
 
         assert shop.task(claimed.id).state == "claimed"
-        assert shop.open_versions(claimed.id) == [OpenVersion({"page": 2}, has_lease=True)]
+        assert shop.open_versions(claimed.id) == [({"page": 2}, True)]
 
     def test_a_read_whose_dataset_names_no_budget_is_held_back_by_none(self, shop: Shop):
         shop.limits(per_day=1)
