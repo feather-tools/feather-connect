@@ -6,9 +6,10 @@ stays whole, and features go to shards by their recorded seconds, in
 `acceptance-tests/feature-seconds.json`; a feature with no recorded time goes
 to the lightest shard.
 
-Refresh the recorded seconds from the HTML reports CI uploads, one per shard:
+Refresh the recorded seconds from the HTML reports CI uploads, one per shard
+(it rewrites feature-seconds.json, in UTF-8 on every system):
 
-    uv run scripts/acceptance_shards.py report1.html report2.html ... > acceptance-tests/feature-seconds.json
+    uv run scripts/acceptance_shards.py report1.html report2.html ...
 """
 
 import json
@@ -16,6 +17,8 @@ import re
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path, PurePosixPath
+
+SECONDS_FILE = Path(__file__).resolve().parent.parent / "acceptance-tests" / "feature-seconds.json"
 
 # What a feature with no recorded time is counted as, so that several new
 # features do not all land on the same shard.
@@ -69,13 +72,14 @@ def seconds_from_reports(reports: Sequence[str]) -> dict[str, int]:
     return {name: round(totals[name]) for name in sorted(totals)}
 
 
-def main(argv: Sequence[str]) -> int:
-    """Print the seconds file made from the HTML reports named on the command line."""
+def main(argv: Sequence[str], out: Path = SECONDS_FILE) -> int:
+    """Write the seconds file made from the HTML reports named on the command line."""
     if not argv:
         sys.stderr.write("name one or more behave HTML reports (acceptance-tests/reports/behave-report.html)\n")
         return 2
     reports = [Path(path).read_text(encoding="utf-8") for path in argv]
-    print(json.dumps(seconds_from_reports(reports), indent=2))
+    out.write_text(json.dumps(seconds_from_reports(reports), indent=2) + "\n", encoding="utf-8")
+    sys.stderr.write(f"wrote {out}\n")
     return 0
 
 

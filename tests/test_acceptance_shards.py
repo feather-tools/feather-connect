@@ -69,11 +69,12 @@ def test_the_seconds_are_summed_per_capability_across_the_reports():
     assert acceptance_shards.seconds_from_reports([REPORT, REPORT]) == {"a": 7, "b": 1}
 
 
-def test_the_command_prints_the_seconds_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+def test_the_command_writes_the_seconds_file_in_utf8(tmp_path: Path):
     report = tmp_path / "behave-report.html"
     report.write_text(REPORT, encoding="utf-8")
-    assert acceptance_shards.main([str(report)]) == 0
-    assert json.loads(capsys.readouterr().out) == {"a": 4, "b": 0}
+    out = tmp_path / "feature-seconds.json"
+    assert acceptance_shards.main([str(report)], out) == 0
+    assert json.loads(out.read_text(encoding="utf-8")) == {"a": 4, "b": 0}
 
 
 def test_the_command_without_reports_says_what_to_name(capsys: pytest.CaptureFixture[str]):

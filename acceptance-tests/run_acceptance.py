@@ -58,11 +58,16 @@ def main(argv):
         sys.stderr.write("[effective-spec] %s\n" % err)
         return 1
 
+    if not locations:
+        sys.stderr.write("[effective-spec] no specs to run\n")
+        return 1
+
     if shard:
         index, count = shard
         seconds = json.loads((HERE / "feature-seconds.json").read_text(encoding="utf-8"))
         locations = assign(locations, seconds, count)[index - 1]
         sys.stderr.write("[shard] %d/%d runs %d feature file(s)\n" % (index, count, len(locations)))
+        # More shards than features: this one has nothing to run.
         if not locations:
             return 0
 
@@ -70,10 +75,6 @@ def main(argv):
         for location in locations:
             print(location)
         return 0
-
-    if not locations:
-        sys.stderr.write("[effective-spec] no specs to run\n")
-        return 1
 
     env = dict(os.environ)
     env["OPENSPEC_ACCEPTANCE"] = "1"

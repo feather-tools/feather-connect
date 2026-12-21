@@ -19,9 +19,10 @@ on:
   push:
     branches: [main]
 
-# A newer push cancels the older run on the same branch.
+# A newer push cancels the older run on the same branch; a manual run and a
+# push to the same branch do not cancel each other.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.head_ref || github.ref }}
   cancel-in-progress: true
 
 permissions:
