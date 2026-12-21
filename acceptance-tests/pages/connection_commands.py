@@ -263,6 +263,13 @@ class ConnectionCommands:
         """`fcon connections set-secret <name> <side>.<secret>`, the value typed on standard input."""
         return self.set_secret(name, self.side_name(side, secret), value, reason=reason)
 
+    def set_side_setting(self, name, side, setting, value, reason=None):
+        """`fcon connections set <name> <side>.<setting> <value>`, the setting by its field's name (`token_url`)."""
+        field = self.side_name(side, setting)
+        self.last_change = (name, field, value)
+        self.last_change_at = _now()
+        return self._run([CONNECTIONS, SET, name, field, value, *self._change_flags(reason, None)])
+
     @staticmethod
     def is_connection(name):
         """Whether a name the words give is the connection's, not a catalog entry's."""
@@ -284,7 +291,7 @@ class ConnectionCommands:
 
     def has_set_side_setting(self, name, side, setting, value, reason=SETUP_REASON):
         """As setup: the operator's value of a side's setting, by its field's name (`host`)."""
-        result = self._run([CONNECTIONS, SET, name, self.side_name(side, setting), value, REASON_FLAG, reason])
+        result = self.set_side_setting(name, side, setting, value, reason=reason)
         self._done(result, "setting the %s side's %s of %s" % (side, setting, name))
 
     def has_set_side_secret(self, name, side, secret, value, reason=SETUP_REASON):

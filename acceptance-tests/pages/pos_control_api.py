@@ -63,6 +63,12 @@ class PosControlApi:
             raise ValueError("no share %r: one of %s" % (share_words, ", ".join(SHARES)))
         self._send("PUT", SCENARIO_PATH % SCENARIOS[scenario_words], {"on": True, "share": SHARES[share_words]})
 
+    def switch_off(self, scenario_words):
+        """Switches off the failure scenario the spec's words name."""
+        if scenario_words not in SCENARIOS:
+            raise ValueError("no failure scenario %r: one of %s" % (scenario_words, ", ".join(SCENARIOS)))
+        self._send("PUT", SCENARIO_PATH % SCENARIOS[scenario_words], {"on": False, "share": SHARES["every call"]})
+
     def expire_access_tokens_now(self):
         """Makes every access token given so far expire (the POS's own scenario, switched on)."""
         self.switch_on("access tokens expired")

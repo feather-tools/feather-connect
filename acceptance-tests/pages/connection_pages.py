@@ -39,6 +39,11 @@ What the page adds for a test (openspec/changes/run-actions, design decisions 3 
   409, the alert saying "no running worker hosts a package that uses <connection>"; nothing is
   queued. A request is a row of `fcon.connection_test_request`, by its `connection`.
 
+What the page adds for a connection whose package signs in with OAuth2 (openspec/changes/oauth2-tokens,
+the UI checklist in #88): one Sign-in line per side, an element of class `sign-in` whose
+`data-side` is the side, reading "signed in until <when>", "sign-in failed at <when>: <reason>"
+(the reason in the hub's words), "paused until <when>: <why>" or "not signed in yet".
+
 Every route, caption, label, column and text the steps rely on lives here; the steps only ask
 questions.
 """
@@ -94,6 +99,10 @@ TEST_ENDS_WITHIN_S = 90  # the worker's next claim, its host's start and the tes
 TEST_REQUESTS = "fcon.connection_test_request"
 NO_WORKER_HOSTS = "no running worker hosts a package that uses"
 NO_WORKER_STATUS = 409
+SIGN_IN_LINE = ".sign-in[data-side='%s']"  # one side's Sign-in line
+SIGNED_IN_UNTIL = re.compile(r"signed in until %s" % WHEN)
+SIGN_IN_FAILED_AT = re.compile(r"sign-in failed at %s: (?P<reason>.+)$" % WHEN)
+PAUSED_UNTIL = "paused until"
 
 # What a refusal says, lower case, by what it refuses (as the command's error line names it).
 NEEDS_A_REASON = ("reason",)
@@ -504,6 +513,39 @@ class ConnectionPage(DashboardScreen):
         if found is None:
             return "expected who changed the secret %s and when; %s" % (secret, shown)
         return self._when_problem(found["at"], shown)
+
+    # -- the Sign-in line of a side that signs in with OAuth2 -----------------------------------
+
+    def sign_in_line(self, side):
+        """The text of the side's Sign-in line, or None when the page shows none or more than one."""
+        line = self.page.locator(SIGN_IN_LINE % side)
+        return _words(line.inner_text()) if line.count() == 1 else None
+
+    def signed_in_until_problem(self, side, clock_time):
+        """Why the side's Sign-in line does not say it is signed in until `clock_time` ("11:40"), if it does not."""
+        line = self.sign_in_line(side)
+        found = SIGNED_IN_UNTIL.search(line or "")
+        if found is None or found["at"][11:16] != clock_time:
+            return "expected the %s side signed in until %s; its Sign-in line reads %r at %s" % (
+                side, clock_time, line, self.where())  # fmt: skip
+        return None
+
+    def sign_in_failed_problem(self, side, clock_time, reason):
+        """Why the side's Sign-in line does not say its sign-in failed at `clock_time`, for `reason`, if it does not."""
+        line = self.sign_in_line(side)
+        found = SIGN_IN_FAILED_AT.search(line or "")
+        if found is None or found["at"][11:16] != clock_time or found["reason"] != reason:
+            return "expected the %s side's sign-in failed at %s, %r; its Sign-in line reads %r at %s" % (
+                side, clock_time, reason, line, self.where())  # fmt: skip
+        return None
+
+    def not_failed_problem(self, side):
+        """Why the side's Sign-in line is missing or says its sign-in failed or is paused, if it is or does."""
+        line = self.sign_in_line(side)
+        if line is None or SIGN_IN_FAILED_AT.search(line) or PAUSED_UNTIL in line:
+            return "expected the %s side's Sign-in line, not failed or paused; it reads %r at %s" % (
+                side, line, self.where())  # fmt: skip
+        return None
 
     def refused_for_no_reason(self):
         return self._refused_saying(REFUSED_STATUSES["refused"], NEEDS_A_REASON)
