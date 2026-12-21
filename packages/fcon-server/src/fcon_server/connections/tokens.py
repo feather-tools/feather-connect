@@ -273,8 +273,10 @@ def get_side_token(store: Store, context: Context, side: SideSignIn, kit: SignIn
     the token address gave. Calls the token address at most once, outside any transaction.
     """
     with store.transaction(context) as tx:
-        values = read_side_values(tx, context, side, kit.key)
+        # The row first: an edit committed between the two reads then moves the generation read
+        # past, so the claim fails rather than sign in with the values before the edit.
         row = _ensure_row(tx, side)
+        values = read_side_values(tx, context, side, kit.key)
     signing_in = ready(values, side.declaration, allow_http=kit.allow_http)
     if isinstance(signing_in, NotReady):
         _record_not_ready(store, context, side, signing_in)

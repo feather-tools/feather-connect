@@ -28,7 +28,13 @@ from fcon_server.catalog.definitions import PackageDefinitions, read_definitions
 from fcon_server.catalog.recording import record
 from fcon_server.connections.changing import Target, set_secret, set_setting
 from fcon_server.connections.sealing import EncryptionKey, Place
-from fcon_server.connections.sign_in_values import SideSignIn, addresses_fingerprint, ready, side_sign_in
+from fcon_server.connections.sign_in_values import (
+    SideSignIn,
+    addresses_fingerprint,
+    read_side_values,
+    ready,
+    side_sign_in,
+)
 from fcon_server.connections.tokens import (
     HandedToken,
     SignInFailed,
@@ -772,6 +778,22 @@ def test_a_claim_signs_in_with_the_refresh_token_the_side_holds_when_claimed(
     signed_in(store, pos, token_address)
 
     assert token_address.received[1].form["refresh_token"] == ["n3w3r-r3fr3sh"]
+
+
+def test_an_edit_after_the_side_was_read_never_has_the_old_refresh_token_signed_in_with(
+    store: Store, pos: Context, token_address: TokenAddress, monkeypatch: pytest.MonkeyPatch
+):
+    def read_then_edited(*args: Any) -> object:
+        found = read_side_values(*args)
+        set_secret_value(store, pos, "refresh-token", "p4st3d-4g41n")  # an operator's edit, committed meanwhile
+        return found
+
+    monkeypatch.setattr("fcon_server.connections.tokens.read_side_values", read_then_edited)
+    token_address.answers(body=A_TOKEN)
+
+    get(store, pos)
+
+    assert [each.form["refresh_token"] for each in token_address.received] != [[REFRESH_TOKEN]]
 
 
 def test_a_lease_left_by_a_worker_that_stopped_is_taken(
