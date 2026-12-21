@@ -21,6 +21,12 @@ scheme and the base address's origin; the access token is among its secrets), an
 task may end `token_rejected`, when the system turned the token down (oauth2-tokens, design
 decision 7; A11); any other ending so breaks the protocol.
 
+A read or deliver task whose dataset or route names a budget (call-budgets, design decisions 6
+and 7) is given a `Calls`: its frames name the budget, the host's `calls` asks are answered as
+its lookups are, and a host told to wait ends the read, or the block, `waiting`, with the wait the
+supervisor answered. An ending the host says gives back what the task's block of calls did not
+spend; one it did not say (a crash, a lost lease, a broken protocol) gives nothing back.
+
 A connection's test (connection-secrets decision 6) goes in one `test` frame with the
 connection's values; the host answers with an `end` saying ok, failed with a reason, or no test.
 A host that gives no answer within the time limit is stopped, and the test failed. A connector
