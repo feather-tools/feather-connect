@@ -118,9 +118,9 @@ def test_a_client_id_may_be_a_secret():
     class SecretClient(PosConnection):
         """A POS side whose client id is kept as a secret."""
 
-        client_key: fc.Secret = fc.Secret("client-key")
+        api_key: fc.Secret = fc.Secret("api-key")
 
-    assert pos_package(by_refresh_token(client_id="client_key"), SecretClient).sign_in is not None
+    assert pos_package(by_refresh_token(client_id="api_key"), SecretClient).sign_in is not None
 
 
 def test_a_client_secret_kept_as_a_plain_setting_is_refused_saying_it_must_be_a_secret():

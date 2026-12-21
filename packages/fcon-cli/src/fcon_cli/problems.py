@@ -95,6 +95,15 @@ def log_format_unknown(text: str) -> Problem:
     )
 
 
+def sign_in_allow_http_unknown(text: str) -> Problem:
+    """The problem when FCON_SIGN_IN_ALLOW_HTTP is neither true nor false."""
+    return Problem(
+        Level.ERROR,
+        f"FCON_SIGN_IN_ALLOW_HTTP is not true or false: {text}.",
+        ("Use true only for development with simulated systems, or leave it unset for false.",),
+    )
+
+
 def worker_tasks_not_a_number(text: str) -> Problem:
     """The problem when FCON_WORKER_TASKS is not a whole number from 1 up."""
     return Problem(

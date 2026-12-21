@@ -58,7 +58,9 @@ class WorkerSettings:
     """How a worker runs: tasks at once, each kind's time limit, its heartbeat's period, the engine's numbers (leases, tries).
 
     `encryption_key` (FCON_ENCRYPTION_KEY) opens the secrets its read and deliver tasks' connections
-    hold; without it they are left out (connection-secrets decision 7).
+    hold; without it they are left out (connection-secrets decision 7). `sign_in_allow_http`
+    (FCON_SIGN_IN_ALLOW_HTTP) lets an OAuth2 sign-in call a plain http token address, only for
+    development with simulated systems (oauth2-tokens, design decision 3).
     """
 
     tasks_at_once: int = TASKS_AT_ONCE
@@ -69,6 +71,7 @@ class WorkerSettings:
     beat_every_s: float = BEAT_EVERY_S
     engine: Settings = field(default_factory=default_settings)
     encryption_key: EncryptionKey | None = field(default=None, repr=False)
+    sign_in_allow_http: bool = False
 
 
 def _beat_until(store: Store, context: Context, worker_id: UUID, stop: threading.Event, beat_every_s: float) -> None:

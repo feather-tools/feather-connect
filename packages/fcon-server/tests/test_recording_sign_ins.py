@@ -31,7 +31,7 @@ class PosConnection(fc.Settings):
     client_id: str = "shop-client"
     client_secret: fc.Secret = fc.Secret("client-secret")
     refresh_token: fc.Secret = fc.Secret("refresh-token")
-    other_token_url: str = "https://pos.example.test/oauth/v2/token"
+    address: str = "https://accounts.pos.example.test/oauth/token"  # another token address
     page_size: int = 100
 
 
@@ -45,7 +45,7 @@ BY_REFRESH_TOKEN = OAuth2(
 )
 AT_ANOTHER_ADDRESS = OAuth2(
     grant="refresh_token",
-    token_url="other_token_url",
+    token_url="address",
     client_id="client_id",
     client_secret="client_secret",
     refresh_token="refresh_token",

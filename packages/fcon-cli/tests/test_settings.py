@@ -411,3 +411,19 @@ def test_the_server_gets_the_key_for_secrets(tmp_path: Path):
     assert (
         settings.encryption_key is not None and settings.encryption_key.key_id == EncryptionKey(ENCRYPTION_KEY).key_id
     )
+
+
+def test_a_worker_signs_in_only_at_https_token_addresses_when_unset(tmp_path: Path):
+    assert load_worker_settings({}, tmp_path).sign_in_allow_http is False
+
+
+@pytest.mark.parametrize(("text", "allowed"), [("true", True), ("false", False)])
+def test_a_worker_may_sign_in_at_plain_http_addresses_for_development(tmp_path: Path, text: str, allowed: bool):
+    assert load_worker_settings({"FCON_SIGN_IN_ALLOW_HTTP": text}, tmp_path).sign_in_allow_http is allowed
+
+
+def test_signing_in_over_http_set_to_other_than_true_or_false_is_a_settings_mistake(tmp_path: Path):
+    with pytest.raises(SettingsError) as raised:
+        load_worker_settings({"FCON_SIGN_IN_ALLOW_HTTP": "yes"}, tmp_path)
+
+    assert raised.value.problem == problems.sign_in_allow_http_unknown("yes")
