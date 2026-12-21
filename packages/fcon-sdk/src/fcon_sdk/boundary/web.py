@@ -16,8 +16,9 @@ origin, and raises `TokenRejected` for a 401, which ends the task `token_rejecte
 A task whose dataset or route names a budget hands the client a calls asker (call-budgets,
 design decision 6). The client keeps the calls left in its block until they end, by its own
 steady clock less a margin; a call costing more than it has left asks the supervisor for a new
-block first. A wait or a never is raised in that call as `BudgetWait` or `BudgetNeverFits`,
-which package code cannot catch. Without an asker no call asks anything.
+block first, naming its cost and the calls spent since the last report (`Ask`). A wait or a
+never is raised in that call as `BudgetWait` or `BudgetNeverFits`, which package code cannot
+catch. Without an asker no call asks anything.
 """
 
 import urllib.error
@@ -85,6 +86,21 @@ class BudgetNeverFits(BudgetStop):
 
 
 @dataclass(frozen=True)
+class Ask:
+    """What a task asks its supervisor for: the calls it wants, what the asking call costs, the calls spent since the last report.
+
+    `calls` are those counted since the host last reported any, so the supervisor gives back
+    exactly what the block this ask replaces did not spend. A read's first ask may carry the
+    source's `estimate` instead, wanting no calls and costing none.
+    """
+
+    want: int
+    cost: int
+    calls: int
+    estimate: int | None = None
+
+
+@dataclass(frozen=True)
 class Grant:
     """Calls the supervisor granted a task's block, and the seconds they last from when they were asked for."""
 
@@ -92,8 +108,8 @@ class Grant:
     for_s: float
 
 
-# Asks the supervisor for calls: (calls wanted, a read's estimate or None) -> the grant; raises `BudgetStop`.
-type CallsAsker = Callable[[int, int | None], Grant]
+# Asks the supervisor for calls and gives the grant; raises `BudgetStop`.
+type CallsAsker = Callable[[Ask], Grant]
 
 
 @dataclass(frozen=True)
@@ -180,7 +196,7 @@ class WebClient:
         Does nothing for a task without a budget. Raises `BudgetWait` or `BudgetNeverFits` as a call does.
         """
         if self._asker is not None:
-            self._take_block(self._asker, 0, calls, least=0)
+            self._take_block(self._asker, Ask(0, 0, self.take_calls(), estimate=calls))
 
     def _pay(self, cost: int) -> None:
         """Takes `cost` from the block's calls left, asking for a new block when too few are left or they ended.
@@ -193,15 +209,15 @@ class WebClient:
         if monotonic() >= self._calls_end_at:
             self._calls_left = 0
         if cost > self._calls_left:
-            self._take_block(asker, max(cost, BLOCK_CALLS), None, least=cost)
+            self._take_block(asker, Ask(max(cost, BLOCK_CALLS), cost, self.take_calls()))
         self._calls_left -= cost
 
-    def _take_block(self, asker: CallsAsker, want: int, estimate: int | None, least: int) -> None:
-        """Asks the supervisor for `want` calls and keeps the grant; raises `ProtocolError` for fewer than `least`."""
+    def _take_block(self, asker: CallsAsker, ask: Ask) -> None:
+        """Asks the supervisor for a block and keeps the grant; raises `ProtocolError` for fewer calls than the ask's cost."""
         asked_at = monotonic()
-        grant = asker(want, estimate)
-        if grant.calls < least:
-            raise ProtocolError(f"the supervisor granted {grant.calls} calls to a call costing {least}")
+        grant = asker(ask)
+        if grant.calls < ask.cost:
+            raise ProtocolError(f"the supervisor granted {grant.calls} calls to a call costing {ask.cost}")
         self._calls_left = grant.calls
         self._calls_end_at = asked_at + grant.for_s - CALLS_MARGIN_S
 

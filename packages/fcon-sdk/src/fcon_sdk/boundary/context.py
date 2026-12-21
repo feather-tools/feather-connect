@@ -19,7 +19,7 @@ from typing import IO, Self, cast
 from fcon_sdk.boundary.blocks import CrossingRecord, decode_block
 from fcon_sdk.boundary.frames import BLOCK_CAP, Frame, ProtocolError, read_frame, write_frame
 from fcon_sdk.boundary.secrets import Redactor
-from fcon_sdk.boundary.web import BudgetNeverFits, BudgetWait, Grant, SignIn, WebClient
+from fcon_sdk.boundary.web import Ask, BudgetNeverFits, BudgetWait, Grant, SignIn, WebClient
 from fcon_sdk.settings import Settings
 from fcon_sdk.values import JsonValue, is_count
 
@@ -69,14 +69,17 @@ def web_client(wire: Wire, sign_in: SignIn | None = None, budget: str | None = N
     return WebClient(sign_in, None if budget is None else partial(ask_calls, wire))
 
 
-def ask_calls(wire: Wire, want: int, estimate: int | None) -> Grant:
-    """Asks the supervisor for `want` calls of the task's budget, with a read's estimate when given, and gives the grant.
+def ask_calls(wire: Wire, ask: Ask) -> Grant:
+    """Asks the supervisor for a block of calls of the task's budget, or tells it a read's estimate, and gives the grant.
 
-    Sends `{"type": "calls", "want": n}` (and `"estimate": e`), and reads the answer. Raises
+    Sends `{"type": "calls", "want": n, "cost": c, "calls": spent}`, or for an estimate
+    `{"type": "calls", "want": 0, "calls": spent, "estimate": e}`, and reads the answer. Raises
     `BudgetWait` or `BudgetNeverFits` when it says to wait or that the calls never fit, and
     `ProtocolError` for any other frame or an answer spelled wrong.
     """
-    wire.send("calls", want=want, **({} if estimate is None else {"estimate": estimate}))
+    fields: dict[str, object] = {"want": ask.want, "calls": ask.calls}
+    fields |= {"cost": ask.cost} if ask.estimate is None else {"estimate": ask.estimate}
+    wire.send("calls", **fields)
     answer = wire.receive()
     if answer.type != "calls":
         raise ProtocolError(f"calls were answered with {answer.type}")
