@@ -17,6 +17,7 @@ from server_kit import Ledger, a_catalog, an_order
 from fcon_server.data.blocks import decode_records
 from fcon_server.delivery import recording, sending
 from fcon_server.delivery import set_aside as set_aside_module
+from fcon_server.delivery.ledger import StateMoveError
 from fcon_server.delivery.order import Started
 from fcon_server.delivery.recording import Answer, BlocksNotDoneError
 from fcon_server.delivery.sending import Change
@@ -615,3 +616,25 @@ def test_a_refused_change_older_than_its_keys_open_set_aside_row_counts_as_repla
 
     assert (counts(warehouse, older).set_aside, counts(warehouse, older).replaced) == (0, 1)
     assert [(record[0], record[5]) for record in set_aside(warehouse)] == [("1001", "x")]
+
+
+def test_a_reverse_its_sender_could_not_resume_stays_reversing_saying_it_is_stuck(warehouse: Ledger):
+    """Codex review of #88: a reverse whose sign-in failed after its token was turned down is not left silent."""
+    delivery_id = warehouse.seal(an_order(1001))
+    warehouse.apply(delivery_id)
+    warehouse.move(delivery_id, "reversing")
+
+    warehouse.run(lambda tx: recording.fail_unstarted(tx, delivery_id, "sign-in failed"))
+
+    assert (warehouse.read(delivery_id).state, warehouse.read(delivery_id).reason) == (
+        "reversing",
+        "the reverse is stuck: sign-in failed",
+    )
+
+
+def test_an_applied_delivery_is_not_failed_unstarted(warehouse: Ledger):
+    delivery_id = warehouse.seal(an_order(1001))
+    warehouse.apply(delivery_id)
+
+    with pytest.raises(StateMoveError):
+        warehouse.run(lambda tx: recording.fail_unstarted(tx, delivery_id, "sign-in failed"))

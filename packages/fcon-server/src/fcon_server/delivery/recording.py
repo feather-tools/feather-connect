@@ -16,7 +16,7 @@ the sender's masker first.
 `gave_up` says whether that attempt gave the delivery up. An attempt that spends no try (the free
 rerun after a token turned down, oauth2-tokens decision 8) is kept with its number and record, so
 a resend still sees what it may have sent, but not counted among the tries (`chargeable_tries`, C5).
-`fail_unstarted` fails a delivery its sender could not even start.
+`fail_unstarted` fails a delivery its sender could not even start, or resume.
 """
 
 import json
@@ -453,21 +453,34 @@ _LAST_NUMBER = """
 """
 
 
-def fail_unstarted(tx: Transaction, delivery_id: UUID, message: str, *, mask: Masker = unmasked) -> None:
-    """Fails, as lasting, a waiting delivery its sender could not start (its slice can no longer be read).
+_UNSTARTED = frozenset({"waiting", "applying", "reversing"})  # the states `fail_unstarted` fails a delivery in
 
-    The ledger has no move from waiting to failed, so the delivery goes through applying, as a
-    start would take it (a delivery in any other state raises `StateMoveError`), with one attempt
-    that failed at once with the message, cleaned by the masker. The route and slice's lock is
+
+def fail_unstarted(tx: Transaction, delivery_id: UUID, message: str, *, mask: Masker = unmasked) -> None:
+    """Fails, as lasting, a delivery its sender could not start or resume: its slice can no longer be read, or its sign-in failed.
+
+    One attempt is added that failed at once with the message, cleaned by the masker. The ledger
+    has no move from waiting to failed, so a waiting delivery goes through applying first, as a
+    start would take it. One applying, resumed after its token was turned down (oauth2-tokens
+    decision 8), fails as it is; a reverse stays reversing, saying it is stuck, as `fail` leaves
+    one. A delivery in any other state raises `StateMoveError`. The route and slice's lock is
     taken before the delivery's row (#36's order).
     """
     found = ledger.read(tx, delivery_id)
     lock_slices(tx, [(found.route_id, found.partition_id)])
-    ledger.move(tx, ledger.read(tx, delivery_id, held=True), "applying")
+    held = ledger.read(tx, delivery_id, held=True)
+    if held.state not in _UNSTARTED:
+        raise ledger.StateMoveError(f"a {held.state} delivery is not failed unstarted")
+    if held.state == "waiting":
+        ledger.move(tx, held, "applying")
     last = tx.fetch_one(_Number, _LAST_NUMBER, {"delivery_id": delivery_id})
     if last is None:  # pragma: no cover - an aggregate always gives its one row
         raise LookupError(delivery_id)
     number = last.number + 1
     ended = {"state": "failed", "error_kind": "lasting", "error_message": mask(message), "ended_at": tx.now()}
     tx.insert(DELIVERY_ATTEMPT, {"delivery_id": delivery_id, "number": number, "started_at": tx.now(), **ended})
-    ledger.move(tx, ledger.read(tx, delivery_id, held=True), "failed")
+    after = ledger.read(tx, delivery_id, held=True)
+    if after.state == "reversing":
+        tx.update(DELIVERY, {"id": delivery_id}, {"reason": f"the reverse is stuck: {mask(message)}"}, after.row_version)
+        return
+    ledger.move(tx, after, "failed")

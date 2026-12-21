@@ -513,3 +513,25 @@ def test_a_delivery_whose_new_token_is_turned_down_too_fails(shop: Shop, token_a
     again = shop.deliver_again()
 
     assert (shop.task(again.id), shop.delivery(again).state) == (Task("failed", 0, PAUSED), "failed")
+
+
+REFUSED = "sign-in failed: the refresh token or grant is not accepted. Fix the connection's secrets"
+
+
+def test_a_delivery_whose_sign_in_is_refused_after_its_token_was_turned_down_fails(
+    shop: Shop, token_address: TokenAddress, api: _Api
+):
+    """Codex review: the delivery, applying after the rejection, fails too, so its slice does not wait behind it."""
+    shop.signs_in(token_address, api)
+    token_address.answers(body=A_TOKEN)
+    api.rejects = 1
+    shop.deliver()
+    token_address.answers(400, {"error": "invalid_grant"})
+
+    again = shop.deliver_again()
+
+    assert (shop.task(again.id), shop.delivery(again).state, shop.attempts(again)) == (
+        Task("failed", 0, REFUSED),
+        "failed",
+        [("retried", False), ("failed", True)],
+    )

@@ -298,13 +298,15 @@ def _delivered(  # noqa: PLR0913  # the task, where it runs, its host, what the 
 
 
 def _failed_unstarted(store: Store, context: Context, task: RunningTask, jitter: Jitter, reason: str) -> str:
-    """Fails the task, lasting, and its delivery still waiting, so its route and slice do not wait behind it; "failed".
+    """Fails the task, lasting, and its delivery not ended, so its route and slice do not wait behind it; "failed".
 
-    A delivery that moved meanwhile is left for its next start, and the task queued again, spending no try.
+    A delivery still waiting, or one applying or reversing again after its token was turned down
+    (Codex review), fails too; a retried one is failed already. A delivery that moved meanwhile is
+    left for its next start, and the task queued again, spending no try.
     """
     try:
         with store.transaction(context) as tx:
-            if ledger.read(tx, _delivery_of(task.claimed)).state == "waiting":  # a retried one is failed already
+            if ledger.read(tx, _delivery_of(task.claimed)).state in _TO_GO:
                 recording.fail_unstarted(tx, _delivery_of(task.claimed), reason)
             fail(tx, task.claimed, LastingError(reason))
     except StateMoveError:  # the delivery moved meanwhile: its next start decides
