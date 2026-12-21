@@ -3,8 +3,8 @@
 An operator sets a budget's limits (`limits`); the supervisor takes blocks of calls against
 every window at once and gives the unused calls back (`blocks`); a task that can't get its block
 is parked until a window frees, and woken with the budget's other waiters (`waits`); a task's
-budget and priority come from its dataset, route and flow (`tasks`). The window rows are written
-here alone, without an audit record. The supervisor and the commands use the names given here.
+budget and priority come from its dataset, route and flow (`tasks`); each locks and reads the window
+rows the same way (`windows`). The window rows are written here alone, without an audit record. The supervisor and the commands use the names given here.
 """
 
 from fcon_server.budgets.blocks import Block, Granted, MustWait, NeverFits, estimate_fits, give_back, take

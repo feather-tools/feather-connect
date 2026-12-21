@@ -10,13 +10,10 @@ without an audit record. Times are the database's clock's (ADR 0029).
 
 import logging
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 
 from fcon_server.budgets.rules import (
-    LENGTHS,
-    SECONDS,
     Length,
-    Limits,
     Priority,
     block_lasts_s,
     block_size,
@@ -26,6 +23,7 @@ from fcon_server.budgets.rules import (
     never_fits,
 )
 from fcon_server.budgets.waits import wake
+from fcon_server.budgets.windows import EPOCH, Window, has_room, hold, read_limits
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
 from fcon_server.store.transaction import Store, Transaction
@@ -33,7 +31,6 @@ from fcon_server.store.transaction import Store, Transaction
 logger = logging.getLogger("fcon.budgets")
 
 BUDGETS = "system:budgets"  # who the window rows' changes are by
-EPOCH = datetime(1970, 1, 1, tzinfo=UTC)  # windows are aligned to it (design decision 3)
 
 
 @dataclass(frozen=True)
@@ -75,48 +72,6 @@ class NeverFits:
     reason: str
 
 
-@dataclass(frozen=True)
-class _Limits:
-    """A budget's row of limits, as the take reads it."""
-
-    per_second: int | None
-    per_minute: int | None
-    per_hour: int | None
-    per_day: int | None
-    reserved_percent: int
-
-
-@dataclass(frozen=True)
-class _Window:
-    """A window row, locked, with the current window's start and the database's time now."""
-
-    length: Length
-    used: int
-    window_start: datetime
-    current_start: datetime
-    now: datetime
-
-    @property
-    def used_now(self) -> int:
-        """The calls used in the current window: none when the row is of a window that has passed."""
-        return 0 if self.window_start < self.current_start else self.used
-
-    @property
-    def start(self) -> datetime:
-        """The window the take counts in: the current one, or the row's when another take has moved it on further."""
-        return max(self.window_start, self.current_start)
-
-    @property
-    def ends_at(self) -> datetime:
-        """When the window the take counts in ends."""
-        return self.start + timedelta(seconds=SECONDS[self.length])
-
-
-_LIMITS = """
-    SELECT per_second, per_minute, per_hour, per_day, reserved_percent FROM fcon.budget
-    WHERE tenant_id = %(tenant_id)s AND name = %(budget)s
-"""
-
 # Each counted window gets its row the first time, its start by the database's clock (date_bin, aligned
 # to the epoch); a row there already is left as it is. Inserted in the order given, the lock order.
 _ADD_WINDOWS = """
@@ -135,29 +90,6 @@ _ADD_WINDOWS = """
     WHERE given.tenant_id = %(tenant_id)s
     ORDER BY given.place
     ON CONFLICT (tenant_id, budget, length) DO NOTHING
-"""
-
-# The rows, locked shortest first (ADR 0047's lock order). The time is read in the next statement, once
-# they are held: a take that waited for them across a window's end counts in the window it got them in.
-_LOCK_WINDOWS = """
-    SELECT id FROM fcon.budget_window
-    WHERE tenant_id = %(tenant_id)s AND budget = %(budget)s AND length = ANY(%(lengths)s)
-    ORDER BY CASE length WHEN 'second' THEN 1 WHEN 'minute' THEN 2 WHEN 'hour' THEN 3 ELSE 4 END
-    FOR UPDATE
-"""
-
-# The rows held, with the current window's start and the time now, by the database's clock (ADR 0029).
-_WINDOWS = """
-    SELECT length, used, window_start,
-        date_bin(
-            CASE length WHEN 'second' THEN interval '1 second' WHEN 'minute' THEN interval '1 minute'
-                WHEN 'hour' THEN interval '1 hour' ELSE interval '1 day' END,
-            statement_timestamp(), %(epoch)s
-        ) AS current_start,
-        statement_timestamp() AS now
-    FROM fcon.budget_window
-    WHERE tenant_id = %(tenant_id)s AND budget = %(budget)s AND length = ANY(%(lengths)s)
-    ORDER BY CASE length WHEN 'second' THEN 1 WHEN 'minute' THEN 2 WHEN 'hour' THEN 3 ELSE 4 END
 """
 
 # The block counted in the windows the take checked: a row of a window that has passed starts afresh;
@@ -187,30 +119,21 @@ def _context(tenant_id: str) -> Context:
     return Context(tenant_id=tenant_id, actor=BUDGETS, request_id=f"budgets-{new_id()}")
 
 
-def read_limits(tx: Transaction, budget: str) -> Limits:
-    """The tenant's limits of `budget`; none set when it has no row."""
-    found = tx.fetch_one(_Limits, _LIMITS, {"budget": budget})
-    if found is None:
-        return Limits()
-    return Limits(found.per_second, found.per_minute, found.per_hour, found.per_day, found.reserved_percent)
-
-
-def _locked_windows(tx: Transaction, budget: str, lengths: tuple[Length, ...]) -> list[_Window]:
-    """The budget's rows of `lengths`, made when missing, locked shortest first."""
+def _locked_windows(tx: Transaction, budget: str, lengths: tuple[Length, ...]) -> list[Window]:
+    """The budget's rows of `lengths`, made when missing, held shortest first."""
     params = {"budget": budget, "lengths": list(lengths), "epoch": EPOCH}
     ids = [new_id() for _ in lengths]
     tx.execute(_ADD_WINDOWS, params | {"ids": ids, "now": tx.now(), "by": BUDGETS})
-    tx.execute(_LOCK_WINDOWS, params)
-    return tx.fetch_all(_Window, _WINDOWS, params)
+    return hold(tx, budget, lengths)
 
 
-def _must_wait(budget: str, windows: list[_Window], full: tuple[Length, ...]) -> MustWait:
+def _must_wait(budget: str, windows: list[Window], full: tuple[Length, ...]) -> MustWait:
     """The wait until the first of the full windows ends."""
     first = min((window for window in windows if window.length in full), key=lambda window: window.ends_at)
     return MustWait(budget, first.ends_at, first.length)
 
 
-def _count(tx: Transaction, budget: str, windows: list[_Window], *, calls: int, priority: Priority) -> Block:
+def _count(tx: Transaction, budget: str, windows: list[Window], *, calls: int, priority: Priority) -> Block:
     """Counts `calls` in each window and gives the block, lasting until the shortest window ends (normal: 10 s at most)."""
     tx.execute(
         _COUNT,
@@ -257,14 +180,6 @@ def take(  # noqa: PLR0913  # the store, whose budget, its priority, and the two
         return Granted(_count(tx, budget, windows, calls=calls, priority=priority))
 
 
-def _has_room(tx: Transaction, budget: str) -> bool:
-    """Whether every limited window of the budget has room for one more call at normal priority, by the rows held."""
-    limits = read_limits(tx, budget)
-    windows = tx.fetch_all(_Window, _WINDOWS, {"budget": budget, "lengths": list(LENGTHS), "epoch": EPOCH})
-    used: dict[Length, int] = {window.length: window.used_now for window in windows}
-    return not full_windows(limits, "normal", used, calls=1)
-
-
 def give_back(store: Store, tenant_id: str, block: Block, unused: int) -> None:
     """Gives the `unused` calls of `block` back, in one short transaction, to each window still the one it was counted in.
 
@@ -278,15 +193,12 @@ def give_back(store: Store, tenant_id: str, block: Block, unused: int) -> None:
     if unused == 0:
         return
     lengths = [length for length, _ in block.windows]
-    params = {"budget": block.budget, "lengths": lengths, "epoch": EPOCH}
+    starts = [start for _, start in block.windows]
+    params = {"budget": block.budget, "lengths": lengths, "starts": starts, "unused": unused}
     with store.transaction(_context(tenant_id)) as tx:
-        tx.execute(_LOCK_WINDOWS, params)
-        tx.execute(
-            _GIVE_BACK,
-            params
-            | {"unused": unused, "starts": [start for _, start in block.windows], "now": tx.now(), "by": BUDGETS},
-        )
-        if _has_room(tx, block.budget):
+        hold(tx, block.budget)  # every row of the budget, so the check below keeps the lock order
+        tx.execute(_GIVE_BACK, params | {"now": tx.now(), "by": BUDGETS})
+        if has_room(tx, block.budget, "normal", 1):
             wake(tx, block.budget)
 
 

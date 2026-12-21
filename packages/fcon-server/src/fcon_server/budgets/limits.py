@@ -18,9 +18,9 @@ from datetime import datetime
 from uuid import UUID
 
 from fcon_server.api.environment import Environment, require_a_reason
-from fcon_server.budgets.blocks import EPOCH, read_limits
 from fcon_server.budgets.rules import LENGTHS, Length, Limits, counted_lengths
 from fcon_server.budgets.waits import wake
+from fcon_server.budgets.windows import EPOCH, read_limits
 from fcon_server.store.tables import BUDGET
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Action, Caller, require
