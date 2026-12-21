@@ -13,6 +13,7 @@ import pytest
 
 from fcon_cli import worker as worker_command
 from fcon_sdk.boundary.lockdown import HostLimits
+from fcon_server.hosting import isolation
 from fcon_server.hosting.isolation import Checked, Step
 from fcon_server.hosting.users import PoolUser
 
@@ -114,3 +115,20 @@ def test_the_check_on_a_machine_without_a_pool_says_which_step_failed(fcon: Fcon
     assert code == 2
     assert "Package hosts can't run isolated on this machine" in output
     assert "FCON_HOSTS_UNISOLATED=on" in output
+
+
+def test_a_worker_that_cannot_keep_its_hosts_apart_refuses_to_start_before_reaching_the_database(
+    fcon: Fcon, monkeypatch: pytest.MonkeyPatch, asked: list[tuple[int | None, int, HostLimits]]
+) -> None:
+    failed = Step("root", False, "the worker runs as uid 10001, not root", "Run the worker's container as root.")
+    monkeypatch.setattr(isolation, "check_isolation", lambda *_arguments: Checked((*PASSED[:1], failed), ()))
+    monkeypatch.setenv("FCON_HOST_USERS", "2")
+    monkeypatch.setenv("FCON_WORKER_TASKS", "2")
+    monkeypatch.setenv("FCON_DATABASE_URL", "postgresql://worker@127.0.0.1:1/none")  # never reached
+
+    code, output = fcon("worker")
+
+    assert code == 2
+    assert 'Package hosts can\'t run isolated on this machine: the step "root" failed' in output
+    assert "FCON_HOSTS_UNISOLATED=on" in output
+    assert asked == []

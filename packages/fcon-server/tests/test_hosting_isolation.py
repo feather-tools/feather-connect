@@ -13,7 +13,7 @@ import pytest
 
 from fcon_sdk.boundary.lockdown import CAP_CHOWN, CAP_SETGID, CAP_SETPCAP, CAP_SETUID, HostLimits
 from fcon_server.hosting import isolation
-from fcon_server.hosting.isolation import KEPT_RIGHTS, check_isolation
+from fcon_server.hosting.isolation import KEPT_RIGHTS, IsolationRefusedError, check_isolation, prepare_hosts
 from fcon_server.hosting.users import PoolError, PoolUser, Ran
 
 LIMITS = HostLimits(memory_mb=4096, processes=256, open_files=1024)
@@ -168,3 +168,68 @@ def test_a_test_host_that_could_not_start_fails_the_check(monkeypatch: pytest.Mo
 
     assert checked.failed is not None
     assert "the test host could not start: [Errno 1] Operation not permitted" in checked.failed.found
+
+
+# The worker's start: its mode, the same steps, its own rights dropped, or its refusal (task 3.4).
+
+
+@pytest.fixture
+def kept(monkeypatch: pytest.MonkeyPatch) -> list[frozenset[int]]:
+    """The rights the worker kept, each time it dropped the others, instead of dropping them."""
+    calls: list[frozenset[int]] = []
+    monkeypatch.setattr(isolation, "keep_only", calls.append)
+    return calls
+
+
+@pytest.mark.usefixtures("machine")
+def test_a_worker_with_no_pool_runs_its_hosts_as_on_a_developers_machine(kept: list[frozenset[int]]) -> None:
+    setup = prepare_hosts(None, unisolated=False, tasks_at_once=4, limits=LIMITS)
+
+    assert (setup.mode, setup.users, setup.limits) == ("development", None, LIMITS)
+    assert kept == []
+
+
+@pytest.mark.usefixtures("machine")
+def test_a_worker_whose_machine_passes_every_step_runs_its_hosts_isolated_with_three_rights(
+    kept: list[frozenset[int]],
+) -> None:
+    setup = prepare_hosts(1, unisolated=False, tasks_at_once=1, limits=LIMITS)
+
+    assert (setup.mode, setup.limits) == ("isolated", LIMITS)
+    assert setup.users is not None
+    assert setup.users.take() == USERS[0]
+    assert kept == [KEPT_RIGHTS]
+
+
+def test_a_worker_whose_machine_fails_a_step_refuses_to_start_naming_it(
+    machine: dict[str, object], kept: list[frozenset[int]]
+) -> None:
+    machine["euid"] = 10001
+
+    with pytest.raises(IsolationRefusedError) as refused:
+        prepare_hosts(1, unisolated=False, tasks_at_once=1, limits=LIMITS)
+
+    assert refused.value.step.name == "root"
+    assert kept == []
+
+
+def test_a_worker_told_to_run_its_hosts_unisolated_does_so_without_the_steps(
+    machine: dict[str, object], kept: list[frozenset[int]], caplog: pytest.LogCaptureFixture
+) -> None:
+    machine["euid"] = 10001
+
+    setup = prepare_hosts(2, unisolated=True, tasks_at_once=2, limits=LIMITS)
+
+    assert (setup.mode, setup.users) == ("unisolated", None)
+    assert kept == []
+    assert "package hosts run unisolated (FCON_HOSTS_UNISOLATED): package code can read" in caplog.text
+
+
+@pytest.mark.usefixtures("machine")
+@pytest.mark.parametrize("unisolated", [False, True])
+def test_a_worker_with_more_tasks_at_once_than_pool_users_refuses_to_start_even_unisolated(unisolated: bool) -> None:
+    with pytest.raises(IsolationRefusedError) as refused:
+        prepare_hosts(2, unisolated=unisolated, tasks_at_once=4, limits=LIMITS)
+
+    assert refused.value.step.name == "tasks at once"
+    assert refused.value.step.found == "FCON_WORKER_TASKS is 4, more than the pool's 2 users"

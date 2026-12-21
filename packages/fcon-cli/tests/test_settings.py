@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from fcon_sdk.boundary.lockdown import HostLimits
 from fcon_cli import problems
 from fcon_cli.settings import (
     DatabaseSettings,
@@ -421,3 +422,53 @@ def test_the_server_gets_the_key_for_secrets(tmp_path: Path):
     assert (
         settings.encryption_key is not None and settings.encryption_key.key_id == EncryptionKey(ENCRYPTION_KEY).key_id
     )
+
+
+# How a worker runs its hosts (host-isolation, decisions 2 and 6).
+
+
+def test_a_worker_has_no_pool_of_host_users_and_its_hosts_default_limits_when_unset(tmp_path: Path):
+    worker = load_worker_settings({}, tmp_path)
+
+    assert (worker.host_users, worker.hosts_unisolated) == (None, False)
+    assert worker.host_limits == HostLimits(memory_mb=4096, processes=256, open_files=1024)
+
+
+def test_a_workers_pool_its_unisolated_switch_and_its_hosts_limits_are_read_from_their_settings(tmp_path: Path):
+    worker = load_worker_settings(
+        {
+            "FCON_HOST_USERS": "8",
+            "FCON_HOSTS_UNISOLATED": "on",
+            "FCON_HOST_MEMORY_MB": "512",
+            "FCON_HOST_PROCESSES": "32",
+            "FCON_HOST_OPEN_FILES": "64",
+        },
+        tmp_path,
+    )
+
+    assert (worker.host_users, worker.hosts_unisolated) == (8, True)
+    assert worker.host_limits == HostLimits(memory_mb=512, processes=32, open_files=64)
+
+
+def test_running_hosts_unisolated_is_off_when_said_so(tmp_path: Path):
+    assert not load_worker_settings({"FCON_HOSTS_UNISOLATED": "off"}, tmp_path).hosts_unisolated
+
+
+def test_an_unisolated_switch_that_is_not_on_or_off_is_a_settings_mistake(tmp_path: Path):
+    with pytest.raises(SettingsError) as raised:
+        load_worker_settings({"FCON_HOSTS_UNISOLATED": "yes"}, tmp_path)
+
+    assert raised.value.problem == problems.hosts_unisolated_unknown("yes")
+
+
+@pytest.mark.parametrize(
+    ("name", "default"), [("FCON_HOST_MEMORY_MB", 4096), ("FCON_HOST_PROCESSES", 256), ("FCON_HOST_OPEN_FILES", 1024)]
+)
+@pytest.mark.parametrize("text", ["0", "lots"], ids=["zero", "a-word"])
+def test_a_hosts_limit_that_is_not_a_whole_number_from_1_is_a_settings_mistake(
+    tmp_path: Path, name: str, default: int, text: str
+):
+    with pytest.raises(SettingsError) as raised:
+        load_worker_settings({name: text}, tmp_path)
+
+    assert raised.value.problem == problems.host_limit_not_a_number(name, text, default)
