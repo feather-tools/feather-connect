@@ -271,6 +271,22 @@ def test_a_refused_version_shows_its_refusal(store: Store, tenant: Context, data
     )
 
 
+def test_an_answer_whose_reading_fails_unexpectedly_refuses_the_version(
+    store: Store, tenant: Context, database_url: str, monkeypatch: pytest.MonkeyPatch
+):
+    def failing(_raw: bytes, _package: str, _version: str) -> None:
+        raise ValueError("a reading the server never expected to fail")
+
+    monkeypatch.setattr("fcon_server.registry.installing.read_answer", failing)
+    version_id = a_version(store, tenant)
+    install(store, operator(tenant), InstallAsked("shop-flows", "1.3"))
+
+    assert finish_install(store, tenant, answered(store, tenant, version_id, answer=answer_of()))
+
+    assert version_state(database_url, version_id) == ("refused", False, "load: its answer could not be read")
+    assert [each.state for each in requests_of(store, tenant, version_id)] == ["done"]
+
+
 def test_a_name_the_catalog_holds_for_another_package_is_refused(store: Store, tenant: Context, database_url: str):
     with store.transaction(tenant) as tx:
         other = tx.insert(PACKAGE_VERSION, {"package": "other", "version": "1.0", "checksum": "0" * 64})

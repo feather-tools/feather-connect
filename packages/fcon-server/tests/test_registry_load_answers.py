@@ -48,6 +48,10 @@ def test_an_answer_that_is_not_json_is_refused():
     assert "not JSON" in refused(b"Traceback (most recent call last)").problem
 
 
+def test_an_answer_with_an_integer_too_long_to_read_is_refused():
+    assert "not JSON" in refused(b"[" + b"1" * 5000 + b"]").problem
+
+
 def test_an_answer_that_is_not_utf_8_is_refused():
     assert "not UTF-8" in refused(b"\xff\xfe").problem
 
