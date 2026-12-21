@@ -30,7 +30,7 @@ Given the operator has set the read side of "shop-pos" with the client details a
 When a run of the flow that reads the invoices of "shop-pos" ends
 Then the read held an access token from POS 1
 And the read was never given the client secret or the refresh token
-And the run's log shows the access token only masked
+And the run's log never shows the access token
 ```
 
 ### Requirement: The self-check warns when both sides share credentials

@@ -103,7 +103,7 @@ And the read never sent the old one
 Given the read side of "shop-pos" holds an access token with 4 minutes left, and its token address answers that it is busy
 When a run of the flow that reads the invoices of "shop-pos" ends
 Then the run read the 5 invoices with the token it held
-And the connection's page doesn't show the sign-in as failed
+And the connection "shop-pos" doesn't show the read side's sign-in as failed
 ```
 
 ### Requirement: A refresh token the system replaces is kept
@@ -115,7 +115,7 @@ The system SHALL keep a new refresh token the system gives with an access token,
 Given the read side of "shop-pos" signs in at a token address that gives a new refresh token with each access token
 When two runs of the flow that reads the invoices of "shop-pos" end, the second after the first run's token has run out
 Then the second run signed in with the refresh token the first sign-in was given
-And the connection's page still shows the refresh token as set, never its value
+And the connection "shop-pos" still shows the read side's refresh token as set, never its value
 ```
 
 ### Requirement: Tokens are kept encrypted
@@ -206,8 +206,8 @@ The system SHALL call a side's token address at most 5 times in any 10 minutes, 
 ```gherkin
 Given the token address of the read side of "shop-pos" was called 5 times from 10:00 to 10:04, each answering that it is busy, and the side holds no good token
 When a run of the flow that reads the invoices of "shop-pos" starts at 10:05
-Then the token address is not called again before 10:10
-And the read waits for a token without spending a try
+Then the token address is not called again, and the read is put off until 10:10
+And the read spends no try
 ```
 
 ### Requirement: Short-lived tokens are refused
@@ -277,7 +277,7 @@ The system SHALL drop a side's access token, and its failure or pause, when the 
 ```gherkin
 Given the read side of "shop-pos" has failed its sign-in
 When the operator replaces the read side's client secret with one POS 1 accepts, giving the reason "new client secret"
-Then the connection's page no longer shows the sign-in as failed
+Then the connection "shop-pos" no longer shows the read side's sign-in as failed
 And the next run of the flow that reads the invoices of "shop-pos" reads the 5 invoices
 ```
 
