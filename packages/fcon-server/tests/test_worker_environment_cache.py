@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from fcon_server.worker import environment_cache
 from fcon_server.worker.environment_cache import Kept, KeptOf, clean_cache, default_cache
 from fcon_server.worker.environments import BUILDING, SITE, USED
 
@@ -51,6 +52,26 @@ def test_only_folders_no_version_needs_are_removed(tmp_path: Path):
     assert removed == 2
     assert sorted(path.name for path in tmp_path.iterdir()) == [A, D]
     assert asked == [[A, B, C, D]]
+
+
+def test_an_environment_leaves_its_place_before_its_removal_starts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    cached(tmp_path, C, 1)  # installed nowhere: removed
+    seen: list[tuple[str, bool]] = []
+
+    def half_removed(path: Path, *, ignore_errors: bool = False) -> None:
+        seen.append((path.name, (tmp_path / C).exists()))  # and stops half way: a crash, a full disk
+
+    monkeypatch.setattr(environment_cache.shutil, "rmtree", half_removed)
+    kept_of, _ = answering({})
+
+    assert clean_cache(tmp_path, kept_of, NOW) == 1
+    assert [(name.startswith(BUILDING), there) for name, there in seen] == [(True, False)]
+    assert not (tmp_path / C).exists()  # a build never finds the half-removed folder under its name
+    assert [path.name for path in tmp_path.iterdir()] == [seen[0][0]]  # left building: gone after a day
+
+
+def test_an_environment_another_worker_removed_first_is_not_counted(tmp_path: Path):
+    assert environment_cache._remove(tmp_path / C, "its version is installed nowhere") is False  # pyright: ignore[reportPrivateUsage]
 
 
 def test_a_temporary_folder_left_for_a_day_is_removed(tmp_path: Path):
