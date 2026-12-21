@@ -12,17 +12,25 @@ worker got, never the secrets it got it with (oauth2-tokens, design decision 7).
 sends it as `Authorization: <scheme> <token>`, only to the side's base address's origin over
 https (plain http only with the development setting), follows a redirect only within that
 origin, and raises `TokenRejected` for a 401, which ends the task `token_rejected` (`endings`).
+
+A task whose dataset or route names a budget hands the client a calls asker (call-budgets,
+design decision 6). The client keeps the calls left in its block until they end, by its own
+steady clock less a margin; a call costing more than it has left asks the supervisor for a new
+block first. A wait or a never is raised in that call as `BudgetWait` or `BudgetNeverFits`,
+which package code cannot catch. Without an asker no call asks anything.
 """
 
 import urllib.error
 import urllib.request
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from email.message import Message
+from time import monotonic
 from typing import Any, cast
 from urllib.parse import urlsplit
 
+from fcon_sdk.boundary.frames import ProtocolError
 from fcon_sdk.changes import Fail, Retry
 from fcon_sdk.errors import FlowCodeError
 from fcon_sdk.kit.sign_in import ACCESS_TOKEN
@@ -31,6 +39,8 @@ from fcon_sdk.values import is_count
 _PASSING = frozenset({408, 425, 429})
 _REJECTED = 401  # the system turned the access token down
 TIMEOUT_S = 30.0
+BLOCK_CALLS = 50  # the calls a block asks for, the most the supervisor grants (call-budgets, design decision 5)
+CALLS_MARGIN_S = 0.5  # a block's calls are dropped this long before the supervisor said they end
 
 
 @dataclass(frozen=True)
@@ -47,6 +57,43 @@ class TokenRejected(Exception):
 
     def __init__(self) -> None:
         super().__init__("the system turned down the access token")
+
+
+class BudgetStop(BaseException):
+    """A call its task's budget cannot pay for: it waits (`BudgetWait`) or never fits (`BudgetNeverFits`).
+
+    A `BaseException`, as `frames.ProtocolError` is, so package code's own `except Exception`
+    cannot swallow it and carry on calling: the host ends the task with it (`endings`).
+    """
+
+
+class BudgetWait(BudgetStop):
+    """The budget has no calls left until `until`: the task waits for it, spending no try."""
+
+    def __init__(self, budget: str, until: datetime) -> None:
+        super().__init__(f"waiting for budget {budget} until {until.isoformat()}")
+        self.budget = budget
+        self.until = until
+
+
+class BudgetNeverFits(BudgetStop):
+    """The call, or the read's estimate, is over what the budget could ever give: the task fails for good."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class Grant:
+    """Calls the supervisor granted a task's block, and the seconds they last from when they were asked for."""
+
+    calls: int
+    for_s: float
+
+
+# Asks the supervisor for calls: (calls wanted, a read's estimate or None) -> the grant; raises `BudgetStop`.
+type CallsAsker = Callable[[int, int | None], Grant]
 
 
 @dataclass(frozen=True)
@@ -114,12 +161,49 @@ class _WithinOrigin(urllib.request.HTTPRedirectHandler):
 
 
 class WebClient:
-    """The client one task's connector calls web APIs through; it counts each call's cost and signs in when it can."""
+    """The client one task's connector calls web APIs through; it counts each call's cost and signs in when it can.
 
-    def __init__(self, sign_in: SignIn | None = None) -> None:
+    `asker`, given only for a task with a budget, is how it asks the supervisor for calls.
+    """
+
+    def __init__(self, sign_in: SignIn | None = None, asker: CallsAsker | None = None) -> None:
         self._calls = 0
         self._sign_in = sign_in
         self._signed_opener = None if sign_in is None else urllib.request.build_opener(_WithinOrigin(sign_in.origin))
+        self._asker = asker
+        self._calls_left = 0
+        self._calls_end_at = 0.0  # on the steady clock
+
+    def estimate(self, calls: int) -> None:
+        """Tells the supervisor a read's estimated calls before its first call, keeping any calls it grants.
+
+        Does nothing for a task without a budget. Raises `BudgetWait` or `BudgetNeverFits` as a call does.
+        """
+        if self._asker is not None:
+            self._take_block(self._asker, 0, calls, least=0)
+
+    def _pay(self, cost: int) -> None:
+        """Takes `cost` from the block's calls left, asking for a new block when too few are left or they ended.
+
+        A new block replaces what was left: the supervisor gives back what a block did not spend.
+        """
+        asker = self._asker
+        if asker is None or cost == 0:
+            return
+        if monotonic() >= self._calls_end_at:
+            self._calls_left = 0
+        if cost > self._calls_left:
+            self._take_block(asker, max(cost, BLOCK_CALLS), None, least=cost)
+        self._calls_left -= cost
+
+    def _take_block(self, asker: CallsAsker, want: int, estimate: int | None, least: int) -> None:
+        """Asks the supervisor for `want` calls and keeps the grant; raises `ProtocolError` for fewer than `least`."""
+        asked_at = monotonic()
+        grant = asker(want, estimate)
+        if grant.calls < least:
+            raise ProtocolError(f"the supervisor granted {grant.calls} calls to a call costing {least}")
+        self._calls_left = grant.calls
+        self._calls_end_at = asked_at + grant.for_s - CALLS_MARGIN_S
 
     def take_calls(self) -> int:
         """The cost of the calls made since the last time this was asked, counted from 0 again."""
@@ -139,7 +223,8 @@ class WebClient:
         """Calls `url` and gives the answer; `cost` is what the call counts against the budget (R13.2).
 
         Raises `Retry` for a timeout, a refused connection, 408, 425, 429 and 5xx, and
-        `ValueError` for an address that is not http or https, or a cost below 0.
+        `ValueError` for an address that is not http or https, or a cost below 0; for a task with
+        a budget, `BudgetWait` or `BudgetNeverFits` before a call the budget cannot pay for.
         """
         call = self._counted(method, url, headers, body, cost)
         return self._sent(urllib.request.urlopen, call, timeout_s)
@@ -182,11 +267,16 @@ class WebClient:
     def _counted(
         self, method: str, url: str, headers: Mapping[str, str] | None, body: bytes | None, cost: int
     ) -> urllib.request.Request:
-        """The call to make, its cost counted; raises `ValueError` for an address not http or https, or a cost below 0."""
+        """The call to make, paid from the block and its cost counted.
+
+        Raises `ValueError` for an address not http or https, or a cost below 0, and `BudgetStop`
+        for a call the budget cannot pay for, which is neither made nor counted.
+        """
         if urlsplit(url).scheme not in ("http", "https"):
             raise ValueError(f"the shared web client calls only http and https addresses, not {url.split(':')[0]}")
         if not is_count(cost, 0):
             raise ValueError(f"a call's cost is a whole number of 0 or more, not {cost!r}")
+        self._pay(cost)
         self._calls += cost
         return urllib.request.Request(url, data=body, headers=dict(headers or {}), method=method)  # noqa: S310  # http and https only, checked above
 

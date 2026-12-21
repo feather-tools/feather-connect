@@ -11,12 +11,14 @@ import threading
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import cast
 
 import pytest
 
 from fcon_sdk.boundary.context import Wire, ask_calls
 from fcon_sdk.boundary.frames import ProtocolError, read_frame, write_frame
 from fcon_sdk.boundary.web import BudgetNeverFits, BudgetStop, BudgetWait, Grant, WebClient
+from fcon_sdk.values import JsonValue
 
 MIDNIGHT = datetime(2026, 12, 22, tzinfo=UTC)
 
@@ -25,8 +27,7 @@ class _Ok(BaseHTTPRequestHandler):
     """Answers every call 200, and counts them."""
 
     def do_GET(self) -> None:  # noqa: V105  # http.server calls it
-        server: _Api = self.server  # pyright: ignore[reportAssignmentType]  # the server this handler serves
-        server.answered += 1
+        cast(_Api, self.server).answered += 1
         self.send_response(200)
         self.end_headers()
 
@@ -40,14 +41,19 @@ class _Api(ThreadingHTTPServer):
     answered: int = 0
 
 
-@pytest.fixture
-def api() -> Iterator[_Api]:
+@pytest.fixture(scope="module")
+def api_server() -> Iterator[_Api]:
     server = _Api(("127.0.0.1", 0), _Ok)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    threading.Thread(target=server.serve_forever, daemon=True).start()
     yield server
     server.shutdown()
     server.server_close()
+
+
+@pytest.fixture
+def api(api_server: _Api) -> _Api:
+    api_server.answered = 0
+    return api_server
 
 
 def url(api: _Api) -> str:
@@ -213,7 +219,7 @@ def wire_answering(*answers: dict[str, object]) -> tuple[Wire, io.BytesIO]:
     return Wire(incoming, outgoing), outgoing
 
 
-def sent(outgoing: io.BytesIO) -> list[dict[str, object]]:
+def sent(outgoing: io.BytesIO) -> list[dict[str, JsonValue]]:
     outgoing.seek(0)
     return [frame.header for frame in iter(lambda: read_frame(outgoing), None)]
 
