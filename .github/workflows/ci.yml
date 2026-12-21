@@ -111,7 +111,6 @@ jobs:
     name: Acceptance
     # The suite takes about 38 minutes and grows with every change; 60 leaves room
     # until it is split into parallel jobs.
-    # until it is split into parallel jobs.
     timeout-minutes: 60
     services:
       postgres:
