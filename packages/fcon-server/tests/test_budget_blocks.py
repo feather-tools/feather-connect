@@ -7,6 +7,7 @@ they are still current. The windows are the database's clock's, so a test that n
 window moves its row's start back by hand. Each test has a tenant of its own.
 """
 
+import logging
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -310,3 +311,33 @@ def test_a_read_estimated_within_the_limits_fits(store: Store, tenant: Context, 
 
 def test_a_read_through_a_budget_without_limits_fits(store: Store, tenant: Context):
     assert estimate_fits(store, tenant.tenant_id, "shop-api", "normal", estimate=1_000_000) is None
+
+
+# -- logs -------------------------------------------------------------------------
+
+
+def test_a_call_that_never_fits_is_logged(
+    store: Store, tenant: Context, limit: Limit, caplog: pytest.LogCaptureFixture
+):
+    limit(per_second=10)
+
+    with caplog.at_level(logging.WARNING, logger="fcon.budgets"):
+        take(store, tenant.tenant_id, "shop-api", "high", want=20, cost=20)
+
+    assert (
+        f"tenant {tenant.tenant_id}: budget shop-api: a call never fits:"
+        " one call counts as 20 and shop-api allows 10 a second"
+    ) in caplog.text
+
+
+def test_a_read_that_never_fits_is_logged(
+    store: Store, tenant: Context, limit: Limit, caplog: pytest.LogCaptureFixture
+):
+    limit(per_day=100)
+
+    with caplog.at_level(logging.WARNING, logger="fcon.budgets"):
+        estimate_fits(store, tenant.tenant_id, "shop-api", "high", 500)
+
+    assert (
+        f"tenant {tenant.tenant_id}: budget shop-api: a read never fits: the read needs 500 calls and shop-api allows 100 a day"
+    ) in caplog.text

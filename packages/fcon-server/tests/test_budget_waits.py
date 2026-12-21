@@ -7,6 +7,7 @@ and an operator's cancel, clear the budget the task waited for. Every test start
 tenant's task queued.
 """
 
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -262,3 +263,32 @@ def test_the_engines_wake_of_a_task_clears_the_budget_waited_for(store: Store, t
         wake_task(tx, task_id)
 
     assert read(store, tenant, task_id).waits_for_budget is None
+
+
+# -- logs -------------------------------------------------------------------------
+
+
+def test_a_park_is_logged_with_its_budget_full_window_and_end(
+    store: Store, tenant: Context, flow_id: UUID, caplog: pytest.LogCaptureFixture
+):
+    claimed = claimed_task(store, tenant, flow_id)
+
+    with caplog.at_level(logging.INFO, logger="fcon.budgets"), store.transaction(tenant) as tx:
+        park(tx, claimed, "shop-api", LATER, window="day")
+
+    assert (
+        f"tenant {tenant.tenant_id}: deliver task {claimed.id}: waiting for budget shop-api,"
+        f" its day window full, until 2099-01-01 00:00:00 UTC"
+    ) in caplog.text
+
+
+def test_a_wake_is_logged_with_how_many_it_woke(
+    store: Store, tenant: Context, flow_id: UUID, caplog: pytest.LogCaptureFixture
+):
+    for _ in range(2):
+        parked(store, tenant, flow_id)
+
+    with caplog.at_level(logging.INFO, logger="fcon.budgets"), store.transaction(tenant) as tx:
+        wake(tx, "shop-api")
+
+    assert f"tenant {tenant.tenant_id}: budget shop-api: 2 waiting tasks woken" in caplog.text
