@@ -10,8 +10,10 @@ failed, and exits with 1 when it failed; `fcon connectors check` runs the same. 
 package's connection is tested by its self-check: `test` then prints its lines under the first
 line, a side's, a stream's and an operation's indented ("  read side: ok, signed in"), a
 warning not ("warning: ..."), and `show` prints the last test's lines under its own. A side's
-setting or secret is named `<side>.<name>` (`read.api-key`). Every refusal is a problem through
-the error helper.
+setting or secret is named `<side>.<name>` (`read.api-key`). For a connection that signs in with
+OAuth2, `show` prints one line per set side, "Sign-in (read side): signed in until <time>", in the
+words of the connection's page (issue 88, UI checklist). Every refusal is a problem through the
+error helper.
 """
 
 import getpass
@@ -33,6 +35,7 @@ from fcon_server.connections.changing import Target, clear_setting, set_secret, 
 from fcon_server.connections.refusals import ConnectionRefusedError
 from fcon_server.connections.sealing import EncryptionKey
 from fcon_server.connections.self_check import line_text
+from fcon_server.connections.sign_in_shown import sign_in_words
 from fcon_server.connections.testing import run_connection_test
 from fcon_server.connections.viewing import (
     LastTest,
@@ -147,12 +150,14 @@ def _secret_row(secret: ShownSecret) -> tuple[str, str, str, str]:
 
 
 def show(settings: DatabaseSettings, name: str, out: TextIO) -> None:
-    """Print on `out` the connection `name`, its last test, and each setting and secret with its source and version."""
+    """Print on `out` the connection `name`, its last test, each side's sign-in, and each value with its source and version."""
     with _refusals():
         shown = show_connection(open_store(settings), cli_caller(), name)
     print(_title(shown), file=out)
     print(f"last test: {_last_test(shown.last_test)}", file=out)
     _print_lines(() if shown.last_test is None else shown.last_test.lines, out)
+    for sign_in in shown.sign_ins:
+        print(f"Sign-in ({sign_in.side} side): {sign_in_words(sign_in, _at)}", file=out)
     rows = [*map(_setting_row, shown.settings), *map(_secret_row, shown.secrets)]
     print_table([SHOW_HEADINGS, *rows], out)
 

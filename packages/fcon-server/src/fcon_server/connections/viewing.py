@@ -3,7 +3,9 @@
 A setting's value in force is the operator's, else the code's (`default` in the schema), else
 not set; each comes with its row's version, 0 when it has none, which a change may name. A
 secret shows only as set or not, with who set it and when: no read path here touches its sealed
-bytes. The last test comes with its self-check's lines, when it was one. A connection the code no longer names is still shown while it has stored values, flagged.
+bytes. The last test comes with its self-check's lines, when it was one. A connection that signs
+in with OAuth2 shows, for each side set (a setting or a secret of it given), where its sign-in
+stands (`sign_in_shown`; issue 88, point 5). A connection the code no longer names is still shown while it has stored values, flagged.
 For `fcon connections list|show` now, and the pages (#87) later; seeing needs `SEE_CONNECTIONS`.
 """
 
@@ -13,9 +15,11 @@ from datetime import datetime
 from enum import StrEnum
 
 from fcon_sdk.boundary.self_check import CheckLine
-from fcon_server.connections.named import NamedConnection, Schema, as_text, named_connections
+from fcon_sdk.kit.sign_in import SIGN_IN_MARK
+from fcon_server.connections.named import SIDES, NamedConnection, Schema, as_text, named_connections
 from fcon_server.connections.refusals import NoSuchConnectionError
 from fcon_server.connections.self_check import from_json
+from fcon_server.connections.sign_in_shown import ShownSignIn, side_sign_ins
 from fcon_server.connections.test_requests import is_testing
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Action, Caller, require
@@ -81,6 +85,7 @@ class ShownConnection:
     secrets: tuple[ShownSecret, ...]
     last_test: LastTest | None
     is_testing: bool = False
+    sign_ins: tuple[ShownSignIn, ...] = ()
 
     @property
     def settings_set(self) -> int:
@@ -140,6 +145,11 @@ class _Stored:
     def has_values(self) -> bool:
         """Whether it holds any value: a setting not cleared, or a secret."""
         return bool(self.secrets) or any(row.value is not None for row in self.settings.values())
+
+    def sides_set(self) -> list[str]:
+        """The sides of a package's connection given a value: a setting not cleared, or a secret, named `<side>.<name>`."""
+        names = [*self.secrets, *(name for name, row in self.settings.items() if row.value is not None)]
+        return [side for side in SIDES if any(name.startswith(f"{side}.") for name in names)]
 
 
 # Each query reads one connection's rows, or, given None, every connection's.
@@ -220,8 +230,13 @@ def list_connections(store: Store, caller: Caller) -> list[ShownConnection]:
     return [_shown(name, named.get(name), stored.get(name, _Stored())) for name in sorted(names)]
 
 
+def _signs_in(named: NamedConnection) -> bool:
+    """Whether a connector using the connection signs in with OAuth2: its schema marks the sign-in's settings."""
+    return any(schema.get(SIGN_IN_MARK) is True for schema in named.settings.values())
+
+
 def show_connection(store: Store, caller: Caller, name: str) -> ShownConnection:
-    """The connection `name`, each value in force with its source and version, and whether a test of it is open.
+    """The connection `name`, each value in force with its source and version, whether a test of it is open, its sign-ins.
 
     Raises `NoSuchConnectionError` when the code does not name it and it holds no values.
     """
@@ -230,6 +245,8 @@ def show_connection(store: Store, caller: Caller, name: str) -> ShownConnection:
         named = named_connections(tx).get(name)
         stored = _stored(tx, name).get(name, _Stored())
         testing = is_testing(tx, name)
+        signs_in = named is not None and _signs_in(named)
+        sign_ins = side_sign_ins(tx, name, stored.sides_set()) if signs_in else ()
     if named is None and not stored.has_values:
         raise NoSuchConnectionError(name)
-    return replace(_shown(name, named, stored), is_testing=testing)
+    return replace(_shown(name, named, stored), is_testing=testing, sign_ins=sign_ins)
