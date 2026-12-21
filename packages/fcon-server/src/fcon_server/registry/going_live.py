@@ -6,8 +6,10 @@ the switch ends; the catalog's entries move to the target (`fcon_server.catalog.
 unstarted tasks of each flow it no longer has are cancelled (`fcon_server.engine.operators`), and
 it is marked as having served. A worker that lost the race finds the row changed and carries on.
 `count_failed_start` counts a start that failed, from any worker, with its error; the tenth marks
-the switch failed, and the version before it stays on. Both write as the worker (`system:worker`),
-audited; neither is a person's edit, so neither is refused for a reason.
+the switch failed, and the version before it stays on. A target the catalog refuses as its entries
+move (a webhook secret another package's dataset in the code names, `SharedWebhookSecretError`)
+fails the switch at once, with why, since another try would be refused the same. Both write as the
+worker (`system:worker`), audited; neither is a person's edit, so neither is refused for a reason.
 """
 
 import logging
@@ -15,7 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
-from fcon_server.catalog.recording import move_entries
+from fcon_server.catalog.recording import SharedWebhookSecretError, move_entries
 from fcon_server.engine.operators import cancel_task
 from fcon_server.store.context import Context
 from fcon_server.store.errors import ChangedBySomeoneElseError
@@ -105,7 +107,8 @@ def take_live(store: Store, context: Context, package_id: UUID, version_id: UUID
 
     Run in the package's tenant (`context`) by a worker whose host of the version has started.
     False when the switch was taken live, cancelled or replaced meanwhile, by a person or another
-    worker: nothing is written then.
+    worker: nothing is written then. False too when the catalog refuses the target: the switch is
+    then marked failed, with why, and the version before it stays on.
     """
     try:
         with store.transaction(context) as tx:
@@ -115,22 +118,29 @@ def take_live(store: Store, context: Context, package_id: UUID, version_id: UUID
             target = _went_live(tx, state, version_id)
     except ChangedBySomeoneElseError:
         return False
+    except SharedWebhookSecretError as err:
+        error = f"the switch could not be taken live: {err}"
+        _count(store, context, package_id, version_id, error, fails=True)
+        log.warning("tenant %s: %s", context.tenant_id, error)
+        return False
     log.info("tenant %s: %s %s is switched on", context.tenant_id, target.package, target.version)
     return True
 
 
-def _counted(tx: Transaction, state: _State, error: str) -> int:
-    """Counts one failed start on the state row at its version read, failing the switch at the tenth; the count."""
+def _counted(tx: Transaction, state: _State, error: str, *, fails: bool) -> int:
+    """Counts one failed start on the state row at its version read, failing the switch at the tenth, or now if `fails`; the count."""
     count = state.failed_starts + 1
     values: dict[str, object] = {"failed_starts": count, "last_error": error[:LONGEST_ERROR]}
-    if count >= MOST_FAILED_STARTS:
+    if fails or count >= MOST_FAILED_STARTS:
         values["state"] = "failed"
     tx.update(PACKAGE_STATE, {"id": state.id}, values, state.row_version)
     return count
 
 
-def count_failed_start(store: Store, context: Context, package_id: UUID, version_id: UUID, error: str) -> int | None:
-    """Counts a failed start of the switch to `version_id`, with its error; the count, or None when it is no longer switching.
+def _count(  # noqa: PLR0913  # the store, the tenant, the switch's package and target, its error, and whether it ends it
+    store: Store, context: Context, package_id: UUID, version_id: UUID, error: str, *, fails: bool
+) -> int | None:
+    """Counts a failed start of the switch to `version_id`, failing it now if `fails`; the count, or None when it is no longer switching.
 
     A count that lost a race with another worker's write is read and tried again, up to `_TRIES` times.
     """
@@ -138,7 +148,15 @@ def count_failed_start(store: Store, context: Context, package_id: UUID, version
         try:
             with store.transaction(context) as tx:
                 state = _switching_to(tx, package_id, version_id)
-                return None if state is None else _counted(tx, state, error)
+                return None if state is None else _counted(tx, state, error, fails=fails)
         except ChangedBySomeoneElseError:
             continue
     return None
+
+
+def count_failed_start(store: Store, context: Context, package_id: UUID, version_id: UUID, error: str) -> int | None:
+    """Counts a failed start of the switch to `version_id`, with its error; the count, or None when it is no longer switching.
+
+    A count that lost a race with another worker's write is read and tried again, up to `_TRIES` times.
+    """
+    return _count(store, context, package_id, version_id, error, fails=False)

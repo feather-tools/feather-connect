@@ -2,9 +2,10 @@
 
 In two steps, each in the caller's transaction, serialised per tenant and package by an advisory
 lock, so two packages record in parallel and a package version is either all in the catalog or
-not at all. A version declaring a webhook secret also takes the tenant's webhook lock, and is
-refused when another package's dataset in the code names the same connection's secret (webhooks
-review):
+not at all. Keeping a version declaring a webhook secret, and moving any package's entries, also
+take the tenant's webhook lock; each is refused when a dataset of the version names a
+connection's secret that another package's dataset in the code names (webhooks review). Two
+versions kept while neither was in the code pass the first check; the second to move is refused:
 
 1. `keep_definitions`: the package version goes in once (`insert_if_absent`); kept already with
    the same checksum, nothing is written; with another, it is refused. Each definition is tied to
@@ -208,6 +209,51 @@ def _refuse_shared_webhooks(tx: Transaction, definitions: PackageDefinitions) ->
             raise SharedWebhookSecretError(name, secret, connection, holder.name, holder.package)
 
 
+@dataclass(frozen=True)
+class _KeptHolder:
+    """A dataset kept for a version, its connection and webhook secret, and another package's dataset in the code naming them."""
+
+    name: str
+    secret: str
+    connection: str
+    other: str
+    other_package: str
+
+
+# A dataset kept for the version whose webhook secret another package's dataset in the code names
+# on the same connection: `_WEBHOOK_HOLDER` for the definitions `_KEPT` reads.
+_KEPT_WEBHOOK_HOLDER = """
+    SELECT mine.name, mine.definition -> 'change' ->> 'secret' AS secret,
+        mine.definition -> 'source' ->> 'connection' AS connection, e.name AS other, e.package AS other_package
+    FROM fcon.catalog_definition mine
+    JOIN fcon.catalog_entry own ON own.tenant_id = mine.tenant_id AND own.id = mine.entry_id
+    JOIN fcon.catalog_entry e ON e.tenant_id = mine.tenant_id
+    JOIN fcon.catalog_definition d
+        ON d.tenant_id = e.tenant_id AND d.package_version_id = e.package_version_id AND d.entry_id = e.id
+    WHERE mine.tenant_id = %(tenant_id)s AND own.tenant_id = %(tenant_id)s AND e.tenant_id = %(tenant_id)s
+        AND d.tenant_id = %(tenant_id)s AND mine.package_version_id = %(version_id)s AND own.kind = 'dataset'
+        AND jsonb_typeof(mine.definition -> 'source' -> 'connection') = 'string'
+        AND jsonb_typeof(mine.definition -> 'change' -> 'secret') = 'string'
+        AND e.kind = 'dataset' AND e.is_in_code AND e.package <> %(package)s
+        AND d.definition -> 'source' ->> 'connection' = mine.definition -> 'source' ->> 'connection'
+        AND d.definition -> 'change' ->> 'secret' = mine.definition -> 'change' ->> 'secret'
+    ORDER BY mine.name, e.name LIMIT 1
+"""
+
+
+def _refuse_kept_webhooks(tx: Transaction, package: str, version_id: UUID) -> None:
+    """Refuses moving `package`'s entries to its kept version when one of its datasets' webhook secrets is another package's in the code.
+
+    Two versions kept while neither was in the code both passed `_refuse_shared_webhooks`; the
+    one whose entries move second is refused here. Raises `SharedWebhookSecretError`. Holds the
+    tenant's webhook lock till the transaction ends.
+    """
+    tx.execute(_WEBHOOK_LOCK, {"lock_class": WEBHOOK_LOCK_CLASS})
+    found = tx.fetch_one(_KeptHolder, _KEPT_WEBHOOK_HOLDER, {"package": package, "version_id": version_id})
+    if found is not None:
+        raise SharedWebhookSecretError(found.name, found.secret, found.connection, found.other, found.other_package)
+
+
 _CHECKSUM = """
     SELECT checksum FROM fcon.package_version
     WHERE tenant_id = %(tenant_id)s AND package = %(package)s AND version = %(version)s
@@ -362,9 +408,12 @@ def move_entries(tx: Transaction, package: str, version_id: UUID) -> Moved:
     An entry the version declares takes its name (a rename) and version, and is in the code; every
     other entry of the package leaves the code, its operator's values flagged. A route new to its
     dataset starts from the dataset's current state (ADR 0034). For a switch taking effect
-    (package-switch, design decision 4), and `record`.
+    (package-switch, design decision 4), and `record`. Raises `SharedWebhookSecretError` when a
+    dataset of the version names a webhook secret another package's dataset in the code names,
+    after which the caller's transaction must not commit.
     """
     tx.execute(_LOCK, {"package": package})
+    _refuse_kept_webhooks(tx, package, version_id)
     entries = {entry.id: entry for entry in tx.fetch_all(_Entry, _ENTRIES, {"package": package})}
     renamed: list[Renamed] = []
     new_routes: list[UUID] = []
