@@ -9,6 +9,7 @@ a publish leaves them (`install_kit`).
 
 import json
 from dataclasses import replace
+from typing import Any
 from uuid import UUID
 
 import psycopg
@@ -304,6 +305,34 @@ def test_a_name_the_catalog_holds_for_another_package_is_refused(store: Store, t
             "SELECT refused_problem FROM fcon.install_request WHERE version_id = %s AND state = 'done'", [version_id]
         ).fetchall()
     assert found == [("the name shop-flows.orders-sync belongs to another package",)]
+
+
+def pushed_by_webhook(package: str, version: str) -> bytes:
+    """A load check's answer: one dataset of `package`, pushed by a webhook signed with shop-orders' shop_webhook."""
+    dataset: dict[str, Any] = {
+        "name": f"{package}.orders",
+        "key": ["order_id"],
+        "source": {"class": "shop.Orders", "described": {}, "settings_schema": None, "connection": "shop-orders"},
+        "change": {"kind": "events", "secret": "shop_webhook", "signature": "hmac-sha256"},
+    }
+    return json.dumps({"package": package, "version": version, "flows": [], "datasets": [dataset]}).encode()
+
+
+def test_a_webhook_secret_another_packages_dataset_in_the_code_has_is_refused(
+    store: Store, tenant: Context, database_url: str
+):
+    record_definitions_of(store, tenant, pushed_by_webhook("refund-flows", "1.0"))
+    version_id = a_version(store, tenant)
+    install(store, operator(tenant), InstallAsked("shop-flows", "1.3"))
+
+    assert finish_install(
+        store, tenant, answered(store, tenant, version_id, answer=pushed_by_webhook("shop-flows", "1.3"))
+    )
+
+    state, installed_at, because = version_state(database_url, version_id)
+    assert (state, installed_at) == ("refused", False)
+    assert str(because).startswith("load: the catalog can't record it: shop-flows.orders's webhook secret shop_webhook")
+    assert kept_versions(database_url, tenant) == ["1.0"]
 
 
 # Waiting for it.
