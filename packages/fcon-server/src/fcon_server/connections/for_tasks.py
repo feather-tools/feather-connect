@@ -12,7 +12,11 @@ prefix taken off, so the host resolves them as any connector's: a read never hol
 side's credentials (connector-packages, design decision 4). A secret that any recorded
 definition of a dataset on the connection named as its webhook's, retired or renamed since, is never
 opened for a host, even when a connector's schema names
-it too: it is left out with a warning (webhooks decision 3). Never logs a value.
+it too: it is left out with a warning (webhooks decision 3). The fields a connection's OAuth2
+sign-in names, but its base address, are the worker's alone and left out too (`worker_only`); the
+worker hands the host the side's access token instead (oauth2-tokens, design decision 6). A secret
+saved as a sign-in's (kept with its addresses' fingerprint) is never opened for a host either,
+whatever the version's declaration now says, so a later version cannot take it (A1). Never logs a value.
 """
 
 import logging
@@ -23,6 +27,7 @@ from typing import Any, cast
 from fcon_sdk.boundary.secrets import secrets_for_task
 from fcon_server.connections.named import side_name
 from fcon_server.connections.sealing import CannotOpenError, EncryptionKey, Place
+from fcon_server.connections.tokens import HandedToken
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store
 
@@ -31,10 +36,16 @@ log = logging.getLogger("fcon.worker")
 
 @dataclass(frozen=True)
 class TaskValues:
-    """What a task's host is handed: `settings` as the request's `settings` (`{"environment": {...}}`), and `secrets`."""
+    """What a task's host is handed: `settings` as the request's `settings` (`{"environment": {...}}`), and `secrets`.
+
+    `sign_in`, for a connection that signs in, is the request's: the scheme and the base origin;
+    `handed` the token handed, which the worker marks stale when the system turns it down.
+    """
 
     settings: dict[str, dict[str, str]]
     secrets: dict[str, str] = field(repr=False)  # never printed, as the requests' secrets
+    sign_in: dict[str, object] | None = None
+    handed: HandedToken | None = None
 
 
 @dataclass(frozen=True)
@@ -47,11 +58,12 @@ class _Value:
 
 @dataclass(frozen=True)
 class _Sealed:
-    """One secret's sealed bytes and the key id they were sealed under."""
+    """One secret's sealed bytes, the key id they were sealed under, and whether it was saved as a sign-in's."""
 
     secret: str
     sealed: bytes
     key_id: str
+    is_sign_in: bool
 
 
 _VALUES = """
@@ -60,7 +72,7 @@ _VALUES = """
 """
 
 _SEALED = """
-    SELECT secret, sealed, key_id FROM fcon.connection_secret
+    SELECT secret, sealed, key_id, addresses_fingerprint IS NOT NULL AS is_sign_in FROM fcon.connection_secret
     WHERE tenant_id = %(tenant_id)s AND connection = %(connection)s
 """
 
@@ -90,6 +102,18 @@ def _not_webhooks(connection: str, named: dict[str, str], webhooks: set[str]) ->
     return {name: secret for name, secret in named.items() if name not in webhooks}
 
 
+def _not_sign_ins(connection: str, sealed: list[_Sealed]) -> list[_Sealed]:
+    """The sealed secrets less any saved as a sign-in's, each left out with a warning: a sign-in's never goes to a host."""
+    for row in sealed:
+        if row.is_sign_in:
+            log.warning(
+                "the secret %s of %s is left out: it is a sign-in's secret, which never goes to a host",
+                row.secret,
+                connection,
+            )
+    return [row for row in sealed if not row.is_sign_in]
+
+
 def _opened(context: Context, connection: str, sealed: list[_Sealed], key: EncryptionKey | None) -> dict[str, str]:
     """The secrets that open with `key`, by name; each that does not is left out with a warning."""
     opened: dict[str, str] = {}
@@ -107,19 +131,22 @@ def _opened(context: Context, connection: str, sealed: list[_Sealed], key: Encry
     return opened
 
 
-def task_values(  # noqa: PLR0913  # the store and context, the connection, its connector's schema and side, the key
+def task_values(  # noqa: PLR0913  # the store and context, the connection, its connector's schema and side, the key, the worker's fields
     store: Store,
     context: Context,
     connection: str,
     settings_schema: Mapping[str, Any] | None,
     key: EncryptionKey | None,
     side: str | None = None,
+    worker_only: frozenset[str] = frozenset(),
 ) -> TaskValues:
     """The values of `connection` a task whose connector has `settings_schema` gets, in the context's tenant.
 
-    With a `side`, only that side's values, each under its name in the connector's schema.
+    With a `side`, only that side's values, each under its name in the connector's schema. The
+    schema's fields named in `worker_only` are left out.
     """
-    properties = cast(Mapping[str, Mapping[str, Any]], (settings_schema or {}).get("properties", {}))
+    every = cast(Mapping[str, Mapping[str, Any]], (settings_schema or {}).get("properties", {}))
+    properties = {name: schema for name, schema in every.items() if name not in worker_only}
     plain = {side_name(side, name): name for name, schema in properties.items() if "x-fcon-secret" not in schema}
     secrets = [str(schema["x-fcon-secret"]) for schema in properties.values() if "x-fcon-secret" in schema]
     named = {side_name(side, secret): secret for secret in secrets}
@@ -130,6 +157,8 @@ def task_values(  # noqa: PLR0913  # the store and context, the connection, its 
     named = _not_webhooks(connection, named, webhooks)
     environment = {plain[row.setting]: row.value for row in values if row.setting in plain}
     # Only the schema's secrets are opened, so no other connector's secret is warned about.
-    opened = _opened(context, connection, [row for row in sealed if row.secret in named], key)
+    opened = _opened(
+        context, connection, _not_sign_ins(connection, [row for row in sealed if row.secret in named]), key
+    )
     by_schema = {named[secret]: value for secret, value in opened.items()}
-    return TaskValues({"environment": environment}, secrets_for_task(settings_schema, by_schema))
+    return TaskValues({"environment": environment}, secrets_for_task({"properties": properties}, by_schema))

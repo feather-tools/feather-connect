@@ -41,7 +41,7 @@ flowchart LR
 | `fcon db upgrade` | Applies the database's waiting upgrades, under a lock, before the server starts | Postgres |
 | Postgres 18 | Every table in the schema `fcon`, each keyed by tenant | — |
 | Caddy | In production only: https with automatic certificates, in front of the server | `fcon server` |
-| `fcon worker` | Runs flows: plans and seals runs, reads from sources, delivers to destinations | Postgres, sources, destinations |
+| `fcon worker` | Runs flows: plans and seals runs, reads from sources, delivers to destinations; signs in to systems that use OAuth2 and shares their tokens (ADR 0044) | Postgres, sources, destinations, those systems' token addresses |
 
 One container image, `fcon`, runs every role; the command decides which (`docs/deploy.md`).
 

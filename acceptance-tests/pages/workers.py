@@ -884,6 +884,10 @@ class Workers:
             time.sleep(POLL_S)
         return self.run_state(run_id)
 
+    def run_ended(self, run_id):
+        """The run's state once it ended, succeeded or not, or once RUN_ENDS_WITHIN_S or the worker ran out."""
+        return self._run_ended(run_id)
+
     def run_succeeded(self, run_id):
         """Why the run did not end succeeded within RUN_ENDS_WITHIN_S, if it did not."""
         state = self._run_ended(run_id)

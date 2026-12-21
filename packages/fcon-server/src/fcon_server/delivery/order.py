@@ -130,6 +130,19 @@ _LEASE = """
 """
 
 
+def is_being_delivered(tx: Transaction, delivery: Delivery) -> bool:
+    """Whether another attempt of the held delivery holds a live lease; running attempts whose lease ran out end crashed.
+
+    For a sender that ends a delivery without starting it (`recording.fail_unstarted`), as `start` would see it.
+    """
+    running = tx.fetch_all(_Attempt, _RUNNING, {"delivery_id": delivery.id})
+    if any(attempt.is_live for attempt in running):
+        return True
+    for attempt in running:
+        tx.update(DELIVERY_ATTEMPT, {"id": attempt.id}, {"state": "crashed", "ended_at": tx.now()}, attempt.row_version)
+    return False
+
+
 def start(
     tx: Transaction, delivery_id: UUID, lease: timedelta = LEASE
 ) -> Started | WaitingBehind | Paused | BeingDelivered:

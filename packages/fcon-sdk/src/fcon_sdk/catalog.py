@@ -11,7 +11,9 @@ a flow's `schedule` and a cursor's overlap as the dataset's `look-back`. A conne
 `connection` is written only when it names one, so the definitions (and their checksum) of code
 that names none are unchanged (connection-secrets decision 1). A connector bound from a connector
 package's stream or operation (`fcon_sdk.kit`) also has its `binding` (package, version, stream or
-operation, whether the flow's own and what it builds on) and the connection's `side` it uses; the
+operation, whether the flow's own and what it builds on) and the connection's `side` it uses, and,
+when the package's connection signs in with OAuth2, its `sign_in` as names, its settings schema
+marking each sign-in field `x-fcon-sign-in` (oauth2-tokens, design decision 1); the
 top-level `connector_packages` lists each package bound, with its version, capabilities, streams
 and operations. Both are written only when the code binds a package, so the definitions (and their
 checksum) of code that binds none are unchanged (ADR 0041). No secret's value is ever written. Each dataset transform has a fingerprint of its code, a hash of
@@ -82,17 +84,31 @@ def _binding(connector: Source | Destination) -> Item:
     return {"binding": made_from | {"own": binding.own, "based_on": binding.based_on}, "side": binding.side}
 
 
-def _connector(connector: Source | Destination) -> Item:
-    """A source or destination as the catalog keeps it: its class, what it describes itself by, its settings, its connection, its binding."""
+def _sign_in(connector: Source | Destination) -> Item:
+    """The connector's package's `sign_in`, as names; empty when it was bound from no package, or one that signs in no way."""
+    sign_in = None if connector.binding is None else connector.binding.package.sign_in
+    return {} if sign_in is None else {"sign_in": sign_in.as_json()}
+
+
+def _settings_schema(connector: Source | Destination) -> Item | None:
+    """The connector's settings' JSON Schema: a package's connection's with its sign-in fields marked; None without settings."""
+    if connector.binding is not None:
+        return connector.binding.package.connection_schema()
     settings = connector.settings
+    return None if settings is None else settings.schema()
+
+
+def _connector(connector: Source | Destination) -> Item:
+    """A source or destination as the catalog keeps it: its class, what it describes itself by, its settings, its connection, its binding, its sign-in."""
     return (
         {
             "class": _qualified(type(connector)),
             "described": connector.describe(),
-            "settings_schema": None if settings is None else settings.schema(),
+            "settings_schema": _settings_schema(connector),
         }
         | _connection(connector)
         | _binding(connector)
+        | _sign_in(connector)
     )
 
 

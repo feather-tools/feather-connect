@@ -27,6 +27,7 @@ LOG_FORMATS = ("text", "json")  # unset: text on a terminal, json elsewhere
 DEFAULT_POOL_SIZE = 5
 PREPARE = {"on": True, "off": False}  # off: for a connection pooler in front of Postgres
 PROTECTED = {"on": True, "off": False}  # on: every change needs a reason (settings design 8, server-commands 5)
+SIGN_IN_ALLOW_HTTP = {"true": True, "false": False}  # true: sign in at plain http token addresses, for simulators (#88)
 SHORTEST_SECRET_KEY = 32  # characters
 DEFAULT_ENVIRONMENT = "development"
 
@@ -287,15 +288,37 @@ def _read_time_limit(variables: Mapping[str, str]) -> float:
     return float(text)
 
 
+def sign_in_allow_http(variables: Mapping[str, str]) -> bool:
+    """Whether OAuth2 sign-ins may call a plain http token address: FCON_SIGN_IN_ALLOW_HTTP true, or false (the default).
+
+    Read by the worker and by a local run. Raises SettingsError for any other value.
+    """
+    text = variables.get("FCON_SIGN_IN_ALLOW_HTTP", "") or "false"
+    if text not in SIGN_IN_ALLOW_HTTP:
+        raise SettingsError(problems.sign_in_allow_http_unknown(text))
+    return SIGN_IN_ALLOW_HTTP[text]
+
+
+def load_sign_in_allow_http(environ: Mapping[str, str], directory: Path) -> bool:
+    """Whether OAuth2 sign-ins may call a plain http token address (FCON_SIGN_IN_ALLOW_HTTP): `environ` over the .env file.
+
+    For `fcon connections test` and `fcon connectors check`, which sign in as a worker does. Raises
+    SettingsError for a value other than true or false.
+    """
+    return sign_in_allow_http({**read_env_file(directory / ENV_FILE), **environ})
+
+
 def load_worker_settings(environ: Mapping[str, str], directory: Path) -> WorkerSettings:
     """How `fcon worker` runs: `environ` over the .env file in `directory`, with its key for secrets, if any.
 
     Raises SettingsError for FCON_WORKER_TASKS or FCON_WORKER_READ_TIME_LIMIT that is not a whole
-    number from 1 up, and for an FCON_ENCRYPTION_KEY or FCON_ENCRYPTION_KEY_PREVIOUS that is not a Fernet key.
+    number from 1 up, for an FCON_ENCRYPTION_KEY or FCON_ENCRYPTION_KEY_PREVIOUS that is not a Fernet key,
+    and for an FCON_SIGN_IN_ALLOW_HTTP other than true or false.
     """
     variables = {**read_env_file(directory / ENV_FILE), **environ}
     return WorkerSettings(
         tasks_at_once=_worker_tasks(variables),
         read_time_limit_s=_read_time_limit(variables),
         encryption_key=_encryption_key(variables),
+        sign_in_allow_http=sign_in_allow_http(variables),
     )

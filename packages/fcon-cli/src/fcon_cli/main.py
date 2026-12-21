@@ -39,6 +39,7 @@ from fcon_cli.settings import (
     load_database_settings,
     load_encryption_key,
     load_settings,
+    load_sign_in_allow_http,
     load_worker_settings,
 )
 from fcon_server.store.clock import Clock, SystemClock
@@ -238,7 +239,8 @@ def _connections_command(args: argparse.Namespace) -> int:
         connection_commands.show(settings, args.name, sys.stdout)
     elif command == "test":
         key = load_encryption_key(os.environ, Path.cwd())
-        return connection_commands.test(settings, args.name, args.package, key, sys.stdout)
+        allow_http = load_sign_in_allow_http(os.environ, Path.cwd())
+        return connection_commands.test(settings, args.name, args.package, key, allow_http, sys.stdout)
     else:
         name = args.secret if command == "set-secret" else args.setting
         change = connection_commands.Change(args.name, name, args.reason, args.version)

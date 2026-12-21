@@ -2,20 +2,25 @@
 
 `RunContext` is the engine's `fcon_sdk.Context`: the connector's settings in force, a logger named
 for the dataset or route, the run's clock, `cancelled` (always false: the engine has no cancel
-flag, #49 round 3), and `lookup(name)`, which reads the other datasets' records the test gave the
-run, as they were when it started (design decision 5). `Killed` stands for a host crash inside one process (design decision 5): a
+flag, #49 round 3), `lookup(name)`, which reads the other datasets' records the test gave the
+run, as they were when it started (design decision 5), and the shared web client `http`, which
+makes signed-in calls when the connector is given a sign-in. A connector bound from a package
+that signs in with OAuth2 is never given the sign-in's fields but its base address, whatever the
+run's values and secrets hold: the command line signs in for it (oauth2-tokens, design decisions
+6 and 10). `Killed` stands for a host crash inside one process (design decision 5): a
 `BaseException`, so a connector's own `except Exception` cannot swallow it.
 """
 
 import logging
 from collections.abc import Mapping, Sequence
 from datetime import datetime
-from typing import Self
+from typing import Self, cast
 
+from fcon_sdk.boundary.web import SignIn, WebClient
 from fcon_sdk.changes import Record
 from fcon_sdk.connectors import Destination, Lookup, Source
 from fcon_sdk.engine.clock import ControlledClock
-from fcon_sdk.settings import Settings
+from fcon_sdk.settings import Secret, Settings
 
 
 class Killed(BaseException):
@@ -41,12 +46,18 @@ class MemoryLookup:
 
 
 class RunContext:
-    """The `ctx` of one connector in one run: its settings, its logger, the clock, never cancelled, and its lookups."""
+    """The `ctx` of one connector in one run: its settings, its logger, the clock, never cancelled, its lookups, its web client.
 
-    def __init__(self, settings: Settings | None, log: logging.Logger, clock: ControlledClock) -> None:
+    `sign_in`, for a connector whose connection signs in, lets the web client make signed-in calls.
+    """
+
+    def __init__(
+        self, settings: Settings | None, log: logging.Logger, clock: ControlledClock, sign_in: SignIn | None = None
+    ) -> None:
         self.settings = settings
         self.log = log
         self.cancelled = False
+        self.http = WebClient(sign_in)
         self._clock = clock
         self._datasets: Datasets = {}
 
@@ -74,20 +85,49 @@ def pinned(datasets: Datasets) -> Datasets:
     return {name: {key: dict(record) for key, record in records.items()} for name, records in datasets.items()}
 
 
-def context_for(
+def _worker_only(connector: Source | Destination) -> frozenset[str]:
+    """The fields of the connector's connection its package's sign-in keeps from it; none for one that signs in no way."""
+    binding = connector.binding
+    sign_in = None if binding is None else binding.package.sign_in
+    return frozenset() if sign_in is None else sign_in.worker_only()
+
+
+def settings_for(
+    connector: Source | Destination, values: Mapping[str, object], secrets: Mapping[str, str]
+) -> Settings | None:
+    """The connector's settings in force: its settings class resolved with `values` as the project's layer and `secrets`.
+
+    The fields its package's sign-in keeps from it are left out, whatever `values` and `secrets`
+    hold. None when the connector declares no settings. Raises `FlowCodeError` from the resolving.
+    """
+    settings_class = connector.settings
+    if settings_class is None:
+        return None
+    kept = _worker_only(connector)
+    kept_secrets = {
+        cast(Secret, each.default).name
+        for each in settings_class.setting_fields
+        if each.name in kept and each.kind == "secret"
+    }
+    return settings_class.resolve(
+        project={field: value for field, value in values.items() if field not in kept},
+        secrets={secret: value for secret, value in secrets.items() if secret not in kept_secrets},
+        worker_only=kept,
+    ).values
+
+
+def context_for(  # noqa: PLR0913  # the connector and its name, the clock, the run's values and secrets, its sign-in
     connector: Source | Destination,
     name: str,
     clock: ControlledClock,
     values: Mapping[str, Mapping[str, object]],
     secrets: Mapping[str, str],
+    sign_in: SignIn | None = None,
 ) -> RunContext:
-    """The context of a dataset's source or a route's destination, by its name.
+    """The context of a dataset's source or a route's destination, by its name, with its sign-in if it has one.
 
-    Its settings are the connector's settings class resolved with `values[name]` as the project's
-    layer and `secrets`; None when the connector declares no settings. Raises `FlowCodeError` from
-    the resolving.
+    Its settings are `settings_for` the connector with `values[name]` and `secrets`. Raises
+    `FlowCodeError` from the resolving.
     """
-    settings = None
-    if connector.settings is not None:
-        settings = connector.settings.resolve(project=values.get(name, {}), secrets=secrets).values
-    return RunContext(settings, logging.getLogger(f"fcon.flow.{name}"), clock)
+    settings = settings_for(connector, values.get(name, {}), secrets)
+    return RunContext(settings, logging.getLogger(f"fcon.flow.{name}"), clock, sign_in)

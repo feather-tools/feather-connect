@@ -12,6 +12,7 @@ beyond what the connectors do.
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
+from fcon_sdk.boundary.web import SignIn
 from fcon_sdk.connectors import Destination, Source
 from fcon_sdk.core.route_pieces import RouteShaping
 from fcon_sdk.declarations import Dataset, Flow, Route
@@ -31,9 +32,10 @@ BLOCK_SIZE = 500  # changes per sealed block, the engine's default (#49 round 2:
 
 @dataclass(frozen=True)
 class EngineSettings:
-    """How the engine runs: its tenant, block size and retries, and connectors' setting values and secrets.
+    """How the engine runs: its tenant, block size and retries, and connectors' setting values, secrets and sign-ins.
 
-    `values` are the project layer of each connector's settings, by dataset or route name.
+    `values` are the project layer of each connector's settings, by dataset or route name;
+    `sign_ins` the sign-in of each connector whose connection signs in, by the same names.
     """
 
     tenant: str = LOCAL_TENANT
@@ -41,6 +43,7 @@ class EngineSettings:
     retry: RetryPolicy = field(default_factory=RetryPolicy)
     values: Mapping[str, Mapping[str, object]] = field(default_factory=dict[str, Mapping[str, object]])
     secrets: Mapping[str, str] = field(default_factory=dict[str, str])
+    sign_ins: Mapping[str, SignIn] = field(default_factory=dict[str, SignIn])
 
 
 def _checked_names(flow: Flow, sources: Mapping[str, Source], destinations: Mapping[str, Destination]) -> None:
@@ -145,7 +148,8 @@ class MemoryEngine:
 
     def _context(self, connector: Source | Destination, name: str, datasets: Datasets) -> RunContext:
         """The context of one connector for this run, its lookups answered from the run's copy of `datasets`."""
-        ctx = context_for(connector, name, self.clock, self.settings.values, self.settings.secrets)
+        settings = self.settings
+        ctx = context_for(connector, name, self.clock, settings.values, settings.secrets, settings.sign_ins.get(name))
         return ctx.looking_up(datasets)
 
     def _writer(self, route: Route, destination: Destination, datasets: Datasets) -> tuple[Destination, RunContext]:

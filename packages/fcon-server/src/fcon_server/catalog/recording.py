@@ -3,7 +3,9 @@
 All of it in one transaction, serialised per tenant and package by an advisory lock, so two
 packages record in parallel and a package version is either all in the catalog or not at all. A
 version declaring a webhook secret also takes the tenant's webhook lock, and is refused when
-another package's dataset in the code names the same connection's secret (webhooks review):
+another package's dataset in the code names the same connection's secret (webhooks review). A
+version whose connectors sign in is refused when a sign-in breaks the kit's rules, or one of its
+connections signs in another way elsewhere in the code (`fcon_server.catalog.sign_ins`):
 
 1. The package version goes in once (`insert_if_absent`). Recorded already with the same
    checksum, nothing is written; with another, the recording is refused.
@@ -33,6 +35,7 @@ from psycopg.types.json import Jsonb
 
 from fcon_server.catalog.definitions import Definition, PackageDefinitions
 from fcon_server.catalog.known_settings import Kind
+from fcon_server.catalog.sign_ins import refuse_bad_sign_ins
 from fcon_server.delivery.starting import start_route
 from fcon_server.store.tables import CATALOG_DEFINITION, CATALOG_ENTRY, CONNECTOR_PACKAGE_USE, PACKAGE_VERSION
 from fcon_server.store.transaction import Store, Transaction
@@ -332,6 +335,7 @@ def _record(tx: Transaction, definitions: PackageDefinitions) -> Recorded:
             raise ChangedDefinitionsError(package, version)
         return Recorded(package, version, already=True, counts=dict(counts))
     _refuse_shared_webhooks(tx, definitions)  # only a version written now: one recorded already changes nothing
+    refuse_bad_sign_ins(tx, definitions)
     recording = _Recording(tx, definitions, cast(UUID, key["id"]))
     for definition in definitions.definitions:
         recording.declare(definition)
@@ -349,8 +353,9 @@ def record(store: Store, caller: Caller, definitions: PackageDefinitions) -> Rec
     """Records one package version's definitions, for a caller who may record the catalog.
 
     Logs one line per recording and a warning per flagged operator value. Raises
-    `ChangedDefinitionsError`, `KindChangedError`, `RenameAcrossKindsError` or
-    `SharedWebhookSecretError`, and then writes nothing.
+    `ChangedDefinitionsError`, `KindChangedError`, `RenameAcrossKindsError`,
+    `SharedWebhookSecretError`, `SignInDeclarationError` or `SignInConflictError`, and then
+    writes nothing.
     """
     require(store, caller, Action.RECORD_CATALOG)
     with store.transaction(caller.context) as tx:

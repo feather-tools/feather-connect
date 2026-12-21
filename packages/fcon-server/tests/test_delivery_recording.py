@@ -17,6 +17,7 @@ from server_kit import Ledger, a_catalog, an_order
 from fcon_server.data.blocks import decode_records
 from fcon_server.delivery import recording, sending
 from fcon_server.delivery import set_aside as set_aside_module
+from fcon_server.delivery.ledger import StateMoveError
 from fcon_server.delivery.order import Started
 from fcon_server.delivery.recording import Answer, BlocksNotDoneError
 from fcon_server.delivery.sending import Change
@@ -383,6 +384,11 @@ class AttemptRow:
     error_message: str | None
 
 
+@dataclass(frozen=True)
+class Chargeable:
+    is_chargeable: bool
+
+
 def attempt_rows(warehouse: Ledger, delivery_id: UUID) -> list[tuple[str, str | None, str | None]]:
     found = warehouse.run(
         lambda tx: tx.fetch_all(
@@ -426,6 +432,58 @@ def test_a_passing_error_at_the_routes_last_try_fails_the_delivery(warehouse: Le
     attempt = warehouse.started(warehouse.seal(an_order(1001)))
 
     assert warehouse.run(lambda tx: recording.fail(tx, attempt, "passing", "timed out")) == "failed"
+
+
+def test_an_attempt_that_spends_no_try_is_kept_retried_at_the_routes_last_try(
+    warehouse: Ledger, set_setting: SetSetting
+):
+    set_setting(warehouse.tenant, warehouse.route_id, "tries", "1")
+    delivery_id = warehouse.seal(an_order(1001))
+    attempt = warehouse.started(delivery_id)
+
+    state = warehouse.run(lambda tx: recording.fail(tx, attempt, "passing", "token turned down", chargeable=False))
+
+    assert (state, attempt_states(warehouse, delivery_id)) == ("applying", ["retried"])
+
+
+def test_an_attempt_that_spends_no_try_is_kept_not_chargeable(warehouse: Ledger):
+    delivery_id = warehouse.seal(an_order(1001))
+    attempt = warehouse.started(delivery_id)
+
+    warehouse.run(lambda tx: recording.fail(tx, attempt, "passing", "token turned down", chargeable=False))
+
+    found = warehouse.run(
+        lambda tx: tx.fetch_all(
+            Chargeable,
+            "SELECT is_chargeable FROM fcon.delivery_attempt WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s",
+            {"id": delivery_id},
+        )
+    )
+    assert [row.is_chargeable for row in found] == [False]
+
+
+def test_an_attempt_that_spent_no_try_leaves_the_route_its_tries(warehouse: Ledger, set_setting: SetSetting):
+    set_setting(warehouse.tenant, warehouse.route_id, "tries", "1")
+    delivery_id = warehouse.seal(an_order(1001))
+    first = warehouse.started(delivery_id)
+    warehouse.run(lambda tx: recording.fail(tx, first, "passing", "token turned down", chargeable=False))
+    second = warehouse.started(delivery_id)
+
+    assert warehouse.run(lambda tx: recording.chargeable_tries(tx, second)) == 1
+
+
+def test_the_tries_counted_are_the_attempts_since_the_delivery_was_sent_again(
+    warehouse: Ledger, set_setting: SetSetting
+):
+    set_setting(warehouse.tenant, warehouse.route_id, "tries", "2")
+    delivery_id = warehouse.seal(an_order(1001))
+    for _ in range(2):
+        attempt = warehouse.started(delivery_id)
+        warehouse.run(lambda tx, attempt=attempt: recording.fail(tx, attempt, "passing", "down"))
+    warehouse.move(delivery_id, "waiting")
+    again = warehouse.started(delivery_id)
+
+    assert warehouse.run(lambda tx: recording.chargeable_tries(tx, again)) == 1
 
 
 def test_an_error_message_is_kept_as_the_masker_cleans_it(warehouse: Ledger):
@@ -558,3 +616,53 @@ def test_a_refused_change_older_than_its_keys_open_set_aside_row_counts_as_repla
 
     assert (counts(warehouse, older).set_aside, counts(warehouse, older).replaced) == (0, 1)
     assert [(record[0], record[5]) for record in set_aside(warehouse)] == [("1001", "x")]
+
+
+def test_a_reverse_its_sender_could_not_resume_stays_reversing_saying_it_is_stuck(warehouse: Ledger):
+    """Codex review of #88: a reverse whose sign-in failed after its token was turned down is not left silent."""
+    delivery_id = warehouse.seal(an_order(1001))
+    warehouse.apply(delivery_id)
+    warehouse.move(delivery_id, "reversing")
+
+    warehouse.run(lambda tx: recording.fail_unstarted(tx, delivery_id, "sign-in failed"))
+
+    assert (warehouse.read(delivery_id).state, warehouse.read(delivery_id).reason) == (
+        "reversing",
+        "the reverse is stuck: sign-in failed",
+    )
+
+
+def test_an_applied_delivery_is_not_failed_unstarted(warehouse: Ledger):
+    delivery_id = warehouse.seal(an_order(1001))
+    warehouse.apply(delivery_id)
+
+    with pytest.raises(StateMoveError):
+        warehouse.run(lambda tx: recording.fail_unstarted(tx, delivery_id, "sign-in failed"))
+
+
+def test_a_delivery_another_sender_is_delivering_is_not_failed_unstarted(warehouse: Ledger):
+    """Codex review round 2: its sender, holding a live attempt, records how it ends."""
+    delivery_id = warehouse.seal(an_order(1001))
+    warehouse.started(delivery_id)
+
+    with pytest.raises(StateMoveError):
+        warehouse.run(lambda tx: recording.fail_unstarted(tx, delivery_id, "sign-in failed"))
+
+
+def test_an_attempt_whose_lease_ran_out_ends_crashed_when_its_delivery_is_failed_unstarted(
+    warehouse: Ledger, database_url: str
+):
+    delivery_id = warehouse.seal(an_order(1001))
+    warehouse.started(delivery_id)
+    with psycopg.connect(database_url) as connection:
+        connection.execute(
+            "UPDATE fcon.delivery_attempt SET lease_ends_at = now() - interval '1 minute' WHERE delivery_id = %(id)s",
+            {"id": delivery_id},
+        )
+
+    warehouse.run(lambda tx: recording.fail_unstarted(tx, delivery_id, "sign-in failed"))
+
+    assert (warehouse.read(delivery_id).state, attempt_states(warehouse, delivery_id)) == (
+        "failed",
+        ["crashed", "failed"],
+    )

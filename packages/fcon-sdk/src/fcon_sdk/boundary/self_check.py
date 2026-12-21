@@ -7,7 +7,12 @@ each side's settings by layer and its secrets. The host finds the package among 
 makes one line per side, stream and operation, in that order:
 
 - a side: not configured when it was given no value; else its settings resolved and the
-  package's sign-in `check` run with them (not tried when the package has none);
+  package's sign-in `check` run with them (not tried when the package has none). For a package
+  that signs in with OAuth2, the supervisor signed each set side in first and hands it, as for
+  a task, the access token and its `sign_in`, never the sign-in's other fields: its check, streams
+  and operations make signed-in calls, and with no check the side's sign-in is its line. A side
+  whose sign-in failed is handed only why, and is its failed line (oauth2-tokens, design decision
+  10; issue 88, A14);
 - a stream, on the read side: its source made with its defaults, its first block read, then the
   read stopped; a general stream is not tried, since only a flow names what it reads;
 - an operation, on the write side: its `check_write`, a write that changes nothing; not tried
@@ -31,6 +36,7 @@ from importlib.metadata import entry_points
 from typing import Literal, cast
 
 from fcon_sdk.boundary.context import HostContext, Wire, cut
+from fcon_sdk.boundary.web import SignIn
 from fcon_sdk.changes import Block, Fail
 from fcon_sdk.connectors import Context
 from fcon_sdk.contract import check_contract
@@ -76,17 +82,39 @@ class CheckLine:
 
 @dataclass(frozen=True)
 class SideValues:
-    """What a side of the connection is given: its settings by layer ("project", "environment"), and its secrets."""
+    """What a side of the connection is given: its settings by layer ("project", "environment"), and its secrets.
+
+    For a side that signs in with OAuth2, `sign_in` is its scheme and base origin (`web.SignIn`),
+    its access token among the secrets; or `sign_in_failed` says why it could not sign in.
+    """
 
     settings: Mapping[str, Mapping[str, object]]
     secrets: Mapping[str, str] = field(default_factory=dict[str, str], repr=False)  # never printed
+    sign_in: Mapping[str, object] | None = None
+    sign_in_failed: str | None = None
 
     def as_json(self) -> dict[str, object]:
-        """The side as a `check` frame carries it."""
-        return {
+        """The side as a `check` frame carries it: a side that signs in no way, as before sign-ins."""
+        spelled: dict[str, object] = {
             "settings": {layer: dict(values) for layer, values in self.settings.items()},
             "secrets": dict(self.secrets),
         }
+        if self.sign_in is not None:
+            spelled["sign_in"] = dict(self.sign_in)
+        if self.sign_in_failed is not None:
+            spelled["sign_in_failed"] = self.sign_in_failed
+        return spelled
+
+    @classmethod
+    def from_json(cls, given: Mapping[str, object]) -> SideValues:
+        """The side a `check` frame carries (`as_json`); one it does not give is given nothing."""
+        sign_in, failed = given.get("sign_in"), given.get("sign_in_failed")
+        return cls(
+            cast(dict[str, dict[str, object]], given.get("settings") or {}),
+            cast(dict[str, str], given.get("secrets") or {}),
+            cast(dict[str, object], sign_in) if isinstance(sign_in, dict) else None,
+            failed if isinstance(failed, str) else None,
+        )
 
 
 @dataclass(frozen=True)
@@ -102,14 +130,8 @@ class CheckTask:
     @classmethod
     def from_header(cls, header: Mapping[str, JsonValue]) -> CheckTask:
         """The task a `check` frame's header describes; a side it does not give is given nothing."""
-        given = cast(dict[str, dict[str, dict[str, object]]], header.get("sides") or {})
-        sides = {
-            side: SideValues(
-                cast(dict[str, dict[str, object]], given.get(side, {}).get("settings") or {}),
-                cast(dict[str, str], given.get(side, {}).get("secrets") or {}),
-            )
-            for side in SIDES
-        }
+        given = cast(dict[str, dict[str, object]], header.get("sides") or {})
+        sides = {side: SideValues.from_json(given.get(side, {})) for side in SIDES}
         return cls(
             package=cast(str, header["package"]),
             contract=cast(int, header["contract"]),
@@ -183,7 +205,9 @@ def _unrun(given: object) -> str | None:
     return GAVE_WORK_STILL_TO_RUN
 
 
-def _timed(work: Callable[[Context], None], settings: Settings, name: str, run: _Run) -> str | None:
+def _timed(
+    work: Callable[[Context], None], settings: Settings, name: str, run: _Run, sign_in: SignIn | None = None
+) -> str | None:
     """Runs `work(ctx)` on a thread within `LINE_TIME_LIMIT_S` and the check's time left: None when it returned, else why not.
 
     Its context's log lines reach the supervisor only while it runs: past the limit the line is
@@ -192,7 +216,7 @@ def _timed(work: Callable[[Context], None], settings: Settings, name: str, run: 
     """
     ended: list[str | None] = []  # None once the work returned, else why it failed; empty when it did neither
     limit_s = min(LINE_TIME_LIMIT_S, run.time_left_s())
-    with HostContext(settings, name, run.wire) as ctx:
+    with HostContext(settings, name, run.wire, sign_in) as ctx:
 
         def attempt() -> None:
             try:
@@ -227,14 +251,17 @@ def _first_block(stream: Stream) -> Callable[[Context], None]:
 
 @dataclass(frozen=True)
 class _Side:
-    """A side as its line left it: the line, and its settings when its streams or operations may be tried."""
+    """A side as its line left it: the line, its settings when its streams or operations may be tried, its sign-in."""
 
     line: CheckLine
     settings: Settings | None
+    sign_in: SignIn | None = None
 
 
 def _side(package: ConnectorPackage, side: str, values: SideValues, run: _Run) -> _Side:
-    """The side's line: not configured, failed to resolve or sign in, not tried (no sign-in check, or no time), or signed in."""
+    """The side's line: failed to sign in, not configured, failed to resolve or check, not tried, or signed in."""
+    if values.sign_in_failed is not None:
+        return _Side(CheckLine("side", side, "failed", cut(values.sign_in_failed)), None)
     if not is_side_set(values.settings, values.secrets):
         return _Side(CheckLine("side", side, "not_configured"), None)
     try:
@@ -242,17 +269,21 @@ def _side(package: ConnectorPackage, side: str, values: SideValues, run: _Run) -
             project=values.settings.get("project", {}),
             environment=cast(Mapping[str, str], values.settings.get("environment", {})),
             secrets=values.secrets,
+            worker_only=frozenset() if package.sign_in is None else package.sign_in.worker_only(),
         ).values
     except FlowCodeError as err:
         return _Side(CheckLine("side", side, "failed", cut(_reason(err))), None)
+    sign_in = SignIn.of_task(values.sign_in, values.secrets)
     if package.check is None:
+        if sign_in is not None:  # the supervisor signed it in: that is the side's check
+            return _Side(CheckLine("side", side, "ok"), settings, sign_in)
         return _Side(CheckLine("side", side, "not_tried", NO_SIGN_IN_CHECK), settings)
     if run.time_left_s() <= 0:
         return _Side(CheckLine("side", side, "not_tried", OUT_OF_TIME), None)
-    failed = _timed(package.check, settings, f"{side}-side", run)
+    failed = _timed(package.check, settings, f"{side}-side", run, sign_in)
     if failed is not None:
         return _Side(CheckLine("side", side, "failed", failed), None)
-    return _Side(CheckLine("side", side, "ok"), settings)
+    return _Side(CheckLine("side", side, "ok"), settings, sign_in)
 
 
 def _part(  # noqa: PLR0913  # the part, its name and side, the side's state, its check and the check's run
@@ -267,7 +298,7 @@ def _part(  # noqa: PLR0913  # the part, its name and side, the side's state, it
         return CheckLine(part, name, "not_tried", OUT_OF_TIME)
     if side.settings is None:
         return CheckLine(part, name, "not_tried", f"the {side_name} side could not sign in")
-    failed = _timed(work, side.settings, f"{part}-{name}", run)
+    failed = _timed(work, side.settings, f"{part}-{name}", run, side.sign_in)
     return CheckLine(part, name, "ok") if failed is None else CheckLine(part, name, "failed", failed)
 
 

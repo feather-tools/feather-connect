@@ -6,13 +6,14 @@ operations.
 """
 
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 import fcon_sdk as fc
-from fcon_sdk.kit import ConnectorPackage, Stream
+from fcon_sdk.kit import ConnectorPackage, OAuth2, Stream
 
 from .conftest import TILL, Invoices, TillConnection, install
 
@@ -161,3 +162,55 @@ def test_code_that_binds_no_package_has_no_connector_packages(orders: fc.Dataset
     assert "connector_packages" not in written
     assert "binding" not in item(written, "datasets", "shop-flows.orders")["source"]
     assert "side" not in item(written, "routes", "shop-flows.crm")["destination"]
+
+
+class SignedInTill(fc.Settings):
+    """A till side that signs in with OAuth2: its addresses, its client details."""
+
+    base_url: str = "https://till.example.test/api"
+    token_url: str = "https://till.example.test/oauth/token"
+    client_id: str = "shop-client"
+    client_secret: fc.Secret = fc.Secret("client-secret")
+    page_size: int = 100
+
+
+def signed_in_till(till: ConnectorPackage) -> ConnectorPackage:
+    sign_in = OAuth2(
+        grant="client_credentials",
+        token_url="token_url",
+        client_id="client_id",
+        client_secret="client_secret",
+        base_url="base_url",
+    )
+    return replace(till, connection=SignedInTill, sign_in=sign_in)
+
+
+def test_a_connector_of_a_package_that_signs_in_carries_the_sign_in_as_names(till: ConnectorPackage):
+    source = item(catalog(prices_sync(signed_in_till(till))), "datasets", "shop-flows.invoices")["source"]
+
+    assert source["sign_in"] == {
+        "grant": "client_credentials",
+        "token_url": "token_url",
+        "client_id": "client_id",
+        "client_secret": "client_secret",
+        "refresh_token": None,
+        "scope": None,
+        "client_auth": "basic",
+        "auth_scheme": "Bearer",
+        "base_url": "base_url",
+    }
+
+
+def test_a_connector_of_a_package_that_signs_in_marks_its_sign_in_fields(till: ConnectorPackage):
+    destination = item(catalog(prices_sync(signed_in_till(till))), "routes", "shop-flows.prices")["destination"]
+
+    marked = [
+        name for name, schema in destination["settings_schema"]["properties"].items() if "x-fcon-sign-in" in schema
+    ]
+    assert marked == ["base_url", "token_url", "client_id", "client_secret"]
+
+
+def test_a_connector_of_a_package_that_does_not_sign_in_carries_no_sign_in(till: ConnectorPackage):
+    source = item(catalog(prices_sync(till)), "datasets", "shop-flows.invoices")["source"]
+
+    assert "sign_in" not in source

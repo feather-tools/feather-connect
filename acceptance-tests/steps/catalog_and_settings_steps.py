@@ -10,7 +10,9 @@ name ("look-back", "batch size") is a Words.
 Five step texts are shared with the connections capability, whose scenarios
 say them of the connection "erp-prices": each hands over to the connections'
 page objects (pages/connection_commands.py) when it names a connection or runs
-in that capability."""
+in that capability. 'the developer records "..."' is shared with oauth2-sign-in:
+when the scenario described an OAuth2 connector package, it records that
+scenario's flow package (pages/oauth2_project.py), refused or not."""
 
 import parse
 from behave import given, register_type, then, when
@@ -109,6 +111,9 @@ def step_operator_has_set(context, setting, name, value):
 
 @when('the developer records "{package_version:Quoted}"')
 def step_records(context, package_version):
+    if context.oauth2_project.described:  # an oauth2-sign-in scenario's package: its refusal is the Then's to check
+        context.oauth2_project.record(package_version)
+        return
     result = context.catalog.record(context.declared)
     assert result.ended_well(), "expected %s to be recorded; %r" % (package_version, result)
 
