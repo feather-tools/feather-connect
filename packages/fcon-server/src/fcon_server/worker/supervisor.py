@@ -306,7 +306,7 @@ def run_worker(
 
     Once stopped, its row says so, and the list of workers leaves it out.
     """
-    worker_id = start_worker(store, context, CODE_VERSION, tuple(each.hosted for each in code))
+    worker_id = start_worker(store, context, CODE_VERSION, tuple(each.hosted for each in code), settings.hosts.mode)
     folders = {each.hosted: each for each in code}
     hosts = host_pool(folders, settings)
     beating = threading.Event()  # set once the running tasks have ended: a stopping worker beats until then

@@ -5,11 +5,12 @@ move only their own columns, by the database's clock (ADR 0029), without an audi
 lease's renewal does: they are no edit a person makes.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from uuid import UUID
 
 from psycopg.types.json import Jsonb
 
+from fcon_server.hosting.process import Mode
 from fcon_server.store.context import Context
 from fcon_server.store.tables import WORKER
 from fcon_server.store.transaction import Store
@@ -35,14 +36,27 @@ _REMOVE_OLD = """
 """
 
 
-def start_worker(store: Store, context: Context, code_version: str, hosted: tuple[Hosted, ...]) -> UUID:
+UNISOLATED_REASON = "package hosts run unisolated (FCON_HOSTS_UNISOLATED)"
+
+
+def start_worker(
+    store: Store, context: Context, code_version: str, hosted: tuple[Hosted, ...], isolation: Mode = "development"
+) -> UUID:
     """Adds the row of a worker starting now, running the product's `code_version`, and gives its id.
 
-    The tenant's workers last heard from over a week ago, stopped or gone, are removed first.
+    The row says how it runs its package hosts (`isolation`; host-isolation, decision 7); when
+    unisolated on purpose, its audit record gives that as its reason. The tenant's workers last
+    heard from over a week ago, stopped or gone, are removed first.
     """
-    with store.transaction(context) as tx:
+    reason = UNISOLATED_REASON if isolation == "unisolated" else context.reason
+    with store.transaction(replace(context, reason=reason)) as tx:
         tx.execute(_REMOVE_OLD)
-        values = {"code_version": code_version, "hosts": hosts_json(hosted), "started_at": tx.now()}
+        values = {
+            "code_version": code_version,
+            "hosts": hosts_json(hosted),
+            "started_at": tx.now(),
+            "isolation": isolation,
+        }
         key = tx.insert(WORKER, values)
     return UUID(str(key["id"]))
 

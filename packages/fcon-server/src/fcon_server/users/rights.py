@@ -63,6 +63,8 @@ class Action(StrEnum):
     # Switching a package's version, and seeing each package's (package-switch, design decision 7).
     SWITCH_VERSIONS = "switch package versions"
     SEE_PACKAGES = "see packages"
+    # Whether package hosts run unisolated, for the dashboard's warning (host-isolation, design decision 8).
+    SEE_HOST_ISOLATION = "see whether package hosts run unisolated"
 
 
 RIGHTS = {
@@ -87,6 +89,7 @@ RIGHTS = {
     Action.UNINSTALL_VERSIONS: Role.OPERATOR,
     Action.SWITCH_VERSIONS: Role.OPERATOR,
     Action.SEE_PACKAGES: Role.VIEWER,
+    Action.SEE_HOST_ISOLATION: Role.OPERATOR,
 }
 
 
