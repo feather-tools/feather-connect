@@ -45,6 +45,8 @@ TIMEOUT_S = 10.0  # each step of the call: connecting, sending, each read
 DEADLINE_S = 20.0  # the whole call, under the 30 s refresh lease (A3)
 LARGEST_ANSWER = 64 * 1024  # bytes read of a token address's answer (A13)
 SHORTEST_LIFETIME_S = 300  # a token lasting this long or less is refused (B9)
+LONGEST_LIFETIME_S = 365 * 24 * 3600  # a longer lifetime is kept as a year, so a token's expiry stays a date
+LONGEST_WAIT_S = 3600  # a longer wait a busy answer asks for is kept as an hour
 # The OAuth2 error codes (RFC 6749 § 5.2) kept from a refusal; any other is "refused" (B8).
 KNOWN_CODES: frozenset[str] = frozenset(
     {
@@ -186,11 +188,20 @@ def _json(body: bytes) -> dict[str, object]:
     return cast(dict[str, object], found) if isinstance(found, dict) else {}
 
 
+def _seconds(said: str, longest_s: int) -> int | None:
+    """Whole seconds written in ASCII digits, at most `longest_s`; None for anything else."""
+    if not (said.isascii() and said.isdigit()):
+        return None
+    if len(said) > len(str(longest_s)):  # past the longest, and maybe too long for int() to read
+        return longest_s
+    return min(int(said), longest_s)
+
+
 def _lifetime(given: object) -> int | None:
-    """A token's lifetime in whole seconds, from a JSON number or digits; None for anything else."""
+    """A token's lifetime in whole seconds, at most a year, from a JSON number or digits; None for anything else."""
     if isinstance(given, int) and not isinstance(given, bool):
-        return given
-    return int(given) if isinstance(given, str) and given.isdigit() else None
+        return min(given, LONGEST_LIFETIME_S)
+    return _seconds(given, LONGEST_LIFETIME_S) if isinstance(given, str) else None
 
 
 def _issued(body: bytes) -> Issued | Refused:
@@ -209,9 +220,8 @@ def _issued(body: bytes) -> Issued | Refused:
 
 
 def _retry_after(headers: Message) -> int | None:
-    """The wait a `Retry-After` header asks for, when it gives whole seconds; None otherwise."""
-    said = (headers.get("Retry-After") or "").strip()
-    return int(said) if said.isdigit() else None
+    """The wait a `Retry-After` header asks for, at most an hour, when it gives whole seconds; None otherwise."""
+    return _seconds((headers.get("Retry-After") or "").strip(), LONGEST_WAIT_S)
 
 
 def _failed(err: urllib.error.HTTPError, deadline: float) -> Refused | Passing:
@@ -240,12 +250,7 @@ def get_token(sign_in: OAuth2, values: SignInValues, *, allow_http: bool) -> Iss
         return Refused("address")
     try:
         return _answered(_request(sign_in, values), time.monotonic() + DEADLINE_S)
-    except (
-        urllib.error.URLError,
-        http.client.HTTPException,
-        TimeoutError,
-        ConnectionError,
-    ):  # no answer to read, or not in time: may come later
+    except OSError, http.client.HTTPException:  # no answer, a broken one (TLS too), or not in time: may come later
         return Passing(None)
 
 

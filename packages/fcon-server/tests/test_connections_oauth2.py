@@ -7,6 +7,7 @@ failure from a refusal, keeps only a recognised OAuth2 code, and never keeps the
 
 import base64
 import socket
+import ssl
 import threading
 from collections.abc import Iterator
 
@@ -118,6 +119,12 @@ def test_a_token_lasting_5_minutes_or_less_is_refused(token_address: TokenAddres
     assert sign_in(token_address.url) == Refused("short_lived")
 
 
+def test_a_lifetime_over_a_year_is_kept_as_a_year(token_address: TokenAddress):
+    token_address.answers(body=A_TOKEN | {"expires_in": 10**20})
+
+    assert sign_in(token_address.url) == Issued(ACCESS_TOKEN, 365 * 24 * 3600, None)
+
+
 def test_a_short_lived_tokens_new_refresh_token_is_still_kept(token_address: TokenAddress):
     token_address.answers(body=A_TOKEN | {"expires_in": 300, "refresh_token": "n3w-r3fr3sh"})
 
@@ -130,6 +137,7 @@ def test_a_short_lived_tokens_new_refresh_token_is_still_kept(token_address: Tok
         {"token_type": "Bearer", "expires_in": 3600},
         {"access_token": ACCESS_TOKEN},
         {"access_token": ACCESS_TOKEN, "expires_in": "an hour"},
+        {"access_token": ACCESS_TOKEN, "expires_in": "3600²"},
         {"access_token": ACCESS_TOKEN, "expires_in": True},
         {"access_token": 7, "expires_in": 3600},
         {"access_token": ACCESS_TOKEN, "expires_in": 3600, "refresh_token": 7},
@@ -139,6 +147,7 @@ def test_a_short_lived_tokens_new_refresh_token_is_still_kept(token_address: Tok
         "no-token",
         "no-lifetime",
         "lifetime-in-words",
+        "lifetime-with-a-digit-not-ascii",
         "lifetime-a-boolean",
         "token-not-text",
         "refresh-not-text",
@@ -219,6 +228,46 @@ def test_a_passing_answer_keeps_the_wait_the_system_asks_for(token_address: Toke
 
     assert isinstance(passing, Passing)
     assert passing.retry_after_s == 30
+
+
+def test_a_wait_over_an_hour_is_kept_as_an_hour(token_address: TokenAddress):
+    token_address.answers(429, {}, **{"Retry-After": "99999999999999999999"})
+
+    assert sign_in(token_address.url) == Passing(3600)
+
+
+def test_a_wait_with_a_digit_not_ascii_is_not_kept(token_address: TokenAddress):
+    token_address.answers(429, {}, **{"Retry-After": "3²"})
+
+    assert sign_in(token_address.url) == Passing(None)
+
+
+class _BrokenAnswer:
+    """An answer whose connection fails as its body is read, as a TLS error would."""
+
+    def __enter__(self) -> "_BrokenAnswer":
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+    def read1(self, _size: int = -1, /) -> bytes:
+        raise ssl.SSLError("record layer failure")
+
+
+class _BrokenOpener:
+    """An opener whose every call's body fails as it is read."""
+
+    def open(self, *_args: object, **_kwargs: object) -> _BrokenAnswer:
+        return _BrokenAnswer()
+
+
+def test_a_connection_failing_as_the_answer_is_read_is_passing(
+    token_address: TokenAddress, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(oauth2, "_OPENER", _BrokenOpener())
+
+    assert sign_in(token_address.url) == Passing(None)
 
 
 def test_a_wait_given_as_a_date_is_not_kept(token_address: TokenAddress):
