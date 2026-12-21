@@ -128,3 +128,21 @@ def test_a_cleaning_that_fails_says_why(
     monkeypatch.setattr(cleaning, "leftover_processes", none_left)
     assert cleaning.main([str(tmp_path / "missing")]) == 1
     assert "could not clean" in capsys.readouterr().err
+
+
+def test_leftovers_gone_only_after_the_last_round_leave_the_user_clean() -> None:
+    seen = [(10,), (10,), ()]
+
+    kill_leftovers(20001, find=lambda: seen.pop(0), kill=lambda _pid, _signal: None, pause_s=0, rounds=2)
+
+    assert seen == []
+
+
+def test_cleaning_refuses_a_user_the_user_database_does_not_know(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    unknown = 2**31 - 7  # no user database holds it
+    monkeypatch.setattr(os, "getuid", lambda: unknown)
+
+    assert cleaning.main([str(tmp_path)]) == 2
+    assert f"not uid {unknown}" in capsys.readouterr().err
