@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from fcon_server.registry.install_refusals import InstallRefusedError
-from fcon_server.worker.load_check import Crashed, load_check
+from fcon_server.worker.load_check import LOAD_TIME_LIMIT_S, Crashed, load_check
 
 DATASETS = """
 import fcon_sdk as fc
@@ -33,9 +33,9 @@ def a_site(folder: Path, code: str = DATASETS) -> tuple[Path, str]:
     return folder, module
 
 
-def refused(site: Path, module: str, **limits: float) -> InstallRefusedError:
+def refused(site: Path, module: str, time_limit_s: float = LOAD_TIME_LIMIT_S) -> InstallRefusedError:
     with pytest.raises(InstallRefusedError) as refusal:
-        load_check(site, module, "orders", "1.0", **limits)
+        load_check(site, module, "orders", "1.0", time_limit_s=time_limit_s)
     assert refusal.value.check == "load"
     return refusal.value
 

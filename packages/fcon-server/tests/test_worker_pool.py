@@ -10,9 +10,11 @@ from pathlib import Path
 
 import pytest
 
+from fcon_sdk.boundary.lockdown import HostLimits
 from fcon_server.worker import pool as pool_module
+from fcon_server.hosting.process import HostSetup
 from fcon_server.worker.heartbeats import Hosted
-from fcon_server.worker.hosts import HostedCode
+from fcon_server.worker.hosts import Host, HostedCode, start_host
 from fcon_server.worker.pool import HostPool, NoFreeSlotError
 
 DATASETS = """
@@ -114,7 +116,7 @@ def test_a_host_that_fails_to_start_gives_its_slot_back(
 ):
     pool = HostPool(code_of, size=1)
 
-    def refuse(_code: HostedCode) -> None:
+    def refuse(_code: HostedCode, _setup: HostSetup) -> None:
         raise OSError("too many open files")
 
     monkeypatch.setattr(pool_module, "start_host", refuse)
@@ -217,3 +219,22 @@ def test_a_pool_with_no_idle_host_has_none_to_stop(code_of: dict[Hosted, HostedC
 
     assert not stopped
     assert still_running
+
+
+def test_the_pool_starts_its_hosts_as_its_setup_says(
+    code_of: dict[Hosted, HostedCode], monkeypatch: pytest.MonkeyPatch
+):
+    setup = HostSetup(limits=HostLimits(memory_mb=None, processes=None, open_files=64))
+    started: list[HostSetup] = []
+
+    def start(code: HostedCode, given: HostSetup) -> Host:
+        started.append(given)
+        return start_host(code, given)
+
+    monkeypatch.setattr(pool_module, "start_host", start)
+    pool = HostPool(code_of, size=1, setup=setup)
+    host = pool.take(TENANT_A, ORDERS_1)
+    pool.give_back(TENANT_A, ORDERS_1, host)
+    pool.stop_all()
+
+    assert started == [setup]

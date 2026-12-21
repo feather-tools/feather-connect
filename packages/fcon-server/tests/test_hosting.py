@@ -10,7 +10,6 @@ import logging
 import os
 import subprocess
 import sys
-import tempfile
 import textwrap
 import threading
 import time
@@ -38,7 +37,16 @@ from fcon_server.engine.claims import ClaimedTask, claim
 from fcon_server.engine.settings import default_settings
 from fcon_server.engine.tasks import NewTask, add_task
 from fcon_server.hosting import process, session
-from fcon_server.hosting.process import Crash, HostProcess, StopReason, crash_of, host_environment, start_host
+from fcon_server.hosting.process import (
+    Crash,
+    HostProcess,
+    HostSetup,
+    Place,
+    StopReason,
+    crash_of,
+    host_environment,
+    start_host,
+)
 from fcon_server.hosting.session import DatasetChecks, FailedFetch, ReadRequest, run_read
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
@@ -185,14 +193,14 @@ def read_cursor(store: Store, tenant: Context, read: Read) -> object:
     return None if row is None else row.read_cursor
 
 
-def test_closing_a_host_that_ignores_its_input_ending_kills_it(tmp_path: Path) -> None:
+def test_closing_a_host_that_ignores_its_input_ending_kills_it() -> None:
     stubborn = subprocess.Popen(  # a package that ignores its input ending
         [sys.executable, "-c", "import time; time.sleep(120)"],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
-    host = HostProcess(stubborn, tempfile.TemporaryDirectory(dir=tmp_path))
+    host = HostProcess(stubborn, Place(HostSetup()))
 
     host.close()
 
@@ -485,12 +493,12 @@ class TestCrashKinds:
         assert crash_of(status, stopped_for) == crash
 
 
-def test_a_host_that_stops_talking_but_runs_on_is_killed_when_its_end_is_awaited(tmp_path: Path) -> None:
+def test_a_host_that_stops_talking_but_runs_on_is_killed_when_its_end_is_awaited() -> None:
     pipe = subprocess.PIPE
     process = subprocess.Popen(
         [sys.executable, "-c", "import time; time.sleep(60)"], stdin=pipe, stdout=pipe, stderr=pipe
     )
-    host = HostProcess(process, tempfile.TemporaryDirectory(dir=tmp_path))
+    host = HostProcess(process, Place(HostSetup()))
 
     crash = host.ended(timeout_s=0.5)
     host.close()
