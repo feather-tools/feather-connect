@@ -362,7 +362,7 @@ def runs_view(  # noqa: PLR0913  # who, the page read, when, how it was asked fo
 
 @dataclass(frozen=True)
 class TaskLine:
-    """A task as its run's page shows it; `one_line` is the text of a plan done at its first try."""
+    """A task as its run's page shows it; `one_line` is the text of a plan done at its first try, `waiting` what it waits for."""
 
     name: str
     href: str
@@ -371,6 +371,7 @@ class TaskLine:
     records: str
     error: str
     one_line: str | None
+    waiting: str | None = None
 
 
 @dataclass(frozen=True)
@@ -419,6 +420,13 @@ def run_facts(run: RunRow, now: datetime) -> tuple[Fact, ...]:
     )
 
 
+def waiting_for(task: TaskRow) -> str | None:
+    """What a waiting task waits for, when it is a budget: "waiting for budget shop-api until 2026-12-21 14:05:00 UTC"."""
+    if task.state != "waiting" or task.waits_for_budget is None or task.not_before is None:
+        return None
+    return f"waiting for budget {task.waits_for_budget} until {when(task.not_before)}"
+
+
 def task_line(task: TaskRow, run_id: UUID) -> TaskLine:
     """A task's row on its run's page."""
     return TaskLine(
@@ -429,6 +437,7 @@ def task_line(task: TaskRow, run_id: UUID) -> TaskLine:
         records="–" if task.records is None else str(task.records),
         error=task.error or "",
         one_line="Planned the run at its first try" if task.is_one_line else None,
+        waiting=waiting_for(task),
     )
 
 

@@ -1,11 +1,14 @@
 """Waiting and waking (engine-core design decisions 1 and 3; #42 round 3): a task parked with its reason, then queued again.
 
 A claimed task waits for a predecessor, a connection's hours, a budget or a parent, spending no
-try and leaving no attempt row; the transaction that satisfies its condition wakes it. No audit
-record (ADR 0030).
+try and leaving no attempt row; the transaction that satisfies its condition wakes it. A task
+waiting for a budget names it and waits until its full window ends; the budget service
+(`fcon_server.budgets.waits`) parks it and wakes the budget's waiters together (call-budgets,
+design decision 8). No audit record (ADR 0030).
 """
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
@@ -35,10 +38,20 @@ _WAIT = """
     RETURNING id
 """
 
+# A wait for a budget, fenced as `_WAIT` is: not before its full window ends, naming the budget.
+_WAIT_FOR_BUDGET = """
+    UPDATE fcon.task
+    SET state = 'waiting', waiting_reason = 'budget', waits_for_task_id = NULL, waits_for_budget = %(budget)s,
+        not_before = %(until)s, claim_count = 0,
+        updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
+    WHERE tenant_id = %(tenant_id)s AND id = %(id)s AND state = 'claimed' AND claim_token = %(claim_token)s
+    RETURNING id
+"""
+
 # Only a waiting task is woken, so a wake that comes late, or twice, changes nothing.
 _WAKE = """
     UPDATE fcon.task
-    SET state = 'queued', waiting_reason = NULL,
+    SET state = 'queued', waiting_reason = NULL, waits_for_budget = NULL,
         updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
     WHERE tenant_id = %(tenant_id)s AND id = %(id)s AND state = 'waiting'
 """
@@ -60,6 +73,33 @@ def wait(tx: Transaction, claimed: ClaimedTask, reason: WaitingReason, waits_for
     }
     if tx.fetch_one(_Parked, _WAIT, params) is None:
         raise LeaseLostError
+
+
+# Every waiter of one budget at once, or only those whose window has ended; each may be claimed at once.
+_WAKE_BUDGET = """
+    UPDATE fcon.task
+    SET state = 'queued', waiting_reason = NULL, waits_for_budget = NULL, not_before = statement_timestamp(),
+        updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
+    WHERE tenant_id = %(tenant_id)s AND state = 'waiting' AND waiting_reason = 'budget'
+        AND waits_for_budget = %(budget)s AND (NOT %(due_only)s OR not_before <= statement_timestamp())
+    RETURNING id
+"""
+
+
+def wait_for_budget(tx: Transaction, claimed: ClaimedTask, budget: str, until: datetime) -> None:
+    """Parks the claimed task as waiting for `budget`, not before `until`, as `wait` parks one.
+
+    Raises `LeaseLostError` when the claim's token is no longer the task's.
+    """
+    params = {"id": claimed.id, "claim_token": claimed.claim_token, "budget": budget, "until": until}
+    if tx.fetch_one(_Parked, _WAIT_FOR_BUDGET, params | {"now": tx.now(), "engine": ENGINE}) is None:
+        raise LeaseLostError
+
+
+def wake_budget_waiters(tx: Transaction, budget: str, *, due_only: bool = False) -> int:
+    """Queues every task waiting for `budget`, or with `due_only` those whose "not before" has passed; gives how many."""
+    params = {"budget": budget, "due_only": due_only, "now": tx.now(), "engine": ENGINE}
+    return len(tx.fetch_all(_Parked, _WAKE_BUDGET, params))
 
 
 def wake(tx: Transaction, task_id: UUID) -> None:

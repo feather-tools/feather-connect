@@ -173,6 +173,7 @@ ignore_names = [
     "last_run_state",
     "last_run_at",
     "live_workers",
+    "waiting_tasks",
     "parse_shard",  # scripts/acceptance_shards.py: called by acceptance-tests/run_acceptance.py, outside vulture's paths
     "assign",
 ]

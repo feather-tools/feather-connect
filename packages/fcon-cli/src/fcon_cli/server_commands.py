@@ -1,4 +1,4 @@
-"""The server commands `fcon status`, `fcon runs`, `fcon retry` and `fcon holds` (server-commands, design decisions 4 to 6; ADR 0032).
+"""The server commands `fcon status`, `fcon runs`, `fcon retry`, `fcon holds` and `fcon budgets` (server-commands, design decisions 4 to 6; ADR 0032).
 
 Each reaches the server `--env` names (`fcon_cli.environments`) through its API
 (`fcon_cli.api_client`), and answers as the project commands do: a report, as text or `--json`
@@ -17,12 +17,13 @@ from typing import Any, TextIO, cast
 from urllib.parse import quote, urlencode
 from uuid import UUID
 
+from fcon_cli import budgets as budget_command
 from fcon_cli.api_client import call, unexpected_answer
 from fcon_cli.environments import Environment, environment
 from fcon_cli.project.findings import Report, UsedWronglyError
 from fcon_cli.table import print_table
 
-COMMANDS = ("status", "runs", "retry", "holds")
+COMMANDS = ("status", "runs", "retry", "holds", "budgets")
 JSON_HELP = "answer with one JSON object (docs/server-commands.md)"
 ENV_HELP = "the environment's name: its address and token are FCON_ENV_<NAME>_URL and _TOKEN, or in fcon.local.toml"
 MOST_RUNS = 100
@@ -38,7 +39,7 @@ def _limit(text: str) -> int:
 
 
 def add_parsers(commands: Any) -> None:
-    """Adds `status`, `runs`, `retry` and `holds` to the command line's subcommands."""
+    """Adds `status`, `runs`, `retry`, `holds` and `budgets` (`fcon_cli.budgets`) to the command line's subcommands."""
     commands.add_parser("status", help="an environment's status: its workers, and each flow's last run")
     runs = commands.add_parser("runs", help="an environment's latest runs, newest first, with their failed tasks")
     runs.add_argument("--flow", help="only the runs of this flow, by its full name")
@@ -50,6 +51,7 @@ def add_parsers(commands: Any) -> None:
     holds.add_argument("decision", nargs="?", choices=("approve", "reject"), help="approve or reject the hold")
     holds.add_argument("hold", nargs="?", type=UUID, help="the hold's id, as fcon holds shows it")
     holds.add_argument("--reason", help="why (needed to decide)")
+    budget_command.add_parser(commands)
     for name in COMMANDS:
         commands.choices[name].add_argument("--env", required=True, help=ENV_HELP)
         commands.choices[name].add_argument("--json", action="store_true", help=JSON_HELP)
@@ -84,7 +86,10 @@ def status(env: Environment, report: Report) -> None:
 
 
 def runs(env: Environment, report: Report, flow: str | None, limit: int) -> None:
-    """`fcon runs`: the latest runs, newest first, each followed by why it was skipped, or its failed tasks and how to retry them."""
+    """`fcon runs`: the latest runs, newest first, each followed by why it was skipped, or its failed tasks and how to retry them.
+
+    Then its tasks waiting for a budget: which, and until when (call-budgets, design decision 8).
+    """
     query = urlencode({"limit": limit} | ({"flow": flow} if flow else {}))
     listed = cast(list[Json], call(env, "GET", f"/api/v1/runs?{query}").get("runs", []))
     report.data = {"runs": listed}
@@ -101,6 +106,11 @@ def runs(env: Environment, report: Report, flow: str | None, limit: int) -> None
             report.lines.append(f"  skipped: {run['skip_reason']}")
         for task in cast(list[Json], run["failed_tasks"]):
             report.lines.append(f"  failed {task['kind']} task {task['id']}: fcon retry {task['id']} --env {env.name}")
+        for task in cast(list[Json], run.get("waiting_tasks", [])):
+            report.lines.append(
+                f"  waiting {task['kind']} task {task['id']}: waiting for budget {task['budget']}"
+                f" until {_when(task['until'])}"
+            )
 
 
 def retry(env: Environment, report: Report, task_id: UUID, reason: str | None) -> None:
@@ -142,6 +152,8 @@ def run_command(args: argparse.Namespace, *, cwd: Path, environ: Mapping[str, st
     """
     report = Report(args.command)
     try:
+        if args.command == "budgets":
+            budget_command.check(args)
         env = environment(args.env, cwd, environ)
         try:
             match args.command:
@@ -151,6 +163,8 @@ def run_command(args: argparse.Namespace, *, cwd: Path, environ: Mapping[str, st
                     runs(env, report, args.flow, args.limit)
                 case "holds":
                     holds(env, report, args.decision, args.hold, args.reason)
+                case "budgets":
+                    budget_command.budgets(env, report, args)
                 case _:
                     retry(env, report, args.task, args.reason)
         except KeyError, TypeError, ValueError:  # an answer of another shape: a key missing, a type or a time wrong

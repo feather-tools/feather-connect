@@ -1,0 +1,124 @@
+"""The budget rules as plain values (call-budgets, design decisions 4, 5 and 7): no database, no clock.
+
+What a priority may take of each limit, how big a block of calls is, which windows have no room
+for it, how long it lasts, and when one call or a whole read could never fit. The budget service
+(`fcon_server.budgets.blocks`) reads the rows and the database's clock and asks these.
+"""
+
+import math
+from dataclasses import dataclass
+from typing import Literal
+
+type Priority = Literal["high", "normal"]
+type Length = Literal["second", "minute", "hour", "day"]
+
+LENGTHS: tuple[Length, ...] = ("second", "minute", "hour", "day")  # shortest first, which is also the lock order
+SECONDS: dict[Length, int] = {"second": 1, "minute": 60, "hour": 3600, "day": 86400}
+LONGEST_BLOCK = 50  # calls: a block is never bigger (#42 point 7)
+SHARE_OF_LIMIT = 10  # a block is at most a tenth of the smallest limit (design decision 5)
+NORMAL_BLOCK_LASTS_S = 10.0  # a normal-priority block is short-lived, so it never holds the reserve (round 2)
+_PER = {"second": "a second", "minute": "a minute", "hour": "an hour", "day": "a day"}
+
+
+@dataclass(frozen=True)
+class Limits:
+    """A budget's limits, each over one window and optional, and the share of each kept for high priority.
+
+    `reserved_percent` is a whole percent, 0 to 90. No limit set: nothing is limited.
+    """
+
+    per_second: int | None = None
+    per_minute: int | None = None
+    per_hour: int | None = None
+    per_day: int | None = None
+    reserved_percent: int = 0
+
+    def limit(self, length: Length) -> int | None:
+        """The limit over the window `length`, or None when it has none."""
+        return {"second": self.per_second, "minute": self.per_minute, "hour": self.per_hour, "day": self.per_day}[
+            length
+        ]
+
+    def limited(self) -> tuple[tuple[Length, int], ...]:
+        """Each window with a limit and its limit, shortest first."""
+        return tuple((length, limit) for length in LENGTHS if (limit := self.limit(length)) is not None)
+
+    def allowed(self, length: Length, priority: Priority) -> int | None:
+        """The calls work of `priority` may use in the window `length`: high the whole limit, normal the rest after the reserve.
+
+        The reserve is rounded up: 10 calls with 30% reserved leaves 7 for normal priority. None
+        for a window without a limit.
+        """
+        limit = self.limit(length)
+        if limit is None or priority == "high":
+            return limit
+        return limit - math.ceil(limit * self.reserved_percent / 100)
+
+
+def counted_lengths(limits: Limits) -> tuple[Length, ...]:
+    """The windows a take counts, shortest first: each limited one, and the day always (design decision 3)."""
+    return tuple(length for length in LENGTHS if length == "day" or limits.limit(length) is not None)
+
+
+def block_size(limits: Limits, *, want: int, cost: int) -> int:
+    """The calls of a block: as many as wanted, at most 50 and a tenth of the smallest limit, never below the cost.
+
+    A tenth of the smallest limit is at least one call, so a limit of 4 a second makes blocks of
+    one call each; and a block always holds the call that asked for it.
+    """
+    size = min(want, LONGEST_BLOCK)
+    limited = limits.limited()
+    if limited:
+        smallest = min(limit for _, limit in limited)
+        size = min(size, max(1, smallest // SHARE_OF_LIMIT))
+    return max(size, cost)
+
+
+def full_windows(limits: Limits, priority: Priority, used: dict[Length, int], *, calls: int) -> tuple[Length, ...]:
+    """The limited windows, shortest first, with no room for `calls` more at `priority`, given the calls each has `used`."""
+    full: list[Length] = []
+    for length, _ in limits.limited():
+        allowed = limits.allowed(length, priority)
+        if allowed is not None and used.get(length, 0) + calls > allowed:
+            full.append(length)
+    return tuple(full)
+
+
+def block_lasts_s(priority: Priority, *, to_shortest_end_s: float) -> float:
+    """How long a block lasts: until its shortest window ends, and for normal priority at most 10 seconds."""
+    if priority == "normal":
+        return min(to_shortest_end_s, NORMAL_BLOCK_LASTS_S)
+    return to_shortest_end_s
+
+
+def _allowance(limits: Limits, budget: str, length: Length, priority: Priority) -> tuple[int, str]:
+    """The calls `priority` may use over `length`, and how a reason says it: "shop-api allows 10 a second"."""
+    allowed = limits.allowed(length, priority)
+    limit = limits.limit(length)
+    assert allowed is not None and limit is not None  # noqa: S101 - asked only of a limited window
+    said = f"{budget} allows {allowed} {_PER[length]}"
+    return allowed, said + (" at normal priority" if allowed < limit else "")
+
+
+def never_fits(limits: Limits, budget: str, priority: Priority, *, cost: int) -> str | None:
+    """Why one call counted as `cost` could never be made at `priority`, naming the window; None when it fits."""
+    for length, _ in limits.limited():
+        allowed, said = _allowance(limits, budget, length, priority)
+        if cost > allowed:
+            return f"one call counts as {cost} and {said}"
+    return None
+
+
+def estimate_never_fits(limits: Limits, budget: str, priority: Priority, *, estimate: int) -> str | None:
+    """Why a read estimated at `estimate` calls could never finish at `priority`: over its longest window; else None.
+
+    R6.12 as written (design decision 7): a read that would finish over several windows still fails.
+    """
+    limited = limits.limited()
+    if not limited:
+        return None
+    longest, _ = limited[-1]
+    allowed, said = _allowance(limits, budget, longest, priority)
+    if estimate > allowed:
+        return f"the read needs {estimate} calls and {said}"
+    return None
