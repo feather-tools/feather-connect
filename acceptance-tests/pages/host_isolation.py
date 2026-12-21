@@ -69,10 +69,14 @@ class HostIsolation:
             self.world.own_database(upgraded=True)
 
     def pool_of(self, size):
-        """A machine whose image holds a pool of `size` host users (FCON_HOST_USERS)."""
+        """A machine whose image holds a pool of `size` host users (FCON_HOST_USERS), its workers running as many tasks at once.
+
+        More tasks at once than pool users is refused even unisolated, so a scenario asks for more in so many words.
+        """
         self._own_database()
         self.workers.settings[POOL_SETTING] = str(size)
-        self.world.screen.note("%s=%d, as the image says" % (POOL_SETTING, size))
+        self.workers.settings[TASKS_SETTING] = str(size)
+        self.world.screen.note("%s=%d, as the image says; %s=%d" % (POOL_SETTING, size, TASKS_SETTING, size))
 
     def pool_not_switchable(self):
         """A machine with a pool of host users whose worker can switch to none: the suite's own, as an ordinary user."""
