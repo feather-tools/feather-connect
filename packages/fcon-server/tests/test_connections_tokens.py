@@ -12,7 +12,7 @@ import json
 import logging
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -325,14 +325,92 @@ def test_a_new_refresh_token_is_signed_in_with_next_time(
     assert token_address.received[1].form["refresh_token"] == [ROTATED]
 
 
-def test_a_new_refresh_token_is_dropped_once_a_version_signs_in_by_another_grant(
+def test_a_new_refresh_token_is_kept_while_a_version_signs_in_by_client_credentials(
     store: Store, pos: Context, token_address: TokenAddress
 ):
     signed_in(store, pos, token_address, {**A_TOKEN, "refresh_token": ROTATED})
+    token_address.answers(body=A_TOKEN)
     assert isinstance(get(store, pos, declared("client_credentials")), Token)  # a later version's grant
 
     assert isinstance(get(store, pos), Token)  # and the refresh-token grant again, in the version after
-    assert token_address.received[2].form["refresh_token"] == [REFRESH_TOKEN]
+    assert token_address.received[2].form["refresh_token"] == [ROTATED]
+
+
+def given_under_client_credentials(store: Store, context: Context, token_address: TokenAddress) -> None:
+    """A version signing in by client credentials is given a refresh token, then the refresh-token grant is declared."""
+    token_address.answers(body={**A_TOKEN, "refresh_token": ROTATED})
+    assert isinstance(get(store, context, declared("client_credentials")), Token)
+    token_address.answers(body=A_TOKEN)
+
+
+def test_a_refresh_token_given_under_client_credentials_is_dropped_once_the_refresh_token_grant_is_declared(
+    store: Store, pos: Context, token_address: TokenAddress
+):
+    given_under_client_credentials(store, pos, token_address)
+
+    assert isinstance(get(store, pos), Token)
+    assert token_address.received[1].form["refresh_token"] == [REFRESH_TOKEN]
+
+
+def test_a_dropped_refresh_tokens_hash_goes_back_to_the_operators(
+    store: Store, pos: Context, token_address: TokenAddress, database: Database
+):
+    given_under_client_credentials(store, pos, token_address)
+
+    get(store, pos)
+
+    assert token_row(database, pos)["refresh_hash"] == KEY.keyed_hash(REFRESH_TOKEN, b"fcon refresh token hash")
+
+
+def test_a_dropped_refresh_token_leaves_no_hash_while_the_operator_has_pasted_none(
+    store: Store, tenant: Context, token_address: TokenAddress, database: Database
+):
+    record(store, developer(tenant), shop(declared("client_credentials")))
+    set_value(store, tenant, "token_url", token_address.url)
+    set_secret_value(store, tenant, "client-secret", CLIENT_SECRET)
+    given_under_client_credentials(store, tenant, token_address)
+
+    get(store, tenant)
+
+    assert token_row(database, tenant)["refresh_hash"] is None
+
+
+def test_a_dropped_refresh_tokens_hash_is_not_kept_while_another_side_holds_the_operators(
+    store: Store, pos: Context, token_address: TokenAddress, database: Database
+):
+    given_under_client_credentials(store, pos, token_address)
+    database(
+        "INSERT INTO fcon.connection_token (tenant_id, id, connection, side, refresh_hash, refresh_hash_key_id, "
+        "created_at, created_by, updated_at, updated_by, row_version) "
+        "VALUES (%(t)s, %(i)s, 'shop-pos', 'write', %(h)s, %(k)s, %(at)s, 'system:test', %(at)s, 'system:test', 1)",
+        t=pos.tenant_id,
+        i=new_id(),
+        h=KEY.keyed_hash(REFRESH_TOKEN, b"fcon refresh token hash"),
+        k=KEY.key_id,
+        at=datetime.now(UTC),
+    )
+
+    get(store, pos)
+
+    assert token_row(database, pos)["refresh_hash"] is None
+
+
+def test_a_refresh_token_kept_under_the_refresh_token_grant_after_the_side_was_read_is_not_dropped(
+    store: Store, pos: Context, token_address: TokenAddress, database: Database, monkeypatch: pytest.MonkeyPatch
+):
+    given_under_client_credentials(store, pos, token_address)
+    newer = KEY.seal("n3w3r-r3fr3sh", Place(pos.tenant_id, POS, "read.#refresh"))
+
+    def read_then_kept(*args: Any) -> object:
+        found = read_side_values(*args)
+        set_row(database, pos, "refresh_sealed = %(s)s, refresh_grant = 'refresh_token'", s=newer)  # another worker
+        return found
+
+    monkeypatch.setattr("fcon_server.connections.tokens.read_side_values", read_then_kept)
+
+    get(store, pos)
+
+    assert token_address.received[1].form["refresh_token"] == ["n3w3r-r3fr3sh"]
 
 
 def test_a_new_refresh_token_is_kept_sealed_with_its_keyed_hash(

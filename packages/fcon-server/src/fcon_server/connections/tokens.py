@@ -18,7 +18,8 @@ marked stale, or the side paused after a second rejection (`turned_down`, decisi
 
 Tokens are sealed at the places `<side>.#access` and `<side>.#refresh` (A10); a new refresh token
 is kept with its keyed hash (C3) and the grant it was given under, and dropped once the side's
-package version signs in by another grant (A4). A new token, a failure and a pause are audited with every secret
+package version signs in by the refresh-token grant and it was given under another, the hash then
+the operator's refresh token's again (A4). A new token, a failure and a pause are audited with every secret
 masked; a claim, a busy answer, a token marked stale and the calls' times are the service's own
 moves, unaudited (ADR 0030). One line per token call on `fcon.connections`, never a token, a
 secret or the system's words.
@@ -217,18 +218,72 @@ def _read(tx: Transaction, side: SideSignIn, *, held: bool = False) -> _Row:
 
 
 def _ensure_row(tx: Transaction, side: SideSignIn) -> _Row:
-    """The side's row, made once for every worker (`ON CONFLICT DO NOTHING`, A9).
-
-    A new refresh token the system gave under another grant than the side's declares now is
-    dropped, audited, so the operator's is signed in with again (A4).
-    """
+    """The side's row, made once for every worker (`ON CONFLICT DO NOTHING`, A9)."""
     tx.insert_if_absent(CONNECTION_TOKEN, {"connection": side.connection, "side": side.side})
-    row = _read(tx, side)
-    if row.refresh_grant is None or row.refresh_grant == side.declaration.grant:
-        return row
-    held = _read(tx, side, held=True)  # another worker may drop it too: dropping it again changes nothing
-    tx.update(CONNECTION_TOKEN, {"id": held.id}, NO_NEW_REFRESH, held.row_version)
     return _read(tx, side)
+
+
+def _is_given_under_another_grant(refresh_grant: str | None, side: SideSignIn) -> bool:
+    """Whether a new refresh token given under `refresh_grant` is not to be signed in with by the side's grant now (A4).
+
+    Only the refresh-token grant signs in with one, so a version signing in by client
+    credentials keeps the token another version is given.
+    """
+    declared = side.declaration.grant
+    return declared == "refresh_token" and refresh_grant is not None and refresh_grant != declared
+
+
+@dataclass(frozen=True)
+class RefreshHolder:
+    """The side that holds a refresh token."""
+
+    connection: str
+    side: str
+
+
+_HOLDER = """
+    SELECT connection, side FROM fcon.connection_token
+    WHERE tenant_id = %(tenant_id)s AND refresh_hash = %(hash)s AND id <> %(id)s
+"""
+
+
+def refresh_holder(tx: Transaction, refresh_hash: str, row_id: UUID) -> RefreshHolder | None:
+    """The side other than row `row_id` that holds the refresh token whose keyed hash is `refresh_hash`; None when none does."""
+    return tx.fetch_one(RefreshHolder, _HOLDER, {"hash": refresh_hash, "id": row_id})
+
+
+def _drop_other_grants(tx: Transaction, side: SideSignIn, values: SideValues, key: EncryptionKey | None) -> None:
+    """Drops, audited, a new refresh token given under another grant, so the operator's is signed in with again (A4).
+
+    Decided again on the row locked: another worker may have dropped it, or kept a new one, since
+    it was read. The hash goes back to the operator's refresh token's, so no other side may hold
+    it (C3), unless one took it meanwhile; then none is kept.
+    """
+    held = _read(tx, side, held=True)
+    if not _is_given_under_another_grant(held.refresh_grant, side):
+        return
+    pasted = values.parts.get("refresh_token")
+    restored: dict[str, object] = {}
+    if pasted is not None and key is not None:
+        hashed = key.keyed_hash(pasted, REFRESH_HASH)
+        if refresh_holder(tx, hashed, held.id) is None:
+            restored = {"refresh_hash": hashed, "refresh_hash_key_id": key.key_id}
+    tx.update(CONNECTION_TOKEN, {"id": held.id}, {**NO_NEW_REFRESH, **restored}, held.row_version)
+
+
+def _row_and_values(
+    tx: Transaction, context: Context, side: SideSignIn, key: EncryptionKey | None
+) -> tuple[_Row, SideValues]:
+    """The side's row, then its sign-in values, a new refresh token given under another grant dropped after.
+
+    The row first: an edit committed between the two reads then moves the generation read past,
+    so the claim fails rather than sign in with the values before the edit.
+    """
+    row = _ensure_row(tx, side)
+    values = read_side_values(tx, context, side, key)
+    if _is_given_under_another_grant(row.refresh_grant, side):
+        _drop_other_grants(tx, side, values, key)
+    return row, values
 
 
 def _good(row: _Row, values: SideValues, left: timedelta) -> bool:
@@ -296,10 +351,7 @@ def get_side_token(store: Store, context: Context, side: SideSignIn, kit: SignIn
     the token address gave. Calls the token address at most once, outside any transaction.
     """
     with store.transaction(context) as tx:
-        # The row first: an edit committed between the two reads then moves the generation read
-        # past, so the claim fails rather than sign in with the values before the edit.
-        row = _ensure_row(tx, side)
-        values = read_side_values(tx, context, side, kit.key)
+        row, values = _row_and_values(tx, context, side, kit.key)
     signing_in = ready(values, side.declaration, allow_http=kit.allow_http)
     if isinstance(signing_in, NotReady):
         _record_not_ready(store, context, side, signing_in)

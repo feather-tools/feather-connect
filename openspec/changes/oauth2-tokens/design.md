@@ -98,7 +98,7 @@ nothing else of the answer is kept. Each kept code is shown in the hub's own wor
 | `stale_token_id` | the token a 401 marked stale (C2) |
 | `refresh_sealed`, `refresh_key_id` | a rotated refresh token, sealed; null while the pasted one is in force |
 | `refresh_hash`, `refresh_hash_key_id` | keyed hash of the effective refresh token; unique per tenant where not null (C3) |
-| `refresh_grant` | the grant the rotated refresh token was given under: a package version signing in by another drops the rotated token (A4) |
+| `refresh_grant` | the grant the rotated refresh token was given under: a package version signing in by the refresh-token grant drops one given under another, `refresh_hash` going back to the pasted refresh token's; a client-credentials version, which signs in with none, keeps it (A4, C3) |
 | `lease_id`, `lease_until` | the refresh lease, a new id per claim (A3) |
 | `next_attempt_at`, `backoff_s` | when the token address may next be called; the back-off for passing failures (B7) |
 | `recent_calls` | the times of the last 5 token calls, reserved before each (B7, C6) |

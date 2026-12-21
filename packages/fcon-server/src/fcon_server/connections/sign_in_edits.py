@@ -26,7 +26,7 @@ from fcon_server.connections.named import NamedConnection
 from fcon_server.connections.refusals import RefreshTokenInUseError
 from fcon_server.connections.sealing import EncryptionKey
 from fcon_server.connections.sign_in_values import SideSignIn, addresses_now, side_sign_in, stored_names
-from fcon_server.connections.tokens import NO_NEW_REFRESH, REFRESH_HASH
+from fcon_server.connections.tokens import NO_NEW_REFRESH, REFRESH_HASH, refresh_holder
 from fcon_server.store.errors import AlreadyExistsError
 from fcon_server.store.tables import CONNECTION_SECRET, CONNECTION_TOKEN
 from fcon_server.store.transaction import Transaction
@@ -155,20 +155,6 @@ def _remove_secret(tx: Transaction, connection: str, secret: str) -> None:
         tx.delete(CONNECTION_SECRET, {"id": found.id}, reason=ADDRESS_CHANGED)
 
 
-@dataclass(frozen=True)
-class _Holder:
-    """The side that holds a refresh token."""
-
-    connection: str
-    side: str
-
-
-_HOLDER = """
-    SELECT connection, side FROM fcon.connection_token
-    WHERE tenant_id = %(tenant_id)s AND refresh_hash = %(hash)s AND id <> %(id)s
-"""
-
-
 def secret_edited(tx: Transaction, held: HeldSide, value: str, key: EncryptionKey) -> None:
     """Starts the side afresh as one of its sign-in secrets is set to `value`, before the secret is written.
 
@@ -180,7 +166,7 @@ def secret_edited(tx: Transaction, held: HeldSide, value: str, key: EncryptionKe
         _afresh(tx, held, {})
         return
     hashed = key.keyed_hash(value, REFRESH_HASH)
-    holder = tx.fetch_one(_Holder, _HOLDER, {"hash": hashed, "id": held.id})
+    holder = refresh_holder(tx, hashed, held.id)
     if holder is not None:
         raise RefreshTokenInUseError(holder.side, holder.connection)
     try:
