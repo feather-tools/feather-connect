@@ -19,6 +19,7 @@ from fcon_server.engine.claims import ClaimedTask
 from fcon_server.engine.leases import is_cancel_requested
 from fcon_server.engine.waits import wait_for_budget, wake_budget_waiters
 from fcon_server.store.context import Context
+from fcon_server.store.errors import StoreError
 from fcon_server.store.ids import new_id
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.tenant import DEFAULT_TENANT
@@ -107,15 +108,26 @@ def wake_due(store: Store) -> int:
 
     The scheduler leader's tick calls it. The scan reads across tenants as the sweeper's do (ADR
     0030); each budget's wake runs in a transaction of the tenant the scan found it in, rechecks
-    each task as still due. An error stops the wake; the loop logs it and the next tick tries again.
+    each task as still due. A budget whose wake fails is logged and left to the next tick, and the
+    others are still woken, as the sweeper does with its rows.
     """
     scanner = Context(tenant_id=DEFAULT_TENANT, actor=WAKER, request_id=f"budgets-{new_id()}")
     with store.transaction(scanner) as tx:
         due = tx.fetch_across_tenants(_DueBudget, "due_budget_waits")
     woken = 0
     for found in due:
-        with store.transaction(Context(found.tenant_id, WAKER, scanner.request_id)) as tx:
-            count = wake_budget_waiters(tx, found.budget, due_only=True)
+        try:
+            with store.transaction(Context(found.tenant_id, WAKER, scanner.request_id)) as tx:
+                count = wake_budget_waiters(tx, found.budget, due_only=True)
+        except StoreError as err:
+            logger.warning(
+                "tenant %s: budget %s: waiting tasks not woken, tried again next time: %s: %s",
+                found.tenant_id,
+                found.budget,
+                type(err).__name__,
+                err,
+            )
+            continue
         logger.info(
             "tenant %s: budget %s: %d waiting tasks woken, their window ended", found.tenant_id, found.budget, count
         )
