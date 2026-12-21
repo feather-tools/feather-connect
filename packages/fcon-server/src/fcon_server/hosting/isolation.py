@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import sys
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -282,6 +283,11 @@ class IsolationRefusedError(Exception):
         self.step = step
 
 
+def _threads_running() -> int:
+    """The threads of this process running now."""
+    return threading.active_count()
+
+
 def _open_environments(cache: Path) -> None:
     """Opens each environment folder already in `cache` to every host (`READABLE`): an earlier worker may have kept it to itself.
 
@@ -303,7 +309,8 @@ def prepare_hosts(
     `pool_size` is FCON_HOST_USERS, `unisolated` FCON_HOSTS_UNISOLATED, `tasks_at_once`
     FCON_WORKER_TASKS, `limits` each host's, `cache` FCON_WORKER_CACHE. Running isolated, the
     worker first opens the environments already in its cache to every host, then drops every right
-    but `KEPT_RIGHTS`.
+    but `KEPT_RIGHTS`, which it must do before it starts any thread: `capset` changes the calling
+    thread alone.
     """
     if pool_size is None:
         _log.info("package hosts run as this worker's user: no pool of host users (a developer's machine)")
@@ -320,6 +327,7 @@ def prepare_hosts(
     if checked.failed is not None:
         raise IsolationRefusedError(checked.failed)
     _open_environments(cache)
+    assert _threads_running() == 1, "a worker drops its rights with one thread only: capset acts per thread"  # noqa: S101
     keep_only(KEPT_RIGHTS)
     _log.info("package hosts run isolated, each as one of %s to %s", checked.users[0].name, checked.users[-1].name)
     return HostSetup("isolated", HostUsers(checked.users), limits)
