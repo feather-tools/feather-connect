@@ -253,6 +253,22 @@ def test_a_wheel_past_the_folders_size_is_refused(tmp_path: Path, monkeypatch: p
     assert "more than 10 bytes" in refused(tmp_path / "cache", files, registry).problem
 
 
+def test_a_project_wheel_past_the_folders_size_is_refused_while_it_is_taken_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A highly compressed wheel in the package file can't fill the disk before the unpacking counts it."""
+    monkeypatch.setattr("fcon_server.worker.environments.MOST_BYTES", 10)
+
+    def not_reached(*_: object) -> None:
+        raise AssertionError("the wheel was taken out whole")
+
+    monkeypatch.setattr("fcon_server.worker.environments._unpack", not_reached)
+    registry = Registry()
+    files = version_files(registry, tmp_path)
+
+    assert "more than 10 bytes" in refused(tmp_path / "cache", files, registry).problem
+
+
 def test_a_wheel_past_the_folders_file_count_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr("fcon_server.worker.environments.MOST_FILES", 2)
     registry = Registry()

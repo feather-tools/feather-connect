@@ -185,8 +185,11 @@ def _unpack(wheel: Path, site: Path, budget: _Budget, what: str) -> None:
         raise _refused(f"{what} is not a wheel that can be read") from None
 
 
-def _project_wheel(package_file: Path, downloads: Path, what: str) -> Path:
-    """The project's wheel taken out of the package file, into `downloads`; refuses a file with none."""
+def _project_wheel(package_file: Path, downloads: Path, budget: _Budget, what: str) -> Path:
+    """The project's wheel taken out of the package file, into `downloads`, within `budget`; refuses a file with none.
+
+    Counted as it is copied, so a highly compressed wheel can't fill the disk before `_unpack` counts it.
+    """
     try:
         with package_file.open("rb") as opened:
             check_central_directory(opened)
@@ -194,7 +197,9 @@ def _project_wheel(package_file: Path, downloads: Path, what: str) -> Path:
                 name = read_manifest(archive).wheel
                 target = downloads / name
                 with archive.open(name) as member, target.open("wb") as out:
-                    shutil.copyfileobj(member, out, _COPY_BYTES)
+                    while chunk := member.read(_COPY_BYTES):
+                        budget.add_bytes(len(chunk))
+                        out.write(chunk)
     except PackageFileError as err:
         raise _refused(f"the package file of {what}: {err.problem}") from None
     except (KeyError, *_NOT_A_WHEEL):
@@ -211,7 +216,7 @@ def _build(folder: Path, files: VersionFiles, source: FileSource, machine: Machi
     what = f"{files.package} {files.version}"
     package_file = downloads / "package.fcon"
     _fetch(source, files.checksum, package_file, what)
-    _unpack(_project_wheel(package_file, downloads, what), site, budget, f"the wheel of {what}")
+    _unpack(_project_wheel(package_file, downloads, budget, what), site, budget, f"the wheel of {what}")
     by_library: dict[tuple[str, str], list[LibraryWheel]] = {}
     for wheel in files.libraries:
         by_library.setdefault((wheel.name, wheel.version), []).append(wheel)
