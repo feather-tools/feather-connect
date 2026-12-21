@@ -16,11 +16,13 @@ origin, and raises `TokenRejected` for a 401, which ends the task `token_rejecte
 A task whose dataset or route names a budget hands the client a calls asker (call-budgets,
 design decision 6). The client keeps the calls left in its block until they end, by its own
 steady clock less a margin; a call costing more than it has left asks the supervisor for a new
-block first, naming its cost and the calls spent since the last report (`Ask`). A wait or a
+block first, naming its cost and the calls spent since the last report (`Ask`), one ask at a time
+when a connector calls from several threads. A wait or a
 never is raised in that call as `BudgetWait` or `BudgetNeverFits`, which package code cannot
 catch. Without an asker no call asks anything.
 """
 
+import threading
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping
@@ -189,6 +191,9 @@ class WebClient:
         self._asker = asker
         self._calls_left = 0
         self._calls_end_at = 0.0  # on the steady clock
+        self._lock = (
+            threading.Lock()
+        )  # held across a call's pay, ask and answer: a connector may call from many threads
 
     def estimate(self, calls: int) -> None:
         """Tells the supervisor a read's estimated calls before its first call, keeping any calls it grants.
@@ -196,12 +201,14 @@ class WebClient:
         Does nothing for a task without a budget. Raises `BudgetWait` or `BudgetNeverFits` as a call does.
         """
         if self._asker is not None:
-            self._take_block(self._asker, Ask(0, 0, self.take_calls(), estimate=calls))
+            with self._lock:
+                self._take_block(self._asker, Ask(0, 0, self._taken_calls(), estimate=calls))
 
     def _pay(self, cost: int) -> None:
         """Takes `cost` from the block's calls left, asking for a new block when too few are left or they ended.
 
         A new block replaces what was left: the supervisor gives back what a block did not spend.
+        Called with the lock held.
         """
         asker = self._asker
         if asker is None or cost == 0:
@@ -209,7 +216,7 @@ class WebClient:
         if monotonic() >= self._calls_end_at:
             self._calls_left = 0
         if cost > self._calls_left:
-            self._take_block(asker, Ask(max(cost, BLOCK_CALLS), cost, self.take_calls()))
+            self._take_block(asker, Ask(max(cost, BLOCK_CALLS), cost, self._taken_calls()))
         self._calls_left -= cost
 
     def _take_block(self, asker: CallsAsker, ask: Ask) -> None:
@@ -223,6 +230,11 @@ class WebClient:
 
     def take_calls(self) -> int:
         """The cost of the calls made since the last time this was asked, counted from 0 again."""
+        with self._lock:
+            return self._taken_calls()
+
+    def _taken_calls(self) -> int:
+        """`take_calls`, with the lock held."""
         calls, self._calls = self._calls, 0
         return calls
 
@@ -292,8 +304,9 @@ class WebClient:
             raise ValueError(f"the shared web client calls only http and https addresses, not {url.split(':')[0]}")
         if not is_count(cost, 0):
             raise ValueError(f"a call's cost is a whole number of 0 or more, not {cost!r}")
-        self._pay(cost)
-        self._calls += cost
+        with self._lock:
+            self._pay(cost)
+            self._calls += cost
         return urllib.request.Request(url, data=body, headers=dict(headers or {}), method=method)  # noqa: S310  # http and https only, checked above
 
     @staticmethod
