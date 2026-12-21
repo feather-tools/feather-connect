@@ -173,9 +173,10 @@ class Shop:
         for name, value in (("client-secret", CLIENT_SECRET), ("refresh-token", refresh_token)):
             set_secret(self.store, self.operator(), Target(POS, f"{side}.{name}"), value, key=KEY)
 
-    def rows(self) -> list[Row]:
+    def rows(self) -> list[tuple[str, bool, str | None]]:
+        """Each side's token row: its side, whether it holds a token, its last failure."""
         with self.store.transaction(self.tenant) as tx:
-            return tx.fetch_all(Row, _ROWS, {"connection": POS})
+            return [(row.side, row.has_token, row.failure) for row in tx.fetch_all(Row, _ROWS, {"connection": POS})]
 
     def test(self) -> tuple[str, tuple[CheckLine, ...]]:
         ending = run_connection_test(self.store, self.operator(), POS, self.code, KEY, allow_http=True)
@@ -228,7 +229,7 @@ def test_a_sides_sign_in_leaves_its_token_for_the_next_task(shop: Shop, token_ad
 
     shop.test()
 
-    assert shop.rows() == [Row("read", True, None)]
+    assert shop.rows() == [("read", True, None)]
 
 
 def test_a_side_not_set_is_skipped_before_any_call(shop: Shop, token_address: TokenAddress):
@@ -255,7 +256,7 @@ def test_a_refused_sign_in_is_recorded_on_the_sides_row(shop: Shop, token_addres
 
     shop.test()
 
-    assert shop.rows() == [Row("read", False, "invalid_client")]
+    assert shop.rows() == [("read", False, "invalid_client")]
 
 
 def test_a_token_address_that_asks_to_wait_fails_the_sides_line_saying_when_to_test_again(
