@@ -68,6 +68,12 @@ class Invoices(fc.Source):
         yield fc.Block([{"invoice_id": "1", "status": answer.status}], last=True)
 
 
+class Echoes(fc.Source):
+    def read(self, ctx, pos, partition=None):
+        answer = ctx.http.signed_in("GET", ctx.settings.base_url + "/echo")
+        raise RuntimeError("the POS answered " + answer.body.decode())
+
+
 class Prices(fc.Destination):
     repeat_safe = "update_by_key"
 
@@ -81,7 +87,10 @@ package = ConnectorPackage(
     system="POS",
     connection=PosConnection,
     capabilities=Capabilities(read_modes=("full",), repeat_safe="update_by_key"),
-    streams=[Stream("invoices", Invoices, key="invoice_id", change=fc.Full())],
+    streams=[
+        Stream("invoices", Invoices, key="invoice_id", change=fc.Full()),
+        Stream("echoes", Echoes, key="invoice_id", change=fc.Full()),
+    ],
     operations=[Operation("prices", Prices, key="sku")],
     sign_in=OAuth2(
         grant="refresh_token",
@@ -104,6 +113,8 @@ from %(pos)s import package as pos
 invoices = fc.Dataset("invoices", source=pos.stream("invoices", connection="shop-pos"))
 flow = fc.Flow("invoices-in", invoices, to=[MemoryDestination("copies")])
 prices = fc.Flow("prices-out", invoices, to=[pos.operation("prices", connection="shop-pos")])
+echoes = fc.Dataset("echoes", source=pos.stream("echoes", connection="shop-pos"))
+echoed = fc.Flow("echoes-in", echoes, to=[MemoryDestination("echoed")])
 '''
 
 
@@ -114,13 +125,16 @@ class _Api(ThreadingHTTPServer):
 
 
 class _Answers(BaseHTTPRequestHandler):
-    """Answers every call 200."""
+    """Answers every call 200; a call to `/api/echo` with the Authorization header it was sent."""
 
     def _answer(self) -> None:
-        cast(_Api, self.server).authorizations.append(self.headers.get("Authorization"))
+        authorization = self.headers.get("Authorization")
+        cast(_Api, self.server).authorizations.append(authorization)
+        body = (authorization or "").encode() if self.path.endswith("/echo") else b""
         self.send_response(200)
-        self.send_header("Content-Length", "0")
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
+        self.wfile.write(body)
 
     def do_GET(self) -> None:  # noqa: V105  # http.server calls it
         self._answer()
@@ -173,7 +187,7 @@ def local_settings(shop: Path, token_address: TokenAddress, api: _Api, *, with_s
     """The local file: the POS's addresses and client id for the read and the write, and the sign-in's secrets."""
     base = f"http://127.0.0.1:{api.server_address[1]}/api"
     side = f'token_url = "{token_address.url}"\nbase_url = "{base}"\nclient_id = "shop-client"\n'
-    text = f"[settings.invoices]\n{side}\n[settings.prices]\n{side}\n"
+    text = f"[settings.invoices]\n{side}\n[settings.prices]\n{side}\n[settings.echoes]\n{side}\n"
     if with_secrets:
         text += f'[secrets]\nclient-secret = "{CLIENT_SECRET}"\nrefresh-token = "{REFRESH_TOKEN}"\n'
     (shop / "fcon.local.toml").write_text(text, encoding="utf-8")
@@ -215,6 +229,21 @@ def test_a_local_runs_read_is_never_given_the_sign_ins_fields(
         None,
         None,
     ]
+
+
+def test_a_local_run_never_prints_the_access_token(shop: Path, token_address: TokenAddress, api: _Api, fcon: Fcon):
+    local_settings(shop, token_address, api)
+
+    code, output = fcon("run", "echoes-in")
+
+    assert (code, "the POS answered Zoho-oauthtoken" in output, ACCESS_TOKEN in output) == (1, True, False)
+
+
+def test_a_deliverys_sender_masks_the_access_token(shop: Path, token_address: TokenAddress, api: _Api):
+    local_settings(shop, token_address, api)
+    sender = delivering.load_sender(shop, "shop-flows.prices", {"FCON_SIGN_IN_ALLOW_HTTP": "true"})
+
+    assert ACCESS_TOKEN not in sender.mask.text(f"the POS refused Zoho-oauthtoken {ACCESS_TOKEN}")
 
 
 def test_a_refused_sign_in_stops_the_run_before_it_reads(

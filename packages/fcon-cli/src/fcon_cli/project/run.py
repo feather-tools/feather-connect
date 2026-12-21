@@ -5,8 +5,8 @@ a first run), with the project's settings and the local file's laid over them, a
 from the environment or `fcon.local.toml`. A connector whose package signs in with OAuth2 is
 signed in first, in this process, and given only the access token (`local_sign_in`). The report gives the counts, and per route what was
 received, set aside and held, and each delivery's state. A failed read or delivery is an error;
-a record set aside or a hold is a warning. The secrets' values are masked in all it prints,
-since a connector's error or traceback may hold one.
+a record set aside or a hold is a warning. The secrets' values and the access tokens are masked
+in all it prints, since a connector's error or traceback may hold one.
 """
 
 from collections.abc import Mapping
@@ -145,7 +145,8 @@ def run(start: Path, name: str, environ: Mapping[str, str]) -> Report:
             declared = import_declarations(project.module)
             flow = _flow_named(project, declared, name)
             engine = _engine(project, flow, declared, environ)
-            report.hidden = tuple(engine.settings.secrets.values())
+            signed_in = (each.access_token for each in engine.settings.sign_ins.values())
+            report.hidden = (*engine.settings.secrets.values(), *signed_in)
             result = engine.run(flow)
     except FlowCodeError as err:
         report.add_error(err)

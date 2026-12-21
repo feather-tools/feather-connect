@@ -179,6 +179,8 @@ def _sender(
 ) -> Sender:
     """The sender of the destination, its settings resolved and its sign-in got as `fcon run` does, shaping as the route does.
 
+    Its masker hides the run's secrets and the access token.
+
     Raises `ProblemError` when the destination cannot sign in.
     """
     secrets = secret_values(secret_names(destination), project, environ)
@@ -188,7 +190,8 @@ def _sender(
     except FlowCodeError as err:
         raise ProblemError(problems.destination_not_signed_in(local, err.message)) from None
     context = DestinationContext(settings_for(destination, values, secrets), local, signed)
-    return Sender(destination, context, Redactor(secrets.values()), shaping, project.package)
+    hidden = [*secrets.values(), *([] if signed is None else [signed.access_token])]
+    return Sender(destination, context, Redactor(hidden), shaping, project.package)
 
 
 def deliver(settings: DatabaseSettings, name: str, folder: Path, out: TextIO) -> int:
