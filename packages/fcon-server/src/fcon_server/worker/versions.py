@@ -9,7 +9,7 @@ version of the same name and number. A switch's target is hosted only once this 
 *started* it: its environment built, its code loaded by the load check, and a host of it started
 in a free or freed slot; the worker then takes the switch live (`fcon_server.registry.going_live`).
 A start that fails is counted on the package's state row with its error, and this worker waits
-1, 2, 4, 8, then 10 minutes before its next try of that version. One `fcon.worker` line per start,
+1, 2, 4, 8, then 10 minutes before its next try of that version, while it stays the target. One `fcon.worker` line per start,
 failed start, and version that can't be hosted.
 """
 
@@ -160,13 +160,17 @@ class RegistryHosting:
     def refresh(self) -> None:
         """Hosts the versions the registry needs hosted now; starts a switch's target when its wait is over.
 
-        A store error leaves the versions hosted as they were, until the next refresh.
+        A store error leaves the versions hosted as they were, until the next refresh. The wait of a
+        version no longer a target is forgotten, so a switch restarted after it failed
+        (`fcon switch --restart`) is tried at once.
         """
         try:
             versions = self._source.versions()
         except StoreError as err:
             log.warning("the versions to host were not read, tried again in %.0f s: %s", REFRESH_EVERY_S, err)
             return
+        targets = {version.version_id for version in versions if version.is_target}
+        self._failures = {version_id: wait for version_id, wait in self._failures.items() if version_id in targets}
         code = dict(self._folders)
         for version in versions:
             if version.hosted in self._folders:
