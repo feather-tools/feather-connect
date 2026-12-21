@@ -5,8 +5,8 @@
 go to the supervisor with the secrets stripped, the clock, `cancelled`, `lookup(name)` and the
 shared web client. A lookup asks the supervisor once per batch of keys it has not seen in this
 block, and keeps every answer until the block boundary (#49 round 2). A task whose frame names a
-budget gives its web client `ask_calls` on the wire, so it asks the supervisor for calls the same
-way (call-budgets, design decision 6).
+budget has a web client that asks the supervisor for calls the same way (`web_client`, `ask_calls`;
+call-budgets, design decision 6).
 """
 
 import logging
@@ -62,6 +62,11 @@ class Wire:
         if frame is None:
             raise ProtocolError("the supervisor closed the wire")
         return frame
+
+
+def web_client(wire: Wire, sign_in: SignIn | None = None, budget: str | None = None) -> WebClient:
+    """A task's web client: signed in when its connection signs in, asking the supervisor for calls when it has a budget."""
+    return WebClient(sign_in, None if budget is None else partial(ask_calls, wire))
 
 
 def ask_calls(wire: Wire, want: int, estimate: int | None) -> Grant:
@@ -161,16 +166,13 @@ class Lookup:
 class HostContext:
     """The `ctx` of one task in the host: its settings, logger, clock, cancel flag, lookups and web client.
 
-    `sign_in`, for a task of a connection that signs in, lets the web client make signed-in calls;
-    `budgeted`, for a task whose frame names a budget, has it ask the supervisor for its calls.
+    `http` is the task's web client (`web_client`): a plain one when none is given.
     """
 
-    def __init__(
-        self, settings: Settings | None, name: str, wire: Wire, sign_in: SignIn | None = None, *, budgeted: bool = False
-    ) -> None:
+    def __init__(self, settings: Settings | None, name: str, wire: Wire, http: WebClient | None = None) -> None:
         self.settings = settings
         self.cancelled = False
-        self.http = WebClient(sign_in, partial(ask_calls, wire) if budgeted else None)
+        self.http = WebClient() if http is None else http
         self.log = logging.getLogger(f"fcon.flow.{name}")
         self._handler = _ToSupervisor(wire)
         self._wire = wire
