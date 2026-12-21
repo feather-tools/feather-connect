@@ -27,6 +27,7 @@ from fcon_server.engine.tasks import NewTask, add_task
 from fcon_server.engine.waits import wake as wake_task
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
+from fcon_server.store.tables import BUDGET
 from fcon_server.store.transaction import Store
 
 pytestmark = [pytest.mark.database, pytest.mark.usefixtures("empty_queue")]
@@ -184,6 +185,26 @@ def test_calls_given_back_wake_the_budgets_waiters(store: Store, tenant: Context
     give_back(store, tenant.tenant_id, answer.block, unused=2)
 
     assert read(store, tenant, task_id).state == "queued"
+
+
+def limit(store: Store, tenant: Context, **values: object) -> None:
+    """Sets the tenant's limits of shop-api, straight through the store."""
+    with store.transaction(tenant) as tx:
+        tx.insert(BUDGET, {"name": "shop-api", **values})
+
+
+def test_calls_given_back_that_leave_no_room_at_normal_priority_wake_nobody(
+    store: Store, tenant: Context, flow_id: UUID
+):
+    limit(store, tenant, per_day=10, reserved_percent=30)  # 7 a day at normal priority
+    task_id = parked(store, tenant, flow_id)
+    blocks = [take(store, tenant.tenant_id, "shop-api", "high", want=1, cost=1) for _ in range(10)]
+    last = blocks[-1]
+    assert isinstance(last, Granted)
+
+    give_back(store, tenant.tenant_id, last.block, unused=1)  # 9 used
+
+    assert read(store, tenant, task_id).state == "waiting"
 
 
 def test_a_block_all_used_wakes_nobody(store: Store, tenant: Context, flow_id: UUID):
