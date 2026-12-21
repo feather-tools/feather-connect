@@ -175,6 +175,21 @@ def test_a_target_hosted_only_for_unfinished_work_is_started_before_it_is_taken_
     pool.stop_all()
 
 
+def test_a_target_hosted_for_unfinished_work_stays_hosted_while_its_start_waits(registry: Registry):
+    """Going back to a version whose start fails: its unfinished work still runs while the switch waits to try again."""
+    old = a_version("1.2")
+    registry.versions = [a_version("1.3"), old]
+    pool = HostPool({}, size=2)
+    worker = hosting(registry, pool, loaded=Crashed("killed by a signal"))
+    worker.refresh()
+
+    registry.versions = [a_version("1.3"), replace(old, is_target=True)]
+    worker.refresh()
+
+    assert Hosted("shop-flows", "1.2") in pool.code_of
+    pool.stop_all()
+
+
 def test_a_target_whose_code_crashes_is_a_failed_start(registry: Registry):
     registry.versions = [a_version("1.3", is_target=True)]
     pool = HostPool({}, size=1)

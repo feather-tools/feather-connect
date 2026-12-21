@@ -180,6 +180,10 @@ class RegistryHosting:
             if version.hosted in self._folders:
                 continue
             found = self._target_code(version) if version.is_target else self._code(version)
+            if found is None and version.is_target and version.version_id not in self._started_here:
+                # Going back to a version this worker holds for unfinished work: that work keeps running
+                # while the switch to it waits to try again.
+                found = self._pool.code_of.get(version.hosted)
             if found is not None:
                 code[version.hosted] = found
         self._pool.replace_code(code)
