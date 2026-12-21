@@ -129,8 +129,9 @@ def run_as(
     """Runs `python -I <arguments>` on the worker's own Python as `user`, in its folder (or `cwd`), and says how it ended.
 
     It has no other group, private files by default and a session of its own. One still running
-    after `time_limit_s` is left: the worker has no right to kill another user's process, and a
-    user whose process won't end is not given to another host.
+    after `time_limit_s` is left, waited for on a thread of its own so it never stays a zombie: the
+    worker has no right to kill another user's process, and a user whose process won't end is not
+    given to another host.
     """
     process = subprocess.Popen(  # noqa: S603 - this Python, the product's own module, as a pool user
         [sys.executable, "-I", *arguments],
@@ -148,6 +149,7 @@ def run_as(
     try:
         out, err = process.communicate(timeout=time_limit_s)
     except subprocess.TimeoutExpired:
+        threading.Thread(target=process.wait, name=f"fcon-wait-{user.name}", daemon=True).start()
         return Ran(None, b"", b"")
     return Ran(process.returncode, out, err)
 
