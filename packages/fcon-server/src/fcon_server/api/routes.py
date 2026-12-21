@@ -22,6 +22,7 @@ from fcon_server.api.check import CheckFinding, ProjectToCheck, check_project
 from fcon_server.api.environment import LONGEST_REASON, Environment
 from fcon_server.api.errors import ApiRoute, bad_request
 from fcon_server.api.status import Status, environment_status
+from fcon_server.budgets.limits import ListedBudget, NewLimits, clear_limits, list_budgets, set_limits
 from fcon_server.catalog.definitions import CodeValueError, NotDefinitionsError, read_definitions
 from fcon_server.delivery import holds
 from fcon_server.store.transaction import Store
@@ -117,6 +118,51 @@ def _decide(
     return holds.decide(_store(request), caller, hold_id, approve=approve, reason=reason)
 
 
+def _limits(body: dict[str, object]) -> NewLimits:
+    """The limits the body gives: each window's calls and the reserved percent, whole numbers or left out.
+
+    Raises `ApiError` (422) for a value that is not a whole number; the budget service checks the rest.
+    """
+    values: dict[str, int | None] = {}
+    for column in ("per_second", "per_minute", "per_hour", "per_day", "reserved_percent"):
+        value = body.get(column)
+        if value is not None and (not isinstance(value, int) or isinstance(value, bool)):
+            raise bad_request(f"{column} is not a whole number", "Send each limit as a whole number, or leave it out.")
+        values[column] = value
+    return NewLimits(**values)
+
+
+def _add_budget_routes(routes: APIRouter, environment: Environment) -> None:
+    """Adds the budgets' routes (call-budgets, design decision 2): the list, and an operator's set and clear."""
+
+    @routes.get("/budgets")
+    def budgets(request: Request, caller: Calling) -> dict[str, list[ListedBudget]]:
+        """Every budget the code names, an operator set or a take counted, with its limits and calls used now."""
+        return {"budgets": list_budgets(_store(request), caller)}
+
+    @routes.post("/budgets/{name}")
+    def set_budget(
+        request: Request,
+        caller: Calling,
+        name: str,
+        _: Annotated[None, Depends(_allowed(Action.CHANGE_BUDGETS))],
+        body: Body,
+    ) -> ListedBudget:
+        """Sets the limits the body gives of the budget `name`, with its reason, keeping the others."""
+        return set_limits(_store(request), _with_reason(caller, body), environment, name, _limits(body))
+
+    @routes.post("/budgets/{name}/clear")
+    def clear_budget(
+        request: Request,
+        caller: Calling,
+        name: str,
+        _: Annotated[None, Depends(_allowed(Action.CHANGE_BUDGETS))],
+        body: Body,
+    ) -> ListedBudget:
+        """Clears every limit of the budget `name`, with the body's reason."""
+        return clear_limits(_store(request), _with_reason(caller, body), environment, name)
+
+
 def router(environment: Environment) -> APIRouter:
     """The API's routes, for the server's `environment`."""
     routes = APIRouter(prefix="/api/v1", dependencies=[Depends(api_caller)], route_class=ApiRoute)
@@ -184,4 +230,5 @@ def router(environment: Environment) -> APIRouter:
         """What the environment finds wrong with the project the body sends."""
         return {"findings": check_project(_store(request), caller, environment, _project(body))}
 
+    _add_budget_routes(routes, environment)
     return routes

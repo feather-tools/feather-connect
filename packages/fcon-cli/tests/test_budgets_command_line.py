@@ -50,9 +50,9 @@ def test_a_set_needs_a_limit(fcon: Fcon):
     )
 
 
-@pytest.mark.parametrize("action", ["set", "clear"])
-def test_a_change_needs_the_budgets_name(fcon: Fcon, action: str):
-    code, output = fcon("budgets", action, "--per-day", "5", "--env", "staging", "--json")
+@pytest.mark.parametrize("action", [("set", "--per-day", "5"), ("clear",)], ids=["set", "clear"])
+def test_a_change_needs_the_budgets_name(fcon: Fcon, action: tuple[str, ...]):
+    code, output = fcon("budgets", *action, "--env", "staging", "--json")
 
     assert (code, first_finding(output)["code"]) == (2, "budget-change-incomplete")
 
