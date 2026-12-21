@@ -17,10 +17,11 @@ import pytest
 
 from fcon_sdk.boundary.context import Wire, ask_calls
 from fcon_sdk.boundary.frames import ProtocolError, read_frame, write_frame
-from fcon_sdk.boundary.web import BudgetNeverFits, BudgetStop, BudgetWait, Grant, WebClient
+from fcon_sdk.boundary.web import Ask, BudgetNeverFits, BudgetStop, BudgetWait, Grant, WebClient
 from fcon_sdk.values import JsonValue
 
 MIDNIGHT = datetime(2026, 12, 22, tzinfo=UTC)
+ASK = Ask(50, cost=1, calls=0)
 
 
 class _Ok(BaseHTTPRequestHandler):
@@ -61,14 +62,14 @@ def url(api: _Api) -> str:
 
 
 class Supervisor:
-    """A calls asker that grants what it is told to, and keeps each ask as (want, estimate)."""
+    """A calls asker that grants what it is told to, and keeps each ask."""
 
     def __init__(self, *answers: Grant | BudgetStop) -> None:
         self.answers = list(answers)
-        self.asked: list[tuple[int, int | None]] = []
+        self.asked: list[Ask] = []
 
-    def __call__(self, want: int, estimate: int | None) -> Grant:
-        self.asked.append((want, estimate))
+    def __call__(self, ask: Ask) -> Grant:
+        self.asked.append(ask)
         answer = self.answers.pop(0)
         if isinstance(answer, BudgetStop):
             raise answer
@@ -102,15 +103,15 @@ class TestTheBlockOfCalls:
         for _ in range(51):
             client.request("GET", url(api))
 
-        assert supervisor.asked == [(50, None), (50, None)]
-        assert (client.take_calls(), api.answered) == (51, 51)
+        assert supervisor.asked == [Ask(50, cost=1, calls=0), Ask(50, cost=1, calls=50)]
+        assert (client.take_calls(), api.answered) == (1, 51)
 
     def test_a_call_costing_more_than_a_block_asks_for_its_cost(self, api: _Api, steady: SteadyClock) -> None:
         supervisor = Supervisor(Grant(80, 10.0))
 
         WebClient(asker=supervisor).request("GET", url(api), cost=80)
 
-        assert supervisor.asked == [(80, None)]
+        assert supervisor.asked == [Ask(80, cost=80, calls=0)]
 
     def test_a_call_costing_more_than_what_is_left_asks_again_and_drops_what_was_left(
         self, api: _Api, steady: SteadyClock
@@ -121,9 +122,24 @@ class TestTheBlockOfCalls:
 
         client.request("GET", url(api), cost=3)
 
-        assert supervisor.asked == [(50, None), (50, None)]
+        assert supervisor.asked == [Ask(50, cost=2, calls=0), Ask(50, cost=3, calls=2)]
         with pytest.raises(BudgetWait):  # the 2 left of the first block were dropped with it
             client.request("GET", url(api))
+
+    def test_an_ask_reports_the_calls_spent_since_the_last_report_so_the_block_it_replaces_is_settled_exactly(
+        self, api: _Api, steady: SteadyClock
+    ) -> None:
+        supervisor = Supervisor(Grant(5, 10.0), Grant(5, 10.0))
+        client = WebClient(asker=supervisor)
+        client.request("GET", url(api))
+        client.request("GET", url(api))
+        assert client.take_calls() == 2  # reported with a block, say
+        client.request("GET", url(api), cost=2)
+
+        client.request("GET", url(api), cost=3)
+
+        assert supervisor.asked[-1] == Ask(50, cost=3, calls=2)
+        assert client.take_calls() == 3
 
     def test_the_calls_left_end_half_a_second_before_the_supervisor_said(self, api: _Api, steady: SteadyClock) -> None:
         supervisor = Supervisor(Grant(50, 10.0), Grant(50, 10.0))
@@ -135,7 +151,7 @@ class TestTheBlockOfCalls:
         steady.now += 0.1
         client.request("GET", url(api))
 
-        assert supervisor.asked == [(50, None), (50, None)]
+        assert [ask.want for ask in supervisor.asked] == [50, 50]
 
     def test_a_call_that_costs_nothing_never_asks(self, api: _Api, steady: SteadyClock) -> None:
         supervisor = Supervisor()
@@ -196,7 +212,7 @@ class TestTheEstimate:
         client.estimate(120)
         client.request("GET", url(api))
 
-        assert supervisor.asked == [(0, 120)]
+        assert supervisor.asked == [Ask(0, cost=0, calls=0, estimate=120)]
 
     def test_an_estimate_granted_nothing_leaves_the_first_call_to_ask(self, api: _Api, steady: SteadyClock) -> None:
         supervisor = Supervisor(Grant(0, 0.0), Grant(50, 10.0))
@@ -205,7 +221,7 @@ class TestTheEstimate:
         client.estimate(120)
         client.request("GET", url(api))
 
-        assert supervisor.asked == [(0, 120), (50, None)]
+        assert supervisor.asked == [Ask(0, cost=0, calls=0, estimate=120), Ask(50, cost=1, calls=0)]
 
     def test_without_an_asker_an_estimate_is_asked_nowhere(self) -> None:
         WebClient().estimate(120)
@@ -228,22 +244,22 @@ class TestAskingTheSupervisor:
     def test_an_ask_sends_the_calls_wanted_and_gives_the_grant(self) -> None:
         wire, outgoing = wire_answering({"type": "calls", "granted": 50, "for_s": 9.5})
 
-        grant = ask_calls(wire, 50, None)
+        grant = ask_calls(wire, Ask(50, cost=20, calls=7))
 
         assert grant == Grant(50, 9.5)
-        assert sent(outgoing) == [{"type": "calls", "want": 50}]
+        assert sent(outgoing) == [{"type": "calls", "want": 50, "cost": 20, "calls": 7}]
 
     def test_an_estimate_is_sent_beside_no_calls_wanted(self) -> None:
         wire, outgoing = wire_answering({"type": "calls", "granted": 0, "for_s": 0})
 
-        assert ask_calls(wire, 0, 120) == Grant(0, 0.0)
-        assert sent(outgoing) == [{"type": "calls", "want": 0, "estimate": 120}]
+        assert ask_calls(wire, Ask(0, cost=0, calls=0, estimate=120)) == Grant(0, 0.0)
+        assert sent(outgoing) == [{"type": "calls", "want": 0, "calls": 0, "estimate": 120}]
 
     def test_a_wait_is_raised_with_the_budget_and_its_time(self) -> None:
         wire, _ = wire_answering({"type": "calls", "wait": "shop-api", "until": "2026-12-22T00:00:00+00:00"})
 
         with pytest.raises(BudgetWait) as waited:
-            ask_calls(wire, 50, None)
+            ask_calls(wire, ASK)
 
         assert (waited.value.budget, waited.value.until) == ("shop-api", MIDNIGHT)
 
@@ -251,7 +267,7 @@ class TestAskingTheSupervisor:
         wire, _ = wire_answering({"type": "calls", "never": "a read of 500 calls is over shop-api's 100 a day"})
 
         with pytest.raises(BudgetNeverFits, match="over shop-api's 100 a day") as refused:
-            ask_calls(wire, 0, 500)
+            ask_calls(wire, Ask(0, cost=0, calls=0, estimate=500))
 
         assert refused.value.reason == "a read of 500 calls is over shop-api's 100 a day"
 
@@ -259,7 +275,7 @@ class TestAskingTheSupervisor:
         wire, _ = wire_answering({"type": "ack"})
 
         with pytest.raises(ProtocolError, match="calls were answered with ack"):
-            ask_calls(wire, 50, None)
+            ask_calls(wire, ASK)
 
     @pytest.mark.parametrize(
         "answer",
@@ -280,4 +296,4 @@ class TestAskingTheSupervisor:
         wire, _ = wire_answering({"type": "calls", **answer})
 
         with pytest.raises(ProtocolError, match="a calls answer"):
-            ask_calls(wire, 50, None)
+            ask_calls(wire, ASK)

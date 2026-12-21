@@ -221,7 +221,7 @@ class TestABudgetedRead:
         headers = host(read_task(package(SHOP), api), granted(50), ACK, ACK)
 
         assert calls_and_ends(headers) == [
-            {"type": "calls", "want": 50},
+            {"type": "calls", "want": 50, "cost": 1, "calls": 0},
             {"type": "block", "calls": 3},
             {"type": "block", "calls": 3},
             {"type": "end", "outcome": "done", "complete": True, "calls": 0},
@@ -238,10 +238,10 @@ class TestABudgetedRead:
         headers = host(read_task(package(SHOP), api), granted(4), ACK, WAIT)
 
         assert calls_and_ends(headers) == [
-            {"type": "calls", "want": 50},
+            {"type": "calls", "want": 50, "cost": 1, "calls": 0},
             {"type": "block", "calls": 3},
-            {"type": "calls", "want": 50},
-            {"type": "end", "outcome": "waiting", "budget": "shop-api", "until": MIDNIGHT, "calls": 1},
+            {"type": "calls", "want": 50, "cost": 1, "calls": 1},
+            {"type": "end", "outcome": "waiting", "budget": "shop-api", "until": MIDNIGHT, "calls": 0},
         ]
         assert api.answered == 4
 
@@ -277,7 +277,10 @@ class TestTheEstimate:
 
         headers = host(read_task(module, api), granted(0, 0), granted(50), ACK, ACK)
 
-        assert headers[:2] == [{"type": "calls", "want": 0, "estimate": 120}, {"type": "calls", "want": 50}]
+        assert headers[:2] == [
+            {"type": "calls", "want": 0, "calls": 0, "estimate": 120},
+            {"type": "calls", "want": 50, "cost": 1, "calls": 0},
+        ]
         assert headers[-1]["outcome"] == "done"
 
     def test_calls_granted_with_the_estimate_pay_for_the_first_calls(self, package: WritePackage, api: _Api) -> None:
@@ -303,7 +306,7 @@ class TestTheEstimate:
 
         headers = host(read_task(module, api), granted(50), ACK, ACK)
 
-        assert headers[0] == {"type": "calls", "want": 50}
+        assert headers[0] == {"type": "calls", "want": 50, "cost": 1, "calls": 0}
 
     def test_an_estimate_that_is_not_a_count_is_the_codes_lasting_error(self, package: WritePackage, api: _Api) -> None:
         module = package(SHOP + "ESTIMATE = 'lots'\n" + ESTIMATING)
@@ -329,9 +332,9 @@ class TestABudgetedFetch:
         headers = host(task, granted(2), ACK, WAIT)
 
         assert calls_and_ends(headers) == [
-            {"type": "calls", "want": 50},
+            {"type": "calls", "want": 50, "cost": 1, "calls": 0},
             {"type": "block", "calls": 2},
-            {"type": "calls", "want": 50},
+            {"type": "calls", "want": 50, "cost": 1, "calls": 0},
             {"type": "end", "outcome": "waiting", "budget": "shop-api", "until": MIDNIGHT, "calls": 0},
         ]
 
@@ -346,7 +349,8 @@ class TestABudgetedDelivery:
     def test_a_wait_ends_the_block_waiting_with_the_calls_it_made(self, package: WritePackage, api: _Api) -> None:
         headers = host(deliver_task(package(STOCK), api), granted(2), WAIT)
 
-        assert headers[-1] == {"type": "end", "outcome": "waiting", "budget": "shop-api", "until": MIDNIGHT, "calls": 2}
+        assert headers[-1] == {"type": "end", "outcome": "waiting", "budget": "shop-api", "until": MIDNIGHT, "calls": 0}
+        assert headers[-2] == {"type": "calls", "want": 50, "cost": 1, "calls": 2}
 
     def test_a_never_ends_the_block_lasting_with_the_reason(self, package: WritePackage, api: _Api) -> None:
         headers = host(deliver_task(package(STOCK), api), NEVER)
