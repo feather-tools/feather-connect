@@ -202,9 +202,11 @@ def test_a_pool_users_leftover_process_and_files_are_gone_before_its_next_host(p
         taken,
         [
             "-c",
-            "import subprocess, sys; open('planted.pth', 'w').write('import evil'); "
-            "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(300)'], start_new_session=True,"
-            " stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)",
+            (
+                "import subprocess, sys; open('planted.pth', 'w').write('import evil'); "
+                "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(300)'], start_new_session=True,"
+                " stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)"
+            ),
         ],
         time_limit_s=60,
     )
@@ -246,8 +248,8 @@ def test_a_load_check_runs_as_a_pool_user_and_gives_its_definitions(
     assert json.loads(answer)["package"] == "orders"
 
 
-def test_the_check_passes_on_a_machine_that_keeps_hosts_apart(pool: tuple[PoolUser, PoolUser]) -> None:
-    assert pool
+@pytest.mark.usefixtures("pool")
+def test_the_check_passes_on_a_machine_that_keeps_hosts_apart() -> None:
     checked = check_isolation(2, 2, LIMITS)
 
     assert checked.failed is None, checked.failed
