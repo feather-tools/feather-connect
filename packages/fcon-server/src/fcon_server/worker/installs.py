@@ -7,10 +7,10 @@ tenant: it reads the version's files from the registry (`fcon_server.registry.st
 the version's environment in its cache (`environments`) and runs the load check (`load_check`).
 It then answers the request with what the check printed, or with the refusal of its own checks,
 for the server to check and record (`fcon_server.registry.installing.finish_install`); it never
-writes the catalog. A crash gives the request back to be tried again; the third, or a claim past
-the third try (a worker that died mid-check), is answered as a refusal naming the crash. Every
-write is fenced by the claim's row version: a request claimed again meanwhile is left to its new
-worker. One `fcon.worker` line per install run.
+writes the catalog. A crash, or a system error such as a full disk, gives the request back to be
+tried again; the third, or a claim past the third try (a worker that died mid-check), is answered
+as a refusal naming the crash. Every write is fenced by the claim's row version: a request claimed
+again meanwhile is left to its new worker. One `fcon.worker` line per install run.
 """
 
 import logging
@@ -118,7 +118,7 @@ def _crashed_too_often(why: str) -> InstallRefusedError:
 def _outcome(
     context: Context, store: Store, claimed: ClaimedInstall, installer: Installer
 ) -> bytes | Crashed | InstallRefusedError:
-    """What the install comes to on this worker: the load check's output, a crash to try again, or a refusal."""
+    """What the install comes to on this worker: the load check's output, a crash (a system error too) to try again, or a refusal."""
     if claimed.tries > MOST_TRIES:
         return _crashed_too_often("stopped with its worker")
     files = version_files(store, context, claimed.version_id)
@@ -127,6 +127,9 @@ def _outcome(
         loaded = installer.load(site, files.package.replace("-", "_"), files.package, files.version)
     except InstallRefusedError as refused:
         return refused
+    except OSError as err:  # a full disk, a wheel with a file and a folder of one name: tried again, as a crash
+        log.warning("install request %s: its environment's build or load check failed: %s", claimed.id, err)
+        loaded = Crashed(f"stopped by an error of the worker's system ({err.strerror or type(err).__name__})")
     if isinstance(loaded, Crashed) and claimed.tries >= MOST_TRIES:
         return _crashed_too_often(loaded.why)
     return loaded
