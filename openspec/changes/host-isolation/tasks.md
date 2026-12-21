@@ -4,7 +4,7 @@
 
 ## 1. First-time setup — `acceptance-tests/` exists; only what this change adds
 
-- [ ] 1.1 Page objects for a machine with a pool of host users the worker can't switch to, the isolation check, a worker refusing to start or started unisolated, the mode in `fcon workers`, the audit record, the dashboard's warning, and a read that uses too much memory (pages/host_isolation.py)
+- [x] 1.1 Page objects for a machine with a pool of host users the worker can't switch to, the isolation check, a worker refusing to start or started unisolated, the mode in `fcon workers`, the audit record, the dashboard's warning, and a read that uses too much memory (pages/host_isolation.py)
 
 ## 2. Step definitions — one task per group of pending steps; each = fails for the right reason → implement → passes → commit
 
