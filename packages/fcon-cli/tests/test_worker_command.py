@@ -94,11 +94,12 @@ def test_the_list_of_workers_as_json_shows_each_worker_and_what_it_hosts(databas
     listing = json.loads(output)
     [worker] = listing["workers"]
     assert code == 0
-    assert (worker["id"], worker["code_version"], worker["hosts"], worker["gone"]) == (
+    assert (worker["id"], worker["code_version"], worker["hosts"], worker["gone"], worker["isolation"]) == (
         str(worker_id),
         "0.0.0",
         [{"package": "orders", "version": "1.0"}],
         False,
+        "development",
     )
 
 
@@ -109,8 +110,8 @@ def test_the_list_of_workers_is_a_table_for_people(database: str, fcon: Fcon):
 
     [heading, row, _, _] = output.splitlines()
     assert code == 0
-    assert heading.split() == ["WORKER", "CODE", "HOSTS", "LAST", "HEARD", "FROM", "STATE"]
-    assert row.split()[:4] == [str(worker_id), "0.0.0", "orders", "1.0"]
+    assert heading.split() == ["WORKER", "CODE", "HOSTS", "ISOLATION", "LAST", "HEARD", "FROM", "STATE"]
+    assert row.split()[:5] == [str(worker_id), "0.0.0", "orders", "1.0", "development"]
     assert row.split()[-1] == "running"
 
 

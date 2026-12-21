@@ -7,7 +7,7 @@ package versions waiting reads, deliveries and hosted seals need that no live wo
 """
 
 from collections.abc import Callable
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -22,8 +22,10 @@ from fcon_server.store.context import Context
 from fcon_server.store.tables import CATALOG_ENTRY, PACKAGE_VERSION
 from fcon_server.store.transaction import Store
 from fcon_server.users.rights import Caller, Role
+from fcon_server.hosting.process import Mode as Isolation
+from fcon_server.users.rights import NotAllowedError
 from fcon_server.worker.heartbeats import Hosted, beat, start_worker, stop_worker
-from fcon_server.worker.listing import list_workers
+from fcon_server.worker.listing import hosts_unisolated, list_workers
 
 pytestmark = pytest.mark.database
 
@@ -155,3 +157,80 @@ def test_the_list_names_the_server_scheduling_with_its_term(store: Store, tenant
         leadership.step_down()
 
     assert shown == Scheduling("host-a:1", datetime(2026, 12, 8, 12, tzinfo=UTC), term or 0)
+
+
+# How each worker runs its package hosts (host-isolation, design decisions 7 and 8).
+
+
+@dataclass(frozen=True)
+class _Reason:
+    """An audit record's reason."""
+
+    reason: str | None
+
+
+def _audit_reason(store: Store, context: Context, worker_id: UUID) -> list[str | None]:
+    """The reasons of the worker's row's insert records in the audit log."""
+    with store.transaction(context) as tx:
+        rows = tx.fetch_all(
+            _Reason,
+            "SELECT reason FROM fcon.audit WHERE tenant_id = %(tenant_id)s AND table_name = 'fcon.worker'"
+            " AND action = 'insert' AND row_key = %(row_key)s",
+            {"row_key": str(worker_id)},
+        )
+    return [row.reason for row in rows]
+
+
+@pytest.mark.parametrize("isolation", ["isolated", "unisolated", "development"])
+def test_a_started_worker_is_listed_with_how_it_runs_its_hosts(store: Store, tenant: Context, isolation: Isolation):
+    start_worker(store, tenant, "0.0.0", (ORDERS_1,), isolation)
+
+    [listed] = list_workers(store, viewer(tenant)).workers
+
+    assert listed.isolation == isolation
+
+
+def test_a_worker_started_unisolated_says_why_in_its_rows_audit_record(store: Store, tenant: Context):
+    unisolated = start_worker(store, tenant, "0.0.0", (ORDERS_1,), "unisolated")
+    isolated = start_worker(store, tenant, "0.0.0", (ORDERS_1,), "isolated")
+
+    assert _audit_reason(store, tenant, unisolated) == ["package hosts run unisolated (FCON_HOSTS_UNISOLATED)"]
+    assert _audit_reason(store, tenant, isolated) == [None]
+
+
+def operator(context: Context) -> Caller:
+    return Caller(context, Role.OPERATOR)
+
+
+def test_an_operator_is_told_when_a_live_worker_runs_its_hosts_unisolated(store: Store, tenant: Context):
+    assert not hosts_unisolated(store, operator(tenant))
+    start_worker(store, tenant, "0.0.0", (ORDERS_1,), "isolated")
+    assert not hosts_unisolated(store, operator(tenant))
+
+    start_worker(store, tenant, "0.0.0", (ORDERS_1,), "unisolated")
+
+    assert hosts_unisolated(store, operator(tenant))
+
+
+def test_a_worker_gone_or_stopped_unisolated_is_no_longer_told(
+    store: Store, tenant: Context, force_worker: Callable[..., None]
+):
+    gone = start_worker(store, tenant, "0.0.0", (ORDERS_1,), "unisolated")
+    force_worker(tenant, gone, last_heard_at=datetime.now(UTC) - timedelta(seconds=31))
+    stopped = start_worker(store, tenant, "0.0.0", (ORDERS_1,), "unisolated")
+    stop_worker(store, tenant, stopped)
+
+    assert not hosts_unisolated(store, operator(tenant))
+
+
+def test_another_tenants_unisolated_worker_is_not_told(
+    store: Store, tenant: Context, new_tenant: Callable[[], Context]
+):
+    start_worker(store, new_tenant(), "0.0.0", (ORDERS_1,), "unisolated")
+
+    assert not hosts_unisolated(store, operator(tenant))
+
+
+def test_a_viewer_may_not_ask_how_workers_run_their_hosts(store: Store, tenant: Context):
+    with pytest.raises(NotAllowedError):
+        hosts_unisolated(store, viewer(tenant))
