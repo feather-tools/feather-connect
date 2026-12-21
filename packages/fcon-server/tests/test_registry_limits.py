@@ -29,7 +29,7 @@ from fcon_server.registry.storage import CHUNK_BYTES, FileTooLargeError, Postgre
 from fcon_server.store.clock import FixedClock
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
-from fcon_server.store.tables import REGISTRY_LIMIT
+from fcon_server.store.tables import REGISTRY_LIMIT, STORED_FILE
 from fcon_server.store.transaction import ConnectionSource, Store
 
 
@@ -124,6 +124,17 @@ def test_the_quota_counts_every_file_the_tenant_stores(store: Store, tenant: Con
 
     with store.transaction(tenant) as tx:
         assert lock_and_measure(tx) == (DEFAULTS, 8)
+
+
+@pytest.mark.database
+def test_a_complete_file_counts_its_size(store: Store, tenant: Context):
+    """A complete file is counted by its recorded size; an incomplete one by the bytes received so far."""
+    with store.transaction(tenant) as tx:
+        tx.insert(STORED_FILE, {"sha256": _sha(b"kept"), "size": 1_000, "is_complete": True})
+    PostgresStorage(store, tenant).write(_sha(b"abc"), [b"abc"], 3)
+
+    with store.transaction(tenant) as tx:
+        assert lock_and_measure(tx) == (DEFAULTS, 1_003)
 
 
 @pytest.mark.database

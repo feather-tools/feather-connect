@@ -103,9 +103,15 @@ class _Count:
 _LIMITS = """
     SELECT file_bytes, quota_bytes, publishes_per_hour FROM fcon.registry_limit WHERE tenant_id = %(tenant_id)s
 """
+# A complete file counts its recorded size; an incomplete one the bytes received so far.
 _STORED = """
-    SELECT coalesce(sum(octet_length(data)), 0)::bigint AS stored FROM fcon.stored_file_chunk
-    WHERE tenant_id = %(tenant_id)s
+    SELECT (
+        (SELECT coalesce(sum(size), 0) FROM fcon.stored_file WHERE tenant_id = %(tenant_id)s AND is_complete)
+        + (SELECT coalesce(sum(octet_length(c.data)), 0)
+           FROM fcon.stored_file_chunk c
+           JOIN fcon.stored_file f ON f.tenant_id = c.tenant_id AND f.sha256 = c.sha256
+           WHERE c.tenant_id = %(tenant_id)s AND f.tenant_id = %(tenant_id)s AND NOT f.is_complete)
+    )::bigint AS stored
 """
 _ATTEMPTS = """
     SELECT count(*) AS count FROM fcon.publish_attempt
