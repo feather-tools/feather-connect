@@ -21,7 +21,7 @@ from typing import Any
 import pytest
 
 from fcon_sdk.boundary.lockdown import HostLimits
-from fcon_server.hosting.process import HostSetup, Place, start_host
+from fcon_server.hosting.process import KILL_WAIT_S, HostSetup, Place, start_host
 from fcon_server.hosting.users import HostUsers, PoolUser
 from fcon_server.worker.load_check import load_check
 
@@ -30,13 +30,16 @@ LIMITS = HostLimits(memory_mb=4096, processes=256, open_files=1024)
 USER = PoolUser("fcon-host-1", 20001, 20001, Path("/var/lib/fcon/hosts/fcon-host-1"))
 
 
-def _pool(cleaned: list[str]) -> HostUsers:
-    """A pool of one user whose cleanings are recorded in `cleaned`, and always succeed."""
+def _pool(cleaned: list[str], stopped: list[str] | None = None) -> HostUsers:
+    """A pool of one user whose cleanings, and the worker's kills of its processes, are recorded, and always succeed."""
 
     def clean(user: PoolUser) -> None:
         cleaned.append(user.name)
 
-    return HostUsers([USER], clean=clean)
+    def stop(user: PoolUser) -> None:
+        (cleaned if stopped is None else stopped).append(f"{user.name} stopped")
+
+    return HostUsers([USER], clean=clean, stop=stop)
 
 
 def test_a_host_of_a_pool_has_its_process_limit_and_one_without_has_none() -> None:
@@ -94,25 +97,46 @@ def test_with_a_pool_a_process_runs_as_a_free_pool_user_in_its_folder_given_back
 
 
 class _Waited:
-    """A stand-in for a started process that only records being waited for."""
+    """A stand-in for a started process: it records each wait's time limit, and ends at once or never."""
 
-    def __init__(self) -> None:
-        self.waited = False
+    def __init__(self, *, ends: bool = True) -> None:
+        self.ends = ends
+        self.waits: list[float | None] = []
 
     def wait(self, timeout: float | None = None) -> int:
-        self.waited = True
+        self.waits.append(timeout)
+        if not self.ends and timeout is not None:
+            raise subprocess.TimeoutExpired("host", timeout)
         return -9
 
 
-def test_with_a_pool_a_kill_stops_the_users_processes_by_its_cleaning() -> None:
+def test_with_a_pool_a_kill_is_the_workers_own_kill_of_the_users_processes_then_a_wait_with_a_time_limit() -> None:
     cleaned: list[str] = []
-    place = Place(HostSetup(users=_pool(cleaned)))
+    stopped: list[str] = []
+    place = Place(HostSetup(users=_pool(cleaned, stopped)))
     started = _Waited()
 
-    place.kill(started)  # pyright: ignore[reportArgumentType]  # a stand-in
+    ended = place.kill(started)  # pyright: ignore[reportArgumentType]  # a stand-in
 
-    assert cleaned == ["fcon-host-1", "fcon-host-1"]  # given out, then its processes stopped
-    assert started.waited
+    assert ended == -9
+    assert (cleaned, stopped) == (["fcon-host-1"], ["fcon-host-1 stopped"])  # given out cleaned, then killed
+    assert started.waits == [KILL_WAIT_S]
+
+
+def test_a_killed_process_that_does_not_end_in_time_is_waited_for_on_a_thread_of_its_own(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    place = Place(HostSetup(users=_pool([], [])))
+    stuck = _Waited(ends=False)
+
+    ended = place.kill(stuck)  # pyright: ignore[reportArgumentType]  # a stand-in
+
+    assert ended is None
+    deadline = time.monotonic() + 10
+    while None not in stuck.waits and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert stuck.waits == [KILL_WAIT_S, None]
+    assert f"did not end within {KILL_WAIT_S:g} s of its kill" in caplog.text
 
 
 class _Started:
@@ -160,6 +184,32 @@ def test_a_host_of_a_pool_starts_as_its_user_with_its_limits_isolated_from_its_p
     assert started.options["env"]["HOME"] == str(USER.folder)
     assert host.pid == 4242
     assert cleaned == ["fcon-host-1", "fcon-host-1"]
+
+
+class _NeverEnds(_Started):
+    """A stand-in for a started host that runs on whatever is done to it."""
+
+    def poll(self) -> None:  # pyright: ignore[reportIncompatibleMethodOverride]  # it never ends
+        return None
+
+    def wait(self, timeout: float | None = None) -> int:
+        if timeout is None:
+            return -9  # its thread's wait, once the kernel ends it
+        raise subprocess.TimeoutExpired("host", timeout)
+
+
+def test_a_host_of_a_pool_that_runs_on_after_its_kill_ends_as_killed_without_waiting_for_ever(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(subprocess, "Popen", _NeverEnds)
+    stopped: list[str] = []
+    host = start_host(["/srv/package"], {"PATH": "/bin"}, HostSetup(users=_pool([], stopped), limits=LIMITS))
+
+    crash = host.ended(timeout_s=0.01)
+    host.close()
+
+    assert (crash.kind, crash.exit_status) == ("signal", -9)
+    assert stopped == ["fcon-host-1 stopped"] * 2  # by its end, then by its close
 
 
 def _waiting_package(folder: Path) -> Path:

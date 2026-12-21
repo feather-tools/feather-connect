@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from fcon_server.hosting import users
-from fcon_server.hosting.cleaning import FOLDER_MODE
+from fcon_server.hosting.cleaning import FOLDER_MODE, CleaningError
 from fcon_server.hosting.users import (
     HostUsers,
     NoFreeUserError,
@@ -28,6 +28,7 @@ from fcon_server.hosting.users import (
     find_pool_users,
     make_folders,
     run_as,
+    stop_processes,
 )
 
 BASE = Path("/var/lib/fcon/hosts")
@@ -253,6 +254,7 @@ def test_cleaning_a_pool_user_runs_as_that_user_and_says_why_it_failed(
         return ran
 
     monkeypatch.setattr(users, "run_as", run)
+    monkeypatch.setattr(users, "stop_processes", lambda _user: None)
     user = _pool(BASE)[0]
 
     assert clean(user) == said
@@ -347,19 +349,88 @@ def test_with_no_idle_host_to_stop_there_is_no_free_pool_user() -> None:
     assert asked == [True]
 
 
-def test_stopping_a_pool_users_processes_runs_its_cleaning_and_logs_a_failure(caplog: pytest.LogCaptureFixture) -> None:
-    pool, cleaned = _host_users("fcon-host-1")
+def test_the_worker_kills_every_process_of_a_pool_user_itself(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[int] = []
+    monkeypatch.setattr(users, "kill_leftovers", asked.append)
 
-    pool.stop(_pool(BASE)[0])
-
-    assert cleaned == ["fcon-host-1"]
-    assert "the processes of pool user fcon-host-1 were not all stopped: 1 process still runs" in caplog.text
+    assert stop_processes(_pool(BASE)[0]) is None
+    assert asked == [20001]
 
 
-def test_stopping_a_pool_users_processes_that_all_stop_logs_nothing(caplog: pytest.LogCaptureFixture) -> None:
-    pool, cleaned = _host_users()
+def test_processes_of_a_pool_user_that_outlive_the_kills_are_said(monkeypatch: pytest.MonkeyPatch) -> None:
+    def outlived(uid: int) -> None:
+        raise CleaningError(f"1 process of uid {uid} still runs after 100 rounds of kills")
 
-    pool.stop(_pool(BASE)[1])
+    monkeypatch.setattr(users, "kill_leftovers", outlived)
 
-    assert cleaned == ["fcon-host-2"]
+    assert stop_processes(_pool(BASE)[0]) == "1 process of uid 20001 still runs after 100 rounds of kills"
+
+
+def test_cleaning_kills_the_users_processes_before_it_empties_its_folder(monkeypatch: pytest.MonkeyPatch) -> None:
+    done: list[str] = []
+
+    def stopped(_user: PoolUser) -> None:
+        done.append("killed")
+
+    def run(_user: PoolUser, _arguments: list[str], **_options: object) -> Ran:
+        done.append("emptied")
+        return Ran(0, b"", b"")
+
+    monkeypatch.setattr(users, "stop_processes", stopped)
+    monkeypatch.setattr(users, "run_as", run)
+
+    assert clean(_pool(BASE)[0]) is None
+    assert done == ["killed", "emptied"]
+
+
+def test_cleaning_a_user_whose_processes_outlive_the_kills_empties_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    emptied: list[PoolUser] = []
+    monkeypatch.setattr(users, "stop_processes", lambda _user: "1 process of uid 20001 still runs")
+    monkeypatch.setattr(users, "run_as", lambda user, *_a, **_o: emptied.append(user))
+
+    assert clean(_pool(BASE)[0]) == "1 process of uid 20001 still runs"
+    assert emptied == []
+
+
+def _stopping(*failing: str) -> tuple[HostUsers, list[str]]:
+    """The pool's two users, cleaned always, and the names of those whose processes were stopped; those `failing` outlive it."""
+    stopped: list[str] = []
+
+    def stop(user: PoolUser) -> str | None:
+        stopped.append(user.name)
+        return "1 process still runs" if user.name in failing else None
+
+    return HostUsers(_pool(BASE), clean=lambda _user: None, stop=stop), stopped
+
+
+def test_stopping_a_pool_users_processes_is_the_workers_kill_and_a_user_it_fails_on_goes_out_of_service(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    pool, stopped = _stopping("fcon-host-1")
+    taken = pool.take()
+
+    pool.stop(taken)
+    pool.give_back(taken)
+
+    assert stopped == ["fcon-host-1"]
+    assert pool.take().name == "fcon-host-2"
+    with pytest.raises(NoFreeUserError):
+        pool.take()
+    assert (
+        "the processes of pool user fcon-host-1 were not all stopped: 1 process still runs; it is not given to another host"
+        in caplog.text
+    )
+
+
+def test_stopping_a_pool_users_processes_that_all_stop_logs_nothing_and_it_is_free_again(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    pool, stopped = _stopping()
+    taken = pool.take()
+
+    pool.stop(taken)
+    pool.give_back(taken)
+
+    assert stopped == ["fcon-host-1"]
+    assert pool.take() == taken
     assert caplog.text == ""

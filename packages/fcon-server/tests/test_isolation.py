@@ -9,9 +9,11 @@ A" is a process run as A's pool user, which is what a package's code is once its
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -180,7 +182,7 @@ def test_a_host_runs_as_its_pool_user_with_no_capability_no_new_privileges_and_i
     assert "Max processes             64                   64" in limits
 
 
-def test_a_host_stopped_by_the_worker_ends_though_the_worker_may_not_signal_it(
+def test_a_host_stopped_by_the_worker_ends_by_the_workers_own_kill(
     pool: tuple[PoolUser, PoolUser], worker_folder: Path
 ) -> None:
     first, _second = pool
@@ -192,6 +194,60 @@ def test_a_host_stopped_by_the_worker_ends_though_the_worker_may_not_signal_it(
 
     assert crash.kind == "time_limit"
     assert leftover_processes(first.uid) == ()
+
+
+# Package code that kills every other process of its user, again and again: a cleaning run as that
+# user would be killed as it starts. It spares the host (its pid in argv[1]), whose code it stands for.
+_KILLER = """
+import os, signal, sys
+spared = {os.getpid(), int(sys.argv[1])}
+uid = str(os.getuid())
+while True:
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit() or int(entry) in spared:
+            continue
+        try:
+            with open(f"/proc/{entry}/status") as status:
+                if uid in next(line for line in status if line.startswith("Uid:")).split():
+                    os.kill(int(entry), signal.SIGKILL)
+        except (OSError, StopIteration):
+            pass
+"""
+
+
+def test_a_host_whose_code_kills_every_other_process_of_its_user_is_still_stopped_and_its_user_reused(
+    pool: tuple[PoolUser, PoolUser], worker_folder: Path
+) -> None:
+    first, _second = pool
+    users = HostUsers([first])
+    host = start_host([str(worker_folder)], setup=HostSetup("isolated", users, LIMITS))
+    killer = subprocess.Popen(  # noqa: S603 - this Python, the test's own program, as the host's user
+        [sys.executable, "-I", "-c", _KILLER, str(host.pid)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        cwd=first.folder,
+        user=first.uid,
+        group=first.gid,
+        extra_groups=[],
+        start_new_session=True,
+    )
+    try:
+        time.sleep(0.5)  # it is killing by now
+        stopping = threading.Thread(target=host.stop, args=("time_limit",), daemon=True)
+        stopping.start()
+        stopping.join(30)
+        assert not stopping.is_alive(), "the host's stop waited on and on"
+        crash = host.ended(timeout_s=10)
+        host.close()
+
+        assert crash.kind == "time_limit"
+        assert killer.wait(10) < 0  # killed by the worker
+        assert users.take() == first
+        assert leftover_processes(first.uid) == ()
+    finally:
+        killer.kill()
+        killer.wait()
 
 
 def test_a_pool_users_leftover_process_and_files_are_gone_before_its_next_host(pool: tuple[PoolUser, PoolUser]) -> None:

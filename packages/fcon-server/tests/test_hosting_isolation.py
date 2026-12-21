@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from fcon_sdk.boundary.lockdown import CAP_CHOWN, CAP_SETGID, CAP_SETPCAP, CAP_SETUID, HostLimits
+from fcon_sdk.boundary.lockdown import CAP_CHOWN, CAP_KILL, CAP_SETGID, CAP_SETPCAP, CAP_SETUID, HostLimits
 from fcon_server.hosting import isolation
 from fcon_server.hosting.isolation import KEPT_RIGHTS, IsolationRefusedError, check_isolation, prepare_hosts
 from fcon_server.hosting.users import PoolError, PoolUser, Ran
@@ -31,7 +31,7 @@ def machine(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
     answers: dict[str, object] = {
         "platform": "linux",
         "euid": 0,
-        "held": frozenset({CAP_SETUID, CAP_SETGID, CAP_CHOWN, CAP_SETPCAP}),
+        "held": frozenset({CAP_SETUID, CAP_SETGID, CAP_CHOWN, CAP_KILL, CAP_SETPCAP}),
         "users": USERS,
         "folders": None,
         "cleaning": None,
@@ -86,8 +86,8 @@ def test_a_machine_that_allows_every_step_can_run_hosts_isolated() -> None:
     assert checked.steps[-1].found == "ran as fcon-host-1 with no capability and no new privileges"
 
 
-def test_the_rights_a_worker_keeps_are_switching_user_and_group_and_handing_a_folder_over() -> None:
-    assert frozenset({CAP_SETUID, CAP_SETGID, CAP_CHOWN}) == KEPT_RIGHTS
+def test_the_rights_a_worker_keeps_are_switching_user_and_group_handing_a_folder_over_and_killing() -> None:
+    assert frozenset({CAP_SETUID, CAP_SETGID, CAP_CHOWN, CAP_KILL}) == KEPT_RIGHTS
 
 
 @pytest.mark.parametrize(
@@ -95,7 +95,7 @@ def test_the_rights_a_worker_keeps_are_switching_user_and_group_and_handing_a_fo
     [
         ("platform", "darwin", "Linux", "this machine runs darwin", "Run the worker on Linux"),
         ("euid", 10001, "root", "the worker runs as uid 10001", 'user: "0:0"'),
-        ("held", frozenset({CAP_SETUID}), "rights", "the worker lacks CAP_SETGID, CAP_CHOWN", "cap_add"),
+        ("held", frozenset({CAP_SETUID}), "rights", "the worker lacks CAP_SETGID, CAP_CHOWN, CAP_KILL", "cap_add"),
         ("users", PoolError("there is no user fcon-host-1"), "pool users", "there is no user fcon-host-1", "image"),
         ("folders", PoolError("others can write to it"), "folders", "others can write to it", "/var/lib/fcon/hosts"),
         ("cleaning", "it ended with 1", "test host", "cleaning fcon-host-1 failed: it ended with 1", "security"),
@@ -190,7 +190,7 @@ def test_a_worker_with_no_pool_runs_its_hosts_as_on_a_developers_machine(kept: l
 
 
 @pytest.mark.usefixtures("machine")
-def test_a_worker_whose_machine_passes_every_step_runs_its_hosts_isolated_with_three_rights(
+def test_a_worker_whose_machine_passes_every_step_runs_its_hosts_isolated_with_four_rights(
     kept: list[frozenset[int]],
 ) -> None:
     setup = prepare_hosts(1, unisolated=False, tasks_at_once=1, limits=LIMITS)

@@ -100,32 +100,32 @@ def _a_pool_user(uid: int) -> str:
     return f"{POOL_PREFIX}1" if uid >= 0 else ""
 
 
-def test_cleaning_as_a_pool_user_kills_its_leftovers_and_empties_its_folder(
+def test_cleaning_as_a_pool_user_refuses_tracing_first_then_empties_its_folder_killing_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    found: list[int] = []
+    done: list[str] = []
 
-    def none_left(uid: int) -> tuple[int, ...]:
-        found.append(uid)
-        return ()
+    def refuse_tracing() -> None:
+        done.append("refused tracing" if (tmp_path / "left.txt").exists() else "too late")
 
+    def kill(*_arguments: object, **_options: object) -> None:
+        done.append("killed")  # the worker kills a pool user's processes before its cleaning
+
+    monkeypatch.setattr(cleaning, "refuse_tracing", refuse_tracing)
+    monkeypatch.setattr(cleaning, "kill_leftovers", kill)
     monkeypatch.setattr(cleaning, "_user_name", _a_pool_user)
     monkeypatch.setattr(os, "getuid", lambda: 20001)
-    monkeypatch.setattr(cleaning, "leftover_processes", none_left)
     (tmp_path / "left.txt").write_text("x")
     assert cleaning.main([str(tmp_path)]) == 0
-    assert found == [20001]
+    assert done == ["refused tracing"]
     assert [path.name for path in tmp_path.iterdir()] == ["tmp"]
 
 
 def test_a_cleaning_that_fails_says_why(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def none_left(_uid: int) -> tuple[int, ...]:  # never this test's own processes
-        return ()
-
+    monkeypatch.setattr(cleaning, "refuse_tracing", lambda: None)
     monkeypatch.setattr(cleaning, "_user_name", _a_pool_user)
-    monkeypatch.setattr(cleaning, "leftover_processes", none_left)
     assert cleaning.main([str(tmp_path / "missing")]) == 1
     assert "could not clean" in capsys.readouterr().err
 
@@ -143,6 +143,7 @@ def test_cleaning_refuses_a_user_the_user_database_does_not_know(
 ) -> None:
     unknown = 2**31 - 7  # no user database holds it
     monkeypatch.setattr(os, "getuid", lambda: unknown)
+    monkeypatch.setattr(cleaning, "refuse_tracing", lambda: None)  # this test's own process stays traceable
 
     assert cleaning.main([str(tmp_path)]) == 2
     assert f"not uid {unknown}" in capsys.readouterr().err

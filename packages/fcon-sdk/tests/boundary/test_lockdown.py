@@ -14,6 +14,7 @@ import pytest
 
 from fcon_sdk.boundary.lockdown import (
     CAP_CHOWN,
+    CAP_KILL,
     CAP_SETGID,
     CAP_SETPCAP,
     CAP_SETUID,
@@ -66,6 +67,39 @@ def test_a_locked_down_process_has_no_new_privileges_no_capability_and_its_limit
     assert (seen["effective"], seen["permitted"], seen["inheritable"], seen["ambient"]) == (nothing,) * 4
     assert seen["memory"] == [2048 * 1024 * 1024] * 2
     assert seen["files"] == [64, 64]
+
+
+_DUMPABLE = """
+    import ctypes, json
+    dumpable = lambda: ctypes.CDLL(None).prctl(3, 0, 0, 0, 0)  # PR_GET_DUMPABLE: 1 when its own user may trace it
+    before = dumpable()
+"""
+
+
+@LINUX_ONLY
+def test_a_locked_down_process_cannot_be_traced_by_its_own_user() -> None:
+    seen = _in_a_child(
+        _DUMPABLE
+        + """
+    from fcon_sdk.boundary.lockdown import HostLimits, lock_down
+    lock_down(HostLimits(memory_mb=None, processes=None, open_files=None))
+    print(json.dumps([before, dumpable()]))
+    """
+    )
+    assert seen == [1, 0]
+
+
+@LINUX_ONLY
+def test_a_process_that_refuses_tracing_cannot_be_traced_by_its_own_user() -> None:
+    seen = _in_a_child(
+        _DUMPABLE
+        + """
+    from fcon_sdk.boundary.lockdown import refuse_tracing
+    refuse_tracing()
+    print(json.dumps([before, dumpable()]))
+    """
+    )
+    assert seen == [1, 0]
 
 
 @LINUX_ONLY
@@ -142,7 +176,7 @@ def test_the_limits_go_to_the_host_as_arguments_and_back() -> None:
 
 
 def test_the_capabilities_a_worker_keeps_are_named_by_the_kernels_numbers() -> None:
-    assert (CAP_CHOWN, CAP_SETGID, CAP_SETUID, CAP_SETPCAP) == (0, 6, 7, 8)
+    assert (CAP_CHOWN, CAP_KILL, CAP_SETGID, CAP_SETUID, CAP_SETPCAP) == (0, 5, 6, 7, 8)
 
 
 @LINUX_ONLY
