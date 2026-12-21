@@ -337,6 +337,11 @@ def test_with_every_pool_user_taken_an_idle_host_is_stopped_to_free_one() -> Non
     assert pool.take() == first
 
 
+def test_no_free_pool_user_is_a_system_error_so_an_install_is_tried_again() -> None:
+    assert issubclass(NoFreeUserError, OSError)
+    assert str(NoFreeUserError()) == "every host user is taken"
+
+
 def test_with_no_idle_host_to_stop_there_is_no_free_pool_user() -> None:
     pool, _cleaned = _host_users()
     _taken = (pool.take(), pool.take())

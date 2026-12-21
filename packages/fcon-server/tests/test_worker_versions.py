@@ -14,6 +14,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from fcon_server.hosting.users import NoFreeUserError
 from fcon_server.registry.install_refusals import InstallRefusedError
 from fcon_server.store.errors import StoreError
 from fcon_server.worker.heartbeats import Hosted
@@ -183,6 +184,20 @@ def test_a_target_with_no_free_host_slot_is_a_failed_start(registry: Registry):
 
     assert registry.failed == [("1.3", "no free host slot")]
     pool.give_back(TENANT, Hosted("shop-flows", "1.2"), busy)
+    pool.stop_all()
+
+
+def test_a_target_with_no_free_pool_user_is_a_failed_start_and_the_refresh_goes_on(registry: Registry):
+    registry.versions = [a_version("1.2"), a_version("1.3", is_target=True)]
+    pool = HostPool({}, size=2)
+
+    def no_free_user(_site: Path, _module: str, _package: str, _version: str) -> bytes:
+        raise NoFreeUserError  # every pool user taken by a running host
+
+    RegistryHosting(registry.source(), TENANT, pool, {}, load=no_free_user, clock=Clock()).refresh()
+
+    assert registry.failed == [("1.3", "every host user is taken")]
+    assert set(pool.code_of) == {Hosted("shop-flows", "1.2")}
     pool.stop_all()
 
 
