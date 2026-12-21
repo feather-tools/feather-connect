@@ -196,6 +196,16 @@ def test_a_read_asked_to_cancel_ends_cancelled_instead_of_waiting(store: Store, 
     assert (ended, row.state, row.waits_for_budget) == ("cancelled", "cancelled", None)
 
 
+def test_a_read_whose_claim_was_lost_is_neither_parked_nor_cancelled(store: Store, tenant: Context, flow_id: UUID):
+    filled(store, tenant)
+    lost = replace(claimed_read(store, tenant, flow_id), claim_token=new_id())
+
+    with pytest.raises(LeaseLostError), store.transaction(tenant) as tx:
+        park(tx, lost, "shop-api", LATER)
+
+    assert read(store, tenant, lost.id).state == "claimed"
+
+
 def test_a_deliver_task_asked_to_cancel_still_waits_as_its_worker_never_reads_the_flag(
     store: Store, tenant: Context, flow_id: UUID
 ):
