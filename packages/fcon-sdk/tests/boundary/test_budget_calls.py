@@ -8,6 +8,7 @@ package code cannot catch. The asker speaks `calls` frames over the host's wire.
 
 import io
 import threading
+import time
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -200,6 +201,45 @@ class TestTheBlockOfCalls:
         client.request("GET", url(api), cost=500)
 
         assert client.take_calls() == 500
+
+
+class _SlowSupervisor:
+    """A calls asker that takes a while to answer, granting one call each time, and notes how many asks overlapped."""
+
+    def __init__(self) -> None:
+        self.asking = 0
+        self.most_at_once = 0
+        self.asked: list[Ask] = []
+        self.lock = threading.Lock()
+
+    def __call__(self, ask: Ask) -> Grant:
+        with self.lock:
+            self.asking += 1
+            self.most_at_once = max(self.most_at_once, self.asking)
+        time.sleep(0.02)
+        with self.lock:
+            self.asking -= 1
+            self.asked.append(ask)
+        return Grant(1, 60.0)
+
+
+class TestCallsFromManyThreads:
+    def test_they_ask_one_at_a_time_and_each_call_is_paid_for(self, api: _Api) -> None:
+        supervisor = _SlowSupervisor()
+        client = WebClient(asker=supervisor)
+
+        def five_calls() -> None:
+            for _ in range(5):
+                client.request("GET", url(api))
+
+        threads = [threading.Thread(target=five_calls) for _ in range(3)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        reported = sum(ask.calls for ask in supervisor.asked) + client.take_calls()
+        assert (supervisor.most_at_once, len(supervisor.asked), reported) == (1, 15, 15)
 
 
 class TestTheEstimate:
