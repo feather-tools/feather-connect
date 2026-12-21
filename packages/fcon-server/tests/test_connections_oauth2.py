@@ -267,6 +267,40 @@ def test_a_token_address_that_never_answers_is_passing(silent_port: int, monkeyp
     assert sign_in(f"http://127.0.0.1:{silent_port}/oauth/token") == Passing(None)
 
 
+@pytest.fixture
+def dripping_port() -> Iterator[int]:
+    """A port on 127.0.0.1 that answers one connection 200, then sends its body a byte at a time, each well within the timeout."""
+    stopped = threading.Event()
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+
+        def drip() -> None:
+            accepted, _ = listener.accept()
+            with accepted:
+                accepted.recv(65536)
+                accepted.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n")
+                while not stopped.wait(0.02):
+                    try:
+                        accepted.sendall(b" ")
+                    except OSError:  # the client gave up and hung up
+                        return
+
+        thread = threading.Thread(target=drip, daemon=True)
+        thread.start()
+        yield listener.getsockname()[1]
+        stopped.set()
+        thread.join(timeout=5)
+
+
+def test_a_token_address_answering_past_the_calls_deadline_is_passing(
+    dripping_port: int, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(oauth2, "DEADLINE_S", 0.3)
+
+    assert sign_in(f"http://127.0.0.1:{dripping_port}/oauth/token") == Passing(None)
+
+
 def test_a_plain_http_token_address_is_refused_unless_allowed(token_address: TokenAddress):
     refused = get_token(declared(), values(token_address.url), allow_http=False)
 

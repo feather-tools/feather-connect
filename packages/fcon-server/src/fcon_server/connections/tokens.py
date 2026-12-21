@@ -51,7 +51,7 @@ from fcon_server.store.transaction import Store, Transaction
 log = logging.getLogger("fcon.connections")
 
 GOOD_FOR = timedelta(minutes=5)  # a token is used while it has more than this left (point 3)
-LEASE = timedelta(seconds=30)  # the right to call, longer than the call's timeout (A3)
+LEASE = timedelta(seconds=30)  # the right to call, longer than the call's deadline (A3; `oauth2.DEADLINE_S`)
 REFUSED_FOR = timedelta(minutes=5)  # the token address is called again no sooner after a refusal (point 5)
 CALLS_KEPT = 5  # calls a side may make in `CALLS_WINDOW` (B7), the times of the last kept on its row
 CALLS_WINDOW = timedelta(minutes=10)
@@ -130,6 +130,7 @@ class _Row:
     access_key_id: str | None
     expires_at: datetime | None
     stale_token_id: UUID | None
+    refresh_hash: str | None
     lease_id: UUID | None
     next_attempt_at: datetime | None
     backoff_s: int | None
@@ -142,7 +143,7 @@ class _Row:
 
 _ROW = """
     SELECT id, generation, fingerprint, token_id, access_sealed, access_key_id, expires_at, stale_token_id,
-        lease_id, next_attempt_at, backoff_s, recent_calls, failure,
+        refresh_hash, lease_id, next_attempt_at, backoff_s, recent_calls, failure,
         paused_until, row_version, statement_timestamp() AS now
     FROM fcon.connection_token
     WHERE tenant_id = %(tenant_id)s AND connection = %(connection)s AND side = %(side)s
@@ -173,7 +174,7 @@ _CLAIM = """
         AND (token_id IS NULL OR token_id = stale_token_id OR token_id = %(unopened_token_id)s
             OR expires_at <= statement_timestamp() + %(good_for)s::interval
             OR fingerprint IS DISTINCT FROM %(fingerprint)s)
-    RETURNING id, refresh_sealed, refresh_key_id
+    RETURNING id, refresh_sealed, refresh_key_id, refresh_hash
 """
 
 # A busy answer, fenced by the lease and the generation: the next call's time and back-off; unaudited.
@@ -188,11 +189,12 @@ _PASSING = """
 
 @dataclass(frozen=True)
 class _Claimed:
-    """A claimed row's id and the refresh token it holds then, sealed, as the claim gives them back."""
+    """A claimed row's id and the refresh token it holds then, sealed and as its keyed hash, as the claim gives them back."""
 
     id: UUID
     refresh_sealed: bytes | None
     refresh_key_id: str | None
+    refresh_hash: str | None
 
 
 def _read(tx: Transaction, side: SideSignIn, *, held: bool = False) -> _Row:
@@ -420,7 +422,9 @@ def _write_answer(
     """Writes a token or a refusal, audited, if the lease and generation still hold; gives the id written under.
 
     A result superseded by an edit is dropped. One whose lease another worker took is dropped too,
-    but a new refresh token that came with it is still kept while the generation holds (A4, C2).
+    but a new refresh token that came with it is still kept while the generation holds (A4, C2) and
+    the side still holds the refresh token it had at the claim: a call that outlasted its lease
+    never overwrites the one a later call kept.
     """
     side = asking.side
     rotated = _rotated(context, side, answer.refresh_token, key)
@@ -429,7 +433,7 @@ def _write_answer(
         if row.generation != asking.row.generation:
             return None
         if row.lease_id != asking.lease_id:
-            if rotated:
+            if rotated and row.refresh_hash == asking.claimed.refresh_hash:
                 tx.update(CONNECTION_TOKEN, {"id": row.id}, rotated, row.row_version)
             return None
         token_id = new_id()

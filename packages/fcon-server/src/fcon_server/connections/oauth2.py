@@ -3,7 +3,8 @@
 `get_token` posts the side's grant as a form to its token address, the client's details in a
 basic header or in the form, and the scope when there is one. It calls only https, or plain http
 when the development setting allows it (FCON_SIGN_IN_ALLOW_HTTP), follows no redirect, gives up
-after `TIMEOUT_S`, shorter than the refresh lease, and reads at most `LARGEST_ANSWER` bytes.
+on any step that takes over `TIMEOUT_S`, stops reading the answer once the call has taken
+`DEADLINE_S`, under the refresh lease, and reads at most `LARGEST_ANSWER` bytes.
 What came back is `Issued` (a token, its lifetime, a new refresh token if one came), `Refused`
 (with a code from `FAILURES`: a recognised OAuth2 code, or one of the hub's own) or `Passing` (a
 failure that may change on its own, with the wait the system asked for). Nothing else of the
@@ -17,11 +18,12 @@ the SDK, so a package's code cannot reach it (design decision 2).
 import base64
 import http.client
 import json
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from email.message import Message
-from typing import Any, Literal, cast
+from typing import Any, Literal, Protocol, cast
 from urllib.parse import quote_plus, urlencode, urlsplit
 
 from fcon_sdk.kit import OAuth2
@@ -39,7 +41,8 @@ type RefusalCode = KnownCode | Literal["refused", "short_lived", "address"]
 # (`not_set`), or one of whose secrets was not saved for its addresses (`other_address`), found before any call.
 type Failure = RefusalCode | Literal["rejected", "not_set", "other_address"]
 
-TIMEOUT_S = 10.0  # shorter than the 30 s refresh lease (A3)
+TIMEOUT_S = 10.0  # each step of the call: connecting, sending, each read
+DEADLINE_S = 20.0  # the whole call, under the 30 s refresh lease (A3)
 LARGEST_ANSWER = 64 * 1024  # bytes read of a token address's answer (A13)
 SHORTEST_LIFETIME_S = 300  # a token lasting this long or less is refused (B9)
 # The OAuth2 error codes (RFC 6749 § 5.2) kept from a refusal; any other is "refused" (B8).
@@ -148,6 +151,30 @@ def _request(sign_in: OAuth2, values: SignInValues) -> urllib.request.Request:
     return urllib.request.Request(values.token_url, data=urlencode(form).encode(), headers=headers, method="POST")  # noqa: S310  # https, or http by the development setting, checked before
 
 
+class _Answer(Protocol):
+    """What the body is read from: urllib's answer or error answer, both reading as http.client's."""
+
+    def read1(self, size: int = -1, /) -> bytes:
+        """At most `size` bytes of the body, as soon as any have come; none once it has all been read."""
+        ...
+
+
+def _body(answer: _Answer, deadline: float) -> bytes:
+    """An answer's body, at most `LARGEST_ANSWER` + 1 bytes; raises `TimeoutError` once the call's deadline has passed.
+
+    Read as it comes, so a token address sending a byte at a time cannot hold the call past it.
+    """
+    body = b""
+    while len(body) <= LARGEST_ANSWER:
+        if time.monotonic() > deadline:
+            raise TimeoutError
+        piece = answer.read1(LARGEST_ANSWER + 1 - len(body))
+        if not piece:
+            break
+        body += piece
+    return body
+
+
 def _json(body: bytes) -> dict[str, object]:
     """An answer's body as a JSON object; empty when it is too large, not JSON or not an object."""
     if len(body) > LARGEST_ANSWER:
@@ -187,14 +214,18 @@ def _retry_after(headers: Message) -> int | None:
     return int(said) if said.isdigit() else None
 
 
-def _failed(err: urllib.error.HTTPError) -> Refused | Passing:
-    """What an error answer means: a redirect, passing, a refusal with its code if recognised, or the system refusing."""
+def _failed(err: urllib.error.HTTPError, deadline: float) -> Refused | Passing:
+    """What an error answer means: a redirect, passing, a refusal with its code if recognised, or the system refusing.
+
+    Raises `TimeoutError` when its body is still coming at the call's `deadline`.
+    """
     status = err.code
     if status in _PASSING or status >= 500:
         return Passing(_retry_after(err.headers))
     if 300 <= status < 400:
         return Refused("address")
-    code = _json(err.read(LARGEST_ANSWER + 1)).get("error") if status in (400, 401) else None
+    body = _body(cast(_Answer, err), deadline) if status in (400, 401) else b""  # its answer's, which it reads through
+    code = _json(body).get("error")
     return Refused(cast(KnownCode, code)) if isinstance(code, str) and code in KNOWN_CODES else Refused("refused")
 
 
@@ -207,17 +238,22 @@ def get_token(sign_in: OAuth2, values: SignInValues, *, allow_http: bool) -> Iss
     """
     if not _is_allowed(values.token_url, allow_http=allow_http):
         return Refused("address")
-    request = _request(sign_in, values)
     try:
-        with _OPENER.open(request, timeout=TIMEOUT_S) as answer:
-            return _issued(answer.read(LARGEST_ANSWER + 1))
-    except urllib.error.HTTPError as err:
-        with err:  # its body is read here or never
-            return _failed(err)
+        return _answered(_request(sign_in, values), time.monotonic() + DEADLINE_S)
     except (
         urllib.error.URLError,
         http.client.HTTPException,
         TimeoutError,
         ConnectionError,
-    ):  # no answer to read: may come later
+    ):  # no answer to read, or not in time: may come later
         return Passing(None)
+
+
+def _answered(request: urllib.request.Request, deadline: float) -> Issued | Refused | Passing:
+    """What the token address answered `request`, read by `deadline`; raises what urllib raises, or `TimeoutError`."""
+    try:
+        with _OPENER.open(request, timeout=TIMEOUT_S) as answer:
+            return _issued(_body(answer, deadline))
+    except urllib.error.HTTPError as err:
+        with err:  # its body is read here or never
+            return _failed(err, deadline)

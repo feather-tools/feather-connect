@@ -886,6 +886,27 @@ def test_a_new_refresh_token_is_kept_when_another_worker_took_the_lease_meanwhil
     )
 
 
+def test_a_new_refresh_token_is_dropped_when_another_worker_kept_its_own_meanwhile(
+    store: Store, pos: Context, token_address: TokenAddress, database: Database
+):
+    """A call that outlasted its lease: the worker that took the lease signed in since, and its refresh token is the one in force."""
+    theirs = KEY.seal("th31r-r3fr3sh", Place(pos.tenant_id, POS, "read.#refresh"))
+    token_address.answers(body={**A_TOKEN, "refresh_token": ROTATED})
+    token_address.server.before_answer = lambda: set_row(
+        database,
+        pos,
+        "lease_id = %(l)s, refresh_sealed = %(s)s, refresh_key_id = %(k)s, refresh_hash = 'theirs', "
+        "refresh_hash_key_id = %(k)s",
+        l=new_id(),
+        s=theirs,
+        k=KEY.key_id,
+    )
+
+    get(store, pos)
+
+    assert token_row(database, pos)["refresh_hash"] == "theirs"
+
+
 # -- audited and logged, never a secret ------------------------------------------------------
 
 
