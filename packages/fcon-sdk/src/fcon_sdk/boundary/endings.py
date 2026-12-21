@@ -6,6 +6,7 @@ Shared by the host's tasks (`host.py`) and an event seal's failing fetch batches
 import traceback
 
 from fcon_sdk.boundary.crossing import RecordFailed
+from fcon_sdk.boundary.web import TokenRejected
 from fcon_sdk.changes import Fail, Retry
 from fcon_sdk.engine.delivering import PROGRAMMING_ERRORS
 from fcon_sdk.errors import FlowCodeError
@@ -16,9 +17,12 @@ def ended(err: Exception, asked: str) -> dict[str, object]:
 
     `Retry` is passing with its wait (`asked` its reason when it gives none); `Fail` (naming the
     record's key for a `RecordFailed`), a package
-    that cannot be used and a programming error are lasting; any other error is passing (#49
+    that cannot be used and a programming error are lasting; a signed-in call's token turned
+    down is `token_rejected` (oauth2-tokens, design decision 7); any other error is passing (#49
     round 2 fix 1). A traceback is the reason of the last two.
     """
+    if isinstance(err, TokenRejected):
+        return {"outcome": "token_rejected", "reason": str(err)}
     if isinstance(err, Retry):
         wait = None if err.after is None else err.after.total_seconds()
         return {"outcome": "passing", "reason": err.reason or asked, "retry_after_s": wait}

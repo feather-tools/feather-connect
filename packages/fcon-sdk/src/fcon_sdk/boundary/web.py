@@ -6,6 +6,12 @@ the other system counted it too. An answer that may change on its own is a passi
 raised as `Retry` (#42 point 4): a timeout, a refused connection, 408, 425, 429 and 5xx, with the
 wait the other system asked for in `Retry-After`. Every other answer, 4xx included, is returned
 for the connector to judge. Only http and https addresses are called.
+
+A connection that signs in with OAuth2 hands its task a `SignIn`: the access token the hub's
+worker got, never the secrets it got it with (oauth2-tokens, design decision 7). `signed_in`
+sends it as `Authorization: <scheme> <token>`, only to the side's base address's origin over
+https (plain http only with the development setting), follows a redirect only within that
+origin, and raises `TokenRejected` for a 401, which ends the task `token_rejected` (`endings`).
 """
 
 import urllib.error
@@ -14,12 +20,16 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import timedelta
 from email.message import Message
+from typing import Any, cast
 from urllib.parse import urlsplit
 
-from fcon_sdk.changes import Retry
+from fcon_sdk.changes import Fail, Retry
+from fcon_sdk.errors import FlowCodeError
+from fcon_sdk.kit.sign_in import ACCESS_TOKEN
 from fcon_sdk.values import is_count
 
 _PASSING = frozenset({408, 425, 429})
+_REJECTED = 401  # the system turned the access token down
 TIMEOUT_S = 30.0
 
 
@@ -30,6 +40,36 @@ class WebAnswer:
     status: int
     headers: Mapping[str, str]
     body: bytes = field(repr=False)
+
+
+class TokenRejected(Exception):
+    """The other system turned down a signed-in call's access token (401): the task ends `token_rejected`."""
+
+    def __init__(self) -> None:
+        super().__init__("the system turned down the access token")
+
+
+@dataclass(frozen=True)
+class SignIn:
+    """A task's sign-in: the access token, the scheme it is sent after, the base address's origin, plain http allowed.
+
+    `allow_http` is the development setting (FCON_SIGN_IN_ALLOW_HTTP), for simulated systems only.
+    """
+
+    access_token: str = field(repr=False)
+    scheme: str
+    origin: str
+    allow_http: bool = False
+
+    @classmethod
+    def of_task(cls, spelled: object, secrets: Mapping[str, str]) -> SignIn | None:
+        """The sign-in a task's `sign_in` field spells, with its secret `access_token`; None for a task that signs in no way."""
+        if not isinstance(spelled, Mapping):
+            return None
+        given = cast(Mapping[str, Any], spelled)
+        return cls(
+            secrets.get(ACCESS_TOKEN, ""), str(given["scheme"]), str(given["origin"]), given.get("allow_http") is True
+        )
 
 
 def origin_of(url: str) -> str:
@@ -52,11 +92,34 @@ def _answer_or_retry(method: str, url: str, err: urllib.error.HTTPError) -> WebA
     return WebAnswer(err.code, {k.lower(): v for k, v in err.headers.items()}, err.read())
 
 
-class WebClient:
-    """The client one task's connector calls web APIs through; it counts each call's cost."""
+def _elsewhere(url: str) -> Fail:
+    """The refusal of a signed-in call, or a redirect, to an address outside the side's base address."""
+    return Fail(f"a signed-in call may go only to the side's base address, not {origin_of(url)}")
 
-    def __init__(self) -> None:
+
+class _WithinOrigin(urllib.request.HTTPRedirectHandler):
+    """Follows a signed-in call's redirect only within the side's base address's origin; refuses any other."""
+
+    def __init__(self, origin: str) -> None:
+        super().__init__()
+        self._origin = origin
+
+    def redirect_request(  # noqa: PLR0913  # the base class's arguments
+        self, req: urllib.request.Request, fp: Any, code: int, msg: str, headers: Any, newurl: str
+    ) -> urllib.request.Request | None:  # Any: the base class's file and headers, passed on unread
+        """The request to follow the redirect with, when it stays within the origin; raises `Fail` when it leaves it."""
+        if origin_of(newurl) != self._origin:
+            raise _elsewhere(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+class WebClient:
+    """The client one task's connector calls web APIs through; it counts each call's cost and signs in when it can."""
+
+    def __init__(self, sign_in: SignIn | None = None) -> None:
         self._calls = 0
+        self._sign_in = sign_in
+        self._signed_opener = None if sign_in is None else urllib.request.build_opener(_WithinOrigin(sign_in.origin))
 
     def take_calls(self) -> int:
         """The cost of the calls made since the last time this was asked, counted from 0 again."""
@@ -78,14 +141,63 @@ class WebClient:
         Raises `Retry` for a timeout, a refused connection, 408, 425, 429 and 5xx, and
         `ValueError` for an address that is not http or https, or a cost below 0.
         """
+        call = self._counted(method, url, headers, body, cost)
+        return self._sent(urllib.request.urlopen, call, timeout_s)
+
+    def signed_in(  # noqa: PLR0913  # the parts of a call, each with a default; all but the first two by name
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: Mapping[str, str] | None = None,
+        body: bytes | None = None,
+        timeout_s: float = TIMEOUT_S,
+        cost: int = 1,
+    ) -> WebAnswer:
+        """Calls `url` with the side's access token, as `request` does, and gives the answer.
+
+        Raises `Fail` for an address, or a redirect, outside the side's base address's origin, or
+        over plain http without the development setting, before anything is sent there;
+        `TokenRejected` when the system turns the token down (401); `FlowCodeError`
+        (`not-signed-in`) for a connector whose connection signs in no way; and as `request` does.
+        """
+        sign_in = self._sign_in
+        if sign_in is None or self._signed_opener is None:
+            raise FlowCodeError(
+                "not-signed-in",
+                "ctx.http.signed_in",
+                "the connection signs in no way, so there is no access token to send",
+                "Call ctx.http.request, or declare the package's sign_in=OAuth2(...).",
+            )
+        if origin_of(url) != sign_in.origin:
+            raise _elsewhere(url)
+        if urlsplit(url).scheme.lower() != "https" and not sign_in.allow_http:
+            raise Fail("a signed-in call must use https")
+        signed = {**(headers or {}), "Authorization": f"{sign_in.scheme} {sign_in.access_token}"}
+        answer = self._sent(self._signed_opener.open, self._counted(method, url, signed, body, cost), timeout_s)
+        if answer.status == _REJECTED:
+            raise TokenRejected
+        return answer
+
+    def _counted(
+        self, method: str, url: str, headers: Mapping[str, str] | None, body: bytes | None, cost: int
+    ) -> urllib.request.Request:
+        """The call to make, its cost counted; raises `ValueError` for an address not http or https, or a cost below 0."""
         if urlsplit(url).scheme not in ("http", "https"):
             raise ValueError(f"the shared web client calls only http and https addresses, not {url.split(':')[0]}")
         if not is_count(cost, 0):
             raise ValueError(f"a call's cost is a whole number of 0 or more, not {cost!r}")
         self._calls += cost
-        call = urllib.request.Request(url, data=body, headers=dict(headers or {}), method=method)  # noqa: S310  # http and https only, checked above
+        return urllib.request.Request(url, data=body, headers=dict(headers or {}), method=method)  # noqa: S310  # http and https only, checked above
+
+    @staticmethod
+    def _sent(
+        open_: Any, call: urllib.request.Request, timeout_s: float
+    ) -> WebAnswer:  # Any: urlopen, or an opener's open
+        """Sends the call and gives the answer; raises `Retry` for one that may change on its own or no answer."""
+        method, url = call.get_method(), call.full_url
         try:
-            with urllib.request.urlopen(call, timeout=timeout_s) as answer:  # noqa: S310  # http and https only, checked above
+            with open_(call, timeout=timeout_s) as answer:
                 return WebAnswer(answer.status, {k.lower(): v for k, v in answer.headers.items()}, answer.read())
         except urllib.error.HTTPError as err:
             with err:  # its body is read here or never
