@@ -10,6 +10,7 @@ import threading
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from uuid import UUID
 
 import pytest
@@ -20,8 +21,10 @@ from fcon_server.engine.errors import LeaseLostError
 from fcon_server.engine.runs import NewRun, add_run
 from fcon_server.engine.settings import default_settings
 from fcon_server.engine.tasks import NewTask, add_task
+from fcon_server.events.inbox import Event, pushed_dataset, store_events
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
+from fcon_server.store.tables import OPERATOR_SETTING
 from fcon_server.store.transaction import Store
 from fcon_server.worker.hosts import HostedCode
 from fcon_server.worker.plans import run_plan
@@ -51,6 +54,17 @@ stores = fc.Slices(
 )
 sales = fc.Dataset("sales", source=stores, key="id", change=fc.Full())
 sales_flow = fc.Flow("sales-copy", sales, to=[MemoryDestination("sales-copy-destination")])
+
+
+class Listing(MemorySource):  # pushed records whose source can also list them all
+    def list_all(self, ctx):
+        yield fc.Block(list(self.records.values()), last=True)
+
+
+listed = fc.Dataset("listed", source=Listing([], key="id"), key="id", change=fc.Events(), partition=fc.ByKeyHash(2))
+listed_flow = fc.Flow("listed-copy", listed, to=[MemoryDestination("listed-copy-destination")], schedule="0 2 * * *")
+unscheduled = fc.Dataset("unscheduled", source=Listing([], key="id"), key="id", change=fc.Events())
+unscheduled_flow = fc.Flow("unscheduled-copy", unscheduled, to=[MemoryDestination("unscheduled-copy-destination")])
 """
 
 TIME_LIMIT_S = 600.0
@@ -92,6 +106,10 @@ _ENTRY = "SELECT id FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND 
 _TASKS = """
     SELECT kind, state, partition_id FROM fcon.task WHERE tenant_id = %(tenant_id)s AND run_id = %(run_id)s
     ORDER BY CASE kind WHEN 'plan' THEN 0 WHEN 'read' THEN 1 ELSE 2 END
+"""
+_OPEN_SEAL = """
+    SELECT id FROM fcon.task WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND partition_id = %(partition_id)s
+        AND state IN ('queued', 'waiting')
 """
 _RUN = "SELECT state FROM fcon.run WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
 _ATTEMPTS = """
@@ -187,6 +205,91 @@ def test_a_plan_of_an_event_fed_dataset_adds_no_read(store: Store, tenant: Conte
 
     assert tasks_of(store, tenant, claimed) == [Task("plan", "done", None)]
     assert run_state(store, tenant, claimed) == "succeeded"
+
+
+def test_a_plan_of_a_scheduled_pushed_dataset_whose_source_lists_all_reads_and_seals_each_bucket(
+    store: Store, tenant: Context, package: str
+):
+    claimed = claimed_plan(store, tenant, package, "listed")
+
+    planned(store, tenant, claimed)
+
+    buckets = [the_slice(store, tenant, package, "listed", "bucket:2", {"bucket": n}) for n in (0, 1)]
+    assert sorted(tasks_of(store, tenant, claimed), key=lambda task: (task.kind, str(task.partition_id))) == sorted(
+        [Task("plan", "done", None)]
+        + [Task(kind, "queued", bucket) for bucket in buckets for kind in ("read", "seal")],
+        key=lambda task: (task.kind, str(task.partition_id)),
+    )
+
+
+def events_waiting(store: Store, tenant: Context, package: str, *order_ids: int) -> None:
+    """Events of the listed orders kept in the inbox, each waiting for its bucket's hosted seal: 1001 in bucket 1, 1003 in 0.
+
+    The flow is switched on, so the events get their seals.
+    """
+    with store.transaction(tenant) as tx:
+        flow = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.listed-copy"})
+        assert flow is not None
+        tx.insert(OPERATOR_SETTING, {"entry_id": flow.id, "setting": "on", "value": "on"})
+        dataset = pushed_dataset(tx, f"{package}.listed")
+        store_events(tx, dataset, [Event(f"evt-{each}", record={"id": each}) for each in order_ids])
+
+
+def test_a_comparison_reads_the_buckets_whose_events_are_not_waiting_for_a_seal_first(
+    store: Store, tenant: Context, package: str
+):
+    events_waiting(store, tenant, package, 1001)
+    claimed = claimed_plan(store, tenant, package, "listed")
+
+    planned(store, tenant, claimed)
+
+    free = the_slice(store, tenant, package, "listed", "bucket:2", {"bucket": 0})
+    assert tasks_of(store, tenant, claimed) == [
+        Task("plan", "queued", None),  # back later for the bucket whose events wait
+        Task("read", "queued", free),
+        Task("seal", "queued", free),
+    ]
+
+
+def test_a_comparison_reads_a_bucket_whose_events_waited_once_they_are_sealed(
+    store: Store, tenant: Context, package: str, force_task: Callable[..., None]
+):
+    events_waiting(store, tenant, package, 1001)
+    claimed = claimed_plan(store, tenant, package, "listed")
+    planned(store, tenant, claimed)
+    busy = the_slice(store, tenant, package, "listed", "bucket:2", {"bucket": 1})
+    with store.transaction(tenant) as tx:
+        [event_seal] = tx.fetch_all(Id, _OPEN_SEAL, {"partition_id": busy})
+    force_task(tenant, event_seal.id, state="done")
+    force_task(tenant, claimed.id, not_before=datetime(2000, 1, 1, tzinfo=UTC))
+    with store.transaction(tenant) as tx:
+        again = claim(tx, default_settings(), kinds=["plan"])
+    assert again is not None and again.id == claimed.id
+
+    planned(store, tenant, again)
+
+    tasks = tasks_of(store, tenant, claimed)
+    assert tasks[0] == Task("plan", "done", None)
+    assert [task.kind for task in tasks if task.partition_id == busy] == ["read", "seal"]
+
+
+def test_a_comparison_whose_every_bucket_waits_for_a_seal_waits_for_them(store: Store, tenant: Context, package: str):
+    events_waiting(store, tenant, package, 1001, 1003)
+    claimed = claimed_plan(store, tenant, package, "listed")
+
+    planned(store, tenant, claimed)
+
+    assert attempts_of(store, tenant, claimed) == [Attempt("retried", "another run's seal of the slice is still open")]
+
+
+def test_a_plan_of_a_pushed_dataset_whose_flow_has_no_schedule_adds_no_read(
+    store: Store, tenant: Context, package: str
+):
+    claimed = claimed_plan(store, tenant, package, "unscheduled")
+
+    planned(store, tenant, claimed)
+
+    assert tasks_of(store, tenant, claimed) == [Task("plan", "done", None)]
 
 
 def test_a_plan_of_a_dataset_split_into_slices_fails_its_run_saying_why(store: Store, tenant: Context, package: str):

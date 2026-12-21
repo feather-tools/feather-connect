@@ -52,7 +52,7 @@ jobs:
   tests:
     name: Tests
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:18
@@ -110,9 +110,9 @@ jobs:
   acceptance:
     name: Acceptance
     runs-on: ubuntu-latest
-    # The suite takes 21-27 minutes and grows with every change; 45 leaves room
+    # The suite takes about 38 minutes and grows with every change; 60 leaves room
     # until it is split into parallel jobs.
-    timeout-minutes: 45
+    timeout-minutes: 60
     services:
       postgres:
         image: postgres:18

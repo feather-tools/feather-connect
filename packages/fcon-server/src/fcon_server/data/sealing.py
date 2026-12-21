@@ -14,6 +14,8 @@ started, or a version of it was opened; so does a read that found nothing. Last,
 each version is sealed through `tx.update`, its one audit record, with its counts; last, each route's
 deliveries of the stored versions are made (`fcon_server.delivery.making`). Nothing is
 written per row in the audit log, and the log line names counts, never a record's content or key.
+Before the progress row, the dataset's closure moves forward to the latest time the read's
+versions said their source closed through, when one did (webhooks decision 7).
 """
 
 import logging
@@ -47,7 +49,7 @@ from fcon_server.data.versions import (
 )
 from fcon_server.delivery.making import Sealed, add_deliveries
 from fcon_server.store.ids import new_id
-from fcon_server.store.tables import DATASET_PROGRESS, PARTITION
+from fcon_server.store.tables import DATASET_CLOSURE, DATASET_PROGRESS, PARTITION
 from fcon_server.store.transaction import Transaction
 
 logger = logging.getLogger("fcon.data")
@@ -174,6 +176,7 @@ def seal_in(  # noqa: PLR0913  # the read's parts, each said by name past `posit
     started_at: datetime | None = None,
     read_through: bool = True,
     slices_read: Sequence[UUID] = (),
+    closed_through: datetime | None = None,
 ) -> list[SliceResult]:
     """Seals every open version of the read in the caller's transaction, logs each slice's seal, and gives its result.
 
@@ -181,7 +184,9 @@ def seal_in(  # noqa: PLR0913  # the read's parts, each said by name past `posit
     recorded; `started_at` when the read started, when its caller knows (an in-process read).
     `read_through` is false for a seal partway through a changes-only read: it keeps no last
     read, as the read may still fail (#37 review C9); the read's last seal keeps it on every
-    slice of its versions and of `slices_read`, those its earlier seals sealed.
+    slice of its versions and of `slices_read`, those its earlier seals sealed. `closed_through`
+    is the time the read's blocks said their source closed through, when the read seals in the
+    process that read it; its versions keep it for a seal elsewhere.
     The read's lookups' snapshot pins are let go; its lookup pins stay, naming what its versions
     looked up (route-transforms, decision 4).
 
@@ -191,7 +196,7 @@ def seal_in(  # noqa: PLR0913  # the read's parts, each said by name past `posit
     one; then the versions stay open and record state as it was.
     """
     started = _timer()
-    ending = _Ending(started_at, read_through, tuple(slices_read))
+    ending = _Ending(started_at, read_through, tuple(slices_read), closed_through)
     results = _seal(tx, dataset, read_id, position, ending)
     lookups.release(tx, lookups.of_read(read_id))  # its versions keep the pins' commits
     seconds = _timer() - started
@@ -246,6 +251,7 @@ class _Ending:
     started_at: datetime | None
     read_through: bool
     slices_read: tuple[UUID, ...]
+    closed_through: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -278,9 +284,12 @@ def _seal(tx: Transaction, dataset: Dataset, read_id: UUID, position: object, en
     slices_read = _slices_read(tx, read_id, ending)
     if not versions:
         if said is not None and ending.read_through:  # a read that found nothing still read the dataset through
-            # slices then progress, as a seal that stores a version locks them: never a deadlock (#37 adversarial B7)
+            # slices, closure, then progress, as a seal that stores a version locks them: never a deadlock (#37 adversarial B7)
             _note_slices(tx, slices_read, said)
+            _close(tx, dataset.id, versions, ending.closed_through)
             _note_read(tx, dataset.id, said)
+        else:
+            _close(tx, dataset.id, versions, ending.closed_through)
         return []
     if position is None:
         position = next((version.position for version in versions if version.position is not None), None)
@@ -296,6 +305,7 @@ def _seal(tx: Transaction, dataset: Dataset, read_id: UUID, position: object, en
     _compare(tx, sealing, blocks)
     _delete(tx, sealing, blocks)
     _number(tx, sealing)
+    _close(tx, dataset.id, versions, ending.closed_through)
     commit_number = _commit(tx, sealing)
     results = _finish(tx, sealing, commit_number)
     add_deliveries(tx, dataset.id, _stored(sealing, results))
@@ -577,6 +587,40 @@ def _note_read(tx: Transaction, dataset_id: UUID, read_started_at: datetime) -> 
         raise LookupError(dataset_id)
     if values := _read_at(progress, read_started_at):
         tx.update(DATASET_PROGRESS, {"dataset_id": dataset_id}, values, progress.row_version)
+
+
+@dataclass(frozen=True)
+class _Closure:
+    """A dataset's closure row: the time its source closed through, and its version."""
+
+    closed_through: datetime
+    row_version: int
+
+
+_CLOSURE = """
+    SELECT closed_through, row_version FROM fcon.dataset_closure
+    WHERE tenant_id = %(tenant_id)s AND dataset_id = %(dataset_id)s FOR UPDATE
+"""
+
+
+def _close(tx: Transaction, dataset_id: UUID, versions: Sequence[VersionRow], told: datetime | None) -> None:
+    """Moves the dataset's closure forward to the latest time the read closed through; never back.
+
+    The time is the latest its versions kept, or `told`, the read's own when it seals in its own
+    process. Locked before the progress row, which stays the seal's last lock (webhooks decision 7).
+    """
+    kept = (version.closed_through for version in versions if version.closed_through is not None)
+    said = max((*kept, *(() if told is None else (told,))), default=None)
+    if said is None:
+        return
+    if tx.insert_if_absent(DATASET_CLOSURE, {"dataset_id": dataset_id, "closed_through": said}) is None:
+        found = tx.fetch_one(_Closure, _CLOSURE, {"dataset_id": dataset_id})
+        if found is None:  # pragma: no cover - a row is there when it was not inserted, and rows are never deleted
+            raise LookupError(dataset_id)
+        if said <= found.closed_through:
+            return
+        tx.update(DATASET_CLOSURE, {"dataset_id": dataset_id}, {"closed_through": said}, found.row_version)
+    logger.info("dataset %s of tenant %s closed through %s", dataset_id, tx.tenant_id, said.isoformat())
 
 
 def _commit(tx: Transaction, sealing: _Sealing) -> int | None:

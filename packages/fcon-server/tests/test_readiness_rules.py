@@ -169,6 +169,37 @@ def test_a_dataset_named_with_a_route_is_through_once_its_deliveries_are_done():
     assert is_read_through(DELIVERED, Seen(slices=(day_slice(AFTER),)), DAY, NOW)
 
 
+@pytest.mark.parametrize("waited", [ORDERS, BY_STAMP, PUSHED], ids=["whole", "by-change-stamp", "pushed"])
+def test_a_dataset_whose_source_closed_through_the_periods_end_is_read_through(waited: Waited):
+    seen = Seen(slices=(day_slice(DURING),), dataset_last_read_at=DURING, closed_through=DAY.ends_at)
+
+    assert is_read_through(waited, seen, DAY, DURING)
+
+
+def test_pushed_data_closed_through_the_periods_end_waits_while_an_event_of_it_is_open():
+    seen = Seen(events=events(open=1), closed_through=DAY.ends_at)
+
+    assert not is_read_through(PUSHED, seen, DAY, NOW)
+
+
+def test_pushed_data_closed_through_the_periods_end_needs_no_quiet_time():
+    seen = Seen(events=events(last_stored_at=NOW), closed_through=DAY.ends_at)
+
+    assert is_read_through(PUSHED, seen, DAY, NOW, quiet=timedelta(hours=1))
+
+
+def test_a_dataset_whose_source_closed_through_noon_is_not_read_through_the_day():
+    seen = Seen(slices=(day_slice(DURING),), closed_through=DAY.starts_at + timedelta(hours=12))
+
+    assert not is_read_through(ORDERS, seen, DAY, NOW)
+
+
+def test_a_closed_dataset_named_with_a_route_is_not_through_while_a_delivery_to_it_is_open():
+    seen = Seen(slices=(day_slice(DURING),), deliveries_open=True, closed_through=DAY.ends_at)
+
+    assert not is_read_through(DELIVERED, seen, DAY, NOW)
+
+
 # -- what a period waits for -------------------------------------------------------------------------
 
 

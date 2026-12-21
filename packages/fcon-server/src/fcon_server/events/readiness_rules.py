@@ -115,7 +115,8 @@ class Seen:
     `slices` are its slices of that value overlapping the period; `dataset_last_read_at` the start
     of its last sealed read; `deliveries_open` whether a delivery of those slices to its route is
     waiting, applying, failed or held, or its route is not in the catalog or carries another dataset; `last_version_read_at` the start of the latest read that
-    sealed a version of a slice cut by time overlapping the period.
+    sealed a version of a slice cut by time overlapping the period; `closed_through` the time its
+    source said it closed through, once a read saying so sealed (webhooks decision 7), or None.
     """
 
     slices: tuple[SliceSeen, ...] = ()
@@ -123,6 +124,7 @@ class Seen:
     events: EventsSeen = EventsSeen()
     deliveries_open: bool = False
     last_version_read_at: datetime | None = None
+    closed_through: datetime | None = None
 
 
 def _read_after(read_at: datetime | None, after: datetime) -> bool:
@@ -147,15 +149,27 @@ def _pushed_through(seen: Seen, period: Period, now: datetime, quiet: timedelta)
     )
 
 
+def _closed_through(seen: Seen, period: Period) -> bool:
+    """Whether the dataset's source said it closed through the period's end, or later."""
+    return seen.closed_through is not None and period.ends_at <= seen.closed_through
+
+
 def is_read_through(waited: Waited, seen: Seen, period: Period, now: datetime, quiet: timedelta = timedelta(0)) -> bool:
     """Whether `waited` is read through `period` for one split value (decision 6), and delivered through its route.
 
     By change stamp: the dataset's last read started at or after the period's end plus its look
     back, and it has a slice of the value; read from a table of slices, every slice of the value
     was (#37 review C10). Whole: every slice of the value overlapping the period was read starting
-    at or after its end, and there is one. Fed by events: see `_pushed_through`.
+    at or after its end, and there is one. Fed by events: see `_pushed_through`. A dataset whose
+    source closed through the period's end or later is read through it; one fed by events still
+    waits while an event of the period is waiting, being fetched or set aside.
     """
+    closed = _closed_through(seen, period)
     match waited.change:
+        case "events" if closed:  # the source's word waives the wait and the quiet time, not the events kept
+            through = seen.events.open == 0
+        case _ if closed:
+            through = True
         case "cursor" if waited.read_per_slice:
             through = _every_slice_read_after(seen, period.ends_at + waited.look_back)
         case "cursor":

@@ -337,3 +337,35 @@ def test_a_connection_name_the_catalog_cannot_take_is_refused(crm: fc.Destinatio
         catalog(fc.Flow("prices-sync", prices(connection), to=[crm]))
 
     assert caught.value.code == "bad-connection-name"
+
+
+def test_a_webhook_secret_on_a_source_with_no_connection_is_refused(crm: fc.Destination):
+    events = fc.Events(secret=fc.Secret("shop_webhook"), signature="hmac-sha256")
+    source = PricesApi()
+    source.connection = None
+    dataset = fc.Dataset("orders", source, key="order_id", change=events)
+
+    with pytest.raises(fc.FlowCodeError) as caught:
+        catalog(fc.Flow("orders-sync", dataset, to=[crm]))
+
+    assert caught.value.code == "webhook-without-connection"
+
+
+def test_a_webhook_secret_on_a_source_with_a_connection_is_written(crm: fc.Destination):
+    events = fc.Events(secret=fc.Secret("shop_webhook"), signature="hmac-sha256")
+    written = catalog(
+        fc.Flow("orders-sync", fc.Dataset("orders", PricesApi(), key="order_id", change=events), to=[crm])
+    )
+
+    assert item(written, "datasets", "shop-flows.orders")["change"]["secret"] == "shop_webhook"
+
+
+def test_two_datasets_sharing_a_connections_webhook_secret_are_refused(crm: fc.Destination):
+    events = fc.Events(secret=fc.Secret("shop_webhook"), signature="hmac-sha256")
+    orders = fc.Dataset("orders", PricesApi(), key="order_id", change=events)
+    refunds = fc.Dataset("refunds", PricesApi(), key="refund_id", change=events)
+
+    with pytest.raises(fc.FlowCodeError) as caught:
+        catalog(fc.Flow("orders-sync", orders, to=[crm]), datasets=[refunds])
+
+    assert caught.value.code == "shared-webhook-secret"

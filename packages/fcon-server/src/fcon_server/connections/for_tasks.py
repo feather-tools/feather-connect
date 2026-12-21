@@ -9,7 +9,10 @@ a broken value) is left out with a warning on `fcon.worker` naming the connectio
 the host then ends the task saying the secret has no value. A connector package's connection
 gives a task only its connector's side's values, kept as `<side>.<name>` and handed with the
 prefix taken off, so the host resolves them as any connector's: a read never holds the write
-side's credentials (connector-packages, design decision 4). Never logs a value.
+side's credentials (connector-packages, design decision 4). A secret that any recorded
+definition of a dataset on the connection named as its webhook's, retired or renamed since, is never
+opened for a host, even when a connector's schema names
+it too: it is left out with a warning (webhooks decision 3). Never logs a value.
 """
 
 import logging
@@ -62,6 +65,31 @@ _SEALED = """
 """
 
 
+@dataclass(frozen=True)
+class _Webhook:
+    """The name of a secret that a dataset on the connection named as its webhook's, in any recorded version."""
+
+    secret: str
+
+
+# Every secret a recorded definition of a dataset on the connection ever named as its webhook's,
+# in any package version, the dataset retired or not: a secret once a webhook's never goes to a host.
+_WEBHOOK_SECRETS = """
+    SELECT DISTINCT definition -> 'change' ->> 'secret' AS secret FROM fcon.catalog_definition
+    WHERE tenant_id = %(tenant_id)s AND definition -> 'source' ->> 'connection' = %(connection)s
+        AND definition -> 'change' ->> 'secret' IS NOT NULL
+"""
+
+
+def _not_webhooks(connection: str, named: dict[str, str], webhooks: set[str]) -> dict[str, str]:
+    """The secrets named, less any that is a webhook's, each left out with a warning: a webhook's never goes to a host."""
+    for secret in sorted(set(named) & webhooks):
+        log.warning(
+            "the secret %s of %s is left out: it is a webhook's secret, which never goes to a host", secret, connection
+        )
+    return {name: secret for name, secret in named.items() if name not in webhooks}
+
+
 def _opened(context: Context, connection: str, sealed: list[_Sealed], key: EncryptionKey | None) -> dict[str, str]:
     """The secrets that open with `key`, by name; each that does not is left out with a warning."""
     opened: dict[str, str] = {}
@@ -98,6 +126,8 @@ def task_values(  # noqa: PLR0913  # the store and context, the connection, its 
     with store.transaction(context) as tx:
         values = tx.fetch_all(_Value, _VALUES, {"connection": connection})
         sealed = tx.fetch_all(_Sealed, _SEALED, {"connection": connection})
+        webhooks = {row.secret for row in tx.fetch_all(_Webhook, _WEBHOOK_SECRETS, {"connection": connection})}
+    named = _not_webhooks(connection, named, webhooks)
     environment = {plain[row.setting]: row.value for row in values if row.setting in plain}
     # Only the schema's secrets are opened, so no other connector's secret is warned about.
     opened = _opened(context, connection, [row for row in sealed if row.secret in named], key)

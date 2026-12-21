@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from starlette.types import ASGIApp
 
-from fcon_server import connection_pages, connector_pages, health, pages, run_pages
+from fcon_server import connection_pages, connector_pages, health, hooks, pages, run_pages
 from fcon_server.api import routes as api
 from fcon_server.api.environment import Environment
 from fcon_server.connections.sealing import EncryptionKey
@@ -71,12 +71,14 @@ def create_app(  # noqa: PLR0913  # keyword-only settings with defaults: each ca
         clock=clock,
         new_id=new_id,
         open_paths=pages.OPEN_PATHS | {health.LIVENESS_PATH, health.READINESS_PATH},
-        open_prefixes=(*pages.OPEN_PREFIXES, api.PREFIX),  # the API checks its own token on every route
+        # the API checks its own token on every route, the receiver each webhook's signature
+        open_prefixes=(*pages.OPEN_PREFIXES, api.PREFIX, hooks.PREFIX),
         sign_in_path=pages.SIGN_IN_PATH,
         error_page=pages.error_page,
         form_expired_page=pages.form_expired_page,
         choose_password_path=pages.CHOOSE_PASSWORD_PATH,
         while_choosing=pages.WHILE_CHOOSING,
+        signed_prefixes=(hooks.PREFIX,),  # a webhook carries no cookie: its signature is its check
     )
     return with_middleware(RealAddress(gate, trusted_proxies, on_untrusted_forwarding))
 
@@ -145,6 +147,7 @@ def build_app(  # noqa: PLR0913  # keyword-only settings with defaults: each cal
     app.include_router(connection_pages.router())
     app.include_router(connector_pages.router())
     app.include_router(api.router(app.state.environment))
+    app.include_router(hooks.router())
     app.mount(pages.STATIC_PATH, StaticFiles(directory=pages.STATIC_DIRECTORY))
     pages.install_error_pages(app)
     return app

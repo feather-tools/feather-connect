@@ -664,6 +664,15 @@ def kind_changed(reason: str) -> Problem:
     return Problem(Level.ERROR, f"{reason}.", ("A name keeps its kind: give the new one a name of its own.",))
 
 
+def shared_webhook_secret(reason: str) -> Problem:
+    """The problem (`shared-webhook-secret`) when a dataset's webhook secret is another package's dataset's too."""
+    return Problem(
+        Level.ERROR,
+        f"{reason}.",
+        ('Give each dataset its own webhook secret, such as Secret("refunds_webhook").',),
+    )
+
+
 def rename_across_kinds(reason: str) -> Problem:
     """The problem when a package version renames an entry of one kind to a name of another."""
     return Problem(
