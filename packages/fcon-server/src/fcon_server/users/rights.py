@@ -50,6 +50,8 @@ class Action(StrEnum):
     SEE_CONNECTIONS = "see connections"
     CHANGE_CONNECTIONS = "change connections"
     TEST_CONNECTIONS = "test connections"
+    # A budget's limits (call-budgets, design decision 2); seeing them is seeing settings.
+    CHANGE_BUDGETS = "change budgets"
 
 
 RIGHTS = {
@@ -67,6 +69,7 @@ RIGHTS = {
     Action.SEE_CONNECTIONS: Role.OPERATOR,
     Action.CHANGE_CONNECTIONS: Role.OPERATOR,
     Action.TEST_CONNECTIONS: Role.OPERATOR,
+    Action.CHANGE_BUDGETS: Role.OPERATOR,
 }
 
 

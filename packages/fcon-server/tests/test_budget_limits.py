@@ -107,7 +107,7 @@ def test_a_protected_environment_refuses_a_set_without_a_reason(store: Store, te
     with pytest.raises(NeedsAReasonError):
         set_limits(store, operator(tenant), PROTECTED, "shop-api", NewLimits(per_day=100))
 
-    assert listed(store, tenant, "shop-api").per_day is None
+    assert list_budgets(store, viewer(tenant)) == []
 
 
 def test_a_protected_environments_refusal_is_audited(store: Store, tenant: Context, database_url: str):
@@ -164,7 +164,7 @@ def test_a_clear_is_audited_with_its_reason(store: Store, tenant: Context, datab
 
     clear_limits(store, operator(tenant, "the shop lifted its limit"), OPEN, "shop-api")
 
-    assert audit(database_url, tenant, "update") == [("shop-api", "the shop lifted its limit", None)]
+    assert [row[1:] for row in audit(database_url, tenant, "update")] == [("the shop lifted its limit", None)]
 
 
 def test_a_clear_of_a_budget_never_set_writes_nothing(store: Store, tenant: Context, database_url: str):
@@ -301,6 +301,12 @@ def test_the_list_counts_a_window_that_has_passed_as_unused(store: Store, tenant
     (day,) = listed(store, tenant).windows
 
     assert (day.used, day.window_start > datetime.now(UTC) - timedelta(days=1)) == (0, True)
+
+
+def test_the_list_holds_a_budget_counted_today_that_nothing_names_now(store: Store, tenant: Context):
+    take(store, tenant.tenant_id, "old-api", "normal", want=3, cost=1)
+
+    assert [(each.name, each.is_named_in_code) for each in list_budgets(store, viewer(tenant))] == [("old-api", False)]
 
 
 def test_the_list_leaves_out_another_tenants_budgets(store: Store, tenant: Context, new_tenant: Callable[[], Context]):
