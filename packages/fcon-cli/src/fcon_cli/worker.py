@@ -76,6 +76,7 @@ def prepared(worker: WorkerSettings) -> WorkerSettings:
             unisolated=worker.hosts_unisolated,
             tasks_at_once=worker.tasks_at_once,
             limits=worker.host_limits,
+            cache=worker.cache,
         )
     except IsolationRefusedError as refused:
         raise _refusal(refused.step) from None
@@ -100,7 +101,7 @@ def show_isolation(settings: WorkerSettings, out: TextIO) -> None:
 
     Raises `ProblemError` naming the step that failed, what to do, and how to run hosts unisolated on purpose.
     """
-    checked = check_isolation(settings.host_users, settings.tasks_at_once, settings.host_limits)
+    checked = check_isolation(settings.host_users, settings.tasks_at_once, settings.host_limits, cache=settings.cache)
     for step in checked.steps:
         print(f"{'ok' if step.passed else 'no'}  {step.name}: {step.found}", file=out)
     if checked.failed is not None:

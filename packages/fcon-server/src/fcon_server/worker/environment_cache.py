@@ -29,9 +29,16 @@ _LEFT_BUILDING_FOR = timedelta(days=1)
 _CHECKSUM = re.compile(r"[0-9a-f]{64}")
 
 
-def default_cache() -> Path:
-    """The cache when `FCON_WORKER_CACHE` is unset: `~/.cache/fcon/environments`."""
-    return Path.home() / ".cache" / "fcon" / "environments"
+POOL_CACHE = Path("/var/cache/fcon/environments")  # the image's: the worker's, 0755, read by every pool user
+
+
+def default_cache(*, pooled: bool = False) -> Path:
+    """The cache when `FCON_WORKER_CACHE` is unset: `POOL_CACHE` for a worker with a pool of host users, else `~/.cache/fcon/environments`.
+
+    A pool user can't enter root's home, so a pool worker's hosts could not read a cache there
+    (host-isolation).
+    """
+    return POOL_CACHE if pooled else Path.home() / ".cache" / "fcon" / "environments"
 
 
 @dataclass(frozen=True)

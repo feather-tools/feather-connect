@@ -3,17 +3,19 @@
 `fcon worker --check-isolation` prints the steps, and a production worker runs the same ones when
 it starts, so what the check says on a machine is what a worker does there. In order, stopping at
 the first that fails: Linux; the worker is root; it holds the rights to switch user and group, to
-hand a folder over and to kill a pool user's processes (`KEPT_RIGHTS`); the pool's users exist, each its own; `FCON_WORKER_TASKS`
-is at most the pool's size; the hosts' folders are the worker's alone; and a test host, started
-as the pool's first user once that user is cleaned, says it runs as that user, in no other group,
-with no capability and "no new privileges" (`fcon_sdk.boundary.lockdown`). Each failed step says
-what was found and what to do.
+hand a folder over and to kill a pool user's processes (`KEPT_RIGHTS`); the pool's users exist,
+each its own; `FCON_WORKER_TASKS` is at most the pool's size; the hosts' folders are the worker's
+alone; a test host, started as the pool's first user once that user is cleaned, says it runs as
+that user, in no other group, with no capability and "no new privileges"
+(`fcon_sdk.boundary.lockdown`); and that user lists the worker's cache of environments, which
+every host reads its code from. Each failed step says what was found and what to do.
 
 `prepare_hosts` is a worker's start (decisions 2 and 5): with no pool (FCON_HOST_USERS unset) its
 hosts run as itself, as on a developer's machine; with one, it refuses more tasks at once than
 pool users, then runs its hosts unisolated when told to (FCON_HOSTS_UNISOLATED), else runs the
-steps, refusing to start at the first that fails, and once all pass drops every right but
-`KEPT_RIGHTS` and runs each host as a pool user.
+steps, refusing to start at the first that fails, and once all pass opens the environments
+already in its cache to every host, drops every right but `KEPT_RIGHTS` and runs each host as a
+pool user.
 """
 
 import json
@@ -45,6 +47,7 @@ from fcon_server.hosting.users import (
     make_folders,
     run_as,
 )
+from fcon_server.worker.environments import READABLE
 
 _log = logging.getLogger("fcon.worker")
 # Switch a host's user and group; hand it its folder; kill its user's processes.
@@ -52,6 +55,7 @@ KEPT_RIGHTS = frozenset({CAP_SETUID, CAP_SETGID, CAP_CHOWN, CAP_KILL})
 _RIGHT_NAMES = {CAP_SETUID: "CAP_SETUID", CAP_SETGID: "CAP_SETGID", CAP_CHOWN: "CAP_CHOWN", CAP_KILL: "CAP_KILL"}
 _RIGHTS_SAID = "CAP_SETUID, CAP_SETGID, CAP_CHOWN and CAP_KILL"
 TEST_HOST_TIME_LIMIT_S = 60.0
+_LIST = "import os, sys; os.listdir(sys.argv[1])"  # a pool user's look at the cache
 _IMAGE = "Run the worker from the product's image, which makes the pool's users and sets FCON_HOST_USERS."
 
 
@@ -87,6 +91,7 @@ class _Machine:
     tasks_at_once: int
     limits: HostLimits
     base: Path
+    cache: Path
     users: tuple[PoolUser, ...] = field(default=())
 
 
@@ -220,6 +225,25 @@ def _apart(user: PoolUser, answer: bytes) -> str | None:
     return None
 
 
+_CACHE_FIX = (
+    "Set FCON_WORKER_CACHE to a folder of the worker's that every pool user can enter and read "
+    "(it and the folders above it mode 0755), or leave it unset for /var/cache/fcon/environments, "
+    "which the image makes."
+)
+
+
+def _cache(machine: _Machine) -> Step:
+    """The cache: the pool's first user lists the environments every host imports its code from."""
+    user = machine.users[0]
+    ran = run_as(user, ["-c", _LIST, str(machine.cache)], time_limit_s=TEST_HOST_TIME_LIMIT_S)
+    if ran.exit is None:
+        found = f"{user.name}'s look at the environments did not end within {TEST_HOST_TIME_LIMIT_S:g} s"
+        return Step("cache", False, found, _CACHE_FIX)
+    if ran.exit != 0:
+        return Step("cache", False, f"{user.name} can't read the environments: {last_line(ran.err)}", _CACHE_FIX)
+    return Step("cache", True, f"{user.name} can read the environments in {machine.cache}")
+
+
 _STEPS: tuple[Callable[[_Machine], Step], ...] = (
     _linux,
     _root,
@@ -228,18 +252,20 @@ _STEPS: tuple[Callable[[_Machine], Step], ...] = (
     _tasks_at_once,
     _folders,
     _test_host,
+    _cache,
 )
 
 
 def check_isolation(
-    pool_size: int | None, tasks_at_once: int, limits: HostLimits, base: Path = HOSTS_FOLDER
+    pool_size: int | None, tasks_at_once: int, limits: HostLimits, *, cache: Path, base: Path = HOSTS_FOLDER
 ) -> Checked:
     """Runs the steps, in order, until one fails: whether this machine lets a worker keep its hosts apart.
 
     `pool_size` is FCON_HOST_USERS (None when unset: a developer's machine), `tasks_at_once`
-    FCON_WORKER_TASKS, `limits` a host's limits, which the test host sets on itself.
+    FCON_WORKER_TASKS, `limits` a host's limits, which the test host sets on itself, `cache`
+    FCON_WORKER_CACHE, which a pool user must be able to read.
     """
-    machine = _Machine(pool_size, tasks_at_once, limits, base)
+    machine = _Machine(pool_size, tasks_at_once, limits, base, cache)
     steps: list[Step] = []
     for step in _STEPS:
         steps.append(step(machine))
@@ -256,11 +282,27 @@ class IsolationRefusedError(Exception):
         self.step = step
 
 
-def prepare_hosts(pool_size: int | None, *, unisolated: bool, tasks_at_once: int, limits: HostLimits) -> HostSetup:
+def _open_environments(cache: Path) -> None:
+    """Opens each environment folder already in `cache` to every host (`READABLE`): an earlier worker may have kept it to itself.
+
+    A link is never followed; a folder that can't be opened (another user's) is logged and left.
+    """
+    for folder in cache.iterdir() if cache.is_dir() else ():
+        if folder.is_dir() and not folder.is_symlink():
+            try:
+                folder.chmod(READABLE)
+            except OSError as err:
+                _log.warning("the environment %s stays closed to package hosts: %s", folder.name, err)
+
+
+def prepare_hosts(
+    pool_size: int | None, *, unisolated: bool, tasks_at_once: int, limits: HostLimits, cache: Path
+) -> HostSetup:
     """How this worker runs its hosts, decided once as it starts; raises `IsolationRefusedError` naming the step that failed.
 
     `pool_size` is FCON_HOST_USERS, `unisolated` FCON_HOSTS_UNISOLATED, `tasks_at_once`
-    FCON_WORKER_TASKS, `limits` each host's. Running isolated, the worker first drops every right
+    FCON_WORKER_TASKS, `limits` each host's, `cache` FCON_WORKER_CACHE. Running isolated, the
+    worker first opens the environments already in its cache to every host, then drops every right
     but `KEPT_RIGHTS`.
     """
     if pool_size is None:
@@ -274,9 +316,10 @@ def prepare_hosts(pool_size: int | None, *, unisolated: bool, tasks_at_once: int
             "package hosts run unisolated (FCON_HOSTS_UNISOLATED): package code can read the worker's database password"
         )
         return HostSetup("unisolated", None, limits)
-    checked = check_isolation(pool_size, tasks_at_once, limits)
+    checked = check_isolation(pool_size, tasks_at_once, limits, cache=cache)
     if checked.failed is not None:
         raise IsolationRefusedError(checked.failed)
+    _open_environments(cache)
     keep_only(KEPT_RIGHTS)
     _log.info("package hosts run isolated, each as one of %s to %s", checked.users[0].name, checked.users[-1].name)
     return HostSetup("isolated", HostUsers(checked.users), limits)
