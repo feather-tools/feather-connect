@@ -22,7 +22,10 @@ nothing more; a lost attempt lease queues the task again, and the delivery's nex
 attempt. An error of the hub's own leaves the task to the sweeper. A route whose connection signs
 in with OAuth2 gets its side's token before the delivery starts: a failed sign-in fails the
 delivery and the task, lasting; one to wait for queues the task again, no delivery attempt made
-and no try spent (oauth2-tokens, design decisions 5, 6 and 8). One line is logged per ending, naming the tenant, task, delivery and route, never the
+and no try spent (oauth2-tokens, design decisions 5, 6 and 8). A token the system turned down
+ends the attempt kept but spending no try, and runs the task again at once; turned down again
+after a newer token, it fails the delivery and the task, and the side pauses (design decision 8;
+C5). One line is logged per ending, naming the tenant, task, delivery and route, never the
 claim's token or a record.
 """
 
@@ -37,7 +40,7 @@ from fcon_sdk.boundary.delivering import SentPiece
 from fcon_sdk.boundary.secrets import Redactor
 from fcon_sdk.changes import Outcomes
 from fcon_server.connections.for_tasks import TaskValues
-from fcon_server.connections.tokens import SignInFailed, WaitForSignIn
+from fcon_server.connections.tokens import PAUSED, HandedToken, SignInFailed, WaitForSignIn
 from fcon_server.data import lookups
 from fcon_server.data.lookups import PinnedLookups
 from fcon_server.data.snapshot import SnapshotError
@@ -65,7 +68,15 @@ from fcon_server.store.transaction import Store, Transaction
 from fcon_server.worker.handing import connection_values
 from fcon_server.worker.hosts import Host, HostedCode, stopped_past
 from fcon_server.worker.log_lines import TaskLogLines
-from fcon_server.worker.reads import CRASHED, OVER_TIME, WAITING_FOR_SIGN_IN, RunningTask
+from fcon_server.worker.reads import (
+    CRASHED,
+    OVER_TIME,
+    TOKEN_REJECTED,
+    WAITING_FOR_SIGN_IN,
+    RunningTask,
+    end_rejected,
+    rejection_of,
+)
 
 log = logging.getLogger("fcon.worker")
 
@@ -120,6 +131,7 @@ class _Sending:
     timing: _Timing
     package_log: PackageLog  # one per task, so the cap on its package's lines counts across its blocks
     lookups: PinnedLookups  # one per attempt, so each looked-up dataset is read once
+    handed: HandedToken | None  # the token the host was handed, None when its connection signs in no way
 
     @property
     def claimed(self) -> ClaimedTask:
@@ -142,9 +154,17 @@ def _delivery_of(claimed: ClaimedTask) -> UUID:
     return claimed.delivery_id
 
 
+@dataclass(frozen=True)
+class _Request:
+    """What the host is handed for each block, and the token among it, None when its connection signs in no way."""
+
+    request: DeliverRequest
+    handed: HandedToken | None
+
+
 def _request(
     store: Store, context: Context, task: RunningTask, code: HostedCode
-) -> DeliverRequest | SignInFailed | WaitForSignIn:
+) -> _Request | SignInFailed | WaitForSignIn:
     """What the host is handed for each block: the package, the route by its name in the package, and its values.
 
     The values are its destination's connection's settings and secrets (`handing.connection_values`),
@@ -159,7 +179,7 @@ def _request(
     values = connection_values(store, context, found.definition, task.sign_in_kit)
     if not isinstance(values, TaskValues):
         return values
-    return DeliverRequest(
+    request = DeliverRequest(
         code.hosted.package,
         code.contract,
         (code.module,),
@@ -168,6 +188,7 @@ def _request(
         secrets=values.secrets,
         sign_in=values.sign_in,
     )
+    return _Request(request, values.handed)
 
 
 @dataclass(frozen=True)
@@ -229,8 +250,8 @@ def run_deliver(  # noqa: PLR0913  # what one deliver task needs, its blocks' ti
     route = "(not read)"
     try:
         request = _request(store, context, task, code)
-        if isinstance(request, DeliverRequest):
-            route = request.route
+        if isinstance(request, _Request):
+            route = request.request.route
             ended = _delivered(store, context, task, host, request, _Timing(jitter, block_time_limit_s))
         else:
             ended = _without_sign_in(store, context, task, request, jitter)
@@ -247,7 +268,7 @@ def run_deliver(  # noqa: PLR0913  # what one deliver task needs, its blocks' ti
 
 
 def _delivered(  # noqa: PLR0913  # the task, where it runs, its host, what the host is handed, its timing
-    store: Store, context: Context, task: RunningTask, host: Host, request: DeliverRequest, timing: _Timing
+    store: Store, context: Context, task: RunningTask, host: Host, handed: _Request, timing: _Timing
 ) -> str:
     """Starts the task's delivery and sends it, or ends the task as the ledger's answer says; gives its state after.
 
@@ -264,12 +285,13 @@ def _delivered(  # noqa: PLR0913  # the task, where it runs, its host, what the 
         return _failed_unstarted(store, context, task, timing.jitter, str(err))
     if isinstance(answer, Started):
         package_log = PackageLog(
-            task.claimed, Redactor(request.secrets.values()), TaskLogLines(store, context, task.claimed)
+            task.claimed, Redactor(handed.request.secrets.values()), TaskLogLines(store, context, task.claimed)
         )
-        request = replace(request, reverse=started_state == "reversing")  # as it started, not as first read
+        request = replace(handed.request, reverse=started_state == "reversing")  # as it started, not as first read
         pinned = PinnedLookups(store, context, request.package, lookups.of_delivery(answer.delivery_id))
+        sending_ = _Sending(store, context, task, host, request, answer, timing, package_log, pinned, handed.handed)
         try:
-            return _send(_Sending(store, context, task, host, request, answer, timing, package_log, pinned))
+            return _send(sending_)
         finally:  # the package's log lines are kept however the task ends
             package_log.flush()
     return _wait(store, context, task, answer, timing.jitter)
@@ -456,6 +478,8 @@ def _ended_early(sending_: _Sending, ending: DeliverEnding) -> str:
     with sending_.store.transaction(sending_.context) as tx:
         if crash is not None and crash.kind != "time_limit":
             return _crashed(tx, sending_)
+        if ending.outcome == TOKEN_REJECTED:
+            return _rejected(tx, sending_, ending.reason or "")
         kind: ErrorKind = "lasting" if ending.outcome == "lasting" else "passing"
         reason = OVER_TIME if crash is not None else ending.reason or ""
         return _failed(tx, sending_, kind, reason, ending.retry_after)
@@ -472,10 +496,24 @@ def _failed(tx: Transaction, sending_: _Sending, kind: ErrorKind, reason: str, r
     if recording.gave_up(tx, attempt):
         fail(tx, claimed, LastingError(sending_.mask(reason)))
         return "failed"
-    delivery = ledger.read(tx, attempt.delivery_id)
-    tries = attempt.attempt - delivery.tries_from_attempt + 1
-    wait = retry_wait(settings, tries, sending_.jitter(), retry_after)
+    wait = retry_wait(settings, recording.chargeable_tries(tx, attempt), sending_.jitter(), retry_after)
     return retry(tx, claimed, settings, PassingError(sending_.mask(reason), wait, spends_try=False), sending_.jitter)
+
+
+def _rejected(tx: Transaction, sending_: _Sending, reason: str) -> str:
+    """Ends the attempt and the task after the system turned the token down; gives the task's state after.
+
+    The first time, or with a token already known turned down, the attempt is kept, spending no
+    try, and the task runs again at once (C5). Turned down again after a newer token, the delivery
+    and the task fail, and the side pauses (design decision 8).
+    """
+    task = sending_.task
+    rejection = rejection_of(tx, task, sending_.handed)
+    if rejection == "paused":
+        return _failed(tx, sending_, "lasting", PAUSED, None)
+    recording.fail(tx, sending_.attempt, "passing", reason, mask=sending_.mask, chargeable=False)
+    end_rejected(tx, task, rejection, sending_.mask(reason))
+    return "queued"
 
 
 def _crashed(tx: Transaction, sending_: _Sending) -> str:

@@ -24,7 +24,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
-from typing import cast
+from typing import Literal, cast
 from uuid import UUID
 
 from fcon_sdk.boundary.web import origin_of
@@ -97,6 +97,18 @@ class WaitForSignIn:
 
 
 type Outcome = Token | SignInFailed | WaitForSignIn
+
+
+@dataclass(frozen=True)
+class HandedToken:
+    """The token a task's host was handed: the side's connection and side, and the token's id, to mark it stale by."""
+
+    connection: str
+    side: str
+    token_id: UUID
+
+
+type Rejection = Literal["rerun", "paused"]
 
 
 # -- the side's row ------------------------------------------------------------------------------
@@ -420,3 +432,44 @@ def _write_answer(
             changes |= {"failed_at": row.now, "failure": answer.code, "next_attempt_at": row.now + REFUSED_FOR}
         tx.update(CONNECTION_TOKEN, {"id": row.id}, changes, row.row_version)
     return token_id
+
+
+# -- a token turned down in a task (design decision 8) --------------------------------------------
+
+# Marks the token stale only while it is still the side's (C2): a token another worker has
+# replaced meanwhile is left alone, so a burst of rejections starts one refresh. Neither the
+# generation nor the lease moves, so a refresh under way still writes its result. A service's own
+# move: no audit record (ADR 0030).
+_MARK_STALE = """
+    UPDATE fcon.connection_token
+    SET stale_token_id = token_id,
+        updated_at = %(stamped_at)s, updated_by = %(stamped_by)s, row_version = row_version + 1
+    WHERE tenant_id = %(tenant_id)s AND connection = %(connection)s AND side = %(side)s AND token_id = %(token_id)s
+"""
+
+
+def turned_down(tx: Transaction, handed: HandedToken, *, rerun_used: bool) -> Rejection:
+    """What follows the system turning down the token a task was handed: the task run again, or the side paused.
+
+    In the caller's transaction, which ends the task. The token is marked stale, and the task
+    runs again at once (B6), unless its rerun is used and the token was still the side's and not
+    yet known as turned down: a token got anew turned down too. Then the side is paused for
+    `REFUSED_FOR`, tied to that token (A6, C4), audited, and the task fails.
+    """
+    params = {"connection": handed.connection, "side": handed.side}
+    row = tx.fetch_one(_Row, _ROW_HELD, params)
+    is_new = row is not None and row.token_id == handed.token_id and row.stale_token_id != handed.token_id
+    if row is None or not (rerun_used and is_new):
+        tx.execute(_MARK_STALE, {**params, "token_id": handed.token_id, **tx.stamp()})
+        return "rerun"
+    until = row.now + REFUSED_FOR
+    paused = {
+        "stale_token_id": handed.token_id,
+        "paused_until": until,
+        "paused_token_id": handed.token_id,
+        "next_attempt_at": until,
+        "failed_at": row.now,
+        "failure": "rejected",
+    }
+    tx.update(CONNECTION_TOKEN, {"id": row.id}, paused, row.row_version)
+    return "paused"

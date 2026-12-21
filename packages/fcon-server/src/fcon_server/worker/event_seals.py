@@ -42,7 +42,7 @@ from fcon_sdk.core.partitions import Values
 from fcon_server.catalog.known_settings import Kind, length_of, setting_named
 from fcon_server.connections.for_tasks import TaskValues
 from fcon_server.connections.named import of_slice
-from fcon_server.connections.tokens import SignInFailed, WaitForSignIn
+from fcon_server.connections.tokens import HandedToken, Rejection, SignInFailed, WaitForSignIn
 from fcon_server.data import lookups
 from fcon_server.data.lookups import PinnedLookups
 from fcon_server.data.reading import Read, clean_up_in, start_read
@@ -77,14 +77,16 @@ from fcon_server.worker.handing import connection_values
 from fcon_server.worker.hosts import Host, HostedCode, stopped_past
 from fcon_server.worker.log_lines import TaskLogLines
 from fcon_server.worker.reads import (
-    PASSING_ENDS,
+    TOKEN_REJECTED,
     RunningTask,
     clean_up_ended_reads,
     end_attempt,
+    end_rejected,
     end_without_sign_in,
     fenced_clean_up,
     is_given_up,
     partition_of_task,
+    rejection_of,
 )
 from fcon_server.worker.seal_orphans import clean_up_seal_orphans
 from fcon_server.worker.supervised import limit_time
@@ -272,7 +274,7 @@ def run_event_seal(  # noqa: PLR0913  # a hosted task's own arguments, and the s
         _end_fetch_over_time(store, context, task, partition, claim)
         return
     if ending.outcome != "done":
-        _end_unsealed(store, context, task, ending, (partition, claim))
+        _end_unsealed(store, context, task, ending, (partition, claim, values.handed))
         return
     _seal(store, context, task, (partition, claim, read, ending), seal_time_limit_s)
 
@@ -322,7 +324,7 @@ def _end_unsealed(
     context: Context,
     task: RunningTask,
     ending: ReadEnding,
-    claimed_for: tuple[PartitionDefinition, _Claim],
+    claimed_for: tuple[PartitionDefinition, _Claim, HandedToken | None],
 ) -> None:
     """Ends a seal whose read did not end done: its read cleaned up and its events given back, then as the ending says.
 
@@ -332,7 +334,10 @@ def _end_unsealed(
     and are set aside at the dataset's fetch tries after a crash, or once its `retry-for` has passed
     after a failure for now, as the engine's limits would else be fresh for the slice's next seal
     task (adversarial H2, I1). A wait that is no failure (another read
-    holding a slice) or a cancel gives the events back untried (`_failed`).
+    holding a slice), a cancel, or a token the system turned down gives the events back untried
+    (`_failed`): the task is then run again at once, or failed with the side paused (oauth2-tokens,
+    design decision 8; B4). `claimed_for` is the slice's definition, the claim, and the token the
+    host was handed.
 
     A seal failed for good leaves its slice's next seal task added, so the events it gave back are taken again.
     One that would be queued again while that next one is already queued or waiting is cancelled for it
@@ -344,6 +349,7 @@ def _end_unsealed(
     """
     claimed = task.claimed
     dataset_name = claimed_for[0].dataset_name
+    handed = claimed_for[2]
     if is_given_up(task, ending):
         log.warning(
             "task %s of tenant %s: given up, nothing more written; the sweeper returns it",
@@ -357,14 +363,15 @@ def _end_unsealed(
             clean_up_in(tx, claimed.id)
             partition_id = _partition_id(claimed.partition_id)
             if _is_failure(ending):
-                _failed(tx, claimed, claimed_for, ending)
+                _failed(tx, claimed, claimed_for[:2], ending)
             else:
                 release_events(tx, partition_id, claimed.claim_token)
-            if _would_queue_again(ending) and _has_next_seal(tx, partition_id):
+            rejection = rejection_of(tx, task, handed) if ending.outcome == TOKEN_REJECTED else None
+            if _would_queue_again(ending, rejection) and _has_next_seal(tx, partition_id):
                 finish_cancelled(tx, claimed)  # the slice's next seal takes its events, as the sweeper does
                 _next_task(tx, dataset_name, partition_id)
             else:
-                end_attempt(tx, task, ending)
+                _end_attempt(tx, task, ending, rejection)
                 if not _has_next_seal(tx, partition_id):  # one queued again keeps its retry wait (adversarial B4)
                     _next_task(tx, dataset_name, partition_id)
     except LeaseLostError:
@@ -401,12 +408,21 @@ def _end_without_sign_in(
         )
 
 
+def _end_attempt(tx: Transaction, task: RunningTask, ending: ReadEnding, rejection: Rejection | None) -> None:
+    """Ends the seal's attempt as a read task's would; one whose token was turned down as `rejection` says."""
+    if rejection is None:
+        end_attempt(tx, task, ending, None)
+    else:
+        end_rejected(tx, task, rejection, ending.reason or "")
+
+
 def _is_failure(ending: ReadEnding) -> bool:
     """Whether a seal's ending is a failure of its own: a crash, a lasting error, or a passing one that spends a try.
 
-    Not a wait for another read holding a slice, nor a cancel: their events go back untried.
+    Not a wait for another read holding a slice, nor a cancel, nor a token turned down: their
+    events go back untried.
     """
-    return ending.outcome in ("crashed", "lasting") or (ending.outcome in PASSING_ENDS and ending.spends_try)
+    return ending.outcome in ("crashed", "lasting") or (ending.outcome == "passing" and ending.spends_try)
 
 
 def _failed(
@@ -444,9 +460,12 @@ def _failed(
     mark_sealed(tx, sealed, claim.settings.tries, claim.settings.retry_for)
 
 
-def _would_queue_again(ending: ReadEnding) -> bool:
-    """Whether the ending may put the task back in the queue: a crash or a passing error, not a cancel or a lasting error."""
-    return ending.crash is not None or ending.outcome in PASSING_ENDS
+def _would_queue_again(ending: ReadEnding, rejection: Rejection | None) -> bool:
+    """Whether the ending may put the task back in the queue: a crash, a passing error, a rerun after a token turned down.
+
+    Not a cancel, a lasting error, or a token turned down again, which fails the task.
+    """
+    return ending.crash is not None or ending.outcome == "passing" or rejection == "rerun"
 
 
 @dataclass(frozen=True)

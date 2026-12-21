@@ -29,7 +29,15 @@ from fcon_server.catalog.recording import record
 from fcon_server.connections.changing import Target, set_secret, set_setting
 from fcon_server.connections.sealing import EncryptionKey, Place
 from fcon_server.connections.sign_in_values import SideSignIn, addresses_fingerprint, side_sign_in
-from fcon_server.connections.tokens import SignInFailed, SignInKit, Token, WaitForSignIn, get_side_token
+from fcon_server.connections.tokens import (
+    HandedToken,
+    SignInFailed,
+    SignInKit,
+    Token,
+    WaitForSignIn,
+    get_side_token,
+    turned_down,
+)
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
 from fcon_server.store.transaction import Store
@@ -897,3 +905,119 @@ def test_a_token_id_is_kept_with_the_token(store: Store, pos: Context, token_add
 
     assert isinstance(token.token_id, UUID)
     assert token.token_id == token_row(database, pos)["token_id"]
+
+
+# -- a token turned down in a task (design decision 8) ----------------------------------------
+
+
+def handed(token: Token) -> HandedToken:
+    return HandedToken(POS, "read", token.token_id)
+
+
+def turn_down(store: Store, context: Context, token: Token, *, rerun_used: bool = False) -> str:
+    with store.transaction(context) as tx:
+        return turned_down(tx, handed(token), rerun_used=rerun_used)
+
+
+def test_a_token_turned_down_is_marked_stale(
+    store: Store, pos: Context, token_address: TokenAddress, database: Database
+):
+    token = signed_in(store, pos, token_address)
+
+    turn_down(store, pos, token)
+
+    assert token_row(database, pos)["stale_token_id"] == token.token_id
+
+
+def test_a_task_whose_token_is_turned_down_first_is_run_again(store: Store, pos: Context, token_address: TokenAddress):
+    token = signed_in(store, pos, token_address)
+
+    assert turn_down(store, pos, token) == "rerun"
+
+
+def test_a_token_turned_down_after_a_newer_one_was_got_leaves_the_newer_in_use(
+    store: Store, pos: Context, token_address: TokenAddress, database: Database
+):
+    old = signed_in(store, pos, token_address)
+    set_row(database, pos, "stale_token_id = token_id")
+    newer = signed_in(store, pos, token_address)
+
+    turn_down(store, pos, old)
+
+    assert (token_row(database, pos)["token_id"], token_row(database, pos)["stale_token_id"]) == (
+        newer.token_id,
+        old.token_id,
+    )
+
+
+def test_a_newer_token_turned_down_again_pauses_the_side_for_5_minutes(
+    store: Store, pos: Context, token_address: TokenAddress, database: Database
+):
+    token = signed_in(store, pos, token_address)
+
+    turn_down(store, pos, token, rerun_used=True)
+    row = token_row(database, pos)
+
+    assert row["paused_until"] - row["failed_at"] == timedelta(minutes=5)
+    assert (row["paused_token_id"], row["next_attempt_at"], row["failure"]) == (
+        token.token_id,
+        row["paused_until"],
+        "rejected",
+    )
+
+
+def test_a_task_whose_newer_token_is_turned_down_again_fails(store: Store, pos: Context, token_address: TokenAddress):
+    token = signed_in(store, pos, token_address)
+
+    assert turn_down(store, pos, token, rerun_used=True) == "paused"
+
+
+def test_a_paused_side_has_its_token_marked_stale(
+    store: Store, pos: Context, token_address: TokenAddress, database: Database
+):
+    token = signed_in(store, pos, token_address)
+
+    turn_down(store, pos, token, rerun_used=True)
+
+    assert token_row(database, pos)["stale_token_id"] == token.token_id
+
+
+def test_a_pause_is_audited(store: Store, pos: Context, token_address: TokenAddress, database: Database):
+    token = signed_in(store, pos, token_address)
+
+    turn_down(store, pos, token, rerun_used=True)
+    after = audit_records(database, pos)[-1]["after"]
+
+    assert (after["failure"], after["paused_token_id"]) == ("rejected", str(token.token_id))
+
+
+def test_a_token_already_known_turned_down_runs_its_task_again(
+    store: Store, pos: Context, token_address: TokenAddress, database: Database
+):
+    token = signed_in(store, pos, token_address)
+    turn_down(store, pos, token)
+
+    assert turn_down(store, pos, token, rerun_used=True) == "rerun"
+    assert token_row(database, pos)["paused_until"] is None
+
+
+def test_a_token_no_longer_the_sides_runs_its_task_again(
+    store: Store, pos: Context, token_address: TokenAddress, database: Database
+):
+    old = signed_in(store, pos, token_address)
+    set_row(database, pos, "stale_token_id = token_id")
+    signed_in(store, pos, token_address)
+
+    assert turn_down(store, pos, old, rerun_used=True) == "rerun"
+    assert token_row(database, pos)["paused_until"] is None
+
+
+def test_marking_a_token_stale_is_not_audited(
+    store: Store, pos: Context, token_address: TokenAddress, database: Database
+):
+    token = signed_in(store, pos, token_address)
+    before = len(audit_records(database, pos))
+
+    turn_down(store, pos, token)
+
+    assert len(audit_records(database, pos)) == before

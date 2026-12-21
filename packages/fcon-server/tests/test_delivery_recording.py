@@ -383,6 +383,11 @@ class AttemptRow:
     error_message: str | None
 
 
+@dataclass(frozen=True)
+class Chargeable:
+    is_chargeable: bool
+
+
 def attempt_rows(warehouse: Ledger, delivery_id: UUID) -> list[tuple[str, str | None, str | None]]:
     found = warehouse.run(
         lambda tx: tx.fetch_all(
@@ -426,6 +431,57 @@ def test_a_passing_error_at_the_routes_last_try_fails_the_delivery(warehouse: Le
     attempt = warehouse.started(warehouse.seal(an_order(1001)))
 
     assert warehouse.run(lambda tx: recording.fail(tx, attempt, "passing", "timed out")) == "failed"
+
+
+def test_an_attempt_that_spends_no_try_is_kept_retried_at_the_routes_last_try(
+    warehouse: Ledger, set_setting: SetSetting
+):
+    set_setting(warehouse.tenant, warehouse.route_id, "tries", "1")
+    delivery_id = warehouse.seal(an_order(1001))
+    attempt = warehouse.started(delivery_id)
+
+    state = warehouse.run(lambda tx: recording.fail(tx, attempt, "passing", "token turned down", chargeable=False))
+
+    assert (state, attempt_states(warehouse, delivery_id)) == ("applying", ["retried"])
+
+
+def test_an_attempt_that_spends_no_try_is_kept_not_chargeable(warehouse: Ledger):
+    delivery_id = warehouse.seal(an_order(1001))
+    attempt = warehouse.started(delivery_id)
+
+    warehouse.run(lambda tx: recording.fail(tx, attempt, "passing", "token turned down", chargeable=False))
+
+    assert warehouse.run(
+        lambda tx: tx.fetch_all(
+            Chargeable,
+            "SELECT is_chargeable FROM fcon.delivery_attempt WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s",
+            {"id": delivery_id},
+        )
+    ) == [Chargeable(False)]
+
+
+def test_an_attempt_that_spent_no_try_leaves_the_route_its_tries(warehouse: Ledger, set_setting: SetSetting):
+    set_setting(warehouse.tenant, warehouse.route_id, "tries", "1")
+    delivery_id = warehouse.seal(an_order(1001))
+    first = warehouse.started(delivery_id)
+    warehouse.run(lambda tx: recording.fail(tx, first, "passing", "token turned down", chargeable=False))
+    second = warehouse.started(delivery_id)
+
+    assert warehouse.run(lambda tx: recording.chargeable_tries(tx, second)) == 1
+
+
+def test_the_tries_counted_are_the_attempts_since_the_delivery_was_sent_again(
+    warehouse: Ledger, set_setting: SetSetting
+):
+    set_setting(warehouse.tenant, warehouse.route_id, "tries", "2")
+    delivery_id = warehouse.seal(an_order(1001))
+    for _ in range(2):
+        attempt = warehouse.started(delivery_id)
+        warehouse.run(lambda tx, attempt=attempt: recording.fail(tx, attempt, "passing", "down"))
+    warehouse.move(delivery_id, "waiting")
+    again = warehouse.started(delivery_id)
+
+    assert warehouse.run(lambda tx: recording.chargeable_tries(tx, again)) == 1
 
 
 def test_an_error_message_is_kept_as_the_masker_cleans_it(warehouse: Ledger):

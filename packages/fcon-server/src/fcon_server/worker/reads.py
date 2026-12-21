@@ -11,8 +11,9 @@ task; else the read cleaned up, then the task tried again, failed, cancelled, it
 or, when its lease was lost or the worker stopped it, left for the sweeper. A read of a
 connection that signs in with OAuth2 gets its side's token before its host starts: a failed
 sign-in fails the task, lasting; one to wait for puts it off, spending no try (oauth2-tokens,
-design decisions 5 and 6). A token the system turned down is, for now, tried again as a passing
-error.
+design decisions 5 and 6). A token the system turned down is marked stale and the read run again
+at once, spending no try, once; turned down again after a newer token, the read fails and the side
+pauses (design decision 8; `end_rejected`).
 """
 
 import logging
@@ -26,7 +27,15 @@ from fcon_sdk.values import Partition
 from fcon_server.connections.for_tasks import TaskValues
 from fcon_server.connections.named import of_slice
 from fcon_server.connections.sealing import EncryptionKey
-from fcon_server.connections.tokens import SignInFailed, SignInKit, WaitForSignIn
+from fcon_server.connections.tokens import (
+    PAUSED,
+    HandedToken,
+    Rejection,
+    SignInFailed,
+    SignInKit,
+    WaitForSignIn,
+    turned_down,
+)
 from fcon_server.data import lookups
 from fcon_server.data.lookups import PinnedLookups
 from fcon_server.data.reading import Read, clean_up_in, start_read
@@ -38,7 +47,9 @@ from fcon_server.engine.attempts import (
     fail,
     finish_cancelled,
     finish_read,
+    rerun_after_rejection,
     retry,
+    sign_in_rerun_used,
 )
 from fcon_server.engine.claims import ClaimedTask
 from fcon_server.engine.errors import LeaseLostError
@@ -61,9 +72,7 @@ OVER_TIME = "over its time limit"
 CRASHED = "its package crashed"
 INCOMPLETE = "its package said a complete read was done before its last block"
 WAITING_FOR_SIGN_IN = "waiting for the connection's sign-in"
-# How a host may say its task ended for now: a token turned down is tried again as passing, until
-# its free rerun comes (oauth2-tokens, design decision 8).
-PASSING_ENDS = frozenset({"passing", "token_rejected"})
+TOKEN_REJECTED = "token_rejected"  # noqa: S105  # an outcome: how a host says the system turned its token down (decision 7)
 
 
 @dataclass(frozen=True)
@@ -144,11 +153,14 @@ def _request(code: HostedCode, partition: PartitionDefinition, complete: bool, v
     )
 
 
-def end_read(store: Store, context: Context, task: RunningTask, read: Read, ending: ReadEnding) -> None:
+def end_read(  # noqa: PLR0913  # where it runs, the task, its read and ending, the token its host was handed
+    store: Store, context: Context, task: RunningTask, read: Read, ending: ReadEnding, handed: HandedToken | None
+) -> None:
     """Ends the task as its read ended: done with its counts; else its read cleaned up, then as the ending says.
 
-    A host the supervisor stopped for a lost lease or a stopping worker ends nothing: the sweeper
-    returns the task.
+    `handed` is the token its host was handed, None when its connection signs in no way. A host
+    the supervisor stopped for a lost lease or a stopping worker ends nothing: the sweeper returns
+    the task.
     """
     if ending.outcome == "done":
         with store.transaction(context) as tx:
@@ -158,7 +170,7 @@ def end_read(store: Store, context: Context, task: RunningTask, read: Read, endi
         log.warning("task %s: given up, nothing more written; the sweeper returns it", task.claimed.id)
         return
     with store.transaction(context) as tx:
-        end_attempt(tx, task, ending)
+        end_attempt(tx, task, ending, handed)
 
 
 def is_given_up(task: RunningTask, ending: ReadEnding) -> bool:
@@ -178,10 +190,34 @@ def end_without_sign_in(tx: Transaction, task: RunningTask, outcome: SignInFaile
         retry(tx, task.claimed, task.settings, PassingError(WAITING_FOR_SIGN_IN, outcome.wait, spends_try=False))
 
 
-def end_attempt(tx: Transaction, task: RunningTask, ending: ReadEnding) -> None:
+def rejection_of(tx: Transaction, task: RunningTask, handed: HandedToken | None) -> Rejection:
+    """What follows the system turning down the token the task's host was handed: the task run again, or the side paused.
+
+    In the caller's transaction, fenced by the task's token (`LeaseLostError` once lost); marks the
+    token stale, or pauses the side (`tokens.turned_down`).
+    """
+    assert handed is not None  # noqa: S101 - the session takes token_rejected only from a task handed a token
+    return turned_down(tx, handed, rerun_used=sign_in_rerun_used(tx, task.claimed))
+
+
+def end_rejected(tx: Transaction, task: RunningTask, rejection: Rejection, reason: str) -> None:
+    """Ends the attempt of a task whose token the system turned down: run again at once, or failed saying so.
+
+    A rerun spends no try and no wait, and uses the task's allowance (design decision 8); `reason`
+    is the host's. In the caller's transaction, fenced by the task's token.
+    """
+    if rejection == "rerun":
+        rerun_after_rejection(tx, task.claimed, reason)
+    else:
+        fail(tx, task.claimed, LastingError(PAUSED))
+
+
+def end_attempt(tx: Transaction, task: RunningTask, ending: ReadEnding, handed: HandedToken | None) -> None:
     """Ends the attempt of a read that did not end done, as its ending says: tried again, its crash counted, cancelled or failed.
 
-    In the caller's transaction, fenced by the task's token (`LeaseLostError` once lost).
+    A token turned down is the task's to run again, or its failure (`end_rejected`); `handed` is
+    the token its host was handed. In the caller's transaction, fenced by the task's token
+    (`LeaseLostError` once lost).
     """
     crash = ending.crash
     if crash is not None and crash.kind == "time_limit":
@@ -190,7 +226,9 @@ def end_attempt(tx: Transaction, task: RunningTask, ending: ReadEnding) -> None:
         end_crashed(tx, task.claimed, task.settings)
     elif ending.outcome == "cancelled":
         finish_cancelled(tx, task.claimed)
-    elif ending.outcome in PASSING_ENDS:
+    elif ending.outcome == TOKEN_REJECTED:
+        end_rejected(tx, task, rejection_of(tx, task, handed), ending.reason or "")
+    elif ending.outcome == "passing":
         error = PassingError(ending.reason or "", ending.retry_after, spends_try=ending.spends_try)
         retry(tx, task.claimed, task.settings, error)
     else:
@@ -323,4 +361,4 @@ def run_read(store: Store, context: Context, task: RunningTask, host: Host, code
         host.is_spent = True  # it ended, or the session stopped it
     if ending.outcome == "done" and complete and not ending.complete:  # a seal would take the unseen keys as gone
         ending = replace(ending, outcome="lasting", reason=INCOMPLETE)
-    end_read(store, context, task, read, ending)
+    end_read(store, context, task, read, ending, values.handed)

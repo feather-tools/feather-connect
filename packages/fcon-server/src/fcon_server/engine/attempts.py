@@ -185,6 +185,49 @@ def fail(tx: Transaction, claimed: ClaimedTask, error: LastingError) -> None:
     _end(tx, claimed, "failed", error_class="lasting", error_message=error.message)
 
 
+@dataclass(frozen=True)
+class _RerunUsed:
+    """Whether a task has used its free rerun after a rejected token."""
+
+    sign_in_rerun_used: bool
+
+
+# Read and set fenced by the claim's token, as the ending that follows them is.
+_RERUN_USED = """
+    SELECT sign_in_rerun_used FROM fcon.task
+    WHERE tenant_id = %(tenant_id)s AND id = %(id)s AND state = 'claimed' AND claim_token = %(claim_token)s
+"""
+_USE_RERUN = """
+    UPDATE fcon.task SET sign_in_rerun_used = true
+    WHERE tenant_id = %(tenant_id)s AND id = %(id)s AND state = 'claimed' AND claim_token = %(claim_token)s
+    RETURNING sign_in_rerun_used
+"""
+
+
+def sign_in_rerun_used(tx: Transaction, claimed: ClaimedTask) -> bool:
+    """Whether the claimed task has used its one free rerun after a rejected token (oauth2-tokens, B6).
+
+    Kept on the task, so it holds across workers. Raises `LeaseLostError` when the claim's token
+    is no longer the task's.
+    """
+    found = tx.fetch_one(_RerunUsed, _RERUN_USED, {"id": claimed.id, "claim_token": claimed.claim_token})
+    if found is None:
+        raise LeaseLostError
+    return found.sign_in_rerun_used
+
+
+def rerun_after_rejection(tx: Transaction, claimed: ClaimedTask, message: str) -> None:
+    """Ends the claimed task's attempt after the system turned down its token: back in the queue at once, its rerun used.
+
+    The engine's retry path, but neither a try nor a wait is spent (oauth2-tokens, design decision
+    8; A7, B6); the attempt is recorded `retried` with `message` as its passing error. Raises
+    `LeaseLostError` when the claim's token is no longer the task's.
+    """
+    if tx.fetch_one(_RerunUsed, _USE_RERUN, {"id": claimed.id, "claim_token": claimed.claim_token}) is None:
+        raise LeaseLostError
+    _end(tx, claimed, "queued", wait=timedelta(0), error_class="passing", error_message=message)
+
+
 CRASHES_TO_FAIL = 3  # host crashes on one task before it fails (#42 point 8)
 CRASHED = "its package crashed"
 CRASHED_TOO_OFTEN = "its package crashed three times"

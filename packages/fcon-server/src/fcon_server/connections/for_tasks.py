@@ -25,6 +25,7 @@ from typing import Any, cast
 from fcon_sdk.boundary.secrets import secrets_for_task
 from fcon_server.connections.named import side_name
 from fcon_server.connections.sealing import CannotOpenError, EncryptionKey, Place
+from fcon_server.connections.tokens import HandedToken
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store
 
@@ -35,12 +36,14 @@ log = logging.getLogger("fcon.worker")
 class TaskValues:
     """What a task's host is handed: `settings` as the request's `settings` (`{"environment": {...}}`), and `secrets`.
 
-    `sign_in`, for a connection that signs in, is the request's: the scheme and the base origin.
+    `sign_in`, for a connection that signs in, is the request's: the scheme and the base origin;
+    `handed` the token handed, which the worker marks stale when the system turns it down.
     """
 
     settings: dict[str, dict[str, str]]
     secrets: dict[str, str] = field(repr=False)  # never printed, as the requests' secrets
     sign_in: dict[str, object] | None = None
+    handed: HandedToken | None = None
 
 
 @dataclass(frozen=True)

@@ -21,7 +21,14 @@ from fcon_sdk.kit.sign_in import ACCESS_TOKEN
 from fcon_server.connections.for_tasks import TaskValues, task_values
 from fcon_server.connections.named import connection_of, connector_of, side_of
 from fcon_server.connections.sign_in_values import side_sign_in
-from fcon_server.connections.tokens import SignInFailed, SignInKit, Token, WaitForSignIn, get_side_token
+from fcon_server.connections.tokens import (
+    HandedToken,
+    SignInFailed,
+    SignInKit,
+    Token,
+    WaitForSignIn,
+    get_side_token,
+)
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store
 
@@ -50,4 +57,5 @@ def connection_values(
     if not isinstance(token, Token):
         return token
     sign_in: dict[str, object] = {"scheme": token.scheme, "origin": token.origin, "allow_http": kit.allow_http}
-    return TaskValues(values.settings, {**values.secrets, ACCESS_TOKEN: token.access_token}, sign_in)
+    handed = HandedToken(side.connection, side.side, token.token_id)
+    return TaskValues(values.settings, {**values.secrets, ACCESS_TOKEN: token.access_token}, sign_in, handed)

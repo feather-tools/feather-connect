@@ -122,19 +122,21 @@ flow = fc.Flow("invoices-to-pos", invoices, to=[pos.operation("prices", connecti
 
 
 class _Api(ThreadingHTTPServer):
-    """The POS's web API: it keeps each call's Authorization header, and answers 401 while it rejects tokens."""
+    """The POS's web API: it keeps each call's Authorization header, and answers 401 to the next `rejects` calls."""
 
     authorizations: list[str | None]
-    rejects: bool = False
+    rejects: int = 0
 
 
 class _Answers(BaseHTTPRequestHandler):
-    """Answers every call 200, or 401 while the API rejects tokens."""
+    """Answers every call 200, or 401 while the API has calls left to reject."""
 
     def _answer(self) -> None:
         server = cast(_Api, self.server)
         server.authorizations.append(self.headers.get("Authorization"))
-        self.send_response(401 if server.rejects else 200)
+        rejected = server.rejects > 0
+        server.rejects -= rejected
+        self.send_response(401 if rejected else 200)
         self.send_header("Content-Length", "0")
         self.end_headers()
 
@@ -163,7 +165,7 @@ def api_server() -> Iterator[_Api]:
 def api(api_server: _Api) -> _Api:
     """The POS's web API, accepting tokens, called by no one yet."""
     api_server.authorizations.clear()
-    api_server.rejects = False
+    api_server.rejects = 0
     return api_server
 
 
@@ -180,6 +182,12 @@ class Task:
 
 
 @dataclass(frozen=True)
+class Attempt:
+    state: str
+    is_chargeable: bool
+
+
+@dataclass(frozen=True)
 class Delivery:
     state: str
     attempts: int
@@ -192,6 +200,10 @@ _TASK = """
         WHERE attempt.tenant_id = %(tenant_id)s AND attempt.task_id = task.id ORDER BY attempt.attempt DESC LIMIT 1
     ) AS error_message
     FROM fcon.task AS task WHERE task.tenant_id = %(tenant_id)s AND task.id = %(id)s
+"""
+_ATTEMPTS = """
+    SELECT state, is_chargeable FROM fcon.delivery_attempt
+    WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s ORDER BY number
 """
 _DELIVERY = """
     SELECT delivery.state, (
@@ -222,13 +234,13 @@ class Shop:
         return Caller(replace(self.tenant, reason=REASON), Role.OPERATOR)
 
     def signs_in(self, token_address: TokenAddress, api: _Api, *, secrets_set: bool = True) -> None:
-        """Sets the side `side` of shop-pos to sign in at the stub token address and call the POS's web API."""
+        """Sets both sides of shop-pos to sign in at the stub token address, each with its own refresh token, and call the POS's web API."""
         for side in ("read", "write"):
             set_setting(self.store, self.operator(), Target(POS, f"{side}.token_url"), token_address.url)
             set_setting(self.store, self.operator(), Target(POS, f"{side}.base_url"), address(api))
             set_setting(self.store, self.operator(), Target(POS, f"{side}.client_id"), "shop-client")
             if secrets_set:
-                for name, value in (("client-secret", CLIENT_SECRET), ("refresh-token", REFRESH_TOKEN)):
+                for name, value in (("client-secret", CLIENT_SECRET), ("refresh-token", f"{REFRESH_TOKEN}-{side}")):
                     set_secret(self.store, self.operator(), Target(POS, f"{side}.{name}"), value, key=KEY)
 
     def read(self) -> ClaimedTask:
@@ -245,6 +257,14 @@ class Shop:
         run_read(self.store, self.tenant, running(claimed), self.host, self.code)
         return claimed
 
+    def read_again(self) -> ClaimedTask:
+        """Claims the read task queued again, at once, and runs it."""
+        with self.store.transaction(self.tenant) as tx:
+            claimed = claim(tx, default_settings())
+        assert claimed is not None
+        run_read(self.store, self.tenant, running(claimed), self.host, self.code)
+        return claimed
+
     def deliver(self) -> ClaimedTask:
         read = start_read(self.store, self.tenant, Dataset(self.entry("invoices"), "invoice_id"))
         read.add([{"invoice_id": "1", "sku": "SKU-1"}])
@@ -254,6 +274,18 @@ class Shop:
         assert claimed is not None
         run_deliver(self.store, self.tenant, running(claimed), self.host, self.code)
         return claimed
+
+    def deliver_again(self) -> ClaimedTask:
+        """Claims the deliver task queued again, at once, and runs it."""
+        with self.store.transaction(self.tenant) as tx:
+            claimed = claim(tx, default_settings(), hosted=[(self.code.hosted.package, "1.0")], kinds=["deliver"])
+        assert claimed is not None
+        run_deliver(self.store, self.tenant, running(claimed), self.host, self.code)
+        return claimed
+
+    def attempts(self, claimed: ClaimedTask) -> list[Attempt]:
+        with self.store.transaction(self.tenant) as tx:
+            return tx.fetch_all(Attempt, _ATTEMPTS, {"id": claimed.delivery_id})
 
     def task(self, task_id: UUID) -> Task:
         with self.store.transaction(self.tenant) as tx:
@@ -296,6 +328,8 @@ def shop(store: Store, tenant: Context, record_package: Callable[[str], HostedCo
 
 A_TOKEN = {"access_token": ACCESS_TOKEN, "expires_in": 3600}
 NOT_SET = "sign-in failed: the client secret and refresh token aren't set. Fix the connection's secrets"
+REJECTED = "the system turned down the access token"
+PAUSED = "the system refused the sign-in: check the connection's client details"
 
 
 def test_a_read_signs_in_with_the_sides_access_token(shop: Shop, token_address: TokenAddress, api: _Api):
@@ -341,14 +375,56 @@ def test_a_read_waiting_for_its_sign_in_is_put_off_spending_no_try(shop: Shop, t
     assert api.authorizations == []
 
 
-def test_a_read_whose_token_is_turned_down_is_tried_again(shop: Shop, token_address: TokenAddress, api: _Api):
+def test_a_read_whose_token_is_turned_down_runs_again_at_once_spending_no_try(
+    shop: Shop, token_address: TokenAddress, api: _Api
+):
     shop.signs_in(token_address, api)
     token_address.answers(body=A_TOKEN)
-    api.rejects = True
+    api.rejects = 1
 
     claimed = shop.read()
 
-    assert shop.task(claimed.id) == Task("queued", 1, "the system turned down the access token")
+    assert shop.task(claimed.id) == Task("queued", 0, REJECTED)
+
+
+def test_a_read_run_again_after_its_token_was_turned_down_signs_in_anew(
+    shop: Shop, token_address: TokenAddress, api: _Api
+):
+    shop.signs_in(token_address, api)
+    token_address.answers(body=A_TOKEN)
+    api.rejects = 1
+    shop.read()
+
+    again = shop.read_again()
+
+    assert (shop.task(again.id).state, len(token_address.received)) == ("done", 2)
+
+
+def test_a_read_whose_new_token_is_turned_down_too_fails(shop: Shop, token_address: TokenAddress, api: _Api):
+    shop.signs_in(token_address, api)
+    token_address.answers(body=A_TOKEN)
+    api.rejects = 2
+    shop.read()
+
+    again = shop.read_again()
+
+    assert shop.task(again.id) == Task("failed", 0, PAUSED)
+
+
+def test_a_read_after_a_second_rejection_fails_at_once_without_calling(
+    shop: Shop, token_address: TokenAddress, api: _Api
+):
+    shop.signs_in(token_address, api)
+    token_address.answers(body=A_TOKEN)
+    api.rejects = 2
+    shop.read()
+    shop.read_again()
+    calls = (len(token_address.received), len(api.authorizations))
+
+    claimed = shop.read()
+
+    assert shop.task(claimed.id) == Task("failed", 0, PAUSED)
+    assert (len(token_address.received), len(api.authorizations)) == calls
 
 
 def test_a_delivery_signs_in_with_the_sides_access_token(shop: Shop, token_address: TokenAddress, api: _Api):
@@ -384,3 +460,54 @@ def test_a_delivery_waiting_for_its_sign_in_is_queued_without_an_attempt(
         Task("queued", 0, "waiting for the connection's sign-in"),
         Delivery("waiting", 0),
     )
+
+
+def test_a_delivery_whose_token_is_turned_down_runs_again_at_once_spending_no_try(
+    shop: Shop, token_address: TokenAddress, api: _Api
+):
+    shop.signs_in(token_address, api)
+    token_address.answers(body=A_TOKEN)
+    api.rejects = 1
+
+    claimed = shop.deliver()
+
+    assert (shop.task(claimed.id), shop.delivery(claimed).state) == (Task("queued", 0, REJECTED), "applying")
+
+
+def test_a_delivery_attempt_whose_token_is_turned_down_is_kept_spending_no_try(
+    shop: Shop, token_address: TokenAddress, api: _Api
+):
+    shop.signs_in(token_address, api)
+    token_address.answers(body=A_TOKEN)
+    api.rejects = 1
+
+    claimed = shop.deliver()
+
+    assert shop.attempts(claimed) == [Attempt("retried", False)]
+
+
+def test_a_delivery_run_again_after_its_token_was_turned_down_is_applied(
+    shop: Shop, token_address: TokenAddress, api: _Api
+):
+    shop.signs_in(token_address, api)
+    token_address.answers(body=A_TOKEN)
+    api.rejects = 1
+    shop.deliver()
+
+    again = shop.deliver_again()
+
+    assert (shop.delivery(again).state, shop.attempts(again)) == (
+        "applied",
+        [Attempt("retried", False), Attempt("succeeded", True)],
+    )
+
+
+def test_a_delivery_whose_new_token_is_turned_down_too_fails(shop: Shop, token_address: TokenAddress, api: _Api):
+    shop.signs_in(token_address, api)
+    token_address.answers(body=A_TOKEN)
+    api.rejects = 2
+    shop.deliver()
+
+    again = shop.deliver_again()
+
+    assert (shop.task(again.id), shop.delivery(again).state) == (Task("failed", 0, PAUSED), "failed")
