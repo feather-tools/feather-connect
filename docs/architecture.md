@@ -167,6 +167,7 @@ sequenceDiagram
         H->>S: lookup (keys) when a transform looks up
         S->>H: lookup_result
         H->>S: block (records beside their source keys, cursor, counted calls)
+        H->>S: calls (a block of the budget's calls), for a task with a budget
         Note over S: second shape check and key check;<br/>write the block and renew the lease in one transaction
         S->>H: ack (cancel asked for?) or stop (lease lost)
     end
@@ -202,6 +203,46 @@ looked up, and an owner that has ended looks nothing up. An attempt reads each k
 once, only that key's record, and answers it again from what it read. The host answers a block with each piece's outcome and the source keys
 its transforms skipped; a key with neither breaks the protocol. The in-memory engine answers
 lookups from the state the other datasets had when the run started.
+
+## Call budgets: blocks over the host's wire
+
+A **budget** is a name the code gives a dataset (its reads and event fetches) or a route (its
+deliveries and reversals); an operator sets its limits per environment, calls a second, minute,
+hour and day and a reserved share for high-priority work (`fcon.budget`, audited). The **budget
+service** (`fcon_server.budgets`) counts each budget's windows in `fcon.budget_window`, one row
+per budget and window length, fixed windows in UTC by the database's clock, written by the
+service alone without an audit record (ADR 0047). A task's budget and priority come from the
+catalog when it is claimed (its dataset or route, its flow's or route's `priority` setting),
+never from its host.
+
+```mermaid
+sequenceDiagram
+    participant H as Package host (shared web client)
+    participant S as Supervisor (fcon_server.hosting.calls)
+    participant B as Budget service (fcon_server.budgets)
+    S->>H: read or deliver frame naming the budget
+    H->>S: calls (want up to 50, the call's cost, the calls spent since the last report)
+    S->>B: give back what the last block did not spend; take a block
+    Note over B: one short transaction: every window locked<br/>in order, each checked and counted at once
+    B-->>S: granted, wait until the window ends, or never fits
+    S->>H: calls (granted n for s seconds) or wait or never
+    H->>S: block, outcomes or end, each with the calls spent since the last report
+    Note over S: an ending the host says gives back<br/>what the block did not spend
+```
+
+The shared web client keeps its block's calls, by its own steady clock, and asks again when a
+call costs more than it has left; a wait or a never is raised in the connector's call as an error
+its code can't catch. The host then ends the read, or the delivery's block, `waiting`, or lasting
+with the reason. The supervisor parks the task (`waiting`, reason `budget`, `waits_for_budget`,
+not before the full window's end, no try spent): a read keeps its open version, cursor and read
+lock, its versions' lease let go, and its next claim resumes from the cursor; a delivery's
+attempt ends kept, the delivery moves from applying back to waiting with the park, and its next
+start sends the block again under its idempotency keys; an event seal hands its events back
+untried. A read whose source's estimate, or one call whose cost, could never fit fails at once.
+The budget's waiters are woken together, in one statement: when calls are given back, when an
+operator changes the limits, and by the scheduler leader's tick when their window has ended. A
+host that went without saying gives nothing back: its unspent calls are lost until the window ends,
+slight under-use, never over-use.
 
 ## Workers
 

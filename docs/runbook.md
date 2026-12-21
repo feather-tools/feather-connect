@@ -258,6 +258,45 @@ deliver`; `--json` gives it under `"waiting"`). What piles up says where to look
   delivery of their route and slice, while a route is paused, or while another sender holds the
   delivery (a minute, the pause, a lease): `fcon data deliveries <route>` says which.
 
+### Work waits for a budget
+
+A read, a delivery or a pushed dataset's fetch whose dataset or route names a budget stops when a
+window of the budget's limits is full, and waits until it frees, spending none of its tries. It
+is shown, not failed: the run's page and `fcon runs` say "waiting for budget shop-api until
+2026-12-22 00:00:00 UTC" (the end of the window that was full, in UTC); the worker logs a
+`fcon.budgets` line naming the task, the budget, the full window and its end.
+
+- **First checks:** `fcon budgets` lists each budget the code names or an operator set, its limits,
+  its reserved share and the calls used in each window now (`--json` gives each window under
+  `"windows"`). A day's limit used up waits until 00:00 UTC; a second's or a minute's frees within
+  seconds.
+- **It carries on by itself:** the server's scheduler leader wakes every task whose window has
+  ended (every 5 s, so a per-second wait can last a few seconds longer), and calls given back by
+  other work wake waiters sooner. With no `fcon server` running, nothing wakes them (see "A flow
+  doesn't run on its schedule"). A read carries on from the last block it wrote; a delivery is
+  back to waiting with fresh tries, and sends its unfinished block again, which its idempotency
+  keys make harmless; a fetch's events wait untried.
+- **To release it now:** raise or clear the limit, `fcon budgets set shop-api --per-day 200
+  --reason "the shop raised our plan" --env <name>` (or `fcon budgets clear shop-api`), at the
+  operator role; a protected environment needs the reason. The budget's waiting work is queued at
+  once. Raise a limit only to what the other system allows: the budget is there so its 429s and
+  blocks never happen.
+- **Urgent work starved by other work:** give the budget a reserved share (`--reserved 30`) and
+  make the urgent flow or route high priority (`fcon settings set <flow or route> priority high`);
+  normal work then stops short of the reserved share.
+
+### A read fails as never fitting its budget
+
+A read fails at its first try, lasting, when it could never finish within its budget: "the read
+needs 500 calls and shop-api allows 100 a day" (the source's own estimate is over the longest
+limited window), or "one call counts as 20 and shop-api allows 10 a second" (one call costs more
+than the shortest window allows; a delivery fails the same way). It made no call.
+
+- **What to do:** raise the limit it names, if the other system allows it, or make the flow high
+  priority when the budget keeps a reserved share ("at normal priority" in the reason); or have
+  the source read less at a time. Then `fcon retry <task id>`. A read that resumes across windows
+  would finish in several days; the product still fails it, as R6.12 asks.
+
 ### A task's log is missing lines on the dashboard
 
 A task's page and its run's log show the lines its package logged, kept by the worker. A worker
