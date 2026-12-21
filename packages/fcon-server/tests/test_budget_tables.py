@@ -2,8 +2,9 @@
 
 `fcon.budget` holds an operator's limits, one row per tenant and budget name, each limit optional
 and above zero, the reserved share 0 to 90; `fcon.budget_window` one row per tenant, budget and
-window length, its calls never below zero; `fcon.task.waits_for_budget` names a budget only for a
-task waiting for one. Each test writes raw rows in a transaction it rolls back.
+window length, its calls never below zero; `fcon.task.waits_for_budget` names the budget a task
+waits for, kept in step with its waiting reason by the code, not by a check, so the previous
+release's wake and cancel still write. Each test writes raw rows in a transaction it rolls back.
 """
 
 from collections.abc import Iterator
@@ -151,6 +152,20 @@ def test_a_task_waiting_for_a_budget_names_it(connection: Connection, tenant: Co
     assert row == ("shop-api",)
 
 
-def test_a_task_not_waiting_for_a_budget_names_none(connection: Connection, tenant: Context, flow_id: UUID):
-    with pytest.raises(errors.CheckViolation):
-        add_task(connection, tenant, flow_id, state="waiting", waiting_reason="hours", waits_for_budget="shop-api")
+def test_the_previous_release_may_park_a_task_it_woke_from_a_budget_wait_for_another_reason(
+    connection: Connection, tenant: Context, flow_id: UUID
+):
+    add_task(connection, tenant, flow_id, state="waiting", waiting_reason="budget", waits_for_budget="shop-api")
+    # As the previous release writes them, knowing no budget (convention 15): woken, then waiting for its hours.
+    connection.execute(
+        "UPDATE fcon.task SET state = 'queued', waiting_reason = NULL WHERE tenant_id = %s", (tenant.tenant_id,)
+    )
+
+    connection.execute(
+        "UPDATE fcon.task SET state = 'waiting', waiting_reason = 'hours' WHERE tenant_id = %s", (tenant.tenant_id,)
+    )
+
+    row = connection.execute(
+        "SELECT waiting_reason FROM fcon.task WHERE tenant_id = %s", (tenant.tenant_id,)
+    ).fetchone()
+    assert row == ("hours",)
