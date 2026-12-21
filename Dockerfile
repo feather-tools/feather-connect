@@ -32,19 +32,32 @@ COPY packages/fcon-cli/src packages/fcon-cli/src
 RUN uv sync --locked --no-dev --no-editable
 
 # --- the image: the environment only, run by a user who is not root ---------
+# The worker's container alone runs as root (ADR 0044, amending ADR 0015), to start each package
+# host as a user of a fixed pool: fcon-host-1 to fcon-host-N, each with a group of its own, no
+# shell and no home, made here; N is the build argument FCON_HOST_USERS, and the image says it in
+# the setting of the same name (host-isolation, design decisions 2 and 4).
 FROM python:3.14-slim-trixie@sha256:9aaa474097d094040649f2162a627c0049b408f52138d980916788d80f04802f
+
+ARG FCON_HOST_USERS=8
 
 LABEL org.opencontainers.image.title="Feather Connect" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.source="https://github.com/feather-tools/feather-connect"
 
 RUN groupadd --system --gid 10001 fcon \
- && useradd --system --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin fcon
+ && useradd --system --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin fcon \
+ && for number in $(seq 1 "$FCON_HOST_USERS"); do \
+      { groupadd --system --gid "$((20000 + number))" "fcon-host-$number" \
+        && useradd --system --uid "$((20000 + number))" --gid "$((20000 + number))" --no-create-home \
+             --home-dir /nonexistent --shell /usr/sbin/nologin "fcon-host-$number"; } || exit 1; \
+    done \
+ && install -d -m 0755 -o root -g root /var/lib/fcon /var/lib/fcon/hosts /var/cache/fcon
 
 COPY --from=build /app/.venv /app/.venv
 
 ENV PATH="/app/.venv/bin:$PATH" \
     FCON_HOST=0.0.0.0 \
+    FCON_HOST_USERS=$FCON_HOST_USERS \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
 WORKDIR /app
