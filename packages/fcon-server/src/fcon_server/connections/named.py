@@ -203,6 +203,23 @@ def named_connections(tx: Transaction) -> dict[str, NamedConnection]:
     return merged((use.user, use.definition) for entry in in_code for use in uses(entry.name, entry.definition))
 
 
+def _well_formed_uses(entries: Iterable[_InCode]) -> list[tuple[str, Schema]]:
+    """The connectors `entries` use, as `merged` takes them, passing over an entry not shaped as the code describes one.
+
+    An installed version's definitions are its package code's answer, not yet switched on: one that
+    is malformed must not stop the tenant's other connections being set.
+    """
+    found: list[tuple[str, Schema]] = []
+    for entry in entries:
+        try:
+            for use in uses(entry.name, entry.definition):
+                merged([(use.user, use.definition)])  # reads every field `merged` reads
+                found.append((use.user, use.definition))
+        except AttributeError, KeyError, TypeError:
+            continue
+    return found
+
+
 def settable_connections(tx: Transaction) -> dict[str, NamedConnection]:
     """The connections an operator may give values to: those the code names, and those an installed version names.
 
@@ -211,11 +228,7 @@ def settable_connections(tx: Transaction) -> dict[str, NamedConnection]:
     both describe.
     """
     in_code = named_connections(tx)
-    installed = merged(
-        (use.user, use.definition)
-        for entry in tx.fetch_all(_InCode, _INSTALLED)
-        for use in uses(entry.name, entry.definition)
-    )
+    installed = merged(_well_formed_uses(tx.fetch_all(_InCode, _INSTALLED)))
     found = dict(in_code)
     for name, other in installed.items():
         known = found.get(name)

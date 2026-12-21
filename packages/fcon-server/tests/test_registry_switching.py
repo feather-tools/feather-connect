@@ -198,6 +198,23 @@ def test_a_setting_a_new_version_needs_can_be_set_before_its_first_switch(store:
     assert switch(store, operator(tenant), "shop-flows", "1.3").target == "1.3"
 
 
+def test_a_malformed_installed_definition_does_not_stop_other_connections_being_set(store: Store, tenant: Context):
+    """An installed version's definitions come from its package's code: one not shaped as expected is passed over."""
+    installed(
+        store,
+        tenant,
+        "2.0",
+        definitions_of("2.0", package="odd-flows", datasets=[{"name": "odd-flows.x", "source": "x"}]),
+        package="odd-flows",
+    )
+    datasets = [{"name": "shop-flows.orders", "source": {"connection": "shop-api", "settings_schema": SECRET_SCHEMA}}]
+    installed(store, tenant, "1.3", definitions_of("1.3", datasets=datasets))
+
+    set_secret(store, connections_operator(tenant), Target("shop-api", "api-key"), "a-secret-of-the-test", key=KEY)
+
+    assert switch(store, operator(tenant), "shop-flows", "1.3").target == "1.3"
+
+
 def test_a_withdrawn_versions_connection_cannot_be_set(store: Store, tenant: Context):
     datasets = [{"name": "shop-flows.orders", "source": {"connection": "shop-api", "settings_schema": SECRET_SCHEMA}}]
     installed(store, tenant, "1.3", definitions_of("1.3", datasets=datasets))
