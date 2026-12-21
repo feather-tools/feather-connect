@@ -25,6 +25,7 @@ from fcon_cli.settings import DatabaseSettings
 from fcon_sdk import CONTRACT
 from fcon_server.hosting import isolation
 from fcon_server.hosting.isolation import IsolationRefusedError, Step, check_isolation
+from fcon_server.hosting.process import AS_THE_WORKER, HostSetup
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
 from fcon_server.store.transaction import Store
@@ -46,15 +47,17 @@ def stop_on_signals(stop: threading.Event) -> None:
         signal.signal(sig, lambda _signum, _frame: stop.set())
 
 
-def checked_code(store: Store, context: Context, folder: Path) -> HostedCode:
+def checked_code(store: Store, context: Context, folder: Path, setup: HostSetup = AS_THE_WORKER) -> HostedCode:
     """The package version in `folder` and where its code is, once its code is found to be what the catalog recorded.
+
+    Its code is read as `setup` says the worker's hosts run: as a pool user on a production worker.
 
     Raises `ProblemError` for code that cannot be read or is not the recorded version.
     """
     project = load(folder, Report("worker"))
     hosted = Hosted(project.package, project.version)
     try:
-        check_code(store, context, folder / "src", project.module, hosted)
+        check_code(store, context, folder / "src", project.module, hosted, setup)
     except CodeDiffersError:
         raise ProblemError(problems.code_differs(hosted.package, hosted.version)) from None
     except CodeNotReadError as err:
@@ -92,7 +95,7 @@ def run(settings: DatabaseSettings, folders: list[Path], stop: threading.Event, 
     worker = prepared(worker)
     store = open_store(settings)
     context = Context(tenant_id=request_tenant(), actor=ACTOR, request_id=f"worker-{new_id()}")
-    code = tuple(checked_code(store, context, folder) for folder in folders)
+    code = tuple(checked_code(store, context, folder, worker.hosts) for folder in folders)
     run_worker(store, context, code, stop, worker)
 
 

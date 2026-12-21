@@ -10,8 +10,10 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
@@ -19,9 +21,12 @@ from uuid import UUID
 import pytest
 from psycopg.types.json import Jsonb
 
+from fcon_cli import worker as worker_command
+from fcon_cli.settings import DatabaseSettings
 from fcon_server.engine.leader import Leadership
 from fcon_server.engine.runs import NewRun, add_run
 from fcon_server.engine.tasks import NewTask, add_task
+from fcon_server.hosting.process import HostSetup
 from fcon_server.store.clock import FixedClock, SystemClock
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
@@ -33,6 +38,7 @@ from fcon_server.users.rights import Caller, Role
 from fcon_server.worker.code import code_checksum
 from fcon_server.worker.heartbeats import Hosted, start_worker
 from fcon_server.worker.listing import list_workers
+from fcon_server.worker.supervisor import WorkerSettings
 
 pytestmark = pytest.mark.database
 
@@ -252,3 +258,29 @@ def test_a_worker_with_tasks_at_once_that_are_not_a_number_does_not_start(
 
     assert code == 2
     assert output.startswith("error: FCON_WORKER_TASKS is not a number of tasks: many.")
+
+
+def test_a_workers_folders_are_read_as_its_hosts_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    """A production worker, which runs as root, reads a folder's code as a pool user, never as itself."""
+    isolated = HostSetup(mode="isolated")
+    seen: list[HostSetup] = []
+
+    def prepared(settings: WorkerSettings) -> WorkerSettings:
+        return replace(settings, hosts=isolated)
+
+    def checked_code(_store: object, _context: object, _folder: Path, setup: HostSetup) -> None:
+        seen.append(setup)
+
+    def nothing(*_: object) -> None:
+        return None
+
+    monkeypatch.setattr(worker_command, "prepared", prepared)
+    monkeypatch.setattr(worker_command, "open_store", nothing)
+    monkeypatch.setattr(worker_command, "run_worker", nothing)
+    monkeypatch.setattr(worker_command, "checked_code", checked_code)
+
+    worker_command.run(
+        DatabaseSettings("postgresql://unused", "postgresql://unused"), [tmp_path], threading.Event(), WorkerSettings()
+    )
+
+    assert seen == [isolated]
