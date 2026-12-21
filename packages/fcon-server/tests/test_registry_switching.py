@@ -13,9 +13,14 @@ from uuid import UUID
 
 import psycopg
 import pytest
+from connections_kit import KEY_TEXT
+from connections_kit import operator as connections_operator
 from install_kit import a_version
 from switch_kit import definitions_of, installed, operator, state_of, switched_on
 
+from fcon_server.connections.changing import Target, set_secret, set_setting
+from fcon_server.connections.refusals import NoSuchConnectionError
+from fcon_server.connections.sealing import EncryptionKey
 from fcon_server.registry.install_refusals import VersionActionRefusedError
 from fcon_server.registry.removing import uninstall, withdraw
 from fcon_server.registry.switching import PackageShown, cancel_switch, list_packages, restart_switch, switch
@@ -27,6 +32,7 @@ from fcon_server.worker.heartbeats import start_worker
 
 pytestmark = pytest.mark.database
 
+KEY = EncryptionKey(KEY_TEXT)
 SECRET_SCHEMA = {"properties": {"api_key": {"x-fcon-secret": "api-key"}}, "required": ["api_key"]}
 
 
@@ -170,6 +176,35 @@ def test_a_secret_with_a_value_passes(store: Store, tenant: Context):
         tx.insert(CONNECTION_SECRET, {"connection": "shop-api", "secret": "api-key", "sealed": b"x", "key_id": "k"})
 
     assert switch(store, operator(tenant), "shop-flows", "1.3").target == "1.3"
+
+
+def test_a_secret_a_new_version_needs_can_be_set_before_its_first_switch(store: Store, tenant: Context):
+    """The switch says to set the value: the operator can, though the version's entries aren't in the code yet."""
+    datasets = [{"name": "shop-flows.orders", "source": {"connection": "shop-api", "settings_schema": SECRET_SCHEMA}}]
+    installed(store, tenant, "1.3", definitions_of("1.3", datasets=datasets))
+
+    set_secret(store, connections_operator(tenant), Target("shop-api", "api-key"), "a-secret-of-the-test", key=KEY)
+
+    assert switch(store, operator(tenant), "shop-flows", "1.3").target == "1.3"
+
+
+def test_a_setting_a_new_version_needs_can_be_set_before_its_first_switch(store: Store, tenant: Context):
+    schema = {"properties": {"base_address": {"type": "string"}}, "required": ["base_address"]}
+    datasets = [{"name": "shop-flows.orders", "source": {"connection": "shop-api", "settings_schema": schema}}]
+    installed(store, tenant, "1.3", definitions_of("1.3", datasets=datasets))
+
+    set_setting(store, connections_operator(tenant), Target("shop-api", "base_address"), "https://shop.example.test")
+
+    assert switch(store, operator(tenant), "shop-flows", "1.3").target == "1.3"
+
+
+def test_a_withdrawn_versions_connection_cannot_be_set(store: Store, tenant: Context):
+    datasets = [{"name": "shop-flows.orders", "source": {"connection": "shop-api", "settings_schema": SECRET_SCHEMA}}]
+    installed(store, tenant, "1.3", definitions_of("1.3", datasets=datasets))
+    withdraw(store, operator(tenant), "shop-flows", "1.3")
+
+    with pytest.raises(NoSuchConnectionError):
+        set_secret(store, connections_operator(tenant), Target("shop-api", "api-key"), "a-secret-of-the-test", key=KEY)
 
 
 def test_every_failing_check_is_named(store: Store, tenant: Context):

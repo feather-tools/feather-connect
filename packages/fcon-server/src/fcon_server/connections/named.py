@@ -59,6 +59,20 @@ _IN_CODE = """
         AND e.is_in_code AND e.kind IN ('dataset', 'route')
 """
 
+# The definitions of the installed versions not withdrawn (package-switch): a version switched on
+# for the first time needs its connections' values first, while its entries are not in the code yet.
+_INSTALLED = """
+    SELECT d.name, d.definition
+    FROM fcon.catalog_definition d
+    JOIN fcon.catalog_entry e ON e.tenant_id = d.tenant_id AND e.id = d.entry_id
+    JOIN fcon.package_version v ON v.tenant_id = d.tenant_id AND v.id = d.package_version_id
+    JOIN fcon.package p ON p.tenant_id = v.tenant_id AND p.name = v.package
+    JOIN fcon.published_version pv ON pv.tenant_id = p.tenant_id AND pv.package_id = p.id AND pv.version = v.version
+    WHERE d.tenant_id = %(tenant_id)s AND e.tenant_id = %(tenant_id)s AND v.tenant_id = %(tenant_id)s
+        AND p.tenant_id = %(tenant_id)s AND pv.tenant_id = %(tenant_id)s
+        AND e.kind IN ('dataset', 'route') AND pv.installed_at IS NOT NULL AND pv.state <> 'withdrawn'
+"""
+
 
 def as_text(value: object) -> str:
     """A setting's value as the environment's text spells it, which the host reads back as the same value."""
@@ -187,3 +201,28 @@ def named_connections(tx: Transaction) -> dict[str, NamedConnection]:
     """Every connection the code names in the transaction's tenant, by name."""
     in_code = tx.fetch_all(_InCode, _IN_CODE)
     return merged((use.user, use.definition) for entry in in_code for use in uses(entry.name, entry.definition))
+
+
+def settable_connections(tx: Transaction) -> dict[str, NamedConnection]:
+    """The connections an operator may give values to: those the code names, and those an installed version names.
+
+    An installed version not withdrawn may be switched on, and its switch refuses a connection
+    without its values: they are set first. The code's description of a connection wins a field
+    both describe.
+    """
+    in_code = named_connections(tx)
+    installed = merged(
+        (use.user, use.definition)
+        for entry in tx.fetch_all(_InCode, _INSTALLED)
+        for use in uses(entry.name, entry.definition)
+    )
+    found = dict(in_code)
+    for name, other in installed.items():
+        known = found.get(name)
+        if known is None:
+            found[name] = other
+        else:
+            found[name] = NamedConnection(
+                name, known.users, {**other.settings, **known.settings}, {**other.secrets, **known.secrets}
+            )
+    return found

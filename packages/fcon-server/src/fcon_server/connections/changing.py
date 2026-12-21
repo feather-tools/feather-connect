@@ -27,7 +27,7 @@ from fcon_sdk.boundary.self_check import CheckLine
 from fcon_sdk.errors import FlowCodeError
 from fcon_sdk.settings import environment_value
 from fcon_server.api.environment import LONGEST_REASON
-from fcon_server.connections.named import NamedConnection, as_text, named_connections
+from fcon_server.connections.named import NamedConnection, as_text, settable_connections
 from fcon_server.connections.refusals import (
     BadValueError,
     ChangedSinceReadError,
@@ -192,8 +192,8 @@ def _changing(
 
 
 def _named(tx: Transaction, connection: str) -> NamedConnection:
-    """The connection the code names `connection`; raises `NoSuchConnectionError` when it names none."""
-    found = named_connections(tx).get(connection)
+    """The connection the code or an installed version names `connection`; raises `NoSuchConnectionError` when none does."""
+    found = settable_connections(tx).get(connection)
     if found is None:
         raise NoSuchConnectionError(connection)
     return found
