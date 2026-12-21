@@ -28,29 +28,29 @@ USER = PoolUser("fcon-host-1", 20001, 20001, Path("/var/lib/fcon/hosts/fcon-host
 
 
 @pytest.fixture
-def asked(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[tuple[int | None, int, HostLimits]]:
-    """What the check was asked about (the pool's size, the tasks at once, the limits); no .env, no pool setting."""
+def asked(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[tuple[int | None, int, HostLimits, Path]]:
+    """What the check was asked about (the pool's size, the tasks at once, the limits, the cache); no .env, no pool setting."""
     monkeypatch.chdir(tmp_path)
-    for name in ("FCON_HOST_USERS", "FCON_WORKER_TASKS"):
+    for name in ("FCON_HOST_USERS", "FCON_WORKER_TASKS", "FCON_WORKER_CACHE"):
         monkeypatch.delenv(name, raising=False)
-    calls: list[tuple[int | None, int, HostLimits]] = []
+    calls: list[tuple[int | None, int, HostLimits, Path]] = []
     return calls
 
 
 def _answering(
-    monkeypatch: pytest.MonkeyPatch, checked: Checked, calls: list[tuple[int | None, int, HostLimits]]
+    monkeypatch: pytest.MonkeyPatch, checked: Checked, calls: list[tuple[int | None, int, HostLimits, Path]]
 ) -> None:
     """Has the check give `checked`, recording what it was asked."""
 
-    def check(pool_size: int | None, tasks_at_once: int, limits: HostLimits) -> Checked:
-        calls.append((pool_size, tasks_at_once, limits))
+    def check(pool_size: int | None, tasks_at_once: int, limits: HostLimits, *, cache: Path) -> Checked:
+        calls.append((pool_size, tasks_at_once, limits, cache))
         return checked
 
     monkeypatch.setattr(worker_command, "check_isolation", check)
 
 
 def test_a_machine_that_passes_every_step_says_hosts_can_run_isolated(
-    fcon: Fcon, monkeypatch: pytest.MonkeyPatch, asked: list[tuple[int | None, int, HostLimits]]
+    fcon: Fcon, monkeypatch: pytest.MonkeyPatch, asked: list[tuple[int | None, int, HostLimits, Path]]
 ) -> None:
     _answering(monkeypatch, Checked(PASSED, (USER,)), asked)
 
@@ -65,7 +65,7 @@ def test_a_machine_that_passes_every_step_says_hosts_can_run_isolated(
 
 
 def test_a_failed_step_is_named_with_what_to_do_and_how_to_run_hosts_unisolated_on_purpose(
-    fcon: Fcon, monkeypatch: pytest.MonkeyPatch, asked: list[tuple[int | None, int, HostLimits]]
+    fcon: Fcon, monkeypatch: pytest.MonkeyPatch, asked: list[tuple[int | None, int, HostLimits, Path]]
 ) -> None:
     failed = Step("rights", False, "the worker lacks CAP_SETUID", "Give the worker's container CAP_SETUID.")
     _answering(monkeypatch, Checked((*PASSED, failed), ()), asked)
@@ -88,7 +88,7 @@ def test_a_failed_step_is_named_with_what_to_do_and_how_to_run_hosts_unisolated_
 
 
 def test_the_check_is_asked_about_the_pool_and_the_tasks_the_settings_give(
-    fcon: Fcon, monkeypatch: pytest.MonkeyPatch, asked: list[tuple[int | None, int, HostLimits]]
+    fcon: Fcon, monkeypatch: pytest.MonkeyPatch, asked: list[tuple[int | None, int, HostLimits, Path]]
 ) -> None:
     _answering(monkeypatch, Checked(PASSED, (USER,)), asked)
     monkeypatch.setenv("FCON_HOST_USERS", "8")
@@ -96,7 +96,22 @@ def test_the_check_is_asked_about_the_pool_and_the_tasks_the_settings_give(
 
     fcon("worker", "--check-isolation")
 
-    assert asked == [(8, 2, HostLimits(memory_mb=4096, processes=256, open_files=1024))]
+    assert asked == [
+        (8, 2, HostLimits(memory_mb=4096, processes=256, open_files=1024), Path("/var/cache/fcon/environments"))
+    ]
+
+
+def test_the_check_is_asked_about_the_cache_the_settings_give(
+    fcon: Fcon, monkeypatch: pytest.MonkeyPatch, asked: list[tuple[int | None, int, HostLimits, Path]]
+) -> None:
+    _answering(monkeypatch, Checked(PASSED, (USER,)), asked)
+    monkeypatch.setenv("FCON_HOST_USERS", "8")
+    monkeypatch.setenv("FCON_WORKER_TASKS", "2")
+    monkeypatch.setenv("FCON_WORKER_CACHE", "/srv/fcon/environments")
+
+    fcon("worker", "--check-isolation")
+
+    assert [each[3] for each in asked] == [Path("/srv/fcon/environments")]
 
 
 @pytest.mark.usefixtures("asked")
@@ -119,11 +134,11 @@ def test_the_check_on_a_machine_without_a_pool_says_which_step_failed(fcon: Fcon
 
 
 def test_a_worker_that_cannot_keep_its_hosts_apart_refuses_to_start_before_reaching_the_database(
-    fcon: Fcon, monkeypatch: pytest.MonkeyPatch, asked: list[tuple[int | None, int, HostLimits]]
+    fcon: Fcon, monkeypatch: pytest.MonkeyPatch, asked: list[tuple[int | None, int, HostLimits, Path]]
 ) -> None:
     failed = Step("root", False, "the worker runs as uid 10001, not root", "Run the worker's container as root.")
 
-    def check(*_arguments: object) -> Checked:
+    def check(*_arguments: object, **_options: object) -> Checked:
         return Checked((*PASSED[:1], failed), ())
 
     monkeypatch.setattr(isolation, "check_isolation", check)

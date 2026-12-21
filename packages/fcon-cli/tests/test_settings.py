@@ -343,6 +343,10 @@ def test_a_workers_cache_is_the_users_own_when_unset(tmp_path: Path, monkeypatch
     assert load_worker_settings({}, tmp_path).cache == tmp_path / ".cache" / "fcon" / "environments"
 
 
+def test_a_workers_cache_with_a_pool_of_host_users_is_one_every_host_can_read_when_unset(tmp_path: Path):
+    assert load_worker_settings({"FCON_HOST_USERS": "8"}, tmp_path).cache == Path("/var/cache/fcon/environments")
+
+
 def test_a_workers_cache_is_read_from_fcon_worker_cache(tmp_path: Path):
     assert load_worker_settings({"FCON_WORKER_CACHE": "/var/cache/fcon"}, tmp_path).cache == Path("/var/cache/fcon")
 

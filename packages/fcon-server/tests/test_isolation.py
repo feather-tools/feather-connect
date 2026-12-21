@@ -305,8 +305,22 @@ def test_a_load_check_runs_as_a_pool_user_and_gives_its_definitions(
 
 
 @pytest.mark.usefixtures("pool")
-def test_the_check_passes_on_a_machine_that_keeps_hosts_apart() -> None:
-    checked = check_isolation(2, 2, LIMITS)
+def test_the_check_passes_on_a_machine_that_keeps_hosts_apart(worker_folder: Path) -> None:
+    checked = check_isolation(2, 2, LIMITS, cache=worker_folder)
 
     assert checked.failed is None, checked.failed
-    assert checked.steps[-1].found == "ran as fcon-host-1 with no capability and no new privileges"
+    assert checked.steps[-2].found == "ran as fcon-host-1 with no capability and no new privileges"
+    assert checked.steps[-1].found == f"fcon-host-1 can read the environments in {worker_folder}"
+
+
+@pytest.mark.usefixtures("pool")
+def test_the_check_refuses_a_cache_the_pool_users_cannot_read(worker_folder: Path) -> None:
+    closed = worker_folder / "root-only"  # as ~/.cache is under /root, 0700
+    closed.mkdir(mode=0o700)
+    (closed / "environments").mkdir()
+
+    checked = check_isolation(2, 2, LIMITS, cache=closed / "environments")
+
+    assert checked.failed is not None
+    assert checked.failed.name == "cache"
+    assert "PermissionError" in checked.failed.found
