@@ -12,6 +12,7 @@ product, and is short.
 
 import os
 import signal
+import stat
 import sys
 import time
 from collections.abc import Callable, Sequence
@@ -88,23 +89,37 @@ def kill_leftovers(
 
 
 def _remove(path: Path) -> None:
-    """Removes `path`: a link or file at once, a folder once it is opened to its owner and emptied; never follows a link."""
-    if path.is_symlink() or not path.is_dir():
-        path.unlink()
+    """Removes `path`: a link or file at once, a folder once it is opened to its owner and emptied; never follows a link.
+
+    A path already gone is left so: another cleaning of the same user removed it first.
+    """
+    try:
+        if path.is_symlink() or not path.is_dir():
+            path.unlink()
+            return
+        path.chmod(_PRIVATE)  # a host may have locked its own folder; its owner opens it again
+        for child in path.iterdir():
+            _remove(child)
+        path.rmdir()
+    except FileNotFoundError:
         return
-    path.chmod(_PRIVATE)  # a host may have locked its own folder; its owner opens it again
-    for child in path.iterdir():
-        _remove(child)
-    path.rmdir()
 
 
 def empty_folder(folder: Path) -> None:
-    """Empties the pool user's `folder`, sets it back to `FOLDER_MODE`, and makes its private temporary folder."""
+    """Empties the pool user's `folder`, sets it back to `FOLDER_MODE`, and makes its private temporary folder.
+
+    A temporary folder already there (another cleaning's) is kept, made private; anything else
+    there, a link included, is refused.
+    """
     folder.chmod(FOLDER_MODE)
     for child in folder.iterdir():
         _remove(child)
     temporary = folder / TEMPORARY
-    temporary.mkdir()
+    try:
+        temporary.mkdir()
+    except FileExistsError:
+        if not stat.S_ISDIR(temporary.lstat().st_mode):
+            raise
     temporary.chmod(_PRIVATE)
 
 

@@ -89,11 +89,15 @@ def test_a_path_another_cleaning_removed_first_is_gone_already(tmp_path: Path) -
     assert list(tmp_path.iterdir()) == []
 
 
+def _left(_path: Path) -> None:
+    """A removal that leaves the path: what another cleaning, or a planted link, puts back after it."""
+
+
 def test_a_temporary_folder_another_cleaning_made_first_is_kept_private(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (tmp_path / "tmp").mkdir(mode=0o755)
-    monkeypatch.setattr(cleaning, "_remove", lambda _path: None)  # made again by the other cleaning, after this one's removal
+    (tmp_path / "tmp").mkdir(mode=0o755)  # made again by the other cleaning, after this one's removal
+    monkeypatch.setattr(cleaning, "_remove", _left)
 
     empty_folder(tmp_path)
 
@@ -107,7 +111,7 @@ def test_a_link_where_the_temporary_folder_goes_is_refused(tmp_path: Path, monke
     folder = tmp_path / "fcon-host-1"
     folder.mkdir()
     (folder / "tmp").symlink_to(elsewhere)
-    monkeypatch.setattr(cleaning, "_remove", lambda _path: None)  # planted between the removal and the folder made
+    monkeypatch.setattr(cleaning, "_remove", _left)  # planted between the removal and the folder made
 
     with pytest.raises(FileExistsError):
         empty_folder(folder)

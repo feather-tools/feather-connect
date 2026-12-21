@@ -213,7 +213,8 @@ class HostUsers:
     host is stopped by the worker's kill of its user's processes (`stop`). A user that can't be
     cleaned, or whose processes outlive the kill, goes out of service: logged, never given out
     again. With every user taken, `take` asks `make_room` (the worker's pool of hosts stops an
-    idle host, which gives its user back) once. The worker's threads share it.
+    idle host, which gives its user back) once. The worker's threads share it; a user's cleanings
+    and kills run one at a time.
     """
 
     def __init__(
@@ -227,10 +228,17 @@ class HostUsers:
         self._stop = stop
         self._out_of_service: set[str] = set()
         self._lock = threading.Lock()
+        # One cleaning or kill of a user at a time: a stop from a time limit can race its host's close.
+        self._cleaning = {user.name: threading.Lock() for user in users}
         self.make_room: Callable[[], bool] = lambda: False
 
     def _cleaned(self, user: PoolUser) -> bool:
         """Whether `user` was cleaned, and is in service; when not, logs that it is not given out again."""
+        with self._cleaning[user.name]:
+            return self._cleaned_alone(user)
+
+    def _cleaned_alone(self, user: PoolUser) -> bool:
+        """`_cleaned`, with no other cleaning or kill of `user` running."""
         with self._lock:
             if user.name in self._out_of_service:
                 return False
@@ -272,7 +280,8 @@ class HostUsers:
 
     def stop(self, user: PoolUser) -> None:
         """Stops every process of `user`, its host's included, by the worker's own kill; a user it fails on goes out of service, logged."""
-        why = self._stop(user)
+        with self._cleaning[user.name]:
+            why = self._stop(user)
         if why is not None:
             self._put_out_of_service(user)
             _log.error(
