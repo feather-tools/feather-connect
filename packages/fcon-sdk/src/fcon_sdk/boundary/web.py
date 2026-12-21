@@ -32,6 +32,13 @@ class WebAnswer:
     body: bytes = field(repr=False)
 
 
+def origin_of(url: str) -> str:
+    """An address's origin, its scheme, host and port, in lower case: where a signed-in call may go."""
+    parts = urlsplit(url)
+    port = "" if parts.port is None else f":{parts.port}"
+    return f"{parts.scheme.lower()}://{(parts.hostname or '').lower()}{port}"
+
+
 def _retry_after(headers: Message) -> timedelta | None:
     """The wait a `Retry-After` header asks for, when it gives whole seconds; None otherwise."""
     said = (headers.get("Retry-After") or "").strip()

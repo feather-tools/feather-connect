@@ -7,7 +7,9 @@ name, and `open` refuses a value whose place is not the row's: a sealed value co
 row does not open. The key id, kept on the row, tells a value sealed under another key apart from
 a broken or moved one. FCON_ENCRYPTION_KEY_PREVIOUS, when given, still opens what it sealed, so
 the key can be replaced the way FCON_SECRET_KEY is; setting a secret again seals it under the
-current key. Never logs, and no error carries, a secret's or a key's value.
+current key. `keyed_hash` gives a value's HMAC-SHA256 under a key derived from the current one for
+a purpose, so equal values can be found without keeping them (a refresh token's, oauth2-tokens
+design decision 4). Never logs, and no error carries, a secret's or a key's value.
 """
 
 import base64
@@ -77,6 +79,7 @@ class EncryptionKey:
     def __init__(self, text: str, previous: str | None = None) -> None:
         """The key `text` gives, opening also what `previous` sealed; raises `NotAFernetKeyError` for either."""
         current, self.key_id = _fernet(text)
+        self._text = text.encode()
         keys = [current]
         self._key_ids = {self.key_id}
         if previous is not None:
@@ -91,6 +94,11 @@ class EncryptionKey:
     def seal(self, value: str, place: Place) -> bytes:
         """The value sealed for `place` under the current key: a Fernet token of the place's names and the value."""
         return self._fernet.encrypt(json.dumps([*place.names(), value]).encode())
+
+    def keyed_hash(self, value: str, purpose: bytes) -> str:
+        """The value's HMAC-SHA256, in hex, under a key derived from the current key for `purpose`; its key id is `key_id`."""
+        derived = hmac.new(self._text, purpose, hashlib.sha256).digest()
+        return hmac.new(derived, value.encode(), hashlib.sha256).hexdigest()
 
     def open(self, sealed: bytes, key_id: str, place: Place) -> str:
         """The value `sealed` holds, sealed for `place` under the key `key_id` names.

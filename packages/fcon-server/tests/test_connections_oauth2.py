@@ -6,16 +6,12 @@ failure from a refusal, keeps only a recognised OAuth2 code, and never keeps the
 """
 
 import base64
-import json
 import socket
 import threading
 from collections.abc import Iterator
-from dataclasses import dataclass, field
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import cast
-from urllib.parse import parse_qs
 
 import pytest
+from token_address_kit import TokenAddress
 
 from fcon_sdk.kit import OAuth2
 from fcon_server.connections import oauth2
@@ -24,88 +20,6 @@ from fcon_server.connections.oauth2 import Issued, Passing, Refused, SignInValue
 CLIENT_SECRET = "cl13nt-s3cr3t"
 REFRESH_TOKEN = "r3fr3sh-t0k3n"
 ACCESS_TOKEN = "acc3ss-t0k3n"
-
-
-@dataclass
-class Received:
-    """One request the stub token address was sent: its headers (names in lower case) and its form."""
-
-    headers: dict[str, str]
-    form: dict[str, list[str]]
-
-
-@dataclass
-class StubAnswer:
-    """What the stub answers: a status, headers, a body."""
-
-    status: int = 200
-    headers: dict[str, str] = field(default_factory=dict[str, str])
-    body: bytes = b""
-
-
-class _TokenServer(ThreadingHTTPServer):
-    """A local token address: it answers `answer` and keeps what it was sent in `received`."""
-
-    answer: StubAnswer
-    received: list[Received]
-
-
-class _Handler(BaseHTTPRequestHandler):
-    """Answers every POST with the server's answer, keeping the request."""
-
-    def do_POST(self) -> None:  # noqa: V105  # http.server calls it
-        length = int(self.headers.get("Content-Length", "0"))
-        form = parse_qs(self.rfile.read(length).decode())
-        server = cast(_TokenServer, self.server)
-        server.received.append(Received({k.lower(): v for k, v in self.headers.items()}, form))
-        answer = server.answer
-        self.send_response(answer.status)
-        for name, value in answer.headers.items():
-            self.send_header(name, value)
-        self.send_header("Content-Length", str(len(answer.body)))
-        self.end_headers()
-        self.wfile.write(answer.body)
-
-    def log_message(self, format: str, *args: object) -> None:  # the base class's name
-        """Keeps the test's output quiet."""
-
-
-@dataclass
-class TokenAddress:
-    """The stub token address a test signs in at."""
-
-    server: _TokenServer
-
-    @property
-    def url(self) -> str:
-        return f"http://127.0.0.1:{self.server.server_address[1]}/oauth/token"
-
-    @property
-    def received(self) -> list[Received]:
-        return self.server.received
-
-    def answers(self, status: int = 200, body: object = None, **headers: str) -> None:
-        """Sets the answer: `body` as JSON, unless it is bytes already."""
-        spelled = body if isinstance(body, bytes) else json.dumps(body).encode()
-        self.server.answer = StubAnswer(status, {"Content-Type": "application/json", **headers}, spelled)
-
-
-@pytest.fixture(scope="module")
-def token_server() -> Iterator[_TokenServer]:
-    """One stub token address for the module's tests, each of which sets its answer afresh."""
-    server = _TokenServer(("127.0.0.1", 0), _Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    yield server
-    server.shutdown()
-    server.server_close()
-
-
-@pytest.fixture
-def token_address(token_server: _TokenServer) -> TokenAddress:
-    token_server.answer = StubAnswer()
-    token_server.received = []
-    return TokenAddress(token_server)
 
 
 def declared(grant: str = "refresh_token", client_auth: str = "basic") -> OAuth2:

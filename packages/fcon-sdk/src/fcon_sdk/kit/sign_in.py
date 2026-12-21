@@ -31,8 +31,9 @@ ACCESS_TOKEN = "access_token"  # noqa: S105  # a secret's name, not its value
 SIGN_IN_MARK = "x-fcon-sign-in"  # marks a field of the connection's schema that only the worker is given
 _SCHEME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")  # an HTTP token (RFC 9110 § 5.6.2), as an auth scheme is spelled
 
-# Each part a sign-in names a field for, in the declaration's order, as people read it.
-_PARTS = {
+# Each part a sign-in names a field for, in the declaration's order, as people read it; the
+# token service names a part that is not set by these words.
+PARTS = {
     "token_url": "token address",
     "client_id": "client id",
     "client_secret": "client secret",
@@ -133,7 +134,7 @@ class OAuth2:
         None for an optional part; and as `OAuth2` does.
         """
         given: Schema = cast(Schema, spelled) if isinstance(spelled, Mapping) else {}
-        keys = {"grant", *_PARTS, "client_auth", "auth_scheme"}
+        keys = {"grant", *PARTS, "client_auth", "auth_scheme"}
         is_text = all(
             isinstance(value, str) or (value is None and key in _OPTIONAL_PARTS) for key, value in given.items()
         )
@@ -148,7 +149,7 @@ class OAuth2:
 
     def fields(self) -> dict[str, str]:
         """Each part of the sign-in that is given, by its name in the declaration, and the field that holds it."""
-        named = {part: cast(object, getattr(self, part)) for part in _PARTS}
+        named = {part: cast(object, getattr(self, part)) for part in PARTS}
         return {part: cast(str, field) for part, field in named.items() if field is not None}
 
     def check_fields(self, schema: Schema, where: str) -> None:
@@ -173,7 +174,7 @@ class OAuth2:
                 raise FlowCodeError(
                     "sign-in-field-unknown",
                     where,
-                    f"the {_PARTS[part]} of the sign-in is {name!r}, which is no field of the connection",
+                    f"the {PARTS[part]} of the sign-in is {name!r}, which is no field of the connection",
                     f"Name one of its fields: {', '.join(fields) or 'it has none'}.",
                 )
             _check_kind(part, field, where)
@@ -182,7 +183,7 @@ class OAuth2:
         """The declaration as the catalog keeps it: the grant, how the client and the token are sent, and the names."""
         return {
             "grant": self.grant,
-            **{part: getattr(self, part) for part in _PARTS},
+            **{part: getattr(self, part) for part in PARTS},
             "client_auth": self.client_auth,
             "auth_scheme": self.auth_scheme,
         }
@@ -210,7 +211,7 @@ def _check_kind(part: str, field: ConnectionField, where: str) -> None:
             raise FlowCodeError(
                 "sign-in-secret-not-secret",
                 where,
-                f"the {_PARTS[part]} of the sign-in must be a secret, and {field.name} is a plain setting",
+                f"the {PARTS[part]} of the sign-in must be a secret, and {field.name} is a plain setting",
                 f'Declare it as a secret, such as {field.name}: Secret = Secret("{field.name}").',
             )
         return
@@ -219,6 +220,6 @@ def _check_kind(part: str, field: ConnectionField, where: str) -> None:
     raise FlowCodeError(
         "sign-in-field-not-text",
         where,
-        f"the {_PARTS[part]} of the sign-in is {field.name}, which is not a text setting",
+        f"the {PARTS[part]} of the sign-in is {field.name}, which is not a text setting",
         f"Declare {field.name} as a str setting.",
     )

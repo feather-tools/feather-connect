@@ -10,12 +10,15 @@ need a state no move makes yet, or a time the database's clock can't be moved to
 `warehouse`: a route of a dataset by day, and what the ledger's tests do to it (`server_kit.Ledger`).
 `new_catalog`: a maker of a dataset and its routes in a tenant's catalog, and `set_setting`, a setter of an
 operator's value of an entry's setting, for the ledger's tests.
+`token_server` and `token_address`: a stub token address, one per test module, set afresh for each test
+(`token_address_kit`).
 `api`: a client of the whole app, the environment "staging", on the session's database; `make_token`, the maker of
 API tokens, is the repo's own (the root `conftest.py`).
 """
 
 import secrets
 import sys
+import threading
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from uuid import UUID
@@ -26,6 +29,7 @@ from fastapi.testclient import TestClient
 from psycopg import sql
 from psycopg.types.json import Jsonb
 from server_kit import Ledger, a_catalog
+from token_address_kit import TokenAddress, TokenHandler, TokenServer
 
 from fcon_sdk import import_declarations
 from fcon_sdk.catalog import catalog_definitions
@@ -201,3 +205,21 @@ def api(database_url: str) -> Iterator[TestClient]:
     """A client of the whole app, the environment "staging", on the session's database, its pool open."""
     with TestClient(create_app(database_url, keys=KEYS, environment="staging", pool_size=1)) as client:
         yield client
+
+
+@pytest.fixture(scope="module")
+def token_server() -> Iterator[TokenServer]:
+    """One stub token address for a module's tests, each of which sets its answer afresh."""
+    server = TokenServer(("127.0.0.1", 0), TokenHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.fixture
+def token_address(token_server: TokenServer) -> TokenAddress:
+    """The stub token address, answering a plain 200, with nothing received yet."""
+    token_server.reset()
+    return TokenAddress(token_server)
