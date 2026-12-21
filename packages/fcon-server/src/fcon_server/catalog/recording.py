@@ -2,7 +2,9 @@
 
 In two steps, each in the caller's transaction, serialised per tenant and package by an advisory
 lock, so two packages record in parallel and a package version is either all in the catalog or
-not at all:
+not at all. A version declaring a webhook secret also takes the tenant's webhook lock, and is
+refused when another package's dataset in the code names the same connection's secret (webhooks
+review):
 
 1. `keep_definitions`: the package version goes in once (`insert_if_absent`); kept already with
    the same checksum, nothing is written; with another, it is refused. Each definition is tied to
@@ -23,7 +25,7 @@ An install's finish keeps (package-install, design decision 3); a switch taking 
 import logging
 from collections import Counter
 from dataclasses import dataclass
-from typing import cast
+from typing import Any, cast
 from uuid import UUID
 
 from psycopg.types.json import Jsonb
@@ -96,6 +98,20 @@ class RenameAcrossKindsError(Exception):
         self.old = old
 
 
+class SharedWebhookSecretError(Exception):
+    """A dataset's webhook secret is another package's dataset's on the same connection (`shared-webhook-secret`).
+
+    A connection's secrets are the tenant's, so a request signed for one would be taken by the other.
+    """
+
+    def __init__(self, name: str, secret: str, connection: str, other: str, other_package: str) -> None:
+        super().__init__(
+            f"{name}'s webhook secret {secret} of the connection {connection} is also {other} of {other_package}'s,"
+            " so a request signed for one would be taken by the other"
+        )
+        self.code = "shared-webhook-secret"
+
+
 def _plural(count: int, kind: Kind) -> str:
     """The count and the kind in words: "1 flow", "2 datasets", "0 routes"."""
     return f"{count} {kind}{'' if count == 1 else 's'}"
@@ -134,6 +150,63 @@ class _Flagged:
 
 
 _LOCK = "SELECT pg_advisory_xact_lock(hashtextextended(%(tenant_id)s || '/' || %(package)s, 0))"
+
+WEBHOOK_LOCK_CLASS = 58  # the advisory lock class of a tenant's webhook secrets (issue 58); the leader's is 44
+# Taken, after the package's lock, by a recording that declares a webhook secret: two packages
+# naming one connection's secret then record one after the other, and the second sees the first.
+_WEBHOOK_LOCK = "SELECT pg_advisory_xact_lock(%(lock_class)s, hashtext(%(tenant_id)s))"
+
+
+@dataclass(frozen=True)
+class _Holder:
+    """A dataset of another package in the code naming the same connection's webhook secret."""
+
+    name: str
+    package: str
+
+
+_WEBHOOK_HOLDER = """
+    SELECT e.name, e.package FROM fcon.catalog_entry e
+    JOIN fcon.catalog_definition d
+        ON d.tenant_id = e.tenant_id AND d.package_version_id = e.package_version_id AND d.entry_id = e.id
+    WHERE e.tenant_id = %(tenant_id)s AND d.tenant_id = %(tenant_id)s AND e.kind = 'dataset' AND e.is_in_code
+        AND e.package <> %(package)s AND d.definition -> 'source' ->> 'connection' = %(connection)s
+        AND d.definition -> 'change' ->> 'secret' = %(secret)s
+    ORDER BY e.name LIMIT 1
+"""
+
+
+def _webhook_of(definition: Definition) -> tuple[str, str] | None:
+    """The connection and secret a dataset's webhook is signed with, or None when it takes no webhook."""
+    body = cast(dict[str, Any], definition.body)  # Any: as the code wrote it
+    source, change = body.get("source"), body.get("change")
+    connection = cast(dict[str, Any], source).get("connection") if isinstance(source, dict) else None
+    secret = cast(dict[str, Any], change).get("secret") if isinstance(change, dict) else None
+    if definition.kind != Kind.DATASET or not isinstance(connection, str) or not isinstance(secret, str):
+        return None
+    return connection, secret
+
+
+def _refuse_shared_webhooks(tx: Transaction, definitions: PackageDefinitions) -> None:
+    """Refuses a webhook secret another dataset of the version, or of another package in the code, names on the same connection.
+
+    The version's own are checked too, as a definitions file need not come from today's SDK.
+    Raises `SharedWebhookSecretError`. Holds the tenant's webhook lock till the transaction ends.
+    """
+    webhooks = [(each.name, found) for each in definitions.definitions if (found := _webhook_of(each))]
+    if not webhooks:
+        return
+    first: dict[tuple[str, str], str] = {}
+    for name, place in webhooks:
+        if place in first:
+            raise SharedWebhookSecretError(name, place[1], place[0], first[place], definitions.package)
+        first[place] = name
+    tx.execute(_WEBHOOK_LOCK, {"lock_class": WEBHOOK_LOCK_CLASS})
+    for name, (connection, secret) in webhooks:
+        params = {"package": definitions.package, "connection": connection, "secret": secret}
+        if holder := tx.fetch_one(_Holder, _WEBHOOK_HOLDER, params):
+            raise SharedWebhookSecretError(name, secret, connection, holder.name, holder.package)
+
 
 _CHECKSUM = """
     SELECT checksum FROM fcon.package_version
@@ -236,8 +309,8 @@ def keep_definitions(tx: Transaction, definitions: PackageDefinitions) -> Kept:
     Each definition is tied to its entry (by its name, else the name it was renamed from); a name
     the package never had gets a new entry, outside the code until the entries move to this version
     (`move_entries`). For an install's finish (package-switch, design decision 4), and `record`.
-    Raises `ChangedDefinitionsError`, `KindChangedError` or `RenameAcrossKindsError`, after which
-    the caller's transaction must not commit.
+    Raises `ChangedDefinitionsError`, `KindChangedError`, `RenameAcrossKindsError` or
+    `SharedWebhookSecretError`, after which the caller's transaction must not commit.
     """
     package, version = definitions.package, definitions.version
     tx.execute(_LOCK, {"package": package})
@@ -249,6 +322,7 @@ def keep_definitions(tx: Transaction, definitions: PackageDefinitions) -> Kept:
         found = tx.fetch_one(_Version, _VERSION_ID, {"package": package, "version": version})
         assert found is not None  # noqa: S101 - just found by its checksum, under the package's lock
         return Kept(found.id, already=True)
+    _refuse_shared_webhooks(tx, definitions)  # only a version written now: one kept already changes nothing
     version_id = cast(UUID, key["id"])
     found_entries = {entry.name: entry for entry in tx.fetch_all(_Entry, _ENTRIES, {"package": package})}
     for definition in definitions.definitions:
@@ -316,8 +390,8 @@ def record_definitions(tx: Transaction, definitions: PackageDefinitions) -> Reco
     """Records the package version in `tx`: its definitions kept, then the package's entries moved to it; for `record`.
 
     Recorded already with the same definitions, nothing is written. Raises
-    `ChangedDefinitionsError`, `KindChangedError` or `RenameAcrossKindsError`, after which the
-    caller's transaction must not commit.
+    `ChangedDefinitionsError`, `KindChangedError`, `RenameAcrossKindsError` or
+    `SharedWebhookSecretError`, after which the caller's transaction must not commit.
     """
     package, version = definitions.package, definitions.version
     counts = dict(Counter(each.kind for each in definitions.definitions))
@@ -332,8 +406,8 @@ def record(store: Store, caller: Caller, definitions: PackageDefinitions) -> Rec
     """Records one package version's definitions, for a caller who may record the catalog.
 
     Logs one line per recording and a warning per flagged operator value. Raises
-    `ChangedDefinitionsError`, `KindChangedError` or `RenameAcrossKindsError`, and then writes
-    nothing.
+    `ChangedDefinitionsError`, `KindChangedError`, `RenameAcrossKindsError` or
+    `SharedWebhookSecretError`, and then writes nothing.
     """
     require(store, caller, Action.RECORD_CATALOG)
     with store.transaction(caller.context) as tx:

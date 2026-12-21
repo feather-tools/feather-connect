@@ -17,6 +17,9 @@ from datetime import timedelta
 from fcon_sdk.errors import FlowCodeError
 from fcon_sdk.settings import Secret
 
+SIGNATURE_SCHEMES = {"hmac-sha256": "an HMAC-SHA256 of the request's body, hex, in X-Fcon-Signature as sha256=<hex>"}
+"""The webhook signature schemes the hub checks, by the name the code gives, with how each is made."""
+
 _UNITS = (("d", 86_400), ("h", 3_600), ("m", 60), ("s", 1))
 
 
@@ -82,6 +85,13 @@ class Events:
                 "Events",
                 "a webhook's signature needs both its secret and its scheme",
                 'Give both, such as Events(secret=Secret("shop_webhook"), signature="hmac-sha256"), or neither.',
+            )
+        if self.signature is not None and self.signature not in SIGNATURE_SCHEMES:
+            raise FlowCodeError(
+                "unknown-signature",
+                "Events",
+                f"the hub checks no signature scheme named {self.signature!r}",
+                f"Name one the hub knows: {', '.join(SIGNATURE_SCHEMES)}.",
             )
 
     def as_json(self) -> dict[str, object]:

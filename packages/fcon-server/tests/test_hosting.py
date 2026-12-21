@@ -1018,3 +1018,91 @@ class TestAnEventSealsRead:
         ending = run_read(host, claimed, ENGINE, read, package.request(fetch=("1",)), CHECKS, NoCustomers())
 
         assert [each.key for each in ending.set_aside] == ["1"]
+
+
+@dataclass(frozen=True)
+class _ClosedThrough:
+    closed_through: datetime
+
+
+class TestASourceClosingAPeriod:
+    """A block's `closed_through`, and a pushed dataset's listing read (webhooks decisions 7 and 8)."""
+
+    def test_a_block_closed_through_a_time_closes_the_dataset_when_the_read_seals(
+        self, store: Store, tenant: Context, claimed: ClaimedTask, read: Read, package: Package
+    ) -> None:
+        host = ScriptedHost(block(CrossingRecord("1", {"order_id": 1, "amount": 10}), closed_through=MIDNIGHT), END)
+        run_read(host, claimed, ENGINE, read, package.request(), CHECKS, Customers())
+
+        read.seal()
+
+        with store.transaction(tenant) as tx:
+            found = tx.fetch_one(
+                _ClosedThrough,
+                "SELECT closed_through FROM fcon.dataset_closure"
+                " WHERE tenant_id = %(tenant_id)s AND dataset_id = %(dataset_id)s",
+                {"dataset_id": read.dataset.id},
+            )
+        assert found == _ClosedThrough(datetime(2026, 10, 19, tzinfo=UTC))
+
+    @pytest.mark.parametrize(
+        "closed_through", ["yesterday", "2026-10-19T00:00:00", 5], ids=["not-a-time", "no-offset", "a-number"]
+    )
+    def test_a_closed_through_that_is_not_a_time_with_its_offset_breaks_the_protocol(
+        self, claimed: ClaimedTask, read: Read, package: Package, closed_through: object
+    ) -> None:
+        host = ScriptedHost(block(closed_through=closed_through), END)
+
+        ending = run_read(host, claimed, ENGINE, read, package.request(), CHECKS, Customers())
+
+        assert (ending.outcome, host.stopped_for) == ("lasting", "protocol")
+
+    def test_a_listing_read_asks_the_host_to_list_all(self, claimed: ClaimedTask, read: Read, package: Package) -> None:
+        host = ScriptedHost(END)
+
+        run_read(host, claimed, ENGINE, read, package.request(list_all=True), CHECKS, Customers())
+
+        assert host.told()[0].header["list_all"] is True
+
+
+MIDNIGHT = "2026-10-19T00:00:00+00:00"
+
+
+class TestACompleteReadsSetAsideRecords:
+    """A record a complete read set aside was still read: its stored record is not deleted (webhooks review 2, A)."""
+
+    def test_a_stored_record_read_again_and_set_aside_is_not_deleted(
+        self, store: Store, tenant: Context, claimed: ClaimedTask, package: Package
+    ) -> None:
+        dataset = Dataset(id=new_id(), key_field="order_id")
+        first = start_read(store, tenant, dataset, [{}])
+        first.add_block([{"order_id": 1, "amount": 10}, {"order_id": 2, "amount": 20}])
+        first.seal()
+        read = start_read(store, tenant, dataset, [{}])
+        host = ScriptedHost(
+            block(
+                CrossingRecord("1", {"order_id": 1, "amount": 10}),
+                CrossingRecord("2", {"order_id": 2, "amount": "twenty"}),
+            ),
+            END,
+        )
+
+        run_read(host, claimed, ENGINE, read, package.request(), CHECKS, Customers())
+
+        [result] = read.seal()
+        assert result.counts.deleted == 0
+
+    def test_a_stored_record_read_again_and_skipped_by_a_transform_is_not_deleted(
+        self, store: Store, tenant: Context, claimed: ClaimedTask, package: Package
+    ) -> None:
+        dataset = Dataset(id=new_id(), key_field="order_id")
+        first = start_read(store, tenant, dataset, [{}])
+        first.add_block([{"order_id": 1, "amount": 10}, {"order_id": 2, "amount": 20}])
+        first.seal()
+        read = start_read(store, tenant, dataset, [{}])
+        host = ScriptedHost(block(CrossingRecord("1", {"order_id": 1, "amount": 10}), skipped=["2"]), END)
+
+        run_read(host, claimed, ENGINE, read, package.request(), CHECKS, Customers())
+
+        [result] = read.seal()
+        assert result.counts.deleted == 0

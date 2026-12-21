@@ -24,7 +24,7 @@ import inspect
 import json
 import re
 import textwrap
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import cast
 
@@ -114,6 +114,45 @@ def _destination(destination: Destination) -> Item:
     }
 
 
+def _webhook_connection(dataset: Dataset) -> None:
+    """Refuse a webhook secret on a source that names no connection: the secret is the connection's.
+
+    Raises `FlowCodeError` (`webhook-without-connection`).
+    """
+    change = dataset.change
+    source = dataset.source
+    secret = change.secret if isinstance(change, Events) else None
+    if secret is not None and isinstance(source, Source) and source.connection is None:
+        raise FlowCodeError(
+            "webhook-without-connection",
+            f"Dataset({dataset.name!r})",
+            f"its webhook secret {secret.name!r} needs a connection to belong to, and its source names none",
+            'Name the connection on the source, such as connection = "shop-orders".',
+        )
+
+
+def _refuse_shared_webhooks(datasets: Sequence[Dataset]) -> None:
+    """Refuse two datasets whose webhooks share a connection's secret: a request signed for one would be taken by the other.
+
+    Raises `FlowCodeError` (`shared-webhook-secret`).
+    """
+    first: dict[tuple[str, str], str] = {}
+    for dataset in datasets:
+        change, source = dataset.change, dataset.source
+        if not (isinstance(change, Events) and change.secret is not None and isinstance(source, Source)):
+            continue
+        place = (str(source.connection), change.secret.name)
+        if place in first:
+            raise FlowCodeError(
+                "shared-webhook-secret",
+                f"Dataset({dataset.name!r})",
+                f"its webhook secret {place[1]!r} of the connection {place[0]!r} is also {first[place]!r}'s, so a"
+                " request signed for one would be taken by the other",
+                'Give each dataset its own webhook secret, such as Secret("orders_webhook") and Secret("refunds_webhook").',
+            )
+        first[place] = dataset.name
+
+
 def _table(table: Slices) -> Item:
     """A dataset's table of slices: its field, and each row's name and source."""
     # every row of a dataset's table has a source (`Slices.needing`)
@@ -123,6 +162,7 @@ def _table(table: Slices) -> Item:
 
 def _dataset(full: Callable[[str], str], dataset: Dataset) -> Item:
     """A dataset's catalog item; one read from a table has no source of its own, and lists its rows instead."""
+    _webhook_connection(dataset)
     change = dataset.change
     source = dataset.source
     settings = {"look-back": length_setting(change.overlap)} if isinstance(change, Cursor) and change.overlap else {}
@@ -247,7 +287,8 @@ def _connector_packages(declarations: Declarations) -> list[Item]:
 def catalog_definitions(declarations: Declarations, *, package: str, version: str) -> Item:
     """The package version's definitions, as the catalog's file holds them.
 
-    Raises `FlowCodeError` for a package or connection name the catalog cannot take.
+    Raises `FlowCodeError` for a package or connection name the catalog cannot take, and for code
+    the catalog refuses, such as two datasets sharing a webhook secret.
     """
     if not _PACKAGE.fullmatch(package):
         raise FlowCodeError(
@@ -263,6 +304,7 @@ def catalog_definitions(declarations: Declarations, *, package: str, version: st
     flows = [_flow(full, flow) for flow in declarations.flows]
     routes = [_route(full, flow, route) for flow in declarations.flows for route in flow.routes]
     datasets = [_dataset(full, dataset) for dataset in declarations.datasets]
+    _refuse_shared_webhooks(declarations.datasets)
     definitions: Item = {"package": package, "version": version, "flows": flows, "datasets": datasets, "routes": routes}
     if packages := _connector_packages(declarations):
         definitions["connector_packages"] = packages

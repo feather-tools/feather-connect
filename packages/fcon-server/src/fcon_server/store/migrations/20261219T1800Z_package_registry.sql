@@ -1,4 +1,4 @@
--- The package registry (package-registry, design decisions 3 to 8; ADR 0043).
+-- The package registry (package-registry, design decisions 3 to 8; ADR 0044).
 -- Expand-only: eight new tables and one column with a default, which the
 -- previous release ignores. The rules on names, versions, sizes and states
 -- live in fcon_server.registry; the checks here only keep a bug from storing
@@ -26,7 +26,7 @@ CREATE INDEX stored_file_incomplete ON fcon.stored_file (tenant_id, updated_at) 
 
 -- Rows only added: a stored file's bytes, in chunks of at most 1 MB numbered
 -- from 0. Written set-based through plain SQL, never audited, so the audit log
--- never holds a file's contents (ADR 0043). Removed with their file.
+-- never holds a file's contents (ADR 0044). Removed with their file.
 CREATE TABLE fcon.stored_file_chunk (
     tenant_id text COLLATE pg_c_utf8 NOT NULL REFERENCES fcon.tenant (tenant_id),
     sha256 text COLLATE pg_c_utf8 NOT NULL,

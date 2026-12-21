@@ -24,6 +24,7 @@ from fcon_sdk.core.exact_json import exact_json
 from fcon_sdk.core.keys import record_key
 from fcon_sdk.core.partitions import Field, Scheme, Values, slice_values, values_key
 from fcon_server.catalog.known_settings import Kind, setting_named
+from fcon_server.connections.named import connection_of, webhook_secret
 from fcon_server.data.partitions import ensure_partition
 from fcon_server.engine import ENGINE
 from fcon_server.engine.runs import NewRun, add_run
@@ -65,13 +66,21 @@ class Event:
 
 @dataclass(frozen=True)
 class PushedDataset:
-    """A dataset fed by events, as storing its events needs it: its id, full name, key field, scheme and event kind."""
+    """A dataset fed by events, as storing its events needs it: its id, full name, key field, scheme and event kind.
+
+    A dataset that takes webhooks also has its secret's name, its signature scheme and its source's
+    connection, the secret's home; one that takes none has None for each (webhooks decision 3).
+    """
 
     id: UUID
     name: str
     key_field: str
     scheme: Scheme
     event_kind: EventKind
+    webhook_secret: str | None = None
+    signature: str | None = None
+    connection: str | None = None
+    is_in_code: bool = True  # false once a package version without it was recorded: it takes no webhook
 
 
 @dataclass(frozen=True)
@@ -101,14 +110,15 @@ class EventRefusedError(ValueError):
 
 @dataclass(frozen=True)
 class _Definition:
-    """A dataset's id and its current definition in the catalog."""
+    """A dataset's id, its current definition in the catalog, and whether the code still declares it."""
 
     id: UUID
     definition: dict[str, Any]
+    is_in_code: bool
 
 
 _DATASET = """
-    SELECT e.id, d.definition FROM fcon.catalog_entry e
+    SELECT e.id, d.definition, e.is_in_code FROM fcon.catalog_entry e
     JOIN fcon.catalog_definition d
         ON d.tenant_id = e.tenant_id AND d.package_version_id = e.package_version_id AND d.entry_id = e.id
     WHERE e.tenant_id = %(tenant_id)s AND d.tenant_id = %(tenant_id)s AND e.kind = 'dataset' AND e.name = %(name)s
@@ -130,7 +140,18 @@ def pushed_dataset(tx: Transaction, name: str) -> PushedDataset:
     # Any: each a Field's own attributes, as the catalog wrote them
     fields = cast(list[dict[str, Any]], definition.get("partition", []))
     scheme = Scheme(tuple(Field(**each) for each in fields), str(definition.get("time_zone", "UTC")))
-    return PushedDataset(found.id, name, str(definition["key"]), scheme, kind)
+    change = cast(dict[str, Any], definition.get("change") or {})
+    return PushedDataset(
+        found.id,
+        name,
+        str(definition["key"]),
+        scheme,
+        kind,
+        webhook_secret=webhook_secret(definition),
+        signature=change.get("signature"),
+        connection=connection_of(definition),
+        is_in_code=found.is_in_code,
+    )
 
 
 # -- checked at the edge ------------------------------------------------------------------------------

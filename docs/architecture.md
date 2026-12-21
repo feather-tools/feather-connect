@@ -114,7 +114,7 @@ the other rows'.
 ## Events and readiness
 
 **Events** (#37, ADR 0038) are pushed into a dataset declared with `fc.Events()`. Storing them
-(`fcon_server.events.inbox`, called by `fcon data push` until #58's receiver) is one short
+(`fcon_server.events.inbox`, called by the webhook receiver and by `fcon data push`) is one short
 transaction: each event's id is taken once in `fcon.inbox_event_id` (a repeat is counted, not
 stored), the event lands in `fcon.inbox_event`, split by day, in the slice its key's hash names,
 and that slice gets its seal task in the flow's day's run, due a few seconds later or at once
@@ -126,11 +126,23 @@ done. A full event older than the newest one kept for its key (`fcon.inbox_key`)
 being sealed. Keys the fetch could not answer wait with a growing wait, then are set aside. Numbers
 stay exact decimals from the pushed file to the version.
 
+**Webhooks** (#58, ADR 0043): `POST /hooks/<dataset>` (`fcon_server.hooks`, opened by the gate
+like `/api/`) takes a dataset declared `fc.Events(secret=..., signature="hmac-sha256")`. The
+receiver (`fcon_server.events.webhooks`) caps the body at 1 MiB, then in one transaction opens the
+webhook secret, a secret of the source's connection, with the server's `FCON_ENCRYPTION_KEY`,
+checks the HMAC-SHA256 of the exact body in constant time, and only then parses the events
+(`fcon_server.events.envelope`, shared with `fcon data push`) and stores them. Every refusal before
+a good signature answers the same 401. A webhook secret is never handed to a package host. A
+pushed dataset whose source has `list_all()` and whose flow has a schedule is compared in full:
+the plan makes one complete read per hash slice, through `list_all()`.
+
 **Readiness** (`fcon_server.events.readiness`): a flow declared with `when_ready=fc.Ready(...)`
 waits for its datasets to be read through a period (an hour or a day, in a time zone), or
 delivered through it to a route, per value of a split field. On each tick the scheduler's leader
 checks the periods holding data read or pushed in the last 7 days, stores each one's state and
-what it waits for in `fcon.readiness_period`, and fires a ready one by adding a run started by
+what it waits for in `fcon.readiness_period` (a source that yields `Block(closed_through=...)`
+moves the dataset's row in `fcon.dataset_closure` forward when the block's version seals, and
+the dataset counts as read through every period ending by then) and fires a ready one by adding a run started by
 `readiness`, keyed by period, split value, firing and try, in the same transaction that marks it
 fired. Late data fires once more, or is warned about or ignored. `fcon readiness` lists and
 closes periods.
@@ -169,7 +181,7 @@ A host that breaks the protocol ends its task with a lasting error and is stoppe
 ended without saying is classed as the task's doing (out of memory, a signal, the time limit) or
 not (stopped for a lost lease or a stopping worker).
 
-**Hosts kept apart (host-isolation, ADR 0044).** The image makes a fixed pool of host users,
+**Hosts kept apart (host-isolation, ADR 0045).** The image makes a fixed pool of host users,
 `fcon-host-1` to `fcon-host-N` (`FCON_HOST_USERS`, 8). A worker with a pool runs as root with
 four rights (`CAP_SETUID`, `CAP_SETGID`, `CAP_CHOWN`, `CAP_KILL`) and starts each host as a free
 pool user, for the host's life: no other group, files private by default, its working and
@@ -339,7 +351,7 @@ only a flow names what it reads. The Postgres package's `table` and `query` stre
 ## The package registry: publishing a package version
 
 A team's flows reach a server as a package version: one file, `<package>-<version>.fcon`, that
-`fcon build` writes (ADR 0043). It is a zip of the project's wheel, `pylock.toml` (every library
+`fcon build` writes (ADR 0044). It is a zip of the project's wheel, `pylock.toml` (every library
 the package uses at one version with its hashes, for Linux on x86-64 and ARM64; the product's
 own packages and what only they need are left out, since a worker's host has them) and
 `manifest.json` (name, version, summary, the flow library's contract version and the catalog).
@@ -415,7 +427,7 @@ stay on the switched-on version.
 ## Switching versions without a restart
 
 `fcon switch <package> <version> --env <name> [--reason <text>]` (OpenSpec change
-`package-switch`, #68; ADR 0043 point 4) asks for a switch: the API checks the version and
+`package-switch`, #68; ADR 0044 point 4) asks for a switch: the API checks the version and
 writes the package's state row (`fcon.package_state`: the switched-on version, the switch's
 target, `switching` or `failed`, its failed starts and last error, at its row version). The
 version switched on serves until a worker has started the target:

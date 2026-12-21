@@ -6,7 +6,7 @@ never need the database's address and never sign in to the dashboard: they call 
 API with an API token. Design: OpenSpec change `server-commands` (issue #57), decisions 1 to 6;
 ADR 0032. Publishing: OpenSpec change `package-registry` (issue #65); installing, withdrawing and
 uninstalling: OpenSpec change `package-install` (issue #67); switching versions: OpenSpec change
-`package-switch` (issue #68); ADR 0043.
+`package-switch` (issue #68); ADR 0044.
 
 | Command | What it does | Least role |
 |---|---|---|

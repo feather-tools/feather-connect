@@ -44,6 +44,7 @@ from pages.server_commands import ServerCommands
 from pages.scenario_engine import ScenarioEngine
 from pages.scheduling import Scheduling
 from pages.server_log import ServerLog
+from pages.shop_webhook import ShopWebhook
 from pages.sign_in_page import SignInPage
 from pages.simulator_control_api import SimulatorControlApi
 from pages.simulator_control_page import SimulatorControlPage
@@ -156,6 +157,8 @@ def before_scenario(context, scenario):
     context.connection_project = ConnectionProject(context.world, context.catalog)
     context.connections = ConnectionCommands(context.world, context.connection_project, context.audit_log,
                                              context.workers, scenario.feature.name)  # fmt: skip
+    context.shop_webhook = ShopWebhook(context.world, context.events_project, context.scenario_engine,
+                                       context.connections, context.event_commands, context.server_log)  # fmt: skip
     context.connector_project = ConnectorProject(context.world, context.catalog, context.workers, context.connections)
     context.postgres_project = PostgresProject(context.world, context.catalog, context.workers, context.connections)
     context.dashboard = Dashboard(context.world, context.user_commands)

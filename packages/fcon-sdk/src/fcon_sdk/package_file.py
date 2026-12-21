@@ -1,4 +1,4 @@
-"""The package file, `<package>-<version>.fcon`: writing it and reading its parts back (#65; design decision 1; ADR 0043).
+"""The package file, `<package>-<version>.fcon`: writing it and reading its parts back (#65; design decision 1; ADR 0044).
 
 A zip archive holding `manifest.json` (what the package is, with its catalog), `pylock.toml`
 (every library pinned with its hashes, as `uv export --format pylock.toml` writes it), the

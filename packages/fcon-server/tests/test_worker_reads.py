@@ -11,6 +11,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from uuid import UUID
 
 import pytest
@@ -18,6 +19,7 @@ import pytest
 from fcon_server.data.blocks import decode_records
 from fcon_server.data.partitions import ensure_partition, parse_scheme
 from fcon_server.data.reading import start_read
+from fcon_server.data.sealing import seal_in
 from fcon_server.data.versions import Dataset
 from fcon_server.engine.claims import ClaimedTask, claim
 from fcon_server.engine.runs import NewRun, add_run, start_run
@@ -121,6 +123,34 @@ def with_its_orders_note(change, ctx):
     # Each record gets its note, looked up in the package's dataset "notes".
     note = ctx.lookup("notes").get(change.key)
     return fc.SourceChange(change.key, {**change.record, "note": note["note"]})
+
+
+class Listing(MemorySource):
+    # Pushed records whose source can also list them all; it is never read.
+
+    def read(self, ctx, pos, partition=None):
+        raise AssertionError("a listing read never reads")
+
+    def list_all(self, ctx):
+        yield fc.Block(list(self.records.values()), last=True)
+
+
+class Closing(MemorySource):
+    # A source with nothing new that says the day of 18 Oct 2026 is closed.
+
+    def read(self, ctx, pos, partition=None):
+        from datetime import UTC, datetime
+
+        yield fc.Block(last=True, closed_through=datetime(2026, 10, 19, tzinfo=UTC))
+
+
+closing = fc.Dataset("closing", source=Closing([], key="id"), key="id", change=fc.Cursor("at"))
+closing_flow = fc.Flow("closing-copy", closing, to=[MemoryDestination("closing-copy-destination")])
+
+listed = fc.Dataset(
+    "listed", source=Listing([{"id": 1}, {"id": 2}], key="id"), key="id", change=fc.Events(), partition=fc.ByKeyHash(1)
+)
+listed_flow = fc.Flow("listed-copy", listed, to=[MemoryDestination("listed-copy-destination")], schedule="0 2 * * *")
 """
 
 
@@ -142,9 +172,16 @@ def recorded(record_package: Callable[[str], HostedCode]) -> HostedCode:
 
 
 def claimed_read(
-    store: Store, tenant: Context, package: str, dataset: str = "orders", *, with_seal: bool = False
+    store: Store,
+    tenant: Context,
+    package: str,
+    dataset: str = "orders",
+    *,
+    with_seal: bool = False,
+    scheme: str = "",
+    values: dict[str, object] | None = None,
 ) -> ClaimedTask:
-    """A run of the dataset's flow with a read of the whole dataset on version 1.0, claimed.
+    """A run of the dataset's flow with a read of the whole dataset, or its slice of `values`, on version 1.0, claimed.
 
     `with_seal` adds the run's seal task too, so the run stays open once its read is done.
     """
@@ -152,7 +189,7 @@ def claimed_read(
         flow_id = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.{dataset}-copy"})
         dataset_id = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.{dataset}"})
         assert flow_id is not None and dataset_id is not None
-        partition = ensure_partition(tx, dataset_id.id, parse_scheme(""), {})
+        partition = ensure_partition(tx, dataset_id.id, parse_scheme(scheme), values or {})
         run_id = add_run(tx, NewRun(flow_id=flow_id.id, started_by="backfill"))
         assert run_id is not None
         start_run(tx, run_id)
@@ -207,6 +244,78 @@ def test_a_read_writes_the_hosts_blocks_and_ends_done_with_its_count(
         ended = tx.fetch_one(Ended, _ENDED, {"id": claimed.id})
     assert ended == Ended("done", 3)
     assert stored_ids(store, tenant, recorded.hosted.package) == [1, 2, 3]
+
+
+@dataclass(frozen=True)
+class Closure:
+    closed_through: datetime
+
+
+def test_an_empty_changes_read_closing_a_day_closes_its_dataset_when_its_seal_task_seals_it(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host
+):
+    package = recorded.hosted.package
+    claimed = claimed_read(store, tenant, package, "closing")
+    run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
+
+    with store.transaction(tenant) as tx:
+        dataset = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.closing"})
+        assert dataset is not None
+        seal_in(tx, Dataset(dataset.id, "id"), claimed.id)
+        found = tx.fetch_one(
+            Closure,
+            "SELECT closed_through FROM fcon.dataset_closure WHERE tenant_id = %(tenant_id)s AND dataset_id = %(id)s",
+            {"id": dataset.id},
+        )
+    assert found == Closure(datetime(2026, 10, 19, tzinfo=UTC))
+
+
+@dataclass(frozen=True)
+class VersionKind:
+    kind: str
+
+
+def test_a_comparison_read_cleans_up_a_read_left_open_by_a_failed_event_seal_and_reads(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host, force_task: Callable[..., None]
+):
+    package = recorded.hosted.package
+    with store.transaction(tenant) as tx:
+        flow = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.listed-copy"})
+        dataset = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.listed"})
+        assert flow is not None and dataset is not None
+        bucket = ensure_partition(tx, dataset.id, parse_scheme("bucket:1"), {"bucket": 0})
+        run_id = add_run(tx, NewRun(flow_id=flow.id, started_by="backfill"))
+        seal = NewTask("seal", flow.id, "1.0", run_id=run_id, partition_id=bucket.id, is_hosted=True)
+        seal_id = add_task(tx, seal)
+    assert seal_id is not None
+    force_task(tenant, seal_id, state="failed")  # its worker crashed for the third time, its read open
+    start_read(store, tenant, Dataset(dataset.id, "id"), read_id=seal_id).open_changes({"bucket": 0})
+    claimed = claimed_read(store, tenant, package, "listed", scheme="bucket:1", values={"bucket": 0})
+
+    run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
+
+    with store.transaction(tenant) as tx:
+        ended = tx.fetch_one(Ended, _ENDED, {"id": claimed.id})
+    assert ended == Ended("done", 2)
+
+
+def test_a_read_of_a_pushed_dataset_lists_every_record_as_a_complete_read(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host
+):
+    package = recorded.hosted.package
+    claimed = claimed_read(store, tenant, package, "listed", scheme="bucket:1", values={"bucket": 0})
+
+    run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
+
+    with store.transaction(tenant) as tx:
+        ended = tx.fetch_one(Ended, _ENDED, {"id": claimed.id})
+        kinds = tx.fetch_all(
+            VersionKind,
+            "SELECT kind FROM fcon.version WHERE tenant_id = %(tenant_id)s AND read_id = %(id)s",
+            {"id": claimed.id},
+        )
+    assert (ended, kinds) == (Ended("done", 2), [VersionKind("complete")])
+    assert stored_ids(store, tenant, package, "listed") == [1, 2]
 
 
 @dataclass(frozen=True)

@@ -6,7 +6,9 @@ copy of its output for the frames and points file descriptor 1 at standard error
 the package prints cannot corrupt them (host-boundary decision 2).
 
 For a `read` task it imports the package, refuses a contract it does not support, resolves the
-source's settings with the secrets handed over, and reads (an event seal's read, of events given
+source's settings with the secrets handed over, and reads, or, for a pushed dataset's scheduled
+comparison (`list_all`), lists every record and keeps the slice's own, passing on no closed-through
+time, as each bucket lists for itself (an event seal's read, of events given
 or keys fetched, is `event_reads.py`'s): a slice of a dataset read from a table
 through its row's source, the table's field set on each record to the row's name (#94). Each block's records go through the
 dataset transforms and the shape check (an invalid record is marked with its reason, not dropped,
@@ -31,7 +33,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import IO, cast
 
-from fcon_sdk.boundary.blocks import encode_block
+from fcon_sdk.boundary.blocks import CrossingRecord, closing, encode_block
 from fcon_sdk.boundary.context import HostContext, Wire, cut, masked, masked_record
 from fcon_sdk.boundary.crossing import crossing
 from fcon_sdk.boundary.delivering import decode_changes, encode_outcomes
@@ -52,6 +54,8 @@ from fcon_sdk.changes import (
 )
 from fcon_sdk.connectors import Destination, Source, implements
 from fcon_sdk.contract import check_contract
+from fcon_sdk.core.keys import record_key
+from fcon_sdk.core.partitions import slice_values, values_key
 from fcon_sdk.core.route_pieces import RouteShaping, shaped_block, skipped_keys
 from fcon_sdk.core.sending import outcomes_of
 from fcon_sdk.declarations import Dataset, Route
@@ -80,6 +84,7 @@ class ReadTask:
     events: tuple[EventRecord, ...] | None = None  # an event seal's full events, in the source's order
     fetch: tuple[str, ...] | None = None  # an event seal's keys to fetch
     fetch_batch_size: int = 1
+    list_all: bool = False  # a pushed dataset's scheduled comparison: every record listed, the slice's kept
 
     @classmethod
     def from_header(cls, header: Mapping[str, JsonValue], body: bytes = b"") -> ReadTask:
@@ -98,6 +103,7 @@ class ReadTask:
             events=events_of(header.get("events"), body),
             fetch=None if header.get("fetch") is None else tuple(cast(list[str], header["fetch"])),
             fetch_batch_size=cast(int, header.get("fetch_batch_size") or 1),
+            list_all=header.get("list_all") is True,
         )
 
 
@@ -190,11 +196,37 @@ def _owned(dataset: Dataset, partition: Partition | None, records: Sequence[Reco
     return [{**record, table.field: row} for record in records]
 
 
-def _block_body(task: ReadTask, dataset: Dataset, block: Block, ctx: HostContext, redactor: Redactor) -> bytes:
-    """The block's records as they cross: their row's, transformed, checked, masked of the task's secrets."""
-    records = _owned(dataset, task.partition, block.records)
-    crossed = [each for record in records if (each := crossing(dataset, record, ctx)) is not None]
-    return encode_block([masked_record(redactor, each) for each in crossed])
+def _of_slice(dataset: Dataset, partition: Partition | None, records: Sequence[Record]) -> Sequence[Record]:
+    """The records `list_all` gave that are the slice's own, by their key's slice; one without a key crosses, set aside."""
+    if partition is None:
+        return records
+    wanted = values_key(partition.values)
+    return [
+        record
+        for record in records
+        if record.get(dataset.key_field) is None
+        or values_key(slice_values(dataset.scheme, record, record_key(record, dataset.key_field))) == wanted
+    ]
+
+
+def _block_body(
+    task: ReadTask, dataset: Dataset, block: Block, ctx: HostContext, redactor: Redactor
+) -> tuple[bytes, list[str]]:
+    """The block's records as they cross: the slice's when listed, their row's, transformed, checked, masked.
+
+    And the keys of those a transform skipped, masked: read all the same, so a complete read keeps them.
+    """
+    listed = _of_slice(dataset, task.partition, block.records) if task.list_all else block.records
+    records = _owned(dataset, task.partition, listed)
+    crossed: list[CrossingRecord] = []
+    skipped: list[str] = []
+    for record in records:
+        each = crossing(dataset, record, ctx)
+        if each is None:
+            skipped.append(redactor.text(str(record[dataset.key_field])))
+        else:
+            crossed.append(each)
+    return encode_block([masked_record(redactor, each) for each in crossed]), skipped
 
 
 def _read(task: ReadTask, dataset: Dataset, ctx: HostContext, wire: Wire) -> dict[str, object] | None:
@@ -203,10 +235,11 @@ def _read(task: ReadTask, dataset: Dataset, ctx: HostContext, wire: Wire) -> dic
     Gives the `end` frame's fields, or None when the supervisor said `stop`. Raises what the
     source or the transforms raise, and `ProtocolError` for an answer that is neither.
     """
-    blocks: Iterator[Block] = dataset.source_of(task.partition).read(ctx, task.position, task.partition)
+    source = dataset.source_of(task.partition)
+    blocks: Iterator[Block] = source.list_all(ctx) if task.list_all else source.read(ctx, task.position, task.partition)
     try:
         for block in blocks:
-            body = _block_body(task, dataset, block, ctx, wire.redactor)
+            body, skipped = _block_body(task, dataset, block, ctx, wire.redactor)
             if len(body) > task.block_cap:
                 raise Fail(f"a block of {len(body)} bytes is over the cap of {task.block_cap}: yield smaller blocks")
             calls = ctx.http.take_calls()
@@ -218,6 +251,9 @@ def _read(task: ReadTask, dataset: Dataset, ctx: HostContext, wire: Wire) -> dic
                 last=block.last,
                 read=len(block.records),
                 calls=calls,
+                # a listing read is one bucket's: its source's word would close the whole dataset (webhooks review 2)
+                **closing(None if task.list_all else block.closed_through),
+                **({"skipped": skipped} if skipped else {}),
             )
             answer = wire.receive()
             if answer.type == "stop":

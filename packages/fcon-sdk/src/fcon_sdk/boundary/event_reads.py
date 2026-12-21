@@ -11,15 +11,17 @@ set aside at once, or for now, its keys tried again on the schedule, or after th
 when longer (the owner, 18-Dec-2026). A key the source neither returned nor said was deleted is
 left unanswered too, and a record of a key not asked for is left out. Either way the records go
 through the dataset's transforms and shape check (`crossing`), and each block's header names
-the keys it answers (`answered`) and those deleted (`deleted_keys`). The host waits for the
+the keys it answers (`answered`) and those deleted (`deleted_keys`), and the latest time its
+fetch said it closed through (`closed_through`), when one did. The host waits for the
 supervisor's answer after each block, as on any read. Called by `host.py`.
 """
 
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from itertools import batched
 
-from fcon_sdk.boundary.blocks import CrossingRecord, decode_block, encode_block
+from fcon_sdk.boundary.blocks import CrossingRecord, closing, decode_block, encode_block, latest
 from fcon_sdk.boundary.context import HostContext, Wire, masked_record
 from fcon_sdk.boundary.crossing import crossing
 from fcon_sdk.boundary.endings import ended
@@ -95,6 +97,7 @@ class _Answer:
     deleted_keys: list[str] = field(default_factory=list[str])
     answered: list[str] = field(default_factory=list[str])
     failed: dict[str, object] | None = None  # the failing batch's keys, and how its error ended it
+    closed_through: datetime | None = None  # the latest time the batch's fetch said it closed through
 
 
 def _given(events: Sequence[EventRecord]) -> Iterator[_Answer]:
@@ -118,6 +121,7 @@ def _fetched(dataset: Dataset, keys: Sequence[str], batch_size: int, ctx: HostCo
             for block in source.fetch(ctx, list(batch)):
                 answer.records += block.records
                 answer.deleted_keys += [each.key for each in block.deletes]
+                answer.closed_through = latest(answer.closed_through, block.closed_through)
         except MemoryError, ProtocolError:
             raise
         except Exception as err:  # noqa: BLE001  # a failing batch is the source's: classed, as `ended` says
@@ -199,6 +203,7 @@ def _sent(
             last=number == blocks,
             read=len(answer.records),
             calls=ctx.http.take_calls(),
+            **closing(answer.closed_through),
         )
         reply = wire.receive()
         if reply.type == "stop":

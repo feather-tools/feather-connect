@@ -1,6 +1,6 @@
 ## Context
 
-Issue #64 (D-06, ADR 0043) is the agreed packaging design; #65 built publishing into the registry
+Issue #64 (D-06, ADR 0044) is the agreed packaging design; #65 built publishing into the registry
 (`openspec/changes/package-registry`). This change, issue #67, installs, withdraws and uninstalls
 published versions. Today a worker hosts the folders given to `fcon worker --package`, checked
 against a catalog recorded by hand with `fcon catalog record`; that stays until #68, which hosts

@@ -110,7 +110,7 @@ host is also its own operating-system user, from a pool the image makes (`fcon-h
 `fcon-host-8`; `FCON_HOST_USERS` says 8): it holds no special right and can gain none, has its own
 working and temporary folder under `/var/lib/fcon/hosts`, and its limits on memory, processes and
 open files. So one package can read neither another's process or files nor the worker's, whose
-environment holds the database password (ADR 0044, which amends ADR 0015).
+environment holds the database password (ADR 0045, which amends ADR 0015).
 
 For that the `worker` container runs as root, with every capability dropped but `CAP_SETUID`,
 `CAP_SETGID` (start a host as its pool user, with no other group), `CAP_CHOWN` (hand each user

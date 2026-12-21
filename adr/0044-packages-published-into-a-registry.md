@@ -1,4 +1,4 @@
-# 0043. Packages are one file published into a registry in Postgres, then installed and switched on without a restart
+# 0044. Packages are one file published into a registry in Postgres, then installed and switched on without a restart
 
 - Status: proposed
 - Date: 2026-12-19

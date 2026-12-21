@@ -47,6 +47,12 @@ _EVENT = """
     WHERE dataset.name = %(dataset)s AND event.event_id = %(event_id)s
 """
 
+_EVENTS_OF = """
+    SELECT event.event_id, event.state FROM fcon.inbox_event AS event
+    JOIN fcon.catalog_entry AS dataset ON dataset.tenant_id = event.tenant_id AND dataset.id = event.dataset_id
+    WHERE dataset.name = %(dataset)s AND event.event_id = ANY(%(event_ids)s)
+"""
+
 _REPEATS = """
     SELECT taken.repeats FROM fcon.inbox_event_id AS taken
     JOIN fcon.catalog_entry AS dataset ON dataset.tenant_id = taken.tenant_id AND dataset.id = taken.dataset_id
@@ -138,6 +144,13 @@ class EventCommands:
     def event_states(self, event_id):
         """The state of each inbox row of that event id."""
         return [row[0] for row in self._rows(_EVENT, event_id=event_id)]
+
+    def states_of(self, event_ids):
+        """The states of the inbox rows of those event ids, by id, in one query; an id the inbox lacks is left out."""
+        found = {}
+        for event_id, state in self._rows(_EVENTS_OF, event_ids=list(event_ids)):
+            found.setdefault(event_id, []).append(state)
+        return found
 
     def repeats(self, event_id):
         """How many repeats of the event id the inbox counted, or None when it holds no such id."""
