@@ -8,6 +8,7 @@ import os
 import stat
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -452,3 +453,32 @@ def test_stopping_a_pool_users_processes_that_all_stop_logs_nothing_and_it_is_fr
     assert pool.take().name == "fcon-host-2"
     assert pool.take() == taken
     assert caplog.text == ""
+
+
+def test_two_cleanings_of_one_user_never_overlap_though_asked_at_once() -> None:
+    running: dict[str, int] = {}
+    most: dict[str, int] = {}
+    guard = threading.Lock()
+
+    def slowly(user: PoolUser) -> None:
+        with guard:
+            running[user.name] = running.get(user.name, 0) + 1
+            most[user.name] = max(most.get(user.name, 0), running[user.name])
+        time.sleep(0.05)
+        with guard:
+            running[user.name] -= 1
+
+    pool = HostUsers(_pool(BASE)[:1], clean=slowly, stop=slowly)
+    taken = pool.take()
+    asked = [
+        threading.Thread(target=pool.stop, args=(taken,)),  # a host's time limit
+        threading.Thread(target=pool.give_back, args=(taken,)),  # its close
+        threading.Thread(target=pool.stop, args=(taken,)),
+    ]
+    for each in asked:
+        each.start()
+    for each in asked:
+        each.join(10)
+
+    assert most == {"fcon-host-1": 1}
+    assert pool.take() == taken

@@ -83,6 +83,37 @@ def test_the_folder_is_emptied_and_given_a_private_temporary_folder(tmp_path: Pa
     assert Path("/etc/passwd").exists()  # a link is removed, never followed
 
 
+def test_a_path_another_cleaning_removed_first_is_gone_already(tmp_path: Path) -> None:
+    cleaning._remove(tmp_path / "gone")  # pyright: ignore[reportPrivateUsage]  # the race, alone
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_temporary_folder_another_cleaning_made_first_is_kept_private(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "tmp").mkdir(mode=0o755)
+    monkeypatch.setattr(cleaning, "_remove", lambda _path: None)  # made again by the other cleaning, after this one's removal
+
+    empty_folder(tmp_path)
+
+    assert stat.S_IMODE((tmp_path / "tmp").stat().st_mode) == 0o700
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="links are POSIX's here")
+def test_a_link_where_the_temporary_folder_goes_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir(mode=0o755)
+    folder = tmp_path / "fcon-host-1"
+    folder.mkdir()
+    (folder / "tmp").symlink_to(elsewhere)
+    monkeypatch.setattr(cleaning, "_remove", lambda _path: None)  # planted between the removal and the folder made
+
+    with pytest.raises(FileExistsError):
+        empty_folder(folder)
+    assert stat.S_IMODE(elsewhere.stat().st_mode) == 0o755
+
+
 def test_cleaning_refuses_to_run_as_a_user_outside_the_pool(tmp_path: Path) -> None:
     finished = subprocess.run(
         [sys.executable, "-m", "fcon_server.hosting.cleaning", str(tmp_path)],
