@@ -83,6 +83,11 @@ def code(record_package: Callable[[str], HostedCode]) -> HostedCode:
     return record_package(PACKAGE % {"accepted": ACCEPTED})
 
 
+def worker_of(tenant: Context) -> Context:
+    """A worker of the tenant: it claims the tenant's requests only."""
+    return replace(WORKER, tenant_id=tenant.tenant_id)
+
+
 def operator(tenant: Context) -> Caller:
     return Caller(replace(tenant, reason=REASON), Role.OPERATOR)
 
@@ -118,7 +123,7 @@ def last_test(store: Store, tenant: Context, connection: str) -> LastTest | None
 def test_a_worker_claims_a_request_for_a_version_it_hosts(store: Store, tenant: Context, code: HostedCode):
     request_id = queue(store, tenant, "erp-prices", code.hosted)
 
-    claimed = claim_test(store, WORKER, (code.hosted,))
+    claimed = claim_test(store, worker_of(tenant), (code.hosted,))
 
     assert claimed is not None and (claimed.tenant_id, claimed.id) == (tenant.tenant_id, request_id)
     assert (claimed.connection, claimed.created_by) == ("erp-prices", tenant.actor)
@@ -128,8 +133,19 @@ def test_a_worker_claims_a_request_for_a_version_it_hosts(store: Store, tenant: 
 def test_a_worker_leaves_a_request_for_a_version_it_does_not_host(store: Store, tenant: Context, code: HostedCode):
     request_id = queue(store, tenant, "erp-prices", code.hosted)
 
-    assert claim_test(store, WORKER, (Hosted(code.hosted.package, "9.9"),)) is None
+    assert claim_test(store, worker_of(tenant), (Hosted(code.hosted.package, "9.9"),)) is None
     assert request(store, tenant, request_id).state == "queued"
+
+
+def test_a_worker_leaves_another_tenants_request_for_a_version_of_the_same_name(
+    store: Store, tenant: Context, new_tenant: Callable[[], Context], code: HostedCode
+):
+    """package-switch, design decision 2: two tenants may hold the same package and number with other code."""
+    other = new_tenant()
+    request_id = queue(store, other, "erp-prices", code.hosted)
+
+    assert claim_test(store, worker_of(tenant), (code.hosted,)) is None
+    assert request(store, other, request_id).state == "queued"
 
 
 def test_a_worker_hosting_nothing_claims_no_request(store: Store):
@@ -140,19 +156,19 @@ def test_a_request_claimed_by_a_worker_whose_lease_ran_out_is_claimed_again(
     store: Store, tenant: Context, code: HostedCode, force_test_request: Callable[..., None]
 ):
     request_id = queue(store, tenant, "erp-prices", code.hosted)
-    claim_test(store, WORKER, (code.hosted,))
+    claim_test(store, worker_of(tenant), (code.hosted,))
     force_test_request(tenant, request_id, lease_ends_at=datetime.now(UTC) - timedelta(seconds=1))
 
-    claimed = claim_test(store, WORKER, (code.hosted,))
+    claimed = claim_test(store, worker_of(tenant), (code.hosted,))
 
     assert claimed is not None and claimed.id == request_id
 
 
 def test_a_request_claimed_by_a_worker_still_in_its_lease_is_left(store: Store, tenant: Context, code: HostedCode):
     queue(store, tenant, "erp-prices", code.hosted)
-    claim_test(store, WORKER, (code.hosted,))
+    claim_test(store, worker_of(tenant), (code.hosted,))
 
-    assert claim_test(store, WORKER, (code.hosted,)) is None
+    assert claim_test(store, worker_of(tenant), (code.hosted,)) is None
 
 
 class Down:
@@ -177,7 +193,7 @@ def test_a_claim_that_fails_is_logged_and_tried_again_later(caplog: pytest.LogCa
 def test_a_claimed_request_s_outcome_is_the_last_test_by_who_asked(store: Store, tenant: Context, code: HostedCode):
     set_secret(store, operator(tenant), Target("erp-prices", "erp-api-key"), ACCEPTED, key=KEY)
     request_id = queue(store, tenant, "erp-prices", code.hosted)
-    claimed = claim_test(store, WORKER, (code.hosted,))
+    claimed = claim_test(store, worker_of(tenant), (code.hosted,))
     assert claimed is not None
 
     run_test_request(store, WORKER, claimed, code, KEY)
@@ -189,7 +205,7 @@ def test_a_claimed_request_s_outcome_is_the_last_test_by_who_asked(store: Store,
 
 def test_a_test_that_cannot_run_is_a_failed_outcome(store: Store, tenant: Context, code: HostedCode):
     request_id = queue(store, tenant, "erp-notes", code.hosted)
-    claimed = claim_test(store, WORKER, (code.hosted,))
+    claimed = claim_test(store, worker_of(tenant), (code.hosted,))
     assert claimed is not None
 
     run_test_request(store, WORKER, claimed, code, KEY)
@@ -205,7 +221,7 @@ def test_a_request_claimed_again_meanwhile_is_left_to_its_new_worker(
     store: Store, tenant: Context, code: HostedCode, caplog: pytest.LogCaptureFixture
 ):
     request_id = queue(store, tenant, "erp-notes", code.hosted)
-    claimed = claim_test(store, WORKER, (code.hosted,))
+    claimed = claim_test(store, worker_of(tenant), (code.hosted,))
     assert claimed is not None
     stale = replace(claimed, row_version=claimed.row_version - 1)
     caplog.set_level(logging.WARNING, logger="fcon.worker")
@@ -222,7 +238,7 @@ def test_a_running_worker_runs_a_queued_request(store: Store, tenant: Context, c
     request_id = queue(store, tenant, "erp-prices", code.hosted)
     stop = threading.Event()
     settings = WorkerSettings(beat_every_s=0.05, encryption_key=KEY, cache=CACHE)
-    worker = threading.Thread(target=run_worker, args=(store, WORKER, (code,), stop, settings))
+    worker = threading.Thread(target=run_worker, args=(store, worker_of(tenant), (code,), stop, settings))
     worker.start()
     try:
         deadline = time.monotonic() + WITHIN_S
