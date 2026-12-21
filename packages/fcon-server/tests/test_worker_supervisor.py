@@ -483,7 +483,9 @@ def test_a_claim_that_fails_is_tried_again(
     caplog.set_level(logging.WARNING, logger="fcon.worker")
 
     with worker_running(Store(flaky, SystemClock(), new_id), tenant, ORDERS_1):
-        flaky.failures = 3  # the heartbeat, every 50 ms, may take some of them
+        # The install's and the connection test's claims come first, and the heartbeat and the versions
+        # thread may take some of them too: enough that the task's claim fails as well.
+        flaky.failures = 8
         assert wait_for(lambda: "a claim failed, tried again" in caplog.text)
         assert wait_for(lambda: flaky.failures == 0)  # the database is back before the worker stops
 
