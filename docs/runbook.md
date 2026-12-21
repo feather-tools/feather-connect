@@ -286,6 +286,41 @@ deliver`; `--json` gives it under `"waiting"`). What piles up says where to look
   delivery of their route and slice, while a route is paused, or while another sender holds the
   delivery (a minute, the pause, a lease): `fcon data deliveries <route>` says which.
 
+### A worker refuses to start: "Package hosts can't run isolated on this machine"
+
+- **What it means:** the worker has a pool of host users (`FCON_HOST_USERS`, set by the image),
+  so it runs each package host as one of them, and a step it needs for that failed. It names the
+  step, what it found and what to do. Nothing was written: it never reached the database.
+- **First checks:** run the same steps by hand and read them, one per line, `ok` or `no`:
+  `docker compose -f deploy/compose.yaml run --rm --no-deps worker worker --check-isolation`
+  (docs/deploy.md, "Package hosts kept apart"). `root` or `rights`: the worker's container lost
+  `user: "0:0"` or its `cap_add`. `tasks at once`: `FCON_WORKER_TASKS` is above the pool's size.
+  `folders`: `/var/lib/fcon/hosts` is not root's, or others can write to it. `test host`: the
+  machine or its runtime refuses user switching (a security module, a rootless runtime).
+- **What to do:** fix the step the check names and start the worker again. If the machine can't
+  allow it, decide whether to run hosts unisolated (below), or move the worker to one that can.
+
+### A worker runs its package hosts unisolated
+
+- **What it means:** `FCON_HOSTS_UNISOLATED=on`: hosts run as the worker's own user. Package code
+  can read the worker's database password and other packages' processes and files. `fcon workers`
+  shows the worker as `unisolated`, the audit log has its row's insert with the reason "package
+  hosts run unisolated (FCON_HOSTS_UNISOLATED)", its log warns once at start, and every dashboard
+  page tells an operator "Package code is not isolated: it can read the worker's database
+  password." while it is live.
+- **First checks:** was it on purpose? Run the isolation check above on that machine.
+- **What to do:** when the check passes, remove `FCON_HOSTS_UNISOLATED` and restart the worker;
+  the warning goes once no live worker runs unisolated (30 s after it was last heard from).
+
+### A pool user is not given to another host
+
+The worker's log (`fcon.hosting`) says "pool user fcon-host-<n> is not given to another host: it
+could not be cleaned" and why. Before a pool user serves a new host, and once its host has ended,
+a process run as that user kills every process left under it and empties its folder; one that
+can't be cleaned is kept out until the worker restarts, and the worker has one host slot fewer.
+Restart the worker; if it keeps happening, a package starts processes faster than they are
+killed: find which from the worker's log lines naming the tasks before it.
+
 ### A task's log is missing lines on the dashboard
 
 A task's page and its run's log show the lines its package logged, kept by the worker. A worker

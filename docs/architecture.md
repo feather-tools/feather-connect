@@ -169,6 +169,25 @@ A host that breaks the protocol ends its task with a lasting error and is stoppe
 ended without saying is classed as the task's doing (out of memory, a signal, the time limit) or
 not (stopped for a lost lease or a stopping worker).
 
+**Hosts kept apart (host-isolation, ADR 0044).** The image makes a fixed pool of host users,
+`fcon-host-1` to `fcon-host-N` (`FCON_HOST_USERS`, 8). A worker with a pool runs as root with
+three rights (`CAP_SETUID`, `CAP_SETGID`, `CAP_CHOWN`) and starts each host as a free pool user,
+for the host's life: no other group, files private by default, its working and temporary folder
+`/var/lib/fcon/hosts/<user>`, of that user and root's group. The host is started as
+`python -I -m fcon_sdk.boundary <limits>` and, before anything of the package is on its path,
+sets its limits on itself (memory, processes, open files), "no new privileges" and an empty set
+of capabilities (`fcon_sdk.boundary.lockdown`); the load check and a connection's test start the
+same way (`fcon_server.hosting.process.Place`). A pool user is cleaned before each host and after
+it by a short process run as itself (`fcon_server.hosting.cleaning`): every process left under it
+killed, its folder emptied; the worker, with no right to signal another user's process, stops a
+host the same way. Built environments are the worker's, read by every host. The worker decides
+its mode once at start (`fcon_server.hosting.isolation.prepare_hosts`): `isolated` after the
+steps `fcon worker --check-isolation` prints all pass, else it refuses to start; `unisolated` on
+purpose (`FCON_HOSTS_UNISOLATED`, hosts as the worker's own user); `development` with no pool. The
+mode is on the worker's row (`fcon.worker.isolation`), in `fcon workers`, in the row's audit record
+when unisolated, and, while a live worker runs unisolated, on every dashboard page an operator or
+above sees. Hosts still reach the network.
+
 **Route transforms run in the host, inside the `deliver` frame** (route-transforms, issue 55).
 The supervisor sends a block's stored changes, one per source key, a delete with the key's last
 stored content and every change with its stored pieces. The host runs the route's record
@@ -213,8 +232,8 @@ turns each ending into the engine's finish, retry, fail or cancel; a crash is co
 task, and a third fails it. A deliver task follows its delivery: the ledger counts the tries,
 and the task ends done, failed or queued again (spending no try) as the delivery's attempt ends.
 A worker writes a heartbeat row (`fcon.worker`) every 10 s; `fcon workers` lists the live
-workers, those silent for 30 s as gone, the waiting work by kind, and the versions waiting reads
-and deliveries need that no live worker hosts.
+workers, how each runs its package hosts, those silent for 30 s as gone, the waiting work by
+kind, and the versions waiting reads and deliveries need that no live worker hosts.
 
 The lines a read's or deliver task's package logs are masked with the task's secrets, logged by
 the worker, and kept in `fcon.task_log_line`, up to 10,000 per task, written in batches of 100,
