@@ -9,6 +9,7 @@ window moves its row's start back by hand. Each test has a tenant of its own.
 
 import logging
 import threading
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
@@ -194,6 +195,61 @@ def test_a_window_from_before_is_counted_afresh(
     take(store, tenant.tenant_id, "shop-api", "high", want=2, cost=1)
 
     assert used("shop-api") == {"day": 2}
+
+
+def move_on(database_url: str, tenant: Context, length: str, used: int) -> datetime:
+    """Moves shop-api's window `length` on to the next one, as a take later than the test's would, with `used` calls."""
+    with psycopg.connect(database_url) as connection:
+        row = connection.execute(
+            "UPDATE fcon.budget_window SET window_start = window_start + ('1 ' || length)::interval, used = %s"
+            " WHERE tenant_id = %s AND budget = 'shop-api' AND length = %s RETURNING window_start",
+            [used, tenant.tenant_id, length],
+        ).fetchone()
+    assert row is not None and isinstance(row[0], datetime)
+    return row[0]
+
+
+def test_a_take_never_moves_a_windows_start_back(
+    store: Store, tenant: Context, limit: Limit, database_url: str, used: Used
+):
+    limit(per_hour=100)
+    take(store, tenant.tenant_id, "shop-api", "high", want=1, cost=1)
+    later = move_on(database_url, tenant, "hour", used=3)
+
+    block = granted(take(store, tenant.tenant_id, "shop-api", "high", want=2, cost=1))
+    take(store, tenant.tenant_id, "shop-api", "high", want=1, cost=1)
+
+    assert (used("shop-api")["hour"], dict(block.windows)["hour"]) == (6, later)
+
+
+def test_a_take_that_waited_for_the_lock_into_the_next_window_counts_in_that_window(
+    store: Store, tenant: Context, limit: Limit, database_url: str, used: Used
+):
+    limit(per_second=1000)
+    take(store, tenant.tenant_id, "shop-api", "high", want=1, cost=1)
+    time.sleep(1.05 - time.time() % 1)  # just after a second starts, so the take below asks within it
+    answers: list[Granted | MustWait | NeverFits] = []
+    with psycopg.connect(database_url) as holder:
+        holder.execute(
+            "SELECT id FROM fcon.budget_window WHERE tenant_id = %s AND budget = 'shop-api' FOR UPDATE",
+            [tenant.tenant_id],
+        )
+        asking = threading.Thread(
+            target=lambda: answers.append(take(store, tenant.tenant_id, "shop-api", "high", want=1, cost=1))
+        )
+        asking.start()
+        time.sleep(1.1 - time.time() % 1)  # into the next second, the take still waiting for the rows
+        row = holder.execute(  # a take of the new second, before the waiting one
+            "UPDATE fcon.budget_window SET used = 1,"
+            " window_start = date_bin(interval '1 second', clock_timestamp(), timestamptz '1970-01-01 00:00:00+00')"
+            " WHERE tenant_id = %s AND budget = 'shop-api' AND length = 'second' RETURNING window_start",
+            [tenant.tenant_id],
+        ).fetchone()
+    asking.join()
+    assert row is not None and isinstance(row[0], datetime)
+    block = granted(answers[0])
+
+    assert (used("shop-api")["second"], dict(block.windows)["second"], block.ends_at > row[0]) == (2, row[0], True)
 
 
 def test_a_normal_block_lasts_at_most_10_seconds(store: Store, tenant: Context):
