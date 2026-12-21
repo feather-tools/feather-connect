@@ -41,7 +41,7 @@
 
 ## 4. Completion
 
-- [ ] 4.1 Run the full suite: every scenario passes, zero pending/undefined steps, HTML report generated
+- [x] 4.1 Run the full suite: every scenario passes, zero pending/undefined steps, HTML report generated (CI run 50775115159 on the branch; again in the merge queue after the Codex fixes)
 - [x] 4.2 Every end-of-change check of the Python column passes (ruff, format, pyright strict, vulture, deptry per package, pytest with 100% coverage)
 - [x] 4.3 The code review (security) and the adversarial review the owner agreed to, up to 5 rounds, findings triaged; the PR body lists what was deliberately not handled
-- [ ] 4.4 The owner watches the review videos; then sync the specs and archive the change as the branch's last commit
+- [x] 4.4 The owner watches the review videos; then sync the specs and archive the change as the branch's last commit (watched 21-Dec-2026)
