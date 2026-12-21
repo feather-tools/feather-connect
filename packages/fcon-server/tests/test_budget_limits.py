@@ -103,6 +103,14 @@ def test_a_set_is_audited_with_its_reason(store: Store, tenant: Context, databas
     )
 
 
+def test_a_set_to_the_limits_there_already_writes_nothing(store: Store, tenant: Context, database_url: str):
+    set_limits(store, operator(tenant), OPEN, "shop-api", NewLimits(per_day=100))
+
+    set_limits(store, operator(tenant), OPEN, "shop-api", NewLimits(per_day=100))
+
+    assert audit(database_url, tenant, "update") == []
+
+
 def test_a_protected_environment_refuses_a_set_without_a_reason(store: Store, tenant: Context):
     with pytest.raises(NeedsAReasonError):
         set_limits(store, operator(tenant), PROTECTED, "shop-api", NewLimits(per_day=100))
@@ -129,10 +137,11 @@ def test_a_protected_environment_takes_a_set_with_a_reason(store: Store, tenant:
         ("Shop API", NewLimits(per_day=100), "'Shop API' is not a budget's name"),
         ("shop-api", NewLimits(per_day=0), "a limit is a whole number of calls from 1 up: per_day 0"),
         ("shop-api", NewLimits(per_minute=-5), "a limit is a whole number of calls from 1 up: per_minute -5"),
+        ("shop-api", NewLimits(per_hour=2_000_000_000), "a limit is at most 1000000000 calls: per_hour 2000000000"),
         ("shop-api", NewLimits(reserved_percent=91), "the reserved share is a whole percent from 0 to 90: 91"),
         ("shop-api", NewLimits(), "no limit to set: give at least one"),
     ],
-    ids=["name", "zero", "below-zero", "reserve", "nothing"],
+    ids=["name", "zero", "below-zero", "too-many", "reserve", "nothing"],
 )
 def test_a_wrong_set_is_refused_and_audited(  # the fixtures, and one refusal's three facts
     store: Store, tenant: Context, database_url: str, name: str, limits: NewLimits, refused: str
