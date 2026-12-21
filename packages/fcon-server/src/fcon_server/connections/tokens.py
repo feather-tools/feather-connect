@@ -52,7 +52,7 @@ from fcon_server.store.transaction import Store, Transaction
 log = logging.getLogger("fcon.connections")
 
 GOOD_FOR = timedelta(minutes=5)  # a token is used while it has more than this left (point 3)
-LEASE = timedelta(seconds=30)  # the right to call, longer than the call's deadline (A3; `oauth2.DEADLINE_S`)
+LEASE = timedelta(seconds=30)  # the right to call, longer than the body's deadline (A3; `oauth2.DEADLINE_S`)
 REFUSED_FOR = timedelta(minutes=5)  # the token address is called again no sooner after a refusal (point 5)
 CALLS_KEPT = 5  # calls a side may make in `CALLS_WINDOW` (B7), the times of the last kept on its row
 CALLS_WINDOW = timedelta(minutes=10)

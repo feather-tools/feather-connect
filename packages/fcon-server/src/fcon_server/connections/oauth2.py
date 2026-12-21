@@ -3,8 +3,12 @@
 `get_token` posts the side's grant as a form to its token address, the client's details in a
 basic header or in the form, and the scope when there is one. It calls only https, or plain http
 when the development setting allows it (FCON_SIGN_IN_ALLOW_HTTP), follows no redirect, gives up
-on any step that takes over `TIMEOUT_S`, stops reading the answer once the call has taken
-`DEADLINE_S`, under the refresh lease, and reads at most `LARGEST_ANSWER` bytes.
+on any step that takes over `TIMEOUT_S`, stops reading the answer's body once the call has taken
+`DEADLINE_S`, and reads at most `LARGEST_ANSWER` bytes. The deadline does not bound the steps
+before the body (looking up the name, connecting, TLS, the headers), which urllib gives no handle
+to stop, so a call can outlast the refresh lease; what it writes then is fenced instead: the token
+service keeps its new refresh token only while the side still holds the one it was claimed with
+(`tokens._write_answer`; A3, C2).
 What came back is `Issued` (a token, its lifetime, a new refresh token if one came), `Refused`
 (with a code from `FAILURES`: a recognised OAuth2 code, or one of the hub's own) or `Passing` (a
 failure that may change on its own, with the wait the system asked for). Nothing else of the
@@ -42,7 +46,7 @@ type RefusalCode = KnownCode | Literal["refused", "short_lived", "address"]
 type Failure = RefusalCode | Literal["rejected", "not_set", "other_address"]
 
 TIMEOUT_S = 10.0  # each step of the call: connecting, sending, each read
-DEADLINE_S = 20.0  # the whole call, under the 30 s refresh lease (A3)
+DEADLINE_S = 20.0  # reading the answer's body, from the call's start, under the 30 s refresh lease (A3)
 LARGEST_ANSWER = 64 * 1024  # bytes read of a token address's answer (A13)
 SHORTEST_LIFETIME_S = 300  # a token lasting this long or less is refused (B9)
 LONGEST_LIFETIME_S = 365 * 24 * 3600  # a longer lifetime is kept as a year, so a token's expiry stays a date
