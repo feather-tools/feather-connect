@@ -7,14 +7,17 @@ the worker, with no right to read others' files, can still start a host in it. `
 short process as a pool user: with no other group, its files private by default, its home and
 temporary folder its own, and nothing of the server's in its environment. `clean` runs the
 cleaning (`fcon_server.hosting.cleaning`) that way: the user's leftover processes killed, its
-folder emptied.
+folder emptied. `HostUsers` gives each host a free user for its life, cleaned first, and takes
+it back cleaned; a user that can't be cleaned is never given out again.
 """
 
+import logging
 import os
 import stat
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+import threading
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -23,6 +26,7 @@ from fcon_server.hosting.cleaning import FOLDER_MODE, POOL_PREFIX, TEMPORARY
 if sys.platform != "win32":  # pragma: no branch  # POSIX's user database: the pool is Linux's
     import pwd
 
+_log = logging.getLogger("fcon.hosting")
 HOSTS_FOLDER = Path("/var/lib/fcon/hosts")  # root's, 0755: one folder per pool user in it (the image)
 ROOT = 0  # who must own the hosts' base folder: the worker's own user, root
 PRIVATE_FILES = 0o077  # the umask of a pool user's processes: what they make is theirs alone
@@ -164,3 +168,68 @@ def clean(user: PoolUser) -> str | None:
     if ran.exit != 0:
         return last_line(ran.err).removeprefix("cleaning: ") or f"it ended with {ran.exit}"
     return None
+
+
+class NoFreeUserError(Exception):
+    """Every pool user is taken by a running host, and no idle host could be stopped to free one."""
+
+    def __init__(self) -> None:
+        super().__init__("every host user is taken")
+
+
+class HostUsers:
+    """The pool's users a worker gives its hosts, one each for the host's life (host-isolation, decision 4).
+
+    A user is cleaned (`clean`) before it is given to a host, and again once its host has ended; a
+    user that can't be cleaned is logged and never given out again. With every user taken, `take`
+    asks `make_room` (the worker's pool of hosts stops an idle host, which gives its user back)
+    once. The worker's threads share it.
+    """
+
+    def __init__(self, users: Sequence[PoolUser], clean: Callable[[PoolUser], str | None] = clean) -> None:
+        self._free = list(users)
+        self._clean = clean
+        self._lock = threading.Lock()
+        self.make_room: Callable[[], bool] = lambda: False
+
+    def _cleaned(self, user: PoolUser) -> bool:
+        """Whether `user` was cleaned; when not, logs that it is not given out again."""
+        why = self._clean(user)
+        if why is not None:
+            _log.error("pool user %s is not given to another host: it could not be cleaned: %s", user.name, why)
+        return why is None
+
+    def _next_clean(self) -> PoolUser | None:
+        """The next free user that is cleaned, taken; None when no free user is left."""
+        while True:
+            with self._lock:
+                if not self._free:
+                    return None
+                user = self._free.pop(0)
+            if self._cleaned(user):
+                return user
+
+    def take(self) -> PoolUser:
+        """A free pool user, cleaned, for a new host. Raises `NoFreeUserError` when none is free, even after `make_room`."""
+        user = self._next_clean()
+        if user is None and self.make_room():
+            user = self._next_clean()
+        if user is None:
+            raise NoFreeUserError
+        return user
+
+    def give_back(self, user: PoolUser) -> None:
+        """Takes `user` back once its host has ended: cleaned, it is free again; not cleaned, it is never given out."""
+        if self._cleaned(user):
+            with self._lock:
+                self._free.append(user)
+
+    def stop(self, user: PoolUser) -> None:
+        """Stops every process of `user`, its host's included, by its cleaning; logs when some were not stopped.
+
+        The worker has no right to kill another user's process (design decision 5): a process run
+        as the user does it. The user is checked again when it is given back.
+        """
+        why = self._clean(user)
+        if why is not None:
+            _log.error("the processes of pool user %s were not all stopped: %s", user.name, why)

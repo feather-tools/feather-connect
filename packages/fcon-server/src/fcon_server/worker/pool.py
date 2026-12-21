@@ -6,7 +6,8 @@ goes back to its version's idle hosts, unless it is spent (it crashed, was kille
 protocol): a spent host is never reused. A host never serves two tenants (#53's rule): hosts are
 kept by tenant and version, so a secret one tenant's task handed a host never reaches another's.
 The pool has at most `size` hosts, the worker's tasks at once: to start one when it is full, it
-stops an idle host of another tenant or version. Idle hosts stop with the worker.
+stops an idle host of another tenant or version. Idle hosts stop with the worker. On a production
+worker an idle host is also stopped to free its pool user (`stop_one_idle`; host-isolation).
 
 A switch's target is started ahead of its first task (package-switch, design decision 3):
 `start_idle` starts a host in a free slot, or one freed by stopping an idle host, and keeps it
@@ -119,6 +120,15 @@ class HostPool:
                 self._idle.setdefault((tenant_id, hosted), []).append(host)
                 return
         host.close()
+
+    def stop_one_idle(self) -> bool:
+        """Stops one idle host, of any tenant or version, so its pool user is free for another; False when none is idle."""
+        with self._lock:
+            host = next((idle.pop() for idle in self._idle.values() if idle), None)
+        if host is None:
+            return False
+        host.close()
+        return True
 
     def stop_all(self) -> None:
         """Stops every idle host, as the worker stops."""
