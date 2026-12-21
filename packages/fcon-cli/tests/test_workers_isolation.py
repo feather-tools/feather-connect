@@ -34,6 +34,15 @@ def test_the_json_list_says_how_each_worker_runs_its_hosts() -> None:
 
 
 def test_a_worker_of_an_earlier_release_says_nothing_of_it() -> None:
-    [worker] = listing_json(_listing(None))["workers"]  # pyright: ignore[reportGeneralTypeIssues]
+    workers = listing_json(_listing(None))["workers"]
 
-    assert worker["isolation"] is None
+    assert workers == [
+        {
+            "id": str(UUID(int=1)),
+            "code_version": "0.0.0",
+            "hosts": [],
+            "last_heard_from": "2026-12-21T00:00:00+00:00",
+            "gone": False,
+            "isolation": None,
+        }
+    ]
