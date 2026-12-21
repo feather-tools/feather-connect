@@ -475,6 +475,14 @@ class Workers:
         result = self.catalog.record(self._definitions(package, version))
         return None if result.ended_well() else "%s %s was not recorded: %r" % (package, version, result)
 
+    def record_folder(self, folder, package, version):
+        """A package version written elsewhere (pages/budget_project.py), taken as this scenario's and recorded in the
+        catalog from its code's definitions: None, or why it was not recorded."""
+        self.folders[(package, version)] = folder
+        self.latest[package] = version
+        result = self.catalog.record(self._definitions(package, version))
+        return None if result.ended_well() else "%s %s was not recorded: %r" % (package, version, result)
+
     def ensure_in_catalog(self, package, version):
         """The package version in the catalog, unless the scenario has written it already; None, or why not."""
         return None if (package, version) in self.folders else self.in_catalog(package, version)

@@ -40,7 +40,9 @@ SETTING_NAMES = {"look-back": "look-back", "batch size": "batch-size", "number o
                  "schedule": "schedule", "switch": "on", "pause's end": "paused-until",
                  # events-and-readiness: a dataset's fetch tries, retry time, late data and readiness interval
                  "fetch tries": "fetch-tries", "retry time": "retry-for", "late data": "late-data",
-                 "readiness interval": "readiness-interval"}
+                 "readiness interval": "readiness-interval",
+                 # call-budgets: a flow's or a route's priority, high or normal
+                 "priority": "priority"}
 # Who a scenario says set a value, as the SET BY column says it.
 SET_BY = {"the operator": "operator", "the code": "code", "the product's default": "default"}
 OPERATOR = "operator"

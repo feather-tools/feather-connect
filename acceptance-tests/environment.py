@@ -7,6 +7,8 @@ import os
 from pages.accessibility import AccessibilityCheck
 from pages.another_site import AnotherSite
 from pages.audit_log import AuditLog
+from pages.budget_commands import BudgetCommands
+from pages.budget_project import BudgetProject
 from pages.catalog_commands import CatalogCommands
 from pages.choose_password_page import ChoosePasswordPage
 from pages.connection_commands import ConnectionCommands
@@ -76,6 +78,7 @@ SCREEN_FEATURES = (
     "Events and Readiness",
     "Connector Packages",
     "Postgres Connector",
+    "Call Budgets",
 )
 
 
@@ -175,6 +178,8 @@ def before_scenario(context, scenario):
     context.oauth2_project = OAuth2Project(context.world, context.catalog, context.workers, context.connections,
                                            context.simulator, context.connection_tokens, context.given_tokens,
                                            context.pos_program)  # fmt: skip
+    context.budget_project = BudgetProject(context.world, context.workers, context.catalog, context.server_commands)
+    context.budgets = BudgetCommands(context.world, context.server_commands, context.audit_log)
     if scenario.feature.name in SCREEN_FEATURES:
         context.world.screen.open()  # VIDEO=1 only: these scenarios open no web page
 
@@ -198,6 +203,9 @@ def after_scenario(context, scenario):
     workers = getattr(context, "workers", None)
     if workers is not None:
         workers.close()  # the scenario's workers, stopped, and its package folders
+    budget_project = getattr(context, "budget_project", None)
+    if budget_project is not None:
+        budget_project.close()  # the scenario's stub shop and its package's folder
     server_commands = getattr(context, "server_commands", None)
     if server_commands is not None:
         server_commands.close()  # the scenario's listener and scratch folder
