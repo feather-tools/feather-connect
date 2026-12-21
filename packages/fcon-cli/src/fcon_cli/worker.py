@@ -12,6 +12,7 @@ tenant, until `stop` is set.
 
 import signal
 import threading
+from dataclasses import replace
 from pathlib import Path
 from typing import TextIO
 
@@ -22,7 +23,8 @@ from fcon_cli.project.layout import load
 from fcon_cli.services import open_store
 from fcon_cli.settings import DatabaseSettings
 from fcon_sdk import CONTRACT
-from fcon_server.hosting.isolation import check_isolation
+from fcon_server.hosting import isolation
+from fcon_server.hosting.isolation import IsolationRefusedError, Step, check_isolation
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
 from fcon_server.store.transaction import Store
@@ -61,12 +63,32 @@ def checked_code(store: Store, context: Context, folder: Path) -> HostedCode:
     return HostedCode(hosted, folder / "src", project.module, contract if isinstance(contract, int) else CONTRACT)
 
 
+def _refusal(step: Step) -> ProblemError:
+    """The error helper's words for a worker that can't keep its hosts apart: the step, what to do, and the way to run unisolated."""
+    return ProblemError(problems.not_isolated(step.name, step.found, step.fix))
+
+
+def prepared(worker: WorkerSettings) -> WorkerSettings:
+    """`worker` with how its hosts start, decided as it starts (host-isolation); raises `ProblemError` when it refuses to."""
+    try:
+        hosts = isolation.prepare_hosts(
+            worker.host_users,
+            unisolated=worker.hosts_unisolated,
+            tasks_at_once=worker.tasks_at_once,
+            limits=worker.host_limits,
+        )
+    except IsolationRefusedError as refused:
+        raise _refusal(refused.step) from None
+    return replace(worker, hosts=hosts)
+
+
 def run(settings: DatabaseSettings, folders: list[Path], stop: threading.Event, worker: WorkerSettings) -> None:
     """Runs a worker hosting the package version in each of `folders`, as `worker` says, until `stop` is set.
 
-    Raises `ProblemError` for a folder whose code cannot be read or is not the recorded version, before anything
-    is written.
+    Raises `ProblemError` for a worker that can't keep its hosts apart, and for a folder whose code
+    cannot be read or is not the recorded version, before anything is written.
     """
+    worker = prepared(worker)
     store = open_store(settings)
     context = Context(tenant_id=request_tenant(), actor=ACTOR, request_id=f"worker-{new_id()}")
     code = tuple(checked_code(store, context, folder) for folder in folders)
@@ -81,7 +103,6 @@ def show_isolation(settings: WorkerSettings, out: TextIO) -> None:
     checked = check_isolation(settings.host_users, settings.tasks_at_once, settings.host_limits)
     for step in checked.steps:
         print(f"{'ok' if step.passed else 'no'}  {step.name}: {step.found}", file=out)
-    failed = checked.failed
-    if failed is not None:
-        raise ProblemError(problems.not_isolated(failed.name, failed.found, failed.fix))
+    if checked.failed is not None:
+        raise _refusal(checked.failed)
     print("Package hosts can run isolated on this machine.", file=out)

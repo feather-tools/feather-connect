@@ -8,18 +8,27 @@ is at most the pool's size; the hosts' folders are the worker's alone; and a tes
 as the pool's first user once that user is cleaned, says it runs as that user, in no other group,
 with no capability and "no new privileges" (`fcon_sdk.boundary.lockdown`). Each failed step says
 what was found and what to do.
+
+`prepare_hosts` is a worker's start (decisions 2 and 5): with no pool (FCON_HOST_USERS unset) its
+hosts run as itself, as on a developer's machine; with one, it refuses more tasks at once than
+pool users, then runs its hosts unisolated when told to (FCON_HOSTS_UNISOLATED), else runs the
+steps, refusing to start at the first that fails, and once all pass drops every right but
+`KEPT_RIGHTS` and runs each host as a pool user.
 """
 
 import json
+import logging
 import os
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from fcon_sdk.boundary.lockdown import CAP_CHOWN, CAP_SETGID, CAP_SETUID, HostLimits, held_capabilities
+from fcon_sdk.boundary.lockdown import CAP_CHOWN, CAP_SETGID, CAP_SETUID, HostLimits, held_capabilities, keep_only
+from fcon_server.hosting.process import HostSetup
 from fcon_server.hosting.users import (
     HOSTS_FOLDER,
+    HostUsers,
     PoolError,
     PoolUser,
     clean,
@@ -29,6 +38,7 @@ from fcon_server.hosting.users import (
     run_as,
 )
 
+_log = logging.getLogger("fcon.worker")
 KEPT_RIGHTS = frozenset({CAP_SETUID, CAP_SETGID, CAP_CHOWN})  # switch a host's user and group; hand it its folder
 _RIGHT_NAMES = {CAP_SETUID: "CAP_SETUID", CAP_SETGID: "CAP_SETGID", CAP_CHOWN: "CAP_CHOWN"}
 TEST_HOST_TIME_LIMIT_S = 60.0
@@ -122,17 +132,21 @@ def _pool_users(machine: _Machine) -> Step:
     return Step("pool users", True, f"{machine.users[0].name} to {machine.users[-1].name}")
 
 
-def _tasks_at_once(machine: _Machine) -> Step:
+def _tasks_step(tasks_at_once: int, size: int) -> Step:
     """At most one task at once per pool user: each running host has one of its own."""
-    size = len(machine.users)
-    if machine.tasks_at_once > size:
+    if tasks_at_once > size:
         return Step(
             "tasks at once",
             False,
-            f"FCON_WORKER_TASKS is {machine.tasks_at_once}, more than the pool's {size} users",
+            f"FCON_WORKER_TASKS is {tasks_at_once}, more than the pool's {size} users",
             f"Set FCON_WORKER_TASKS to {size} or fewer.",
         )
-    return Step("tasks at once", True, f"{machine.tasks_at_once}, at most {size}")
+    return Step("tasks at once", True, f"{tasks_at_once}, at most {size}")
+
+
+def _tasks_at_once(machine: _Machine) -> Step:
+    """The tasks at once against the pool's users found."""
+    return _tasks_step(machine.tasks_at_once, len(machine.users))
 
 
 def _folders(machine: _Machine) -> Step:
@@ -222,3 +236,37 @@ def check_isolation(
         if not steps[-1].passed:
             break
     return Checked(tuple(steps), machine.users)
+
+
+class IsolationRefusedError(Exception):
+    """A production worker can't keep its hosts apart, and was not told to run them unisolated: it does not start."""
+
+    def __init__(self, step: Step) -> None:
+        super().__init__(f"{step.name}: {step.found}")
+        self.step = step
+
+
+def prepare_hosts(pool_size: int | None, *, unisolated: bool, tasks_at_once: int, limits: HostLimits) -> HostSetup:
+    """How this worker runs its hosts, decided once as it starts; raises `IsolationRefusedError` naming the step that failed.
+
+    `pool_size` is FCON_HOST_USERS, `unisolated` FCON_HOSTS_UNISOLATED, `tasks_at_once`
+    FCON_WORKER_TASKS, `limits` each host's. Running isolated, the worker first drops every right
+    but `KEPT_RIGHTS`.
+    """
+    if pool_size is None:
+        _log.info("package hosts run as this worker's user: no pool of host users (a developer's machine)")
+        return HostSetup("development", None, limits)
+    too_many = _tasks_step(tasks_at_once, pool_size)
+    if not too_many.passed:
+        raise IsolationRefusedError(too_many)
+    if unisolated:
+        _log.warning(
+            "package hosts run unisolated (FCON_HOSTS_UNISOLATED): package code can read the worker's database password"
+        )
+        return HostSetup("unisolated", None, limits)
+    checked = check_isolation(pool_size, tasks_at_once, limits)
+    if checked.failed is not None:
+        raise IsolationRefusedError(checked.failed)
+    keep_only(KEPT_RIGHTS)
+    _log.info("package hosts run isolated, each as one of %s to %s", checked.users[0].name, checked.users[-1].name)
+    return HostSetup("isolated", HostUsers(checked.users), limits)

@@ -23,6 +23,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
+from functools import partial
 from importlib.metadata import version
 from pathlib import Path
 from uuid import UUID
@@ -31,6 +32,7 @@ from fcon_sdk.boundary.lockdown import HostLimits
 from fcon_server.connections.sealing import EncryptionKey
 from fcon_server.engine.claims import ClaimedTask, claim
 from fcon_server.engine.settings import Settings, default_settings
+from fcon_server.hosting.process import AS_THE_WORKER, HostSetup
 from fcon_server.store.context import Context, bind
 from fcon_server.store.errors import StoreError
 from fcon_server.store.transaction import Store
@@ -41,6 +43,7 @@ from fcon_server.worker.event_seals import run_event_seal
 from fcon_server.worker.heartbeats import Hosted, beat, start_worker, stop_worker
 from fcon_server.worker.hosts import Host, HostedCode, stopped_past
 from fcon_server.worker.installs import Installer, claim_install, run_install
+from fcon_server.worker.load_check import load_check
 from fcon_server.worker.plans import run_plan
 from fcon_server.worker.pool import HostPool
 from fcon_server.worker.reads import RunningTask, package_of, run_read
@@ -74,7 +77,9 @@ class WorkerSettings:
     hold; without it they are left out (connection-secrets decision 7). `cache` (FCON_WORKER_CACHE)
     holds the environments of the versions it installs (package-install, decision 8).
     `host_users` (FCON_HOST_USERS, set by the image) is the size of the pool of host users, None on
-    a developer's machine; `host_limits` what each host may use (host-isolation, decisions 2 and 6).
+    a developer's machine; `hosts_unisolated` (FCON_HOSTS_UNISOLATED) runs a production worker's
+    hosts as itself on purpose; `host_limits` what each host may use; `hosts` how its hosts start,
+    decided as it starts (`fcon_server.hosting.isolation.prepare_hosts`; host-isolation, decisions 2 and 6).
     """
 
     tasks_at_once: int = TASKS_AT_ONCE
@@ -88,7 +93,9 @@ class WorkerSettings:
     cache: Path = field(default_factory=default_cache)
     refresh_every_s: float = REFRESH_EVERY_S
     host_users: int | None = None
+    hosts_unisolated: bool = False
     host_limits: HostLimits = HOST_LIMITS
+    hosts: HostSetup = AS_THE_WORKER
 
 
 def _beat_until(  # noqa: PLR0913  # the worker, when to stop, how often, and what it hosts now
@@ -241,14 +248,14 @@ def _next_work(store: Store, context: Context, hosts: HostPool, settings: Worker
     if install is not None:
         return threading.Thread(
             target=run_install,
-            args=(store, context, install, Installer(settings.cache)),
+            args=(store, context, install, installer_of(settings)),
             name=f"fcon-install-{install.id}",
         )
     test = claim_test(store, context, tuple(code_of))
     if test is not None:
         return threading.Thread(
             target=run_test_request,
-            args=(store, context, test, code_of[test.hosted], settings.encryption_key),
+            args=(store, context, test, code_of[test.hosted], settings.encryption_key, settings.hosts),
             name=f"fcon-test-{test.id}",
         )
     claimed = _claimed(store, context, code_of, settings.engine)
@@ -275,6 +282,19 @@ def _clean_cache(store: Store, context: Context, cache: Path) -> None:
         log.warning("the environments' cache was not cleaned, tried again in an hour: %s", err)
 
 
+def host_pool(folders: Mapping[Hosted, HostedCode], settings: WorkerSettings) -> HostPool:
+    """The worker's pool of hosts, started as its setup says; with a pool of users, an idle host is stopped to free one."""
+    hosts = HostPool(folders, settings.tasks_at_once, settings.hosts)
+    if settings.hosts.users is not None:
+        settings.hosts.users.make_room = hosts.stop_one_idle
+    return hosts
+
+
+def installer_of(settings: WorkerSettings) -> Installer:
+    """How the worker installs: in its cache, its load checks run as its hosts do."""
+    return Installer(settings.cache, load=partial(load_check, setup=settings.hosts))
+
+
 def run_worker(
     store: Store,
     context: Context,
@@ -288,7 +308,7 @@ def run_worker(
     """
     worker_id = start_worker(store, context, CODE_VERSION, tuple(each.hosted for each in code))
     folders = {each.hosted: each for each in code}
-    hosts = HostPool(folders, settings.tasks_at_once)
+    hosts = host_pool(folders, settings)
     beating = threading.Event()  # set once the running tasks have ended: a stopping worker beats until then
     heartbeat = threading.Thread(
         target=_beat_until,
@@ -297,7 +317,7 @@ def run_worker(
         daemon=True,
     )
     heartbeat.start()
-    installer = Installer(settings.cache)
+    installer = installer_of(settings)
     hosting = RegistryHosting(
         registry_source(store, context, installer), context.tenant_id, hosts, folders, load=installer.load
     )

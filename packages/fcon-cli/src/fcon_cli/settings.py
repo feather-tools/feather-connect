@@ -15,11 +15,12 @@ from psycopg import conninfo
 
 from fcon_cli import problems
 from fcon_cli.problems import ProblemError
+from fcon_sdk.boundary.lockdown import HostLimits
 from fcon_server.connections.sealing import EncryptionKey, NotAFernetKeyError
 from fcon_server.proxies import NotAProxyError, TrustedProxies, trusted_proxies
 from fcon_server.users.rules import normal_name, user_name_problem
 from fcon_server.worker.environment_cache import default_cache
-from fcon_server.worker.supervisor import READ_TIME_LIMIT_S, TASKS_AT_ONCE, WorkerSettings
+from fcon_server.worker.supervisor import HOST_LIMITS, READ_TIME_LIMIT_S, TASKS_AT_ONCE, WorkerSettings
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8080
@@ -298,12 +299,39 @@ def _host_users(variables: Mapping[str, str]) -> int | None:
     return int(text)
 
 
+def _hosts_unisolated(variables: Mapping[str, str]) -> bool:
+    """FCON_HOSTS_UNISOLATED: on runs a production worker's hosts as itself, on purpose; off or unset, isolated or refused."""
+    text = variables.get("FCON_HOSTS_UNISOLATED", "") or "off"
+    if text not in PROTECTED:  # the same two words
+        raise SettingsError(problems.hosts_unisolated_unknown(text))
+    return PROTECTED[text]
+
+
+def _host_limit(variables: Mapping[str, str], name: str, default: int) -> int:
+    """A host's limit `name`, a whole number from 1 up, or `default` when unset."""
+    text = variables.get(name, "")
+    if not text:
+        return default
+    if not text.isdigit() or int(text) < 1:
+        raise SettingsError(problems.host_limit_not_a_number(name, text, default))
+    return int(text)
+
+
+def _host_limits(variables: Mapping[str, str]) -> HostLimits:
+    """FCON_HOST_MEMORY_MB, FCON_HOST_PROCESSES and FCON_HOST_OPEN_FILES, each defaulting to HOST_LIMITS'."""
+    return HostLimits(
+        memory_mb=_host_limit(variables, "FCON_HOST_MEMORY_MB", HOST_LIMITS.memory_mb or 0),
+        processes=_host_limit(variables, "FCON_HOST_PROCESSES", HOST_LIMITS.processes or 0),
+        open_files=_host_limit(variables, "FCON_HOST_OPEN_FILES", HOST_LIMITS.open_files or 0),
+    )
+
+
 def load_worker_settings(environ: Mapping[str, str], directory: Path) -> WorkerSettings:
     """How `fcon worker` runs: `environ` over the .env file in `directory`, with its key for secrets, if any.
 
     Its cache of environments is FCON_WORKER_CACHE, else the user's own (package-install, decision 8).
-    Raises SettingsError for FCON_WORKER_TASKS, FCON_WORKER_READ_TIME_LIMIT or FCON_HOST_USERS that
-    is not a whole number from 1 up, and for an FCON_ENCRYPTION_KEY or FCON_ENCRYPTION_KEY_PREVIOUS that is not a Fernet key.
+    Raises SettingsError for FCON_WORKER_TASKS, FCON_WORKER_READ_TIME_LIMIT, FCON_HOST_USERS or a
+    host's limit that is not a whole number from 1 up, FCON_HOSTS_UNISOLATED neither on nor off, and for an FCON_ENCRYPTION_KEY or FCON_ENCRYPTION_KEY_PREVIOUS that is not a Fernet key.
     """
     variables = {**read_env_file(directory / ENV_FILE), **environ}
     cache = variables.get("FCON_WORKER_CACHE", "")
@@ -313,4 +341,6 @@ def load_worker_settings(environ: Mapping[str, str], directory: Path) -> WorkerS
         encryption_key=_encryption_key(variables),
         cache=Path(cache) if cache else default_cache(),
         host_users=_host_users(variables),
+        hosts_unisolated=_hosts_unisolated(variables),
+        host_limits=_host_limits(variables),
     )

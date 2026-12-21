@@ -113,6 +113,24 @@ def host_users_not_a_number(text: str) -> Problem:
     )
 
 
+def hosts_unisolated_unknown(text: str) -> Problem:
+    """The problem when FCON_HOSTS_UNISOLATED is neither on nor off."""
+    return Problem(
+        Level.ERROR,
+        f"FCON_HOSTS_UNISOLATED is neither on nor off: {text}.",
+        ("Use on to run package hosts as the worker's own user, on purpose, or leave it unset.",),
+    )
+
+
+def host_limit_not_a_number(name: str, text: str, default: int) -> Problem:
+    """The problem when a host's limit (FCON_HOST_MEMORY_MB, FCON_HOST_PROCESSES, FCON_HOST_OPEN_FILES) is not a whole number from 1 up."""
+    return Problem(
+        Level.ERROR,
+        f"{name} is not a number: {text}.",
+        (f"Use a whole number from 1 up, or leave it unset for {default}.",),
+    )
+
+
 def not_isolated(step: str, found: str, fix: str) -> Problem:
     """The problem when a worker can't keep its package hosts apart on this machine: the step that failed, and what to do."""
     return Problem(
