@@ -242,8 +242,12 @@ def test_a_worker_running_its_hosts_isolated_brings_no_warning(client: TestClien
 
 def test_a_viewer_is_not_warned(site: Site) -> None:
     add_user(site.store, Caller(site.context, Role.ADMINISTRATOR), NewUser("vic", PASSWORD, Role.VIEWER))
+    _force(site.url, "UPDATE fcon.user SET must_choose_password = false")  # signs in straight to the pages
     start_worker(site.store, site.context, "0.0.0", (), "unisolated")
     app = create_app(site.url, keys=KEYS, environment="staging", secure_cookies=False, pool_size=1)
 
     with TestClient(app) as app_client:
-        assert words(page(_signed_in(app_client, "vic"), "/"), "main .unisolated") == []
+        shown = page(_signed_in(app_client, "vic"), "/")
+
+    assert words(shown, ".who") == ["vic · viewer"]
+    assert words(shown, "main .unisolated") == []
