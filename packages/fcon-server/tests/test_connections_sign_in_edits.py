@@ -9,6 +9,8 @@ token or base address clears the side's client secret and refresh token; and a s
 keeps the fingerprint of the addresses it was saved under, which the token service checks.
 """
 
+import threading
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -303,6 +305,49 @@ def test_a_new_refresh_token_is_kept_as_its_keyed_hash(store: Store, pos: Contex
 def test_the_same_refresh_token_on_the_write_side_is_refused(store: Store, pos: Context):
     with pytest.raises(RefreshTokenInUseError, match=r"already used by the read side of shop-pos"):
         set_secret_value(store, pos, "write.refresh-token", REFRESH_TOKEN)
+
+
+def test_the_same_refresh_token_set_on_both_sides_at_once_is_refused_on_the_second(
+    store: Store, pos: Context, database_url: str
+):
+    """The write side's edit is held open past the read side's check, as two operators pasting at once would."""
+    pasted = "p4st3d-tw1c3"
+    with psycopg.connect(database_url) as first:
+        first.execute(  # the write side's edit, not yet committed: the read side's check cannot see it
+            "INSERT INTO fcon.connection_token (tenant_id, id, connection, side, refresh_hash, refresh_hash_key_id,"
+            " created_at, created_by, updated_at, updated_by, row_version)"
+            " VALUES (%(t)s, gen_random_uuid(), %(c)s, 'write', %(h)s, %(k)s, now(), 'test', now(), 'test', 1)",
+            {"t": pos.tenant_id, "c": POS, "h": KEY.keyed_hash(pasted, REFRESH_HASH), "k": KEY.key_id},
+        )
+        second: list[BaseException] = []
+
+        def paste_on_the_read_side() -> None:
+            try:
+                set_secret_value(store, pos, "read.refresh-token", pasted)
+            except Exception as refused:  # noqa: BLE001  # kept for the test to look at
+                second.append(refused)
+
+        pasting = threading.Thread(target=paste_on_the_read_side)
+        pasting.start()
+        waits_for_the_first(database_url)
+        first.commit()
+        pasting.join(timeout=10)
+
+    assert [type(each) for each in second] == [RefreshTokenInUseError]
+
+
+def waits_for_the_first(database_url: str) -> None:
+    """Returns once a statement on the test database waits for a lock: the second paste, on the first's row."""
+    deadline = time.monotonic() + 10
+    with psycopg.connect(database_url, autocommit=True) as watching:
+        while time.monotonic() < deadline:
+            row = watching.execute(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+            ).fetchone()
+            if row is not None and row[0] > 0:
+                return
+            watching.execute("SELECT pg_sleep(0.02)")
+    raise AssertionError("the second paste never waited for the first")
 
 
 def test_a_refused_refresh_token_is_not_kept(store: Store, pos: Context, database: Database):

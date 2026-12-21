@@ -90,13 +90,14 @@ class ChangedSinceReadError(ConnectionRefusedError):
 
 
 class RefreshTokenInUseError(ConnectionRefusedError):
-    """The refresh token is the one another side already signs in with (oauth2-tokens, B3): its value is never named."""
+    """The refresh token is the one another side already signs in with (oauth2-tokens, B3): its value is never named.
 
-    def __init__(self, side: str, connection: str) -> None:
-        super().__init__(
-            f"that refresh token is already used by the {side} side of {connection}: "
-            "give each side a refresh token of its own"
-        )
+    The side is named when known; one whose edit committed in the same moment is "another side".
+    """
+
+    def __init__(self, side: str | None = None, connection: str | None = None) -> None:
+        used_by = "another side" if side is None or connection is None else f"the {side} side of {connection}"
+        super().__init__(f"that refresh token is already used by {used_by}: give each side a refresh token of its own")
 
 
 class NotUsedByPackageError(ConnectionRefusedError):

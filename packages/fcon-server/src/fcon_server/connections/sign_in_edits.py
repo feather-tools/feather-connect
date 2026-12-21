@@ -27,6 +27,7 @@ from fcon_server.connections.refusals import RefreshTokenInUseError
 from fcon_server.connections.sealing import EncryptionKey
 from fcon_server.connections.sign_in_values import SideSignIn, addresses_now, side_sign_in, stored_names
 from fcon_server.connections.tokens import REFRESH_HASH
+from fcon_server.store.errors import AlreadyExistsError
 from fcon_server.store.tables import CONNECTION_SECRET, CONNECTION_TOKEN
 from fcon_server.store.transaction import Transaction
 
@@ -179,7 +180,8 @@ def secret_edited(tx: Transaction, held: HeldSide, value: str, key: EncryptionKe
     """Starts the side afresh as one of its sign-in secrets is set to `value`, before the secret is written.
 
     A new refresh token clears the one the system gave and is kept as its keyed hash under `key`;
-    raises `RefreshTokenInUseError` when another side holds it already (B3, C3).
+    raises `RefreshTokenInUseError` when another side holds it already, or took it in the same
+    moment, which the hash's unique index finds once that side's edit commits (B3, C3).
     """
     if held.edited.part != "refresh_token":
         _afresh(tx, held, {})
@@ -188,4 +190,7 @@ def secret_edited(tx: Transaction, held: HeldSide, value: str, key: EncryptionKe
     holder = tx.fetch_one(_Holder, _HOLDER, {"hash": hashed, "id": held.id})
     if holder is not None:
         raise RefreshTokenInUseError(holder.side, holder.connection)
-    _afresh(tx, held, {**_NO_REFRESH, "refresh_hash": hashed, "refresh_hash_key_id": key.key_id})
+    try:
+        _afresh(tx, held, {**_NO_REFRESH, "refresh_hash": hashed, "refresh_hash_key_id": key.key_id})
+    except AlreadyExistsError:
+        raise RefreshTokenInUseError from None
