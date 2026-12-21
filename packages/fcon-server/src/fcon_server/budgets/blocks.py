@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from fcon_server.budgets.rules import (
+    LENGTHS,
     SECONDS,
     Length,
     Limits,
@@ -256,12 +257,22 @@ def take(  # noqa: PLR0913  # the store, whose budget, its priority, and the two
         return Granted(_count(tx, budget, windows, calls=calls, priority=priority))
 
 
+def _has_room(tx: Transaction, budget: str) -> bool:
+    """Whether every limited window of the budget has room for one more call at normal priority, by the rows held."""
+    limits = read_limits(tx, budget)
+    windows = tx.fetch_all(_Window, _WINDOWS, {"budget": budget, "lengths": list(LENGTHS), "epoch": EPOCH})
+    used: dict[Length, int] = {window.length: window.used_now for window in windows}
+    return not full_windows(limits, "normal", used, calls=1)
+
+
 def give_back(store: Store, tenant_id: str, block: Block, unused: int) -> None:
     """Gives the `unused` calls of `block` back, in one short transaction, to each window still the one it was counted in.
 
-    The budget's waiters are woken in the same transaction, since there may be room for them now.
-    `unused` is kept between none and the block's calls: a host that reported more calls than it
-    was granted gives nothing back, and never more than the block held.
+    The budget's waiters are woken in the same transaction when every limited window then has room
+    for a call at normal priority; calls given back into the reserve alone wake nobody, and its
+    high-priority waiters wake when their window ends. `unused` is kept between none and the
+    block's calls: a host that reported more calls than it was granted gives nothing back, and
+    never more than the block held.
     """
     unused = max(0, min(unused, block.calls))
     if unused == 0:
@@ -275,7 +286,8 @@ def give_back(store: Store, tenant_id: str, block: Block, unused: int) -> None:
             params
             | {"unused": unused, "starts": [start for _, start in block.windows], "now": tx.now(), "by": BUDGETS},
         )
-        wake(tx, block.budget)
+        if _has_room(tx, block.budget):
+            wake(tx, block.budget)
 
 
 def estimate_fits(store: Store, tenant_id: str, budget: str, priority: Priority, estimate: int) -> NeverFits | None:
