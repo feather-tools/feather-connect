@@ -166,6 +166,49 @@ def test_a_park_looks_for_room_for_its_block_at_its_priority(
     assert read(store, tenant, claimed.id).state == state
 
 
+def claimed_read(store: Store, tenant: Context, flow_id: UUID) -> ClaimedTask:
+    """Adds a run of the flow with a read task, and claims the read."""
+    with store.transaction(tenant) as tx:
+        run_id = add_run(tx, NewRun(flow_id, "hand", start_key=f"read-{new_id()}"))
+        assert run_id is not None
+        add_task(tx, NewTask(kind="read", flow_id=flow_id, package_version="1.0.0", run_id=run_id))
+    with store.transaction(tenant) as tx:
+        claimed = claim(tx, SETTINGS)
+    assert claimed is not None
+    return claimed
+
+
+def ask_to_cancel(store: Store, tenant: Context, task_id: UUID) -> None:
+    """An operator asks the claimed task to cancel: its worker sees the flag."""
+    with store.transaction(tenant) as tx:
+        cancel_task(tx, task_id, read(store, tenant, task_id).row_version)
+
+
+def test_a_read_asked_to_cancel_ends_cancelled_instead_of_waiting(store: Store, tenant: Context, flow_id: UUID):
+    filled(store, tenant)
+    claimed = claimed_read(store, tenant, flow_id)
+    ask_to_cancel(store, tenant, claimed.id)
+
+    with store.transaction(tenant) as tx:
+        ended = park(tx, claimed, "shop-api", LATER)
+
+    row = read(store, tenant, claimed.id)
+    assert (ended, row.state, row.waits_for_budget) == ("cancelled", "cancelled", None)
+
+
+def test_a_deliver_task_asked_to_cancel_still_waits_as_its_worker_never_reads_the_flag(
+    store: Store, tenant: Context, flow_id: UUID
+):
+    filled(store, tenant)
+    claimed = claimed_task(store, tenant, flow_id)
+    ask_to_cancel(store, tenant, claimed.id)
+
+    with store.transaction(tenant) as tx:
+        ended = park(tx, claimed, "shop-api", LATER)
+
+    assert (ended, read(store, tenant, claimed.id).state) == ("waiting", "waiting")
+
+
 # -- waking ---------------------------------------------------------------------
 
 

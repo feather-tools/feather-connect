@@ -13,11 +13,12 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import cast
+from typing import Any, cast
 from uuid import UUID
 
 import pytest
 
+from fcon_server import budgets
 from fcon_server.api.environment import Environment
 from fcon_server.budgets import NewLimits, set_limits
 from fcon_server.data.blocks import decode_records
@@ -31,7 +32,7 @@ from fcon_server.engine.runs import NewRun, add_run, start_run
 from fcon_server.engine.settings import default_settings
 from fcon_server.engine.tasks import NewTask, add_task
 from fcon_server.store.context import Context
-from fcon_server.store.transaction import Store
+from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Caller, Role
 from fcon_server.worker.deliveries import run_deliver
 from fcon_server.worker.hosts import Host, HostedCode, start_host
@@ -417,6 +418,26 @@ class TestABudgetedRead:
 
         assert shop.task(claimed.id).state == "claimed"
         assert shop.open_versions(claimed.id) == [({"page": 2}, True)]
+
+    def test_asked_to_cancel_after_its_last_block_it_ends_cancelled_its_read_cleaned_up(
+        self, shop: Shop, monkeypatch: pytest.MonkeyPatch
+    ):
+        parking = budgets.park
+
+        def asked_to_cancel_first(tx: Transaction, claimed: ClaimedTask, *args: Any, **kwargs: Any) -> str:
+            tx.execute(
+                "UPDATE fcon.task SET is_cancel_requested = true WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+                {"id": claimed.id},
+            )
+            return parking(tx, claimed, *args, **kwargs)
+
+        shop.limits(per_day=4)
+        claimed = shop.claimed_read()
+        monkeypatch.setattr("fcon_server.budgets.park", asked_to_cancel_first)
+
+        shop.read(claimed)
+
+        assert (shop.task(claimed.id).state, shop.open_versions(claimed.id)) == ("cancelled", [])
 
     def test_a_read_whose_dataset_names_no_budget_is_held_back_by_none(self, shop: Shop):
         shop.limits(per_day=1)
