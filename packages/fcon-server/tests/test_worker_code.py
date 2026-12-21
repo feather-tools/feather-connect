@@ -129,3 +129,13 @@ def test_code_whose_check_crashes_is_refused(tmp_path: Path, monkeypatch: pytest
 
     with pytest.raises(CodeNotReadError, match="killed by a signal"):
         code_checksum(source, module, package="orders", version="1.0")
+
+
+def test_a_relative_folder_is_read_from_where_the_worker_started(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """`fcon worker --package ./shop-flows`: the load check runs in a folder of its own, so the path is made absolute."""
+    _, module = write_package(tmp_path)
+    monkeypatch.chdir(tmp_path)
+
+    found = code_checksum(Path("src"), module, package="orders", version="1.0")
+
+    assert found == checksum_in_this_process(tmp_path / "src", module)

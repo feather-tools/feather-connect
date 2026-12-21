@@ -40,8 +40,10 @@ def code_checksum(source: Path, module: str, *, package: str, version: str, setu
     The code runs as `setup` says the worker's hosts run. Raises `CodeNotReadError` when the code
     cannot be imported, its check crashes, or its declarations are wrong.
     """
-    try:
-        output = load_check(source, module, package, version, time_limit_s=READ_DEFINITIONS_WITHIN_S, setup=setup)
+    try:  # absolute: the check runs in a folder of its own, not where the worker started
+        output = load_check(
+            source.resolve(), module, package, version, time_limit_s=READ_DEFINITIONS_WITHIN_S, setup=setup
+        )
     except InstallRefusedError as refused:
         raise CodeNotReadError(refused.problem) from None
     if isinstance(output, Crashed):
