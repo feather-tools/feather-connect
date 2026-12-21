@@ -29,7 +29,7 @@
 ## 4. Completion
 
 - [ ] 4.1 The end-of-change checks (outside-in-tdd § Reconcile): ruff, pyright strict, vulture, deptry per package, pytest with 100% coverage, the dependency audit
-- [ ] 4.2 Docs: `docs/deploy.md`, `docs/runbook.md` (a worker refusing to start for isolation; running unisolated), `docs/architecture.md`, `docs/requirements.md` § 7 (R2.17, Q-10)
+- [x] 4.2 Docs: `docs/deploy.md`, `docs/runbook.md` (a worker refusing to start for isolation; running unisolated), `docs/architecture.md`, `docs/requirements.md` § 7 (R2.17, Q-10)
 - [ ] 4.3 The code review (AGENTS.md § Review guidelines), its findings triaged; an adversarial review proposed to the owner (security)
 - [ ] 4.4 Run the full suite: every scenario passes, zero pending or undefined steps
 - [ ] 4.5 Archive the change as the branch's last commit, after the owner has watched the review videos
