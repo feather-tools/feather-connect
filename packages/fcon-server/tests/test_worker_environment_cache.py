@@ -59,7 +59,7 @@ def test_an_environment_leaves_its_place_before_its_removal_starts(tmp_path: Pat
     cached(tmp_path, C, 1)  # installed nowhere: removed
     seen: list[tuple[str, bool]] = []
 
-    def half_removed(path: Path, *, ignore_errors: bool = False) -> None:
+    def half_removed(path: Path, **_options: object) -> None:
         seen.append((path.name, (tmp_path / C).exists()))  # and stops half way: a crash, a full disk
 
     monkeypatch.setattr(shutil, "rmtree", half_removed)
