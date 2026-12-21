@@ -335,6 +335,37 @@ def test_a_webhook_secret_another_packages_dataset_in_the_code_has_is_refused(
     assert kept_versions(database_url, tenant) == ["1.0"]
 
 
+def signing_in_wrongly(package: str, version: str) -> bytes:
+    """A load check's answer: one dataset of `package` whose connector's sign-in is spelled wrong."""
+    dataset: dict[str, Any] = {
+        "name": f"{package}.invoices",
+        "key": ["id"],
+        "source": {
+            "class": "pos.Invoices",
+            "described": {},
+            "settings_schema": None,
+            "connection": "shop-pos",
+            "sign_in": {"grant": "refresh_token"},
+        },
+    }
+    return json.dumps({"package": package, "version": version, "flows": [], "datasets": [dataset]}).encode()
+
+
+def test_a_sign_in_the_catalog_refuses_refuses_the_version_rather_than_leaving_it_installing(
+    store: Store, tenant: Context, database_url: str
+):
+    version_id = a_version(store, tenant)
+    install(store, operator(tenant), InstallAsked("shop-flows", "1.3"))
+
+    assert finish_install(
+        store, tenant, answered(store, tenant, version_id, answer=signing_in_wrongly("shop-flows", "1.3"))
+    )
+
+    state, installed_at, because = version_state(database_url, version_id)
+    assert (state, installed_at) == ("refused", False)
+    assert str(because).startswith("load: the catalog can't record it: shop-flows.invoices:")
+
+
 # Waiting for it.
 
 
