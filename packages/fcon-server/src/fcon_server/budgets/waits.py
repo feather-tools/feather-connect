@@ -9,8 +9,9 @@ queued task. The engine's own moves: no audit record (ADR 0030).
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 
+from fcon_server.budgets.rules import Length
 from fcon_server.engine.claims import ClaimedTask
 from fcon_server.engine.waits import wait_for_budget, wake_budget_waiters
 from fcon_server.store.context import Context
@@ -31,19 +32,21 @@ class _DueBudget:
     budget: str
 
 
-def park(tx: Transaction, claimed: ClaimedTask, budget: str, until: datetime) -> None:
-    """Parks the claimed task as waiting for `budget`, not before `until`, the end of its full window.
+def park(tx: Transaction, claimed: ClaimedTask, budget: str, until: datetime, *, window: Length | None = None) -> None:
+    """Parks the claimed task as waiting for `budget`, not before `until`, the end of its full `window`.
 
     Spends no try and keeps no claim. Raises `LeaseLostError` when the claim is no longer the task's.
     """
     wait_for_budget(tx, claimed, budget, until)
+    full = "" if window is None else f", its {window} window full"
     logger.info(
-        "tenant %s: %s task %s: waiting for budget %s until %s",
+        "tenant %s: %s task %s: waiting for budget %s%s, until %s",
         claimed.tenant_id,
         claimed.kind,
         claimed.id,
         budget,
-        until,
+        full,
+        f"{until.astimezone(UTC):%Y-%m-%d %H:%M:%S} UTC",
     )
 
 
