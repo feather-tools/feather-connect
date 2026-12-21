@@ -16,6 +16,7 @@ from fcon_cli.settings import (
     load_database_settings,
     load_encryption_key,
     load_settings,
+    load_sign_in_allow_http,
     load_worker_settings,
 )
 from fcon_server.connections.sealing import EncryptionKey, Place
@@ -427,3 +428,9 @@ def test_signing_in_over_http_set_to_other_than_true_or_false_is_a_settings_mist
         load_worker_settings({"FCON_SIGN_IN_ALLOW_HTTP": "yes"}, tmp_path)
 
     assert raised.value.problem == problems.sign_in_allow_http_unknown("yes")
+
+
+def test_a_connections_test_may_sign_in_at_plain_http_addresses_as_the_env_file_says(tmp_path: Path):
+    (tmp_path / ".env").write_text("FCON_SIGN_IN_ALLOW_HTTP=true\n", encoding="utf-8")
+
+    assert load_sign_in_allow_http({}, tmp_path) is True

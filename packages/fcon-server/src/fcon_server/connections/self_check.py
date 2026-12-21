@@ -1,7 +1,8 @@
 """A connector package's self-check, as the server keeps and shows it (connector-packages, design decision 5; R13.1).
 
 The host gives a line per side, stream and operation (`fcon_sdk.boundary.self_check`); the server
-adds a warning when both sides share their credentials (`shared_credentials`), keeps the lines
+adds a warning when both sides share their credentials (`shared_credentials`), or, for sides that
+sign in with OAuth2, their client id (`SAME_CLIENT_ID`; issue 88, A14), keeps the lines
 with the connection's test as JSON (`as_json`, `from_json`), and says each in words for the
 command line and the pages (`line_text`): "read side: ok, signed in", "operation stock: not tried,
 it can't be checked without writing", "warning: writes are not separated from reads: ...".
@@ -19,6 +20,13 @@ SHARED_CREDENTIALS = CheckLine(
     "shared-credentials",
     "warning",
     "writes are not separated from reads: both sides use the same credentials",
+)
+
+SAME_CLIENT_ID = CheckLine(
+    "warning",
+    "same-client-id",
+    "warning",
+    "writes are not separated from reads: both sides sign in with the same client id",
 )
 
 # What an OK line says it did, by its part.

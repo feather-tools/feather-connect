@@ -195,17 +195,21 @@ def set_secret_value(
     print(f"set the secret {change.name} of {change.connection}.", file=out)
 
 
-def test(settings: DatabaseSettings, name: str, folder: Path, key: EncryptionKey | None, out: TextIO) -> int:
+def test(  # noqa: PLR0913  # the database's settings, the connection, the folder, the key, the development setting, out
+    settings: DatabaseSettings, name: str, folder: Path, key: EncryptionKey | None, allow_http: bool, out: TextIO
+) -> int:
     """Test the connection `name` with the package's code in `folder`, say on `out` how it went; give the exit code.
 
-    0 when it worked, `TEST_FAILED_EXIT` when it failed. Raises ProblemError when the code is not
-    the recorded version, or no connector of the package that uses the connection has a test.
+    `allow_http` (FCON_SIGN_IN_ALLOW_HTTP) lets a side that signs in with OAuth2 sign in at a plain
+    http token address. 0 when it worked, `TEST_FAILED_EXIT` when it failed. Raises ProblemError
+    when the code is not the recorded version, or no connector of the package that uses the
+    connection has a test.
     """
     store = open_store(settings)
     caller = cli_caller()
     code = checked_code(store, caller.context, folder)
     with _refusals():
-        ending = run_connection_test(store, caller, name, code, key)
+        ending = run_connection_test(store, caller, name, code, key, allow_http=allow_http)
     print(f"ok: {name}" if ending.outcome == "ok" else f"failed: {name}: {ending.reason}", file=out)
     _print_lines(ending.lines, out)
     return 0 if ending.outcome == "ok" else TEST_FAILED_EXIT

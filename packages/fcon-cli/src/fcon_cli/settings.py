@@ -299,6 +299,15 @@ def sign_in_allow_http(variables: Mapping[str, str]) -> bool:
     return SIGN_IN_ALLOW_HTTP[text]
 
 
+def load_sign_in_allow_http(environ: Mapping[str, str], directory: Path) -> bool:
+    """Whether OAuth2 sign-ins may call a plain http token address (FCON_SIGN_IN_ALLOW_HTTP): `environ` over the .env file.
+
+    For `fcon connections test` and `fcon connectors check`, which sign in as a worker does. Raises
+    SettingsError for a value other than true or false.
+    """
+    return sign_in_allow_http({**read_env_file(directory / ENV_FILE), **environ})
+
+
 def load_worker_settings(environ: Mapping[str, str], directory: Path) -> WorkerSettings:
     """How `fcon worker` runs: `environ` over the .env file in `directory`, with its key for secrets, if any.
 

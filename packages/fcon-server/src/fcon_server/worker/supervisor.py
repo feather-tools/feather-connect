@@ -221,6 +221,7 @@ def _next_work(
         return threading.Thread(
             target=run_test_request,
             args=(store, context, test, code_of[test.hosted], settings.encryption_key),
+            kwargs={"allow_http": settings.sign_in_allow_http},
             name=f"fcon-test-{test.id}",
         )
     claimed = _claimed(store, context, code_of, settings.engine)
