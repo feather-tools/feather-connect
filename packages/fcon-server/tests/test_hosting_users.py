@@ -322,7 +322,7 @@ def test_with_every_pool_user_taken_an_idle_host_is_stopped_to_free_one() -> Non
 
 def test_with_no_idle_host_to_stop_there_is_no_free_pool_user() -> None:
     pool, _cleaned = _host_users()
-    pool.take(), pool.take()
+    _taken = (pool.take(), pool.take())
     asked: list[bool] = []
 
     def no_idle_host() -> bool:
@@ -343,3 +343,12 @@ def test_stopping_a_pool_users_processes_runs_its_cleaning_and_logs_a_failure(ca
 
     assert cleaned == ["fcon-host-1"]
     assert "the processes of pool user fcon-host-1 were not all stopped: 1 process still runs" in caplog.text
+
+
+def test_stopping_a_pool_users_processes_that_all_stop_logs_nothing(caplog: pytest.LogCaptureFixture) -> None:
+    pool, cleaned = _host_users()
+
+    pool.stop(_pool(BASE)[1])
+
+    assert cleaned == ["fcon-host-2"]
+    assert caplog.text == ""
