@@ -35,7 +35,9 @@ type KnownCode = Literal[
     "invalid_request",
 ]
 type RefusalCode = KnownCode | Literal["refused", "short_lived", "address"]
-type Failure = RefusalCode | Literal["rejected"]  # `rejected`: the token service's, a token turned down twice
+# The token service's own: a token turned down twice (`rejected`); a side whose sign-in isn't all set
+# (`not_set`), or one of whose secrets was saved for other addresses (`other_address`), found before any call.
+type Failure = RefusalCode | Literal["rejected", "not_set", "other_address"]
 
 TIMEOUT_S = 10.0  # shorter than the 30 s refresh lease (A3)
 LARGEST_ANSWER = 64 * 1024  # bytes read of a token address's answer (A13)
@@ -64,7 +66,9 @@ _WORDS: dict[Failure, str] = {
     "refused": "the system refused the sign-in",
     "rejected": "the system turned down its new access token too",
     "short_lived": "the system's tokens last 5 minutes or less, which isn't supported",
-    "address": "the token address must use https",
+    "address": "the token address must use https and answer without redirecting",
+    "not_set": "the sign-in's settings and secrets aren't all set",
+    "other_address": "a secret of the sign-in was saved for another token or base address",
 }
 FAILURES: tuple[Failure, ...] = tuple(_WORDS)
 

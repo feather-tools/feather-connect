@@ -39,6 +39,8 @@ FAILURES = (
     "rejected",
     "short_lived",
     "address",
+    "not_set",
+    "other_address",
 )
 
 
