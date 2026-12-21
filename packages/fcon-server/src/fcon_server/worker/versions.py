@@ -156,6 +156,9 @@ class RegistryHosting:
         self._load = load
         self._clock = clock
         self._failures: dict[UUID, tuple[int, float]] = {}  # a target's failed starts here, and when to try again
+        # The targets this worker started itself (loaded, a host started): only these are taken live from the
+        # pool, not a version it holds only for unfinished work, whose code it never loaded.
+        self._started_here: set[UUID] = set()
 
     def refresh(self) -> None:
         """Hosts the versions the registry needs hosted now; starts a switch's target when its wait is over.
@@ -171,6 +174,7 @@ class RegistryHosting:
             return
         targets = {version.version_id for version in versions if version.is_target}
         self._failures = {version_id: wait for version_id, wait in self._failures.items() if version_id in targets}
+        self._started_here &= targets
         code = dict(self._folders)
         for version in versions:
             if version.hosted in self._folders:
@@ -191,7 +195,8 @@ class RegistryHosting:
 
     def _target_code(self, version: HostableVersion) -> HostedCode | None:
         """The target's code once this worker has started it and taken it live; None until then."""
-        if version.hosted in self._pool.code_of:  # started here already: the row changed before it went live
+        started_here = version.version_id in self._started_here and version.hosted in self._pool.code_of
+        if started_here:  # the row changed before it went live
             try:
                 self._take_live(version)
             except StoreError as err:
@@ -203,6 +208,7 @@ class RegistryHosting:
             return None
         try:
             code = self._started(version)
+            self._started_here.add(version.version_id)
             self._take_live(version)
         except _StartFailedError as err:
             self._count_failed(version, failures, str(err))

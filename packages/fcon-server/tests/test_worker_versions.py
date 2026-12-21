@@ -160,6 +160,21 @@ def test_a_target_this_worker_started_is_not_started_twice(registry: Registry):
     pool.stop_all()
 
 
+def test_a_target_hosted_only_for_unfinished_work_is_started_before_it_is_taken_live(registry: Registry):
+    """Going back to a version this worker holds for unfinished work: its code is loaded and a host started first."""
+    old = a_version("1.2")
+    registry.versions = [a_version("1.3"), old]  # 1.3 switched on; 1.2 hosted for unfinished work only
+    pool = HostPool({}, size=2)
+    worker = hosting(registry, pool, loaded=Crashed("killed by a signal"))
+    worker.refresh()
+
+    registry.versions = [a_version("1.3"), replace(old, is_target=True)]
+    worker.refresh()
+
+    assert (registry.taken, [version for version, _ in registry.failed]) == ([], ["1.2"])
+    pool.stop_all()
+
+
 def test_a_target_whose_code_crashes_is_a_failed_start(registry: Registry):
     registry.versions = [a_version("1.3", is_target=True)]
     pool = HostPool({}, size=1)
