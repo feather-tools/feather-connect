@@ -478,10 +478,13 @@ class _NextSeal:
     id: UUID
 
 
+# Locked, waiting for a worker claiming it meanwhile, whose claim skips it while locked here: the
+# seal that runs in this one's stead, and gets its rerun, is still queued or waiting when it is given.
 _NEXT_SEAL = """
     SELECT id FROM fcon.task
     WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND partition_id = %(partition_id)s
         AND state IN ('queued', 'waiting')
+    FOR UPDATE
 """
 
 
@@ -495,7 +498,7 @@ _NEXT_SEAL_RERUN_USED = """
 
 
 def _has_next_seal(tx: Transaction, partition_id: UUID) -> bool:
-    """Whether the slice has its next seal task queued or waiting: the one open seal a slice may have."""
+    """Whether the slice has its next seal task queued or waiting, locked till the transaction ends: the one open seal a slice may have."""
     return tx.fetch_one(_NextSeal, _NEXT_SEAL, {"partition_id": partition_id}) is not None
 
 

@@ -12,6 +12,7 @@ package's code runs in a real host; its fetch reads the shop's records from a fi
 import json
 import logging
 import threading
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -1563,6 +1564,45 @@ def test_a_seal_turned_down_while_its_slices_next_seal_is_queued_leaves_that_sea
             " WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND state IN ('queued', 'waiting')",
         )
     assert (task_state(shop, task.id), found) == ("cancelled", [RerunUsed(sign_in_rerun_used=True)])
+
+
+def waits_for_a_lock(database_url: str) -> None:
+    """Returns once a statement on the test database waits for a lock."""
+    deadline = time.monotonic() + 10
+    with psycopg.connect(database_url, autocommit=True) as watching:
+        while time.monotonic() < deadline:
+            row = watching.execute(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+            ).fetchone()
+            if row is not None and row[0] > 0:
+                return
+            watching.execute("SELECT pg_sleep(0.02)")
+    raise AssertionError("no statement waited for a lock")
+
+
+def test_a_seal_turned_down_while_its_slices_next_seal_is_being_claimed_runs_again_itself(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+):
+    """Review round 2: the next seal claimed meanwhile can't take its rerun, so this one is queued again, not cancelled."""
+    monkeypatch.setattr("fcon_server.worker.event_seals.connection_values", handed_a_token(new_id()))
+    monkeypatch.setattr("fcon_server.hosting.session.run_read", turned_down)
+    shop.push("orders", an_order("evt-1", "paid"))
+    task = shop.claimed()
+    shop.push_only("orders", an_order("evt-2", "paid"))  # its slice's next seal task is queued
+    with psycopg.connect(shop.database_url) as claiming:  # a worker claiming that next seal, not yet committed
+        claiming.execute(
+            "UPDATE fcon.task SET state = 'claimed', claim_token = gen_random_uuid(),"
+            " lease_ends_at = now() + interval '1 minute'"
+            " WHERE tenant_id = %(t)s AND kind = 'seal' AND state = 'queued' AND id <> %(id)s",
+            {"t": shop.tenant.tenant_id, "id": task.id},
+        )
+        sealing = threading.Thread(target=shop.sealed, args=(task,))
+        sealing.start()
+        waits_for_a_lock(shop.database_url)
+        claiming.commit()
+        sealing.join(timeout=10)
+
+    assert task_state(shop, task.id) == "queued"
 
 
 def test_a_seal_whose_new_token_is_turned_down_too_fails(
