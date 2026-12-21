@@ -8,6 +8,7 @@ import os
 import stat
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -30,7 +31,7 @@ def _entries(monkeypatch: pytest.MonkeyPatch, **ids: tuple[int, int]) -> None:
         uid, gid = ids[name]
         return SimpleNamespace(pw_name=name, pw_uid=uid, pw_gid=gid)
 
-    monkeypatch.setattr(users.pwd, "getpwnam", getpwnam)
+    monkeypatch.setattr("pwd.getpwnam", getpwnam)
 
 
 def test_the_pools_users_are_found_by_name_each_with_its_folder(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -72,7 +73,7 @@ def chowned(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int, int]]:
         assert not follow_symlinks
         handed.append((Path(path).name, uid, gid))
 
-    monkeypatch.setattr(users.os, "chown", chown, raising=False)  # none on Windows
+    monkeypatch.setattr(os, "chown", chown, raising=False)  # none on Windows
     monkeypatch.setattr(users, "ROOT", os.getuid() if sys.platform != "win32" else 0)  # this test's user owns its base
     return handed
 
@@ -101,7 +102,7 @@ def test_a_folder_already_handed_over_is_handed_over_again_as_it_is(
 ) -> None:
     tmp_path.chmod(0o755)
     (tmp_path / "fcon-host-1").mkdir(mode=0o700)
-    monkeypatch.setattr(users.os, "geteuid", lambda: 12345)  # its owner is now another user than the worker
+    monkeypatch.setattr(os, "geteuid", lambda: 12345)  # its owner is now another user than the worker
 
     make_folders(_pool(tmp_path)[:1], tmp_path)
 
@@ -109,18 +110,40 @@ def test_a_folder_already_handed_over_is_handed_over_again_as_it_is(
     assert stat.S_IMODE((tmp_path / "fcon-host-1").stat().st_mode) == 0o700  # its owner's cleaning sets it
 
 
+def _nothing(_base: Path) -> None:
+    """No base folder at all."""
+
+
+def _a_file(base: Path) -> None:
+    """A file where the base folder should be."""
+    base.write_text("x")
+
+
+def _open_to_all(base: Path) -> None:
+    """A base folder anyone can write to."""
+    base.mkdir()
+    base.chmod(0o777)
+
+
+def _a_link_for_a_users_folder(base: Path) -> None:
+    """A base folder whose first user's folder is a link to another."""
+    base.mkdir()
+    base.chmod(0o755)
+    (base / "fcon-host-1").symlink_to("/etc")
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="folders' owners and modes are POSIX's")
 @pytest.mark.parametrize(
     ("make", "said"),
     [
-        (lambda base: None, "does not exist"),
-        (lambda base: base.write_text("x"), "is not a folder"),
-        (lambda base: (base.mkdir(), base.chmod(0o777)), "others can write to it"),
-        (lambda base: (base.mkdir(), base.chmod(0o755), (base / "fcon-host-1").symlink_to("/etc")), "fcon-host-1 is not"),
+        (_nothing, "does not exist"),
+        (_a_file, "is not a folder"),
+        (_open_to_all, "others can write to it"),
+        (_a_link_for_a_users_folder, "fcon-host-1 is not"),
     ],
 )
 def test_a_base_folder_others_could_change_is_refused(
-    tmp_path: Path, chowned: list[tuple[str, int, int]], make: Any, said: str
+    tmp_path: Path, chowned: list[tuple[str, int, int]], make: Callable[[Path], None], said: str
 ) -> None:
     base = tmp_path / "hosts"
     make(base)
@@ -148,7 +171,7 @@ class _Started:
         self.returncode = 0
         _Started.last = self
 
-    last: "_Started"
+    last: _Started
 
     def communicate(self, timeout: float) -> tuple[bytes, bytes]:
         if timeout < 0:
@@ -159,7 +182,7 @@ class _Started:
 def test_a_process_runs_as_the_pool_user_with_no_other_group_private_files_and_no_server_variable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(users.subprocess, "Popen", _Started)
+    monkeypatch.setattr(subprocess, "Popen", _Started)
     monkeypatch.setenv("FCON_DATABASE_URL", "postgresql://worker:secret@db/fcon")
     user = _pool(BASE)[0]
 
@@ -181,7 +204,7 @@ def test_a_process_runs_as_the_pool_user_with_no_other_group_private_files_and_n
 
 
 def test_a_process_that_does_not_end_in_time_is_said_to_have_no_exit(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(users.subprocess, "Popen", _Started)
+    monkeypatch.setattr(subprocess, "Popen", _Started)
 
     assert run_as(_pool(BASE)[0], ["-c", "pass"], cwd=Path("/"), time_limit_s=-1) == Ran(None, b"", b"")
     assert _Started.last.options["cwd"] == Path("/")
@@ -191,7 +214,10 @@ def test_a_process_that_does_not_end_in_time_is_said_to_have_no_exit(monkeypatch
     ("ran", "said"),
     [
         (Ran(0, b"", b""), None),
-        (Ran(1, b"", b"cleaning: could not clean uid 20001: 1 process still runs\n"), "could not clean uid 20001: 1 process still runs"),
+        (
+            Ran(1, b"", b"cleaning: could not clean uid 20001: 1 process still runs\n"),
+            "could not clean uid 20001: 1 process still runs",
+        ),
         (Ran(1, b"", b""), "it ended with 1"),
         (Ran(None, b"", b""), "it did not end within 60 s"),
     ],

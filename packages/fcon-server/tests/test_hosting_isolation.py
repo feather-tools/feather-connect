@@ -6,6 +6,7 @@ on any machine; the isolation tests run them for real, as root, with the pool's 
 """
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -17,7 +18,7 @@ from fcon_server.hosting.users import PoolError, PoolUser, Ran
 
 LIMITS = HostLimits(memory_mb=4096, processes=256, open_files=1024)
 USERS = (PoolUser("fcon-host-1", 20001, 20001, Path("/var/lib/fcon/hosts/fcon-host-1")),)
-REPORT = {"uid": 20001, "gid": 20001, "groups": [], "capabilities": [], "no_new_privileges": True}
+REPORT: dict[str, object] = {"uid": 20001, "gid": 20001, "groups": [], "capabilities": [], "no_new_privileges": True}
 
 
 @pytest.fixture
@@ -50,12 +51,19 @@ def machine(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
             raise failure
 
     monkeypatch.setattr(isolation, "_platform", lambda: answers["platform"])
-    monkeypatch.setattr(isolation.os, "geteuid", lambda: answers["euid"], raising=False)  # none on Windows
+    monkeypatch.setattr(os, "geteuid", lambda: answers["euid"], raising=False)  # none on Windows
     monkeypatch.setattr(isolation, "held_capabilities", lambda: answers["held"])
     monkeypatch.setattr(isolation, "find_pool_users", find_pool_users)
     monkeypatch.setattr(isolation, "make_folders", make_folders)
-    monkeypatch.setattr(isolation, "clean", lambda _user: answers["cleaning"])
-    monkeypatch.setattr(isolation, "run_as", lambda _user, _arguments, **_: answers["probe"])
+
+    def clean(_user: PoolUser) -> object:
+        return answers["cleaning"]
+
+    def run_as(_user: PoolUser, _arguments: list[str], **_options: object) -> object:
+        return answers["probe"]
+
+    monkeypatch.setattr(isolation, "clean", clean)
+    monkeypatch.setattr(isolation, "run_as", run_as)
     return answers
 
 
@@ -93,7 +101,7 @@ def test_the_rights_a_worker_keeps_are_switching_user_and_group_and_handing_a_fo
         ("cleaning", "it ended with 1", "test host", "cleaning fcon-host-1 failed: it ended with 1", "security"),
     ],
 )
-def test_the_check_stops_at_the_first_step_that_fails_saying_why_and_what_to_do(  # noqa: PLR0913  # one row of the table
+def test_the_check_stops_at_the_first_step_that_fails_saying_why_and_what_to_do(
     machine: dict[str, object], answer: str, value: object, step: str, found: str, fix: str
 ) -> None:
     machine[answer] = value
