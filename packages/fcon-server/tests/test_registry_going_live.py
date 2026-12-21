@@ -2,9 +2,12 @@
 
 `take_live` makes the target the switched-on version, at the state row's version it read: the
 catalog's entries move to it, the unstarted tasks of a flow it no longer has are cancelled, and
-it has served. `count_failed_start` counts a failed start, marking the switch failed at the tenth.
+it has served. `count_failed_start` counts a failed start, marking the switch failed at the tenth. A target the
+catalog refuses when its entries move (a webhook secret another package's dataset in the code
+names) fails the switch at once, with why.
 """
 
+from typing import Any
 from uuid import UUID
 
 import psycopg
@@ -217,3 +220,28 @@ def test_a_long_error_is_cut(store: Store, tenant: Context):
     count_failed_start(store, tenant, state_of(store, tenant).package_id, version_id, "x" * 2000)
 
     assert len(state_of(store, tenant).last_error or "") == 500
+
+
+def pushed_by_webhook(package: str) -> bytes:
+    """A load check's answer for `package` 1.0: one dataset, pushed by a webhook signed with shop-orders' shop_webhook."""
+    dataset: dict[str, Any] = {
+        "name": f"{package}.orders",
+        "key": ["order_id"],
+        "source": {"class": "shop.Orders", "described": {}, "settings_schema": None, "connection": "shop-orders"},
+        "change": {"kind": "events", "secret": "shop_webhook", "signature": "hmac-sha256"},
+    }
+    return definitions_of("1.0", package=package, flows=[], datasets=[dataset])
+
+
+def test_a_switch_whose_webhook_secret_another_package_switched_on_since_fails_with_why(store: Store, tenant: Context):
+    installed(store, tenant, "1.0", pushed_by_webhook("shop-flows"))
+    version_id = installed(store, tenant, "1.0", pushed_by_webhook("refund-flows"), package="refund-flows")
+    switched_on(store, tenant, "1.0")  # shop-flows, installed beside refund-flows while neither was on
+    switch(store, operator(tenant), "refund-flows", "1.0")
+
+    assert not take_live(store, tenant, state_of(store, tenant, "refund-flows").package_id, version_id)
+
+    after = state_of(store, tenant, "refund-flows")
+    assert (after.state, after.live_version_id, after.target_version_id) == ("failed", None, version_id)
+    assert (after.last_error or "").startswith("the switch could not be taken live: refund-flows.orders's webhook")
+    assert "shop-flows.orders of shop-flows" in (after.last_error or "")
