@@ -37,7 +37,10 @@ The command runs, in order, every step a worker needs, stopping at the first tha
 root; holding the rights to switch user and group and to hand a folder over; the pool's users
 existing; `FCON_WORKER_TASKS` at most the pool's size; the hosts' folders the worker's alone;
 then a test host started as the first pool user, which reports its user, that it holds no
-capability and that "no new privileges" is set. It prints each step as `ok` or `no`, the reason,
+capability and that "no new privileges" is set; then that user lists the cache of environments
+(`FCON_WORKER_CACHE`, `/var/cache/fcon/environments` by default with a pool), since every host
+imports its code from there, and an isolated start opens the environments already in it to
+every host. It prints each step as `ok` or `no`, the reason,
 and what to do (fix it, or `FCON_HOSTS_UNISOLATED=on`). A worker runs the same steps when it
 starts, so what the check says is what the worker does. The owner runs it on the deployment host
 before the rest is relied on (the note for #66); this sandbox is not that host.
