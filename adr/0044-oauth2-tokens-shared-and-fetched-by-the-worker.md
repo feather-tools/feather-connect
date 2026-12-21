@@ -1,6 +1,6 @@
 # 0044. OAuth2 tokens are fetched by the worker and shared in one table per side
 
-- Status: proposed
+- Status: accepted (the owner, 21-Dec-2026)
 - Date: 2026-12-20
 - Decision-makers: the project owner
 - Decided in: issue #88 (`openspec/changes/oauth2-tokens`)

@@ -1,13 +1,12 @@
 # ADR Review Manifest
 
-- Status: proposed
+- Status: accepted
 - Review date: 2026-12-20
 
 ## Review Summary
 
-One new ADR, 0044, for where OAuth2 tokens are fetched and kept; it waits for the owner's
-acceptance with the proposal and specs. The rest is in `design.md`. 0043 is taken by #58's
-webhook ADR, not yet on main; this change is rebased on #58 before it is built.
+One new ADR, 0044, for where OAuth2 tokens are fetched and kept, accepted by the owner with the
+proposal and specs (21-Dec-2026). The rest is in `design.md`.
 
 ## In-Force ADRs Reviewed
 
@@ -15,7 +14,7 @@ webhook ADR, not yet on main; this change is rebased on #58 before it is built.
 - [0041 Connector packages](../../../adr/0041-connector-packages.md): the sign-in is declared on the package, whose connection has a read side and a write side; each side signs in on its own
 - [0030 Engine exceptions to tenant scope and audit](../../../adr/0030-engine-exceptions-to-tenant-scope-and-audit.md): lease moves and the call budget are engine moves, unaudited; new tokens and failures are audited
 - [0029 The database's clock for expiries](../../../adr/0029-database-clock-for-expiries.md): the refresh lease, expiries and the budget compare `statement_timestamp()`
-- 0043 Webhooks verified with their connection's secret (on #58's branch): the precedent of secrets that stay in the worker
+- [0043 Webhooks verified on the server](../../../adr/0043-webhooks-verified-on-the-server.md): the precedent of a connection's secret that never reaches a host
 
 ## New Durable ADRs Created
 

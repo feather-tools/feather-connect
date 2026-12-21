@@ -1,6 +1,6 @@
 ## 0. Before the build
 
-- [ ] 0.1 Rebase the branch on main once #58 has merged; ADR 0043 is then on main, and the event-seal and webhook-secret code this change touches is #58's
+- [x] 0.1 Rebase the branch on main once #58 has merged; ADR 0043 is then on main, and the event-seal and webhook-secret code this change touches is #58's
 
 ## 1. First-time setup — `acceptance-tests/` exists; only what this change adds
 
