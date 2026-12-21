@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 
-from fcon_sdk.boundary.lockdown import HostLimits
 from fcon_cli import problems
 from fcon_cli.settings import (
     DatabaseSettings,
@@ -19,6 +18,7 @@ from fcon_cli.settings import (
     load_settings,
     load_worker_settings,
 )
+from fcon_sdk.boundary.lockdown import HostLimits
 from fcon_server.connections.sealing import EncryptionKey, Place
 
 URL = "postgresql://feather:feather@127.0.0.1:5442/feather"

@@ -33,6 +33,10 @@ def test_a_workers_pool_users_are_freed_by_stopping_an_idle_host_of_its_pool() -
     assert users.make_room == pool.stop_one_idle
 
 
+def test_a_workers_pool_without_users_frees_none() -> None:
+    assert host_pool({}, WorkerSettings()).stop_one_idle() is False
+
+
 def test_a_workers_load_checks_run_as_its_hosts_do(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[HostSetup] = []
 

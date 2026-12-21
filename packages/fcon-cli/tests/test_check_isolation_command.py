@@ -16,6 +16,7 @@ from fcon_sdk.boundary.lockdown import HostLimits
 from fcon_server.hosting import isolation
 from fcon_server.hosting.isolation import Checked, Step
 from fcon_server.hosting.users import PoolUser
+from fcon_server.worker.supervisor import WorkerSettings
 
 type Fcon = Callable[..., tuple[int, str]]  # the `fcon` fixture (conftest.py)
 
@@ -121,7 +122,11 @@ def test_a_worker_that_cannot_keep_its_hosts_apart_refuses_to_start_before_reach
     fcon: Fcon, monkeypatch: pytest.MonkeyPatch, asked: list[tuple[int | None, int, HostLimits]]
 ) -> None:
     failed = Step("root", False, "the worker runs as uid 10001, not root", "Run the worker's container as root.")
-    monkeypatch.setattr(isolation, "check_isolation", lambda *_arguments: Checked((*PASSED[:1], failed), ()))
+
+    def check(*_arguments: object) -> Checked:
+        return Checked((*PASSED[:1], failed), ())
+
+    monkeypatch.setattr(isolation, "check_isolation", check)
     monkeypatch.setenv("FCON_HOST_USERS", "2")
     monkeypatch.setenv("FCON_WORKER_TASKS", "2")
     monkeypatch.setenv("FCON_DATABASE_URL", "postgresql://worker@127.0.0.1:1/none")  # never reached
@@ -132,3 +137,7 @@ def test_a_worker_that_cannot_keep_its_hosts_apart_refuses_to_start_before_reach
     assert 'Package hosts can\'t run isolated on this machine: the step "root" failed' in output
     assert "FCON_HOSTS_UNISOLATED=on" in output
     assert asked == []
+
+
+def test_a_worker_with_no_pool_starts_with_its_hosts_as_on_a_developers_machine() -> None:
+    assert worker_command.prepared(WorkerSettings()).hosts.mode == "development"
