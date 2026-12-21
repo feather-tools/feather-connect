@@ -1,4 +1,4 @@
-"""Why a change to a connection is refused (connection-secrets decisions 2 to 5 and 9).
+"""Why a change to a connection is refused (connection-secrets decisions 2 to 5 and 9; oauth2-tokens decision 9).
 
 Each refusal says what is wrong and what to do, naming the connection and the setting or secret,
 never a secret's value. `ConnectionRefusedError` is their common base: the changes audit and log
@@ -86,6 +86,16 @@ class ChangedSinceReadError(ConnectionRefusedError):
     def __init__(self, connection: str, name: str) -> None:
         super().__init__(
             f"the {name} of {connection} was changed by someone else since it was read: show it again, then retry"
+        )
+
+
+class RefreshTokenInUseError(ConnectionRefusedError):
+    """The refresh token is the one another side already signs in with (oauth2-tokens, B3): its value is never named."""
+
+    def __init__(self, side: str, connection: str) -> None:
+        super().__init__(
+            f"that refresh token is already used by the {side} side of {connection}: "
+            "give each side a refresh token of its own"
         )
 
 

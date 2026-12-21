@@ -13,7 +13,9 @@ named `<side>.<name>` (`read.api-key`), so the tables, the sealing and the audit
 unchanged (connector-packages, design decision 4; ADR 0041). A dataset's webhook secret (its
 `change`'s `secret`) is a secret of its source's connection, by its own name, so it is listed,
 set and sealed as any other; no connector's schema names it, so it never goes to a host
-(webhooks decision 3). Reads the catalog only; never writes.
+(webhooks decision 3). A connection a connector package signs in to keeps the first such
+connector by name, whose declaration names its sign-in's fields (oauth2-tokens, decision 9).
+Reads the catalog only; never writes.
 """
 
 from collections.abc import Iterable, Mapping
@@ -32,13 +34,15 @@ class NamedConnection:
     """A connection the code names: the entries that use it, in name order, and its fields.
 
     `settings` maps a plain setting's name to its schema property; `secrets` a secret's name to
-    the property that names it.
+    the property that names it; `sign_in` is the first connector by name that signs in to it,
+    None when none does.
     """
 
     name: str
     users: tuple[str, ...]
     settings: Mapping[str, Schema]
     secrets: Mapping[str, str]
+    sign_in: Schema | None = None
 
 
 @dataclass(frozen=True)
@@ -177,8 +181,13 @@ def merged(entries: Iterable[tuple[str, Schema]]) -> dict[str, NamedConnection]:
         if (webhook := webhook_secret(definition)) is not None:
             secrets[webhook] = webhook
         before = found.get(name, NamedConnection(name, (), {}, {}))
+        signs_in = connector if connector.get("sign_in") is not None and side_of(connector) is not None else None
         found[name] = NamedConnection(
-            name, (*before.users, user), {**settings, **before.settings}, {**secrets, **before.secrets}
+            name,
+            (*before.users, user),
+            {**settings, **before.settings},
+            {**secrets, **before.secrets},
+            before.sign_in or signs_in,
         )
     return found
 

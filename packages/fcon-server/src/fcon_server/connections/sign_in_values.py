@@ -4,10 +4,12 @@ A connector bound from a package whose connection signs in with OAuth2 names, th
 package's declaration, the fields of each sign-in part (`side_sign_in`). `read_side_values` reads
 the side's sign-in settings and secrets in one statement, so its addresses and its secrets are of
 one moment, an unset setting taking the pinned definition's default, and opens the secrets with
-the worker's key (issue 88, C1). `ready` gives what to sign in with, or the failure found before
-any call: a part not set, a secret saved under other token or base addresses than the side's,
-a token address that isn't https without the development setting. Used by the token service
-(`tokens`); never writes, never logs a value.
+the worker's key (issue 88, C1); `addresses_now` gives the fingerprint of the addresses in force,
+which an operator's edit keeps with a sign-in secret (`sign_in_edits`). `ready` gives what to
+sign in with, or the failure found before any call: a part not set, a secret not saved under the
+side's token and base addresses (under others, or before they were kept), a token address that
+isn't https without the development setting. Used by the token service (`tokens`) and the edits;
+never writes, never logs a value.
 """
 
 import hashlib
@@ -103,7 +105,7 @@ class SideValues:
 
     `fingerprint` is of the effective sign-in settings and the secrets' versions: a token got with
     another is not used (A5). `saved_for_other_addresses` says a sign-in secret was saved under
-    other token or base addresses (C1); one saved before the addresses were kept says nothing.
+    other token or base addresses, or before the addresses were kept, so under none known (C1).
     """
 
     parts: dict[str, str | None] = field(repr=False)
@@ -112,7 +114,7 @@ class SideValues:
     saved_for_other_addresses: bool
 
 
-def _named(side: SideSignIn) -> dict[str, tuple[str, bool]]:
+def stored_names(side: SideSignIn) -> dict[str, tuple[str, bool]]:
     """Each part the declaration names: the side's setting or secret name on the server, and whether it is a secret."""
     properties = cast(Mapping[str, Schema], side.schema.get("properties", {}))
     named: dict[str, tuple[str, bool]] = {}
@@ -152,7 +154,7 @@ def _opened(context: Context, side: SideSignIn, held: _Held, key: EncryptionKey 
 
 def read_side_values(tx: Transaction, context: Context, side: SideSignIn, key: EncryptionKey | None) -> SideValues:
     """The side's sign-in values from one snapshot of its settings and secrets, its defaults filling unset settings."""
-    named = _named(side)
+    named = stored_names(side)
     settings = [stored for stored, is_secret in named.values() if not is_secret]
     secrets = [stored for stored, is_secret in named.values() if is_secret]
     query = {"connection": side.connection, "settings": settings, "secrets": secrets}
@@ -170,10 +172,39 @@ def read_side_values(tx: Transaction, context: Context, side: SideSignIn, key: E
     plain = {part: value for part, value in parts.items() if part not in secret_parts}
     spelled = {"sign_in": side.declaration.as_json(), "settings": plain, "secrets": versions}
     addresses = addresses_fingerprint(parts.get("token_url") or "", parts.get("base_url") or "")
-    saved = {row.addresses_fingerprint for row in held.values() if row.sealed is not None} - {None, addresses}
+    saved = {row.addresses_fingerprint for row in held.values() if row.sealed is not None} - {addresses}
     return SideValues(
         parts, secret_parts, hashlib.sha256(json.dumps(spelled, sort_keys=True).encode()).hexdigest(), bool(saved)
     )
+
+
+@dataclass(frozen=True)
+class _Address:
+    """An operator's value of one of a side's address settings."""
+
+    setting: str
+    value: str
+
+
+_ADDRESSES = """
+    SELECT setting, value FROM fcon.connection_setting
+    WHERE tenant_id = %(tenant_id)s AND connection = %(connection)s AND setting = ANY(%(settings)s)
+        AND value IS NOT NULL
+"""
+
+
+def addresses_now(tx: Transaction, side: SideSignIn) -> str:
+    """The fingerprint of the side's token and base addresses in force: the operator's, else the pinned definition's (C1)."""
+    named = stored_names(side)
+    stored = {part: named[part][0] for part in ("token_url", "base_url")}
+    held = {
+        row.setting: row.value
+        for row in tx.fetch_all(
+            _Address, _ADDRESSES, {"connection": side.connection, "settings": list(stored.values())}
+        )
+    }
+    token_url, base_url = (held.get(stored[part], _default(side, part)) or "" for part in ("token_url", "base_url"))
+    return addresses_fingerprint(token_url, base_url)
 
 
 @dataclass(frozen=True)

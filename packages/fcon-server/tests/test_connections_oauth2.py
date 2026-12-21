@@ -307,7 +307,10 @@ def test_the_values_signed_in_with_never_print_their_secrets():
         ("short_lived", "the system's tokens last 5 minutes or less, which isn't supported"),
         ("address", "the token address must use https and answer without redirecting"),
         ("not_set", "the sign-in's settings and secrets aren't all set"),
-        ("other_address", "a secret of the sign-in was saved for another token or base address"),
+        (
+            "other_address",
+            "the sign-in's secrets were not saved for its token and base addresses, so they must be set again",
+        ),
     ],
 )
 def test_a_failure_is_said_in_the_hubs_own_words(code: str, words: str):

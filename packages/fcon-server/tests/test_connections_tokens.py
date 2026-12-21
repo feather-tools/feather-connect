@@ -532,7 +532,25 @@ def test_a_secret_saved_for_other_addresses_fails_before_any_call(
 
     assert (failed, token_address.received) == (
         SignInFailed(
-            "sign-in failed: a secret of the sign-in was saved for another token or base address. Fix the connection's secrets"
+            "sign-in failed: the sign-in's secrets were not saved for its token and base addresses, so they must be set again. Fix the connection's secrets"
+        ),
+        [],
+    )
+
+
+def test_a_secret_saved_before_its_addresses_were_kept_fails_before_any_call(
+    store: Store, pos: Context, token_address: TokenAddress, database: Database
+):
+    database(
+        "UPDATE fcon.connection_secret SET addresses_fingerprint = NULL WHERE tenant_id = %(t)s AND secret = 'read.refresh-token'",
+        t=pos.tenant_id,
+    )
+
+    failed = get(store, pos)
+
+    assert (failed, token_address.received) == (
+        SignInFailed(
+            "sign-in failed: the sign-in's secrets were not saved for its token and base addresses, so they must be set again. Fix the connection's secrets"
         ),
         [],
     )
@@ -848,9 +866,11 @@ def test_a_new_token_is_audited_without_its_value(
 
 def test_a_claim_is_not_audited(store: Store, pos: Context, token_address: TokenAddress, database: Database):
     token_address.answers(503, {})
+    before = len(audit_records(database, pos))  # the row made, and the operator's edits
+
     get(store, pos)
 
-    assert [record["action"] for record in audit_records(database, pos)] == ["insert"]
+    assert len(audit_records(database, pos)) == before
 
 
 def test_each_token_call_is_logged_never_with_a_token(

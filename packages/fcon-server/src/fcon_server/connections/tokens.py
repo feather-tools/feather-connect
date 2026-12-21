@@ -4,19 +4,22 @@ Before a task of a side that signs in with OAuth2 starts its host, the worker as
 `get_side_token` for the side's token. It reads the side's sign-in settings and secrets in one
 statement, with the pinned definition's defaults (C1; `sign_in_values`), and fails, recorded on
 the side's row before any call, a side whose secrets are not all set, whose token address isn't
-https (unless the development setting) or one of whose secrets was saved under other addresses. It makes the
-side's row once (`ON CONFLICT DO NOTHING`), uses a token with more than 5 minutes left, and
-fails at once while a refusal or a pause is in force. Otherwise one worker claims the right to
-call, in one `UPDATE` on the database's clock (a free or expired lease, the next call's time
-passed, fewer than 5 calls in 10 minutes, each call reserved before it is made), calls the token
-address outside any transaction (`oauth2.get_token`) and writes what came back fenced by its
-lease and the side's generation (A3, B5, C2). The others use a token still good, or look again
-for up to 3 seconds, then put the task off (`WaitForSignIn`), spending no try (C6).
+https (unless the development setting) or one of whose secrets was not saved under its addresses
+(`sign_in_edits` keeps them with each). It makes the side's row once (`ON CONFLICT DO NOTHING`),
+uses a token with more than 5 minutes left, and fails at once while a refusal or a pause is in
+force. Otherwise one worker claims the right to call, in one `UPDATE` on the database's clock
+(a free or expired lease, the next call's time passed, fewer than 5 calls in 10 minutes, each
+call reserved before it is made), calls the token address outside any transaction
+(`oauth2.get_token`) and writes what came back fenced by its lease and the side's generation
+(A3, B5, C2). The others use a token still good, or look again for up to 3 seconds, then put the
+task off (`WaitForSignIn`), spending no try (C6). A token the system turned down in a task is
+marked stale, or the side paused after a second rejection (`turned_down`, decision 8).
 
 Tokens are sealed at the places `<side>.#access` and `<side>.#refresh` (A10); a new refresh token
 is kept with its keyed hash (C3). A new token, a failure and a pause are audited with every secret
-masked; a claim, a busy answer and the calls' times are the service's own moves, unaudited (ADR
-0030). One line per token call on `fcon.connections`, never a token, a secret or the system's words.
+masked; a claim, a busy answer, a token marked stale and the calls' times are the service's own
+moves, unaudited (ADR 0030). One line per token call on `fcon.connections`, never a token, a
+secret or the system's words.
 """
 
 import logging
