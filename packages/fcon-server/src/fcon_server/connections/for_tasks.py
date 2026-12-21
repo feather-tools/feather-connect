@@ -14,7 +14,9 @@ definition of a dataset on the connection named as its webhook's, retired or ren
 opened for a host, even when a connector's schema names
 it too: it is left out with a warning (webhooks decision 3). The fields a connection's OAuth2
 sign-in names, but its base address, are the worker's alone and left out too (`worker_only`); the
-worker hands the host the side's access token instead (oauth2-tokens, design decision 6). Never logs a value.
+worker hands the host the side's access token instead (oauth2-tokens, design decision 6). A secret
+saved as a sign-in's (kept with its addresses' fingerprint) is never opened for a host either,
+whatever the version's declaration now says, so a later version cannot take it (A1). Never logs a value.
 """
 
 import logging
@@ -56,11 +58,12 @@ class _Value:
 
 @dataclass(frozen=True)
 class _Sealed:
-    """One secret's sealed bytes and the key id they were sealed under."""
+    """One secret's sealed bytes, the key id they were sealed under, and whether it was saved as a sign-in's."""
 
     secret: str
     sealed: bytes
     key_id: str
+    is_sign_in: bool
 
 
 _VALUES = """
@@ -69,7 +72,7 @@ _VALUES = """
 """
 
 _SEALED = """
-    SELECT secret, sealed, key_id FROM fcon.connection_secret
+    SELECT secret, sealed, key_id, addresses_fingerprint IS NOT NULL AS is_sign_in FROM fcon.connection_secret
     WHERE tenant_id = %(tenant_id)s AND connection = %(connection)s
 """
 
@@ -97,6 +100,18 @@ def _not_webhooks(connection: str, named: dict[str, str], webhooks: set[str]) ->
             "the secret %s of %s is left out: it is a webhook's secret, which never goes to a host", secret, connection
         )
     return {name: secret for name, secret in named.items() if name not in webhooks}
+
+
+def _not_sign_ins(connection: str, sealed: list[_Sealed]) -> list[_Sealed]:
+    """The sealed secrets less any saved as a sign-in's, each left out with a warning: a sign-in's never goes to a host."""
+    for row in sealed:
+        if row.is_sign_in:
+            log.warning(
+                "the secret %s of %s is left out: it is a sign-in's secret, which never goes to a host",
+                row.secret,
+                connection,
+            )
+    return [row for row in sealed if not row.is_sign_in]
 
 
 def _opened(context: Context, connection: str, sealed: list[_Sealed], key: EncryptionKey | None) -> dict[str, str]:
@@ -142,6 +157,8 @@ def task_values(  # noqa: PLR0913  # the store and context, the connection, its 
     named = _not_webhooks(connection, named, webhooks)
     environment = {plain[row.setting]: row.value for row in values if row.setting in plain}
     # Only the schema's secrets are opened, so no other connector's secret is warned about.
-    opened = _opened(context, connection, [row for row in sealed if row.secret in named], key)
+    opened = _opened(
+        context, connection, _not_sign_ins(connection, [row for row in sealed if row.secret in named]), key
+    )
     by_schema = {named[secret]: value for secret, value in opened.items()}
     return TaskValues({"environment": environment}, secrets_for_task({"properties": properties}, by_schema))

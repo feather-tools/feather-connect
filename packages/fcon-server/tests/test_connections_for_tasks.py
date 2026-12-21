@@ -30,6 +30,8 @@ from connections_kit import (
     till_shop,
 )
 
+import fcon_sdk as fc
+from fcon_sdk.kit import OAuth2
 from fcon_server.catalog.definitions import PackageDefinitions, read_definitions
 from fcon_server.catalog.recording import record
 from fcon_server.connections.changing import Target, clear_setting, set_secret, set_setting
@@ -278,3 +280,53 @@ def test_a_sides_fields_the_worker_alone_signs_in_with_are_left_out(store: Store
     )
 
     assert values == TaskValues({"environment": {"base_address": TEST_ADDRESS}}, {})
+
+
+# -- a sign-in secret, whatever a later version declares (oauth2-tokens, design decision 6; A1) -------------
+
+
+class PosConnection(fc.Settings):
+    """A POS's side as its package declares it: its addresses, its client details, its refresh token."""
+
+    token_url: str = "https://pos.example.test/oauth/token"
+    base_url: str = "https://pos.example.test/api"
+    client_id: str = "shop-client"
+    client_secret: fc.Secret = fc.Secret("client-secret")
+    refresh_token: fc.Secret = fc.Secret("refresh-token")
+
+
+SIGNS_IN = OAuth2(
+    grant="refresh_token",
+    token_url="token_url",
+    client_id="client_id",
+    client_secret="client_secret",
+    refresh_token="refresh_token",
+    base_url="base_url",
+)
+
+
+def pos_flows(version: str, sign_in: OAuth2 | None) -> PackageDefinitions:
+    """shop-flows reading invoices on the read side of "shop-pos", signing in by `sign_in` (none: declaring no sign-in)."""
+    schema = PosConnection.schema() if sign_in is None else sign_in.marked(PosConnection.schema())
+    source: dict[str, object] = {
+        "class": "pos.Invoices",
+        "described": {},
+        "settings_schema": schema,
+        "connection": "shop-pos",
+        "side": "read",
+    }
+    if sign_in is not None:
+        source["sign_in"] = sign_in.as_json()
+    dataset = {"name": "shop-flows.invoices", "key": ["id"], "source": source}
+    return read_definitions({"package": "shop-flows", "version": version, "datasets": [dataset]})
+
+
+def test_a_sign_in_secret_is_never_handed_to_a_version_that_no_longer_signs_in(store: Store, tenant: Context):
+    record(store, developer(tenant), pos_flows("1.0", SIGNS_IN))
+    set_secret(store, operator(tenant), Target("shop-pos", "read.client-secret"), "cl13nt-s3cr3t", key=KEY)
+    later = pos_flows("2.0", None)
+    record(store, developer(tenant), later)
+
+    values = connection_values(store, tenant, later.definitions[0].body, SignInKit(KEY))
+
+    assert isinstance(values, TaskValues) and values.secrets == {}
