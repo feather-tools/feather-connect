@@ -341,7 +341,8 @@ def _end_unsealed(
 
     A seal failed for good leaves its slice's next seal task added, so the events it gave back are taken again.
     One that would be queued again while that next one is already queued or waiting is cancelled for it
-    instead: a slice has one such seal task at a time (review F10).
+    instead: a slice has one such seal task at a time (review F10); one run again after its token was
+    turned down hands that next one its rerun, used.
 
     In one transaction fenced by the task's token, so a seal that fails for good holds neither its
     slice nor its events. A lost lease, or a host stopped for no fault of the task, writes nothing:
@@ -369,6 +370,8 @@ def _end_unsealed(
             rejection = rejection_of(tx, task, handed) if ending.outcome == TOKEN_REJECTED else None
             if _would_queue_again(ending, rejection) and _has_next_seal(tx, partition_id):
                 finish_cancelled(tx, claimed)  # the slice's next seal takes its events, as the sweeper does
+                if rejection == "rerun":  # and this one's rerun with them, so a second rejection still pauses
+                    tx.execute(_NEXT_SEAL_RERUN_USED, {"partition_id": partition_id})
                 _next_task(tx, dataset_name, partition_id)
             else:
                 _end_attempt(tx, task, ending, rejection)
@@ -477,6 +480,15 @@ class _NextSeal:
 
 _NEXT_SEAL = """
     SELECT id FROM fcon.task
+    WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND partition_id = %(partition_id)s
+        AND state IN ('queued', 'waiting')
+"""
+
+
+# The rerun a seal turned down used, carried to the slice's next seal that runs in its stead
+# (oauth2-tokens, design decision 8; B6). An engine move: no audit record.
+_NEXT_SEAL_RERUN_USED = """
+    UPDATE fcon.task SET sign_in_rerun_used = true
     WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND partition_id = %(partition_id)s
         AND state IN ('queued', 'waiting')
 """

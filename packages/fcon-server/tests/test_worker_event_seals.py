@@ -1539,6 +1539,32 @@ def test_a_seal_whose_token_is_turned_down_gives_its_events_back_untried(shop: S
     assert [(row.state, row.tries) for row in events(shop)] == [("waiting", 0)]
 
 
+@dataclass(frozen=True)
+class RerunUsed:
+    sign_in_rerun_used: bool
+
+
+def test_a_seal_turned_down_while_its_slices_next_seal_is_queued_leaves_that_seal_its_rerun_used(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+):
+    """Review round 1: the next seal runs in its stead, so a second rejection pauses the side, as this one's would."""
+    monkeypatch.setattr("fcon_server.worker.event_seals.connection_values", handed_a_token(new_id()))
+    monkeypatch.setattr("fcon_server.hosting.session.run_read", turned_down)
+    shop.push("orders", an_order("evt-1", "paid"))
+    task = shop.claimed()
+    shop.push_only("orders", an_order("evt-2", "paid"))  # its slice's next seal task is queued
+
+    shop.sealed(task)
+
+    with shop.store.transaction(shop.tenant) as tx:
+        found = tx.fetch_all(
+            RerunUsed,
+            "SELECT sign_in_rerun_used FROM fcon.task"
+            " WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND state IN ('queued', 'waiting')",
+        )
+    assert (task_state(shop, task.id), found) == ("cancelled", [RerunUsed(sign_in_rerun_used=True)])
+
+
 def test_a_seal_whose_new_token_is_turned_down_too_fails(
     shop: Shop, monkeypatch: pytest.MonkeyPatch, force_task: Callable[..., None]
 ):
