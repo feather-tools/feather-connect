@@ -1,0 +1,277 @@
+"""A budgeted task's calls: the shared web client's block of calls, and the host asking its supervisor for more (call-budgets, design decision 6).
+
+The web client is given a calls asker only for a task whose frame names a budget. It keeps the
+calls left in its block until they end, by its own steady clock less a margin; a call costing
+more than it has left asks for a block, and a wait or a never is raised in the call as an error
+package code cannot catch. The asker speaks `calls` frames over the host's wire.
+"""
+
+import io
+import threading
+from collections.abc import Iterator
+from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from fcon_sdk.boundary.context import Wire, ask_calls
+from fcon_sdk.boundary.frames import ProtocolError, read_frame, write_frame
+from fcon_sdk.boundary.web import BudgetNeverFits, BudgetStop, BudgetWait, Grant, WebClient
+
+MIDNIGHT = datetime(2026, 12, 22, tzinfo=UTC)
+
+
+class _Ok(BaseHTTPRequestHandler):
+    """Answers every call 200, and counts them."""
+
+    def do_GET(self) -> None:  # noqa: V105  # http.server calls it
+        server: _Api = self.server  # pyright: ignore[reportAssignmentType]  # the server this handler serves
+        server.answered += 1
+        self.send_response(200)
+        self.end_headers()
+
+    def log_message(self, format: str, *args: object) -> None:  # the base class's name
+        """Keeps the test's output quiet."""
+
+
+class _Api(ThreadingHTTPServer):
+    """A web API that counts the calls it answered."""
+
+    answered: int = 0
+
+
+@pytest.fixture
+def api() -> Iterator[_Api]:
+    server = _Api(("127.0.0.1", 0), _Ok)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+def url(api: _Api) -> str:
+    return f"http://127.0.0.1:{api.server_address[1]}/orders"
+
+
+class Supervisor:
+    """A calls asker that grants what it is told to, and keeps each ask as (want, estimate)."""
+
+    def __init__(self, *answers: Grant | BudgetStop) -> None:
+        self.answers = list(answers)
+        self.asked: list[tuple[int, int | None]] = []
+
+    def __call__(self, want: int, estimate: int | None) -> Grant:
+        self.asked.append((want, estimate))
+        answer = self.answers.pop(0)
+        if isinstance(answer, BudgetStop):
+            raise answer
+        return answer
+
+
+class SteadyClock:
+    """A steady clock the test moves by hand, in place of `time.monotonic`."""
+
+    def __init__(self) -> None:
+        self.now = 1_000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def steady(monkeypatch: pytest.MonkeyPatch) -> SteadyClock:
+    clock = SteadyClock()
+    monkeypatch.setattr("fcon_sdk.boundary.web.monotonic", clock)
+    return clock
+
+
+class TestTheBlockOfCalls:
+    def test_the_first_call_asks_for_a_block_and_the_calls_left_in_it_ask_nothing(
+        self, api: _Api, steady: SteadyClock
+    ) -> None:
+        supervisor = Supervisor(Grant(50, 10.0), Grant(50, 10.0))
+        client = WebClient(asker=supervisor)
+
+        for _ in range(51):
+            client.request("GET", url(api))
+
+        assert supervisor.asked == [(50, None), (50, None)]
+        assert (client.take_calls(), api.answered) == (51, 51)
+
+    def test_a_call_costing_more_than_a_block_asks_for_its_cost(self, api: _Api, steady: SteadyClock) -> None:
+        supervisor = Supervisor(Grant(80, 10.0))
+
+        WebClient(asker=supervisor).request("GET", url(api), cost=80)
+
+        assert supervisor.asked == [(80, None)]
+
+    def test_a_call_costing_more_than_what_is_left_asks_again_and_drops_what_was_left(
+        self, api: _Api, steady: SteadyClock
+    ) -> None:
+        supervisor = Supervisor(Grant(4, 10.0), Grant(3, 10.0), BudgetWait("shop-api", MIDNIGHT))
+        client = WebClient(asker=supervisor)
+        client.request("GET", url(api), cost=2)
+
+        client.request("GET", url(api), cost=3)
+
+        assert supervisor.asked == [(50, None), (50, None)]
+        with pytest.raises(BudgetWait):  # the 2 left of the first block were dropped with it
+            client.request("GET", url(api))
+
+    def test_the_calls_left_end_half_a_second_before_the_supervisor_said(self, api: _Api, steady: SteadyClock) -> None:
+        supervisor = Supervisor(Grant(50, 10.0), Grant(50, 10.0))
+        client = WebClient(asker=supervisor)
+        client.request("GET", url(api))
+        steady.now += 9.4
+        client.request("GET", url(api))
+
+        steady.now += 0.1
+        client.request("GET", url(api))
+
+        assert supervisor.asked == [(50, None), (50, None)]
+
+    def test_a_call_that_costs_nothing_never_asks(self, api: _Api, steady: SteadyClock) -> None:
+        supervisor = Supervisor()
+
+        WebClient(asker=supervisor).request("GET", url(api), cost=0)
+
+        assert supervisor.asked == []
+
+    def test_a_grant_short_of_the_calls_cost_breaks_the_protocol(self, api: _Api, steady: SteadyClock) -> None:
+        with pytest.raises(ProtocolError, match="granted 2 calls to a call costing 3"):
+            WebClient(asker=Supervisor(Grant(2, 10.0))).request("GET", url(api), cost=3)
+
+    def test_a_wait_is_raised_in_the_call_which_is_neither_made_nor_counted(
+        self, api: _Api, steady: SteadyClock
+    ) -> None:
+        client = WebClient(asker=Supervisor(BudgetWait("shop-api", MIDNIGHT)))
+
+        with pytest.raises(BudgetWait) as waited:
+            client.request("GET", url(api))
+
+        assert (waited.value.budget, waited.value.until) == ("shop-api", MIDNIGHT)
+        assert (client.take_calls(), api.answered) == (0, 0)
+
+    def test_a_never_is_raised_in_the_call_with_its_reason(self, api: _Api, steady: SteadyClock) -> None:
+        refused = BudgetNeverFits("one call of 20 is over shop-api's 10 a second")
+
+        with pytest.raises(BudgetNeverFits, match="over shop-api's 10 a second"):
+            WebClient(asker=Supervisor(refused)).request("GET", url(api), cost=20)
+
+    def test_package_code_catching_every_error_cannot_swallow_a_wait(self, api: _Api, steady: SteadyClock) -> None:
+        client = WebClient(asker=Supervisor(BudgetWait("shop-api", MIDNIGHT)))
+
+        def careless_read() -> str:
+            try:
+                client.request("GET", url(api))
+            except Exception:  # noqa: BLE001  # the package's own careless code, which a wait must pass through
+                return "swallowed"
+            return "called"
+
+        with pytest.raises(BudgetWait):
+            careless_read()
+
+    def test_without_an_asker_a_call_asks_nothing_and_is_counted_as_ever(self, api: _Api) -> None:
+        client = WebClient()
+
+        client.request("GET", url(api), cost=500)
+
+        assert client.take_calls() == 500
+
+
+class TestTheEstimate:
+    def test_a_reads_estimate_is_asked_with_no_calls_wanted_and_a_grant_is_kept(
+        self, api: _Api, steady: SteadyClock
+    ) -> None:
+        supervisor = Supervisor(Grant(50, 10.0))
+        client = WebClient(asker=supervisor)
+
+        client.estimate(120)
+        client.request("GET", url(api))
+
+        assert supervisor.asked == [(0, 120)]
+
+    def test_an_estimate_granted_nothing_leaves_the_first_call_to_ask(self, api: _Api, steady: SteadyClock) -> None:
+        supervisor = Supervisor(Grant(0, 0.0), Grant(50, 10.0))
+        client = WebClient(asker=supervisor)
+
+        client.estimate(120)
+        client.request("GET", url(api))
+
+        assert supervisor.asked == [(0, 120), (50, None)]
+
+    def test_without_an_asker_an_estimate_is_asked_nowhere(self) -> None:
+        WebClient().estimate(120)
+
+
+def wire_answering(*answers: dict[str, object]) -> tuple[Wire, io.BytesIO]:
+    incoming, outgoing = io.BytesIO(), io.BytesIO()
+    for answer in answers:
+        write_frame(incoming, answer)
+    incoming.seek(0)
+    return Wire(incoming, outgoing), outgoing
+
+
+def sent(outgoing: io.BytesIO) -> list[dict[str, object]]:
+    outgoing.seek(0)
+    return [frame.header for frame in iter(lambda: read_frame(outgoing), None)]
+
+
+class TestAskingTheSupervisor:
+    def test_an_ask_sends_the_calls_wanted_and_gives_the_grant(self) -> None:
+        wire, outgoing = wire_answering({"type": "calls", "granted": 50, "for_s": 9.5})
+
+        grant = ask_calls(wire, 50, None)
+
+        assert grant == Grant(50, 9.5)
+        assert sent(outgoing) == [{"type": "calls", "want": 50}]
+
+    def test_an_estimate_is_sent_beside_no_calls_wanted(self) -> None:
+        wire, outgoing = wire_answering({"type": "calls", "granted": 0, "for_s": 0})
+
+        assert ask_calls(wire, 0, 120) == Grant(0, 0.0)
+        assert sent(outgoing) == [{"type": "calls", "want": 0, "estimate": 120}]
+
+    def test_a_wait_is_raised_with_the_budget_and_its_time(self) -> None:
+        wire, _ = wire_answering({"type": "calls", "wait": "shop-api", "until": "2026-12-22T00:00:00+00:00"})
+
+        with pytest.raises(BudgetWait) as waited:
+            ask_calls(wire, 50, None)
+
+        assert (waited.value.budget, waited.value.until) == ("shop-api", MIDNIGHT)
+
+    def test_a_never_is_raised_with_its_reason(self) -> None:
+        wire, _ = wire_answering({"type": "calls", "never": "a read of 500 calls is over shop-api's 100 a day"})
+
+        with pytest.raises(BudgetNeverFits, match="over shop-api's 100 a day") as refused:
+            ask_calls(wire, 0, 500)
+
+        assert refused.value.reason == "a read of 500 calls is over shop-api's 100 a day"
+
+    def test_a_frame_other_than_a_calls_answer_breaks_the_protocol(self) -> None:
+        wire, _ = wire_answering({"type": "ack"})
+
+        with pytest.raises(ProtocolError, match="calls were answered with ack"):
+            ask_calls(wire, 50, None)
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            {"granted": -1, "for_s": 1},
+            {"granted": True, "for_s": 1},
+            {"granted": 5, "for_s": -1},
+            {"granted": 5, "for_s": "soon"},
+            {"granted": 5},
+            {"wait": "shop-api", "until": "midnight"},
+            {"wait": "shop-api", "until": "2026-12-22T00:00:00"},
+            {"wait": 7, "until": "2026-12-22T00:00:00+00:00"},
+            {"never": None},
+            {},
+        ],
+    )
+    def test_an_answer_spelled_wrong_breaks_the_protocol(self, answer: dict[str, object]) -> None:
+        wire, _ = wire_answering({"type": "calls", **answer})
+
+        with pytest.raises(ProtocolError, match="a calls answer"):
+            ask_calls(wire, 50, None)
