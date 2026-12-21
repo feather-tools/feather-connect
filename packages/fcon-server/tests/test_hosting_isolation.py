@@ -1,0 +1,162 @@
+"""The isolation check: the steps a worker needs to keep its hosts apart, each passed or not (host-isolation, decision 1).
+
+`fcon worker --check-isolation` prints them, and a production worker runs the same steps when it
+starts. Here each step's look at the machine is replaced by a stand-in, so every answer is seen
+on any machine; the isolation tests run them for real, as root, with the pool's users.
+"""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from fcon_sdk.boundary.lockdown import CAP_CHOWN, CAP_SETGID, CAP_SETPCAP, CAP_SETUID, HostLimits
+from fcon_server.hosting import isolation
+from fcon_server.hosting.isolation import KEPT_RIGHTS, check_isolation
+from fcon_server.hosting.users import PoolError, PoolUser, Ran
+
+LIMITS = HostLimits(memory_mb=4096, processes=256, open_files=1024)
+USERS = (PoolUser("fcon-host-1", 20001, 20001, Path("/var/lib/fcon/hosts/fcon-host-1")),)
+REPORT = {"uid": 20001, "gid": 20001, "groups": [], "capabilities": [], "no_new_privileges": True}
+
+
+@pytest.fixture
+def machine(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
+    """A machine where every step passes; a test changes one of its answers.
+
+    Keys: platform, euid, held (capabilities), users (or a PoolError), folders (a PoolError or
+    None), cleaning (why it failed, or None), probe (what the test host ran to, a `Ran`).
+    """
+    answers: dict[str, object] = {
+        "platform": "linux",
+        "euid": 0,
+        "held": frozenset({CAP_SETUID, CAP_SETGID, CAP_CHOWN, CAP_SETPCAP}),
+        "users": USERS,
+        "folders": None,
+        "cleaning": None,
+        "probe": Ran(0, json.dumps(REPORT).encode(), b""),
+    }
+
+    def find_pool_users(count: int, base: Path) -> tuple[PoolUser, ...]:
+        found = answers["users"]
+        if isinstance(found, PoolError):
+            raise found
+        assert isinstance(found, tuple)
+        return found[:count]  # pyright: ignore[reportUnknownVariableType]
+
+    def make_folders(_users: tuple[PoolUser, ...], _base: Path) -> None:
+        failure = answers["folders"]
+        if isinstance(failure, PoolError):
+            raise failure
+
+    monkeypatch.setattr(isolation, "_platform", lambda: answers["platform"])
+    monkeypatch.setattr(isolation.os, "geteuid", lambda: answers["euid"], raising=False)  # none on Windows
+    monkeypatch.setattr(isolation, "held_capabilities", lambda: answers["held"])
+    monkeypatch.setattr(isolation, "find_pool_users", find_pool_users)
+    monkeypatch.setattr(isolation, "make_folders", make_folders)
+    monkeypatch.setattr(isolation, "clean", lambda _user: answers["cleaning"])
+    monkeypatch.setattr(isolation, "run_as", lambda _user, _arguments, **_: answers["probe"])
+    return answers
+
+
+@pytest.mark.usefixtures("machine")
+def test_a_machine_that_allows_every_step_can_run_hosts_isolated() -> None:
+    checked = check_isolation(1, 1, LIMITS)
+
+    assert checked.failed is None
+    assert [step.name for step in checked.steps] == [
+        "Linux",
+        "root",
+        "rights",
+        "pool users",
+        "tasks at once",
+        "folders",
+        "test host",
+    ]
+    assert all(step.passed for step in checked.steps)
+    assert checked.users == USERS
+    assert checked.steps[-1].found == "ran as fcon-host-1 with no capability and no new privileges"
+
+
+def test_the_rights_a_worker_keeps_are_switching_user_and_group_and_handing_a_folder_over() -> None:
+    assert frozenset({CAP_SETUID, CAP_SETGID, CAP_CHOWN}) == KEPT_RIGHTS
+
+
+@pytest.mark.parametrize(
+    ("answer", "value", "step", "found", "fix"),
+    [
+        ("platform", "darwin", "Linux", "this machine runs darwin", "Run the worker on Linux"),
+        ("euid", 10001, "root", "the worker runs as uid 10001", 'user: "0:0"'),
+        ("held", frozenset({CAP_SETUID}), "rights", "the worker lacks CAP_SETGID, CAP_CHOWN", "cap_add"),
+        ("users", PoolError("there is no user fcon-host-1"), "pool users", "there is no user fcon-host-1", "image"),
+        ("folders", PoolError("others can write to it"), "folders", "others can write to it", "/var/lib/fcon/hosts"),
+        ("cleaning", "it ended with 1", "test host", "cleaning fcon-host-1 failed: it ended with 1", "security"),
+    ],
+)
+def test_the_check_stops_at_the_first_step_that_fails_saying_why_and_what_to_do(  # noqa: PLR0913  # one row of the table
+    machine: dict[str, object], answer: str, value: object, step: str, found: str, fix: str
+) -> None:
+    machine[answer] = value
+
+    checked = check_isolation(1, 1, LIMITS)
+
+    assert checked.failed is not None
+    assert checked.steps[-1] is checked.failed
+    assert (checked.failed.name, checked.failed.passed) == (step, False)
+    assert found in checked.failed.found
+    assert fix in checked.failed.fix
+
+
+@pytest.mark.usefixtures("machine")
+def test_a_machine_without_a_pool_is_a_developers() -> None:
+    checked = check_isolation(None, 1, LIMITS)
+
+    assert checked.failed is not None
+    assert checked.failed.name == "pool users"
+    assert "FCON_HOST_USERS is not set" in checked.failed.found
+
+
+def test_more_tasks_at_once_than_pool_users_fails_the_check(machine: dict[str, object]) -> None:
+    machine["users"] = USERS * 2
+
+    checked = check_isolation(2, 4, LIMITS)
+
+    assert checked.failed is not None
+    assert checked.failed.name == "tasks at once"
+    assert checked.failed.found == "FCON_WORKER_TASKS is 4, more than the pool's 2 users"
+    assert "FCON_WORKER_TASKS to 2 or fewer" in checked.failed.fix
+
+
+@pytest.mark.parametrize(
+    ("ran", "found"),
+    [
+        (Ran(None, b"", b""), "the test host did not end within 60 s"),
+        (Ran(1, b"", b"PermissionError: [Errno 1] Operation not permitted\n"), "Operation not permitted"),
+        (Ran(0, b"not json", b""), "the test host's answer was not understood"),
+        (Ran(0, json.dumps({**REPORT, "uid": 0}).encode(), b""), "ran as uid 0, not fcon-host-1"),
+        (Ran(0, json.dumps({**REPORT, "capabilities": [7]}).encode(), b""), "still held capabilities [7]"),
+        (Ran(0, json.dumps({**REPORT, "no_new_privileges": False}).encode(), b""), "could gain privileges"),
+        (Ran(0, json.dumps({**REPORT, "groups": [0]}).encode(), b""), "kept the groups [0]"),
+    ],
+)
+def test_a_test_host_that_did_not_run_apart_fails_the_check(machine: dict[str, object], ran: Ran, found: str) -> None:
+    machine["probe"] = ran
+
+    checked = check_isolation(1, 1, LIMITS)
+
+    assert checked.failed is not None
+    assert checked.failed.name == "test host"
+    assert found in checked.failed.found
+
+
+@pytest.mark.usefixtures("machine")
+def test_a_test_host_that_could_not_start_fails_the_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refused(_user: PoolUser, _arguments: list[str], **_: object) -> Ran:
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(isolation, "run_as", refused)
+
+    checked = check_isolation(1, 1, LIMITS)
+
+    assert checked.failed is not None
+    assert "the test host could not start: [Errno 1] Operation not permitted" in checked.failed.found

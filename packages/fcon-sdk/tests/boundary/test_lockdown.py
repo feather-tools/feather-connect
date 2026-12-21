@@ -5,6 +5,7 @@ what its kernel says of it. The kernel's interface is Linux's: elsewhere only th
 """
 
 import json
+import os
 import subprocess
 import sys
 import textwrap
@@ -19,6 +20,7 @@ from fcon_sdk.boundary.lockdown import (
     HostLimits,
     held_capabilities,
     limits_of,
+    report,
 )
 
 LINUX_ONLY = pytest.mark.skipif(sys.platform != "linux", reason="capabilities and no new privileges are Linux's")
@@ -149,3 +151,28 @@ def test_a_call_the_kernel_refuses_raises_its_error() -> None:
 
     with pytest.raises(OSError, match="Invalid argument"):
         lockdown._prctl(-1, 0)  # pyright: ignore[reportPrivateUsage]
+
+
+def test_a_process_reports_its_user_groups_capabilities_and_privileges() -> None:
+    seen = report()
+    if sys.platform == "linux":
+        assert seen["uid"] == os.getuid()
+        assert seen["capabilities"] == sorted(held_capabilities())
+        assert isinstance(seen["no_new_privileges"], bool)
+    else:  # elsewhere the kernel's words are Linux's alone
+        assert seen["capabilities"] == []
+
+
+@LINUX_ONLY
+def test_a_test_host_locks_itself_down_then_reports_what_the_kernel_says_of_it() -> None:
+    finished = subprocess.run(
+        [sys.executable, "-I", "-m", "fcon_sdk.boundary.lockdown", "--open-files", "64"],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+    )
+    seen = json.loads(finished.stdout)
+    assert (seen["uid"], seen["gid"]) == (os.getuid(), os.getgid())
+    assert seen["capabilities"] == []
+    assert seen["no_new_privileges"] is True
