@@ -25,6 +25,7 @@ from fcon_server.data.partitions import ensure_partition, parse_scheme
 from fcon_server.data.reading import start_read
 from fcon_server.data.versions import Dataset
 from fcon_server.engine.claims import ClaimedTask, claim
+from fcon_server.engine.errors import LeaseLostError
 from fcon_server.engine.runs import NewRun, add_run, start_run
 from fcon_server.engine.settings import default_settings
 from fcon_server.engine.tasks import NewTask, add_task
@@ -63,6 +64,18 @@ class Pages(fc.Source):
             yield fc.Block([{"id": page}], cursor={"page": page}, last=page == 3)
 
 
+class Listing(fc.Source):
+    # A pushed dataset's records, which its source can also list, one call a record; it is never read.
+
+    def read(self, ctx, pos, partition=None):
+        raise AssertionError("a listing read never reads")
+
+    def list_all(self, ctx):
+        for key in (1, 2):
+            ctx.http.request("GET", API + "/listing/" + str(key))
+            yield fc.Block([{"id": key}], last=key == 2)
+
+
 class Stock(fc.Destination):
     # The shop's stock: each change posted by one call.
 
@@ -82,6 +95,10 @@ heavy = fc.Dataset("heavy", source=Pages(cost=20), key="id", change=fc.Full(), b
 heavy_flow = fc.Flow("heavy-copy", heavy, to=[MemoryDestination("heavy-copy-destination")])
 free = fc.Dataset("free", source=Pages(), key="id", change=fc.Full())
 free_flow = fc.Flow("free-copy", free, to=[MemoryDestination("free-copy-destination")])
+listed = fc.Dataset(
+    "listed", source=Listing(), key="id", change=fc.Events(), partition=fc.ByKeyHash(1), budget="shop-api"
+)
+listed_flow = fc.Flow("listed-copy", listed, to=[MemoryDestination("listed-copy-destination")], schedule="0 2 * * *")
 levels = fc.Dataset("levels", source=MemorySource([], key="id"), key="id", change=fc.Full())
 levels_flow = fc.Flow("levels-copy", levels, to=[fc.Route(Stock("stock"), budget="shop-api")])
 """
@@ -230,11 +247,13 @@ class Shop:
         caller = Caller(replace(self.tenant, reason="the shop's plan"), Role.OPERATOR)
         set_limits(self.store, caller, Environment("test"), "shop-api", NewLimits(**limits))
 
-    def claimed_read(self, dataset: str = "orders") -> ClaimedTask:
-        """A run of the dataset's flow with a read of the whole dataset, claimed."""
+    def claimed_read(
+        self, dataset: str = "orders", scheme: str = "", values: dict[str, object] | None = None
+    ) -> ClaimedTask:
+        """A run of the dataset's flow with a read of the whole dataset, or its slice of `values`, claimed."""
         with self.store.transaction(self.tenant) as tx:
             flow_id, dataset_id = self.entry(f"{dataset}-copy"), self.entry(dataset)
-            partition = ensure_partition(tx, dataset_id, parse_scheme(""), {})
+            partition = ensure_partition(tx, dataset_id, parse_scheme(scheme), values or {})
             run_id = add_run(tx, NewRun(flow_id=flow_id, started_by="backfill"))
             assert run_id is not None
             start_run(tx, run_id)
@@ -367,6 +386,29 @@ class TestABudgetedRead:
         assert shop.task(claimed.id).state == "failed"
         assert shop.task_error(claimed.id) == "one call counts as 20 and shop-api allows 10 a second"
         assert shop.api.called == []
+
+    def test_a_pushed_datasets_comparison_waiting_for_its_budget_is_cleaned_up_as_it_lists_all_again(self, shop: Shop):
+        shop.limits(per_day=1)
+        claimed = shop.claimed_read("listed", scheme="bucket:1", values={"bucket": 0})
+
+        shop.read(claimed)
+
+        assert (shop.task(claimed.id).state, shop.open_versions(claimed.id)) == ("waiting", [])
+
+    def test_a_wait_whose_claim_was_lost_writes_nothing_and_its_next_claim_cleans_the_read_up(
+        self, shop: Shop, monkeypatch: pytest.MonkeyPatch
+    ):
+        def lost(*args: object, **kwargs: object) -> None:
+            raise LeaseLostError
+
+        shop.limits(per_day=4)
+        claimed = shop.claimed_read()
+        monkeypatch.setattr("fcon_server.budgets.park", lost)
+
+        shop.read(claimed)
+
+        assert shop.task(claimed.id).state == "claimed"
+        assert shop.open_versions(claimed.id) == [OpenVersion({"page": 2}, has_lease=True)]
 
     def test_a_read_whose_dataset_names_no_budget_is_held_back_by_none(self, shop: Shop):
         shop.limits(per_day=1)
