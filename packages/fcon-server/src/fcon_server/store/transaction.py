@@ -12,7 +12,7 @@ The transaction carries the context's tenant and actor.
   engine's claim and the sweeper's scans, the one way across tenants (ADR 0030).
 - `tx.insert` and `tx.update` write one row: they fill the tenant, the
   who-and-when columns and the row version, and write its audit record in the
-  same transaction. `tx.insert_if_absent` is `tx.insert` for what must happen
+  same transaction; `tx.delete` removes one, with its audit record. `tx.insert_if_absent` is `tx.insert` for what must happen
   once; `tx.refuse` records a change refused for a rule, and writes nothing else.
 - `tx.insert_engine_work` is `tx.insert_if_absent` without the audit record, for
   the engine's own creation of runs, tasks and readiness periods only (ADR 0030).
@@ -96,6 +96,13 @@ class _Changed:
 
     before: Row | None
     after: Row
+
+
+@dataclass(frozen=True)
+class _Removed:
+    """A removed row as it was."""
+
+    before: Row
 
 
 @dataclass(frozen=True)
@@ -330,6 +337,29 @@ class Transaction:
             raise NotFoundError() if cursor.fetchone() is None else ChangedBySomeoneElseError()
         self._audit(table, "update", changed)
         return int(str(changed.after["row_version"]))
+
+    def delete(self, table: Table, key: Params, *, reason: str | None = None) -> bool:
+        """Removes one row and writes its audit record, the row as it was, its secrets hidden; False when none was there.
+
+        `key` names the key's columns besides the tenant. `reason` stands on the audit record for
+        the context's, when the row goes as a consequence the person did not name (the secrets an
+        address change clears, oauth2-tokens decision 9). Raises `UnscopedQueryError` for a key
+        that gives the tenant.
+        """
+        if "tenant_id" in key:
+            raise UnscopedQueryError("the tenant comes from the context, never from the key")
+        where = sql.SQL(" AND ").join([sql.SQL("tenant_id = %(tenant_id)s"), *_equal(list(key), "key_")])
+        params: Row = {f"key_{column}": value for column, value in key.items()}
+        query = sql.SQL("DELETE FROM {} WHERE {} RETURNING to_jsonb(OLD) AS before").format(_table(table), where)
+        cursor = self._connection.cursor(row_factory=class_row(_Removed))
+        self._run(cursor, query, {**params, "tenant_id": self._context.tenant_id})
+        removed = cursor.fetchone()
+        if removed is None:
+            return False
+        before = {column: SECRET if column in table.secret else value for column, value in removed.before.items()}
+        row_key = "/".join(str(before[column]) for column in table.key if column != "tenant_id")
+        self._write_audit(table, "delete", row_key, rows=(before, None), reason=reason or self._context.reason)
+        return True
 
     def _changed(self, query: sql.Composed, params: Row) -> _Changed | None:
         """Runs a write that returns the row before and after; None when it wrote nothing."""
