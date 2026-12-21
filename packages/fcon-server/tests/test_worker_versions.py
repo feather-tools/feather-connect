@@ -216,6 +216,21 @@ def test_a_failed_target_is_tried_again_only_after_its_wait(registry: Registry):
     assert registry.failed == [("1.3", "a wheel is missing"), ("1.3", "a wheel is missing")]
 
 
+def test_a_switch_restarted_after_it_failed_is_tried_at_once_not_after_the_old_wait(registry: Registry):
+    target = a_version("1.3", is_target=True)
+    registry.versions = [target]
+    registry.refusal = InstallRefusedError("environment", "a wheel is missing", "Publish it again.")
+    worker = hosting(registry, HostPool({}, size=1), clock=Clock())
+    worker.refresh()
+
+    registry.versions = [replace(target, is_target=False)]  # the switch failed: no longer a target
+    worker.refresh()
+    registry.versions = [target]  # `fcon switch --restart`
+    worker.refresh()
+
+    assert registry.failed == [("1.3", "a wheel is missing"), ("1.3", "a wheel is missing")]
+
+
 def test_each_failed_start_waits_longer_up_to_ten_minutes():
     assert [wait_after(each) for each in range(1, 7)] == [60.0, 120.0, 240.0, 480.0, 600.0, 600.0]
 
