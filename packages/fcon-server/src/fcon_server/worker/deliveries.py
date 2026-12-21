@@ -25,8 +25,11 @@ delivery and the task, lasting; one to wait for queues the task again, no delive
 and no try spent (oauth2-tokens, design decisions 5, 6 and 8). A token the system turned down
 ends the attempt kept but spending no try, and runs the task again at once; turned down again
 after a newer token, it fails the delivery and the task, and the side pauses (design decision 8;
-C5). One line is logged per ending, naming the tenant, task, delivery and route, never the
-claim's token or a record.
+C5). A route that names a budget asks for its calls through the session: a block that reaches a
+limit ends the attempt kept but spending no try, the delivery still applying, and parks the task
+waiting for the budget; its next attempt sends the block again, its changes' idempotency keys
+making that harmless (call-budgets, design decision 6). One line is logged per ending, naming
+the tenant, task, delivery and route, never the claim's token or a record.
 """
 
 import logging
@@ -39,6 +42,7 @@ from uuid import UUID
 from fcon_sdk.boundary.delivering import SentPiece
 from fcon_sdk.boundary.secrets import Redactor
 from fcon_sdk.changes import Outcomes
+from fcon_server import budgets
 from fcon_server.connections.for_tasks import TaskValues
 from fcon_server.connections.tokens import PAUSED, HandedToken, SignInFailed, WaitForSignIn
 from fcon_server.data import lookups
@@ -62,6 +66,7 @@ from fcon_server.engine.attempts import (
 from fcon_server.engine.claims import ClaimedTask
 from fcon_server.engine.errors import LeaseLostError
 from fcon_server.hosting import session
+from fcon_server.hosting.calls import Calls
 from fcon_server.hosting.session import DeliverEnding, DeliverRequest, PackageLog
 from fcon_server.store.context import Context
 from fcon_server.store.errors import StoreError
@@ -75,6 +80,7 @@ from fcon_server.worker.reads import (
     TOKEN_REJECTED,
     WAITING_FOR_SIGN_IN,
     RunningTask,
+    calls_of,
     end_rejected,
     rejection_of,
 )
@@ -133,6 +139,7 @@ class _Sending:
     package_log: PackageLog  # one per task, so the cap on its package's lines counts across its blocks
     lookups: PinnedLookups  # one per attempt, so each looked-up dataset is read once
     handed: HandedToken | None  # the token the host was handed, None when its connection signs in no way
+    calls: Calls | None  # one per task, keeping its block of calls across its blocks; None without a budget
 
     @property
     def claimed(self) -> ClaimedTask:
@@ -295,7 +302,10 @@ def _delivered(  # noqa: PLR0913  # the task, where it runs, its host, what the 
         )
         request = replace(handed.request, reverse=started_state == "reversing")  # as it started, not as first read
         pinned = PinnedLookups(store, context, request.package, lookups.of_delivery(answer.delivery_id))
-        sending_ = _Sending(store, context, task, host, request, answer, timing, package_log, pinned, handed.handed)
+        calls = calls_of(store, context, task.claimed)
+        sending_ = _Sending(
+            store, context, task, host, request, answer, timing, package_log, pinned, handed.handed, calls
+        )
         try:
             return _send(sending_)
         finally:  # the package's log lines are kept however the task ends
@@ -462,7 +472,13 @@ def _send_block(sending_: _Sending, block: sending.BlockToSend) -> DeliverEnding
         host = sending_.host
         with stopped_past(host, sending_.timing.block_time_limit_s), sending.KeptAlive(store, context, attempt):
             ending = session.run_deliver(
-                host.process, sending_.claimed, sending_.request, to_send, sending_.package_log, sending_.lookups
+                host.process,
+                sending_.claimed,
+                sending_.request,
+                to_send,
+                sending_.package_log,
+                sending_.lookups,
+                sending_.calls,
             )
         if ending.crash is not None or sending_.host.process.stopped_for is not None:
             sending_.host.is_spent = True  # it ended, or the session stopped it
@@ -491,6 +507,8 @@ def _ended_early(sending_: _Sending, ending: DeliverEnding) -> str:
             return _crashed(tx, sending_)
         if ending.outcome == TOKEN_REJECTED:
             return _rejected(tx, sending_, ending.reason or "")
+        if ending.waited is not None:
+            return _waiting(tx, sending_, ending.waited, ending.reason or "")
         kind: ErrorKind = "lasting" if ending.outcome == "lasting" else "passing"
         reason = OVER_TIME if crash is not None else ending.reason or ""
         return _failed(tx, sending_, kind, reason, ending.retry_after)
@@ -525,6 +543,17 @@ def _rejected(tx: Transaction, sending_: _Sending, reason: str) -> str:
     recording.fail(tx, sending_.attempt, "passing", reason, mask=sending_.mask, chargeable=False)
     end_rejected(tx, task, rejection, sending_.mask(reason))
     return "queued"
+
+
+def _waiting(tx: Transaction, sending_: _Sending, waited: budgets.MustWait, reason: str) -> str:
+    """Ends the attempt kept but spending no try, the delivery still applying, and parks the task for its budget; "waiting".
+
+    `reason`, the session's, names the budget and the time. The delivery's next attempt, when the
+    task is woken, sends the block again (`order.start`), as after a passing error. In the caller's transaction.
+    """
+    recording.fail(tx, sending_.attempt, "passing", reason, mask=sending_.mask, chargeable=False)
+    budgets.park(tx, sending_.claimed, waited.budget, waited.until, window=waited.window)
+    return "waiting"
 
 
 def _crashed(tx: Transaction, sending_: _Sending) -> str:

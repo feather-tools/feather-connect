@@ -29,6 +29,9 @@ decision 6). A fetch batch that raised leaves its keys unanswered: set aside at 
 source's `fc.Retry(after=...)` when longer (the owner, 18-Dec-2026). A fetch is stopped past the
 dataset's `fetch-time-limit` for each batch of keys: the seal then ends done, each key's events
 tried once more, as a key left unanswered.
+A pushed dataset that names a budget asks for its fetch's calls through the session: a fetch that
+reaches a limit gives its events back untried, its read cleaned up, and parks the task waiting for
+the budget, as the slice's one open seal (call-budgets, design decision 6).
 Log lines name counts, the task, its tenant and the dataset, never a key or a record.
 """
 
@@ -39,6 +42,7 @@ from typing import cast
 from uuid import UUID
 
 from fcon_sdk.core.partitions import Values
+from fcon_server import budgets
 from fcon_server.catalog.known_settings import Kind, length_of, setting_named
 from fcon_server.connections.for_tasks import TaskValues
 from fcon_server.connections.named import of_slice
@@ -79,6 +83,7 @@ from fcon_server.worker.log_lines import TaskLogLines
 from fcon_server.worker.reads import (
     TOKEN_REJECTED,
     RunningTask,
+    calls_of,
     clean_up_ended_reads,
     end_attempt,
     end_rejected,
@@ -267,6 +272,7 @@ def run_event_seal(  # noqa: PLR0913  # a hosted task's own arguments, and the s
                 DatasetChecks(),
                 PinnedLookups(store, context, partition.package, lookups.of_read(claimed.id)),
                 TaskLogLines(store, context, claimed),
+                calls_of(store, context, claimed),
             )
     except BaseException:
         host.stop("protocol")  # it waits for an answer to a block that was not written
@@ -338,9 +344,9 @@ def _end_unsealed(
     and are set aside at the dataset's fetch tries after a crash, or once its `retry-for` has passed
     after a failure for now, as the engine's limits would else be fresh for the slice's next seal
     task (adversarial H2, I1). A wait that is no failure (another read
-    holding a slice), a cancel, or a token the system turned down gives the events back untried
-    (`_failed`): the task is then run again at once, or failed with the side paused (oauth2-tokens,
-    design decision 8; B4). `claimed_for` is the slice's definition, the claim, and the token the
+    holding a slice, or the budget), a cancel, or a token the system turned down gives the events
+    back untried (`_failed`): the task is then run again at once, parked for its budget, or failed
+    with the side paused (oauth2-tokens, design decision 8; B4). `claimed_for` is the slice's definition, the claim, and the token the
     host was handed.
 
     A seal failed for good leaves its slice's next seal task added, so the events it gave back are taken again.
@@ -426,8 +432,13 @@ def _end_without_sign_in(
 
 
 def _end_attempt(tx: Transaction, task: RunningTask, ending: ReadEnding, rejection: Rejection | None) -> None:
-    """Ends the seal's attempt as a read task's would; one whose token was turned down as `rejection` says."""
-    if rejection is None:
+    """Ends the seal's attempt as a read task's would; one whose token was turned down as `rejection` says.
+
+    One waiting for its budget is parked for it, spending no try.
+    """
+    if ending.waited is not None:
+        budgets.park(tx, task.claimed, ending.waited.budget, ending.waited.until, window=ending.waited.window)
+    elif rejection is None:
         end_attempt(tx, task, ending, None)
     else:
         end_rejected(tx, task, rejection, ending.reason or "")
@@ -436,8 +447,8 @@ def _end_attempt(tx: Transaction, task: RunningTask, ending: ReadEnding, rejecti
 def _is_failure(ending: ReadEnding) -> bool:
     """Whether a seal's ending is a failure of its own: a crash, a lasting error, or a passing one that spends a try.
 
-    Not a wait for another read holding a slice, nor a cancel, nor a token turned down: their
-    events go back untried.
+    Not a wait for another read holding a slice or for a budget, nor a cancel, nor a token turned
+    down: their events go back untried.
     """
     return ending.outcome in ("crashed", "lasting") or (ending.outcome == "passing" and ending.spends_try)
 
@@ -480,9 +491,10 @@ def _failed(
 def _would_queue_again(ending: ReadEnding, rejection: Rejection | None) -> bool:
     """Whether the ending may put the task back in the queue: a crash, a passing error, a rerun after a token turned down.
 
-    Not a cancel, a lasting error, or a token turned down again, which fails the task.
+    Or a wait for its budget, which wakes it later. Not a cancel, a lasting error, or a token
+    turned down again, which fails the task.
     """
-    return ending.crash is not None or ending.outcome == "passing" or rejection == "rerun"
+    return ending.crash is not None or ending.outcome in ("passing", "waiting") or rejection == "rerun"
 
 
 @dataclass(frozen=True)

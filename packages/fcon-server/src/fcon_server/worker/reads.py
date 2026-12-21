@@ -13,7 +13,10 @@ connection that signs in with OAuth2 gets its side's token before its host start
 sign-in fails the task, lasting; one to wait for puts it off, spending no try (oauth2-tokens,
 design decisions 5 and 6). A token the system turned down is marked stale and the read run again
 at once, spending no try, once; turned down again after a newer token, the read fails and the side
-pauses (design decision 8; `end_rejected`).
+pauses (design decision 8; `end_rejected`). A read whose dataset names a budget asks for its calls
+through the session (`calls_of`): one that reaches a limit is parked waiting for the budget,
+spending no try, its version, cursor and read lock kept, and its next claim carries on from the
+cursor; one that never fits fails, lasting (call-budgets, design decisions 6 to 8).
 """
 
 import logging
@@ -23,7 +26,8 @@ from typing import cast
 from uuid import UUID
 
 from fcon_sdk.core.partitions import Values
-from fcon_sdk.values import Partition
+from fcon_sdk.values import JsonValue, Partition
+from fcon_server import budgets
 from fcon_server.connections.for_tasks import TaskValues
 from fcon_server.connections.named import of_slice
 from fcon_server.connections.sealing import EncryptionKey
@@ -38,7 +42,7 @@ from fcon_server.connections.tokens import (
 )
 from fcon_server.data import lookups
 from fcon_server.data.lookups import PinnedLookups
-from fcon_server.data.reading import Read, clean_up_in, start_read
+from fcon_server.data.reading import Read, clean_up_in, park_read, resume_parked, start_read
 from fcon_server.data.versions import Dataset, ReadInProgressError
 from fcon_server.engine.attempts import (
     LastingError,
@@ -57,6 +61,7 @@ from fcon_server.engine.errors import LeaseLostError
 from fcon_server.engine.leases import renew
 from fcon_server.engine.settings import Settings
 from fcon_server.hosting import session
+from fcon_server.hosting.calls import Calls, TaskBudgets
 from fcon_server.hosting.session import DatasetChecks, ReadEnding, ReadRequest
 from fcon_server.store.context import Context
 from fcon_server.store.errors import StoreError
@@ -92,6 +97,16 @@ def package_of(store: Store, context: Context, claimed: ClaimedTask) -> str:
         found = tx.fetch_one(_Package, _FLOW_PACKAGE, {"flow_id": claimed.flow_id})
     assert found is not None  # noqa: S101 - a task's flow is in its tenant's catalog (a foreign key)
     return found.package
+
+
+def calls_of(store: Store, context: Context, claimed: ClaimedTask) -> Calls | None:
+    """The claimed task's calls, for a task whose dataset or route names a budget; None for one that names none.
+
+    The budget and its priority come from the catalog (`budgets.task_budget`), never from the host.
+    """
+    with store.transaction(context) as tx:
+        found = budgets.task_budget(tx, claimed.id)
+    return None if found is None else Calls(TaskBudgets(store, claimed.tenant_id, found))
 
 
 def _dataset(partition: PartitionDefinition) -> Dataset:
@@ -135,17 +150,23 @@ def partition_of_task(store: Store, context: Context, claimed: ClaimedTask) -> P
         return partition_of(tx, claimed)
 
 
-def _request(code: HostedCode, partition: PartitionDefinition, complete: bool, values: TaskValues) -> ReadRequest:
+def _request(
+    code: HostedCode, partition: PartitionDefinition, complete: bool, values: TaskValues, resumed: Read | None
+) -> ReadRequest:
     """What the host is handed: the package, the dataset by its name in the package, the slice or the position.
 
-    And `values`, its source's connection's settings and secrets (`handing.connection_values`).
+    And `values`, its source's connection's settings and secrets (`handing.connection_values`). A
+    read `resumed` after waiting for its budget carries on from its cursor, once it has one.
     """
+    position = None if complete else partition.position
+    if resumed is not None and resumed.cursor is not None:
+        position = cast(JsonValue, resumed.cursor)  # as the host's block gave it
     return ReadRequest(
         package=code.hosted.package,
         contract=code.contract,
         modules=(code.module,),
         dataset=partition.dataset_name.removeprefix(f"{partition.package}."),
-        position=None if complete else partition.position,
+        position=position,
         settings=values.settings,
         secrets=values.secrets,
         partition=Partition(partition.values) if partition.values else None,
@@ -155,23 +176,54 @@ def _request(code: HostedCode, partition: PartitionDefinition, complete: bool, v
 
 
 def end_read(  # noqa: PLR0913  # where it runs, the task, its read and ending, the token its host was handed
-    store: Store, context: Context, task: RunningTask, read: Read, ending: ReadEnding, handed: HandedToken | None
+    store: Store,
+    context: Context,
+    task: RunningTask,
+    read: Read,
+    ending: ReadEnding,
+    handed: HandedToken | None,
+    *,
+    resumable: bool = True,
 ) -> None:
-    """Ends the task as its read ended: done with its counts; else its read cleaned up, then as the ending says.
+    """Ends the task as its read ended: done with its counts; parked for its budget; else its read cleaned up, then as the ending says.
 
     `handed` is the token its host was handed, None when its connection signs in no way. A host
     the supervisor stopped for a lost lease or a stopping worker ends nothing: the sweeper returns
-    the task.
+    the task. A read waiting for its budget keeps its read for its next claim, when `resumable`:
+    a pushed dataset's comparison lists every record again whatever its cursor, so it is not.
     """
     if ending.outcome == "done":
         with store.transaction(context) as tx:
             finish_read(tx, task.claimed, read.counts())
+        return
+    if ending.waited is not None and not is_given_up(task, ending):
+        _park(store, context, task, read, ending.waited, keep=resumable)
         return
     if is_given_up(task, ending) or not fenced_clean_up(store, context, task, read.read_id):
         log.warning("task %s: given up, nothing more written; the sweeper returns it", task.claimed.id)
         return
     with store.transaction(context) as tx:
         end_attempt(tx, task, ending, handed)
+
+
+def _park(  # noqa: PLR0913  # where it runs, the task, its read, the wait, and whether the read is kept
+    store: Store, context: Context, task: RunningTask, read: Read, waited: budgets.MustWait, *, keep: bool
+) -> None:
+    """Parks the task waiting for its budget, its read kept for its next claim to carry on from its cursor.
+
+    A read that cannot carry on from a cursor (`keep` False) is cleaned up instead. In one
+    transaction fenced by the task's claim: a lost claim writes nothing, and the sweeper returns
+    the task, whose next claim cleans the read up.
+    """
+    try:
+        with store.transaction(context) as tx:
+            budgets.park(tx, task.claimed, waited.budget, waited.until, window=waited.window)
+            if not keep:
+                clean_up_in(tx, read.read_id)
+            else:
+                park_read(tx, read.read_id)
+    except LeaseLostError:
+        log.warning("task %s: given up, its lease is lost; nothing more written", task.claimed.id)
 
 
 def is_given_up(task: RunningTask, ending: ReadEnding) -> bool:
@@ -311,23 +363,59 @@ def fenced_clean_up(store: Store, context: Context, task: RunningTask, read_id: 
     return True
 
 
+def _taken_over(store: Store, context: Context, task: RunningTask, dataset: Dataset) -> Read | None:
+    """The read the task parked for its budget, resumed; else None, what an earlier attempt left open cleaned up.
+
+    An earlier attempt whose lease was lost leaves its versions with their lease (engine-tasks,
+    decision 2); a parked read lets its lease go (`park_read`). In one transaction fenced by the
+    task's lease: raises `LeaseLostError` once lost, writing nothing.
+    """
+    with store.transaction(context) as tx:
+        renew(tx, task.claimed, task.settings)
+        read = resume_parked(tx, store, context, dataset, task.claimed.id)
+        if read is None:
+            clean_up_in(tx, task.claimed.id)
+    return read
+
+
+def _opened(
+    store: Store, context: Context, task: RunningTask, partition: PartitionDefinition, parked: Read | None
+) -> Read | None:
+    """The read to run: the one the task parked for its budget, or a new one; None once the task is tried again later.
+
+    A slice with another read open, or a database that failed, tries the task again later, spending no try.
+    """
+    if parked is not None:
+        parked.home = cast(Values, partition.values)
+        return parked
+    try:
+        return _started(store, context, _dataset(partition), partition, task.claimed)
+    except (ReadInProgressError, StoreError) as err:  # another read of the slice is open, or the database failed
+        with store.transaction(context) as tx:
+            retry(tx, task.claimed, task.settings, PassingError(str(err), spends_try=False))  # waiting is no failure
+        return None
+
+
 def run_read(store: Store, context: Context, task: RunningTask, host: Host, code: HostedCode) -> None:
     """Runs the claimed read task with the host of its package version's `code`, in the task's tenant, and ends it.
 
     The read is kept under the task's id, so the seal task finds it (engine-tasks, decision 2);
     versions still open under that id, left by an earlier attempt whose lease was lost, are
-    cleaned up first.
+    cleaned up first, and a read the task parked for its budget is resumed from its cursor.
 
     A connection that gives the read no token fails it, or puts it off (`end_without_sign_in`).
     A slice with a read open already is tried again later, as a passing error. A host that ends
     before saying how the read ended has crashed: the read is cleaned up and the crash counted on
     the task (`end_crashed`), a third failing it. A host stopped over the time limit is tried
     again; a read that had written a block spends no try. A cancel asked for ends the read at the
-    next block. What else writing a block raises is raised; the host is then spent.
+    next block. A read whose dataset names a budget asks for its calls (`calls_of`) and may end
+    waiting for it (`end_read`). What else writing a block raises is raised; the host is then spent.
     """
     partition = partition_of_task(store, context, task.claimed)
     complete = _is_complete(partition)
-    if not fenced_clean_up(store, context, task, task.claimed.id):  # its earlier attempt's (decision 2)
+    try:
+        parked = _taken_over(store, context, task, _dataset(partition))
+    except LeaseLostError:
         log.warning("task %s: given up, its lease is lost; nothing more written", task.claimed.id)
         return
     # a slice of a table dataset reads through its row's source, so it takes that source's connection (#94)
@@ -336,11 +424,8 @@ def run_read(store: Store, context: Context, task: RunningTask, host: Host, code
         with store.transaction(context) as tx:
             end_without_sign_in(tx, task, values)
         return
-    try:
-        read = _started(store, context, _dataset(partition), partition, task.claimed)
-    except (ReadInProgressError, StoreError) as err:  # another read of the slice is open, or the database failed
-        with store.transaction(context) as tx:
-            retry(tx, task.claimed, task.settings, PassingError(str(err), spends_try=False))  # waiting is no failure
+    read = _opened(store, context, task, partition, parked)
+    if read is None:
         return
     host.process.lines_logged = 0  # the host's output is capped per task, so a later task's crash is still logged
     try:
@@ -349,10 +434,11 @@ def run_read(store: Store, context: Context, task: RunningTask, host: Host, code
             task.claimed,
             task.settings,
             read,
-            _request(code, partition, complete, values),
+            _request(code, partition, complete, values, parked),
             DatasetChecks(),
             PinnedLookups(store, context, partition.package, lookups.of_read(task.claimed.id)),
             TaskLogLines(store, context, task.claimed),
+            calls_of(store, context, task.claimed),
         )
     except BaseException:
         host.stop("protocol")  # it waits for an answer to a block that was not written
@@ -362,4 +448,4 @@ def run_read(store: Store, context: Context, task: RunningTask, host: Host, code
         host.is_spent = True  # it ended, or the session stopped it
     if ending.outcome == "done" and complete and not ending.complete:  # a seal would take the unseen keys as gone
         ending = replace(ending, outcome="lasting", reason=INCOMPLETE)
-    end_read(store, context, task, read, ending, values.handed)
+    end_read(store, context, task, read, ending, values.handed, resumable=not _lists_all(partition))

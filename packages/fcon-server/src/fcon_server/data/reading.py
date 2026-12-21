@@ -10,7 +10,8 @@ records that differ from their state, written as a `records` block; a complete r
 a `keys` block of every key read. A record of a slice the read has no version of yet opens a
 changes-only version there. `Read.seal` seals the read (`sealing`); a changes-only read seals by
 itself every `seal_every` candidates. `resume_read` claims a read whose worker died, to go on or
-to clean up.
+to clean up. A read task waiting for its budget keeps its read (`park_read`), with no lease, and
+its next claim resumes it from its cursor (`resume_parked`; call-budgets, design decision 6).
 """
 
 from collections import Counter
@@ -389,7 +390,8 @@ class Read:
     def resume(self, tx: Transaction, versions: Sequence[VersionRow]) -> None:
         """Takes over the claimed open versions of a read whose worker died, renewing their leases.
 
-        Rebuilds the read's kind, cursor, partitions, candidate keys and block counter from them.
+        Rebuilds the read's kind, cursor, counts, closed-through time, partitions, candidate keys and
+        block counter from them.
         """
         lease = self._lease(tx)
         for version in versions:
@@ -397,6 +399,10 @@ class Read:
         self._is_complete = any(version.kind == "complete" for version in versions)
         self.started_at = min((version.read_started_at for version in versions), default=self.started_at)
         self.cursor = next((version.read_cursor for version in versions if version.read_cursor is not None), None)
+        self._records_read = sum(version.records_read for version in versions)
+        self._unchanged = sum(version.unchanged for version in versions)
+        for version in versions:
+            self.closed_through = latest(self.closed_through, version.closed_through)
         for partition in partitions(tx, [version.partition_id for version in versions]):
             self._partitions[partition.values_key] = partition
         for block in stored_blocks(tx, [version.id for version in versions]):
@@ -541,6 +547,44 @@ def clean_up_in(tx: Transaction, read_id: UUID) -> None:
     for version in versions:
         move_state(tx, version, "cleaned_up", {"lease_expires_at": None})
     lookups.release(tx, lookups.of_read(read_id))
+
+
+def park_read(tx: Transaction, read_id: UUID) -> None:
+    """Keeps the read's open versions for its task, which waits for a budget: their lease let go, as no worker holds them.
+
+    They stay their slices' read locks, with their blocks and cursor, and the task's next claim
+    resumes the read (`resume_parked`). In the caller's transaction, the one that parks the task.
+    """
+    for version in open_versions(tx, read_id):
+        tx.update(VERSION, {"id": version.id}, {"lease_expires_at": None}, version.row_version)
+
+
+_PARKED = (
+    "SELECT"
+    + VERSION_COLUMNS
+    + """FROM fcon.version WHERE tenant_id = %(tenant_id)s AND read_id = %(read_id)s AND state = 'open'
+    AND lease_expires_at IS NULL ORDER BY partition_id"""
+)
+
+
+def resume_parked(  # noqa: PLR0913  # where it runs, the read's dataset and id, its settings, the claim's transaction
+    tx: Transaction,
+    store: Store,
+    context: Context,
+    dataset: Dataset,
+    read_id: UUID,
+    settings: ReadSettings = ReadSettings(),  # frozen, so one shared default is safe
+) -> Read | None:
+    """The read `read_id` its task parked for a budget (`park_read`), resumed from its cursor; None when it parked none.
+
+    In the caller's transaction, fenced by the task's claim; the versions' leases are renewed.
+    """
+    versions = tx.fetch_all(VersionRow, _PARKED, {"read_id": read_id})
+    if not versions:
+        return None
+    read = Read(store, context, dataset, read_id, settings)
+    read.resume(tx, versions)
+    return read
 
 
 def start_read(  # noqa: PLR0913  # a read task gives its own id beside the read's settings

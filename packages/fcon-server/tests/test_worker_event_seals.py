@@ -1724,7 +1724,7 @@ class BudgetWait:
 _BUDGET_WAIT = """
     SELECT state, waits_for_budget, not_before, tries_spent,
         (SELECT count(*) FROM fcon.version AS version
-         WHERE version.tenant_id = task.tenant_id AND version.read_id = task.id AND version.state = 'open')::int
+         WHERE version.tenant_id = %(tenant_id)s AND version.read_id = task.id AND version.state = 'open')::int
             AS open_versions
     FROM fcon.task AS task WHERE tenant_id = %(tenant_id)s AND id = %(id)s
 """
