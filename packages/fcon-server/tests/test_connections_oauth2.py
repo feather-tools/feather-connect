@@ -10,6 +10,7 @@ import socket
 import ssl
 import threading
 from collections.abc import Iterator
+from typing import Self
 
 import pytest
 from token_address_kit import TokenAddress
@@ -245,7 +246,7 @@ def test_a_wait_with_a_digit_not_ascii_is_not_kept(token_address: TokenAddress):
 class _BrokenAnswer:
     """An answer whose connection fails as its body is read, as a TLS error would."""
 
-    def __enter__(self) -> "_BrokenAnswer":
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *_exc: object) -> None:
