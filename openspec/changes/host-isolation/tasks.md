@@ -1,6 +1,6 @@
 ## 0. First, the check the owner runs
 
-- [ ] 0.1 `fcon worker --check-isolation`: the steps of design decision 1, each printed `ok` or `no` with its reason and what to do; the owner's note for #66 (how to run it on the deployment host, what each answer means)
+- [x] 0.1 `fcon worker --check-isolation`: the steps of design decision 1, each printed `ok` or `no` with its reason and what to do; the owner's note for #66 (how to run it on the deployment host, what each answer means)
 
 ## 1. First-time setup — `acceptance-tests/` exists; only what this change adds
 
@@ -17,10 +17,10 @@
 
 ## 3. What no scenario drives — each arrives with the inner test that needs it
 
-- [ ] 3.1 The host locks itself down first: limits from its arguments, no new privileges, capabilities cleared (Linux; elsewhere as today)
-- [ ] 3.2 The pool of host users: taking a free one, cleaning it as itself before reuse and after its host, a user not cleaned never given out, an idle host stopped to free one
-- [ ] 3.3 Starting a host, a load check and a connection's test as a pool user, in its folder, with its limits
-- [ ] 3.4 The worker's start: the mode from `FCON_HOST_USERS` and `FCON_HOSTS_UNISOLATED`, the steps, the folders made, its own rights dropped, the refusal; the settings and their problems
+- [x] 3.1 The host locks itself down first: limits from its arguments, no new privileges, capabilities cleared (Linux; elsewhere as today)
+- [x] 3.2 The pool of host users: taking a free one, cleaning it as itself before reuse and after its host, a user not cleaned never given out, an idle host stopped to free one
+- [x] 3.3 Starting a host, a load check and a connection's test as a pool user, in its folder, with its limits
+- [x] 3.4 The worker's start: the mode from `FCON_HOST_USERS` and `FCON_HOSTS_UNISOLATED`, the steps, the folders made, its own rights dropped, the refusal; the settings and their problems
 - [ ] 3.5 The migration (adds only): `fcon.worker.isolation`; the row written at start, its audit record's reason; the listing and `fcon workers`
 - [ ] 3.6 The banner in the dashboard's shell, for an operator or above, through the rights check
 - [ ] 3.7 The isolation tests (marked, root on Linux, never skipped): A can't read B's process or folder nor the worker's files; no capability, no new privileges; leftovers gone before reuse; the CI job
