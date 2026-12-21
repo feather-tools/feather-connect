@@ -26,6 +26,7 @@ from fcon_server.catalog.recording import (
     ChangedDefinitionsError,
     KindChangedError,
     RenameAcrossKindsError,
+    SharedWebhookSecretError,
     keep_definitions,
 )
 from fcon_server.registry.install_refusals import InstallRefusedError, VersionActionRefusedError
@@ -346,7 +347,7 @@ def _definitions_of(tx: Transaction, answered: _Answered, row: _Version) -> None
         raise InstallRefusedError("load", f"the name {taken.name} belongs to another package", _FIX_THE_CODE)
     try:
         keep_definitions(tx, definitions)
-    except (ChangedDefinitionsError, KindChangedError, RenameAcrossKindsError) as err:
+    except (ChangedDefinitionsError, KindChangedError, RenameAcrossKindsError, SharedWebhookSecretError) as err:
         raise InstallRefusedError("load", f"the catalog can't record it: {err}", _FIX_THE_CODE) from None
 
 
