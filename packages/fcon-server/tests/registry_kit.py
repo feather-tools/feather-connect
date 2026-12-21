@@ -106,6 +106,7 @@ class Library:
     name: str
     version: str
     data: bytes
+    marker: str | None = None  # the lock's condition (PEP 508), when it has one
 
     @property
     def wheel(self) -> LockedWheel:
@@ -122,7 +123,9 @@ def lock_text(libraries: Sequence[Library], project: str = "shop-flows") -> str:
     lines = ['lock-version = "1.0"', 'created-by = "uv"', ""]
     for library in libraries:
         wheel = library.wheel
-        lines += ["[[packages]]", f'name = "{library.name}"', f'version = "{library.version}"', ""]
+        lines += ["[[packages]]", f'name = "{library.name}"', f'version = "{library.version}"']
+        lines += [f"marker = {library.marker!r}"] if library.marker else []
+        lines += [""]
         lines += ["[[packages.wheels]]", f'name = "{wheel.filename}"', f'url = "{wheel.url}"']
         lines += [f'hashes = {{ sha256 = "{wheel.sha256}" }}', ""]
     lines += ["[[packages]]", f'name = "{project}"', 'directory = { path = "." }', ""]

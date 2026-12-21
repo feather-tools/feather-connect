@@ -245,6 +245,18 @@ def test_a_wheel_with_a_member_leaving_the_folder_is_refused(tmp_path: Path):
     assert not (tmp_path / "escaped.py").exists()
 
 
+def test_only_the_libraries_the_lock_gives_this_processor_are_unpacked(tmp_path: Path):
+    """A lock can pin one version for ARM and another for x86-64: each worker unpacks its own."""
+    registry = Registry()
+    for_x86 = Library("tidy-dates", "2.1", a_wheel({"tidy_dates.py": "V = 21\n"}), "platform_machine == 'x86_64'")
+    for_arm = Library("tidy-dates", "1.9", a_wheel({"tidy_dates.py": "V = 19\n"}), "platform_machine == 'aarch64'")
+    files = version_files(registry, tmp_path, (for_x86, for_arm))
+
+    site = build_environment(tmp_path / "cache", files, registry, X86)
+
+    assert (site / "tidy_dates.py").read_text() == "V = 21\n"
+
+
 def test_a_wheel_past_the_folders_size_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr("fcon_server.worker.environments.MOST_BYTES", 10)
     registry = Registry()

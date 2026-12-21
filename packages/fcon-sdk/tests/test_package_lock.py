@@ -273,3 +273,50 @@ def test_a_library_named_as_python_names_a_project_is_read(name: str) -> None:
         'name = "tidy-dates"', f'name = "{name}"'
     )
     assert [each.name for each in parse_lock(lock)] == [name]
+
+
+def with_marker(text: str, marker: str) -> str:
+    """The library `text` with the lock's `marker` line (PEP 751), as uv writes a conditional dependency."""
+    return text.replace("\nindex =", f"\nmarker = {marker!r}\nindex =", 1)
+
+
+WINDOWS_ONLY = with_marker(
+    library("win-helpers", "311", "win_helpers-311-cp314-cp314-win_amd64.whl"), "sys_platform == 'win32'"
+)
+
+
+def test_a_library_no_linux_worker_needs_is_left_out() -> None:
+    """A universal lock names Windows-only libraries; a Linux worker never installs them."""
+    assert [each.name for each in parse_lock(HEADER + WINDOWS_ONLY + TIDY_DATES)] == ["tidy-dates"]
+
+
+def test_a_library_for_one_processor_needs_a_build_for_that_one_only() -> None:
+    arm_only = with_marker(
+        library("fast-sums", "2.0", "fast_sums-2.0-cp314-cp314-manylinux_2_28_aarch64.whl"),
+        "platform_machine == 'aarch64'",
+    )
+    [fast_sums] = parse_lock(HEADER + arm_only)
+    assert fast_sums.processors == frozenset({"aarch64"})
+
+
+def test_two_versions_for_two_processors_are_each_kept_for_its_own() -> None:
+    older = with_marker(
+        library("tidy-dates", "1.9", "tidy_dates-1.9-py3-none-any.whl"), "platform_machine == 'aarch64'"
+    )
+    newer = with_marker(library("tidy-dates", "2.1", "tidy_dates-2.1-py3-none-any.whl"), "platform_machine == 'x86_64'")
+    assert [(each.version, each.processors) for each in parse_lock(HEADER + older + newer)] == [
+        ("1.9", frozenset({"aarch64"})),
+        ("2.1", frozenset({"x86_64"})),
+    ]
+
+
+def test_a_library_with_no_condition_is_for_both_processors() -> None:
+    [tidy_dates] = parse_lock(HEADER + TIDY_DATES)
+    assert tidy_dates.processors == frozenset({"x86_64", "aarch64"})
+
+
+def test_a_condition_that_cannot_be_read_is_refused() -> None:
+    broken = with_marker(TIDY_DATES, "sys_platform ==")
+    with pytest.raises(PackageFileError) as refused:
+        parse_lock(HEADER + broken)
+    assert refused.value.problem == "the lock's condition for the library tidy-dates cannot be read: sys_platform =="

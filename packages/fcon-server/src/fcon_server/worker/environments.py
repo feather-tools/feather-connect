@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Protocol
 
-from fcon_sdk.package_file import PackageFileError, check_central_directory, read_manifest
+from fcon_sdk.package_file import PackageFileError, check_central_directory, read_lock, read_manifest
 from fcon_server.registry.install_refusals import InstallRefusedError
 from fcon_server.registry.storage import NotStoredError
 
@@ -185,16 +185,23 @@ def _unpack(wheel: Path, site: Path, budget: _Budget, what: str) -> None:
         raise _refused(f"{what} is not a wheel that can be read") from None
 
 
-def _project_wheel(package_file: Path, downloads: Path, budget: _Budget, what: str) -> Path:
+def _project_wheel(
+    package_file: Path, downloads: Path, budget: _Budget, machine: Machine, what: str
+) -> tuple[Path, set[tuple[str, str]]]:
     """The project's wheel taken out of the package file, into `downloads`, within `budget`; refuses a file with none.
 
-    Counted as it is copied, so a highly compressed wheel can't fill the disk before `_unpack` counts it.
+    Also gives the libraries (name, version) its lock pins for other processor families only, which
+    this worker leaves out: a lock can pin a library, or a version of one, for one family alone. The wheel is counted as it is copied, so a highly
+    compressed one can't fill the disk before `_unpack` counts it.
     """
     try:
         with package_file.open("rb") as opened:
             check_central_directory(opened)
             with zipfile.ZipFile(opened) as archive:
                 name = read_manifest(archive).wheel
+                elsewhere = {
+                    (each.name, each.version) for each in read_lock(archive) if machine.processor not in each.processors
+                }
                 target = downloads / name
                 with archive.open(name) as member, target.open("wb") as out:
                     while chunk := member.read(_COPY_BYTES):
@@ -204,7 +211,7 @@ def _project_wheel(package_file: Path, downloads: Path, budget: _Budget, what: s
         raise _refused(f"the package file of {what}: {err.problem}") from None
     except (KeyError, *_NOT_A_WHEEL):
         raise _refused(f"the package file of {what} holds no wheel that can be read") from None
-    return target
+    return target, elsewhere
 
 
 def _build(folder: Path, files: VersionFiles, source: FileSource, machine: Machine) -> None:
@@ -216,10 +223,12 @@ def _build(folder: Path, files: VersionFiles, source: FileSource, machine: Machi
     what = f"{files.package} {files.version}"
     package_file = downloads / "package.fcon"
     _fetch(source, files.checksum, package_file, what)
-    _unpack(_project_wheel(package_file, downloads, budget, what), site, budget, f"the wheel of {what}")
+    project_wheel, elsewhere = _project_wheel(package_file, downloads, budget, machine, what)
+    _unpack(project_wheel, site, budget, f"the wheel of {what}")
     by_library: dict[tuple[str, str], list[LibraryWheel]] = {}
     for wheel in files.libraries:
-        by_library.setdefault((wheel.name, wheel.version), []).append(wheel)
+        if (wheel.name, wheel.version) not in elsewhere:
+            by_library.setdefault((wheel.name, wheel.version), []).append(wheel)
     for (name, version), wheels in by_library.items():
         chosen = wheel_for([each.filename for each in wheels], machine)
         if chosen is None:

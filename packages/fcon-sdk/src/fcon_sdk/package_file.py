@@ -23,6 +23,8 @@ from pathlib import Path
 from typing import Literal, Protocol, cast
 from urllib.parse import unquote, urlsplit
 
+from packaging.markers import InvalidMarker, Marker
+
 SUFFIX = ".fcon"
 MANIFEST = "manifest.json"
 LOCK = "pylock.toml"
@@ -112,6 +114,8 @@ class LockedLibrary:
     name: str
     version: str
     wheels: tuple[LockedWheel, ...]
+    # The processor families whose workers install it: those its lock's condition (marker) holds for.
+    processors: frozenset[str] = frozenset({X86_64, AARCH64})
 
 
 def _refused_description(problem: str) -> PackageFileError:
@@ -365,11 +369,41 @@ def _locked_wheel(library: str, entry: dict[str, object]) -> LockedWheel:
     )
 
 
-def _locked_library(package: dict[str, object]) -> LockedLibrary:
-    """The library `package` pins, with its Linux wheels.
+def _linux_environment(processor: str) -> dict[str, str]:
+    """The values a lock's condition (PEP 508 marker) reads on a worker: Linux, CPython 3.14, `processor`."""
+    return {
+        "os_name": "posix",
+        "sys_platform": "linux",
+        "platform_system": "Linux",
+        "platform_machine": processor,
+        "platform_python_implementation": "CPython",
+        "implementation_name": "cpython",
+        "python_version": f"3.{_WORKER_MINOR}",
+        "python_full_version": f"3.{_WORKER_MINOR}.0",
+        "implementation_version": f"3.{_WORKER_MINOR}.0",
+    }
+
+
+def _applies_to(name: str, package: dict[str, object]) -> frozenset[str]:
+    """The processor families whose Linux workers need the lock's `package`: both without a condition.
+
+    Raises `PackageFileError` ("lock") for a condition that is not a PEP 508 marker.
+    """
+    marker = package.get("marker")
+    if marker is None:
+        return frozenset({X86_64, AARCH64})
+    try:
+        parsed = Marker(str(marker))
+    except InvalidMarker:
+        raise _refused_lock(f"the lock's condition for the library {name} cannot be read: {marker}") from None
+    return frozenset(each for each in (X86_64, AARCH64) if parsed.evaluate(_linux_environment(each)))
+
+
+def _locked_library(package: dict[str, object]) -> LockedLibrary | None:
+    """The library `package` pins, with its Linux wheels; None when no Linux worker needs it.
 
     Raises `PackageFileError` ("lock") for a name that is not a PEP 508 project name, no version,
-    or no wheel for one processor family.
+    a condition that can't be read, or no wheel for a processor family its condition holds for.
     """
     name, version = package.get("name"), package.get("version")
     if not isinstance(name, str) or not name:
@@ -378,21 +412,24 @@ def _locked_library(package: dict[str, object]) -> LockedLibrary:
         raise _refused_lock(f"the lock names a library {name}, which is not a Python project's name (PEP 508)")
     if not isinstance(version, str) or not version:
         raise _refused_lock(f"the lock gives no version for the library {name}")
+    applies = _applies_to(name, package)
+    if not applies:
+        return None  # for another system only, such as Windows
     usable: list[LockedWheel] = []
     served: set[str] = set()
     for entry in _tables(package.get("wheels", [])):
         wheel = _locked_wheel(name, entry)
-        if processors := _processors(wheel.filename):
+        if processors := _processors(wheel.filename) & applies:
             usable.append(wheel)
             served |= processors
-    for processor in (X86_64, AARCH64):
+    for processor in sorted(applies, key=(X86_64, AARCH64).index):
         if processor not in served:
             raise _refused_lock(
                 f"the library {name} {version} has no ready-made build for Linux on "
                 f"{_PROCESSORS[processor]} processors ({processor})",
                 f"Choose a version of {name} that has one, or another library, then build again.",
             )
-    return LockedLibrary(name, version, tuple(usable))
+    return LockedLibrary(name, version, tuple(usable), applies)
 
 
 def _is_fetched(package: dict[str, object]) -> bool:
@@ -405,8 +442,9 @@ def parse_lock(text: str) -> tuple[LockedLibrary, ...]:
 
     Leaves out the flow library and local projects. Raises `PackageFileError` ("lock") for a
     lock over the cap or not TOML, a library not named as PEP 508 names a project (the server
-    builds an index's address from it), a library with no version, a wheel with no SHA-256, and a
-    library with no wheel for Linux on x86-64 or none on ARM.
+    builds an index's address from it), a library with no version, a condition (marker) that can't
+    be read, a wheel with no SHA-256, and a library with no wheel for Linux on a processor family
+    its condition holds for. A library whose condition holds on no Linux worker is left out.
     """
     if len(text.encode("utf-8")) > MOST_SMALL_FILE:
         raise _too_large(LOCK, "lock")
@@ -414,7 +452,8 @@ def parse_lock(text: str) -> tuple[LockedLibrary, ...]:
         lock = tomllib.loads(text)
     except tomllib.TOMLDecodeError:
         raise _refused_lock(f"{LOCK} is not TOML") from None
-    return tuple(_locked_library(each) for each in _tables(lock.get("packages", [])) if _is_fetched(each))
+    libraries = (_locked_library(each) for each in _tables(lock.get("packages", [])) if _is_fetched(each))
+    return tuple(each for each in libraries if each is not None)
 
 
 def read_lock(archive: zipfile.ZipFile) -> tuple[LockedLibrary, ...]:
