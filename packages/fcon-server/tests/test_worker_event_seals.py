@@ -1509,6 +1509,29 @@ def test_a_seal_waiting_for_its_sign_in_while_its_slices_next_seal_is_queued_is_
     )
 
 
+def test_a_seal_waiting_for_its_sign_in_hands_its_used_rerun_to_its_slices_next_seal(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch, force_task: Callable[..., None]
+):
+    """Codex review round 2: else the next seal is turned down for free again, and the side never pauses."""
+    monkeypatch.setattr(
+        "fcon_server.worker.event_seals.connection_values", no_token(WaitForSignIn(timedelta(seconds=5)))
+    )
+    shop.push("orders", an_order("evt-1", "paid"))
+    task = shop.claimed()
+    force_task(shop.tenant, task.id, sign_in_rerun_used=True)
+    shop.push_only("orders", an_order("evt-2", "paid"))
+
+    shop.sealed(task)
+
+    with shop.store.transaction(shop.tenant) as tx:
+        found = tx.fetch_all(
+            RerunUsed,
+            "SELECT sign_in_rerun_used FROM fcon.task"
+            " WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND state IN ('queued', 'waiting')",
+        )
+    assert found == [RerunUsed(sign_in_rerun_used=True)]
+
+
 def test_a_seal_with_no_token_whose_lease_is_lost_writes_nothing(
     shop: Shop, monkeypatch: pytest.MonkeyPatch, force_task: Callable[..., None]
 ):

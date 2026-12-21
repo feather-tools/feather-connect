@@ -217,11 +217,16 @@ def _start(tx: Transaction, claimed: ClaimedTask) -> Started | WaitingBehind | P
     refuses to start it, and the task ends cancelled. The route and slice's lock is taken before
     the delivery's row, as every path takes them (#36).
     """
+    _back_to_waiting_if_retried(tx, claimed)
+    return order.start(tx, _delivery_of(claimed))
+
+
+def _back_to_waiting_if_retried(tx: Transaction, claimed: ClaimedTask) -> None:
+    """Moves the task's failed delivery back to waiting, its tries afresh, when an operator queued the task again."""
     delivery = ledger.read(tx, _delivery_of(claimed))
     if delivery.state == "failed" and _was_retried(tx, claimed):
         order.lock_slices(tx, [(delivery.route_id, delivery.partition_id)])
         ledger.move(tx, ledger.read(tx, delivery.id, held=True), "waiting")
-    return order.start(tx, delivery.id)
 
 
 def run_deliver(  # noqa: PLR0913  # what one deliver task needs, its blocks' time limit, its waits' jitter
@@ -320,11 +325,14 @@ def _without_sign_in(
     """Ends the task of a route whose connection gave it no token, before its delivery starts; gives its state after.
 
     A failed sign-in fails the delivery and the task, lasting; one to wait for queues the task
-    again after the wait, spending no try, with no delivery attempt made.
+    again after the wait, spending no try, with no delivery attempt made; a delivery an operator
+    retried goes back to waiting first, so the task's next attempt, no longer the failed one,
+    still sends it (Codex review round 2).
     """
     if isinstance(outcome, SignInFailed):
         return _failed_unstarted(store, context, task, jitter, outcome.message)
     with store.transaction(context) as tx:
+        _back_to_waiting_if_retried(tx, task.claimed)
         error = PassingError(WAITING_FOR_SIGN_IN, outcome.wait, spends_try=False)
         return retry(tx, task.claimed, task.settings, error, jitter)
 

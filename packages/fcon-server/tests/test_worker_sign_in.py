@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import cast
 from uuid import UUID
 
+import psycopg
 import pytest
 from connections_kit import KEY_TEXT, REASON
 from token_address_kit import TokenAddress
@@ -29,6 +30,7 @@ from fcon_server.data.partitions import ensure_partition, parse_scheme
 from fcon_server.data.reading import start_read
 from fcon_server.data.versions import Dataset
 from fcon_server.engine.claims import ClaimedTask, claim
+from fcon_server.engine.operators import retry_task
 from fcon_server.engine.runs import NewRun, add_run, start_run
 from fcon_server.engine.settings import default_settings
 from fcon_server.engine.tasks import NewTask, add_task
@@ -535,3 +537,42 @@ def test_a_delivery_whose_sign_in_is_refused_after_its_token_was_turned_down_fai
         "failed",
         [("retried", False), ("failed", True)],
     )
+
+
+@dataclass(frozen=True)
+class Version:
+    row_version: int
+
+
+def retried_by_hand(shop: Shop, task_id: UUID) -> None:
+    """The operator retries the failed task, as `fcon retry` does."""
+    with shop.store.transaction(shop.tenant) as tx:
+        found = tx.fetch_one(
+            Version,
+            "SELECT row_version FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+            {"id": task_id},
+        )
+        assert found is not None
+        retry_task(tx, task_id, found.row_version)
+
+
+def test_a_delivery_retried_by_hand_that_waits_for_its_sign_in_is_applied_once_signed_in(
+    shop: Shop, token_address: TokenAddress, api: _Api, database_url: str
+):
+    """Codex review round 2: the wait for the sign-in does not lose the operator's retry."""
+    shop.signs_in(token_address, api, secrets_set=False)
+    failed = shop.deliver()
+    retried_by_hand(shop, failed.id)
+    shop.signs_in(token_address, api)
+    token_address.answers(503, {})
+    shop.deliver_again()
+    with psycopg.connect(database_url) as connection:
+        connection.execute("UPDATE fcon.task SET not_before = now() WHERE id = %(id)s", {"id": failed.id})
+        connection.execute(
+            "UPDATE fcon.connection_token SET next_attempt_at = NULL WHERE connection = %(c)s", {"c": POS}
+        )
+    token_address.answers(body=A_TOKEN)
+
+    again = shop.deliver_again()
+
+    assert (shop.task(again.id).state, shop.delivery(again).state) == ("done", "applied")

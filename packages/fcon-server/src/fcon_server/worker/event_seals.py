@@ -48,7 +48,7 @@ from fcon_server.data.lookups import PinnedLookups
 from fcon_server.data.reading import Read, clean_up_in, start_read
 from fcon_server.data.sealing import seal_in
 from fcon_server.data.versions import ReadInProgressError
-from fcon_server.engine.attempts import PassingError, finish, finish_cancelled, retry
+from fcon_server.engine.attempts import PassingError, finish, finish_cancelled, retry, sign_in_rerun_used
 from fcon_server.engine.claims import ClaimedTask
 from fcon_server.engine.errors import LeaseLostError
 from fcon_server.engine.leases import renew
@@ -410,6 +410,10 @@ def _end_without_sign_in(
             clean_up_in(tx, claimed.id)
             release_events(tx, partition_id, claimed.claim_token)
             if isinstance(outcome, WaitForSignIn) and _has_next_seal(tx, partition_id):
+                if sign_in_rerun_used(
+                    tx, claimed
+                ):  # carried, so a second rejection still pauses (Codex review round 2)
+                    tx.execute(_NEXT_SEAL_RERUN_USED, {"partition_id": partition_id})
                 finish_cancelled(tx, claimed)  # the slice's next seal takes its events, and waits for the sign-in too
                 return
             end_without_sign_in(tx, task, outcome)

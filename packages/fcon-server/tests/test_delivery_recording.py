@@ -638,3 +638,31 @@ def test_an_applied_delivery_is_not_failed_unstarted(warehouse: Ledger):
 
     with pytest.raises(StateMoveError):
         warehouse.run(lambda tx: recording.fail_unstarted(tx, delivery_id, "sign-in failed"))
+
+
+def test_a_delivery_another_sender_is_delivering_is_not_failed_unstarted(warehouse: Ledger):
+    """Codex review round 2: its sender, holding a live attempt, records how it ends."""
+    delivery_id = warehouse.seal(an_order(1001))
+    warehouse.started(delivery_id)
+
+    with pytest.raises(StateMoveError):
+        warehouse.run(lambda tx: recording.fail_unstarted(tx, delivery_id, "sign-in failed"))
+
+
+def test_an_attempt_whose_lease_ran_out_ends_crashed_when_its_delivery_is_failed_unstarted(
+    warehouse: Ledger, database_url: str
+):
+    delivery_id = warehouse.seal(an_order(1001))
+    warehouse.started(delivery_id)
+    with psycopg.connect(database_url) as connection:
+        connection.execute(
+            "UPDATE fcon.delivery_attempt SET lease_ends_at = now() - interval '1 minute' WHERE delivery_id = %(id)s",
+            {"id": delivery_id},
+        )
+
+    warehouse.run(lambda tx: recording.fail_unstarted(tx, delivery_id, "sign-in failed"))
+
+    assert (warehouse.read(delivery_id).state, attempt_states(warehouse, delivery_id)) == (
+        "failed",
+        ["crashed", "failed"],
+    )

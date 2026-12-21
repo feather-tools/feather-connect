@@ -27,7 +27,7 @@ from uuid import UUID
 
 from fcon_sdk.core.keys import block_key
 from fcon_server.data.blocks import BlockRecord, encode_records
-from fcon_server.delivery import ledger, parents, resending
+from fcon_server.delivery import ledger, order, parents, resending
 from fcon_server.delivery.ledger import Delivery, DeliveryState
 from fcon_server.delivery.order import Started, lock_slices
 from fcon_server.delivery.routes import route
@@ -463,14 +463,17 @@ def fail_unstarted(tx: Transaction, delivery_id: UUID, message: str, *, mask: Ma
     has no move from waiting to failed, so a waiting delivery goes through applying first, as a
     start would take it. One applying, resumed after its token was turned down (oauth2-tokens
     decision 8), fails as it is; a reverse stays reversing, saying it is stuck, as `fail` leaves
-    one. A delivery in any other state raises `StateMoveError`. The route and slice's lock is
-    taken before the delivery's row (#36's order).
+    one. A delivery in any other state, or one another sender is delivering (a live attempt),
+    raises `StateMoveError`. The route and slice's lock is taken before the delivery's row (#36's
+    order).
     """
     found = ledger.read(tx, delivery_id)
     lock_slices(tx, [(found.route_id, found.partition_id)])
     held = ledger.read(tx, delivery_id, held=True)
     if held.state not in _UNSTARTED:
         raise ledger.StateMoveError(f"a {held.state} delivery is not failed unstarted")
+    if order.is_being_delivered(tx, held):
+        raise ledger.StateMoveError("another sender is delivering it")
     if held.state == "waiting":
         ledger.move(tx, held, "applying")
     last = tx.fetch_one(_Number, _LAST_NUMBER, {"delivery_id": delivery_id})
