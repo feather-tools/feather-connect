@@ -18,7 +18,10 @@ from connections_kit import operator as connections_operator
 from install_kit import a_version
 from switch_kit import definitions_of, installed, operator, state_of, switched_on
 
+import fcon_sdk as fc
+from fcon_sdk.kit import OAuth2
 from fcon_server.connections.changing import Target, set_secret, set_setting
+from fcon_server.connections.named import named_connections, settable_connections
 from fcon_server.connections.refusals import NoSuchConnectionError
 from fcon_server.connections.sealing import EncryptionKey
 from fcon_server.registry.install_refusals import VersionActionRefusedError
@@ -213,6 +216,49 @@ def test_a_malformed_installed_definition_does_not_stop_other_connections_being_
     set_secret(store, connections_operator(tenant), Target("shop-api", "api-key"), "a-secret-of-the-test", key=KEY)
 
     assert switch(store, operator(tenant), "shop-flows", "1.3").target == "1.3"
+
+
+class PosConnection(fc.Settings):
+    """A side of a POS that signs in by a refresh token."""
+
+    base_url: str = "https://pos.example.test/api"
+    token_url: str = "https://pos.example.test/oauth/token"
+    client_id: str = "shop-client"
+    client_secret: fc.Secret = fc.Secret("client-secret")
+    refresh_token: fc.Secret = fc.Secret("refresh-token")
+
+
+BY_REFRESH_TOKEN = OAuth2(
+    grant="refresh_token",
+    token_url="token_url",
+    client_id="client_id",
+    client_secret="client_secret",
+    refresh_token="refresh_token",
+    base_url="base_url",
+)
+
+
+def test_a_connection_both_on_and_installed_keeps_its_sign_in(store: Store, tenant: Context):
+    """The version on is in the code and installed too: an edit to the connection must still find its sign-in."""
+    source = {
+        "class": "pos.Invoices",
+        "described": {},
+        "settings_schema": BY_REFRESH_TOKEN.marked(PosConnection.schema()),
+        "connection": "shop-pos",
+        "side": "read",
+        "sign_in": BY_REFRESH_TOKEN.as_json(),
+    }
+    installed(store, tenant, "1.3", definitions_of("1.3", datasets=[{"name": "shop-flows.invoices", "source": source}]))
+    with store.transaction(tenant) as tx:
+        for secret in ("read.client-secret", "read.refresh-token"):
+            tx.insert(CONNECTION_SECRET, {"connection": "shop-pos", "secret": secret, "sealed": b"x", "key_id": "k"})
+    switched_on(store, tenant, "1.3")
+
+    with store.transaction(tenant) as tx:
+        in_code, settable = named_connections(tx)["shop-pos"], settable_connections(tx)["shop-pos"]
+
+    assert in_code.sign_in is not None
+    assert settable.sign_in == in_code.sign_in
 
 
 def test_a_withdrawn_versions_connection_cannot_be_set(store: Store, tenant: Context):

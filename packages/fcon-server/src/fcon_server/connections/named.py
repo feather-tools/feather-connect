@@ -234,7 +234,7 @@ def settable_connections(tx: Transaction) -> dict[str, NamedConnection]:
 
     An installed version not withdrawn may be switched on, and its switch refuses a connection
     without its values: they are set first. The code's description of a connection wins a field
-    both describe.
+    both describe, its sign-in included.
     """
     in_code = named_connections(tx)
     installed = merged(_well_formed_uses(tx.fetch_all(_InCode, _INSTALLED)))
@@ -245,6 +245,10 @@ def settable_connections(tx: Transaction) -> dict[str, NamedConnection]:
             found[name] = other
         else:
             found[name] = NamedConnection(
-                name, known.users, {**other.settings, **known.settings}, {**other.secrets, **known.secrets}
+                name,
+                known.users,
+                {**other.settings, **known.settings},
+                {**other.secrets, **known.secrets},
+                known.sign_in or other.sign_in,
             )
     return found
