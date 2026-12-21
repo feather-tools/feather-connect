@@ -24,6 +24,7 @@ import psycopg
 import pytest
 
 from fcon_sdk.core.partitions import Values
+from fcon_server.budgets import MustWait
 from fcon_server.connections.for_tasks import TaskValues
 from fcon_server.connections.tokens import HandedToken, SignInFailed, WaitForSignIn
 from fcon_server.data.blocks import decode_records
@@ -1706,3 +1707,44 @@ def test_a_seal_whose_new_token_is_turned_down_too_pauses_the_side(
             Paused, "SELECT paused_token_id FROM fcon.connection_token WHERE tenant_id = %(tenant_id)s"
         )
     assert found is not None and found.paused_token_id == token_id
+
+
+# -- a budget's wait (call-budgets, design decision 6) ------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class BudgetWait:
+    state: str
+    waits_for_budget: str | None
+    not_before: datetime
+    tries_spent: int
+    open_versions: int
+
+
+_BUDGET_WAIT = """
+    SELECT state, waits_for_budget, not_before, tries_spent,
+        (SELECT count(*) FROM fcon.version AS version
+         WHERE version.tenant_id = task.tenant_id AND version.read_id = task.id AND version.state = 'open')::int
+            AS open_versions
+    FROM fcon.task AS task WHERE tenant_id = %(tenant_id)s AND id = %(id)s
+"""
+NEW_YEAR = datetime(2027, 1, 1, tzinfo=UTC)
+
+
+def waiting_for_its_budget(*args: object) -> ReadEnding:
+    """The fetch reached a limit of the budget its dataset names: its host ended it waiting."""
+    return ReadEnding("waiting", reason="waiting for budget shop-api", waited=MustWait("shop-api", NEW_YEAR))
+
+
+def test_a_seal_waiting_for_its_budget_gives_its_events_back_untried_and_waits_its_read_cleaned_up(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr("fcon_server.hosting.session.run_read", waiting_for_its_budget)
+
+    task = shop.push_and_seal("orders", an_order("evt-1", "paid"))
+
+    with shop.store.transaction(shop.tenant) as tx:
+        found = tx.fetch_one(BudgetWait, _BUDGET_WAIT, {"id": task.id})
+    assert found == BudgetWait("waiting", "shop-api", NEW_YEAR, 0, 0)
+    assert [(each.state, each.tries) for each in events(shop)] == [("waiting", 0)]
+    assert open_seal_tasks(shop) == 0  # the slice's one open seal is the one waiting

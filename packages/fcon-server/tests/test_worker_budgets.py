@@ -1,0 +1,409 @@
+"""Read and deliver tasks whose work names a budget, run by a worker (call-budgets, design decisions 6 to 8).
+
+The package's code runs in a real host and calls a stub web API in the test, through the shared
+web client, so every call counts against the budget "shop-api". A read that reaches a limit is
+parked waiting for the budget, spending no try, its version, cursor and read lock kept, and its
+next claim carries on from the cursor; a delivery's attempt ends kept, spending no try, its
+delivery still applying, and its next attempt sends the block again. A read or a call that could
+never fit fails at once, lasting. Every test starts with no other tenant's task queued.
+"""
+
+import threading
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import cast
+from uuid import UUID
+
+import pytest
+
+from fcon_server.api.environment import Environment
+from fcon_server.budgets import NewLimits, set_limits
+from fcon_server.data.blocks import decode_records
+from fcon_server.data.partitions import ensure_partition, parse_scheme
+from fcon_server.data.reading import start_read
+from fcon_server.data.versions import Dataset
+from fcon_server.engine.claims import ClaimedTask, claim
+from fcon_server.engine.runs import NewRun, add_run, start_run
+from fcon_server.engine.settings import default_settings
+from fcon_server.engine.tasks import NewTask, add_task
+from fcon_server.store.context import Context
+from fcon_server.store.transaction import Store
+from fcon_server.users.rights import Caller, Role
+from fcon_server.worker.deliveries import run_deliver
+from fcon_server.worker.hosts import Host, HostedCode, start_host
+from fcon_server.worker.reads import RunningTask, run_read
+
+pytestmark = [pytest.mark.database, pytest.mark.usefixtures("empty_queue")]
+
+ENGINE = default_settings()
+
+CODE = """
+import fcon_sdk as fc
+from fcon_sdk.testing import MemoryDestination, MemorySource
+
+API = %(api)r
+
+
+class Pages(fc.Source):
+    # Three pages of orders: each page one call, and its details another; carrying on after the page `pos` names.
+
+    def __init__(self, estimate=None, cost=1):
+        self.estimate = estimate
+        self.cost = cost
+
+    def estimate_calls(self, ctx, pos, partition=None):
+        return self.estimate
+
+    def read(self, ctx, pos, partition=None):
+        for page in range((pos or {}).get("page", 0) + 1, 4):
+            ctx.http.request("GET", API + "/orders/" + str(page), cost=self.cost)
+            ctx.http.request("GET", API + "/orders/" + str(page) + "/details")
+            yield fc.Block([{"id": page}], cursor={"page": page}, last=page == 3)
+
+
+class Stock(fc.Destination):
+    # The shop's stock: each change posted by one call.
+
+    repeat_safe = "update_by_key"
+
+    def write(self, ctx, block):
+        for change in block.changes:
+            ctx.http.request("POST", API + "/stock/" + change.key)
+        return fc.Outcomes.all_applied(block)
+
+
+orders = fc.Dataset("orders", source=Pages(), key="id", change=fc.Full(), budget="shop-api")
+orders_flow = fc.Flow("orders-copy", orders, to=[MemoryDestination("orders-copy-destination")])
+huge = fc.Dataset("huge", source=Pages(estimate=500), key="id", change=fc.Full(), budget="shop-api")
+huge_flow = fc.Flow("huge-copy", huge, to=[MemoryDestination("huge-copy-destination")])
+heavy = fc.Dataset("heavy", source=Pages(cost=20), key="id", change=fc.Full(), budget="shop-api")
+heavy_flow = fc.Flow("heavy-copy", heavy, to=[MemoryDestination("heavy-copy-destination")])
+free = fc.Dataset("free", source=Pages(), key="id", change=fc.Full())
+free_flow = fc.Flow("free-copy", free, to=[MemoryDestination("free-copy-destination")])
+levels = fc.Dataset("levels", source=MemorySource([], key="id"), key="id", change=fc.Full())
+levels_flow = fc.Flow("levels-copy", levels, to=[fc.Route(Stock("stock"), budget="shop-api")])
+"""
+
+
+class _Answering(BaseHTTPRequestHandler):
+    """Answers every call 200, keeping its method and path."""
+
+    def do_GET(self) -> None:
+        self._answer()
+
+    def do_POST(self) -> None:
+        self._answer()
+
+    def _answer(self) -> None:
+        cast(_Api, self.server).called.append(f"{self.command} {self.path}")
+        self.send_response(200)
+        self.end_headers()
+
+    def log_message(self, format: str, *args: object) -> None:
+        """Keeps the test's output quiet."""
+
+
+class _Api(ThreadingHTTPServer):
+    """A web API that keeps each call it answered."""
+
+    called: list[str]
+
+
+@pytest.fixture(scope="module")
+def api_server() -> Iterator[_Api]:
+    server = _Api(("127.0.0.1", 0), _Answering)
+    server.called = []
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.fixture
+def api(api_server: _Api) -> _Api:
+    api_server.called.clear()
+    return api_server
+
+
+@dataclass(frozen=True)
+class Id:
+    id: UUID
+
+
+@dataclass(frozen=True)
+class TaskRow:
+    state: str
+    waiting_reason: str | None
+    waits_for_budget: str | None
+    not_before: datetime
+    tries_spent: int
+    records_read: int | None
+
+
+@dataclass(frozen=True)
+class Used:
+    used: int
+
+
+@dataclass(frozen=True)
+class OpenVersion:
+    read_cursor: object
+    has_lease: bool
+
+
+@dataclass(frozen=True)
+class Data:
+    data: bytes
+
+
+@dataclass(frozen=True)
+class AttemptRow:
+    state: str
+    is_chargeable: bool
+    error_message: str | None
+
+
+@dataclass(frozen=True)
+class ErrorRow:
+    error_message: str | None
+
+
+_ENTRY = "SELECT id FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND name = %(name)s"
+_TASK = """
+    SELECT state, waiting_reason, waits_for_budget, not_before, tries_spent, records_read
+    FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s
+"""
+_USED_TODAY = """
+    SELECT used FROM fcon.budget_window
+    WHERE tenant_id = %(tenant_id)s AND budget = 'shop-api' AND length = 'day'
+"""
+_OPEN_VERSIONS = """
+    SELECT read_cursor, lease_expires_at IS NOT NULL AS has_lease FROM fcon.version
+    WHERE tenant_id = %(tenant_id)s AND read_id = %(id)s AND state = 'open'
+"""
+_RECORDS_OF_READ = """
+    SELECT block.data FROM fcon.record_block AS block
+    JOIN fcon.version AS version ON version.tenant_id = block.tenant_id AND version.id = block.version_id
+    WHERE block.tenant_id = %(tenant_id)s AND version.tenant_id = %(tenant_id)s AND version.read_id = %(id)s
+        AND block.kind = 'records'
+"""
+_TASK_ERROR = """
+    SELECT error_message FROM fcon.task_attempt WHERE tenant_id = %(tenant_id)s AND task_id = %(id)s
+    ORDER BY attempt DESC LIMIT 1
+"""
+_DELIVERY_ATTEMPTS = """
+    SELECT state, is_chargeable, error_message FROM fcon.delivery_attempt
+    WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s ORDER BY number
+"""
+_DELIVERY_STATE = "SELECT state AS error_message FROM fcon.delivery WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
+_DELIVERY_OF_ROUTE = """
+    SELECT delivery.id FROM fcon.delivery AS delivery
+    JOIN fcon.catalog_entry AS route ON route.tenant_id = delivery.tenant_id AND route.id = delivery.route_id
+    WHERE delivery.tenant_id = %(tenant_id)s AND route.tenant_id = %(tenant_id)s AND route.name = %(name)s
+"""
+
+
+@dataclass
+class Shop:
+    """The recorded package, a host of it, and what the tests do and read."""
+
+    store: Store
+    tenant: Context
+    code: HostedCode
+    host: Host
+    api: _Api
+
+    @property
+    def package(self) -> str:
+        return self.code.hosted.package
+
+    def entry(self, name: str) -> UUID:
+        with self.store.transaction(self.tenant) as tx:
+            found = tx.fetch_one(Id, _ENTRY, {"name": f"{self.package}.{name}"})
+        assert found is not None
+        return found.id
+
+    def limits(self, **limits: int) -> None:
+        """The operator sets the limits of "shop-api", which wakes its waiters."""
+        caller = Caller(replace(self.tenant, reason="the shop's plan"), Role.OPERATOR)
+        set_limits(self.store, caller, Environment("test"), "shop-api", NewLimits(**limits))
+
+    def claimed_read(self, dataset: str = "orders") -> ClaimedTask:
+        """A run of the dataset's flow with a read of the whole dataset, claimed."""
+        with self.store.transaction(self.tenant) as tx:
+            flow_id, dataset_id = self.entry(f"{dataset}-copy"), self.entry(dataset)
+            partition = ensure_partition(tx, dataset_id, parse_scheme(""), {})
+            run_id = add_run(tx, NewRun(flow_id=flow_id, started_by="backfill"))
+            assert run_id is not None
+            start_run(tx, run_id)
+            add_task(tx, NewTask("read", flow_id, "1.0", run_id=run_id, partition_id=partition.id))
+        return self.claim(["read"])
+
+    def claim(self, kinds: list[str]) -> ClaimedTask:
+        with self.store.transaction(self.tenant) as tx:
+            found = claim(tx, ENGINE, hosted=[(self.package, "1.0")], kinds=kinds)
+        assert found is not None
+        return found
+
+    def read(self, claimed: ClaimedTask) -> None:
+        run_read(self.store, self.tenant, RunningTask(claimed, ENGINE), self.host, self.code)
+
+    def deliver(self, claimed: ClaimedTask) -> None:
+        run_deliver(self.store, self.tenant, RunningTask(claimed, ENGINE), self.host, self.code, jitter=lambda: 0.0)
+
+    def seal_levels(self, *ids: int) -> UUID:
+        """Reads and seals stock levels of these ids, which makes a delivery to the route "stock"; gives it."""
+        read = start_read(self.store, self.tenant, Dataset(self.entry("levels"), "id"))
+        read.add([{"id": each} for each in ids])
+        read.seal()
+        with self.store.transaction(self.tenant) as tx:
+            found = tx.fetch_one(Id, _DELIVERY_OF_ROUTE, {"name": f"{self.package}.stock"})
+        assert found is not None
+        return found.id
+
+    def task(self, task_id: UUID) -> TaskRow:
+        with self.store.transaction(self.tenant) as tx:
+            found = tx.fetch_one(TaskRow, _TASK, {"id": task_id})
+        assert found is not None
+        return found
+
+    def task_error(self, task_id: UUID) -> str | None:
+        with self.store.transaction(self.tenant) as tx:
+            found = tx.fetch_one(ErrorRow, _TASK_ERROR, {"id": task_id})
+        assert found is not None
+        return found.error_message
+
+    def used_today(self) -> int:
+        with self.store.transaction(self.tenant) as tx:
+            found = tx.fetch_one(Used, _USED_TODAY)
+        return 0 if found is None else found.used
+
+    def open_versions(self, read_id: UUID) -> list[OpenVersion]:
+        with self.store.transaction(self.tenant) as tx:
+            return tx.fetch_all(OpenVersion, _OPEN_VERSIONS, {"id": read_id})
+
+    def read_ids(self, read_id: UUID) -> list[object]:
+        with self.store.transaction(self.tenant) as tx:
+            blocks = tx.fetch_all(Data, _RECORDS_OF_READ, {"id": read_id})
+        return sorted(record.fields["id"] for block in blocks for record in decode_records(block.data))
+
+    def delivery_attempts(self, delivery_id: UUID) -> list[AttemptRow]:
+        with self.store.transaction(self.tenant) as tx:
+            return tx.fetch_all(AttemptRow, _DELIVERY_ATTEMPTS, {"id": delivery_id})
+
+    def delivery_state(self, delivery_id: UUID) -> str | None:
+        with self.store.transaction(self.tenant) as tx:
+            found = tx.fetch_one(ErrorRow, _DELIVERY_STATE, {"id": delivery_id})
+        assert found is not None
+        return found.error_message
+
+
+@pytest.fixture
+def shop(store: Store, tenant: Context, record_package: Callable[[str], HostedCode], api: _Api) -> Iterator[Shop]:
+    code = record_package(CODE % {"api": f"http://127.0.0.1:{api.server_address[1]}"})
+    host = start_host(code)
+    yield Shop(store, tenant, code, host, api)
+    host.close()
+
+
+def next_midnight() -> datetime:
+    return datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+
+
+class TestABudgetedRead:
+    def test_with_no_limits_it_ends_done_and_its_calls_are_counted_today(self, shop: Shop):
+        claimed = shop.claimed_read()
+
+        shop.read(claimed)
+
+        assert shop.task(claimed.id).state == "done"
+        assert (len(shop.api.called), shop.used_today()) == (6, 6)
+
+    def test_reaching_its_limit_it_waits_for_the_budget_spending_no_try_its_read_kept(self, shop: Shop):
+        shop.limits(per_day=4)
+        claimed = shop.claimed_read()
+
+        shop.read(claimed)
+
+        task = shop.task(claimed.id)
+        assert (task.state, task.waiting_reason, task.waits_for_budget) == ("waiting", "budget", "shop-api")
+        assert (task.not_before, task.tries_spent) == (next_midnight(), 0)
+        assert shop.open_versions(claimed.id) == [OpenVersion({"page": 2}, has_lease=False)]
+        assert shop.read_ids(claimed.id) == [1, 2]
+        assert (len(shop.api.called), shop.used_today()) == (4, 4)
+
+    def test_raising_the_limit_lets_it_carry_on_from_its_cursor_reading_each_page_once(self, shop: Shop):
+        shop.limits(per_day=4)
+        shop.read(shop.claimed_read())
+        shop.limits(per_day=100)
+        claimed = shop.claim(["read"])
+
+        shop.read(claimed)
+
+        assert (shop.task(claimed.id).state, shop.task(claimed.id).records_read) == ("done", 3)
+        assert shop.read_ids(claimed.id) == [1, 2, 3]
+        assert sorted(shop.api.called) == sorted(
+            f"GET /orders/{page}{part}" for page in (1, 2, 3) for part in ("", "/details")
+        )
+
+    def test_whose_estimate_never_fits_fails_at_its_first_try_without_a_call(self, shop: Shop):
+        shop.limits(per_day=100)
+        claimed = shop.claimed_read("huge")
+
+        shop.read(claimed)
+
+        assert shop.task(claimed.id).state == "failed"
+        assert shop.task_error(claimed.id) == "the read needs 500 calls and shop-api allows 100 a day"
+        assert shop.api.called == []
+
+    def test_whose_one_call_never_fits_fails_at_its_first_try_without_a_call(self, shop: Shop):
+        shop.limits(per_second=10)
+        claimed = shop.claimed_read("heavy")
+
+        shop.read(claimed)
+
+        assert shop.task(claimed.id).state == "failed"
+        assert shop.task_error(claimed.id) == "one call counts as 20 and shop-api allows 10 a second"
+        assert shop.api.called == []
+
+    def test_a_read_whose_dataset_names_no_budget_is_held_back_by_none(self, shop: Shop):
+        shop.limits(per_day=1)
+        claimed = shop.claimed_read("free")
+
+        shop.read(claimed)
+
+        assert shop.task(claimed.id).state == "done"
+        assert shop.used_today() == 0
+
+
+class TestABudgetedDelivery:
+    def test_reaching_its_limit_its_attempt_ends_kept_spending_no_try_and_its_task_waits(self, shop: Shop):
+        shop.limits(per_day=2)
+        delivery_id = shop.seal_levels(1, 2, 3)
+        claimed = shop.claim(["deliver"])
+
+        shop.deliver(claimed)
+
+        task = shop.task(claimed.id)
+        assert (task.state, task.waits_for_budget, task.tries_spent) == ("waiting", "shop-api", 0)
+        assert shop.delivery_state(delivery_id) == "applying"
+        midnight = f"{next_midnight():%Y-%m-%d %H:%M:%S} UTC"
+        assert shop.delivery_attempts(delivery_id) == [
+            AttemptRow("retried", is_chargeable=False, error_message=f"waiting for budget shop-api until {midnight}")
+        ]
+        assert len(shop.api.called) == 2
+
+    def test_raising_the_limit_sends_the_block_again_and_the_delivery_is_applied(self, shop: Shop):
+        shop.limits(per_day=2)
+        delivery_id = shop.seal_levels(1, 2, 3)
+        shop.deliver(shop.claim(["deliver"]))
+        shop.limits(per_day=100)
+        claimed = shop.claim(["deliver"])
+
+        shop.deliver(claimed)
+
+        assert (shop.task(claimed.id).state, shop.delivery_state(delivery_id)) == ("done", "applied")
+        assert sorted(set(shop.api.called)) == ["POST /stock/1", "POST /stock/2", "POST /stock/3"]
+        assert shop.used_today() == len(shop.api.called)
