@@ -56,30 +56,33 @@ def test_every_feature_runs_on_exactly_one_shard():
     assert sorted(loc for shard in shards for loc in shard) == sorted(spec(n) for n in names)
 
 
-REPORT = (
-    '<div class="feature"></div>'
-    '<div class="scenario"><span class="scenario_file">.extracted/specs/a/spec.feature:17</span>'
-    '<span class="step duration">(1.500s)</span><span class="step duration">(2.000s)</span></div>'
-    '<div class="scenario"><span class="scenario_file">.extracted/changes/c/specs/b/spec.feature:4</span>'
-    '<span class="step duration">(0.400s)</span></div>'
-)
+LOG_LINES = [
+    "Acceptance (shard 1/2)\tRun\t2026-12-21T01:53:00.1234567Z .extracted/specs/a/spec.feature  Feature: A # x:1",
+    "Acceptance (shard 2/2)\tRun\t2026-12-21T01:53:05.0000000Z .extracted/changes/c/specs/b/spec.feature  Feature: B",
+    "Acceptance (shard 1/2)\tRun\t2026-12-21T01:53:10.0000000Z   Scenario: something",
+    "Acceptance (shard 1/2)\tRun\t2026-12-21T01:54:00.0000000Z .extracted/specs/c/spec.feature  Feature: C # x:1",
+    "Acceptance (shard 2/2)\tRun\t2026-12-21T01:53:35.0000000Z 1 feature passed, 0 failed, 0 skipped",
+    "Acceptance (shard 1/2)\tRun\t2026-12-21T01:54:20.0000000Z 2 features passed, 0 failed, 0 skipped",
+    "a line that is not from a job",
+]
+LOG = "\n".join(LOG_LINES)
 
 
-def test_the_seconds_are_summed_per_capability_across_the_reports():
-    assert acceptance_shards.seconds_from_reports([REPORT, REPORT]) == {"a": 7, "b": 1}
+def test_each_feature_is_timed_from_its_start_to_the_next_start_or_the_end_of_its_job():
+    assert acceptance_shards.seconds_from_log(LOG) == {"a": 60, "b": 30, "c": 20}
 
 
 def test_the_command_writes_the_seconds_file_in_utf8(tmp_path: Path):
-    report = tmp_path / "behave-report.html"
-    report.write_text(REPORT, encoding="utf-8")
+    log = tmp_path / "run.log"
+    log.write_text(LOG, encoding="utf-8")
     out = tmp_path / "feature-seconds.json"
-    assert acceptance_shards.main([str(report)], out) == 0
-    assert json.loads(out.read_text(encoding="utf-8")) == {"a": 4, "b": 0}
+    assert acceptance_shards.main([str(log)], out) == 0
+    assert json.loads(out.read_text(encoding="utf-8")) == {"a": 60, "b": 30, "c": 20}
 
 
-def test_the_command_without_reports_says_what_to_name(capsys: pytest.CaptureFixture[str]):
+def test_the_command_without_a_log_says_what_to_name(capsys: pytest.CaptureFixture[str]):
     assert acceptance_shards.main([]) == 2
-    assert "behave HTML reports" in capsys.readouterr().err
+    assert "gh run view" in capsys.readouterr().err
 
 
 def test_the_checked_in_seconds_file_names_capabilities():
