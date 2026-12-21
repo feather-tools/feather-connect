@@ -437,7 +437,16 @@ def _end_attempt(tx: Transaction, task: RunningTask, ending: ReadEnding, rejecti
     One waiting for its budget is parked for it, spending no try.
     """
     if ending.waited is not None:
-        budgets.park(tx, task.claimed, ending.waited.budget, ending.waited.until, window=ending.waited.window)
+        waited = ending.waited
+        budgets.park(
+            tx,
+            task.claimed,
+            waited.budget,
+            waited.until,
+            window=waited.window,
+            calls=waited.calls,
+            priority=waited.priority,
+        )
     elif rejection is None:
         end_attempt(tx, task, ending, None)
     else:

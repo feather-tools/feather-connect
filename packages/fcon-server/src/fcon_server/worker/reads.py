@@ -217,7 +217,15 @@ def _park(  # noqa: PLR0913  # where it runs, the task, its read, the wait, and 
     """
     try:
         with store.transaction(context) as tx:
-            budgets.park(tx, task.claimed, waited.budget, waited.until, window=waited.window)
+            budgets.park(
+                tx,
+                task.claimed,
+                waited.budget,
+                waited.until,
+                window=waited.window,
+                calls=waited.calls,
+                priority=waited.priority,
+            )
             if not keep:
                 clean_up_in(tx, read.read_id)
             else:

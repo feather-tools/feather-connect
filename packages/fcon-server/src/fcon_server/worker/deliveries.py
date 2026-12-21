@@ -555,7 +555,15 @@ def _waiting(tx: Transaction, sending_: _Sending, waited: budgets.MustWait, reas
     delivery = ledger.read(tx, sending_.attempt.delivery_id, held=True)
     if delivery.state == "applying":  # a reverse stays reversing: its next attempt reverses it again
         ledger.wait_for_budget(tx, delivery)
-    budgets.park(tx, sending_.claimed, waited.budget, waited.until, window=waited.window)
+    budgets.park(
+        tx,
+        sending_.claimed,
+        waited.budget,
+        waited.until,
+        window=waited.window,
+        calls=waited.calls,
+        priority=waited.priority,
+    )
     return "waiting"
 
 

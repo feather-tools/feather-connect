@@ -75,13 +75,14 @@ def wait(tx: Transaction, claimed: ClaimedTask, reason: WaitingReason, waits_for
         raise LeaseLostError
 
 
-# Every waiter of one budget at once, or only those whose window has ended; each may be claimed at once.
+# Every waiter of one budget at once, only those whose window has ended, or only one; each may be claimed at once.
 _WAKE_BUDGET = """
     UPDATE fcon.task
     SET state = 'queued', waiting_reason = NULL, waits_for_budget = NULL, not_before = statement_timestamp(),
         updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
     WHERE tenant_id = %(tenant_id)s AND state = 'waiting' AND waiting_reason = 'budget'
         AND waits_for_budget = %(budget)s AND (NOT %(due_only)s OR not_before <= statement_timestamp())
+        AND (%(only)s::uuid IS NULL OR id = %(only)s)
     RETURNING id
 """
 
@@ -96,9 +97,12 @@ def wait_for_budget(tx: Transaction, claimed: ClaimedTask, budget: str, until: d
         raise LeaseLostError
 
 
-def wake_budget_waiters(tx: Transaction, budget: str, *, due_only: bool = False) -> int:
-    """Queues every task waiting for `budget`, or with `due_only` those whose "not before" has passed; gives how many."""
-    params = {"budget": budget, "due_only": due_only, "now": tx.now(), "engine": ENGINE}
+def wake_budget_waiters(tx: Transaction, budget: str, *, due_only: bool = False, only: UUID | None = None) -> int:
+    """Queues every task waiting for `budget`; gives how many.
+
+    With `due_only`, those whose "not before" has passed; with `only`, that one task alone.
+    """
+    params = {"budget": budget, "due_only": due_only, "only": only, "now": tx.now(), "engine": ENGINE}
     return len(tx.fetch_all(_Parked, _WAKE_BUDGET, params))
 
 

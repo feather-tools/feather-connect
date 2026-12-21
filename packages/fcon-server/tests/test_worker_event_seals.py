@@ -24,7 +24,7 @@ import psycopg
 import pytest
 
 from fcon_sdk.core.partitions import Values
-from fcon_server.budgets import MustWait
+from fcon_server.budgets import MustWait, take
 from fcon_server.connections.for_tasks import TaskValues
 from fcon_server.connections.tokens import HandedToken, SignInFailed, WaitForSignIn
 from fcon_server.data.blocks import decode_records
@@ -42,6 +42,7 @@ from fcon_server.hosting.session import ReadEnding
 from fcon_server.store.context import Context
 from fcon_server.store.errors import StoreError
 from fcon_server.store.ids import new_id
+from fcon_server.store.tables import BUDGET
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.worker.definitions import dataset_of, partition_of
 from fcon_server.worker.event_seals import run_event_seal
@@ -1740,6 +1741,9 @@ def test_a_seal_waiting_for_its_budget_gives_its_events_back_untried_and_waits_i
     shop: Shop, monkeypatch: pytest.MonkeyPatch
 ):
     monkeypatch.setattr("fcon_server.hosting.session.run_read", waiting_for_its_budget)
+    with shop.store.transaction(shop.tenant) as tx:  # full, so the park finds no room either
+        tx.insert(BUDGET, {"name": "shop-api", "per_day": 1})
+    take(shop.store, shop.tenant.tenant_id, "shop-api", "high", want=1, cost=1)
 
     task = shop.push_and_seal("orders", an_order("evt-1", "paid"))
 

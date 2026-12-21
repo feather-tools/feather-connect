@@ -10,8 +10,10 @@ queued task. The engine's own moves: no audit record (ADR 0030).
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Literal
 
-from fcon_server.budgets.rules import Length
+from fcon_server.budgets.rules import Length, Priority
+from fcon_server.budgets.windows import has_room
 from fcon_server.engine.claims import ClaimedTask
 from fcon_server.engine.waits import wait_for_budget, wake_budget_waiters
 from fcon_server.store.context import Context
@@ -32,11 +34,28 @@ class _DueBudget:
     budget: str
 
 
-def park(tx: Transaction, claimed: ClaimedTask, budget: str, until: datetime, *, window: Length | None = None) -> None:
-    """Parks the claimed task as waiting for `budget`, not before `until`, the end of its full `window`.
+type Parked = Literal["waiting", "queued"]
 
-    Spends no try and keeps no claim. Raises `LeaseLostError` when the claim is no longer the task's.
+
+def park(  # noqa: PLR0913  # the task, the wait the take answered, and the block it had no room for
+    tx: Transaction,
+    claimed: ClaimedTask,
+    budget: str,
+    until: datetime,
+    *,
+    window: Length | None = None,
+    calls: int = 1,
+    priority: Priority = "normal",
+) -> Parked:
+    """Parks the claimed task as waiting for `budget`, not before `until`, the end of its full `window`; gives how it ended.
+
+    The budget's window rows are locked first (the give-back's order: windows, then tasks) and
+    looked at again: calls given back since the take answered wait woke nobody, since the task was
+    not waiting yet, so when its block of `calls` fits at its `priority` by now, the task is queued
+    at once ("queued"). Else it waits ("waiting"). Spends no try and keeps no claim. Raises
+    `LeaseLostError` when the claim is no longer the task's.
     """
+    room = has_room(tx, budget, priority, calls)
     wait_for_budget(tx, claimed, budget, until)
     full = "" if window is None else f", its {window} window full"
     logger.info(
@@ -48,6 +67,17 @@ def park(tx: Transaction, claimed: ClaimedTask, budget: str, until: datetime, *,
         full,
         f"{until.astimezone(UTC):%Y-%m-%d %H:%M:%S} UTC",
     )
+    if not room:
+        return "waiting"
+    wake_budget_waiters(tx, budget, only=claimed.id)
+    logger.info(
+        "tenant %s: %s task %s: queued at once, budget %s has room by now",
+        claimed.tenant_id,
+        claimed.kind,
+        claimed.id,
+        budget,
+    )
+    return "queued"
 
 
 def wake(tx: Transaction, budget: str) -> int:
