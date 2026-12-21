@@ -211,17 +211,20 @@ _SCHEDULED_FLOWS = """
 """
 
 # A worker's claim of a connection's test asked for on its page (run-actions, design decision 3):
-# the oldest request, of any tenant, for a package version the worker hosts (two lists of equal
-# length, `packages` and `versions`), queued, or claimed by a worker whose lease, by the database's
-# clock (ADR 0029), ran out. Locked with SKIP LOCKED, so two workers never take the same one; set
-# claimed with the caller's new token and a lease. A worker's own move, as the engine's claim:
-# no audit record. The open requests' unique index, partial, holds only the rows this scans.
-# Params: packages, versions, claim_token, lease, now, actor.
+# the oldest request for a package version the worker hosts (two lists of equal length, `packages`
+# and `versions`), of `hosted_tenant`, the worker's own, only: two tenants may hold the same package
+# and number with other code, and a test runs the code with its tenant's secrets (package-switch,
+# decision 2); queued, or claimed by a worker whose lease, by the database's clock (ADR 0029), ran
+# out. Locked with SKIP LOCKED, so two workers never take the same one; set claimed with the
+# caller's new token and a lease. A worker's own move, as the engine's claim: no audit record. The
+# open requests' unique index, partial, holds only the rows this scans.
+# Params: packages, versions, hosted_tenant, claim_token, lease, now, actor.
 _CONNECTION_TEST_CLAIM = """
     WITH chosen AS (
         SELECT tenant_id, id
         FROM fcon.connection_test_request
         WHERE state <> 'done' AND (state = 'queued' OR lease_ends_at < statement_timestamp())
+            AND tenant_id = %(hosted_tenant)s::text
             AND (package, version) IN (SELECT * FROM unnest(%(packages)s::text[], %(versions)s::text[]))
         ORDER BY created_at, id
         LIMIT 1
