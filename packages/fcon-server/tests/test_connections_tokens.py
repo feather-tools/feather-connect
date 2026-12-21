@@ -505,7 +505,10 @@ def test_a_busy_answer_after_a_refusal_has_passed_puts_the_task_off(
     )
     token_address.answers(503, {})
 
-    assert (get(store, pos), get(store, pos)) == (WaitForSignIn(timedelta(seconds=5)), WaitForSignIn(timedelta(seconds=5)))
+    assert (get(store, pos), get(store, pos)) == (
+        WaitForSignIn(timedelta(seconds=5)),
+        WaitForSignIn(timedelta(seconds=5)),
+    )
 
 
 def test_a_paused_side_fails_at_once_without_calling(

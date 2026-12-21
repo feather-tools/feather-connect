@@ -481,6 +481,8 @@ def fail_unstarted(tx: Transaction, delivery_id: UUID, message: str, *, mask: Ma
     tx.insert(DELIVERY_ATTEMPT, {"delivery_id": delivery_id, "number": number, "started_at": tx.now(), **ended})
     after = ledger.read(tx, delivery_id, held=True)
     if after.state == "reversing":
-        tx.update(DELIVERY, {"id": delivery_id}, {"reason": f"the reverse is stuck: {mask(message)}"}, after.row_version)
+        tx.update(
+            DELIVERY, {"id": delivery_id}, {"reason": f"the reverse is stuck: {mask(message)}"}, after.row_version
+        )
         return
     ledger.move(tx, after, "failed")

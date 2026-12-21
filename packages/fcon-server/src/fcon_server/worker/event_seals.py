@@ -94,6 +94,7 @@ from fcon_server.worker.supervised import limit_time
 log = logging.getLogger("fcon.worker")
 
 CLAIM_MARGIN = timedelta(minutes=1)  # an event's claim outlives the seal's time limit by this much (decision 4)
+SIGNED_OUT_WAIT = timedelta(minutes=1)  # the next seal after a failed sign-in starts no sooner (Codex review)
 
 
 @dataclass(frozen=True)
@@ -210,12 +211,15 @@ def _end_without_events(store: Store, context: Context, task: RunningTask, parti
         _next_task(tx, partition.dataset_name, _partition_id(task.claimed.partition_id))
 
 
-def _next_task(tx: Transaction, dataset_name: str, partition_id: UUID) -> None:
-    """Adds the slice's next seal task while events of it wait, starting once the first of them may be claimed."""
+def _next_task(tx: Transaction, dataset_name: str, partition_id: UUID, at_least: timedelta = SEAL_EVERY) -> None:
+    """Adds the slice's next seal task while events of it wait, starting once the first of them may be claimed.
+
+    It starts `at_least` from now, at the soonest.
+    """
     wait = next_wait(tx, partition_id)
     if wait is None:
         return
-    ensure_seal_tasks(tx, pushed_dataset(tx, dataset_name), [partition_id], max(wait, SEAL_EVERY))
+    ensure_seal_tasks(tx, pushed_dataset(tx, dataset_name), [partition_id], max(wait, at_least))
 
 
 def run_event_seal(  # noqa: PLR0913  # a hosted task's own arguments, and the seal's time limit
@@ -392,8 +396,11 @@ def _end_without_sign_in(
 ) -> None:
     """Ends a seal whose connection gave it no token: read cleaned up, events given back untried, task failed or put off.
 
-    A failed one leaves its slice's next seal task added, as a seal failed for good does. In one
-    transaction fenced by the task's token; a lost lease writes nothing.
+    A failed one leaves its slice's next seal task added, as a seal failed for good does, starting
+    in a minute at the soonest, so a sign-in failing for a while is not tried every few seconds
+    (Codex review). One to put off while that next one is already queued or waiting is cancelled
+    for it instead: a slice has one such seal task at a time. In one transaction fenced by the
+    task's token; a lost lease writes nothing.
     """
     claimed = task.claimed
     partition_id = _partition_id(claimed.partition_id)
@@ -402,9 +409,12 @@ def _end_without_sign_in(
             renew(tx, claimed, task.settings)
             clean_up_in(tx, claimed.id)
             release_events(tx, partition_id, claimed.claim_token)
+            if isinstance(outcome, WaitForSignIn) and _has_next_seal(tx, partition_id):
+                finish_cancelled(tx, claimed)  # the slice's next seal takes its events, and waits for the sign-in too
+                return
             end_without_sign_in(tx, task, outcome)
             if not _has_next_seal(tx, partition_id):  # one put off is its slice's next seal itself
-                _next_task(tx, partition.dataset_name, partition_id)
+                _next_task(tx, partition.dataset_name, partition_id, SIGNED_OUT_WAIT)
     except LeaseLostError:
         log.warning(
             "task %s of tenant %s: given up, its lease is lost; nothing more written", claimed.id, claimed.tenant_id

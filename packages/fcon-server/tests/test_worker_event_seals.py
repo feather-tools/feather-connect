@@ -1469,6 +1469,46 @@ def test_a_seal_waiting_for_its_sign_in_is_put_off_spending_no_try(shop: Shop, m
     assert (task_state(shop, task.id), events(shop)[0].tries, open_seal_tasks(shop)) == ("queued", 0, 1)
 
 
+def test_a_seal_whose_sign_in_failed_leaves_its_slices_next_seal_waiting_a_minute(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+):
+    """Codex review: else the next seal takes the events back in 2 seconds and fails the same way, for ever."""
+    monkeypatch.setattr("fcon_server.worker.event_seals.connection_values", no_token(SignInFailed("sign-in failed")))
+    shop.push("orders", an_order("evt-1", "paid"))
+
+    task = shop.sealed()
+
+    with shop.store.transaction(shop.tenant) as tx:
+        found = tx.fetch_one(
+            Wait,
+            "SELECT not_before - statement_timestamp() AS wait FROM fcon.task"
+            " WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND id <> %(id)s AND state = 'queued'",
+            {"id": task.id},
+        )
+    assert found is not None
+    assert found.wait > timedelta(seconds=50)
+
+
+def test_a_seal_waiting_for_its_sign_in_while_its_slices_next_seal_is_queued_is_cancelled_for_it(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+):
+    """Codex review: queuing it again would break the slice's one open seal task, and roll back its ending."""
+    monkeypatch.setattr(
+        "fcon_server.worker.event_seals.connection_values", no_token(WaitForSignIn(timedelta(seconds=5)))
+    )
+    shop.push("orders", an_order("evt-1", "paid"))
+    task = shop.claimed()
+    shop.push_only("orders", an_order("evt-2", "paid"))  # its slice's next seal task is queued
+
+    shop.sealed(task)
+
+    assert (task_state(shop, task.id), open_seal_tasks(shop), [row.tries for row in events(shop)]) == (
+        "cancelled",
+        1,
+        [0, 0],
+    )
+
+
 def test_a_seal_with_no_token_whose_lease_is_lost_writes_nothing(
     shop: Shop, monkeypatch: pytest.MonkeyPatch, force_task: Callable[..., None]
 ):
