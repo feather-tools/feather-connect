@@ -7,6 +7,7 @@ version's file is stored whole in the registry (`install_kit`); the load check i
 test gives its own.
 """
 
+import errno
 import secrets
 from dataclasses import replace
 from pathlib import Path
@@ -89,6 +90,22 @@ def test_a_crash_gives_the_install_back(store: Store, tenant: Context, tmp_path:
     version_id = queued(store, tenant, tmp_path)
 
     run_install(store, WORKER, claimed_of(store, tenant), Installer(tmp_path / "cache", load=crashing))
+
+    assert [(each.state, each.tries) for each in requests_of(store, tenant, version_id)] == [("queued", 1)]
+
+
+def test_a_system_error_building_the_environment_gives_the_install_back(
+    store: Store, tenant: Context, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A full disk, or a wheel with a file and a folder of the same name: tried again, as a crash is."""
+
+    def full_disk(*_: object) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr("fcon_server.worker.installs.build_environment", full_disk)
+    version_id = queued(store, tenant, tmp_path)
+
+    run_install(store, WORKER, claimed_of(store, tenant), Installer(tmp_path / "cache"))
 
     assert [(each.state, each.tries) for each in requests_of(store, tenant, version_id)] == [("queued", 1)]
 
