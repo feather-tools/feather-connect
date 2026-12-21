@@ -120,7 +120,8 @@ def test_a_take_with_no_room_must_wait_until_the_full_window_ends(
     store: Store, tenant: Context, limit: Limit, database_url: str
 ):
     limit(per_day=5)
-    take(store, tenant.tenant_id, "shop-api", "high", want=5, cost=1)
+    for _ in range(5):  # blocks of one call: a tenth of 5, at least one
+        take(store, tenant.tenant_id, "shop-api", "high", want=1, cost=1)
 
     answer = take(store, tenant.tenant_id, "shop-api", "high", want=1, cost=1)
 
@@ -129,7 +130,8 @@ def test_a_take_with_no_room_must_wait_until_the_full_window_ends(
 
 def test_a_take_with_no_room_counts_nothing(store: Store, tenant: Context, limit: Limit, used: Used):
     limit(per_day=5)
-    take(store, tenant.tenant_id, "shop-api", "high", want=5, cost=1)
+    for _ in range(5):  # blocks of one call: a tenth of 5, at least one
+        take(store, tenant.tenant_id, "shop-api", "high", want=1, cost=1)
 
     take(store, tenant.tenant_id, "shop-api", "high", want=1, cost=1)
 
@@ -184,9 +186,9 @@ def test_a_call_that_never_fits_counts_nothing(store: Store, tenant: Context, li
 def test_a_window_from_before_is_counted_afresh(
     store: Store, tenant: Context, limit: Limit, database_url: str, used: Used
 ):
-    limit(per_day=5)
+    limit(per_day=50)
     take(store, tenant.tenant_id, "shop-api", "high", want=5, cost=1)
-    move_back(database_url, tenant, "day", used=5)
+    move_back(database_url, tenant, "day", used=50)
 
     take(store, tenant.tenant_id, "shop-api", "high", want=2, cost=1)
 
