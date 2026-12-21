@@ -5,10 +5,10 @@ Postgres): these tests pin the answers the host gets, the checks on what it asks
 calls given back when a block is replaced or the task ends (call-budgets, design decisions 5 to 7).
 """
 
-from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 import pytest
+from server_kit import BudgetService as Service
 
 from fcon_sdk.boundary.frames import ProtocolError
 from fcon_sdk.values import JsonValue
@@ -21,29 +21,6 @@ TODAY = datetime(2026, 12, 21, tzinfo=UTC)
 
 def a_block(calls: int, lasts_s: float = 10.0) -> Block:
     return Block("shop-api", calls, (("day", TODAY),), MIDNIGHT, lasts_s)
-
-
-@dataclass
-class Service:
-    """The budget service as one task uses it, answering each take as it is told, keeping what it was asked."""
-
-    takes: list[Granted | MustWait | NeverFits] = field(default_factory=list[Granted | MustWait | NeverFits])
-    refused_estimate: NeverFits | None = None
-    budget: str = "shop-api"
-    taken: list[tuple[int, int]] = field(default_factory=list[tuple[int, int]])
-    given_back: list[tuple[Block, int]] = field(default_factory=list[tuple[Block, int]])
-    estimates: list[int] = field(default_factory=list[int])
-
-    def take(self, want: int, cost: int) -> Granted | MustWait | NeverFits:
-        self.taken.append((want, cost))
-        return self.takes.pop(0)
-
-    def give_back(self, block: Block, unused: int) -> None:
-        self.given_back.append((block, unused))
-
-    def estimate_fits(self, estimate: int) -> NeverFits | None:
-        self.estimates.append(estimate)
-        return self.refused_estimate
 
 
 def ask(want: int = 50, cost: int = 1, calls: int = 0) -> dict[str, JsonValue]:
