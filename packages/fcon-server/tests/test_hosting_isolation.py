@@ -9,6 +9,7 @@ import json
 import os
 import stat
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -316,3 +317,7 @@ def test_a_worker_with_another_thread_running_never_drops_its_rights_for_one_thr
     with pytest.raises(AssertionError, match="one thread"):
         prepare_hosts(1, unisolated=False, tasks_at_once=1, limits=LIMITS, cache=cache)
     assert kept == []
+
+
+def test_the_threads_running_are_this_process_s_own() -> None:
+    assert isolation._threads_running() == threading.active_count()  # pyright: ignore[reportPrivateUsage]
