@@ -325,6 +325,16 @@ def test_a_new_refresh_token_is_signed_in_with_next_time(
     assert token_address.received[1].form["refresh_token"] == [ROTATED]
 
 
+def test_a_new_refresh_token_is_dropped_once_a_version_signs_in_by_another_grant(
+    store: Store, pos: Context, token_address: TokenAddress
+):
+    signed_in(store, pos, token_address, {**A_TOKEN, "refresh_token": ROTATED})
+    assert isinstance(get(store, pos, declared("client_credentials")), Token)  # a later version's grant
+
+    assert isinstance(get(store, pos), Token)  # and the refresh-token grant again, in the version after
+    assert token_address.received[2].form["refresh_token"] == [REFRESH_TOKEN]
+
+
 def test_a_new_refresh_token_is_kept_sealed_with_its_keyed_hash(
     store: Store, pos: Context, token_address: TokenAddress, database: Database
 ):

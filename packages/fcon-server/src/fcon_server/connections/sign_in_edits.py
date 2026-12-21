@@ -26,7 +26,7 @@ from fcon_server.connections.named import NamedConnection
 from fcon_server.connections.refusals import RefreshTokenInUseError
 from fcon_server.connections.sealing import EncryptionKey
 from fcon_server.connections.sign_in_values import SideSignIn, addresses_now, side_sign_in, stored_names
-from fcon_server.connections.tokens import REFRESH_HASH
+from fcon_server.connections.tokens import NO_NEW_REFRESH, REFRESH_HASH
 from fcon_server.store.errors import AlreadyExistsError
 from fcon_server.store.tables import CONNECTION_SECRET, CONNECTION_TOKEN
 from fcon_server.store.transaction import Transaction
@@ -51,13 +51,6 @@ _AFRESH: dict[str, object] = {
     "failure": None,
     "paused_until": None,
     "paused_token_id": None,
-}
-# The refresh token the system gave, and the hash of the refresh token in force.
-_NO_REFRESH: dict[str, object] = {
-    "refresh_sealed": None,
-    "refresh_key_id": None,
-    "refresh_hash": None,
-    "refresh_hash_key_id": None,
 }
 
 
@@ -138,7 +131,7 @@ def setting_edited(tx: Transaction, held: HeldSide) -> None:
     for part in _CLEARED_BY_AN_ADDRESS:
         if part in named:
             _remove_secret(tx, side.connection, named[part][0])
-    _afresh(tx, held, _NO_REFRESH)
+    _afresh(tx, held, NO_NEW_REFRESH)
 
 
 @dataclass(frozen=True)
@@ -191,6 +184,6 @@ def secret_edited(tx: Transaction, held: HeldSide, value: str, key: EncryptionKe
     if holder is not None:
         raise RefreshTokenInUseError(holder.side, holder.connection)
     try:
-        _afresh(tx, held, {**_NO_REFRESH, "refresh_hash": hashed, "refresh_hash_key_id": key.key_id})
+        _afresh(tx, held, {**NO_NEW_REFRESH, "refresh_hash": hashed, "refresh_hash_key_id": key.key_id})
     except AlreadyExistsError:
         raise RefreshTokenInUseError from None

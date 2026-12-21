@@ -17,7 +17,8 @@ task off (`WaitForSignIn`), spending no try (C6). A token the system turned down
 marked stale, or the side paused after a second rejection (`turned_down`, decision 8).
 
 Tokens are sealed at the places `<side>.#access` and `<side>.#refresh` (A10); a new refresh token
-is kept with its keyed hash (C3). A new token, a failure and a pause are audited with every secret
+is kept with its keyed hash (C3) and the grant it was given under, and dropped once the side's
+package version signs in by another grant (A4). A new token, a failure and a pause are audited with every secret
 masked; a claim, a busy answer, a token marked stale and the calls' times are the service's own
 moves, unaudited (ADR 0030). One line per token call on `fcon.connections`, never a token, a
 secret or the system's words.
@@ -61,6 +62,16 @@ POLL_EVERY_S = 0.25
 SHORTEST_WAIT = timedelta(seconds=5)  # a task put off for a sign-in waits at least this (decision 5, step 7)
 REFRESH_HASH = b"fcon refresh token hash"  # the purpose the refresh token's hash key is derived for (C3)
 PAUSED = "the system refused the sign-in: check the connection's client details"  # point 4's words
+
+# A new refresh token the system gave, its hash and the grant it was given under, dropped; the hash
+# is of the refresh token in force, so an edit that drops the operator's uses it too.
+NO_NEW_REFRESH: dict[str, object] = {
+    "refresh_sealed": None,
+    "refresh_key_id": None,
+    "refresh_hash": None,
+    "refresh_hash_key_id": None,
+    "refresh_grant": None,
+}
 
 
 @dataclass(frozen=True)
@@ -131,6 +142,7 @@ class _Row:
     expires_at: datetime | None
     stale_token_id: UUID | None
     refresh_hash: str | None
+    refresh_grant: str | None
     lease_id: UUID | None
     next_attempt_at: datetime | None
     backoff_s: int | None
@@ -143,7 +155,7 @@ class _Row:
 
 _ROW = """
     SELECT id, generation, fingerprint, token_id, access_sealed, access_key_id, expires_at, stale_token_id,
-        refresh_hash, lease_id, next_attempt_at, backoff_s, recent_calls, failure,
+        refresh_hash, refresh_grant, lease_id, next_attempt_at, backoff_s, recent_calls, failure,
         paused_until, row_version, statement_timestamp() AS now
     FROM fcon.connection_token
     WHERE tenant_id = %(tenant_id)s AND connection = %(connection)s AND side = %(side)s
@@ -205,8 +217,17 @@ def _read(tx: Transaction, side: SideSignIn, *, held: bool = False) -> _Row:
 
 
 def _ensure_row(tx: Transaction, side: SideSignIn) -> _Row:
-    """The side's row, made once for every worker (`ON CONFLICT DO NOTHING`, A9)."""
+    """The side's row, made once for every worker (`ON CONFLICT DO NOTHING`, A9).
+
+    A new refresh token the system gave under another grant than the side's declares now is
+    dropped, audited, so the operator's is signed in with again (A4).
+    """
     tx.insert_if_absent(CONNECTION_TOKEN, {"connection": side.connection, "side": side.side})
+    row = _read(tx, side)
+    if row.refresh_grant is None or row.refresh_grant == side.declaration.grant:
+        return row
+    held = _read(tx, side, held=True)  # another worker may drop it too: dropping it again changes nothing
+    tx.update(CONNECTION_TOKEN, {"id": held.id}, NO_NEW_REFRESH, held.row_version)
     return _read(tx, side)
 
 
@@ -404,7 +425,10 @@ def _write_passing(store: Store, context: Context, asking: _Asking, answer: Pass
 
 
 def _rotated(context: Context, side: SideSignIn, refresh_token: str | None, key: EncryptionKey) -> dict[str, object]:
-    """A new refresh token's columns: sealed at the side's `#refresh` place, with its keyed hash (C3); none when none came."""
+    """A new refresh token's columns: sealed at the side's `#refresh` place, with its keyed hash (C3) and its grant.
+
+    None when none came.
+    """
     if refresh_token is None:
         return {}
     place = Place(context.tenant_id, side.connection, f"{side.side}.#refresh")
@@ -413,6 +437,7 @@ def _rotated(context: Context, side: SideSignIn, refresh_token: str | None, key:
         "refresh_key_id": key.key_id,
         "refresh_hash": key.keyed_hash(refresh_token, REFRESH_HASH),
         "refresh_hash_key_id": key.key_id,
+        "refresh_grant": side.declaration.grant,
     }
 
 

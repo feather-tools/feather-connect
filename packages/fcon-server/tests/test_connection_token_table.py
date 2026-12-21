@@ -116,6 +116,16 @@ def test_an_access_token_is_kept_with_its_id_key_and_expiry(connection: Connecti
     add_token(connection, tenant, token_id=new_id(), access_sealed=b"sealed", access_key_id="k1", expires_at=AT)
 
 
+@pytest.mark.parametrize("grant", ["refresh_token", "client_credentials"])
+def test_a_new_refresh_token_keeps_the_grant_it_was_given_under(connection: Connection, tenant: Context, grant: str):
+    add_token(connection, tenant, refresh_sealed=b"sealed", refresh_key_id="k1", refresh_grant=grant)
+
+
+def test_a_grant_the_hub_does_not_know_is_refused(connection: Connection, tenant: Context):
+    with pytest.raises(errors.CheckViolation):
+        add_token(connection, tenant, refresh_sealed=b"sealed", refresh_key_id="k1", refresh_grant="password")
+
+
 def test_one_refresh_token_on_two_sides_of_a_tenant_is_refused(connection: Connection, tenant: Context):
     add_token(connection, tenant, refresh_hash="h1", refresh_hash_key_id="k1")
 
