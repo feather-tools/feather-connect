@@ -61,6 +61,7 @@ addopts = [
 ]
 markers = [
     "database: needs the Postgres server FCON_DATABASE_URL names; fails, never skips, when it is not running",
+    "isolation: switches users: needs root on Linux and the pool users fcon-host-1 and fcon-host-2; fails, never skips, without them",
 ]
 filterwarnings = ["error"]
 

@@ -8,6 +8,7 @@ import os
 import stat
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -188,6 +189,12 @@ class _Started:
             raise subprocess.TimeoutExpired(self.arguments, timeout)
         return b"out", b"err"
 
+    def wait(self) -> int:
+        self.waited = True
+        return 0
+
+    waited = False
+
 
 def test_a_process_runs_as_the_pool_user_with_no_other_group_private_files_and_no_server_variable(
     monkeypatch: pytest.MonkeyPatch,
@@ -218,6 +225,10 @@ def test_a_process_that_does_not_end_in_time_is_said_to_have_no_exit(monkeypatch
 
     assert run_as(_pool(BASE)[0], ["-c", "pass"], cwd=Path("/"), time_limit_s=-1) == Ran(None, b"", b"")
     assert _Started.last.options["cwd"] == Path("/")
+    deadline = time.monotonic() + 10
+    while not _Started.last.waited and time.monotonic() < deadline:  # waited for on a thread of its own
+        time.sleep(0.01)
+    assert _Started.last.waited
 
 
 @pytest.mark.parametrize(
