@@ -106,6 +106,10 @@ def test_a_dataset_renamed_from_a_bad_name_is_refused(shop: fc.Source):
     refused("bad-name", fc.Dataset, "orders", shop, key="order_id", change=fc.Full(), renamed_from="Old Orders")
 
 
+def test_a_dataset_budget_that_cannot_be_a_name_is_refused(shop: fc.Source):
+    refused("bad-name", fc.Dataset, "orders", shop, key="order_id", change=fc.Full(), budget="Shop API")
+
+
 def test_a_rename_is_kept(shop: fc.Source):
     assert fc.Dataset("sales", shop, key="order_id", change=fc.Full(), renamed_from="orders").renamed_from == "orders"
 
@@ -236,6 +240,14 @@ def test_an_appending_route_keeps_its_dedupe_key(crm: fc.Destination):
 
 def test_a_route_renamed_from_itself_is_refused(crm: fc.Destination):
     refused("renamed-from-itself", fc.Route, crm, renamed_from="crm")
+
+
+def test_a_route_keeps_the_budget_it_writes_through(crm: fc.Destination):
+    assert fc.Route(crm, budget="shop-api").budget == "shop-api"
+
+
+def test_a_route_budget_that_cannot_be_a_name_is_refused(crm: fc.Destination):
+    refused("bad-name", fc.Route, crm, budget="Shop API")
 
 
 def test_route_transforms_are_kept_in_order(crm: fc.Destination):
@@ -407,6 +419,12 @@ def test_the_routes_of_a_table_share_its_route_transforms(orders: fc.Dataset, sh
 
     assert all(route.transforms == [clean] for route in flow.routes)
     assert {(route.write_mode, route.priority) for route in flow.routes} == {("replace_slice", 2)}
+
+
+def test_the_routes_of_a_table_share_its_budget(orders: fc.Dataset, shop: fc.Source, crm: fc.Destination):
+    flow = fc.Flow("prices", orders, to=[fc.Route(stores(shop, crm), name="store-pos", budget="pos-api")])
+
+    assert {route.budget for route in flow.routes} == {"pos-api"}
 
 
 def test_a_route_over_a_table_needs_a_name(shop: fc.Source, crm: fc.Destination):

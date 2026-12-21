@@ -109,6 +109,20 @@ def test_a_route_item_holds_its_destination_with_its_settings_schema(orders: fc.
     assert "renamed_from" not in route
 
 
+def test_a_route_item_names_the_budget_it_writes_through(orders: fc.Dataset, crm: fc.Destination):
+    route = item(
+        catalog(fc.Flow("orders-sync", orders, to=[fc.Route(crm, budget="crm-api")])), "routes", "shop-flows.crm"
+    )
+
+    assert route["budget"] == "crm-api"
+
+
+def test_a_route_without_a_budget_writes_none_so_its_definitions_are_unchanged(orders: fc.Dataset, crm: fc.Destination):
+    route = item(catalog(fc.Flow("orders-sync", orders, to=[crm])), "routes", "shop-flows.crm")
+
+    assert "budget" not in route
+
+
 def whole_totals(table: object, ctx: fc.Context) -> object:
     return table
 
