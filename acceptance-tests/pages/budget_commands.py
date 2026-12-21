@@ -101,7 +101,7 @@ class BudgetCommands:
         return (found[0] if len(found) == 1 else None), repr(self.listing)
 
     def shows_limit(self, budget, length, calls, reserved, used_today):
-        """Why the list does not show the budget with `calls` a `length`, `reserved`% kept and `used_today` used, if not."""
+        """Why the list does not show the budget with `calls` a `length`, `reserved`% kept and `used_today` used."""
         item, listing = self.listed(budget)
         if item is None:
             return "no budget %s is listed: %s" % (budget, listing)
@@ -127,7 +127,7 @@ class BudgetCommands:
         return BY_A_TOKEN % rows[0][0]
 
     def last_change_audited(self):
-        """Why the audit log holds no record of the latest `fcon budgets set`, by the operator, with its reason, if none."""
+        """Why the audit log holds no record of the latest `fcon budgets set`, by the operator, with its reason."""
         budget, limits, reserved, reason = self.last_set
         records = self.audit_log.records()
         by = self._operator()

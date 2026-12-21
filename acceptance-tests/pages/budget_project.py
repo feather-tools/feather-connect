@@ -354,8 +354,8 @@ class BudgetProject:
             if done:
                 return
             if time.monotonic() > deadline:
-                raise AssertionError("%s did not settle within %d s: %s; the shop got %r; the worker printed:\n%s"
-                                     % (what, SETTLES_WITHIN_S, shown, self.shop.calls(), self.workers.output()))  # fmt: skip
+                raise AssertionError("%s did not settle within %d s: %s; the shop got %r; the worker printed:\n%s" % (
+                    what, SETTLES_WITHIN_S, shown, self.shop.calls(), self.workers.output()))  # fmt: skip
             time.sleep(POLL_S)
 
     def settle_reads(self, *task_ids):
@@ -459,7 +459,8 @@ class BudgetProject:
         tasks = self.deliver_tasks()
         if tasks and tasks[-1][1] == WAITING and tasks[-1][0].until_midnight(budget):
             return None
-        return "the delivery to %s and its tasks are %r, not waiting for %s until 00:00 UTC" % (STOCK_ROUTE, tasks, budget)
+        return "the delivery to %s and its tasks are %r, not waiting for %s until 00:00 UTC" % (
+            STOCK_ROUTE, tasks, budget)  # fmt: skip
 
     def delivery_applied(self):
         """Why the delivery to "stock" did not end applied, its task done, if it did not."""
