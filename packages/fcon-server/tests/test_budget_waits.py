@@ -16,8 +16,10 @@ from uuid import UUID
 import pytest
 from server_kit import a_delivery
 
-from fcon_server.budgets.blocks import Granted, give_back, take
+from fcon_server.budgets.blocks import Granted, MustWait, NeverFits, give_back, take
+from fcon_server.budgets.rules import Limits, Priority
 from fcon_server.budgets.waits import park, wake, wake_due
+from fcon_server.budgets.windows import read_limits
 from fcon_server.engine.claims import ClaimedTask, claim
 from fcon_server.engine.errors import LeaseLostError
 from fcon_server.engine.operators import cancel_task
@@ -63,8 +65,17 @@ def claimed_task(store: Store, tenant: Context, flow_id: UUID) -> ClaimedTask:
     return claimed
 
 
+def filled(store: Store, tenant: Context, budget: str = "shop-api") -> Granted | MustWait | NeverFits:
+    """Fills the tenant's `budget`: one call a day, taken (a wait once it is taken already); gives the take's answer."""
+    with store.transaction(tenant) as tx:
+        if read_limits(tx, budget) == Limits():
+            tx.insert(BUDGET, {"name": budget, "per_day": 1})
+    return take(store, tenant.tenant_id, budget, "high", want=1, cost=1)
+
+
 def parked(store: Store, tenant: Context, flow_id: UUID, budget: str = "shop-api", until: datetime = LATER) -> UUID:
-    """A claimed task of the flow, parked waiting for `budget` until `until`; gives its id."""
+    """A claimed task of the flow, parked waiting for `budget`, which is full, until `until`; gives its id."""
+    filled(store, tenant, budget)
     claimed = claimed_task(store, tenant, flow_id)
     with store.transaction(tenant) as tx:
         park(tx, claimed, budget, until)
@@ -125,6 +136,36 @@ def test_a_task_whose_claim_was_lost_is_not_parked(store: Store, tenant: Context
         park(tx, lost, "shop-api", LATER)
 
 
+def test_a_park_whose_budget_has_room_by_now_queues_the_task_at_once(store: Store, tenant: Context, flow_id: UUID):
+    answer = filled(store, tenant)
+    assert isinstance(answer, Granted)
+    waited = filled(store, tenant)
+    assert isinstance(waited, MustWait)
+    give_back(store, tenant.tenant_id, answer.block, unused=1)  # before the park: it wakes nobody
+    claimed = claimed_task(store, tenant, flow_id)
+
+    with store.transaction(tenant) as tx:
+        park(tx, claimed, "shop-api", waited.until, calls=waited.calls, priority=waited.priority)
+
+    row = read(store, tenant, claimed.id)
+    assert (row.state, row.waits_for_budget, row.not_before <= datetime.now(UTC)) == ("queued", None, True)
+
+
+@pytest.mark.parametrize(("priority", "state"), [("normal", "waiting"), ("high", "queued")])
+def test_a_park_looks_for_room_for_its_block_at_its_priority(
+    store: Store, tenant: Context, flow_id: UUID, priority: Priority, state: str
+):
+    limit(store, tenant, per_day=10, reserved_percent=30)  # 7 a day at normal priority
+    for _ in range(8):
+        take(store, tenant.tenant_id, "shop-api", "high", want=1, cost=1)
+    claimed = claimed_task(store, tenant, flow_id)
+
+    with store.transaction(tenant) as tx:
+        park(tx, claimed, "shop-api", LATER, calls=1, priority=priority)
+
+    assert read(store, tenant, claimed.id).state == state
+
+
 # -- waking ---------------------------------------------------------------------
 
 
@@ -178,11 +219,11 @@ def test_a_wake_leaves_another_tenants_waiters(
 
 
 def test_calls_given_back_wake_the_budgets_waiters(store: Store, tenant: Context, flow_id: UUID):
-    task_id = parked(store, tenant, flow_id)
-    answer = take(store, tenant.tenant_id, "shop-api", "normal", want=5, cost=1)
+    answer = filled(store, tenant)
     assert isinstance(answer, Granted)
+    task_id = parked(store, tenant, flow_id)
 
-    give_back(store, tenant.tenant_id, answer.block, unused=2)
+    give_back(store, tenant.tenant_id, answer.block, unused=1)
 
     assert read(store, tenant, task_id).state == "queued"
 
@@ -197,8 +238,8 @@ def test_calls_given_back_that_leave_no_room_at_normal_priority_wake_nobody(
     store: Store, tenant: Context, flow_id: UUID
 ):
     limit(store, tenant, per_day=10, reserved_percent=30)  # 7 a day at normal priority
-    task_id = parked(store, tenant, flow_id)
     blocks = [take(store, tenant.tenant_id, "shop-api", "high", want=1, cost=1) for _ in range(10)]
+    task_id = parked(store, tenant, flow_id)
     last = blocks[-1]
     assert isinstance(last, Granted)
 
@@ -208,9 +249,9 @@ def test_calls_given_back_that_leave_no_room_at_normal_priority_wake_nobody(
 
 
 def test_a_block_all_used_wakes_nobody(store: Store, tenant: Context, flow_id: UUID):
-    task_id = parked(store, tenant, flow_id)
-    answer = take(store, tenant.tenant_id, "shop-api", "normal", want=5, cost=1)
+    answer = filled(store, tenant)
     assert isinstance(answer, Granted)
+    task_id = parked(store, tenant, flow_id)
 
     give_back(store, tenant.tenant_id, answer.block, unused=0)
 
@@ -269,6 +310,7 @@ def test_a_cancelled_run_clears_its_tasks_budget_waits(store: Store, tenant: Con
     with store.transaction(tenant) as tx:
         claimed = claim(tx, SETTINGS)
     assert claimed is not None
+    filled(store, tenant)
     with store.transaction(tenant) as tx:
         park(tx, claimed, "shop-api", LATER)
     with store.transaction(tenant) as tx:
@@ -292,6 +334,7 @@ def test_the_engines_wake_of_a_task_clears_the_budget_waited_for(store: Store, t
 def test_a_park_is_logged_with_its_budget_full_window_and_end(
     store: Store, tenant: Context, flow_id: UUID, caplog: pytest.LogCaptureFixture
 ):
+    filled(store, tenant)
     claimed = claimed_task(store, tenant, flow_id)
 
     with caplog.at_level(logging.INFO, logger="fcon.budgets"), store.transaction(tenant) as tx:
