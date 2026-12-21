@@ -492,6 +492,22 @@ def test_a_failed_sign_in_is_tried_again_once_its_5_minutes_have_passed(
     assert len(token_address.received) == 2
 
 
+def test_a_busy_answer_after_a_refusal_has_passed_puts_the_task_off(
+    store: Store, pos: Context, token_address: TokenAddress, database: Database
+):
+    """Codex review: a refusal whose 5 minutes have passed is not taken as in force again by a busy answer's wait."""
+    token_address.answers(401, {"error": "invalid_client"})
+    get(store, pos)
+    set_row(
+        database,
+        pos,
+        "failed_at = statement_timestamp() - interval '6 minutes', next_attempt_at = statement_timestamp() - interval '1 minute'",
+    )
+    token_address.answers(503, {})
+
+    assert (get(store, pos), get(store, pos)) == (WaitForSignIn(timedelta(seconds=5)), WaitForSignIn(timedelta(seconds=5)))
+
+
 def test_a_paused_side_fails_at_once_without_calling(
     store: Store, pos: Context, token_address: TokenAddress, database: Database
 ):

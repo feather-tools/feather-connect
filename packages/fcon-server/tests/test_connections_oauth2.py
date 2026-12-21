@@ -62,6 +62,13 @@ def test_a_new_refresh_token_given_with_the_token_comes_with_it(token_address: T
     assert sign_in(token_address.url) == Issued(ACCESS_TOKEN, 3600, "n3w-r3fr3sh")
 
 
+def test_an_empty_new_refresh_token_is_none(token_address: TokenAddress):
+    """Codex review: an empty refresh token never takes the place of the one the side holds."""
+    token_address.answers(body=A_TOKEN | {"refresh_token": ""})
+
+    assert sign_in(token_address.url) == Issued(ACCESS_TOKEN, 3600, None)
+
+
 def test_a_lifetime_given_as_text_is_read_as_seconds(token_address: TokenAddress):
     token_address.answers(body=A_TOKEN | {"expires_in": "3599"})
 
@@ -141,6 +148,7 @@ def test_a_short_lived_tokens_new_refresh_token_is_still_kept(token_address: Tok
         {"access_token": ACCESS_TOKEN, "expires_in": "3600²"},
         {"access_token": ACCESS_TOKEN, "expires_in": True},
         {"access_token": 7, "expires_in": 3600},
+        {"access_token": "", "expires_in": 3600},
         {"access_token": ACCESS_TOKEN, "expires_in": 3600, "refresh_token": 7},
         ["not", "an", "object"],
     ],
@@ -151,6 +159,7 @@ def test_a_short_lived_tokens_new_refresh_token_is_still_kept(token_address: Tok
         "lifetime-with-a-digit-not-ascii",
         "lifetime-a-boolean",
         "token-not-text",
+        "token-empty",
         "refresh-not-text",
         "a-list",
     ],

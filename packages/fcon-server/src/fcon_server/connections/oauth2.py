@@ -209,15 +209,19 @@ def _lifetime(given: object) -> int | None:
 
 
 def _issued(body: bytes) -> Issued | Refused:
-    """A token from a 2xx answer; refused when it gives no token and lifetime, or a token lasting 5 minutes or less."""
+    """A token from a 2xx answer; refused when it gives no token and lifetime, or a token lasting 5 minutes or less.
+
+    An empty access token is no token; an empty refresh token is none given (Codex review).
+    """
     answer = _json(body)
     token, lifetime, refresh = (
         answer.get("access_token"),
         _lifetime(answer.get("expires_in")),
         answer.get("refresh_token"),
     )
-    if not isinstance(token, str) or lifetime is None or not isinstance(refresh, str | None):
+    if not isinstance(token, str) or not token or lifetime is None or not isinstance(refresh, str | None):
         return Refused("refused")
+    refresh = refresh or None
     if lifetime <= SHORTEST_LIFETIME_S:
         return Refused("short_lived", refresh_token=refresh)
     return Issued(token, lifetime, refresh)

@@ -148,6 +148,7 @@ class _Row:
     next_attempt_at: datetime | None
     backoff_s: int | None
     recent_calls: list[datetime]
+    failed_at: datetime | None
     failure: str | None
     paused_until: datetime | None
     row_version: int
@@ -156,7 +157,7 @@ class _Row:
 
 _ROW = """
     SELECT id, generation, fingerprint, token_id, access_sealed, access_key_id, expires_at, stale_token_id,
-        refresh_hash, refresh_grant, lease_id, next_attempt_at, backoff_s, recent_calls, failure,
+        refresh_hash, refresh_grant, lease_id, next_attempt_at, backoff_s, recent_calls, failed_at, failure,
         paused_until, row_version, statement_timestamp() AS now
     FROM fcon.connection_token
     WHERE tenant_id = %(tenant_id)s AND connection = %(connection)s AND side = %(side)s
@@ -311,10 +312,15 @@ def _token(context: Context, asked: tuple[SideSignIn, SideValues], row: _Row, ke
 
 
 def _in_force(row: _Row) -> SignInFailed | None:
-    """The failure the side is held to now: a pause after a second rejection, or a refusal within its 5 minutes."""
+    """The failure the side is held to now: a pause after a second rejection, or a refusal within its 5 minutes.
+
+    A refusal whose 5 minutes have passed is not in force, though a busy answer since moved the
+    next call's time on: the task then waits for that call (Codex review).
+    """
     if row.paused_until is not None and row.paused_until > row.now:
         return SignInFailed(PAUSED)
-    if row.failure is not None and row.next_attempt_at is not None and row.next_attempt_at > row.now:
+    in_its_time = row.failed_at is not None and row.failed_at + REFUSED_FOR > row.now
+    if row.failure is not None and in_its_time and row.next_attempt_at is not None and row.next_attempt_at > row.now:
         return SignInFailed(failed_message(cast(Failure, row.failure)))
     return None
 
