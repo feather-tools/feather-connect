@@ -20,12 +20,13 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from importlib.metadata import PackageNotFoundError, version
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 from fcon_sdk.change_detection import ChangeDetection
 from fcon_sdk.connectors import Destination, Source
 from fcon_sdk.errors import FlowCodeError
 from fcon_sdk.kit.parts import Capabilities, Check, Operation, Stream, check_function
+from fcon_sdk.kit.sign_in import OAuth2
 from fcon_sdk.settings import Settings
 
 type Kind = Literal["stream", "operation"]
@@ -93,7 +94,9 @@ class ConnectorPackage:
     `name` is the installed distribution's (`fcon-connector-till`); `connection` is the
     `Settings` class of what an operator sets for each side of a connection (addresses, users,
     secrets). `check`, when given, signs in to the other system with one side's settings
-    (`ctx.settings`) and raises with why it could not. Made once, in the package's own code, and
+    (`ctx.settings`) and raises with why it could not. `sign_in`, when given, says the connection
+    signs in with OAuth2 and which of its fields hold the sign-in's parts; the hub then signs in
+    for the package (oauth2-tokens, design decision 1). Made once, in the package's own code, and
     bound by the flows that use it.
     """
 
@@ -104,6 +107,7 @@ class ConnectorPackage:
     streams: Sequence[Stream] = ()
     operations: Sequence[Operation] = ()
     check: Check | None = None
+    sign_in: OAuth2 | None = None
 
     def __post_init__(self) -> None:
         where = f"package {self.name!r}"
@@ -124,12 +128,32 @@ class ConnectorPackage:
                 "Give the Settings class of what an operator sets for a connection.",
             )
         check_function("check-not-a-function", where, self.check)
+        self._check_sign_in(where)
         for kind, parts in (("stream", self.streams), ("operation", self.operations)):
             names = [part.name for part in parts]
             if twice := next((name for name in names if names.count(name) > 1), None):
                 raise FlowCodeError(
                     f"{kind}-named-twice", where, f"two {kind}s are named {twice}", f"Give each {kind} its own name."
                 )
+
+    def _check_sign_in(self, where: str) -> None:
+        """Refuses a sign-in that is not an `OAuth2` declaration, or that does not fit the connection."""
+        sign_in = cast(object, self.sign_in)  # the code that made it is not type-checked
+        if sign_in is None:
+            return
+        if not isinstance(sign_in, OAuth2):
+            raise FlowCodeError(
+                "sign-in-not-oauth2",
+                where,
+                f"its sign-in is {sign_in!r}",
+                "Give OAuth2(grant=..., token_url=..., ...) naming the connection's fields, or leave sign_in out.",
+            )
+        sign_in.check_fields(self.connection.schema(), where)
+
+    def connection_schema(self) -> dict[str, Any]:
+        """The connection's JSON Schema as the catalog keeps it, each field of its sign-in marked."""
+        schema = self.connection.schema()
+        return schema if self.sign_in is None else self.sign_in.marked(schema)
 
     @property
     def display_name(self) -> str:
