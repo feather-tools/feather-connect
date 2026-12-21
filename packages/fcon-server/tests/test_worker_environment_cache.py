@@ -6,6 +6,7 @@ goes after a day. The database's answer is a dict here: no database.
 """
 
 import os
+import shutil
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -61,7 +62,7 @@ def test_an_environment_leaves_its_place_before_its_removal_starts(tmp_path: Pat
     def half_removed(path: Path, *, ignore_errors: bool = False) -> None:
         seen.append((path.name, (tmp_path / C).exists()))  # and stops half way: a crash, a full disk
 
-    monkeypatch.setattr(environment_cache.shutil, "rmtree", half_removed)
+    monkeypatch.setattr(shutil, "rmtree", half_removed)
     kept_of, _ = answering({})
 
     assert clean_cache(tmp_path, kept_of, NOW) == 1

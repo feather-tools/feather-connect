@@ -11,6 +11,7 @@ for a day (a worker that died mid-build). One `fcon.worker` line per folder remo
 
 import logging
 import re
+import secrets
 import shutil
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -57,10 +58,21 @@ def _changed_at(path: Path) -> datetime:
     return datetime.fromtimestamp(path.stat().st_mtime, UTC)
 
 
-def _remove(folder: Path, why: str) -> None:
-    """Removes the folder, saying why in one log line."""
-    shutil.rmtree(folder, ignore_errors=True)
+def _remove(folder: Path, why: str) -> bool:
+    """Removes the folder, saying why in one log line; whether it was there to remove.
+
+    It is first renamed to a temporary name (`BUILDING`), so a build never finds it half removed
+    under its checksum; a removal cut short leaves a temporary folder, removed after a day. One
+    already gone (another worker's clean-up) is not counted.
+    """
+    leaving = folder.with_name(f"{BUILDING}{secrets.token_hex(8)}")
+    try:
+        folder.rename(leaving)
+    except FileNotFoundError:
+        return False
+    shutil.rmtree(leaving, ignore_errors=True)
     log.info("removed %s from the environments' cache: %s", folder.name, why)
+    return True
 
 
 def _is_unused(folder: Path, now: datetime) -> bool:
@@ -80,8 +92,7 @@ def clean_cache(cache: Path, kept_of: KeptOf, now: datetime) -> int:
     removed = 0
     for left in cache.glob(f"{BUILDING}*"):
         if now - _changed_at(left) >= _LEFT_BUILDING_FOR:
-            _remove(left, "left building for a day")
-            removed += 1
+            removed += _remove(left, "left building for a day")
     environments = [each for each in cache.iterdir() if each.is_dir() and _CHECKSUM.fullmatch(each.name)]
     if not environments:
         return removed
@@ -91,11 +102,9 @@ def clean_cache(cache: Path, kept_of: KeptOf, now: datetime) -> int:
         if found.is_needed:
             continue
         if not found.is_installed:
-            _remove(folder, "its version is installed nowhere")
-            removed += 1
+            removed += _remove(folder, "its version is installed nowhere")
         elif _is_unused(folder, now):
-            _remove(folder, f"unused for {UNUSED_FOR.days} days")
-            removed += 1
+            removed += _remove(folder, f"unused for {UNUSED_FOR.days} days")
     return removed
 
 
