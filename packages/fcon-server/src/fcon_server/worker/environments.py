@@ -32,6 +32,7 @@ log = logging.getLogger("fcon.worker")
 
 SITE = "site"  # the folder a version's code is imported from
 USED = "used"  # a file whose time is when the environment was last built or used (the cache's clean-up)
+READABLE = 0o755  # an environment: read by every host, written by the worker alone
 BUILDING = ".building-"  # a temporary folder of the cache, renamed into place once built
 MOST_FILES = 100_000  # files of one environment (design decision 1)
 MOST_BYTES = 4 << 30  # bytes of one environment, unpacked: 4 GB (design decision 1)
@@ -250,6 +251,7 @@ def build_environment(cache: Path, files: VersionFiles, source: FileSource, mach
     building = Path(tempfile.mkdtemp(prefix=BUILDING, dir=cache))
     try:
         _build(building, files, source, machine)
+        building.chmod(READABLE)  # mkdtemp's folder is the worker's alone; every host reads it (host-isolation)
         try:
             building.rename(final)
         except OSError:
