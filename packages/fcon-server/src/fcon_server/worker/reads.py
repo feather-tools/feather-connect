@@ -47,6 +47,7 @@ from fcon_server.engine.attempts import (
     fail,
     finish_cancelled,
     finish_read,
+    put_off,
     rerun_after_rejection,
     retry,
     sign_in_rerun_used,
@@ -187,7 +188,7 @@ def end_without_sign_in(tx: Transaction, task: RunningTask, outcome: SignInFaile
     if isinstance(outcome, SignInFailed):
         fail(tx, task.claimed, LastingError(outcome.message))
     else:
-        retry(tx, task.claimed, task.settings, PassingError(WAITING_FOR_SIGN_IN, outcome.wait, spends_try=False))
+        put_off(tx, task.claimed, WAITING_FOR_SIGN_IN, outcome.wait)
 
 
 def rejection_of(tx: Transaction, task: RunningTask, handed: HandedToken | None) -> Rejection:

@@ -55,6 +55,7 @@ from fcon_server.engine.attempts import (
     fail,
     finish,
     finish_cancelled,
+    put_off,
     retry,
     retry_wait,
 )
@@ -333,8 +334,8 @@ def _without_sign_in(
         return _failed_unstarted(store, context, task, jitter, outcome.message)
     with store.transaction(context) as tx:
         _back_to_waiting_if_retried(tx, task.claimed)
-        error = PassingError(WAITING_FOR_SIGN_IN, outcome.wait, spends_try=False)
-        return retry(tx, task.claimed, task.settings, error, jitter)
+        put_off(tx, task.claimed, WAITING_FOR_SIGN_IN, outcome.wait)
+        return "queued"
 
 
 _TO_GO = frozenset({"waiting", "applying", "reversing"})  # a delivery a sender may start

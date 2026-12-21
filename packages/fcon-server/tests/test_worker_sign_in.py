@@ -14,6 +14,7 @@ import secrets
 import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
+from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import cast
@@ -576,3 +577,42 @@ def test_a_delivery_retried_by_hand_that_waits_for_its_sign_in_is_applied_once_s
     again = shop.deliver_again()
 
     assert (shop.task(again.id).state, shop.delivery(again).state) == ("done", "applied")
+
+
+@dataclass(frozen=True)
+class Wait:
+    wait: timedelta
+
+
+def put_off_by(shop: Shop, task_id: UUID) -> timedelta:
+    with shop.store.transaction(shop.tenant) as tx:
+        found = tx.fetch_one(
+            Wait,
+            "SELECT not_before - statement_timestamp() AS wait FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+            {"id": task_id},
+        )
+    assert found is not None
+    return found.wait
+
+
+def test_a_read_waiting_for_its_sign_in_waits_the_token_services_wait_alone(
+    shop: Shop, token_address: TokenAddress, api: _Api
+):
+    """Codex review round 3: not the engine's retry back-off, which would make 5 seconds half a minute."""
+    shop.signs_in(token_address, api)
+    token_address.answers(503, {})
+
+    claimed = shop.read()
+
+    assert put_off_by(shop, claimed.id) <= timedelta(seconds=5)
+
+
+def test_a_delivery_waiting_for_its_sign_in_waits_the_token_services_wait_alone(
+    shop: Shop, token_address: TokenAddress, api: _Api
+):
+    shop.signs_in(token_address, api)
+    token_address.answers(503, {})
+
+    claimed = shop.deliver()
+
+    assert put_off_by(shop, claimed.id) <= timedelta(seconds=5)

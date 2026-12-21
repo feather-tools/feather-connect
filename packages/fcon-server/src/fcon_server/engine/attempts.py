@@ -177,6 +177,16 @@ def retry(
     return "queued"
 
 
+def put_off(tx: Transaction, claimed: ClaimedTask, message: str, wait: timedelta) -> None:
+    """Ends the claimed task's attempt without a try spent: back in the queue after exactly `wait`, saying `message`.
+
+    For a wait another service worked out, such as a connection's next sign-in (oauth2-tokens,
+    C6), which the retry back-off would stretch. Raises `LeaseLostError` when the claim's token
+    is no longer the task's.
+    """
+    _end(tx, claimed, "queued", wait=wait, tries=0, error_class="passing", error_message=message)
+
+
 def fail(tx: Transaction, claimed: ClaimedTask, error: LastingError) -> None:
     """Ends the claimed task's attempt on a lasting error: the task fails, and stays failed until an operator retries it.
 
