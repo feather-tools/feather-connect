@@ -18,7 +18,8 @@ It answers the token calls the hub makes, as a scenario has set it to answer (`a
 
 It keeps every call it gets, of any method (`calls`), so a second one serves as "another
 address" a package's code asks for a page at. It never logs a value; it keeps the forms the hub
-sent only in memory, for the steps to ask which refresh token a sign-in sent.
+sent and the tokens it gave back only in memory, for the steps to ask which refresh token a
+sign-in sent, and to look for an access token where none may be held in plain.
 """
 
 import json
@@ -50,6 +51,7 @@ class TokenCall:
     form: dict = field(default_factory=dict)
     status: int | None = None
     refresh_token_given: str | None = None  # the new refresh token its answer gave, when it gave one
+    access_token_given: str | None = None  # the access token its answer gave, when it gave one
 
     def __repr__(self):
         return "%s %s -> %s" % (self.method, self.path, self.status)
@@ -110,6 +112,10 @@ class TokenAddress:
         """The new refresh tokens its answers gave, oldest first."""
         return [call.refresh_token_given for call in self.calls() if call.refresh_token_given]
 
+    def access_tokens_given(self):
+        """The access tokens its answers gave, oldest first."""
+        return [call.access_token_given for call in self.calls() if call.access_token_given]
+
     # -- answering ---------------------------------------------------------------------------
 
     def _answer(self, form):
@@ -167,6 +173,8 @@ class TokenAddress:
                 call = TokenCall("POST", self.path, form)
                 status, answer, given = stand_in._answer(form)
                 call.status, call.refresh_token_given = status, given
+                if status == 200 and isinstance(answer.get("access_token"), str):
+                    call.access_token_given = answer["access_token"]
                 stand_in._keep(call)
                 self._send(status, answer)
 

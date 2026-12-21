@@ -12,28 +12,22 @@ failure 2 minutes ago, five calls in the last five minutes. Times are the databa
 
 What a simulated system gave is read from its call log (`GET /api/systems/<system>/calls`,
 newest first, the last 200 kept): its token calls and the calls of its API, counted since a mark
-the scenario took. The access tokens POS 1 gave are read from the simulator's own state file,
-where it keeps them (`kept`, name "access-tokens"), for the scans that check no token is held in
-plain anywhere.
+the scenario took.
 
 Every table, column and path the steps rely on lives here; the steps only ask questions.
 """
 
-import sqlite3
-from contextlib import closing
 from datetime import UTC, datetime, timedelta
 
 import psycopg
 from psycopg.rows import dict_row
 
-from support.simulator import DATABASE_SETTING
 
 TOKEN_TABLE = "fcon.connection_token"
 POS_SYSTEM, ERP_SYSTEM = "pos-1", "erp-1"
 TOKEN_PATHS = {POS_SYSTEM: "/oauth/v2/token", ERP_SYSTEM: "/oauth/token"}  # each system's token address
 POS_INVOICES_PATH = "/api/v1/invoices"
 CALLS_PATH = "/api/systems/%s/calls"
-POS_TOKENS_KEPT = "access-tokens"  # the name POS 1 keeps its access tokens under in its state
 OK = 200
 NOT_AUTHORIZED = 401
 
@@ -225,10 +219,3 @@ class GivenTokens:
     def invoices_calls(self):
         """The calls of POS 1's invoices since the mark, oldest first."""
         return [call for call in self.calls_since_mark(POS_SYSTEM) if call.get("path", "").endswith(POS_INVOICES_PATH)]
-
-    def pos_access_tokens(self):
-        """The access tokens POS 1 gave that it still keeps, from the simulator's state file."""
-        path = self.simulator.settings[DATABASE_SETTING]
-        with closing(sqlite3.connect(path, timeout=10)) as state:
-            rows = state.execute("SELECT key FROM kept WHERE system = ? AND name = ?", (POS_SYSTEM, POS_TOKENS_KEPT))
-            return [row[0] for row in rows.fetchall()]

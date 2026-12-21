@@ -14,9 +14,10 @@ another setting.
 
 The connection's sides are set as an operator sets them (`fcon connections set` and
 `set-secret`, through pages/connection_commands.py): the client details and refresh token POS 1
-takes, or ERP 1's client details; a side that a scenario points at a token address of its own
-(support/token_address.py) has its token address set first, since changing it clears the
-sign-in's secrets. A run of a flow is queued with its plan task and taken by a worker for the
+takes, or ERP 1's client details. Each side of "shop-pos" signs in at a token address of the
+scenario's own (support/token_address.py), set first since changing it clears the sign-in's
+secrets: it passes the calls on to POS 1's, or answers as the scenario sets it, and keeps the
+tokens it gave back, which the steps look for where none may be held in plain. A run of a flow is queued with its plan task and taken by a worker for the
 version's folder, one worker per version (pages/workers.py); what it read is read from its tasks.
 POS 1 and ERP 1 run in the scenario's simulator (support/simulator.py); what they gave is counted
 from a mark taken once the flow package is recorded (pages/connection_token.py), so the access
@@ -41,7 +42,7 @@ from pages import pos_program as pos
 from pages.connection_token import ERP_SYSTEM, POS_SYSTEM
 from pages.connector_packages import write_connector
 from support import stack
-from support.token_address import TokenAddress
+from support.token_address import FORWARD, TokenAddress
 
 # -- the flow packages -------------------------------------------------------------------
 
@@ -169,7 +170,7 @@ class OAuth2Project:
         self.sides_set = set()  # the sides of "shop-pos" the operator has set
         self.workers_started = set()  # the versions a worker runs for
         self.runs = []  # the ids of the runs queued, in order
-        self._stand_in = None  # the token address of the scenario's own
+        self._stand_ins = {}  # each side's token address, of the scenario's own
         self._elsewhere = None  # another address, which counts what it was sent
         self.local_answer = None
 
@@ -196,7 +197,7 @@ class OAuth2Project:
         return self.simulator.start()
 
     def close(self):
-        for stand_in in (self._stand_in, self._elsewhere):
+        for stand_in in [*self._stand_ins.values(), self._elsewhere]:
             if stand_in is not None:
                 stand_in.close()
         if self._parent is not None:
@@ -377,42 +378,43 @@ class OAuth2Project:
 
     # -- the connection's sides ------------------------------------------------------------
 
-    def stand_in(self):
-        """The token address of the scenario's own, passing calls on to POS 1's, started once."""
-        if self._stand_in is None:
-            self._stand_in = TokenAddress(self.simulator.url(pos.TOKEN_PATH), pos.REFRESH_TOKEN)
-        return self._stand_in
+    def stand_in(self, side=READ):
+        """The side's token address, of the scenario's own: passes calls on to POS 1's unless set otherwise, and keeps
+        what it gave back. Started once per side."""
+        if side not in self._stand_ins:
+            self._stand_ins[side] = TokenAddress(self.simulator_address() + pos.TOKEN_PATH, pos.REFRESH_TOKEN)
+        return self._stand_ins[side]
 
     def elsewhere(self):
-        """Another address than any side's base address, which counts what it was sent."""
+        """Another address than any side's token or base address, which counts what it was sent."""
         if self._elsewhere is None:
             self._elsewhere = TokenAddress()
         return self._elsewhere
 
-    def set_side(self, side, refresh_token=pos.REFRESH_TOKEN, client_id=pos.CLIENT_ID, token_url=None):
-        """As setup: the side of "shop-pos" set by the operator with client details and a refresh token, at its own
-        token address first when one is given (a new token address clears the sign-in's secrets)."""
+    def set_side(self, side, mode=FORWARD, refresh_token=pos.REFRESH_TOKEN, client_id=pos.CLIENT_ID):
+        """As setup: the side of "shop-pos" set by the operator with client details and a refresh token, its token
+        address its own one answering as `mode` says, set first (a new token address clears the sign-in's secrets).
+        A refresh token other than POS 1's is one its token address takes in place of POS 1's."""
         self.ensure_recorded()
+        stand_in = self.stand_in(side)
+        stand_in.answer_as(mode)
+        if refresh_token != pos.REFRESH_TOKEN:
+            stand_in.takes(refresh_token)
         commands, name = self.connections, o2.POS_CONNECTION
-        if token_url is not None:
-            commands.has_set_side_setting(name, side, o2.TOKEN_URL, token_url)
+        commands.has_set_side_setting(name, side, o2.TOKEN_URL, stand_in.address())
         commands.has_set_side_setting(name, side, o2.CLIENT_ID, client_id)
         commands.has_set_side_secret(name, side, o2.CLIENT_SECRET_NAME, pos.CLIENT_SECRET)
         commands.has_set_side_secret(name, side, o2.REFRESH_TOKEN_NAME, refresh_token)
         self.sides_set.add(side)
 
-    def set_side_at_stand_in(self, side, mode, refresh_token=pos.REFRESH_TOKEN):
-        """As setup: the side set to sign in at the scenario's own token address, answering as `mode` says."""
-        stand_in = self.stand_in()
-        stand_in.answer_as(mode)
-        if refresh_token != pos.REFRESH_TOKEN:
-            stand_in.takes(refresh_token)
-        self.set_side(side, refresh_token=refresh_token, token_url=stand_in.address())
-
     def ensure_side(self, side=READ):
         """The side of "shop-pos" set with the client details and refresh token POS 1 takes, unless it is set."""
         if side not in self.sides_set:
             self.set_side(side)
+
+    def access_tokens(self):
+        """Every access token the sides' token addresses gave back."""
+        return [token for stand_in in self._stand_ins.values() for token in stand_in.access_tokens_given()]
 
     def set_erp_read_side(self):
         """As setup: the read side of "shop-erp" set by the operator with ERP 1's client details."""
@@ -573,8 +575,8 @@ class OAuth2Project:
     def sign_in_secrets(self):
         """Every value of the sign-in's secrets the scenario gave or a token address gave back."""
         values = [pos.CLIENT_SECRET, pos.REFRESH_TOKEN]
-        if self._stand_in is not None:
-            values += self._stand_in.refresh_tokens_given()
+        for stand_in in self._stand_ins.values():
+            values += stand_in.refresh_tokens_given()
         return values
 
     def never_given_problem(self):
