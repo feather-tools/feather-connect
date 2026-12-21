@@ -17,7 +17,17 @@ import pytest
 
 from fcon_server.hosting import users
 from fcon_server.hosting.cleaning import FOLDER_MODE
-from fcon_server.hosting.users import PoolError, PoolUser, Ran, clean, find_pool_users, make_folders, run_as
+from fcon_server.hosting.users import (
+    HostUsers,
+    NoFreeUserError,
+    PoolError,
+    PoolUser,
+    Ran,
+    clean,
+    find_pool_users,
+    make_folders,
+    run_as,
+)
 
 BASE = Path("/var/lib/fcon/hosts")
 
@@ -238,3 +248,98 @@ def test_cleaning_a_pool_user_runs_as_that_user_and_says_why_it_failed(
     assert asked == [
         (user, ["-m", "fcon_server.hosting.cleaning", str(user.folder)], {"cwd": Path("/"), "time_limit_s": 60.0})
     ]
+
+
+def _host_users(*failing: str) -> tuple[HostUsers, list[str]]:
+    """The pool's two users, and the names of those cleaned, in order; those `failing` can't be cleaned."""
+    cleaned: list[str] = []
+
+    def cleaning(user: PoolUser) -> str | None:
+        cleaned.append(user.name)
+        return "1 process still runs" if user.name in failing else None
+
+    return HostUsers(_pool(BASE), clean=cleaning), cleaned
+
+
+def test_a_host_takes_a_free_pool_user_once_it_is_cleaned() -> None:
+    pool, cleaned = _host_users()
+
+    first, second = pool.take(), pool.take()
+
+    assert (first.name, second.name) == ("fcon-host-1", "fcon-host-2")
+    assert cleaned == ["fcon-host-1", "fcon-host-2"]
+
+
+def test_no_two_hosts_share_a_pool_user_and_one_given_back_is_cleaned_and_free_again() -> None:
+    pool, cleaned = _host_users()
+    first, _second = pool.take(), pool.take()
+    with pytest.raises(NoFreeUserError):
+        pool.take()
+
+    pool.give_back(first)
+
+    assert pool.take() == first
+    assert cleaned == ["fcon-host-1", "fcon-host-2", "fcon-host-1", "fcon-host-1"]
+
+
+def test_a_pool_user_that_cannot_be_cleaned_is_never_given_out(caplog: pytest.LogCaptureFixture) -> None:
+    pool, _cleaned = _host_users("fcon-host-1")
+
+    taken = pool.take()
+    pool.give_back(taken)
+
+    assert taken.name == "fcon-host-2"
+    assert pool.take() == taken
+    with pytest.raises(NoFreeUserError):
+        pool.take()
+    assert "pool user fcon-host-1 is not given to another host: it could not be cleaned: 1 process still runs" in (
+        caplog.text
+    )
+
+
+def test_a_pool_user_given_back_that_cannot_be_cleaned_is_not_free_again() -> None:
+    cleanings = iter([None, "1 process still runs"])
+    pool = HostUsers(_pool(BASE)[:1], clean=lambda _user: next(cleanings))
+
+    pool.give_back(pool.take())
+
+    with pytest.raises(NoFreeUserError):
+        pool.take()
+
+
+def test_with_every_pool_user_taken_an_idle_host_is_stopped_to_free_one() -> None:
+    pool, _cleaned = _host_users()
+    first, _second = pool.take(), pool.take()
+
+    def stop_an_idle_host() -> bool:
+        pool.give_back(first)  # as an idle host's end does
+        return True
+
+    pool.make_room = stop_an_idle_host
+
+    assert pool.take() == first
+
+
+def test_with_no_idle_host_to_stop_there_is_no_free_pool_user() -> None:
+    pool, _cleaned = _host_users()
+    pool.take(), pool.take()
+    asked: list[bool] = []
+
+    def no_idle_host() -> bool:
+        asked.append(True)
+        return False
+
+    pool.make_room = no_idle_host
+
+    with pytest.raises(NoFreeUserError, match="every host user is taken"):
+        pool.take()
+    assert asked == [True]
+
+
+def test_stopping_a_pool_users_processes_runs_its_cleaning_and_logs_a_failure(caplog: pytest.LogCaptureFixture) -> None:
+    pool, cleaned = _host_users("fcon-host-1")
+
+    pool.stop(_pool(BASE)[0])
+
+    assert cleaned == ["fcon-host-1"]
+    assert "the processes of pool user fcon-host-1 were not all stopped: 1 process still runs" in caplog.text

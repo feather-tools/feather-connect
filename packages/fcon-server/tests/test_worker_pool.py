@@ -186,3 +186,34 @@ def test_a_host_given_back_after_its_version_was_dropped_is_stopped(code_of: dic
 
     assert running.is_spent
     pool.stop_all()
+
+
+# Freeing a pool user (host-isolation, design decision 4).
+
+
+def test_an_idle_host_is_stopped_to_free_its_pool_user(code_of: dict[Hosted, HostedCode]):
+    pool = HostPool(code_of, size=2)
+    idle = pool.take(TENANT_A, ORDERS_1)
+    pool.give_back(TENANT_A, ORDERS_1, idle)
+
+    stopped = pool.stop_one_idle()
+    taken = pool.take(TENANT_A, ORDERS_1)
+    pool.give_back(TENANT_A, ORDERS_1, taken)
+    pool.stop_all()
+
+    assert stopped
+    assert idle.is_spent
+    assert taken is not idle
+
+
+def test_a_pool_with_no_idle_host_has_none_to_stop(code_of: dict[Hosted, HostedCode]):
+    pool = HostPool(code_of, size=1)
+    busy = pool.take(TENANT_A, ORDERS_1)
+
+    stopped = pool.stop_one_idle()
+    still_running = not busy.is_spent
+    pool.give_back(TENANT_A, ORDERS_1, busy)
+    pool.stop_all()
+
+    assert not stopped
+    assert still_running
