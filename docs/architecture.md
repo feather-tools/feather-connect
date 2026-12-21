@@ -238,9 +238,12 @@ not before the full window's end, no try spent): a read keeps its open version, 
 lock, its versions' lease let go, and its next claim resumes from the cursor; a delivery's
 attempt ends kept, the delivery moves from applying back to waiting with the park, and its next
 start sends the block again under its idempotency keys; an event seal hands its events back
-untried. A read whose source's estimate, or one call whose cost, could never fit fails at once.
-The budget's waiters are woken together, in one statement: when calls are given back, when an
-operator changes the limits, and by the scheduler leader's tick when their window has ended. A
+untried. The park locks the budget's window rows first and looks again, so a task whose block
+fits by now is queued at once, and a read or seal asked to cancel ends cancelled there. A read
+whose source's estimate, or one call whose cost, could never fit fails at once. The budget's
+waiters are woken together, in one statement: when calls given back leave room for a call at
+normal priority, when an operator changes the limits, and by the scheduler leader's tick when
+their window has ended. A
 host that went without saying gives nothing back: its unspent calls are lost until the window ends,
 slight under-use, never over-use.
 

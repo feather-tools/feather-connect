@@ -62,7 +62,10 @@ protected environment refuses a change without one, as settings do. `fcon budget
 `fcon budgets clear <name>`, `fcon budgets` (each budget the code names or the operator set,
 its limits and each window's calls used now), through the API like other server commands, at
 the operator role. Setting or clearing limits wakes the budget's waiters in the same
-transaction. A budget with no row limits nothing but is still counted (decision 3).
+transaction. A set whose reserve, with the limits kept, leaves no call for normal priority in a
+window ("1 a second with 10% reserved leaves no calls for normal-priority work") is refused, as
+a wrong value is (review round 1): every normal-priority call would else never fit. A budget
+with no row limits nothing but is still counted (decision 3).
 
 Rejected: limits in the code's definitions (#42 makes them operator settings); per-entry
 settings (a budget is shared by many entries, so it would have many values); a default limit
@@ -73,11 +76,15 @@ taken from a connector package's declared calls (a guess no operator made).
 `fcon.budget_window`: tenant, budget name, length (`second`, `minute`, `hour`, `day`), the
 window's start and the calls used in it. A window's start is `date_bin(length,
 statement_timestamp(), epoch)` (ADR 0029): the database's clock, UTC, aligned to the epoch. A row
-whose start is behind the current one is reset (used 0, the new start) by the next take. Every
+whose start is behind the current one is reset (used 0, the new start) by the next take. The
+time is read once the rows are locked, in the next statement, and a start is never moved back,
+so a take that waited for the rows across a window's end counts in the window it got them in
+(review round 1). Every
 budget counts its day window whether or not it has a limit, so `fcon budgets` shows the calls
 used today; the other windows exist only while limited. Rows are written by the budget service
 alone, without an audit record (ADR 0047). Rows are locked in the order tenant, budget, length,
-so two takes never deadlock.
+so two takes never deadlock; a give-back and a park lock all of the budget's rows, in that order,
+before anything else.
 
 Rejected: rolling windows (a row per call, which #42 rejected as a hot table); a day in a chosen
 time zone (another setting; noted for the owner, since some systems reset their daily limit at
@@ -114,7 +121,7 @@ shared reserve); blocks without a lifetime (an idle block of normal work would h
 
 The read, deliver and event frames name the task's budget. The web client keeps the calls left
 in its block; a call that costs more than it has left sends `calls` (`want`) and waits for the
-answer, as a lookup does: `granted` with the calls and the seconds they last (the host drops
+answer, as a lookup does, one ask at a time when a connector calls from several threads: `granted` with the calls and the seconds they last (the host drops
 them after that, by its own steady clock, less a margin), `wait` with the budget and the time,
 or `never` with the reason. A wait or a never is raised in the connector's call as an error its
 own code can't catch (a `BaseException`, as `ProtocolError` is), and the host ends the task with
@@ -145,11 +152,19 @@ Rejected: no estimate, only the one-call check (R6.12 and #42 ask for the estima
 
 A task that can't get its block is parked by the budget service: `wait(..., "budget")` with its
 "not before" set to the earliest end among the full windows, and a new column,
-`task.waits_for_budget`, naming the budget. The service wakes all of a budget's waiters at once,
-in one statement: when calls are given back, when an operator changes the budget's limits, and
-from the scheduler leader's tick for waits whose "not before" has passed (every 5 seconds).
-The claim's fairness and priority then apply as for any queued task. Waking clears
-`waits_for_budget`. The run's page and `fcon runs show` print "waiting for budget shop-api until
+`task.waits_for_budget`, naming the budget. The park locks the budget's window rows first and
+looks again: calls given back between the take's answer and the park woke nobody, so a task
+whose block fits at its priority by now is queued at once instead. A read or seal asked to
+cancel ends cancelled at the park, its read cleaned up, as at a block boundary; a deliver task,
+whose worker never reads the cancel flag, waits (review round 1). The service wakes all of a
+budget's waiters at once, in one statement: when calls are given back and every limited window
+then has room for a call at normal priority (calls given back into the reserve alone wake
+nobody; high-priority waiters then wake when their window ends), when an operator changes the
+budget's limits, and from the scheduler leader's tick for waits whose "not before" has passed
+(every 5 seconds; a budget whose wake fails is logged and left to the next tick). The claim's
+fairness and priority then apply as for any queued task. Waking clears `waits_for_budget`; the
+column carries no check tying it to the waiting reason, so the previous release still wakes and
+parks tasks during a rolling deploy (convention 15). The run's page and `fcon runs show` print "waiting for budget shop-api until
 14:05" from those two columns.
 
 Rejected: each waiter checking every second (#42 round 1 level 2); waking in the sweeper (round
