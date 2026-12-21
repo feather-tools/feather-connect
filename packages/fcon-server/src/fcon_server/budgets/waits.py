@@ -14,7 +14,9 @@ from typing import Literal
 
 from fcon_server.budgets.rules import Length, Priority
 from fcon_server.budgets.windows import has_room
+from fcon_server.engine.attempts import finish_cancelled
 from fcon_server.engine.claims import ClaimedTask
+from fcon_server.engine.leases import is_cancel_requested
 from fcon_server.engine.waits import wait_for_budget, wake_budget_waiters
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
@@ -34,7 +36,7 @@ class _DueBudget:
     budget: str
 
 
-type Parked = Literal["waiting", "queued"]
+type Parked = Literal["waiting", "queued", "cancelled"]
 
 
 def park(  # noqa: PLR0913  # the task, the wait the take answered, and the block it had no room for
@@ -52,10 +54,22 @@ def park(  # noqa: PLR0913  # the task, the wait the take answered, and the bloc
     The budget's window rows are locked first (the give-back's order: windows, then tasks) and
     looked at again: calls given back since the take answered wait woke nobody, since the task was
     not waiting yet, so when its block of `calls` fits at its `priority` by now, the task is queued
-    at once ("queued"). Else it waits ("waiting"). Spends no try and keeps no claim. Raises
-    `LeaseLostError` when the claim is no longer the task's.
+    at once ("queued"). Else it waits ("waiting"). A read or seal asked to cancel ends cancelled
+    instead, as it would at a block boundary ("cancelled"); a deliver task's worker never reads
+    that flag, so it waits. Spends no try and keeps no claim. Raises `LeaseLostError` when the
+    claim is no longer the task's.
     """
     room = has_room(tx, budget, priority, calls)
+    if claimed.kind != "deliver" and is_cancel_requested(tx, claimed):
+        finish_cancelled(tx, claimed)
+        logger.info(
+            "tenant %s: %s task %s: cancelled as asked, instead of waiting for budget %s",
+            claimed.tenant_id,
+            claimed.kind,
+            claimed.id,
+            budget,
+        )
+        return "cancelled"
     wait_for_budget(tx, claimed, budget, until)
     full = "" if window is None else f", its {window} window full"
     logger.info(

@@ -211,13 +211,13 @@ def _park(  # noqa: PLR0913  # where it runs, the task, its read, the wait, and 
 ) -> None:
     """Parks the task waiting for its budget, its read kept for its next claim to carry on from its cursor.
 
-    A read that cannot carry on from a cursor (`keep` False) is cleaned up instead. In one
-    transaction fenced by the task's claim: a lost claim writes nothing, and the sweeper returns
-    the task, whose next claim cleans the read up.
+    A read that cannot carry on from a cursor (`keep` False), or that the park ended cancelled, as
+    asked, is cleaned up instead. In one transaction fenced by the task's claim: a lost claim
+    writes nothing, and the sweeper returns the task, whose next claim cleans the read up.
     """
     try:
         with store.transaction(context) as tx:
-            budgets.park(
+            parked = budgets.park(
                 tx,
                 task.claimed,
                 waited.budget,
@@ -226,7 +226,7 @@ def _park(  # noqa: PLR0913  # where it runs, the task, its read, the wait, and 
                 calls=waited.calls,
                 priority=waited.priority,
             )
-            if not keep:
+            if not keep or parked == "cancelled":
                 clean_up_in(tx, read.read_id)
             else:
                 park_read(tx, read.read_id)
