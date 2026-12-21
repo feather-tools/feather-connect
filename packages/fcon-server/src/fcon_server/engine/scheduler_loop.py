@@ -1,10 +1,11 @@
 """The scheduler's loop (scheduler design decision 7): on a thread of `fcon server`, lead or follow, every 5 seconds.
 
 Each step holds the leadership (`fcon_server.engine.leader`): a follower tries to take over, a
-leader ticks (`fcon_server.engine.scheduler`), checks readiness (`fcon_server.events.readiness`)
+leader ticks (`fcon_server.engine.scheduler`), checks readiness (`fcon_server.events.readiness`),
+wakes the tasks whose budget wait has ended (`fcon_server.budgets.waits`, call-budgets decision 8)
 and, every 30 seconds, runs the sweeper's jobs (#43): reclaiming expired leases, catching missed
 wakes, closing ended day runs, and adding the seal tasks missing for pushed slices whose events
-wait (events-and-readiness, task 3.5). A leader whose term has passed steps down and follows again. The tick, the readiness check and each job fail alone: an error is logged and the loop goes on; the tick already logs and skips an entry
+wait (events-and-readiness, task 3.5). A leader whose term has passed steps down and follows again. The tick, the readiness check, the budget wake and each job fail alone: an error is logged and the loop goes on; the tick already logs and skips an entry
 that fails. A stopping loop's tick stops between entries.
 """
 
@@ -13,6 +14,7 @@ import threading
 import time
 from collections.abc import Callable
 
+from fcon_server.budgets.waits import wake_due
 from fcon_server.engine.leader import Leadership, LostLeadershipError
 from fcon_server.engine.scheduler import tick
 from fcon_server.engine.sweeper import (
@@ -59,9 +61,10 @@ class SchedulerLoop:
         self._thread: threading.Thread | None = None
 
     def step(self) -> None:
-        """Leads or follows once: a leader ticks, checks readiness, then sweeps when 30 seconds have passed since it last did.
+        """Leads or follows once: a leader ticks, checks readiness, wakes due budget waiters, then sweeps every 30 seconds.
 
-        The tick, the readiness check and each sweeper job fail alone: each is logged, and the others still run.
+        The tick, the readiness check, the budget wake and each sweeper job fail alone: each is
+        logged, and the others still run.
         """
         term = self._leadership.hold()
         if term is None:
@@ -74,6 +77,10 @@ class SchedulerLoop:
                 return
             except Exception:
                 logger.exception("%s failed; it goes on at the next tick", named)
+        try:
+            wake_due(self._store)
+        except Exception:
+            logger.exception("the budget wake failed; it goes on at the next tick")
         if self._swept_at is None or self._timer() - self._swept_at >= SWEEP_EVERY_S:
             self._swept_at = self._timer()
             for job in _SWEEPER_JOBS:
