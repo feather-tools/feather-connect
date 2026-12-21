@@ -848,6 +848,21 @@ def project_not_loaded(folder: str, reason: str) -> Problem:
     return Problem(Level.ERROR, f"the project in {folder} cannot be loaded: {reason}.", ("fcon check says more.",))
 
 
+_SET_SIGN_IN_LOCALLY = (
+    "Set the sign-in's settings in fcon.local.toml's [settings.<route>] and its secrets in its [secrets] "
+    "(or as FCON_SECRET_<NAME>), then deliver again."
+)
+
+
+def destination_not_signed_in(route: str, reason: str) -> Problem:
+    """The problem when a route's destination cannot sign in for a local delivery; `reason` says why."""
+    return Problem(
+        Level.ERROR,
+        f"the destination of {route} cannot sign in: {reason}.",
+        (_SET_SIGN_IN_LOCALLY,),
+    )
+
+
 def not_found(what: str) -> Problem:
     """The problem when a delivery, set-aside record or cross-reference is not there; `what` names it."""
     return Problem(Level.ERROR, f"{what}.", ("fcon data deliveries <route> lists the deliveries and their ids.",))

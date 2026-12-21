@@ -288,8 +288,11 @@ def _read_time_limit(variables: Mapping[str, str]) -> float:
     return float(text)
 
 
-def _sign_in_allow_http(variables: Mapping[str, str]) -> bool:
-    """Whether OAuth2 sign-ins may call a plain http token address: FCON_SIGN_IN_ALLOW_HTTP true, or false (the default)."""
+def sign_in_allow_http(variables: Mapping[str, str]) -> bool:
+    """Whether OAuth2 sign-ins may call a plain http token address: FCON_SIGN_IN_ALLOW_HTTP true, or false (the default).
+
+    Read by the worker and by a local run. Raises SettingsError for any other value.
+    """
     text = variables.get("FCON_SIGN_IN_ALLOW_HTTP", "") or "false"
     if text not in SIGN_IN_ALLOW_HTTP:
         raise SettingsError(problems.sign_in_allow_http_unknown(text))
@@ -308,5 +311,5 @@ def load_worker_settings(environ: Mapping[str, str], directory: Path) -> WorkerS
         tasks_at_once=_worker_tasks(variables),
         read_time_limit_s=_read_time_limit(variables),
         encryption_key=_encryption_key(variables),
-        sign_in_allow_http=_sign_in_allow_http(variables),
+        sign_in_allow_http=sign_in_allow_http(variables),
     )
