@@ -14,13 +14,15 @@ import psycopg
 import pytest
 from switch_kit import definitions_of, installed, operator, state_of, switched_on
 
+from fcon_server.engine.operators import cancel_task
 from fcon_server.engine.runs import NewRun, add_run
 from fcon_server.engine.tasks import NewTask, add_task
+from fcon_server.registry import going_live
 from fcon_server.registry.going_live import MOST_FAILED_STARTS, count_failed_start, take_live
 from fcon_server.registry.switching import switch
 from fcon_server.store.context import Context
 from fcon_server.store.tables import OPERATOR_SETTING, PACKAGE_STATE
-from fcon_server.store.transaction import Store
+from fcon_server.store.transaction import Store, Transaction
 
 pytestmark = pytest.mark.database
 
@@ -174,6 +176,39 @@ def test_a_dropped_flows_run_that_ends_and_wakes_the_next_cancels_that_one_too(
     switched_on(store, tenant, "1.3")
 
     assert task_states(database_url, tenant) == ["cancelled", "cancelled"]
+
+
+def test_a_dropped_flows_task_a_worker_claims_meanwhile_is_left_to_run(
+    store: Store, tenant: Context, database_url: str, monkeypatch: pytest.MonkeyPatch
+):
+    """Only unstarted work is cancelled: a task claimed after the switch listed it is not flagged to stop."""
+    installed(store, tenant, "1.2", definitions_of("1.2", flows=TWO_FLOWS))
+    switched_on(store, tenant, "1.2")
+    returns = entry_of(database_url, tenant, "shop-flows.returns-sync")
+    with store.transaction(tenant) as tx:
+        for key in ("first", "second"):
+            run_id = add_run(tx, NewRun(flow_id=returns, started_by="hand", start_key=key))
+            add_task(tx, NewTask(kind="plan", flow_id=returns, package_version="1.2", run_id=run_id))
+    installed(store, tenant, "1.3")
+
+    def claiming_the_second_first(tx: Transaction, task_id: UUID, row_version: int) -> None:
+        """A worker's claim of the other task, as the switch's next statement sees it once committed."""
+        tx.execute(
+            "UPDATE fcon.task SET state = 'claimed', claim_token = gen_random_uuid(), lease_ends_at = now(),"
+            " row_version = row_version + 1 WHERE tenant_id = %(tenant_id)s AND state = 'queued' AND id <> %(id)s",
+            {"id": task_id},
+        )
+        cancel_task(tx, task_id, row_version)
+
+    monkeypatch.setattr(going_live, "cancel_task", claiming_the_second_first)
+
+    switched_on(store, tenant, "1.3")
+
+    with psycopg.connect(database_url) as connection:
+        rows = connection.execute(
+            "SELECT state, is_cancel_requested FROM fcon.task WHERE tenant_id = %s ORDER BY id", [tenant.tenant_id]
+        ).fetchall()
+    assert rows == [("cancelled", False), ("claimed", False)]
 
 
 def test_a_worker_that_lost_the_race_finds_the_switch_done(store: Store, tenant: Context):
