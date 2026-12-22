@@ -8,9 +8,10 @@ time, its revision and a document's items from the system's state.
 """
 
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
+from urllib.parse import quote
 
 from fastapi.responses import JSONResponse
 
@@ -147,11 +148,23 @@ def key_literal(key: str) -> str:
     return "'" + key.replace("'", "''") + "'"
 
 
-def path_key(names: tuple[str, ...], entry: Mapping[str, object]) -> str:
-    """The key of `entry` as OData writes it in parentheses: `'FG-1001'` alone, else `Name='...',Name='...'`."""
+def path_key(names: tuple[str, ...], entry: Mapping[str, object], literal: Callable[[str], str] = key_literal) -> str:
+    """The key of `entry` as OData writes it in parentheses: `'FG-1001'` alone, else `Name='...',Name='...'`.
+
+    Each value is written by `literal`: as it reads (key_literal), or as a link carries it (link_literal).
+    """
     if len(names) == 1:
-        return key_literal(str(entry[names[0]]))
-    return ",".join(f"{name}={key_literal(str(entry[name]))}" for name in names)
+        return literal(str(entry[names[0]]))
+    return ",".join(f"{name}={literal(str(entry[name]))}" for name in names)
+
+
+def link_literal(key: str) -> str:
+    """A key as a link writes it in a path: quoted, a quote in it doubled, then percent-encoded inside the quotes.
+
+    So a key holding `#`, `%`, `?` or a space leads back to its entity; the server decodes the path
+    before key_in_path reads it, so nothing more is decoded there.
+    """
+    return "'" + quote(key.replace("'", "''"), safe="") + "'"
 
 
 def key_in_path(entity_set: EntitySet, literal: str) -> dict[str, str]:
@@ -262,7 +275,7 @@ def entity(
     if select is not None:
         values = {name: value for name, value in values.items() if name in select}
     metadata = {
-        "uri": f"{base}{entity_set.path}({path_key(entity_set.keys, entry)})",
+        "uri": f"{base}{entity_set.path}({path_key(entity_set.keys, entry, link_literal)})",
         "type": entity_set.type_name,
         "etag": held.version,
     }
@@ -271,7 +284,7 @@ def entity(
 
 def item_entity(service: str, items: ItemSet, item: Entry, base: str) -> dict[str, object]:
     """A document's item as an OData V2 entity of `service`: `__metadata` and its fields, without the number it was kept under."""
-    uri = f"{base}{SERVICES}{service}/{items.name}({path_key(items.key_names, item)})"
+    uri = f"{base}{SERVICES}{service}/{items.name}({path_key(items.key_names, item, link_literal)})"
     metadata = {"uri": uri, "type": f"{service}.{items.name}Type"}
     return {"__metadata": metadata, **{name: value for name, value in item.items() if name != items.kind.key}}
 
