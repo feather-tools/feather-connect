@@ -20,7 +20,7 @@ from uuid import UUID
 from fcon_server.api.environment import Environment, require_a_reason
 from fcon_server.budgets.rules import LENGTHS, Length, Limits, counted_lengths, leaves_nothing_for_normal
 from fcon_server.budgets.waits import wake
-from fcon_server.budgets.windows import EPOCH, read_limits
+from fcon_server.budgets.windows import EPOCH, hold, read_limits
 from fcon_server.store.tables import BUDGET
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Action, Caller, require
@@ -244,6 +244,7 @@ def _set(store: Store, caller: Caller, name: str, given: dict[str, int]) -> List
     no call for normal-priority work in a window.
     """
     with store.transaction(caller.context) as tx:
+        hold(tx, name)  # windows first, as a park locks them: a park checking the old limits waits for this change
         row = tx.fetch_one(_Row, _HELD, {"name": name})
         kept = {} if row is None else {column: getattr(row, column) for column in (*_PER, "reserved_percent")}
         reason = leaves_nothing_for_normal(Limits(**(kept | given)))
@@ -269,6 +270,7 @@ def clear_limits(store: Store, caller: Caller, environment: Environment, name: s
     require_a_reason(store, caller, environment, (BUDGET, name))
     cleared = {column: None for column in _PER} | {"reserved_percent": 0}
     with store.transaction(caller.context) as tx:
+        hold(tx, name)  # windows first, as a park locks them: a park checking the old limits waits for this change
         row = tx.fetch_one(_Row, _HELD, {"name": name})
         if row is not None and any(getattr(row, column) != value for column, value in cleared.items()):
             tx.update(BUDGET, {"id": row.id}, cleared, row.row_version)
