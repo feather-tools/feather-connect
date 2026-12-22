@@ -9,7 +9,7 @@ from collections.abc import Mapping
 import pytest
 
 from fcon_connector_sap_s4_cpi.odata import ODataClient
-from fcon_connector_sap_s4_cpi.paging import TOP, EntitySet, blocks, by_key, changed_since
+from fcon_connector_sap_s4_cpi.paging import TOP, EntitySet, blocks, by_key, changed_since, last_change, nowhere
 from fcon_sdk.boundary.web import WebAnswer
 from fcon_sdk.changes import Block
 
@@ -119,7 +119,7 @@ def test_a_key_with_a_quote_is_asked_with_the_quote_doubled(context: MakeContext
 def test_each_block_is_at_its_last_rows_change_time():
     pages = iter([[_row(1, T1)], [_row(2, T2)]])
 
-    found = list(blocks(pages, dict, "2025-12-20T09:00:00+00:00", positioned=True))
+    found = list(blocks(pages, dict, "2025-12-20T09:00:00+00:00", at=last_change))
 
     assert [(block.cursor, block.last) for block in found] == [
         ("2025-12-20T09:10:00+00:00", False),
@@ -128,19 +128,19 @@ def test_each_block_is_at_its_last_rows_change_time():
 
 
 def test_an_empty_read_is_one_last_block_where_the_read_was():
-    found = list(blocks(iter([]), dict, "2025-12-20T09:00:00+00:00", positioned=True))
+    found = list(blocks(iter([]), dict, "2025-12-20T09:00:00+00:00", at=last_change))
 
     assert found == [Block([], "2025-12-20T09:00:00+00:00", last=True)]
 
 
 def test_a_listed_block_has_no_position():
-    found = list(blocks(iter([[_row(1)]]), dict, None, positioned=False))
+    found = list(blocks(iter([[_row(1)]]), dict, None, at=nowhere))
 
     assert [(block.records, block.cursor, block.last) for block in found] == [((_row(1),), None, True)]
 
 
 @pytest.mark.parametrize("pages", [[], [[_row(1)]]], ids=["empty", "one-page"])
 def test_a_read_ends_with_one_last_block(pages: list[list[dict[str, object]]]):
-    found = list(blocks(iter(pages), dict, None, positioned=True))
+    found = list(blocks(iter(pages), dict, None, at=last_change))
 
     assert [block.last for block in found] == [True]

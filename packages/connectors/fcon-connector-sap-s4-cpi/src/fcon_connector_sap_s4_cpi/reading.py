@@ -2,7 +2,8 @@
 
 `SapSource` is a stream's source: `read` gives the blocks of what changed since the position,
 `list_all` every record, each through one `ODataClient` with its own correlation id, the entity
-set and record its subclass gives. Each read's start is logged with its correlation id; a failed
+set, the rows of a page and the record its subclass gives (a stream whose SAP has no change time
+reads in its own way, design decision 3b). Each read's start is logged with its correlation id; a failed
 read is logged naming the connection, what it read and who refused, never a token, a secret or a
 record's value (design decision 5). `related` reads an expanded navigation's records.
 """
@@ -13,7 +14,7 @@ from contextlib import contextmanager
 from typing import cast
 
 from fcon_connector_sap_s4_cpi.odata import ODataClient, Row
-from fcon_connector_sap_s4_cpi.paging import EntitySet, blocks, by_key, changed_since
+from fcon_connector_sap_s4_cpi.paging import EntitySet, blocks, by_key, changed_since, last_change, nowhere
 from fcon_connector_sap_s4_cpi.settings import SapS4CpiSettings
 from fcon_sdk.changes import Block, Fail, Record
 from fcon_sdk.connectors import Context, Source
@@ -52,6 +53,10 @@ class SapSource(Source, ABC):
     def record(self, ctx: Context, row: Row) -> Record:
         """SAP's row as the stream's record."""
 
+    def rows(self, ctx: Context, page: list[Row]) -> list[Row]:
+        """The rows of a page SAP gave, one record each: the page itself, unless the stream's rows hold several."""
+        return page
+
     def read(self, ctx: Context, pos: Position | None, partition: Partition | None = None) -> Iterator[Block]:
         """The blocks of what SAP changed since `pos` less ten minutes, every record the first time.
 
@@ -59,16 +64,15 @@ class SapSource(Source, ABC):
         """
         client = ODataClient(ctx, f"reading {self.what}")
         with self.logged(ctx, client):
-            pages = changed_since(client, self.entity_set(ctx), pos)
-            yield from blocks(pages, lambda row: self.record(ctx, row), pos, positioned=True)
+            pages = (self.rows(ctx, page) for page in changed_since(client, self.entity_set(ctx), pos))
+            yield from blocks(pages, lambda row: self.record(ctx, row), pos, at=last_change)
 
     def list_all(self, ctx: Context) -> Iterator[Block]:
         """Every record, by key, for a scheduled full comparison."""
         client = ODataClient(ctx, f"listing {self.what}")
         with self.logged(ctx, client):
-            yield from blocks(
-                by_key(client, self.entity_set(ctx)), lambda row: self.record(ctx, row), None, positioned=False
-            )
+            pages = (self.rows(ctx, page) for page in by_key(client, self.entity_set(ctx)))
+            yield from blocks(pages, lambda row: self.record(ctx, row), None, at=nowhere)
 
     @contextmanager
     def logged(self, ctx: Context, client: ODataClient) -> Generator[None]:

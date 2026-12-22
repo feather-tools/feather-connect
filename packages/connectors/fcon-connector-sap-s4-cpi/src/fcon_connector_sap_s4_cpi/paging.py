@@ -5,8 +5,9 @@ rows changed at or after its start, ordered by change time and key; after a full
 row changed at `t` with key `k`, it reads the rest of `t` (`eq t and <key> gt 'k'`) until a page
 is not full, then what changed after `t`, so rows sharing one change time never loop. A list asks
 every row by key, then after the last key read. Each query starts with the stream's own clauses.
-`blocks` makes a source's blocks of the pages: each at its last row's change time, the last one
-`last=True`, one even for an empty read.
+`blocks` makes a source's blocks of the pages: each at the position the source gives a page (its
+last row's change time, `last_change`, for a read by change time), the last one `last=True`, one
+even for an empty read.
 """
 
 from collections.abc import Callable, Iterator
@@ -76,24 +77,25 @@ def by_key(client: ODataClient, entity_set: EntitySet) -> Iterator[list[Row]]:
 
 
 def blocks(
-    pages: Iterator[list[Row]], record: Callable[[Row], Record], pos: Position, *, positioned: bool
+    pages: Iterator[list[Row]], record: Callable[[Row], Record], pos: Position, *, at: Callable[[list[Row]], Position]
 ) -> Iterator[Block]:
-    """A block of records per page, the last `last=True`; one last block at `pos` for no page.
-
-    A `positioned` block is at its last row's change time, an ISO time; any other at none.
-    """
+    """A block of records per page, at the position `at` gives the page, the last `last=True`; for no page, one at `pos`."""
     held: list[Row] | None = None
     for page in pages:
         if held is not None:
-            yield _block(held, record, positioned=positioned, last=False)
+            yield Block([record(row) for row in held], at(held), last=False)
         held = page
     if held is None:
         yield Block([], pos, last=True)
     else:
-        yield _block(held, record, positioned=positioned, last=True)
+        yield Block([record(row) for row in held], at(held), last=True)
 
 
-def _block(page: list[Row], record: Callable[[Row], Record], *, positioned: bool, last: bool) -> Block:
-    """The page's records as a block, at its last row's change time when `positioned`."""
-    at = time_of(page[-1][CHANGE_TIME], CHANGE_TIME).isoformat() if positioned else None
-    return Block([record(row) for row in page], at, last=last)
+def last_change(page: list[Row]) -> Position:
+    """A page's position in a read by change time: its last row's change time, an ISO time."""
+    return time_of(page[-1][CHANGE_TIME], CHANGE_TIME).isoformat()
+
+
+def nowhere(_page: list[Row]) -> Position:
+    """A page's position in a list of everything: none."""
+    return None

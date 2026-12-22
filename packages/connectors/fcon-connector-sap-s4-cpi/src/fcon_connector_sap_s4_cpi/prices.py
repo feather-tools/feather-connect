@@ -1,34 +1,46 @@
 """The stream "prices": SAP's selling prices of one condition type, one record per product, sales area and start day.
 
-Read from `API_SLSPRICINGCONDITIONRECORD_SRV`'s `A_SlsPrcgCndnRecdValidity`, the condition type
-the connection sets (PPR0 unless set), its condition record expanded for the amount and currency
-(else the validity's own), and kept in SAP's names (design decision 2). Its key, `PriceKey`, is
+Read from `API_SLSPRICINGCONDITIONRECORD_SRV`'s condition records (`A_SlsPrcgConditionRecord`) of
+the condition type the connection sets (PPR0 unless set), each with its validities expanded: one
+price per validity, its amount and currency from the condition record, kept in SAP's names (design
+decision 2). SAP keeps no change time on a price, so a read from a position asks, in two queries,
+the condition records SAP's day count (`NumberOfDaysSinceLastChange`) says changed since the day
+of the position less the look-back, and those created since the day before it; both page by the
+condition record, and each block is at the time the read began (design decision 3b). A first read
+and a list ask every condition record of the type. Its key, `PriceKey`, is
 `<Material>|<SalesOrganization>|<DistributionChannel>|<ConditionType>|<start day>`: the business
 key, not the condition record's number, which SAP changes when a price is made again. The option
-`sales_area` ("1000/10") reads one sales area alone, so a flow can give each store its own slice
-(design decision 9). A price is fetched by its key, one filtered read each; a key of the wrong
-shape, or not of this stream's condition type and sales area, is `Deleted` without a call
-(design decision 6).
+`sales_area` ("1000/10") keeps one sales area's prices alone, after the read, since OData V2 can't
+filter on a related record, so a flow can give each store its own slice (design decision 9). A
+price is fetched by its key, one filtered read of the validities each; a key of the wrong shape,
+or not of this stream's condition type and sales area, is `Deleted` without a call (design
+decision 6).
 """
 
 import re
 from collections.abc import Iterator, Sequence
-from datetime import date
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
 from typing import cast
 
 from fcon_connector_sap_s4_cpi.odata import ODataClient, Row
-from fcon_connector_sap_s4_cpi.paging import CHANGE_TIME, EntitySet
-from fcon_connector_sap_s4_cpi.reading import SapSource, side_settings
-from fcon_connector_sap_s4_cpi.values import day_of, decimal_of, literal, time_of
+from fcon_connector_sap_s4_cpi.paging import OVERLAP, EntitySet, blocks, by_key
+from fcon_connector_sap_s4_cpi.reading import SapSource, related, side_settings
+from fcon_connector_sap_s4_cpi.values import day_of, decimal_of, literal
 from fcon_sdk.changes import Block, Record
 from fcon_sdk.connectors import Context
 from fcon_sdk.errors import FlowCodeError
-from fcon_sdk.values import Deleted
+from fcon_sdk.values import Deleted, Partition, Position
 
-PATH = "sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgCndnRecdValidity"
-CONDITION_RECORD = "to_SlsPrcgConditionRecord"  # the validity's condition record, with its amount and currency
+SERVICE = "sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV"
+CONDITION_RECORDS = f"{SERVICE}/A_SlsPrcgConditionRecord"  # what a read and a list ask
+VALIDITIES = f"{SERVICE}/A_SlsPrcgCndnRecdValidity"  # what a fetch asks, by a price's five fields
+CONDITION_RECORD = "to_SlsPrcgConditionRecord"  # a validity's condition record, with its amount and currency
+VALIDITIES_OF_RECORD = "to_SlsPrcgCndnRecdValidity"  # a condition record's validities
+DAYS_SINCE_CHANGE = "NumberOfDaysSinceLastChange"  # SAP's day count: 0 for today, -1 for never changed
 KEY_PARTS = ("Material", "SalesOrganization", "DistributionChannel", "ConditionType")  # then the start day
 START = "ConditionValidityStartDate"
+TIME_ZONE_DAY = timedelta(days=1)  # SAP counts days in its own time zone, at most a day off UTC's
 _SALES_AREA = re.compile(r"([^/]+)/([^/]+)")
 
 
@@ -48,12 +60,33 @@ class PriceSource(SapSource):
         self.sales_area = sales_area
 
     def entity_set(self, ctx: Context) -> EntitySet:
-        """The validities of the connection's condition type, in the stream's sales area when it has one."""
-        clauses = [f"ConditionType eq {literal(side_settings(ctx).condition_type)}"]
-        if self.sales_area is not None:
-            organisation, channel = self.sales_area.split("/")
-            clauses += [f"SalesOrganization eq {literal(organisation)}", f"DistributionChannel eq {literal(channel)}"]
-        return EntitySet(PATH, "ConditionRecord", expand=CONDITION_RECORD, filters=tuple(clauses))
+        """The condition records of the connection's condition type, their validities expanded."""
+        clause = f"ConditionType eq {literal(side_settings(ctx).condition_type)}"
+        return EntitySet(CONDITION_RECORDS, "ConditionRecord", expand=VALIDITIES_OF_RECORD, filters=(clause,))
+
+    def read(self, ctx: Context, pos: Position | None, partition: Partition | None = None) -> Iterator[Block]:
+        """The blocks of the prices SAP changed or made since the day of `pos` less ten minutes; every price the first time.
+
+        Each block is at the time the read began. `partition` is not used: a slice of the prices is
+        its own source (design decision 9).
+        """
+        now = ctx.clock()
+        began = now.isoformat()
+        client = ODataClient(ctx, f"reading {self.what}")
+        with self.logged(ctx, client):
+            every = self.entity_set(ctx)
+            queries = [every] if pos is None else _changed_or_made(every, cast(str, pos), now)
+            pages = (self.rows(ctx, page) for query in queries for page in by_key(client, query))
+            yield from blocks(pages, lambda row: self.record(ctx, row), began, at=lambda _: began)
+
+    def rows(self, ctx: Context, page: list[Row]) -> list[Row]:
+        """Each validity of the page's condition records, with its condition record; only the stream's sales area's."""
+        return [
+            {**validity, CONDITION_RECORD: condition}
+            for condition in page
+            for validity in related(condition, VALIDITIES_OF_RECORD)
+            if self.sales_area in (None, f"{validity.get('SalesOrganization')}/{validity.get('DistributionChannel')}")
+        ]
 
     def record(self, ctx: Context, row: Row) -> Record:
         """SAP's validity as a price record, its amount and currency from its condition record when SAP gave it."""
@@ -68,7 +101,6 @@ class PriceSource(SapSource):
             "ConditionRateValue": decimal_of(condition.get("ConditionRateValue"), "ConditionRateValue"),
             "ConditionCurrency": condition.get("ConditionCurrency"),
             "ConditionRecord": row.get("ConditionRecord"),
-            CHANGE_TIME: time_of(row.get(CHANGE_TIME), CHANGE_TIME),
         }
 
     def fetch(self, ctx: Context, keys: Sequence[str]) -> Iterator[Block]:
@@ -89,7 +121,7 @@ class PriceSource(SapSource):
         clauses = self._key_clauses(ctx, key)
         if clauses is None:
             return []
-        return client.rows(PATH, {"$filter": " and ".join(clauses), "$expand": CONDITION_RECORD})
+        return client.rows(VALIDITIES, {"$filter": " and ".join(clauses), "$expand": CONDITION_RECORD})
 
     def _key_clauses(self, ctx: Context, key: str) -> list[str] | None:
         """The `$filter` clauses of a key's five parts; None for one of the wrong shape or not this stream's."""
@@ -104,3 +136,16 @@ class PriceSource(SapSource):
             return None
         clauses = [f"{field} eq {literal(value)}" for field, value in zip(KEY_PARTS, parts, strict=True)]
         return [*clauses, f"{START} eq datetime'{day.isoformat()}T00:00:00'"]
+
+
+def _changed_or_made(every: EntitySet, pos: str, now: datetime) -> list[EntitySet]:
+    """The two queries of a read from `pos`: the condition records changed, then those made, since its day less the look-back.
+
+    SAP's day count is asked up to the whole days since then, plus one; the creation day from the
+    day before: SAP counts days in its own time zone, and a record read twice is dropped by the hub.
+    """
+    since = (datetime.fromisoformat(pos) - OVERLAP).astimezone(UTC).date()
+    days = (now.astimezone(UTC).date() - since).days + TIME_ZONE_DAY.days
+    changed = (f"{DAYS_SINCE_CHANGE} ge 0", f"{DAYS_SINCE_CHANGE} le {days}")
+    made = (f"CreationDate ge datetime'{(since - TIME_ZONE_DAY).isoformat()}T00:00:00'",)
+    return [replace(every, filters=(*every.filters, *changed)), replace(every, filters=(*every.filters, *made))]

@@ -84,7 +84,7 @@ def test_an_iflow_of_another_major_version_or_older_is_named(context: MakeContex
 
 
 def test_an_iflow_whose_allow_list_lacks_a_call_of_the_package_names_each(context: MakeContext):
-    ctx = context(_iflow(info(allow_list=list(ALLOW_LIST.read[1:3]))), name="read-side")
+    ctx = context(_iflow(info(allow_list=list(ALLOW_LIST.read[1:-1]))), name="read-side")
 
     with pytest.raises(Fail) as failed:
         _check(ctx)

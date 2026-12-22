@@ -51,12 +51,18 @@ def test_a_side_given_its_addresses_reads_in_english_the_condition_type_ppr0():
     assert isinstance(side.client_secret, fc.Secret) and side.client_secret.reveal() == "a-secret"
 
 
-@pytest.mark.parametrize("stream", ["products", "prices"])
-def test_each_stream_is_read_by_its_change_time_with_a_ten_minute_look_back(stream: str):
-    source = package.stream(stream, connection="shop-erp")
+def test_the_products_are_read_by_their_change_time_with_a_ten_minute_look_back():
+    source = package.stream("products", connection="shop-erp")
 
     assert source.binding is not None
     assert source.binding.change == Cursor("LastChangeDateTime", timedelta(minutes=10))
+
+
+def test_the_prices_are_read_by_sap_s_day_count_with_a_ten_minute_look_back():
+    source = package.stream("prices", connection="shop-erp")
+
+    assert source.binding is not None
+    assert source.binding.change == Cursor("NumberOfDaysSinceLastChange", timedelta(minutes=10))
 
 
 def test_the_prices_are_keyed_by_their_five_part_key():

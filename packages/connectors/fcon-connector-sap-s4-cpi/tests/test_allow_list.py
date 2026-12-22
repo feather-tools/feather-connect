@@ -15,6 +15,7 @@ def test_the_read_entry_point_lets_through_the_products_the_prices_and_each_apis
     assert ALLOW_LIST.read == (
         "GET sap/opu/odata/sap/API_PRODUCT_SRV/A_Product",
         "GET sap/opu/odata/sap/API_PRODUCT_SRV/$metadata",
+        "GET sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgConditionRecord",
         "GET sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgCndnRecdValidity",
         "GET sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV/$metadata",
     )

@@ -11,15 +11,17 @@ simulated iFlow; what it offers may still change.
 
 ## What it supports
 
-Streams (the read side). Each is read by SAP's change time, `LastChangeDateTime`, starting ten
-minutes before the last read stopped, so a change committed late in SAP is still read. Each can
-also be listed in full, for a scheduled comparison that finds what SAP no longer holds, and read
-by key, for a price SAP pushes.
+Streams (the read side). The products are read by SAP's change time, `LastChangeDateTime`,
+starting ten minutes before the last read stopped, so a change committed late in SAP is still
+read. SAP keeps no change time on a price, so the prices are read by the condition record's day
+count instead (see [How prices are read](#how-prices-are-read)). Each stream can also be listed in
+full, for a scheduled comparison that finds what SAP no longer holds, and read by key, for a
+price SAP pushes.
 
 | Stream | Key | The flow may set | Reads |
 |---|---|---|---|
 | `products` | `Product` | nothing | `API_PRODUCT_SRV`, `A_Product`, its related records expanded |
-| `prices` | `PriceKey` | `sales_area`, such as `"1000/10"` (every sales area unless set) | `API_SLSPRICINGCONDITIONRECORD_SRV`, `A_SlsPrcgCndnRecdValidity`, of the connection's condition type |
+| `prices` | `PriceKey` | `sales_area`, such as `"1000/10"` (every sales area unless set) | `API_SLSPRICINGCONDITIONRECORD_SRV`, `A_SlsPrcgConditionRecord` of the connection's condition type, its validities expanded; a price by key from `A_SlsPrcgCndnRecdValidity` |
 
 Records keep SAP's field names, so SAP's documentation says what each field is:
 
@@ -31,14 +33,30 @@ Records keep SAP's field names, so SAP's documentation says what each field is:
   `TaxClassification`).
 - **A price**: `PriceKey`, `Material`, `SalesOrganization`, `DistributionChannel`,
   `ConditionType`, `ConditionValidityStartDate` and `ConditionValidityEndDate` (days),
-  `ConditionRateValue` (a decimal), `ConditionCurrency`, `ConditionRecord` and
-  `LastChangeDateTime`. Its key is
+  `ConditionRateValue` (a decimal, from the condition record), `ConditionCurrency` and
+  `ConditionRecord`: one price per validity of a condition record. Its key is
   `<Material>|<SalesOrganization>|<DistributionChannel>|<ConditionType>|<start day>`, such as
   `FG-1001|1000|10|PPR0|2030-01-01`: the business key, since SAP gives a price a new condition
   record number when it is made again. Every price is read, however far in the past or future.
 
 Reads page by key, 200 rows a page, never by position, so a row SAP adds or changes between pages
 is neither skipped nor read twice.
+
+### How prices are read
+
+A read from where the last one began asks SAP twice: the condition records whose
+`NumberOfDaysSinceLastChange` is from 0 up to the whole days since then (less ten minutes), plus
+one, and the condition records whose `CreationDate` is from the day before then. SAP counts days,
+not times, in its own time zone, so each read reads whole days again, and the extra day covers a
+time zone up to a day off UTC; the hub's fingerprints drop the prices that did not change. Both
+queries page by the condition record's number (`ConditionRecord`), its whole key, so a condition
+record's validities come together and none is skipped at a page's edge. The first read, and a
+full list, ask every condition record of the condition type. A sales area is kept after the read,
+since SAP's OData can't filter a condition record by its validities' fields.
+
+The property names (`NumberOfDaysSinceLastChange`, `CreationDate`, `ConditionRateValue`,
+`to_SlsPrcgCndnRecdValidity`) are those of SAP's standard API; confirm them against your
+system's `$metadata` of `API_SLSPRICINGCONDITIONRECORD_SRV` before the first read.
 
 ```python
 from datetime import timedelta
@@ -57,7 +75,7 @@ store_prices = fc.Dataset(
         ],
     ),
     key="PriceKey",  # a table of slices names its key and change, as the stream's
-    change=fc.Cursor("LastChangeDateTime", overlap=timedelta(minutes=10)),
+    change=fc.Cursor("NumberOfDaysSinceLastChange", overlap=timedelta(minutes=10)),
 )
 ```
 
@@ -128,10 +146,8 @@ import its archive again, and the connection's test says so until you do.
 ## Limits
 
 - Reads only: no writes until #154; the write entry point lets nothing through.
-- Prices are paged by their condition record number (`ConditionRecord`) and their change time.
-  This assumes one validity per condition record, as SAP keeps them for selling prices; a
-  condition record with several validities that fall across a page boundary could have one of
-  them read late or, in a full list, missed.
+- Prices are found changed by the day, not the minute: each read reads again every price changed
+  or made on the days since the last read began, and one day more.
 - One condition type per connection; set a second connection for another.
 - Plants, storage locations and valuation are not read (R13.19).
 - Products are read as one slice; splitting them by a hash of their number waits for #164.

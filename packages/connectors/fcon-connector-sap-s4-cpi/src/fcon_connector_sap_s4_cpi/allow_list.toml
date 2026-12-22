@@ -7,6 +7,7 @@ iflow_version = "1.0.0"
 calls = [
   "GET sap/opu/odata/sap/API_PRODUCT_SRV/A_Product",
   "GET sap/opu/odata/sap/API_PRODUCT_SRV/$metadata",
+  "GET sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgConditionRecord",
   "GET sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgCndnRecdValidity",
   "GET sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV/$metadata",
 ]
