@@ -622,3 +622,50 @@ def test_a_reset_switches_flaky_calls_back_on(state: SystemState):
     state.reset()
 
     assert state.flaky is True
+
+
+# -- the times a scenario was switched on (design decision 3 of simulator-fixes) -------------
+
+
+def test_a_scenario_set_on_alone_counts_as_switched_on_each_time(state: SystemState):
+    on(state, "failed-call")
+    on(state, "failed-call")
+
+    assert state.times_switched_on("failed-call") == 2
+
+
+def test_a_scenario_set_off_does_not_count_as_switched_on(state: SystemState):
+    state.set_scenario("failed-call", Setting(on=False))
+
+    assert state.times_switched_on("failed-call") == 0
+
+
+def test_scenarios_set_at_once_count_only_those_switched_from_off_to_on(state: SystemState):
+    on(state, "failed-call")
+
+    state.set_scenarios({"failed-call": Setting(on=True, share=25), "slow-call": Setting(on=True)})
+
+    assert (state.times_switched_on("failed-call"), state.times_switched_on("slow-call")) == (1, 1)
+
+
+def test_scenarios_set_at_once_take_their_settings(state: SystemState):
+    state.set_scenarios({"failed-call": Setting(on=True, share=25), "slow-call": Setting(on=False, share=40)})
+
+    assert (state.setting("failed-call"), state.setting("slow-call")) == (Setting(True, 25), Setting(False, 40))
+
+
+def test_flaky_calls_on_again_count_each_scenario_on_as_switched_on(state: SystemState):
+    on(state, "failed-call")
+    state.set_flaky(False)
+
+    state.set_flaky(True)
+
+    assert (state.times_switched_on("failed-call"), state.times_switched_on("slow-call")) == (2, 0)
+
+
+def test_a_reset_keeps_the_times_a_scenario_was_switched_on(state: SystemState):
+    on(state, "failed-call")
+
+    state.reset()
+
+    assert state.times_switched_on("failed-call") == 1
