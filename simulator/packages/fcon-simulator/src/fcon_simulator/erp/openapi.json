@@ -3,7 +3,7 @@
   "info": {
     "title": "ERP 1",
     "version": "1",
-    "description": "A simulated ERP behind an integration layer: a sign-in, a read and a write integration flow (iFlow) before its products, prices, sales orders and material documents, answered in OData V2 JSON. Products and prices are read and changed; sales orders and material documents are read and posted with their items. Every call but the sign-in carries the bearer token. A GET through either iFlow with X-CSRF-Token: Fetch also answers the security token a change or a post needs. A call the iFlow's allow-list does not pass is refused 403 in plain text."
+    "description": "A simulated ERP behind an integration layer: a sign-in, a read and a write integration flow (iFlow) before its products, prices, sales orders and material documents, answered in OData V2 JSON. Products and prices are read and changed; sales orders and material documents are read and posted with their items. A list takes $filter (comparisons eq, gt and ge joined by and) and $orderby; a product's details (description, sales areas, tax, barcode) and a price's condition record come with $expand. Every call but the sign-in carries the bearer token. A GET through either iFlow with X-CSRF-Token: Fetch also answers the security token a change or a post needs. Each iFlow describes itself at _info: its version and its allow-list. A call the iFlow's allow-list does not pass is refused 403 in plain text. Each answer's X-Fcon-Source header says who gave it: cpi for the integration layer, sap for the ERP."
   },
   "servers": [
     {
@@ -87,6 +87,9 @@
             "$ref": "#/components/parameters/filter"
           },
           {
+            "$ref": "#/components/parameters/orderby"
+          },
+          {
             "$ref": "#/components/parameters/top"
           },
           {
@@ -100,6 +103,9 @@
           },
           {
             "$ref": "#/components/parameters/format"
+          },
+          {
+            "$ref": "#/components/parameters/expandProduct"
           }
         ],
         "responses": {
@@ -172,6 +178,9 @@
           },
           {
             "$ref": "#/components/parameters/format"
+          },
+          {
+            "$ref": "#/components/parameters/expandProduct"
           }
         ],
         "responses": {
@@ -232,6 +241,9 @@
             "$ref": "#/components/parameters/filter"
           },
           {
+            "$ref": "#/components/parameters/orderby"
+          },
+          {
             "$ref": "#/components/parameters/top"
           },
           {
@@ -245,6 +257,9 @@
           },
           {
             "$ref": "#/components/parameters/format"
+          },
+          {
+            "$ref": "#/components/parameters/expandProduct"
           }
         ],
         "responses": {
@@ -317,6 +332,9 @@
           },
           {
             "$ref": "#/components/parameters/format"
+          },
+          {
+            "$ref": "#/components/parameters/expandProduct"
           }
         ],
         "responses": {
@@ -437,6 +455,9 @@
             "$ref": "#/components/parameters/filter"
           },
           {
+            "$ref": "#/components/parameters/orderby"
+          },
+          {
             "$ref": "#/components/parameters/top"
           },
           {
@@ -450,6 +471,9 @@
           },
           {
             "$ref": "#/components/parameters/format"
+          },
+          {
+            "$ref": "#/components/parameters/expandPrice"
           }
         ],
         "responses": {
@@ -522,6 +546,9 @@
           },
           {
             "$ref": "#/components/parameters/format"
+          },
+          {
+            "$ref": "#/components/parameters/expandPrice"
           }
         ],
         "responses": {
@@ -582,6 +609,9 @@
             "$ref": "#/components/parameters/filter"
           },
           {
+            "$ref": "#/components/parameters/orderby"
+          },
+          {
             "$ref": "#/components/parameters/top"
           },
           {
@@ -595,6 +625,9 @@
           },
           {
             "$ref": "#/components/parameters/format"
+          },
+          {
+            "$ref": "#/components/parameters/expandPrice"
           }
         ],
         "responses": {
@@ -667,6 +700,9 @@
           },
           {
             "$ref": "#/components/parameters/format"
+          },
+          {
+            "$ref": "#/components/parameters/expandPrice"
           }
         ],
         "responses": {
@@ -785,6 +821,9 @@
           },
           {
             "$ref": "#/components/parameters/filter"
+          },
+          {
+            "$ref": "#/components/parameters/orderby"
           },
           {
             "$ref": "#/components/parameters/top"
@@ -933,6 +972,9 @@
           },
           {
             "$ref": "#/components/parameters/filter"
+          },
+          {
+            "$ref": "#/components/parameters/orderby"
           },
           {
             "$ref": "#/components/parameters/top"
@@ -1086,6 +1128,9 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/filter"
+          },
+          {
+            "$ref": "#/components/parameters/orderby"
           },
           {
             "$ref": "#/components/parameters/top"
@@ -1293,6 +1338,9 @@
             "$ref": "#/components/parameters/filter"
           },
           {
+            "$ref": "#/components/parameters/orderby"
+          },
+          {
             "$ref": "#/components/parameters/top"
           },
           {
@@ -1496,13 +1544,217 @@
           }
         }
       }
+    },
+    "/http/fcon/read/_info": {
+      "get": {
+        "operationId": "describe_read_iflow",
+        "summary": "Read the read iFlow's version and its allow-list, each call as <METHOD> <path>",
+        "responses": {
+          "200": {
+            "description": "The iFlow's description",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IflowInfo"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    },
+    "/http/fcon/write/_info": {
+      "get": {
+        "operationId": "describe_write_iflow",
+        "summary": "Read the write iFlow's version and its allow-list, each call as <METHOD> <path>",
+        "responses": {
+          "200": {
+            "description": "The iFlow's description",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IflowInfo"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    },
+    "/http/fcon/read/sap/opu/odata/sap/API_PRODUCT_SRV/$metadata": {
+      "get": {
+        "operationId": "metadata_products_read",
+        "summary": "Read the products service's metadata, naming its entity sets; with X-CSRF-Token: Fetch, the security token too",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/csrfFetch"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The service's EDMX document",
+            "headers": {
+              "X-CSRF-Token": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/xml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/http/fcon/read/sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV/$metadata": {
+      "get": {
+        "operationId": "metadata_prices_read",
+        "summary": "Read the prices service's metadata, naming its entity sets; with X-CSRF-Token: Fetch, the security token too",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/csrfFetch"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The service's EDMX document",
+            "headers": {
+              "X-CSRF-Token": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/xml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/http/fcon/write/sap/opu/odata/sap/API_PRODUCT_SRV/$metadata": {
+      "get": {
+        "operationId": "metadata_products_write",
+        "summary": "Read the products service's metadata, naming its entity sets; with X-CSRF-Token: Fetch, the security token too",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/csrfFetch"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The service's EDMX document",
+            "headers": {
+              "X-CSRF-Token": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/xml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/http/fcon/write/sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV/$metadata": {
+      "get": {
+        "operationId": "metadata_prices_write",
+        "summary": "Read the prices service's metadata, naming its entity sets; with X-CSRF-Token: Fetch, the security token too",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/csrfFetch"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The service's EDMX document",
+            "headers": {
+              "X-CSRF-Token": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/xml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
     }
   },
   "webhooks": {
     "price.changed": {
       "post": {
         "operationId": "priceChanged",
-        "summary": "Sends price.changed to the hub address after each price added or changed",
+        "summary": "Sends price.changed to the hub address after each price added or changed, naming the price by its key; signed when a webhook secret is set",
         "parameters": [
           {
             "name": "X-Fcon-Source",
@@ -1510,6 +1762,15 @@
             "schema": {
               "const": "erp-1"
             }
+          },
+          {
+            "name": "X-Fcon-Signature",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^sha256=[0-9a-f]{64}$"
+            },
+            "description": "sha256=<hex HMAC-SHA256 of the body>, keyed by FCON_SIMULATOR_ERP_1_WEBHOOK_SECRET; left out when it is unset"
           }
         ],
         "requestBody": {
@@ -1518,32 +1779,25 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "event": {
+                  "id": {
+                    "type": "string",
+                    "description": "Unique per push"
+                  },
+                  "key": {
+                    "type": "string",
+                    "description": "<Material>|<SalesOrganization>|<DistributionChannel>|<ConditionType>|<start day, ISO>",
+                    "example": "FG-1001|1000|10|PPR0|2026-01-01"
+                  },
+                  "time": {
+                    "type": "string",
+                    "format": "date-time",
+                    "description": "When the price changed"
+                  },
+                  "source": {
+                    "const": "erp-1"
+                  },
+                  "type": {
                     "const": "price.changed"
-                  },
-                  "condition_record": {
-                    "type": "string"
-                  },
-                  "material": {
-                    "type": "string"
-                  },
-                  "amount": {
-                    "type": "string"
-                  },
-                  "currency": {
-                    "type": "string"
-                  },
-                  "valid_from": {
-                    "type": "string",
-                    "format": "date"
-                  },
-                  "valid_to": {
-                    "type": "string",
-                    "format": "date"
-                  },
-                  "changed_at": {
-                    "type": "string",
-                    "format": "date-time"
                   }
                 }
               }
@@ -1577,7 +1831,8 @@
         "schema": {
           "type": "string"
         },
-        "example": "LastChangeDateTime gt datetimeoffset'2027-01-31T08:00:00Z'"
+        "example": "Product gt 'FG-1003' and LastChangeDateTime ge datetimeoffset'2027-01-31T08:00:00Z'",
+        "description": "Comparisons (eq, gt, ge) joined by and, on the set's fields and LastChangeDateTime: 'text' (quotes doubled), datetimeoffset'<ISO>' or datetime'<ISO>' (a date field by its day, the change time to the millisecond)"
       },
       "top": {
         "name": "$top",
@@ -1651,6 +1906,32 @@
         },
         "example": "to_Item",
         "description": "The document's items: to_Item for a sales order, to_MaterialDocumentItem for a material document"
+      },
+      "orderby": {
+        "name": "$orderby",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        },
+        "example": "LastChangeDateTime,Product",
+        "description": "A comma list of the set's fields and LastChangeDateTime, each optionally asc; by key without it"
+      },
+      "expandProduct": {
+        "name": "$expand",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        },
+        "example": "to_Description,to_SalesDelivery,to_SalesTax,to_ProductUnitsOfMeasure/to_InternationalArticleNumber",
+        "description": "A comma list of to_Description, to_SalesDelivery, to_SalesTax, to_ProductUnitsOfMeasure and to_ProductUnitsOfMeasure/to_InternationalArticleNumber"
+      },
+      "expandPrice": {
+        "name": "$expand",
+        "in": "query",
+        "schema": {
+          "const": "to_SlsPrcgConditionRecord"
+        },
+        "description": "The price's condition record: its rate and currency"
       }
     },
     "responses": {
@@ -1697,6 +1978,50 @@
           },
           "LastChangeDateTime": {
             "type": "string"
+          },
+          "to_Description": {
+            "type": "object",
+            "properties": {
+              "results": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ProductDescription"
+                }
+              }
+            }
+          },
+          "to_SalesDelivery": {
+            "type": "object",
+            "properties": {
+              "results": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ProductSalesDelivery"
+                }
+              }
+            }
+          },
+          "to_SalesTax": {
+            "type": "object",
+            "properties": {
+              "results": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ProductSalesTax"
+                }
+              }
+            }
+          },
+          "to_ProductUnitsOfMeasure": {
+            "type": "object",
+            "properties": {
+              "results": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ProductUnitOfMeasure"
+                }
+              }
+            }
           }
         }
       },
@@ -1710,6 +2035,12 @@
           "Material": {
             "type": "string",
             "description": "The product priced"
+          },
+          "SalesOrganization": {
+            "type": "string"
+          },
+          "DistributionChannel": {
+            "type": "string"
           },
           "ConditionType": {
             "type": "string"
@@ -1731,6 +2062,35 @@
           },
           "LastChangeDateTime": {
             "type": "string"
+          },
+          "to_SlsPrcgConditionRecord": {
+            "type": "object",
+            "properties": {
+              "__metadata": {
+                "type": "object",
+                "properties": {
+                  "uri": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "type": "string"
+                  }
+                }
+              },
+              "ConditionRecord": {
+                "type": "string"
+              },
+              "ConditionType": {
+                "type": "string"
+              },
+              "ConditionRateValue": {
+                "type": "string",
+                "description": "The amount, as a decimal"
+              },
+              "ConditionCurrency": {
+                "type": "string"
+              }
+            }
           }
         }
       },
@@ -1956,6 +2316,190 @@
                 }
               }
             ]
+          }
+        }
+      },
+      "ProductDescription": {
+        "type": "object",
+        "properties": {
+          "__metadata": {
+            "type": "object",
+            "properties": {
+              "uri": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              }
+            }
+          },
+          "Product": {
+            "type": "string"
+          },
+          "Language": {
+            "const": "EN"
+          },
+          "ProductDescription": {
+            "type": "string"
+          }
+        }
+      },
+      "ProductSalesDelivery": {
+        "type": "object",
+        "properties": {
+          "__metadata": {
+            "type": "object",
+            "properties": {
+              "uri": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              }
+            }
+          },
+          "Product": {
+            "type": "string"
+          },
+          "ProductSalesOrg": {
+            "type": "string"
+          },
+          "ProductDistributionChnl": {
+            "type": "string"
+          },
+          "ProductSalesStatus": {
+            "type": "string",
+            "description": "Empty, or the sales status in the sales area"
+          },
+          "IsMarkedForDeletion": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ProductSalesTax": {
+        "type": "object",
+        "properties": {
+          "__metadata": {
+            "type": "object",
+            "properties": {
+              "uri": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              }
+            }
+          },
+          "Product": {
+            "type": "string"
+          },
+          "Country": {
+            "const": "IN"
+          },
+          "TaxCategory": {
+            "const": "JOIG"
+          },
+          "TaxClassification": {
+            "type": "string"
+          }
+        }
+      },
+      "ProductBarcode": {
+        "type": "object",
+        "properties": {
+          "__metadata": {
+            "type": "object",
+            "properties": {
+              "uri": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              }
+            }
+          },
+          "Product": {
+            "type": "string"
+          },
+          "AlternativeUnit": {
+            "type": "string"
+          },
+          "ConsecutiveNumber": {
+            "type": "string"
+          },
+          "ProductStandardID": {
+            "type": "string",
+            "description": "The EAN-13 barcode"
+          },
+          "InternationalArticleNumberCat": {
+            "const": "HE"
+          },
+          "IsMainGlobalTradeItemNumber": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ProductUnitOfMeasure": {
+        "type": "object",
+        "properties": {
+          "__metadata": {
+            "type": "object",
+            "properties": {
+              "uri": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              }
+            }
+          },
+          "Product": {
+            "type": "string"
+          },
+          "AlternativeUnit": {
+            "type": "string"
+          },
+          "QuantityNumerator": {
+            "type": "string"
+          },
+          "QuantityDenominator": {
+            "type": "string"
+          },
+          "GlobalTradeItemNumber": {
+            "type": "string"
+          },
+          "to_InternationalArticleNumber": {
+            "type": "object",
+            "properties": {
+              "results": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ProductBarcode"
+                }
+              }
+            }
+          }
+        }
+      },
+      "IflowInfo": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "string",
+            "example": "1.0.0"
+          },
+          "entry_point": {
+            "enum": [
+              "read",
+              "write"
+            ]
+          },
+          "allow_list": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "example": "GET sap/opu/odata/sap/API_PRODUCT_SRV/A_Product"
+            }
           }
         }
       }

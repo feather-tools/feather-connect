@@ -39,7 +39,8 @@ def assert_refused_by_cpi(answer_status: int, content_type: str, text: str) -> N
     [
         ("GET", SALES_ORDER_ITEMS),
         ("GET", READ + SERVICES + "API_PRODUCT_SRV/A_ProductPlant"),
-        ("GET", READ + "sap/opu/odata/sap/API_PRODUCT_SRV/$metadata"),
+        ("GET", READ + "sap/opu/odata/sap/API_SALES_ORDER_SRV/$metadata"),
+        ("PATCH", WRITE + "sap/opu/odata/sap/API_PRODUCT_SRV/$metadata"),
         ("PATCH", one(READ + PRICES_PATH, "0000001001")),
         ("POST", WRITE + PRICES_PATH),
         ("DELETE", one(WRITE + PRICES_PATH, "0000001001")),
@@ -53,7 +54,7 @@ def assert_refused_by_cpi(answer_status: int, content_type: str, text: str) -> N
         ("GET", READ + SERVICES + "API_MATERIAL_DOCUMENT_SRV/A_MaterialDocumentItem"),
         ("PATCH", WRITE + MATERIAL_DOCUMENTS_PATH + "(MaterialDocumentYear='2027',MaterialDocument='4900000001')"),
     ],
-    ids=["sales-order-items", "another-entity-set", "metadata", "read-iflow-patch", "post-a-price", "delete",
+    ids=["sales-order-items", "another-entity-set", "another-services-metadata", "patch-metadata", "read-iflow-patch", "post-a-price", "delete",
          "patch-a-list", "another-iflow", "post-a-product", "read-iflow-post", "post-one-sales-order",
          "patch-a-sales-order", "delete-a-sales-order", "material-document-items", "patch-a-material-document"],
 )  # fmt: skip

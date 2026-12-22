@@ -2,7 +2,8 @@
 
 A route of a system's router is one operation, method and path, except the ERP's one catch-all route
 for its iFlows: that one stands for every call its allow-list passes, which this test lists from the
-allow-list itself (erp/iflows.py), with a key in parentheses or without.
+allow-list itself (erp/iflows.py): each entity set with a key in parentheses or without, each
+iFlow's own description (`_info`) and each service's `$metadata` that passes.
 """
 
 import json
@@ -13,7 +14,9 @@ import pytest
 from fastapi.routing import APIRoute
 
 from fcon_simulator.erp import erp_system
-from fcon_simulator.erp.iflows import ANY_METHOD, IFLOW_METHODS, allowed_target
+from fcon_simulator.erp.iflows import ANY_METHOD, IFLOW_METHODS, allowed_call, allowed_target
+from fcon_simulator.erp.info import INFO
+from fcon_simulator.erp.metadata import METADATA_SERVICES, metadata_path
 from fcon_simulator.erp.odata import ENTITY_SETS
 from fcon_simulator.erp.webhook import EVENT
 from fcon_simulator.kit import SimulatedSystem, SystemState
@@ -43,6 +46,9 @@ def iflow_calls() -> set[Operation]:
     calls: set[Operation] = set()
     for iflow in (*IFLOW_METHODS, "unknown"):
         for method in ANY_METHOD:
+            for own_path in (INFO, *(metadata_path(service) for service in METADATA_SERVICES)):
+                if allowed_call(iflow, method, own_path):
+                    calls.add((method, f"/http/fcon/{iflow}/{own_path}"))
             for entity_set in ENTITY_SETS.values():
                 base = f"/http/fcon/{iflow}/{entity_set.path}"
                 if allowed_target(iflow, method, entity_set.path):
@@ -85,7 +91,9 @@ def test_a_systems_description_names_every_call_it_answers_and_no_other(name: st
 def test_the_erps_catch_all_is_listed_call_by_call() -> None:
     calls = iflow_calls()
 
-    assert len(calls) == 20  # four sets read in two iFlows, whole and one; two changed, two posted
+    assert len(calls) == 26  # four sets read in two iFlows, whole and one; two changed, two posted; _info, $metadata
+    assert ("GET", "/http/fcon/read/_info") in calls
+    assert ("GET", "/http/fcon/write/sap/opu/odata/sap/API_PRODUCT_SRV/$metadata") in calls
     assert ("PATCH", "/http/fcon/write/sap/opu/odata/sap/API_PRODUCT_SRV/A_Product('{Product}')") in calls
     assert ("POST", "/http/fcon/write/sap/opu/odata/sap/API_SALES_ORDER_SRV/A_SalesOrder") in calls
     one_material_document = (
@@ -126,12 +134,18 @@ def test_the_erp_describes_the_event_it_sends_and_the_pos_none() -> None:
 def erp_answers(method: str, path: str) -> set[str]:
     """Every status ERP 1 can answer a call with, beside the kit's common failure scenarios (erp/iflows.py).
 
-    Any call through an iFlow: 403 from the allow-list, 401 without a sign-in. A GET through either
-    iFlow: 400 for a query option it does not take, 500 when the security token it fetches cannot
-    be fetched, and 404 for one entity it does not hold. A PATCH: 400, 404, 412, 428. A POST: 400.
+    Any call through an iFlow: 403 from the allow-list, 401 without a sign-in. An iFlow's own
+    description: nothing else. A service's `$metadata`: 500 when the security token cannot be
+    fetched. A GET of an entity set through either iFlow: 400 for a query option it does not take,
+    500 when the security token it fetches cannot be fetched, and 404 for one entity it does not
+    hold. A PATCH: 400, 404, 412, 428. A POST: 400.
     """
     if path == "/oauth/token":
         return {"200", "400", "401"}
+    if path.endswith("/_info"):
+        return {"200", "401", "403"}
+    if path.endswith("/$metadata"):
+        return {"200", "401", "403", "500"}
     one = path.endswith(")")
     if method == "GET":
         return {"200", "400", "401", "403", "500"} | ({"404"} if one else set())
@@ -150,9 +164,9 @@ def test_each_erp_call_lists_every_status_it_can_answer_and_no_other() -> None:
 
 def test_each_erp_get_takes_the_security_token_fetch_and_answers_the_token() -> None:
     paths = cast("dict[str, dict[str, Any]]", description(erp_system({}))["paths"])
-    gets = [item["get"] for item in paths.values() if "get" in item]
+    gets = [item["get"] for path, item in paths.items() if "get" in item and not path.endswith("/_info")]
 
-    assert len(gets) == 16
+    assert len(gets) == 20
     for get in gets:
         assert {"$ref": "#/components/parameters/csrfFetch"} in get["parameters"], get["operationId"]
         assert "X-CSRF-Token" in get["responses"]["200"]["headers"], get["operationId"]
