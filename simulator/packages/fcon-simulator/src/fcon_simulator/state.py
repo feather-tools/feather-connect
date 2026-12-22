@@ -486,18 +486,36 @@ class SystemState:
             kept = self._sorted(kind)
             if changed_since is not None:
                 kept = [one for one in kept if one.changed_at > changed_since]
-            if self.hits(LATE_ROWS):
-                held_back_after = self.clock() - timedelta(seconds=self.late_seconds)
-                kept = [one for one in kept if one.changed_at <= held_back_after]
-            entries = [dict(one.values) for one in kept]
-            if self.hits(FIELD_ADDED):
-                entries = [{**entry, ADDED_FIELD: ADDED_VALUE} for entry in entries]
-            if self.hits(FIELD_REMOVED):
-                removed = _last_field_but_the_key(self.served_kind(kind))
-                entries = [{name: value for name, value in entry.items() if name != removed} for entry in entries]
+            entries = self._faulty(kind, kept)
             if self.hits(DUPLICATES):
                 entries = [entry for entry in entries for _twice in range(2)]
             return entries
+
+    def served_one(self, kind: str, key: str) -> Entry:
+        """The entry of `kind` whose key is `key` as a program reading it alone gets it, or NotFound.
+
+        The data faults apply as to a list (`served`), but for duplicated entries: one entry is
+        one. While late rows are on, an entry changed less than `late_seconds` ago is not found,
+        as a list holds it back.
+        """
+        with self.lock:
+            served = self._faulty(kind, [self._kept(kind, key)])
+            if not served:
+                raise _not_found(self.served_kind(kind), key)
+            return served[0]
+
+    def _faulty(self, kind: str, kept: list[Kept]) -> list[Entry]:
+        """The entries `kept` of `kind` as served with late rows, field added and field removed on (the lock is held)."""
+        if self.hits(LATE_ROWS):
+            held_back_after = self.clock() - timedelta(seconds=self.late_seconds)
+            kept = [one for one in kept if one.changed_at <= held_back_after]
+        entries = [dict(one.values) for one in kept]
+        if self.hits(FIELD_ADDED):
+            entries = [{**entry, ADDED_FIELD: ADDED_VALUE} for entry in entries]
+        if self.hits(FIELD_REMOVED):
+            removed = _last_field_but_the_key(self.served_kind(kind))
+            entries = [{name: value for name, value in entry.items() if name != removed} for entry in entries]
+        return entries
 
     def deletions(self, kind: str, since: datetime) -> list[Deletion]:
         """The entries of `kind` deleted after `since`, sorted by key; none while rows are deleted for good."""
@@ -545,7 +563,7 @@ class SystemState:
         entry_kind = self.served_kind(kind)
         kept = self._entries[kind].get(key)
         if kept is None:
-            raise NotFound(f"{entry_kind.label} hold no {key!r}.")
+            raise _not_found(entry_kind, key)
         return kept
 
     def _sorted(self, kind: str) -> list[Kept]:
@@ -671,6 +689,11 @@ def _kind_named(name: str, kinds: tuple[EntryKind, ...], title: str, verb: str) 
             return kind
     names = ", ".join(kind.name for kind in kinds) or "nothing"
     raise NotFound(f"{title} {verb} no {name!r}: it {verb} {names}.")
+
+
+def _not_found(kind: EntryKind, key: str) -> NotFound:
+    """The answer to a read of the entry of `kind` whose key is `key` when it is not there to serve."""
+    return NotFound(f"{kind.label} hold no {key!r}.")
 
 
 def _full(kind: EntryKind) -> Refusal:
