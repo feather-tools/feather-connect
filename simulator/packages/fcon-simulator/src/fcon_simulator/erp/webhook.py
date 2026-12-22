@@ -8,7 +8,9 @@ A deleted price, or a product, pushes nothing. No signature and no retry until #
 A push goes to that address alone: it follows no redirect and uses no proxy setting (Threats).
 """
 
+import http.client
 import json
+import re
 import urllib.error
 import urllib.request
 import weakref
@@ -27,7 +29,11 @@ SOURCE = "erp-1"  # X-Fcon-Source on each push: the system that sends it
 TIMEOUT_S = 5.0  # a push the hub has not answered by then failed (design.md, Threats)
 NO_HUB = "not sent: no hub address"
 TOO_MANY_WAITING = "not sent: too many waiting"
+CANNOT_USE_ADDRESS = "failed: the address cannot be used"  # never the address: it may hold a secret
+UNREADABLE_ANSWER = "failed: the hub's answer cannot be read"
 HEADERS = {"Content-Type": "application/json", "X-Fcon-Source": SOURCE}
+# A space or control character, which http.client refuses inside an address (CVE-2019-9740).
+SPACE_OR_CONTROL = re.compile(r"[\x00-\x20\x7f]")
 
 type Send = Callable[[str, bytes, Mapping[str, str]], str]
 
@@ -50,13 +56,14 @@ def hub_address(environ: Mapping[str, str]) -> str | None:
 
 
 def _is_usable(address: str) -> bool:
-    """Whether `address` is an http or https address with a host and, if it names one, a port it can reach."""
+    """Whether `address` is an http or https address with a host, a port it can reach if it names one,
+    and no space or control character, which http.client would refuse only at the first push."""
     try:
         parts = urlsplit(address)
         parts.port  # noqa: B018 - read only to check it: a port that is not a number, or out of range, raises
     except ValueError:  # a host urlsplit cannot read (an unclosed "["), or such a port
         return False
-    return parts.scheme in {"http", "https"} and bool(parts.hostname)
+    return parts.scheme in {"http", "https"} and bool(parts.hostname) and not SPACE_OR_CONTROL.search(address)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -72,7 +79,11 @@ OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirec
 
 
 def post_json(url: str, body: bytes, headers: Mapping[str, str]) -> str:
-    """POST `body` to `url` once; the hub's status and phrase ("202 Accepted"), or "failed: <what went wrong>"."""
+    """POST `body` to `url` once; the hub's status and phrase ("202 Accepted"), or "failed: <what went wrong>".
+
+    What went wrong never quotes the address: a reason that would (http.client's, say, for a space
+    inside it) is a fixed text instead, so the address reaches no event and no log line.
+    """
     request = urllib.request.Request(url, data=body, headers=dict(headers), method="POST")  # noqa: S310 - http or https only, checked at start
     try:
         with OPENER.open(request, timeout=TIMEOUT_S) as answer:
@@ -80,8 +91,12 @@ def post_json(url: str, body: bytes, headers: Mapping[str, str]) -> str:
     except urllib.error.HTTPError as refused:
         with refused:  # its body is not read; closed so nothing is left open
             return _status(refused.code)
-    except (OSError, ValueError) as error:
+    except OSError as error:  # the hub not reached or not answering: the reason, which holds no path or query
         return f"failed: {error}"
+    except (ValueError, http.client.InvalidURL):  # their text quotes the address
+        return CANNOT_USE_ADDRESS
+    except http.client.HTTPException:  # an answer that is not HTTP; recorded, so it never reaches the log
+        return UNREADABLE_ANSWER
 
 
 def _status(code: int) -> str:

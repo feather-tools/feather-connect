@@ -144,8 +144,20 @@ def test_a_push_past_the_waiting_limit_is_an_event_not_sent(pushing: SystemState
         "http://hub:invalid/events",
         "http://hub:70000/events",
         "http://[hub/events",
+        "http://hub:8080/x?token=se cret",
+        "http://hub:8080/x\nHost: elsewhere",
     ],
-    ids=["file", "ftp", "no-host", "no-scheme", "port-not-a-number", "port-out-of-range", "unclosed-bracket"],
+    ids=[
+        "file",
+        "ftp",
+        "no-host",
+        "no-scheme",
+        "port-not-a-number",
+        "port-out-of-range",
+        "unclosed-bracket",
+        "space-inside",
+        "newline-inside",
+    ],
 )
 def test_an_address_that_is_not_http_or_https_refuses_the_start(address: str):
     with pytest.raises(SettingsError) as refused:
@@ -245,3 +257,24 @@ def test_the_sender_says_when_the_hub_cannot_be_reached():
         port = closed.getsockname()[1]
 
     assert post_json(f"http://127.0.0.1:{port}/webhooks/erp-1", b"{}", {}).startswith("failed: ")
+
+
+def test_the_sender_says_an_address_it_cannot_use_without_showing_it():
+    assert post_json("http://127.0.0.1:9/x?token=se cret", b"{}", {}) == "failed: the address cannot be used"
+
+
+def test_the_sender_says_when_the_hub_answer_cannot_be_read():
+    with socket.socket() as listening:  # a receiver that answers a line that is not HTTP
+        listening.bind(("127.0.0.1", 0))
+        listening.listen()
+
+        def answer_nonsense() -> None:
+            connection, _ = listening.accept()
+            with connection:
+                connection.recv(65536)
+                connection.sendall(b"not http\r\n\r\n")
+
+        threading.Thread(target=answer_nonsense, daemon=True).start()
+        address = f"http://127.0.0.1:{listening.getsockname()[1]}/webhooks/erp-1"
+
+        assert post_json(address, b"{}", {}) == "failed: the hub's answer cannot be read"
