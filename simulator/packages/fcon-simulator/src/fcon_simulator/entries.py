@@ -207,11 +207,15 @@ class EntryKind:
         `taken` are the keys the kind holds, for a whole-number key to be made past them. `making`
         is what a seeing maker sees of the system; without it, a seeing maker sees MADE_DATES_FROM
         as today, `taken` as this kind's keys and no key of any other kind.
+
+        A maker that cannot make an entry now (for want of another kind's entries) raises Refusal,
+        and so does this. An entry a maker makes that the kind does not take is a mistake in its
+        system's module: a ValueError that is not a Refusal, so automatic mode does not skip it.
         """
         if self.seeing_maker is not None:
-            return self.parse(self.seeing_maker(rng, number, making or self._alone(taken)))
+            return self._checked(self.seeing_maker(rng, number, making or self._alone(taken)))
         if self.maker is not None:
-            return self.parse(self.maker(rng, number))
+            return self._checked(self.maker(rng, number))
         entry = {field.name: field.made(rng, number) for field in self.fields}
         key_kind = self.field(self.key).kind
         if key_kind == "text":
@@ -219,6 +223,13 @@ class EntryKind:
         elif key_kind == "integer":
             entry[self.key] = max((int(key) for key in taken), default=0) + 1
         return entry
+
+    def _checked(self, made: Mapping[str, object]) -> Entry:
+        """The entry a maker `made`, checked; a ValueError, not a Refusal, when the kind does not take it."""
+        try:
+            return self.parse(made)
+        except Refusal as refusal:
+            raise ValueError(str(refusal)) from None
 
     def _alone(self, taken: Collection[str]) -> Making:
         """What a seeing maker sees with no system: MADE_DATES_FROM as today, `taken` as this kind's keys, none of others."""
