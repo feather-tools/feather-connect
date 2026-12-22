@@ -8,9 +8,10 @@ above 0, a date, a goods movement code; then each item's material must be a prod
 in its base unit. Any refusal is 400 in the ERP's error object, and nothing of the document is
 kept: a deep insert is one step. Else ERP 1 numbers the document in its posting range
 (documents.py) and its items 10, 20, ... (a sales order) or 1, 2, ... (a material document),
-keeps the header as an entry it serves and each item as one it was sent, and answers 201 with the
-document and its items, its address in `Location` and its version in `ETag`. Called by iflows.py
-once the allow-list and the sign-in have passed.
+keeps the header as an entry it serves and each item as one it was sent, in one transaction of the
+state file (simulator-fixes, design decision 5), and answers 201 with the document and its items,
+its address in `Location` and its version in `ETag`. Called by iflows.py once the allow-list and
+the sign-in have passed.
 """
 
 from collections.abc import Mapping, Sequence
@@ -114,8 +115,9 @@ async def post(state: SystemState, writer: Writer, entity_set: EntitySet, reques
             _check_material(state, posting, line)
         _check_room(state, posting, len(lines))
         document, items = _numbered(state, posting, header, lines)
-        state.add(entity_set.kind.name, document)
-        kept = [state.receive(posting.items.kind.name, item) for item in items]
+        with state.changes():  # the document and its items are in the state file whole, or not at all
+            state.add(entity_set.kind.name, document)
+            kept = [state.receive(posting.items.kind.name, item) for item in items]
         one = held(state, entity_set.kind, str(document[entity_set.kind.key]))
     answer = entity(entity_set, one, base, items=kept)
     location = cast(dict[str, str], answer["__metadata"])["uri"]
