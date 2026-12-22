@@ -142,12 +142,12 @@ Then the read fails, saying SAP refused reading the products, with SAP's message
 ### Requirement: Testing the connection checks the iFlow
 The system SHALL check, when the connection is tested, that the iFlow is the version the package needs and that its read allow-list lets through every call the package makes, then read SAP's account of what each API holds, changing nothing.
 
-#### Scenario: The test says OK with iFlow 1.0.0
+#### Scenario: The test says OK with an iFlow of the version the package needs
 
 ```gherkin
 Given the read side of "shop-erp" has been set with client details ERP 1 accepts
 When the operator tests the connection "shop-erp"
-Then the test says OK, with the read side signed in, the iFlow 1.0.0 letting through the products and the prices, the streams "products" and "prices" read, and the write side not configured
+Then the test says OK, with the read side signed in, the streams "products" and "prices" read, and the write side not configured
 ```
 
 #### Scenario: An older iFlow is named in the test
