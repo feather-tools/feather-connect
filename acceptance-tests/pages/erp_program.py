@@ -44,7 +44,7 @@ import base64
 import json
 import re
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from urllib.parse import quote
 
@@ -117,7 +117,8 @@ def odata_date(value):
     found = ODATA_DATE.fullmatch(value or "") if isinstance(value, str) else None
     if found is None:
         return None
-    return datetime.fromtimestamp(int(found.group(1)) / 1000, tz=UTC).date()
+    # Counted from the epoch rather than by fromtimestamp, which Windows refuses past the year 3000 (9999-12-31).
+    return (datetime(1970, 1, 1, tzinfo=UTC) + timedelta(milliseconds=int(found.group(1)))).date()
 
 
 def amount_of(value):

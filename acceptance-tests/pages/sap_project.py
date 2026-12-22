@@ -248,9 +248,10 @@ class SapProject(ConnectorProject):
         self.server_commands.start(ENVIRONMENT)
         if self.simulator.base_url is not None:
             raise AssertionError("ERP 1 was started before the hub's webhook address was known to it")
-        self.erp_api.start(self.world.base_url + sw.HOOKS_PATH % self.full_name(PRICES), alone=False)
+        if PRICES in self.pushed:  # ERP 1 pushes the prices to their webhook, signed with the secret set in the hub
+            self.erp_api.start(self.world.base_url + sw.HOOKS_PATH % self.full_name(PRICES), alone=False)
+            self.connections.has_set_secret(CONNECTION, WEBHOOK_SECRET, api.WEBHOOK_SECRET)
         self._set_read_side()
-        self.connections.has_set_secret(CONNECTION, WEBHOOK_SECRET, api.WEBHOOK_SECRET)
         version = self.recorded[-1]
         self.workers.folders[(PACKAGE, version)] = self.folder
         self.workers.latest[PACKAGE] = version
