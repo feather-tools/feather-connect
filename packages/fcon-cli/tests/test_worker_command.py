@@ -6,6 +6,7 @@ workers and the versions no live worker hosts. They act in the tenant `default`.
 """
 
 import json
+import logging
 import os
 import signal
 import subprocess
@@ -200,7 +201,7 @@ def test_a_worker_for_code_other_than_the_recorded_versions_does_not_start(datab
     code, output = fcon("worker", "--package", str(package_folder(tmp_path)))
 
     assert code == 2
-    assert output.startswith("error: the code of orders differs from version 1.0 in the catalog.")
+    assert "error: the code of orders differs from version 1.0 in the catalog." in output
     assert "Record it first" in output
     assert fcon("workers")[1].startswith("no worker is running.\n")
 
@@ -237,6 +238,19 @@ def test_a_worker_runs_listed_until_a_stop_signal_then_ends_well(database: str, 
     assert list_workers(store, viewer).workers == ()
 
 
+def test_a_worker_logs_what_it_does_one_json_object_a_line(database: str, fcon: Fcon, monkeypatch: pytest.MonkeyPatch):
+    """An operator reads from the log how each task ended: with logging not set up, only warnings came out."""
+
+    def one_task(*_arguments: object) -> None:
+        logging.getLogger("fcon.hosting").info("read task 1 ended crashed (out_of_memory)")
+
+    monkeypatch.setattr(worker_command, "run", one_task)
+
+    code, output = fcon("worker")
+
+    assert (code, json.loads(output)["message"]) == (0, "read task 1 ended crashed (out_of_memory)")
+
+
 def test_a_worker_for_code_that_cannot_be_imported_does_not_start(database: str, fcon: Fcon, tmp_path: Path):
     folder = package_folder(tmp_path)
     (folder / "src" / "orders" / "datasets.py").write_text("import no_such_library", encoding="utf-8")
@@ -245,7 +259,7 @@ def test_a_worker_for_code_that_cannot_be_imported_does_not_start(database: str,
     code, output = fcon("worker", "--package", str(folder))
 
     assert code == 2
-    assert output.startswith("error: the code of orders 1.0 cannot be read: ")
+    assert "error: the code of orders 1.0 cannot be read: " in output
     assert "no_such_library" in output
 
 

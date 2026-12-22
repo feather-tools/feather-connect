@@ -545,6 +545,7 @@ def _operator_command(args: argparse.Namespace, clock: Clock | None) -> int | No
         case "worker" if args.check_isolation:
             worker_command.show_isolation(load_worker_settings(os.environ, Path.cwd()), sys.stdout)
         case "worker":
+            configure_logging("", sys.stderr)  # without it, only warnings come out
             stop = threading.Event()
             worker_command.stop_on_signals(stop)
             worker_settings = load_worker_settings(os.environ, Path.cwd())
