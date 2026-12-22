@@ -6,13 +6,15 @@ keeps values of its own; a file in use, or of another version, is refused.
 """
 
 import sqlite3
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from shop_system import Clock
+from shop_system import START, Clock
 
+from fcon_simulator import state as state_module
 from fcon_simulator.app import build_app
 from fcon_simulator.kit import SimulatedSystem, SystemState
 from fcon_simulator.state import MAX_CALLS, MAX_EVENTS, Call, Event, Kept, Mix, Setting
@@ -364,3 +366,34 @@ def test_a_file_of_version_2_is_brought_up_to_version_3_keeping_what_it_held(
     with sqlite3.connect(path) as migrated:
         assert migrated.execute("PRAGMA user_version").fetchone() == (SCHEMA_VERSION,) == (3,)
     migrated.close()
+
+
+# -- deletions kept only by a system that serves them (design decision 1 of simulator-fixes) --
+
+
+def test_a_system_that_serves_no_deletions_writes_none_to_the_file(shop: SimulatedSystem, store: Store, clock: Clock):
+    state = SystemState(replace(shop, serves_deletions=False), seed=7, clock=clock, store=store)
+
+    state.delete("products", "P-2")
+
+    assert (store.load("shop").deletions, list(store.load("shop").entries["products"])) == ({}, ["P-1"])
+
+
+def test_a_system_that_serves_no_deletions_drops_those_a_file_holds(shop: SimulatedSystem, store: Store, clock: Clock):
+    again(shop, store, clock).delete("products", "P-2")  # written while the shop served them
+
+    restarted = SystemState(replace(shop, serves_deletions=False), seed=7, clock=clock, store=store)
+
+    assert (restarted.deletions("products", START), store.load("shop").deletions) == ([], {})
+
+
+def test_the_oldest_deletion_past_the_limit_is_dropped_from_the_file(
+    shop: SimulatedSystem, store: Store, clock: Clock, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(state_module, "MAX_ENTRIES", 1)
+    state = again(shop, store, clock)
+    for code in ("P-1", "P-2"):
+        clock.advance(10)
+        state.delete("products", code)
+
+    assert list(store.load("shop").deletions["products"]) == ["P-2"]

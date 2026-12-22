@@ -22,6 +22,7 @@ from fcon_simulator.kit import (
     SimulatedSystem,
     SystemState,
 )
+from fcon_simulator.plugins import installed_systems
 from fcon_simulator.state import ADDED_FIELD, Mix, Setting
 
 KETTLE = {"code": "P-1", "name": "Kettle", "price": "30.00"}
@@ -669,3 +670,32 @@ def test_a_reset_keeps_the_times_a_scenario_was_switched_on(state: SystemState):
     state.reset()
 
     assert state.times_switched_on("failed-call") == 1
+
+
+# -- deletions kept only by a system that serves them (design decision 1 of simulator-fixes) --
+
+
+def test_a_system_that_serves_no_deletions_keeps_none(shop: SimulatedSystem, clock: Clock):
+    state = SystemState(replace(shop, serves_deletions=False), clock=clock)
+    clock.advance(10)
+
+    state.delete("products", "P-2")
+
+    assert state.deletions("products", START) == []
+
+
+def test_a_system_that_serves_deletions_keeps_the_newest_of_each_kind(
+    state: SystemState, clock: Clock, monkeypatch: pytest.MonkeyPatch
+):
+    state.add("products", GRILL)
+    monkeypatch.setattr(state_module, "MAX_ENTRIES", 2)
+    for code in ("P-1", "P-2", "P-3"):
+        clock.advance(10)
+        state.delete("products", code)
+
+    assert [deletion.key for deletion in state.deletions("products", START)] == ["P-2", "P-3"]
+
+
+@pytest.mark.parametrize("system", ["erp-1", "pos-1"])
+def test_erp_1_and_pos_1_serve_no_deletions(system: str):
+    assert installed_systems()[system].serves_deletions is False
