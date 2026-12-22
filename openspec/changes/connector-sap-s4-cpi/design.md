@@ -59,7 +59,8 @@ barcode marked main, else the first), `SalesAreas` (a list of `SalesOrganization
 `Country`, `TaxCategory`, `TaxClassification`). A price record is `Material`,
 `SalesOrganization`, `DistributionChannel`, `ConditionType`, `ConditionValidityStartDate`,
 `ConditionValidityEndDate` (dates as ISO days), `ConditionRateValue` (a decimal),
-`ConditionCurrency` and `ConditionRecord`; its key is
+`ConditionCurrency`, `ConditionQuantity`, `ConditionQuantityUnit`, `ConditionIsDeleted` and
+`ConditionRecord`; its key is
 `<Material>|<SalesOrganization>|<DistributionChannel>|<ConditionType>|<start day>`, kept in a
 field `PriceKey`. SAP's names let SAP's documentation answer "what is this field", and a route's
 mapping (#125) is where destinations' names belong. Rejected: friendly names (`name`, `barcode`,
@@ -97,6 +98,28 @@ has no `LastChangeDateTime`. Rejected: a change time on the validity (the simula
 real SAP refuses the filter. Rejected: an extraction view with change tracking: which exist on
 the customer's release is still open (the owner's paper).
 
+### 3c. Corrections from the self review, against SAP's published API definitions
+
+Checked against SAP's own definitions of the two services (pricing 1.2.0, and the product API):
+
+- A product's tax classifications are `to_ProductSalesTax`; `A_Product` has no `to_SalesTax`.
+- `A_Product`'s `LastChangeDateTime` may be null (a product not changed since SAP added it). A
+  first read therefore lists by key, as `list_all` does, and its record keeps null.
+- **A block's position is only as far as the read has safely come.** The hub seals a long read
+  part way and goes on from the last block's position, so a read not ordered by change (a first
+  read, and every read of the prices) gives its new position with its last block alone, and the
+  old one with every block before: the greatest change time seen for products, the time the read
+  began for prices.
+- SAP's times are finer than the millisecond its JSON shows, so `eq` a shown time can match
+  nothing. After a full page ending in the millisecond `t`, the read takes the whole of `[t, t +
+  1 ms)` by key, then goes on from `t + 1 ms`. Rows sharing one change time never loop.
+- A price is for a quantity: `ConditionRateValue` per `ConditionQuantity` `ConditionQuantityUnit`
+  (349.00 per 100 PC). Both are kept, and `ConditionIsDeleted`, SAP's deletion flag on the
+  condition record, as it is (the owner's answer 3, the same rule).
+- The day count is in SAP's current documentation but not in the 1.2.0 definition, so a release may
+  lack it. The self-check looks for every field the package reads in each API's `$metadata`, and
+  fails naming those that are missing, before a flow runs.
+
 ### 4. Every call is checked against the package's own allow-list before it is sent
 
 The allow-list file (`allow_list.toml`, in the package) names each entry point's calls as a method
@@ -111,7 +134,9 @@ package version would show only as a 403 at the customer's.
 The iFlow marks its own answers `X-Fcon-Source: cpi` and SAP's `X-Fcon-Source: sap`. A refusal
 (4xx) fails the read with "SAP Integration Suite refused <what>: <why>" or "SAP refused <what>:
 <SAP's message>", SAP's message read from its OData error object and cut to 300 characters; with
-no header, an OData error object means SAP. 401 is the hub's (`TokenRejected`, #88); 408, 425, 429
+no header, an OData error object means SAP, and a 403 is CPI's role check, before the iFlow ran: it
+names the role to give (`fcon.read`). A route failure is the iFlow's own 502 or 504, marked `cpi`. The
+iFlow drops every `sap-*` option of the caller's query and sets `sap-client` itself. 401 is the hub's (`TokenRejected`, #88); 408, 425, 429
 and 5xx are passing (`Retry`, the web client's). Each read sends `X-Correlation-Id`, a new UUID per
 read, and logs it with the read's start, so a failed read can be found in CPI's message monitor.
 Rejected: one generic "the call failed": the operator could not tell a CPI setup problem from SAP
@@ -121,8 +146,9 @@ data.
 
 A push names a price by its key (a trigger event, #58); `fetch` splits the key into its five
 parts and reads `A_SlsPrcgCndnRecdValidity` with `$filter` on all five, quotes doubled, one call
-per key; a key not found is `Deleted(key)`. A product key is read as `A_Product('<number>')` with
-the same `$expand`. Rejected: the push carrying the whole record: SAP's outbound side (#155) would
+per key; a key not found is `Deleted(key)`. A product is read the same way, by
+`$filter` on `Product`: a key never goes into a path, where a quoted `/` or `..` could name
+another SAP address. Rejected: the push carrying the whole record: SAP's outbound side (#155) would
 need the connector's record shape, and a read gives the record as it is now, not as it was when
 pushed.
 
@@ -164,7 +190,7 @@ the dataset: the hub fails such a plan ("read it from a table").
 The simulator's kit holds flat entries (its control page edits them). A product entry gains
 `GlobalTradeItemNumber`, `SalesAreas` (`1000/10, 2000/10:02`, a status after the colon) and
 `TaxClassification`; `$expand` of
-`to_Description`, `to_SalesDelivery`, `to_SalesTax` and `to_ProductUnitsOfMeasure/
+`to_Description`, `to_SalesDelivery`, `to_ProductSalesTax` and `to_ProductUnitsOfMeasure/
 to_InternationalArticleNumber` builds SAP's related records from them, and the flat helper fields
 are not served at the top level. A price entry gains `SalesOrganization` and
 `DistributionChannel`. `$filter` takes a conjunction of comparisons (`eq`, `gt`, `ge`) on a kind's
