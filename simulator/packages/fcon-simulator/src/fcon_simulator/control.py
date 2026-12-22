@@ -58,19 +58,24 @@ class Control:
         return state
 
     def set_scenario(self, name: str, scenario: str, values: Mapping[str, object]) -> SystemState:
-        """Switch a failure scenario on or off, for the share of calls given (else the share it had)."""
-        return self.set_scenarios(name, {scenario: values})
+        """Switch a failure scenario on or off, for the share of calls given (else the share it had).
+
+        On counts as switched on each time, even when it was on (SystemState.set_scenario).
+        """
+        state = self.state(name)
+        state.set_scenario(scenario, _scenario_setting(state, scenario, values))
+        return state
 
     def set_scenarios(self, name: str, values: Mapping[str, Mapping[str, object]]) -> SystemState:
         """Switch each failure scenario `values` names on or off; every setting is checked before any is set.
 
-        A refusal names the value as `<setting>-<scenario>` (`share-failed-call`), as the scenarios form does.
+        Only one that was off counts as switched on (SystemState.set_scenarios): saving the
+        scenarios form again switches nothing on. A refusal names the value as
+        `<setting>-<scenario>` (`share-failed-call`), as the scenarios form does.
         """
         state = self.state(name)
         settings = {scenario: _scenario_setting(state, scenario, given) for scenario, given in values.items()}
-        with state.lock:
-            for scenario, setting in settings.items():
-                state.set_scenario(scenario, setting)
+        state.set_scenarios(settings)
         return state
 
     def set_every_scenario(self, name: str, values: Mapping[str, object]) -> SystemState:
