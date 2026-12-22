@@ -417,6 +417,59 @@ def test_a_seal_moves_the_dataset_position(store: Store, tenant: Context):
     assert progress(store, tenant, dataset) == Position({"changed_since": "2026-10-18T10:00:00Z"}, 1)
 
 
+def slice_positions(store: Store, tenant: Context, dataset: Dataset) -> list[object]:
+    """Where each of the dataset's slices is read up to: what its next changes-only read starts from."""
+    with store.transaction(tenant) as tx:
+        slices = tx.fetch_all(
+            SlicePosition,
+            "SELECT position FROM fcon.partition WHERE tenant_id = %(tenant_id)s AND dataset_id = %(dataset_id)s"
+            " ORDER BY values_key",
+            {"dataset_id": dataset.id},
+        )
+    return [each.position for each in slices]
+
+
+@dataclass(frozen=True)
+class SlicePosition:
+    position: object
+
+
+def test_a_seal_moves_the_slices_own_position_even_when_nothing_changed(store: Store, tenant: Context):
+    dataset = orders()
+    read = start_read(store, tenant, dataset)
+    read.add_block([an_order(1001)], position="10:00")
+    read.seal()
+    assert slice_positions(store, tenant, dataset) == ["10:00"]
+
+    again = start_read(store, tenant, dataset)
+    again.add_block([an_order(1001)], position="11:00")
+    again.seal()
+
+    assert slice_positions(store, tenant, dataset) == ["11:00"]
+
+
+def test_a_seal_partway_through_a_read_moves_the_slices_position_that_far(store: Store, tenant: Context):
+    dataset = orders()
+    read = start_read(store, tenant, dataset, settings=ReadSettings(seal_every=2))
+
+    read.add_block([an_order(1001), an_order(1002)], position="10:00")
+
+    assert slice_positions(store, tenant, dataset) == ["10:00"]
+
+
+def test_a_read_that_brings_no_position_leaves_the_slices_as_it_was(store: Store, tenant: Context):
+    dataset = orders()
+    read = start_read(store, tenant, dataset)
+    read.add_block([an_order(1001)], position="10:00")
+    read.seal()
+
+    again = start_read(store, tenant, dataset)
+    again.add_block([an_order(1002)])
+    again.seal()
+
+    assert slice_positions(store, tenant, dataset) == ["10:00"]
+
+
 def test_a_seal_that_changes_nothing_still_moves_the_position(store: Store, tenant: Context):
     dataset = orders()
     three_orders(store, tenant, dataset)

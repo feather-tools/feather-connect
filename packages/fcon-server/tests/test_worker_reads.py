@@ -31,7 +31,7 @@ from fcon_server.store.errors import StoreError
 from fcon_server.store.ids import new_id
 from fcon_server.store.transaction import Store
 from fcon_server.worker.hosts import Host, HostedCode, start_host
-from fcon_server.worker.reads import INCOMPLETE, RunningTask, run_read
+from fcon_server.worker.reads import INCOMPLETE, RunningTask, partition_of_task, run_read
 
 pytestmark = [pytest.mark.database, pytest.mark.usefixtures("empty_queue")]
 
@@ -244,6 +244,21 @@ def test_a_read_writes_the_hosts_blocks_and_ends_done_with_its_count(
         ended = tx.fetch_one(Ended, _ENDED, {"id": claimed.id})
     assert ended == Ended("done", 3)
     assert stored_ids(store, tenant, recorded.hosted.package) == [1, 2, 3]
+
+
+def test_once_sealed_the_next_changes_read_is_handed_where_the_last_one_stopped(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host
+):
+    claimed = claimed_read(store, tenant, recorded.hosted.package, "changes")
+    assert partition_of_task(store, tenant, claimed).position is None
+    run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
+
+    with store.transaction(tenant) as tx:
+        dataset = tx.fetch_one(Id, _ENTRY, {"name": f"{recorded.hosted.package}.changes"})
+        assert dataset is not None
+        seal_in(tx, Dataset(dataset.id, "id"), claimed.id)
+
+    assert partition_of_task(store, tenant, claimed).position == {"offset": 2}
 
 
 @dataclass(frozen=True)
