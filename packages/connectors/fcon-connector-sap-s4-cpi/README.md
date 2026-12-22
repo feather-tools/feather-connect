@@ -118,7 +118,8 @@ message.
 The iFlow passes each call on to SAP's standard APIs unchanged and refuses any call off its
 allow-list. It has two entry points, each with its own allow-list and role: `/http/fcon/read/*`
 (role `fcon.read`) and `/http/fcon/write/*` (role `fcon.write`), whose allow-list is empty in this
-version.
+version. When SAP S/4HANA can't be reached (the Cloud Connector, the network), the iFlow
+answers 502, or 504 when SAP did not answer in time, marked as its own answer.
 
 1. **Build the archive** with the version of this package your flows use:
 

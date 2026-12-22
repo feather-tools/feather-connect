@@ -655,6 +655,82 @@
         </bpmn2:sequenceFlow>
         <bpmn2:sequenceFlow id="SequenceFlow_Read4" sourceRef="ServiceTask_CallRead" targetRef="CallActivity_MarkSapRead"/>
         <bpmn2:sequenceFlow id="SequenceFlow_Read5" sourceRef="CallActivity_MarkSapRead" targetRef="EndEvent_Read"/>
+        <bpmn2:subProcess id="SubProcess_RouteFailedRead" name="Route failed" triggeredByEvent="true">
+            <bpmn2:extensionElements>
+                <ifl:property>
+                    <key>componentVersion</key>
+                    <value>1.1</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>activityType</key>
+                    <value>ErrorEventSubProcessTemplate</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>cmdVariantUri</key>
+                    <value>ctype::FlowstepVariant/cname::ErrorEventSubProcessTemplate/version::1.1.0</value>
+                </ifl:property>
+            </bpmn2:extensionElements>
+            <bpmn2:startEvent id="StartEvent_RouteFailedRead" name="Error Start">
+                <bpmn2:extensionElements>
+                    <ifl:property>
+                        <key>cmdVariantUri</key>
+                        <value>ctype::FlowstepVariant/cname::ErrorStartEvent</value>
+                    </ifl:property>
+                </bpmn2:extensionElements>
+                <bpmn2:outgoing>SequenceFlow_RouteFailedRead1</bpmn2:outgoing>
+                <bpmn2:errorEventDefinition/>
+            </bpmn2:startEvent>
+            <bpmn2:callActivity id="CallActivity_RouteFailedRead" name="Answer the failure">
+                <bpmn2:extensionElements>
+                    <ifl:property>
+                        <key>scriptFunction</key>
+                        <value>routeFailed</value>
+                    </ifl:property>
+                    <ifl:property>
+                        <key>scriptBundleId</key>
+                        <value/>
+                    </ifl:property>
+                    <ifl:property>
+                        <key>componentVersion</key>
+                        <value>1.1</value>
+                    </ifl:property>
+                    <ifl:property>
+                        <key>activityType</key>
+                        <value>Script</value>
+                    </ifl:property>
+                    <ifl:property>
+                        <key>cmdVariantUri</key>
+                        <value>ctype::FlowstepVariant/cname::GroovyScript/version::1.1.2</value>
+                    </ifl:property>
+                    <ifl:property>
+                        <key>subActivityType</key>
+                        <value>GroovyScript</value>
+                    </ifl:property>
+                    <ifl:property>
+                        <key>script</key>
+                        <value>allow_list.groovy</value>
+                    </ifl:property>
+                </bpmn2:extensionElements>
+                <bpmn2:incoming>SequenceFlow_RouteFailedRead1</bpmn2:incoming>
+                <bpmn2:outgoing>SequenceFlow_RouteFailedRead2</bpmn2:outgoing>
+            </bpmn2:callActivity>
+            <bpmn2:endEvent id="EndEvent_RouteFailedRead" name="End">
+                <bpmn2:extensionElements>
+                    <ifl:property>
+                        <key>componentVersion</key>
+                        <value>1.1</value>
+                    </ifl:property>
+                    <ifl:property>
+                        <key>cmdVariantUri</key>
+                        <value>ctype::FlowstepVariant/cname::MessageEndEvent/version::1.1.0</value>
+                    </ifl:property>
+                </bpmn2:extensionElements>
+                <bpmn2:incoming>SequenceFlow_RouteFailedRead2</bpmn2:incoming>
+                <bpmn2:messageEventDefinition/>
+            </bpmn2:endEvent>
+            <bpmn2:sequenceFlow id="SequenceFlow_RouteFailedRead1" sourceRef="StartEvent_RouteFailedRead" targetRef="CallActivity_RouteFailedRead"/>
+            <bpmn2:sequenceFlow id="SequenceFlow_RouteFailedRead2" sourceRef="CallActivity_RouteFailedRead" targetRef="EndEvent_RouteFailedRead"/>
+        </bpmn2:subProcess>
     </bpmn2:process>
     <bpmn2:process id="Process_Write" name="Write entry point">
         <bpmn2:extensionElements>
@@ -877,6 +953,82 @@
         </bpmn2:sequenceFlow>
         <bpmn2:sequenceFlow id="SequenceFlow_Write4" sourceRef="ServiceTask_CallWrite" targetRef="CallActivity_MarkSapWrite"/>
         <bpmn2:sequenceFlow id="SequenceFlow_Write5" sourceRef="CallActivity_MarkSapWrite" targetRef="EndEvent_Write"/>
+        <bpmn2:subProcess id="SubProcess_RouteFailedWrite" name="Route failed" triggeredByEvent="true">
+            <bpmn2:extensionElements>
+                <ifl:property>
+                    <key>componentVersion</key>
+                    <value>1.1</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>activityType</key>
+                    <value>ErrorEventSubProcessTemplate</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>cmdVariantUri</key>
+                    <value>ctype::FlowstepVariant/cname::ErrorEventSubProcessTemplate/version::1.1.0</value>
+                </ifl:property>
+            </bpmn2:extensionElements>
+            <bpmn2:startEvent id="StartEvent_RouteFailedWrite" name="Error Start">
+                <bpmn2:extensionElements>
+                    <ifl:property>
+                        <key>cmdVariantUri</key>
+                        <value>ctype::FlowstepVariant/cname::ErrorStartEvent</value>
+                    </ifl:property>
+                </bpmn2:extensionElements>
+                <bpmn2:outgoing>SequenceFlow_RouteFailedWrite1</bpmn2:outgoing>
+                <bpmn2:errorEventDefinition/>
+            </bpmn2:startEvent>
+            <bpmn2:callActivity id="CallActivity_RouteFailedWrite" name="Answer the failure">
+                <bpmn2:extensionElements>
+                    <ifl:property>
+                        <key>scriptFunction</key>
+                        <value>routeFailed</value>
+                    </ifl:property>
+                    <ifl:property>
+                        <key>scriptBundleId</key>
+                        <value/>
+                    </ifl:property>
+                    <ifl:property>
+                        <key>componentVersion</key>
+                        <value>1.1</value>
+                    </ifl:property>
+                    <ifl:property>
+                        <key>activityType</key>
+                        <value>Script</value>
+                    </ifl:property>
+                    <ifl:property>
+                        <key>cmdVariantUri</key>
+                        <value>ctype::FlowstepVariant/cname::GroovyScript/version::1.1.2</value>
+                    </ifl:property>
+                    <ifl:property>
+                        <key>subActivityType</key>
+                        <value>GroovyScript</value>
+                    </ifl:property>
+                    <ifl:property>
+                        <key>script</key>
+                        <value>allow_list.groovy</value>
+                    </ifl:property>
+                </bpmn2:extensionElements>
+                <bpmn2:incoming>SequenceFlow_RouteFailedWrite1</bpmn2:incoming>
+                <bpmn2:outgoing>SequenceFlow_RouteFailedWrite2</bpmn2:outgoing>
+            </bpmn2:callActivity>
+            <bpmn2:endEvent id="EndEvent_RouteFailedWrite" name="End">
+                <bpmn2:extensionElements>
+                    <ifl:property>
+                        <key>componentVersion</key>
+                        <value>1.1</value>
+                    </ifl:property>
+                    <ifl:property>
+                        <key>cmdVariantUri</key>
+                        <value>ctype::FlowstepVariant/cname::MessageEndEvent/version::1.1.0</value>
+                    </ifl:property>
+                </bpmn2:extensionElements>
+                <bpmn2:incoming>SequenceFlow_RouteFailedWrite2</bpmn2:incoming>
+                <bpmn2:messageEventDefinition/>
+            </bpmn2:endEvent>
+            <bpmn2:sequenceFlow id="SequenceFlow_RouteFailedWrite1" sourceRef="StartEvent_RouteFailedWrite" targetRef="CallActivity_RouteFailedWrite"/>
+            <bpmn2:sequenceFlow id="SequenceFlow_RouteFailedWrite2" sourceRef="CallActivity_RouteFailedWrite" targetRef="EndEvent_RouteFailedWrite"/>
+        </bpmn2:subProcess>
     </bpmn2:process>
     <bpmndi:BPMNDiagram id="BPMNDiagram_1" name="Default Collaboration Diagram">
         <bpmndi:BPMNPlane bpmnElement="Collaboration_1" id="BPMNPlane_1">
@@ -887,7 +1039,7 @@
                 <dc:Bounds height="140.0" width="100.0" x="1250.0" y="280.0"/>
             </bpmndi:BPMNShape>
             <bpmndi:BPMNShape bpmnElement="Participant_Process_Read" id="BPMNShape_Participant_Process_Read">
-                <dc:Bounds height="220.0" width="900.0" x="250.0" y="40.0"/>
+                <dc:Bounds height="380.0" width="900.0" x="250.0" y="40.0"/>
             </bpmndi:BPMNShape>
             <bpmndi:BPMNShape bpmnElement="StartEvent_Read" id="BPMNShape_StartEvent_Read">
                 <dc:Bounds height="32.0" width="32.0" x="290.0" y="134.0"/>
@@ -951,7 +1103,7 @@
                 <di:waypoint x="1250.0" xsi:type="dc:Point" y="330.0"/>
             </bpmndi:BPMNEdge>
             <bpmndi:BPMNShape bpmnElement="Participant_Process_Write" id="BPMNShape_Participant_Process_Write">
-                <dc:Bounds height="220.0" width="900.0" x="250.0" y="460.0"/>
+                <dc:Bounds height="380.0" width="900.0" x="250.0" y="460.0"/>
             </bpmndi:BPMNShape>
             <bpmndi:BPMNShape bpmnElement="StartEvent_Write" id="BPMNShape_StartEvent_Write">
                 <dc:Bounds height="32.0" width="32.0" x="290.0" y="554.0"/>
@@ -1013,6 +1165,46 @@
                 <di:waypoint x="790.0" xsi:type="dc:Point" y="540.0"/>
                 <di:waypoint x="790.0" xsi:type="dc:Point" y="370.0"/>
                 <di:waypoint x="1250.0" xsi:type="dc:Point" y="370.0"/>
+            </bpmndi:BPMNEdge>
+            <bpmndi:BPMNShape bpmnElement="SubProcess_RouteFailedRead" id="BPMNShape_SubProcess_RouteFailedRead">
+                <dc:Bounds height="120.0" width="360.0" x="290.0" y="280.0"/>
+            </bpmndi:BPMNShape>
+            <bpmndi:BPMNShape bpmnElement="StartEvent_RouteFailedRead" id="BPMNShape_StartEvent_RouteFailedRead">
+                <dc:Bounds height="32.0" width="32.0" x="320.0" y="324.0"/>
+            </bpmndi:BPMNShape>
+            <bpmndi:BPMNShape bpmnElement="CallActivity_RouteFailedRead" id="BPMNShape_CallActivity_RouteFailedRead">
+                <dc:Bounds height="60.0" width="100.0" x="420.0" y="310.0"/>
+            </bpmndi:BPMNShape>
+            <bpmndi:BPMNShape bpmnElement="EndEvent_RouteFailedRead" id="BPMNShape_EndEvent_RouteFailedRead">
+                <dc:Bounds height="32.0" width="32.0" x="580.0" y="324.0"/>
+            </bpmndi:BPMNShape>
+            <bpmndi:BPMNEdge bpmnElement="SequenceFlow_RouteFailedRead1" id="BPMNEdge_SequenceFlow_RouteFailedRead1" sourceElement="BPMNShape_StartEvent_RouteFailedRead" targetElement="BPMNShape_CallActivity_RouteFailedRead">
+                <di:waypoint x="352.0" xsi:type="dc:Point" y="340.0"/>
+                <di:waypoint x="420.0" xsi:type="dc:Point" y="340.0"/>
+            </bpmndi:BPMNEdge>
+            <bpmndi:BPMNEdge bpmnElement="SequenceFlow_RouteFailedRead2" id="BPMNEdge_SequenceFlow_RouteFailedRead2" sourceElement="BPMNShape_CallActivity_RouteFailedRead" targetElement="BPMNShape_EndEvent_RouteFailedRead">
+                <di:waypoint x="520.0" xsi:type="dc:Point" y="340.0"/>
+                <di:waypoint x="580.0" xsi:type="dc:Point" y="340.0"/>
+            </bpmndi:BPMNEdge>
+            <bpmndi:BPMNShape bpmnElement="SubProcess_RouteFailedWrite" id="BPMNShape_SubProcess_RouteFailedWrite">
+                <dc:Bounds height="120.0" width="360.0" x="290.0" y="700.0"/>
+            </bpmndi:BPMNShape>
+            <bpmndi:BPMNShape bpmnElement="StartEvent_RouteFailedWrite" id="BPMNShape_StartEvent_RouteFailedWrite">
+                <dc:Bounds height="32.0" width="32.0" x="320.0" y="744.0"/>
+            </bpmndi:BPMNShape>
+            <bpmndi:BPMNShape bpmnElement="CallActivity_RouteFailedWrite" id="BPMNShape_CallActivity_RouteFailedWrite">
+                <dc:Bounds height="60.0" width="100.0" x="420.0" y="730.0"/>
+            </bpmndi:BPMNShape>
+            <bpmndi:BPMNShape bpmnElement="EndEvent_RouteFailedWrite" id="BPMNShape_EndEvent_RouteFailedWrite">
+                <dc:Bounds height="32.0" width="32.0" x="580.0" y="744.0"/>
+            </bpmndi:BPMNShape>
+            <bpmndi:BPMNEdge bpmnElement="SequenceFlow_RouteFailedWrite1" id="BPMNEdge_SequenceFlow_RouteFailedWrite1" sourceElement="BPMNShape_StartEvent_RouteFailedWrite" targetElement="BPMNShape_CallActivity_RouteFailedWrite">
+                <di:waypoint x="352.0" xsi:type="dc:Point" y="760.0"/>
+                <di:waypoint x="420.0" xsi:type="dc:Point" y="760.0"/>
+            </bpmndi:BPMNEdge>
+            <bpmndi:BPMNEdge bpmnElement="SequenceFlow_RouteFailedWrite2" id="BPMNEdge_SequenceFlow_RouteFailedWrite2" sourceElement="BPMNShape_CallActivity_RouteFailedWrite" targetElement="BPMNShape_EndEvent_RouteFailedWrite">
+                <di:waypoint x="520.0" xsi:type="dc:Point" y="760.0"/>
+                <di:waypoint x="580.0" xsi:type="dc:Point" y="760.0"/>
             </bpmndi:BPMNEdge>
         </bpmndi:BPMNPlane>
     </bpmndi:BPMNDiagram>

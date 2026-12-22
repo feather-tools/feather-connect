@@ -9,7 +9,8 @@
  * SAP S/4HANA (fcon.route = "pass") with the caller's query, less any option SAP reads itself
  * (sap-...), and CPI's sap-client; any other is answered 403. The caller's X-Correlation-Id
  * becomes the message's application id, so the call can be found in the message monitor.
- * markSap marks SAP's answers, refusals included; the iFlow's own answers are marked "cpi".
+ * markSap marks SAP's answers, refusals included; the iFlow's own answers are marked "cpi", and
+ * routeFailed answers a call SAP S/4HANA could not take (502, 504 for a timeout).
  */
 import com.sap.gateway.ip.core.customdev.util.Message
 import groovy.json.JsonOutput
@@ -38,6 +39,30 @@ Message checkCall(Message message) {
     message.setProperty("fcon.path", path)
     message.setProperty("fcon.query", withClient(message.getHeader("CamelHttpQuery", String), message.getProperty("fcon.sapClient") as String))
     return message
+}
+
+// Each entry point's exception subprocess: SAP S/4HANA could not be reached (the Cloud Connector,
+// the network) or did not answer in time. Answered 502, or 504 for a timeout, as the iFlow's own
+// answer, with no internal detail.
+Message routeFailed(Message message) {
+    Throwable error = message.getProperty("CamelExceptionCaught") as Throwable
+    int status = timedOut(error) ? 504 : 502
+    String body = status == 504 ? "SAP S/4HANA did not answer in time" : "SAP S/4HANA could not be reached"
+    message.setHeader("CamelHttpResponseCode", status)
+    message.setHeader("Content-Type", "text/plain")
+    message.setHeader("X-Fcon-Source", "cpi")
+    message.setBody(body)
+    return message
+}
+
+// Whether the failure, or one of its causes, is a timeout.
+boolean timedOut(Throwable error) {
+    for (Throwable each = error; each != null; each = each.cause == each ? null : each.cause) {
+        if (each instanceof java.net.SocketTimeoutException || each.class.simpleName.contains("Timeout")) {
+            return true
+        }
+    }
+    return false
 }
 
 Message markSap(Message message) {

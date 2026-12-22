@@ -126,6 +126,32 @@ def test_the_iflows_allow_list_check_takes_a_whole_path_alone(archive: zipfile.Z
 def test_the_iflow_drops_every_query_option_sap_reads_itself_before_adding_its_client(archive: zipfile.ZipFile):
     script = _script(archive)
 
-    assert "kept = (query ?: \"\").split(\"&\").findAll { it && !isSapOption(it) }" in script
-    assert "URLDecoder.decode(name, \"UTF-8\")" in script
-    assert ".toLowerCase(Locale.ROOT).startsWith(\"sap-\")" in script
+    assert 'kept = (query ?: "").split("&").findAll { it && !isSapOption(it) }' in script
+    assert 'URLDecoder.decode(name, "UTF-8")' in script
+    assert '.toLowerCase(Locale.ROOT).startsWith("sap-")' in script
+
+
+@pytest.mark.parametrize("process", ["Process_Read", "Process_Write"])
+def test_each_entry_point_answers_a_failed_route_through_route_failed(archive: zipfile.ZipFile, process: str):
+    flow = ET.fromstring(archive.read(IFLOW))  # noqa: S314  # the package's own file
+    steps = flow.find(f"{BPMN}process[@id='{process}']")
+    assert steps is not None
+    [handler] = [each for each in steps.findall(f"{BPMN}subProcess") if each.get("triggeredByEvent") == "true"]
+    [start] = handler.iter(f"{BPMN}startEvent")
+    [script] = handler.iter(f"{BPMN}callActivity")
+    [end] = handler.iter(f"{BPMN}endEvent")
+    flows = {(each.get("sourceRef"), each.get("targetRef")) for each in handler.iter(f"{BPMN}sequenceFlow")}
+
+    assert start.find(f"{BPMN}errorEventDefinition") is not None
+    assert (_properties(script)["script"], _properties(script)["scriptFunction"]) == (
+        "allow_list.groovy",
+        "routeFailed",
+    )
+    assert flows == {(start.get("id"), script.get("id")), (script.get("id"), end.get("id"))}
+
+
+def test_a_failed_route_is_answered_502_or_504_for_a_timeout_marked_as_cpis(archive: zipfile.ZipFile):
+    script = _script(archive)
+
+    assert "Message routeFailed(Message message)" in script
+    assert "timedOut(error) ? 504 : 502" in script
