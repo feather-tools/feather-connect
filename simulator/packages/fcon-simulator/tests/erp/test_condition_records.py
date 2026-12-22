@@ -13,7 +13,7 @@ from erp_calls import READ, SERVICES, one, sign_in
 from fastapi.testclient import TestClient
 from shop_system import Clock
 
-from fcon_simulator.kit import SystemState
+from fcon_simulator.kit import Setting, SystemState
 
 RECORDS = READ + SERVICES + "API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgConditionRecord"
 DAY = 24 * 3600.0
@@ -115,3 +115,16 @@ def test_a_customers_price_has_its_customer_on_its_validity(client: TestClient, 
     answer = client.get(one(RECORDS, "0000001009"), params={"$expand": "to_SlsPrcgCndnRecdValidity"}, headers=signed_in)
 
     assert answer.json()["d"]["to_SlsPrcgCndnRecdValidity"]["results"][0]["Customer"] == "4711"
+
+
+def test_a_validity_lacks_the_field_the_prices_have_lost(
+    client: TestClient, state: SystemState, signed_in: dict[str, str]
+):
+    state.set_scenario("field-removed", Setting(on=True))
+
+    answer = client.get(RECORDS, params={"$expand": "to_SlsPrcgCndnRecdValidity"}, headers=signed_in)
+
+    assert answer.status_code == 200
+    assert (
+        "ConditionValidityEndDate" not in answer.json()["d"]["results"][0]["to_SlsPrcgCndnRecdValidity"]["results"][0]
+    )

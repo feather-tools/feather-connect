@@ -296,7 +296,9 @@ def _started(
         if not cleaned and not clean_up_seal_orphans(store, context, partition_id):  # a failed event seal's
             raise
         read = start_read(store, context, dataset, slices, read_id=task.id)
-    read.home = cast(Values, partition.values)  # a block closing a time with no version open keeps it there
+    read.home = cast(
+        Values, partition.values
+    )  # a block with no record, but a closed time or a position, keeps it there
     return read
 
 

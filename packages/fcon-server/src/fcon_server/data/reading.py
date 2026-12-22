@@ -170,8 +170,8 @@ class Read:
         self.cursor: object = None
         self.results: list[sealing.SliceResult] = []
         self.started_at = store.clock.now()  # the read's start, before its first record; kept by its seals
-        # A read task's own slice: a block closing a time when no version is open opens one there, so
-        # a seal elsewhere finds the time; and the latest time its blocks closed through, for its own seals.
+        # A read task's own slice: a block closing a time, or bringing a position, when no version is open
+        # opens one there, so a seal elsewhere finds it; and the latest time its blocks closed through, for its own seals.
         self.home: Values | None = None
         self.closed_through: datetime | None = None
         self._store = store
@@ -228,7 +228,8 @@ class Read:
             versions = {version.partition_id: version for version in open_versions(tx, self.read_id)}
             slices = {partition_id: _SliceOfBlock(version) for partition_id, version in versions.items()}
             partition_ids = [self._version_for(tx, row.values, slices).version.partition_id for row in rows]
-            if closed_through is not None and not slices and self.home is not None:
+            brings_more = closed_through is not None or position is not None  # than records
+            if brings_more and not slices and self.home is not None:
                 self._version_for(tx, self.home, slices)
             states = self._look_up(tx, rows)
             every_slice = list(partition_ids)

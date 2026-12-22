@@ -132,9 +132,9 @@ class PriceSource(SapSource):
             **{part: row.get(part) for part in KEY_PARTS},
             START: start,
             "ConditionValidityEndDate": day_of(row.get("ConditionValidityEndDate"), "ConditionValidityEndDate"),
-            "ConditionRateValue": decimal_of(condition.get("ConditionRateValue"), "ConditionRateValue"),
+            "ConditionRateValue": _decimal(condition.get("ConditionRateValue"), "ConditionRateValue"),
             "ConditionCurrency": condition.get("ConditionCurrency"),
-            "ConditionQuantity": _quantity(condition.get("ConditionQuantity")),
+            "ConditionQuantity": _decimal(condition.get("ConditionQuantity"), "ConditionQuantity"),
             "ConditionQuantityUnit": condition.get("ConditionQuantityUnit"),
             "ConditionIsDeleted": condition.get("ConditionIsDeleted"),
             "ConditionRecord": row.get("ConditionRecord"),
@@ -188,19 +188,22 @@ class PriceSource(SapSource):
 def special_for(validity: Row) -> dict[str, str]:
     """What a price is special for: the validity's other filled key fields, by SAP's names, sorted; {} for a general one.
 
-    Filled is a text neither empty nor all zeros, SAP's empty number. A blocked price
+    Filled is a text neither empty nor all zeros, SAP's empty number; but the division `00` is a
+    division. SAP's names start with a capital: its navigations (`to_...`) and anything else do not. A blocked price
     (`ConditionReleaseStatus`) counts: it is not the general one (design decision 3d).
     """
     return {
         name: value.strip()
         for name, value in sorted(validity.items())
-        if name not in NOT_SPECIAL and not name.startswith(("to_", "BPFor")) and _filled(value)
+        if name[:1].isupper() and name not in NOT_SPECIAL and not name.startswith("BPFor") and _filled(value, name)
     }
 
 
-def _filled(value: object) -> TypeGuard[str]:
-    """Whether a validity's field is filled: a text neither empty nor all zeros."""
-    return isinstance(value, str) and value.strip().strip("0") != ""
+def _filled(value: object, name: str) -> TypeGuard[str]:
+    """Whether a validity's field is filled: a text neither empty nor, but for the division, all zeros."""
+    if not isinstance(value, str) or not value.strip():
+        return False
+    return name == "Division" or value.strip().strip("0") != ""
 
 
 def price_key(parts: list[object], special: dict[str, str]) -> str:
@@ -232,6 +235,6 @@ def _changed_or_made(every: EntitySet, pos: str, now: datetime) -> list[EntitySe
     return [replace(every, filters=(*every.filters, *changed)), replace(every, filters=(*every.filters, *made))]
 
 
-def _quantity(value: object) -> object:
-    """The quantity a price is for, a decimal; None when SAP gives none."""
-    return None if value is None else decimal_of(value, "ConditionQuantity")
+def _decimal(value: object, field: str) -> object:
+    """A price's amount, or the quantity it is for, as a decimal; None when SAP gives none."""
+    return None if value is None else decimal_of(value, field)

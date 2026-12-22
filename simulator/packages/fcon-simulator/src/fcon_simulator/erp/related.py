@@ -162,7 +162,7 @@ def price_related(price: Entry, base: str, expand: frozenset[str]) -> dict[str, 
 
 
 def condition_record_related(price: Entry, base: str, expand: frozenset[str]) -> dict[str, object]:
-    """A condition record's one validity, when `expand` names it: the price's product, sales area and days."""
+    """A condition record's one validity, when `expand` names it: the price's product, sales area and days it has."""
     if VALIDITIES not in expand:
         return {}
     record, ends = price.get("ConditionRecord", ""), str(price.get("ConditionValidityEndDate", ""))
@@ -170,16 +170,16 @@ def condition_record_related(price: Entry, base: str, expand: frozenset[str]) ->
     validity = {
         "__metadata": _metadata(base, PRICE_SERVICE, "A_SlsPrcgCndnRecdValidity", key_text),
         "ConditionRecord": record,
-        "ConditionValidityEndDate": odata_date(ends),
         **{
             name: price.get(name, "")
             for name in ("Material", "SalesOrganization", "DistributionChannel", "ConditionType", "Customer")
         },
-        "ConditionValidityStartDate": odata_date(str(price.get("ConditionValidityStartDate", ""))),
+        **{name: odata_date(str(price[name])) for name in VALIDITY_DAYS if name in price},
     }
     return {VALIDITIES: {"results": [validity]}}
 
 
+VALIDITY_DAYS = ("ConditionValidityStartDate", "ConditionValidityEndDate")
 PRODUCT_RELATED = Related(
     frozenset({"to_Description", "to_SalesDelivery", "to_ProductSalesTax", UNITS, BARCODES}), product_related
 )

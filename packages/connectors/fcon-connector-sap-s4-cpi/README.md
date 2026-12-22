@@ -68,7 +68,8 @@ starts again where it started, not past prices it never read. A sales area is ke
 since SAP's OData can't filter a condition record by its validities' fields.
 
 When the condition type, the language or the sales area a stream reads is changed, its next read
-reads everything again, since what changed since the last one would miss the rest.
+reads everything again, since what changed since the last one would miss the rest. The prices
+read before the change stay in the dataset: only a full comparison would delete them.
 
 The property names (`NumberOfDaysSinceLastChange`, `CreationDate`, `ConditionRateValue`,
 `to_SlsPrcgCndnRecdValidity`) are those of SAP's standard API; confirm them against your

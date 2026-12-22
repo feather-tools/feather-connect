@@ -398,6 +398,28 @@ def test_empty_all_zero_descriptive_and_non_text_fields_make_no_price_special(co
     assert (record["PriceKey"], record["SpecialFor"]) == (KEY, {})
 
 
+def test_the_division_00_is_a_division_and_makes_a_price_special(context: MakeContext):
+    ctx = context(lambda _: odata([record_1002(validity_2030(), validity_2030(Division="00"))]), name="prices")
+
+    assert [record["PriceKey"] for record in _records(ctx)] == [KEY, f"{KEY}|Division=00"]
+
+
+def test_a_field_not_spelled_as_saps_makes_no_price_special(context: MakeContext):
+    ctx = context(lambda _: odata([record_1002(validity_2030(added_field="new"))]), name="prices")
+
+    [record] = _records(ctx)
+
+    assert record["PriceKey"] == KEY
+
+
+def test_a_price_without_an_amount_is_read_without_one(context: MakeContext):
+    ctx = context(lambda _: odata([record_1002() | {"ConditionRateValue": None}]), name="prices")
+
+    [record] = _records(ctx)
+
+    assert record["ConditionRateValue"] is None
+
+
 def test_a_price_with_no_material_has_an_empty_first_part(context: MakeContext):
     ctx = context(lambda _: odata([record_1002(validity_2030(Material=None))]), name="prices")
 

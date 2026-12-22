@@ -457,6 +457,17 @@ def test_a_seal_partway_through_a_read_moves_the_slices_position_that_far(store:
     assert slice_positions(store, tenant, dataset) == ["10:00"]
 
 
+def test_a_read_of_one_slice_that_found_nothing_moves_the_slices_position(store: Store, tenant: Context):
+    dataset = orders()
+    read = start_read(store, tenant, dataset)
+    read.home = SHOP_12_ON_18_OCT  # a read task's slice
+
+    read.add_block([], position="10:00")
+    read.seal()
+
+    assert slice_positions(store, tenant, dataset) == ["10:00"]
+
+
 def test_a_read_that_brings_no_position_leaves_the_slices_as_it_was(store: Store, tenant: Context):
     dataset = orders()
     read = start_read(store, tenant, dataset)

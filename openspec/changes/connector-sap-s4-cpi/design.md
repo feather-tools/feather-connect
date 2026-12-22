@@ -159,6 +159,18 @@ gets; `SpecialFor` empty is the general price.
 Not handled: a redirect from SAP to another path of the same CPI tenant is followed by the hub's
 web client; it takes SAP itself to send it, and it reaches only what the client's roles allow.
 
+### 3f. Corrections from the adversarial review, round 2
+
+- The division `00` is a division, not an empty field: a price for it has a key of its own (3d).
+  Only names spelled as SAP's, with a capital first, make a price special.
+- A price SAP gives no amount is read without one, as one without a quantity is.
+- A poll that finds nothing keeps the position it brought: the hub now opens the read's own slice
+  for a position as it does for a closed time, so an empty price poll does not ask an ever longer
+  span of days.
+- After an operator changes the condition type, or a flow a slice's sales area, the prices read
+  before stay in the dataset: only a full comparison deletes what is no longer read, and a polled
+  dataset has none until #164.
+
 ### 4. Every call is checked against the package's own allow-list before it is sent
 
 The allow-list file (`allow_list.toml`, in the package) names each entry point's calls as a method
@@ -257,8 +269,8 @@ kit: a change to the kit and its control page for every system, for one module's
   carries only a key, and the record is read from SAP. A key is quoted in `$filter` with quotes
   doubled, and a key of the wrong shape is refused (inner tests).
 - **SAP's answers** are outside input: JSON parsed strictly, a page larger than the asked `$top`
-  refused, an error message cut to 300 characters before it reaches a log or a reason; no
-  record value is logged.
+  refused. Of a refusal, only SAP's own error message, cut to 300 characters, reaches a log or a
+  reason (decision 5): it may name a key SAP was asked for, and no other record value is logged.
 - **The client secret** stays in the worker (ADR 0044): the package's code is never given it, and
   no log, reason or self-check line holds a token or a secret.
 
