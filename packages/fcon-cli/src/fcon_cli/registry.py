@@ -108,10 +108,12 @@ def add(settings: DatabaseSettings, new: NewIndex, key: EncryptionKey | None, ou
 
 
 def remove(settings: DatabaseSettings, url: str, out: TextIO) -> None:
-    """Takes the index `url` off the list and says so on `out`; raises ProblemError when it is not listed."""
+    """Takes the index `url` off the list and says so on `out`; raises ProblemError for an address not allowed or not listed."""
     store = open_store(settings)
     try:
         remove_index(store, _caller(), url)
+    except IndexAddressNotAllowedError as err:
+        raise ProblemError(problems.index_address_not_allowed(str(err))) from None
     except NoSuchIndexError as err:
         raise ProblemError(problems.no_such_index(err.url)) from None
     print(f"removed the package index {url}.", file=out)

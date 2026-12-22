@@ -182,9 +182,13 @@ def add_index(store: Store, caller: Caller, new: NewIndex, key: EncryptionKey | 
 
 
 def remove_index(store: Store, caller: Caller, url: str) -> None:
-    """Takes the index `url` off the list, for an administrator; raises `NoSuchIndexError` when it is not listed."""
+    """Takes the index `url` off the list, for an administrator.
+
+    Raises `IndexAddressNotAllowedError` for an address no index can have, so one holding a
+    password is never echoed, and `NoSuchIndexError` when it is not listed.
+    """
     require(store, caller, Action.MANAGE_REGISTRY)
-    kept = url if url.endswith("/") else url + "/"
+    kept = index_address(url)
     with store.transaction(caller.context) as tx:
         found = tx.fetch_one(_Index, _BY_ADDRESS, {"url": kept})
         if found is None:

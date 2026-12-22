@@ -175,6 +175,14 @@ def test_removing_an_index_no_one_listed_is_refused(store: Store, tenant: Contex
 
 
 @pytest.mark.database
+def test_removing_an_address_with_a_password_in_it_is_refused_never_showing_it(store: Store, tenant: Context):
+    with pytest.raises(IndexAddressNotAllowedError) as refused:
+        remove_index(store, administrator(tenant), "https://ci:hunter2@packages.example.com/simple/")
+
+    assert "hunter2" not in str(refused.value)
+
+
+@pytest.mark.database
 def test_with_no_index_listed_pypi_is_asked(store: Store, tenant: Context):
     with store.transaction(tenant) as tx:
         assert indexes_to_ask(tx, None) == [PYPI]

@@ -195,6 +195,17 @@ def test_remove_takes_the_index_off_the_list(
     assert (code, out, fake.calls) == (0, f"removed the package index {INDEX}.\n", [("remove", INDEX)])
 
 
+def test_removing_an_address_no_index_can_have_says_why_never_echoing_it(
+    fake: FakeRegistry, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    fake.refusal = IndexAddressNotAllowedError("holds a username or password: give them as the index's own")
+
+    code, _, err = run(monkeypatch, capsys, "indexes", "remove", "https://ci:hunter2@packages.example.com/simple/")
+
+    assert (code, "hunter2" in err) == (2, False)
+    assert err.startswith("error: the package index's address holds a username or password")
+
+
 def test_removing_an_index_not_listed_is_refused(
     fake: FakeRegistry, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ):
