@@ -22,6 +22,8 @@ BARCODE_CATEGORY = "HE"  # the ERP's category of an EAN-13 barcode
 UNITS = "to_ProductUnitsOfMeasure"
 BARCODES = f"{UNITS}/to_InternationalArticleNumber"  # a unit of measure's barcodes, named under it
 VALIDITIES = "to_SlsPrcgCndnRecdValidity"  # a condition record's validities
+# What every condition record says alike: its amount is per one piece, and it is not deleted.
+CONDITION_RECORD_FIXED = {"ConditionQuantity": "1", "ConditionQuantityUnit": "PC", "ConditionIsDeleted": False}
 
 type Builder = Callable[[Entry, str, frozenset[str]], dict[str, object]]
 
@@ -143,13 +145,20 @@ def product_related(product: Entry, base: str, expand: frozenset[str]) -> dict[s
 
 
 def price_related(price: Entry, base: str, expand: frozenset[str]) -> dict[str, object]:
-    """A price's condition record, its rate and currency, when `expand` names it: one record, not a list."""
+    """A price's condition record, its rate, currency and quantity, when `expand` names it: one record, not a list."""
     if "to_SlsPrcgConditionRecord" not in expand:
         return {}
     record = price.get("ConditionRecord", "")
     fields = {name: price.get(name, "") for name in ("ConditionType", "ConditionRateValue", "ConditionCurrency")}
     metadata = _metadata(base, PRICE_SERVICE, "A_SlsPrcgConditionRecord", _quoted(record))
-    return {"to_SlsPrcgConditionRecord": {"__metadata": metadata, "ConditionRecord": record, **fields}}
+    return {
+        "to_SlsPrcgConditionRecord": {
+            "__metadata": metadata,
+            "ConditionRecord": record,
+            **fields,
+            **CONDITION_RECORD_FIXED,
+        }
+    }
 
 
 def condition_record_related(price: Entry, base: str, expand: frozenset[str]) -> dict[str, object]:

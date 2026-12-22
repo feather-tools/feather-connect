@@ -21,7 +21,13 @@ from fcon_simulator.erp.dates import odata_date, odata_time
 from fcon_simulator.erp.documents import MATERIAL_DOCUMENT_ITEMS, MATERIAL_DOCUMENTS, SALES_ORDER_ITEMS, SALES_ORDERS
 from fcon_simulator.erp.filters import Comparison, FilterError, ValueKind, parse_filter, parse_order
 from fcon_simulator.erp.kinds import PRICES, PRODUCTS
-from fcon_simulator.erp.related import CONDITION_RECORD_RELATED, PRICE_RELATED, PRODUCT_RELATED, Related
+from fcon_simulator.erp.related import (
+    CONDITION_RECORD_FIXED,
+    CONDITION_RECORD_RELATED,
+    PRICE_RELATED,
+    PRODUCT_RELATED,
+    Related,
+)
 from fcon_simulator.kit import Entry, EntryKind, NotFound, SystemState
 
 SERVICES = "sap/opu/odata/sap/"  # where the ERP's OData V2 services are, under each iFlow
@@ -337,7 +343,8 @@ def entity(
     }
     if entity_set.change_time:
         values[CHANGE_TIME] = odata_time(changed_at)
-    else:
+    else:  # a condition record
+        values.update(CONDITION_RECORD_FIXED)
         values[CREATION_DATE] = odata_date(held.created_at.astimezone(UTC).date().isoformat())
     if entity_set.items is not None and items is not None:
         values[entity_set.items.navigation] = {

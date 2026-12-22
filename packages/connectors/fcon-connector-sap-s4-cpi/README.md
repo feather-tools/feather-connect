@@ -33,8 +33,10 @@ Records keep SAP's field names, so SAP's documentation says what each field is:
   `TaxClassification`).
 - **A price**: `PriceKey`, `Material`, `SalesOrganization`, `DistributionChannel`,
   `ConditionType`, `ConditionValidityStartDate` and `ConditionValidityEndDate` (days),
-  `ConditionRateValue` (a decimal, from the condition record), `ConditionCurrency` and
-  `ConditionRecord`: one price per validity of a condition record. Its key is
+  `ConditionRateValue` (a decimal), `ConditionCurrency`, `ConditionQuantity` (a decimal, or
+  empty) and `ConditionQuantityUnit`, the quantity the amount is for (349.00 per 100 PC),
+  `ConditionIsDeleted` (SAP's deletion flag, as SAP gives it) and `ConditionRecord`: one price per
+  validity of a condition record, the amount, quantity and flag from the condition record. Its key is
   `<Material>|<SalesOrganization>|<DistributionChannel>|<ConditionType>|<start day>`, such as
   `FG-1001|1000|10|PPR0|2030-01-01`: the business key, since SAP gives a price a new condition
   record number when it is made again. Every price is read, however far in the past or future.

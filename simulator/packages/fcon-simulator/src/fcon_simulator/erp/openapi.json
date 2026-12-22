@@ -2405,6 +2405,18 @@
               },
               "ConditionCurrency": {
                 "type": "string"
+              },
+              "ConditionQuantity": {
+                "type": "string",
+                "description": "The quantity the amount is for, as a decimal: always 1"
+              },
+              "ConditionQuantityUnit": {
+                "type": "string",
+                "description": "Its unit: always PC"
+              },
+              "ConditionIsDeleted": {
+                "type": "boolean",
+                "description": "SAP's deletion flag: always false"
               }
             }
           }
@@ -2835,6 +2847,18 @@
           },
           "ConditionCurrency": {
             "type": "string"
+          },
+          "ConditionQuantity": {
+            "type": "string",
+            "description": "The quantity the amount is for, as a decimal: always 1"
+          },
+          "ConditionQuantityUnit": {
+            "type": "string",
+            "description": "Its unit: always PC"
+          },
+          "ConditionIsDeleted": {
+            "type": "boolean",
+            "description": "SAP's deletion flag: always false"
           },
           "CreationDate": {
             "type": "string",

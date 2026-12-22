@@ -165,6 +165,9 @@ def test_a_price_comes_with_its_condition_record(client: TestClient, signed_in: 
         "ConditionType": "PPR0",
         "ConditionRateValue": "339.00",
         "ConditionCurrency": "INR",
+        "ConditionQuantity": "1",
+        "ConditionQuantityUnit": "PC",
+        "ConditionIsDeleted": False,
     }
     assert (price["SalesOrganization"], price["ConditionRateValue"]) == ("2000", "339.00")  # the flat fields stay
 

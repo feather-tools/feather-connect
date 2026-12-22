@@ -33,7 +33,7 @@ def records(client: TestClient, signed_in: dict[str, str], where: str) -> list[s
     return [str(record["ConditionRecord"]) for record in results]
 
 
-def test_a_condition_record_has_its_rate_currency_and_creation_day(client: TestClient, signed_in: dict[str, str]):
+def test_a_condition_record_has_its_rate_quantity_and_creation_day(client: TestClient, signed_in: dict[str, str]):
     answer = client.get(one(RECORDS, "0000001001"), headers=signed_in)
 
     record = answer.json()["d"]
@@ -43,6 +43,9 @@ def test_a_condition_record_has_its_rate_currency_and_creation_day(client: TestC
         "ConditionType": "PPR0",
         "ConditionRateValue": "349.00",
         "ConditionCurrency": "INR",
+        "ConditionQuantity": "1",
+        "ConditionQuantityUnit": "PC",
+        "ConditionIsDeleted": False,
         "CreationDate": "/Date(1801353600000)/",  # 2027-01-31, the day the starting set was put in place
     }
 

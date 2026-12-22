@@ -53,6 +53,9 @@ def record_1002(*validities: dict[str, object], number: str = "0000001002") -> d
         "ConditionType": "PPR0",
         "ConditionRateValue": "369.00",
         "ConditionCurrency": "INR",
+        "ConditionQuantity": "100",
+        "ConditionQuantityUnit": "PC",
+        "ConditionIsDeleted": False,
         "CreationDate": "/Date(1766188800000)/",
         "to_SlsPrcgCndnRecdValidity": {"results": list(validities) or [validity_2030()]},
     }
@@ -89,9 +92,21 @@ def test_a_price_is_read_with_its_key_amount_currency_and_days(context: MakeCont
             "ConditionValidityEndDate": date(9999, 12, 31),
             "ConditionRateValue": Decimal("369.00"),
             "ConditionCurrency": "INR",
+            "ConditionQuantity": Decimal(100),
+            "ConditionQuantityUnit": "PC",
+            "ConditionIsDeleted": False,
             "ConditionRecord": "0000001002",
         },
     )
+
+
+def test_a_condition_record_without_a_quantity_gives_a_price_without_one(context: MakeContext):
+    record = record_1002() | {"ConditionQuantity": None}
+    ctx = context(lambda _: odata([record]), name="prices")
+
+    [block] = _read(ctx)
+
+    assert block.records[0]["ConditionQuantity"] is None
 
 
 def test_each_validity_of_a_condition_record_is_a_price(context: MakeContext):
@@ -216,12 +231,19 @@ def test_a_price_is_fetched_by_its_five_part_key(context: MakeContext):
 
 
 def test_a_fetched_prices_amount_comes_from_its_condition_record(context: MakeContext):
-    fetched = validity_2030(to_SlsPrcgConditionRecord={"ConditionRateValue": "369.00", "ConditionCurrency": "INR"})
-    ctx = context(lambda _: odata([fetched]), name="prices")
+    condition = {"ConditionRateValue": "369.00", "ConditionCurrency": "INR", "ConditionQuantity": "100",
+                 "ConditionQuantityUnit": "PC", "ConditionIsDeleted": True}  # fmt: skip
+    ctx = context(lambda _: odata([validity_2030(to_SlsPrcgConditionRecord=condition)]), name="prices")
 
     [block] = list(_prices().fetch(cast(Context, ctx), [KEY]))
 
-    assert (block.records[0]["ConditionRateValue"], block.records[0]["ConditionCurrency"]) == (Decimal("369.00"), "INR")
+    found = block.records[0]
+    assert (found["ConditionRateValue"], found["ConditionCurrency"]) == (Decimal("369.00"), "INR")
+    assert (found["ConditionQuantity"], found["ConditionQuantityUnit"], found["ConditionIsDeleted"]) == (
+        Decimal(100),
+        "PC",
+        True,
+    )
     assert ctx.http.calls[0].query["$expand"] == "to_SlsPrcgConditionRecord"
 
 

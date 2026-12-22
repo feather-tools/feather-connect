@@ -3,7 +3,7 @@
 Read from `API_SLSPRICINGCONDITIONRECORD_SRV`'s condition records (`A_SlsPrcgConditionRecord`) of
 the condition type the connection sets (PPR0 unless set), each with its validities expanded: one
 price per validity, its amount and currency from the condition record, kept in SAP's names (design
-decision 2). SAP keeps no change time on a price, so a read from a position asks, in two queries,
+decision 2), with the quantity it is for and SAP's deletion flag (design decision 3c). SAP keeps no change time on a price, so a read from a position asks, in two queries,
 the condition records SAP's day count (`NumberOfDaysSinceLastChange`) says changed since the day
 of the position less the look-back, and those created since the day before it; both page by the
 condition record, and each block is at the time the read began (design decision 3b). A first read
@@ -89,7 +89,10 @@ class PriceSource(SapSource):
         ]
 
     def record(self, ctx: Context, row: Row) -> Record:
-        """SAP's validity as a price record, its amount and currency from its condition record when SAP gave it."""
+        """SAP's validity as a price record, its amount, quantity and deletion flag from its condition record when SAP gave it.
+
+        The amount is per the quantity (349.00 per 100 PC); the flag is kept as SAP gives it (design decision 3c).
+        """
         start = day_of(row.get(START), START)
         given = row.get(CONDITION_RECORD)
         condition: Row = {**row, **cast(Row, given)} if isinstance(given, dict) else row
@@ -100,6 +103,9 @@ class PriceSource(SapSource):
             "ConditionValidityEndDate": day_of(row.get("ConditionValidityEndDate"), "ConditionValidityEndDate"),
             "ConditionRateValue": decimal_of(condition.get("ConditionRateValue"), "ConditionRateValue"),
             "ConditionCurrency": condition.get("ConditionCurrency"),
+            "ConditionQuantity": _quantity(condition.get("ConditionQuantity")),
+            "ConditionQuantityUnit": condition.get("ConditionQuantityUnit"),
+            "ConditionIsDeleted": condition.get("ConditionIsDeleted"),
             "ConditionRecord": row.get("ConditionRecord"),
         }
 
@@ -149,3 +155,8 @@ def _changed_or_made(every: EntitySet, pos: str, now: datetime) -> list[EntitySe
     changed = (f"{DAYS_SINCE_CHANGE} ge 0", f"{DAYS_SINCE_CHANGE} le {days}")
     made = (f"CreationDate ge datetime'{(since - TIME_ZONE_DAY).isoformat()}T00:00:00'",)
     return [replace(every, filters=(*every.filters, *changed)), replace(every, filters=(*every.filters, *made))]
+
+
+def _quantity(value: object) -> object:
+    """The quantity a price is for, a decimal; None when SAP gives none."""
+    return None if value is None else decimal_of(value, "ConditionQuantity")
