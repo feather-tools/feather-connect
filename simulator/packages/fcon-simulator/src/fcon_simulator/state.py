@@ -17,7 +17,7 @@ import json
 import logging
 import random
 import threading
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
@@ -200,6 +200,7 @@ class SystemState:
         self._events: deque[Event] = deque(maxlen=MAX_EVENTS)
         self._background = Background(system.name)
         self._kept_values: dict[str, dict[str, object]] = {}
+        self._switched_on: Counter[str] = Counter()  # times each scenario was switched on, kept in memory alone
         if store is not None and store.holds(system.name):
             self._take_up(store.load(system.name))
         else:
@@ -325,16 +326,49 @@ class SystemState:
             return self._settings[self.scenario(name).name]
 
     def set_scenario(self, name: str, setting: Setting) -> None:
-        """Switch the scenario called `name` on or off, for a share of calls."""
+        """Switch the scenario called `name` on or off, for a share of calls; on counts as switched on, each time."""
         with self.lock:
             scenario = self.scenario(name).name
-            self._settings[scenario] = setting
-            if self.store is not None:
-                self.store.put_setting(self.system.name, scenario, setting)
+            if setting.on:
+                self._switched_on[scenario] += 1
+            self._put_setting(scenario, setting)
+
+    def set_scenarios(self, settings: Mapping[str, Setting]) -> None:
+        """Set several scenarios at once (the page's Save, a share for all), in one step of the state file.
+
+        Only a scenario that was off and is now on counts as switched on: saving the settings again
+        switches nothing on.
+        """
+        with self.lock, self.changes():
+            for name, setting in settings.items():
+                scenario = self.scenario(name).name
+                if setting.on and not self._settings[scenario].on:
+                    self._switched_on[scenario] += 1
+                self._put_setting(scenario, setting)
+
+    def times_switched_on(self, name: str) -> int:
+        """How many times the scenario called `name` was switched on since the state was made (a reset keeps it).
+
+        A plug-in that acts when a scenario is switched on (POS 1's access tokens expired) compares
+        it with the count it saw last. It only grows, so a reset cannot make a new count look seen.
+        """
+        with self.lock:
+            return self._switched_on[self.scenario(name).name]
+
+    def _put_setting(self, scenario: str, setting: Setting) -> None:
+        """Keep `setting` as the scenario's, in memory and in the state file (the lock is held)."""
+        self._settings[scenario] = setting
+        if self.store is not None:
+            self.store.put_setting(self.system.name, scenario, setting)
 
     def set_flaky(self, on: bool) -> None:
-        """Switch the system's flaky calls on or off: off, no failure scenario applies, each keeping its setting."""
+        """Switch the system's flaky calls on or off: off, no failure scenario applies, each keeping its setting.
+
+        Switched back on, each scenario that is on counts as switched on: it applies again.
+        """
         with self.lock:
+            if on and not self.flaky:
+                self._switched_on.update(scenario for scenario, setting in self._settings.items() if setting.on)
             self.flaky = on
             if self.store is not None:
                 self.store.put_flaky(self.system.name, on)
