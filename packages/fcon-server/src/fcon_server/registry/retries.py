@@ -100,6 +100,7 @@ def task_version(tx: Transaction, task_id: UUID) -> TaskVersion | None:
 
 # The first entry, by name, the task needs that has no definition at the version it would move to:
 # its flow, its delivery's route and its slice's dataset (a deliver or a seal task; #160 review).
+# Only the task's own package's entries: the version it moves to is that package's.
 _MISSING_AT = """
     WITH needed AS (
         SELECT task.flow_id AS entry_id FROM fcon.task AS task
@@ -115,7 +116,7 @@ _MISSING_AT = """
     )
     SELECT entry.name FROM needed
     JOIN fcon.catalog_entry AS entry ON entry.tenant_id = %(tenant_id)s AND entry.id = needed.entry_id
-    WHERE NOT EXISTS (
+    WHERE entry.package = %(package)s AND NOT EXISTS (
         SELECT 1 FROM fcon.catalog_definition AS definition
         JOIN fcon.package_version AS version
             ON version.tenant_id = definition.tenant_id AND version.id = definition.package_version_id
@@ -135,8 +136,8 @@ class _Missing:
 
 
 def check_runs_on(tx: Transaction, task_id: UUID, task: TaskVersion, moved_to: str) -> None:
-    """Raises `NotInstalledError` when `moved_to` lacks the flow, route or dataset the task `task_id` needs."""
-    missing = tx.fetch_one(_Missing, _MISSING_AT, {"id": task_id, "version": moved_to})
+    """Raises `NotInstalledError` when `moved_to` lacks the flow, route or dataset of its package the task `task_id` needs."""
+    missing = tx.fetch_one(_Missing, _MISSING_AT, {"id": task_id, "package": task.package, "version": moved_to})
     if missing is not None:
         named = f"{task.package} {task.version}"
         raise NotInstalledError(

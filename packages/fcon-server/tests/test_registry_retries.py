@@ -143,6 +143,20 @@ def test_a_retry_is_not_moved_to_a_switched_on_version_without_its_route(store: 
     assert task_of(store, tenant, failed.id).state == "failed"
 
 
+def test_a_retry_whose_route_another_package_declares_is_still_moved(store: Store, tenant: Context):
+    """Only the task's own package is checked at the version on: another package's route keeps its own versions."""
+    installed(store, tenant, "1.2")
+    switched_on(store, tenant, "1.2")
+    failed = a_failed_delivery(store, tenant, "1.2")  # its route belongs to a package of its own
+    installed(store, tenant, "1.3")
+    switched_on(store, tenant, "1.3")
+    uninstall(store, operator(tenant), "shop-flows", "1.2")
+
+    retry(store, operator(tenant), STAGING, failed.id, failed.row_version, on_switched_on_version=True)
+
+    assert task_of(store, tenant, failed.id).package_version == "1.3"
+
+
 def test_a_retry_of_an_installed_version_keeps_it(store: Store, tenant: Context):
     installed(store, tenant, "1.2")
     switched_on(store, tenant, "1.2")
