@@ -13,8 +13,9 @@ simulated iFlow; what it offers may still change.
 
 Streams (the read side). The products are read by SAP's change time, `LastChangeDateTime`,
 starting ten minutes before the last read stopped, so a change committed late in SAP is still
-read; the first read lists them all by number, and goes on from the latest change time it saw. SAP keeps no change time on a price, so the prices are read by the condition record's day
-count instead (see [How prices are read](#how-prices-are-read)). Each stream can also be listed in
+read; the first read lists them all by number, and goes on from the latest change time it saw.
+SAP keeps no change time on a price, so the prices are read by the condition record's day count
+instead (see [How prices are read](#how-prices-are-read)). Each stream can also be listed in
 full, for a scheduled comparison that finds what SAP no longer holds, and read by key, for a
 price SAP pushes.
 
@@ -26,7 +27,8 @@ price SAP pushes.
 Records keep SAP's field names, so SAP's documentation says what each field is:
 
 - **A product**: `Product`, `ProductType`, `BaseUnit`, `ProductGroup`, `LastChangeDateTime` (a
-  time in UTC, empty for a product SAP has not changed since it was made), `ProductDescription` (its name in the connection's language, else empty),
+  time in UTC, empty for a product SAP has not changed since it was made), `ProductDescription`
+  (its name in the connection's language, else empty),
   `GlobalTradeItemNumber` (the barcode marked main, else the first, else empty), `SalesAreas` (a
   list of `SalesOrganization`, `DistributionChannel`, `ProductSalesStatus` and
   `IsMarkedForDeletion`) and `SalesTaxes` (a list of `Country`, `TaxCategory` and
@@ -36,13 +38,14 @@ Records keep SAP's field names, so SAP's documentation says what each field is:
   `ConditionRateValue` (a decimal), `ConditionCurrency`, `ConditionQuantity` (a decimal, or
   empty) and `ConditionQuantityUnit`, the quantity the amount is for (349.00 per 100 PC),
   `ConditionIsDeleted` (SAP's deletion flag, as SAP gives it) and `ConditionRecord`: one price per
-  validity of a condition record, the amount, quantity and flag from the condition record. Its key is
-  `<Material>|<SalesOrganization>|<DistributionChannel>|<ConditionType>|<start day>`, such as
+  validity of a condition record, the amount, quantity and flag from the condition record. Its
+  key is `<Material>|<SalesOrganization>|<DistributionChannel>|<ConditionType>|<start day>`, such as
   `FG-1001|1000|10|PPR0|2030-01-01`: the business key, since SAP gives a price a new condition
   record number when it is made again. Every price is read, however far in the past or future.
 
 Reads page by key, 200 rows a page, never by position, so a row SAP adds or changes between pages
-is neither skipped nor read twice.
+is neither skipped nor read twice. A read by change time that fills a page takes all the rows of
+its last millisecond by key before it goes on, since SAP keeps times finer than it shows.
 
 ### How prices are read
 
