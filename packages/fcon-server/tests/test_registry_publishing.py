@@ -12,6 +12,7 @@ import errno
 import hashlib
 import io
 import logging
+import os
 import zipfile
 from collections.abc import Callable, Iterator
 from dataclasses import replace
@@ -480,6 +481,25 @@ def test_a_cut_off_upload_can_simply_be_repeated(
             operator(tenant),
             Upload("shop-flows", "1.3", file.checksum, file.length, FailingBody(ConnectionResetError("gone"))),
         )
+    publish(registry, operator(tenant), upload_of(file))
+
+    assert versions(database_url, tenant) == [("1.3", file.checksum, "published")]
+
+
+@pytest.mark.database
+def test_a_cut_off_upload_repeated_counts_its_kept_bytes_once_against_the_quota(
+    registry: Registry, tenant: Context, tmp_path: Path, database_url: str
+):
+    """The first try kept a whole chunk: the repeat needs room for the file once, not that chunk and the file."""
+    file = a_package_file(tmp_path, flow_code=os.urandom(1_500_000))
+    set_limits(registry.store, administrator(tenant), LimitsChange(quota_bytes=file.length + 500_000))
+
+    def cut_off() -> Iterator[bytes]:
+        yield next(file.chunks(1_200_000))
+        raise ConnectionResetError("the client went away")
+
+    with pytest.raises(ConnectionResetError):
+        publish(registry, operator(tenant), Upload("shop-flows", "1.3", file.checksum, file.length, cut_off()))
     publish(registry, operator(tenant), upload_of(file))
 
     assert versions(database_url, tenant) == [("1.3", file.checksum, "published")]

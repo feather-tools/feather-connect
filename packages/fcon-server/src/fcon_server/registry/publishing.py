@@ -52,6 +52,7 @@ from fcon_server.registry.limits import (
     check_file_size,
     check_quota,
     check_rate,
+    kept_under,
     lock_and_measure,
     note_attempt,
     publishes_in_the_last_hour,
@@ -298,10 +299,13 @@ class _Attempt:
             )
 
     def _check_room(self) -> None:
-        """Refuses a file whose declared length would take the registry over its quota, before a byte is read."""
+        """Refuses a file whose declared length would take the registry over its quota, before a byte is read.
+
+        Bytes kept already under its checksum, by an upload cut off before, are counted once.
+        """
         with self._store.transaction(self._context) as tx:
             limits, stored = lock_and_measure(tx)
-            check_quota(stored + self._upload.length, limits)
+            check_quota(stored - kept_under(tx, self._upload.checksum) + self._upload.length, limits)
 
     def _check_quota(self) -> None:
         """Refuses a publish that took the registry over its quota, measured under the tenant's lock."""

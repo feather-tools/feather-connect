@@ -113,6 +113,14 @@ _STORED = """
            WHERE c.tenant_id = %(tenant_id)s AND f.tenant_id = %(tenant_id)s AND NOT f.is_complete)
     )::bigint AS stored
 """
+# What one file already counts in `_STORED`: its size when complete, else the chunks that arrived.
+_KEPT_UNDER = """
+    SELECT (CASE WHEN f.is_complete THEN f.size
+        ELSE (SELECT coalesce(sum(octet_length(c.data)), 0) FROM fcon.stored_file_chunk c
+              WHERE c.tenant_id = %(tenant_id)s AND c.sha256 = f.sha256) END)::bigint AS stored
+    FROM fcon.stored_file f
+    WHERE f.tenant_id = %(tenant_id)s AND f.sha256 = %(sha256)s
+"""
 _ATTEMPTS = """
     SELECT count(*) AS count FROM fcon.publish_attempt
     WHERE tenant_id = %(tenant_id)s AND created_by = %(actor)s AND created_at > %(since)s
@@ -145,6 +153,12 @@ def lock_and_measure(tx: Transaction) -> tuple[Limits, int]:
     limits = _limits_of(tx.fetch_one(_Row, _LIMITS + " FOR UPDATE"))
     measured = tx.fetch_one(_Stored, _STORED)
     return limits, 0 if measured is None else measured.stored
+
+
+def kept_under(tx: Transaction, sha256: str) -> int:
+    """The bytes the tenant's measure already counts for the file `sha256`: a repeated upload's own, 0 for none."""
+    found = tx.fetch_one(_Stored, _KEPT_UNDER, {"sha256": sha256})
+    return 0 if found is None else found.stored
 
 
 def note_attempt(tx: Transaction) -> None:
