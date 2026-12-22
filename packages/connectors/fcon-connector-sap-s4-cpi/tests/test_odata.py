@@ -186,7 +186,26 @@ def test_an_unmarked_odata_error_is_saps(context: MakeContext):
 
 
 def test_an_unmarked_refusal_without_an_odata_error_is_the_integration_layers(context: MakeContext):
+    ctx = context(lambda _: refusal(400, "Bad request", None))
+
+    with pytest.raises(Fail, match="SAP Integration Suite refused reading the products: 400 Bad request"):
+        ODataClient(ctx, READING).rows(PRODUCTS, {})
+
+
+def test_an_unmarked_403_is_the_integration_layers_role_check_naming_the_read_role(context: MakeContext):
     ctx = context(lambda _: refusal(403, "Forbidden", None))
 
-    with pytest.raises(Fail, match="SAP Integration Suite refused reading the products, because its allow-list"):
+    with pytest.raises(Fail) as refused:
         ODataClient(ctx, READING).rows(PRODUCTS, {})
+
+    assert refused.value.reason == (
+        "SAP Integration Suite refused reading the products: "
+        "the client may not call the iFlow's read entry point, give it the role fcon.read"
+    )
+
+
+def test_an_unmarked_403_on_the_write_entry_point_names_the_write_role(context: MakeContext):
+    ctx = context(lambda _: refusal(403, "Forbidden", None))
+
+    with pytest.raises(Fail, match="may not call the iFlow's write entry point, give it the role fcon.write"):
+        ODataClient(ctx, "reading the iFlow's write entry point", "write").get("_info")

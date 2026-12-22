@@ -106,7 +106,7 @@ class ODataClient:
     def _checked(self, answer: WebAnswer, what: str | None = None) -> WebAnswer:
         """The answer, when it is not a refusal; raises `Fail` saying who refused `what` (else the client's)."""
         if not 200 <= answer.status < 300:  # the success statuses
-            raise refused(answer, what or self.what)
+            raise refused(answer, what or self.what, self.entry_point)
         return answer
 
     def _data(self, answer: WebAnswer) -> object:

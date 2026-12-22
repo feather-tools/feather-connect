@@ -111,7 +111,9 @@ Every call carries `X-Correlation-Id`, one new id per read, which the iFlow keep
 message's application id: search for it in CPI's message monitor to find a failed read. A refused
 read says who refused it: "SAP Integration Suite refused reading the products, because its
 allow-list does not let the call through", or "SAP refused reading the products: " with SAP's own
-message.
+message. A client CPI does not let call the iFlow at all is told which role to give it: "SAP
+Integration Suite refused reading the products: the client may not call the iFlow's read entry
+point, give it the role fcon.read".
 
 ## The CPI setup
 
