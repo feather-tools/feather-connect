@@ -368,12 +368,17 @@ def test_a_flow_switched_off_after_its_facts_were_read_is_not_fired(
 
 
 class ScanCounted(list[Any]):
-    """A list that counts how many times it is scanned."""
+    """A list that counts how many times the test's own thread scans it.
+
+    Only that thread's: in a whole run, a thread an earlier test left running may read facts too.
+    """
 
     scans = 0
+    thread = 0  # the test's thread, by its identity
 
     def __iter__(self) -> Iterator[Any]:
-        ScanCounted.scans += 1
+        if threading.get_ident() == ScanCounted.thread:
+            ScanCounted.scans += 1
         return super().__iter__()
 
 
@@ -390,7 +395,7 @@ def test_a_check_scans_the_slices_a_fixed_number_of_times_however_many_periods(
         return facts
 
     monkeypatch.setattr(readiness, "read_facts", read_then_counted)
-    ScanCounted.scans = 0
+    ScanCounted.scans, ScanCounted.thread = 0, threading.get_ident()
 
     check()
 
