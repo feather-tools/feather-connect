@@ -1,11 +1,15 @@
-"""Tests of the webhook: price changes pushed to the hub (design decision 7, A7, Threats; task 3.9).
+"""Tests of the webhook: price changes pushed to the hub (design decision 7, A7, Threats; task 3.9; issue 124, task 3.3).
 
-A price added or changed is pushed once, in the background, as JSON with `X-Fcon-Source:
-erp-1`, to the address FCON_SIMULATOR_ERP_1_WEBHOOK_URL gives; each push is an event with
-the hub's answer. Nothing is pushed for a product or a deleted price. With no address, the event
-says it was not sent. An address that is not http or https refuses the start.
+A price added or changed is pushed once, in the background, as the hub's event (`id`, `key`,
+`time`, `source`, `type`) with `X-Fcon-Source: erp-1`, signed `X-Fcon-Signature: sha256=<hex>`
+with FCON_SIMULATOR_ERP_1_WEBHOOK_SECRET when it is set, to the address
+FCON_SIMULATOR_ERP_1_WEBHOOK_URL gives; each push is an event with the hub's answer. Nothing is
+pushed for a product or a deleted price. With no address, the event says it was not sent. An
+address that is not http or https refuses the start.
 """
 
+import hashlib
+import hmac
 import json
 import socket
 import threading
@@ -25,6 +29,8 @@ from fcon_simulator.kit import Event, SettingsError, SystemState
 
 HUB = "http://127.0.0.1:9/webhooks/erp-1"  # never called: the tests' sender stands in for it
 SETTING = "FCON_SIMULATOR_ERP_1_WEBHOOK_URL"
+SECRET_SETTING = "FCON_SIMULATOR_ERP_1_WEBHOOK_SECRET"
+SECRET = "a-test-webhook-secret"
 WAIT_S = 5.0
 
 
@@ -34,9 +40,11 @@ class FakeHub:
     def __init__(self, answer: str = "202 Accepted") -> None:
         self.answer = answer
         self.pushes: list[tuple[str, dict[str, object], Mapping[str, str]]] = []
+        self.bodies: list[bytes] = []  # each push's body as sent
 
     def __call__(self, url: str, body: bytes, headers: Mapping[str, str]) -> str:
         self.pushes.append((url, json.loads(body), headers))
+        self.bodies.append(body)
         return self.answer
 
 
@@ -66,17 +74,40 @@ def test_a_price_changed_is_pushed_to_the_hub(pushing: SystemState, hub: FakeHub
     events_within(pushing, 1)
     url, body, headers = hub.pushes[0]
     assert url == HUB
-    assert body == {
-        "event": "price.changed",
-        "condition_record": "0000001001",
-        "material": "FG-1001",
-        "amount": "359.00",
-        "currency": "INR",
-        "valid_from": "2026-01-01",
-        "valid_to": "2029-12-31",
-        "changed_at": START.isoformat(),
+    assert {name: value for name, value in body.items() if name != "id"} == {
+        "key": "FG-1001|1000|10|PPR0|2026-01-01",
+        "time": "2027-01-31T08:00:00+00:00",
+        "source": "erp-1",
+        "type": "price.changed",
     }
-    assert headers == {"Content-Type": "application/json", "X-Fcon-Source": "erp-1"}
+    assert headers == {"Content-Type": "application/json", "X-Fcon-Source": "erp-1"}  # no secret set: unsigned
+
+
+def test_each_push_has_an_id_of_its_own(pushing: SystemState, hub: FakeHub):
+    pushing.change("prices", "0000001001", {"ConditionRateValue": "359.00"})
+    pushing.change("prices", "0000001001", {"ConditionRateValue": "369.00"})
+
+    events_within(pushing, 2)
+    ids = [body["id"] for _url, body, _headers in hub.pushes]
+    assert len(set(ids)) == 2 and all(isinstance(one, str) and one for one in ids)
+
+
+def test_a_push_names_the_price_by_its_sales_area_and_condition_type(pushing: SystemState, hub: FakeHub):
+    pushing.change("prices", "0000001008", {"ConditionRateValue": "331.00"})
+
+    events_within(pushing, 1)
+    assert hub.pushes[0][1]["key"] == "FG-1001|1000|10|ZPR1|2026-01-01"
+
+
+def test_with_a_secret_set_a_push_is_signed_over_its_exact_body(hub: FakeHub, clock: Clock):
+    state = SystemState(erp_system({SETTING: HUB, SECRET_SETTING: SECRET}, send=hub), clock=clock)
+    state.system.routes(state)
+
+    state.change("prices", "0000001001", {"ConditionRateValue": "359.00"})
+
+    events_within(state, 1)
+    expected = hmac.new(SECRET.encode(), hub.bodies[0], hashlib.sha256).hexdigest()
+    assert hub.pushes[0][2]["X-Fcon-Signature"] == f"sha256={expected}"
 
 
 def test_each_push_is_an_event_with_the_hub_answer(pushing: SystemState):
@@ -97,7 +128,7 @@ def test_a_product_change_or_a_price_deleted_pushes_nothing(pushing: SystemState
     pushing.change("prices", "0000001001", {"ConditionRateValue": "359.00"})  # a push to wait for
 
     events_within(pushing, 1)
-    assert [body["condition_record"] for _url, body, _headers in hub.pushes] == ["0000001001"]
+    assert [body["key"] for _url, body, _headers in hub.pushes] == ["FG-1001|1000|10|PPR0|2026-01-01"]
 
 
 def test_a_push_the_hub_refuses_is_an_event_with_its_answer(clock: Clock):
