@@ -18,7 +18,7 @@ The whole state also holds the sales orders and material documents posted (`serv
 
 import time
 from decimal import Decimal
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote, urlsplit
 
 SYSTEM = "erp-1"
 TITLE = "ERP 1"
@@ -65,10 +65,35 @@ class ErpControlApi:
         """Starts the scenario's simulator with ERP 1 alone and, given
         `hub_address`, set to push price changes there.
         """
+        self.set_up(hub_address)
+        return self.simulator.start()
+
+    def set_up(self, hub_address=None):
+        """Names ERP 1 alone in the simulator's settings and, given `hub_address`,
+        the hub's address it pushes price changes to; starts nothing.
+        """
         self.simulator.name_in_settings(SYSTEMS_SETTING, SYSTEM)
         if hub_address is not None:
             self.simulator.name_in_settings(WEBHOOK_SETTING, hub_address)
-        return self.simulator.start()
+
+    @staticmethod
+    def hub_address_refusal_problems(said, address):
+        """What is missing from a refusal to start over the hub's address `address`, given
+        what the simulator printed (`said`): it names the setting and says the address is
+        not one it can use, never shows the address (it may hold a secret) and shows no
+        traceback. An empty list when nothing is missing.
+        """
+        problems = []
+        lowered = " ".join(said.lower().split())
+        if WEBHOOK_SETTING not in said:
+            problems.append("it does not name the setting %s" % WEBHOOK_SETTING)
+        if "address" not in lowered:
+            problems.append("it does not say the setting is not a usable address")
+        if address in said or urlsplit(address).netloc in said:
+            problems.append("it shows the address")
+        if "traceback" in lowered:
+            problems.append("it shows a traceback")
+        return problems
 
     # -- calls ------------------------------------------------------------------
 

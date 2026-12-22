@@ -125,6 +125,19 @@ def step_running_with_erp_pushing(context):
     _start(context, hub=True)
 
 
+@given('ERP 1 is set to push price changes to "{address}"')
+def step_erp_set_to_push_to(context, address):
+    context.erp_hub_address = address
+    context.erp_api.set_up(address)
+
+
+@then("it says the setting for the hub's address is not a usable address, without showing the address")
+def step_says_hub_address_unusable(context):
+    said = context.simulator_exit.stderr
+    problems = context.erp_api.hub_address_refusal_problems(said, context.erp_hub_address)
+    assert not problems, "the refusal is not as expected (%s); it said:\n%s" % ("; ".join(problems), said)
+
+
 # -- a test, through the control API ----------------------------------------------
 
 
