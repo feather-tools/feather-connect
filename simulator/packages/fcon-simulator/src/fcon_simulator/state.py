@@ -428,10 +428,13 @@ class SystemState:
         return dict(entry)
 
     def change(self, kind: str, key: str, values: Mapping[str, object]) -> Entry:
-        """Change the fields `values` give of the entry of `kind` whose key is `key`; the key itself stays."""
+        """Change the fields `values` give of the entry of `kind` whose key is `key`; the key itself stays.
+
+        The key may be given unchanged: compared as text, as the key is held (a number key parses as a number).
+        """
         entry_kind = self.served_kind(kind)
         changes = entry_kind.parse(values, partial=True)
-        if changes.get(entry_kind.key, key) != key:
+        if str(changes.get(entry_kind.key, key)) != key:
             raise Refusal(f"The {entry_kind.field(entry_kind.key).label} of an entry cannot change.", entry_kind.key)
         with self.lock:
             entry = {**self._kept(kind, key).values, **changes}
