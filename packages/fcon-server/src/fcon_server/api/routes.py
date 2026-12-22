@@ -4,33 +4,50 @@ Each route turns JSON into a call of its service and the service's dataclasses b
 the rules are the services'. The router puts `api_caller` on every route, so no route is reached
 without a live token, and a route that takes a body checks the caller's right before reading
 it. `ApiRoute` answers every refusal in the API's form. The gate opens
-`PREFIX` to this check; no session or cookie is read here.
+`PREFIX` to this check; no session or cookie is read here. The publish route
+(package-registry, design decision 3) streams its body into the publish service, which runs in a
+worker thread, as every store call does, off the event loop. The install route waits a bounded
+time for its outcome, in a worker thread too (package-install, design decision 5). The switch route
+switches a package's version, or cancels or restarts its switch (package-switch, design decision 7).
 """
 
+import asyncio
+import logging
 import re
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import replace
 from typing import Annotated, cast
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
-from starlette.requests import Request
+from starlette.concurrency import run_in_threadpool
+from starlette.requests import ClientDisconnect, Request
 
 from fcon_server.api import runs
 from fcon_server.api.access import api_caller, json_body
 from fcon_server.api.check import CheckFinding, ProjectToCheck, check_project
-from fcon_server.api.environment import LONGEST_REASON, Environment
-from fcon_server.api.errors import ApiRoute, bad_request
+from fcon_server.api.environment import LONGEST_REASON, Environment, require_a_reason
+from fcon_server.api.errors import ApiError, ApiRoute, bad_request
 from fcon_server.api.status import Status, environment_status
 from fcon_server.budgets.limits import ListedBudget, NewLimits, clear_limits, list_budgets, set_limits
 from fcon_server.catalog.definitions import CodeValueError, NotDefinitionsError, read_definitions
 from fcon_server.delivery import holds
+from fcon_server.registry.indexes import Fetching
+from fcon_server.registry.installing import InstallAsked, InstallShown, install, wait_for_install
+from fcon_server.registry.publishing import Published, Registry, Upload, publish
+from fcon_server.registry.removing import Removed, uninstall, withdraw
+from fcon_server.registry.switching import PackageShown, cancel_switch, list_packages, restart_switch, switch
+from fcon_server.store.tables import PACKAGE_STATE, PUBLISHED_VERSION
 from fcon_server.store.transaction import Store
 from fcon_server.users.rights import Action, Caller, require, require_hold_approver
+
+logger = logging.getLogger("fcon.api")
 
 PREFIX = "/api/"  # what the gate opens to the API's own check (design decision 2)
 CONTROL = re.compile("[\x00-\x1f]")  # C0 controls: Postgres refuses NUL in a text, and none belongs in a name or reason
 LONGEST_FLOW_NAME = 300  # characters: a flow's full name asked for is never longer
+LONGEST_VERSION = 64  # characters: a package version's number is never longer (package-registry)
+CHECKSUM = re.compile("[0-9a-f]{64}")  # X-Fcon-Checksum: the package file's SHA-256
 
 type Calling = Annotated[Caller, Depends(api_caller)]
 type Body = Annotated[dict[str, object], Depends(json_body)]
@@ -163,6 +180,195 @@ def _add_budget_routes(routes: APIRouter, environment: Environment) -> None:
         return clear_limits(_store(request), _with_reason(caller, body), environment, name)
 
 
+async def _next_chunk(stream: AsyncIterator[bytes]) -> bytes | None:
+    """The body's next chunk, or None at its end."""
+    try:
+        return await anext(stream)
+    except StopAsyncIteration:
+        return None
+
+
+def _blocking_chunks(stream: AsyncIterator[bytes], loop: asyncio.AbstractEventLoop) -> Iterator[bytes]:
+    """The request's body for a worker thread: each chunk awaited on the server's event loop, as it is asked for.
+
+    So the publish service, which is sync like every store call, reads the body as it arrives,
+    and the whole body is never held in memory.
+    """
+    while (chunk := asyncio.run_coroutine_threadsafe(_next_chunk(stream), loop).result()) is not None:
+        if chunk:
+            yield chunk
+
+
+def _declared(request: Request) -> tuple[int, str]:
+    """The body's declared length and checksum; raises `ApiError`, 411 without a length, 422 for a bad checksum."""
+    length = request.headers.get("content-length", "")
+    if not length.isdigit():
+        raise ApiError(
+            411, "length-required", "the request does not say its length", "Send the file with fcon publish."
+        )
+    checksum = request.headers.get("x-fcon-checksum", "")
+    if not CHECKSUM.fullmatch(checksum):
+        raise bad_request(
+            "X-Fcon-Checksum is not the file's SHA-256 as 64 lower-case hex digits", "Send the file with fcon publish."
+        )
+    return int(length), checksum
+
+
+async def _publish(request: Request, caller: Caller, environment: Environment, address: tuple[str, str]) -> Published:
+    """Publishes the request's body as the package version `address` names, in a worker thread."""
+    length, checksum = _declared(request)
+    state = request.app.state
+    registry = Registry(_store(request), environment.name, state.encryption_key, cast(Fetching, state.fetching))
+    body = _blocking_chunks(request.stream(), asyncio.get_running_loop())
+    upload = Upload(address[0], address[1], checksum, length, body)
+    try:
+        return await run_in_threadpool(publish, registry, caller, upload)
+    except ClientDisconnect:
+        logger.warning("an upload of %s %s was cut off: it can be published again", *address)
+        raise ApiError(400, "upload-cut-off", "the upload was cut off", "Publish it again.") from None
+
+
+def _add_publishing(routes: APIRouter, environment: Environment) -> None:
+    """Adds the registry's publish route to the API's routes (package-registry, design decision 3)."""
+
+    @routes.put("/packages/{package}/{version}")
+    async def publish_version(
+        request: Request,
+        caller: Calling,
+        package: str,
+        version: str,
+        _: Annotated[None, Depends(_allowed(Action.PUBLISH))],
+    ) -> Published:
+        """Publishes the package file the body streams, with its length and checksum in headers; no reason needed."""
+        return await _publish(request, caller, environment, (package, version))
+
+
+def _check_address(package: str, version: str = "") -> None:
+    """Refuses (422) a package or version in the address longer than a version's number may be, or with a control character."""
+    if not _is_plain_text(package, LONGEST_VERSION) or not _is_plain_text(version, LONGEST_VERSION):
+        raise bad_request(
+            f"the package or version is not a name: at most {LONGEST_VERSION} characters, no control character",
+            "Give the package and version as fcon publish showed them.",
+        )
+
+
+def _install_asked(package: str, body: dict[str, object]) -> InstallAsked:
+    """The install the body asks for: a `version` (a text; none or "" for the newest) and `trial`; 422 otherwise."""
+    _check_address(package)
+    version, trial = body.get("version"), body.get("trial", False)
+    if version is not None and not _is_plain_text(version, LONGEST_VERSION):
+        raise bad_request(
+            f"version is not a version's number: at most {LONGEST_VERSION} characters, no control character",
+            "Give the version as fcon publish showed it, or none for the newest.",
+        )
+    if not isinstance(trial, bool):
+        raise bad_request("trial is not true or false", "Send trial as true to let a trial version be chosen.")
+    named = version if isinstance(version, str) and version else None
+    return InstallAsked(package, named, trial)
+
+
+def _add_installing(routes: APIRouter, environment: Environment) -> None:
+    """Adds the routes that install, withdraw and uninstall a version (package-install, design decision 5)."""
+
+    @routes.post("/packages/{package}/install")
+    def install_version(
+        request: Request,
+        caller: Calling,
+        package: str,
+        _: Annotated[None, Depends(_allowed(Action.INSTALL_VERSIONS))],
+        body: Body,
+    ) -> InstallShown:
+        """Installs the version the body names, or the newest; answers once it is done, or after a bounded wait."""
+        store = _store(request)
+        return wait_for_install(store, caller, install(store, caller, _install_asked(package, body)))
+
+    @routes.post("/packages/{package}/{version}/withdraw")
+    def withdraw_version(
+        request: Request,
+        caller: Calling,
+        package: str,
+        version: str,
+        _: Annotated[None, Depends(_allowed(Action.WITHDRAW_VERSIONS))],
+        body: Body,
+    ) -> Removed:
+        """Withdraws the version, with the body's reason, which a protected environment needs."""
+        _check_address(package, version)
+        with_reason = _with_reason(caller, body)
+        require_a_reason(_store(request), with_reason, environment, (PUBLISHED_VERSION, f"{package}/{version}"))
+        return withdraw(_store(request), with_reason, package, version)
+
+    @routes.post("/packages/{package}/{version}/uninstall")
+    def uninstall_version(
+        request: Request,
+        caller: Calling,
+        package: str,
+        version: str,
+        _: Annotated[None, Depends(_allowed(Action.UNINSTALL_VERSIONS))],
+        body: Body,
+    ) -> Removed:
+        """Uninstalls the version, with the body's reason, which a protected environment needs."""
+        _check_address(package, version)
+        with_reason = _with_reason(caller, body)
+        require_a_reason(_store(request), with_reason, environment, (PUBLISHED_VERSION, f"{package}/{version}"))
+        return uninstall(_store(request), with_reason, package, version)
+
+
+def _flag(body: dict[str, object], name: str) -> bool:
+    """The body's `name`, true or false, false when absent; raises `ApiError` (422) for anything else."""
+    value = body.get(name, False)
+    if not isinstance(value, bool):
+        raise bad_request(f"{name} is not true or false", f"Send {name} as true, or leave it out.")
+    return value
+
+
+def _switch_asked(body: dict[str, object]) -> str | None:
+    """What a switch's body asks: a `version` to switch to, or `cancel` or `restart` (None); exactly one; 422 otherwise."""
+    version = body.get("version")
+    cancel, restart = _flag(body, "cancel"), _flag(body, "restart")
+    if version is not None and not (_is_plain_text(version, LONGEST_VERSION) and version):
+        raise bad_request(
+            f"version is not a version's number: 1 to {LONGEST_VERSION} characters, no control character",
+            "Give the version as fcon install showed it.",
+        )
+    if [version is not None, cancel, restart].count(True) != 1:
+        raise bad_request("a switch asks for one of a version, cancel or restart", "Send one of them.")
+    return version if isinstance(version, str) else None
+
+
+def _switched(store: Store, caller: Caller, package: str, body: dict[str, object]) -> PackageShown:
+    """Switches the package to the body's version, or cancels or restarts its switch, as the body asks."""
+    version = _switch_asked(body)
+    if version is not None:
+        return switch(store, caller, package, version)
+    if body.get("cancel"):
+        return cancel_switch(store, caller, package)
+    return restart_switch(store, caller, package)
+
+
+def _add_switching(routes: APIRouter, environment: Environment) -> None:
+    """Adds the routes that switch a package's version and list the packages (package-switch, design decision 7)."""
+
+    @routes.get("/packages")
+    def listed_packages(request: Request, caller: Calling) -> dict[str, list[PackageShown]]:
+        """Every package, with its switched-on version and checksum and its switch in progress or failed."""
+        return {"packages": list_packages(_store(request), caller)}
+
+    @routes.post("/packages/{package}/switch")
+    def switch_package(
+        request: Request,
+        caller: Calling,
+        package: str,
+        _: Annotated[None, Depends(_allowed(Action.SWITCH_VERSIONS))],
+        body: Body,
+    ) -> PackageShown:
+        """Switches the package to the body's version, or cancels or restarts its switch, with the body's reason."""
+        _check_address(package)
+        _switch_asked(body)
+        with_reason = _with_reason(caller, body)
+        require_a_reason(_store(request), with_reason, environment, (PACKAGE_STATE, package))
+        return _switched(_store(request), with_reason, package, body)
+
+
 def router(environment: Environment) -> APIRouter:
     """The API's routes, for the server's `environment`."""
     routes = APIRouter(prefix="/api/v1", dependencies=[Depends(api_caller)], route_class=ApiRoute)
@@ -200,9 +406,11 @@ def router(environment: Environment) -> APIRouter:
         _: Annotated[None, Depends(_allowed(Action.RETRY_TASKS))],
         body: Body,
     ) -> runs.ShownTask:
-        """Requeues a failed task at the row version the body names, with its reason."""
+        """Requeues a failed task at the row version the body names, with its reason; on the switched-on version if asked."""
         row_version = _row_version(body)
-        return runs.retry(_store(request), _with_reason(caller, body), environment, task_id, row_version)
+        moved = _flag(body, "on_switched_on_version")
+        with_reason = _with_reason(caller, body)
+        return runs.retry(_store(request), with_reason, environment, task_id, row_version, on_switched_on_version=moved)
 
     @routes.get("/holds")
     def listed_holds(request: Request, caller: Calling) -> dict[str, list[holds.HoldShown]]:
@@ -231,4 +439,8 @@ def router(environment: Environment) -> APIRouter:
         return {"findings": check_project(_store(request), caller, environment, _project(body))}
 
     _add_budget_routes(routes, environment)
+    _add_publishing(routes, environment)
+    _add_installing(routes, environment)
+    _add_switching(routes, environment)
+
     return routes

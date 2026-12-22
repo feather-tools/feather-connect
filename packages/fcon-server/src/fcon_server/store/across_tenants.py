@@ -4,7 +4,10 @@ The engine's claim, the sweeper's scans, the scheduler's scan of scheduled flows
 leader's scan of the flows that wait for their data (events-and-readiness, decision 6), the
 leader's scan of the budgets whose waiters are due (call-budgets, decision 8) and a
 worker's claim of a connection's test (run-actions, design decision 3) serve every tenant, so they
-can't be scoped to one.
+can't be scoped to one; so do the sweeper's scans of registry uploads left incomplete
+(package-registry, design decision 8), and a worker's claim of an install, the sweeper's scan of
+answered installs and a worker's check of its cache of environments (package-install, design
+decisions 2, 3 and 8).
 `Transaction.fetch_across_tenants` runs a statement named here and refuses anything else; each
 row it gives carries its tenant, and every later statement runs in a context built from it.
 Their callers are in `fcon_server.engine`, the readiness check's in `fcon_server.events`, the
@@ -25,6 +28,11 @@ type AcrossTenants = Literal[
     "readiness_flows",
     "missing_seal_tasks",
     "due_budget_waits",
+    "incomplete_versions",
+    "incomplete_files",
+    "install_claim",
+    "answered_installs",
+    "kept_environments",
 ]
 
 # The engine's claim (`fcon_server.engine.claims`, design decision 6). Each (tenant, flow)'s
@@ -40,8 +48,10 @@ type AcrossTenants = Literal[
 # (engine-workers, decision 5); both null, any task. Plan and seal tasks run no package code, so
 # any worker takes them, one hosting nothing included (engine-tasks, decision 1); but a hosted
 # seal task, of a pushed slice, runs in its package's host, so it is taken as a read task is
-# (events-and-readiness, decision 3). It takes only the `kinds` it runs, null for every kind.
-# Params: claim_token, lease, cap_per_flow, now, engine, packages, versions, kinds.
+# (events-and-readiness, decision 3). It takes only the `kinds` it runs, null for every kind. With
+# `hosted_tenant`, its hosted versions are of that tenant only: two tenants may hold the same package
+# and number with other code (package-switch, decision 2).
+# Params: claim_token, lease, cap_per_flow, now, engine, packages, versions, hosted_tenant, kinds.
 _CLAIM = """
     WITH claimed_per_flow AS (
         SELECT tenant_id, flow_id, count(*) AS claimed
@@ -71,12 +81,15 @@ _CLAIM = """
             AND (
                 %(packages)s::text[] IS NULL
                 OR (task.kind IN ('plan', 'seal') AND NOT task.is_hosted)
-                OR EXISTS (
-                    SELECT FROM fcon.catalog_entry AS flow
-                    WHERE flow.tenant_id = task.tenant_id AND flow.id = task.flow_id
-                        AND (flow.package, task.package_version) IN (
-                            SELECT * FROM unnest(%(packages)s::text[], %(versions)s::text[])
-                        )
+                OR (
+                    (%(hosted_tenant)s::text IS NULL OR task.tenant_id = %(hosted_tenant)s::text)
+                    AND EXISTS (
+                        SELECT FROM fcon.catalog_entry AS flow
+                        WHERE flow.tenant_id = task.tenant_id AND flow.id = task.flow_id
+                            AND (flow.package, task.package_version) IN (
+                                SELECT * FROM unnest(%(packages)s::text[], %(versions)s::text[])
+                            )
+                    )
                 )
             )
             AND (
@@ -200,17 +213,20 @@ _SCHEDULED_FLOWS = """
 """
 
 # A worker's claim of a connection's test asked for on its page (run-actions, design decision 3):
-# the oldest request, of any tenant, for a package version the worker hosts (two lists of equal
-# length, `packages` and `versions`), queued, or claimed by a worker whose lease, by the database's
-# clock (ADR 0029), ran out. Locked with SKIP LOCKED, so two workers never take the same one; set
-# claimed with the caller's new token and a lease. A worker's own move, as the engine's claim:
-# no audit record. The open requests' unique index, partial, holds only the rows this scans.
-# Params: packages, versions, claim_token, lease, now, actor.
+# the oldest request for a package version the worker hosts (two lists of equal length, `packages`
+# and `versions`), of `hosted_tenant`, the worker's own, only: two tenants may hold the same package
+# and number with other code, and a test runs the code with its tenant's secrets (package-switch,
+# decision 2); queued, or claimed by a worker whose lease, by the database's clock (ADR 0029), ran
+# out. Locked with SKIP LOCKED, so two workers never take the same one; set claimed with the
+# caller's new token and a lease. A worker's own move, as the engine's claim: no audit record. The
+# open requests' unique index, partial, holds only the rows this scans.
+# Params: packages, versions, hosted_tenant, claim_token, lease, now, actor.
 _CONNECTION_TEST_CLAIM = """
     WITH chosen AS (
         SELECT tenant_id, id
         FROM fcon.connection_test_request
         WHERE state <> 'done' AND (state = 'queued' OR lease_ends_at < statement_timestamp())
+            AND tenant_id = %(hosted_tenant)s::text
             AND (package, version) IN (SELECT * FROM unnest(%(packages)s::text[], %(versions)s::text[]))
         ORDER BY created_at, id
         LIMIT 1
@@ -274,6 +290,75 @@ _DUE_BUDGET_WAITS = """
     WHERE state = 'waiting' AND waiting_reason = 'budget' AND not_before <= statement_timestamp()
 """
 
+# The sweeper's scans for registry uploads left incomplete for more than a day, by the database's
+# clock (package-registry, design decision 8): versions, with their package's name, and files no
+# version names. Each reads the partial index of its incomplete rows. Params: none.
+_INCOMPLETE_VERSIONS = """
+    SELECT version.tenant_id, version.id, package.name AS package, version.version
+    FROM fcon.published_version AS version
+    JOIN fcon.package AS package ON package.tenant_id = version.tenant_id AND package.id = version.package_id
+    WHERE version.state = 'incomplete' AND version.updated_at < statement_timestamp() - interval '1 day'
+"""
+_INCOMPLETE_FILES = """
+    SELECT file.tenant_id, file.sha256
+    FROM fcon.stored_file AS file
+    WHERE NOT file.is_complete AND file.updated_at < statement_timestamp() - interval '1 day'
+        AND NOT EXISTS (
+            SELECT FROM fcon.published_version AS version
+            WHERE version.tenant_id = file.tenant_id AND version.checksum = file.sha256
+        )
+"""
+
+# A worker's claim of an install (package-install, design decision 2): any worker takes the oldest
+# open request of any tenant, queued or claimed by a worker whose lease ran out, locked with SKIP
+# LOCKED so two claims never take the same; it gets the caller's token, a lease by the database's
+# clock (ADR 0029) and one more try. Params: claim_token, lease, now, actor.
+_INSTALL_CLAIM = """
+    WITH chosen AS (
+        SELECT tenant_id, id
+        FROM fcon.install_request
+        WHERE state <> 'done' AND (state = 'queued' OR (state = 'claimed' AND lease_ends_at < statement_timestamp()))
+        ORDER BY created_at, id
+        LIMIT 1
+        FOR UPDATE SKIP LOCKED
+    )
+    UPDATE fcon.install_request AS request
+    SET state = 'claimed', claim_token = %(claim_token)s, lease_ends_at = statement_timestamp() + %(lease)s,
+        tries = request.tries + 1, updated_at = %(now)s, updated_by = %(actor)s, row_version = request.row_version + 1
+    FROM chosen
+    WHERE request.tenant_id = chosen.tenant_id AND request.id = chosen.id
+    RETURNING request.tenant_id, request.id, request.version_id, request.tries, request.claim_token, request.row_version
+"""
+
+# The sweeper's scan of installs a worker answered and no one has finished yet (package-install,
+# design decision 3): read from the partial index of open requests. Params: none.
+_ANSWERED_INSTALLS = """
+    SELECT tenant_id, id FROM fcon.install_request WHERE state <> 'done' AND state = 'answered'
+"""
+
+# A worker's check of its cache (package-install, design decision 8): for each version whose file
+# has one of `checksums`, in any tenant, whether it is installed, and whether an open install or an
+# unfinished task of its version (queued, claimed or waiting) needs it. Params: checksums.
+_KEPT_ENVIRONMENTS = """
+    SELECT version.tenant_id, version.checksum, version.installed_at IS NOT NULL AS is_installed,
+        (
+            EXISTS (
+                SELECT FROM fcon.install_request AS request
+                WHERE request.tenant_id = version.tenant_id AND request.version_id = version.id
+                    AND request.state <> 'done'
+            )
+            OR EXISTS (
+                SELECT FROM fcon.task AS task
+                JOIN fcon.catalog_entry AS flow ON flow.tenant_id = task.tenant_id AND flow.id = task.flow_id
+                WHERE task.tenant_id = version.tenant_id AND task.state IN ('queued', 'claimed', 'waiting')
+                    AND task.package_version = version.version AND flow.package = package.name
+            )
+        ) AS is_needed
+    FROM fcon.published_version AS version
+    JOIN fcon.package AS package ON package.tenant_id = version.tenant_id AND package.id = version.package_id
+    WHERE version.checksum = ANY(%(checksums)s::text[])
+"""
+
 STATEMENTS: Mapping[AcrossTenants, LiteralString] = {
     "claim": _CLAIM,
     "expired_leases": _EXPIRED_LEASES,
@@ -285,4 +370,9 @@ STATEMENTS: Mapping[AcrossTenants, LiteralString] = {
     "readiness_flows": _READINESS_FLOWS,
     "missing_seal_tasks": _MISSING_SEAL_TASKS,
     "due_budget_waits": _DUE_BUDGET_WAITS,
+    "incomplete_versions": _INCOMPLETE_VERSIONS,
+    "incomplete_files": _INCOMPLETE_FILES,
+    "install_claim": _INSTALL_CLAIM,
+    "answered_installs": _ANSWERED_INSTALLS,
+    "kept_environments": _KEPT_ENVIRONMENTS,
 }

@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.14"
 resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy'",
@@ -11,6 +11,7 @@ resolution-markers = [
 members = [
     "fcon-cli",
     "fcon-connector-postgres",
+    "fcon-connector-sap-s4-cpi",
     "fcon-sdk",
     "fcon-server",
     "fcon-workspace",
@@ -410,10 +411,22 @@ requires-dist = [
 ]
 
 [[package]]
+name = "fcon-connector-sap-s4-cpi"
+version = "0.1.0"
+source = { editable = "packages/connectors/fcon-connector-sap-s4-cpi" }
+dependencies = [
+    { name = "fcon-sdk" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "fcon-sdk", editable = "packages/fcon-sdk" }]
+
+[[package]]
 name = "fcon-sdk"
 version = "0.0.0"
 source = { editable = "packages/fcon-sdk" }
 dependencies = [
+    { name = "packaging" },
     { name = "pyarrow" },
     { name = "tzdata" },
 ]
@@ -425,6 +438,7 @@ testing = [
 
 [package.metadata]
 requires-dist = [
+    { name = "packaging", specifier = ">=26.0" },
     { name = "pyarrow", specifier = ">=26.0.1" },
     { name = "pytest", marker = "extra == 'testing'", specifier = ">=9.0" },
     { name = "tzdata", specifier = ">=2026.6" },
@@ -481,6 +495,7 @@ dev = [
     { name = "beautifulsoup4" },
     { name = "deptry" },
     { name = "fcon-connector-postgres" },
+    { name = "fcon-connector-sap-s4-cpi" },
     { name = "httpx2" },
     { name = "pyright", extra = ["nodejs"] },
     { name = "pytest" },
@@ -501,6 +516,7 @@ dev = [
     { name = "beautifulsoup4", specifier = ">=4.15.0" },
     { name = "deptry" },
     { name = "fcon-connector-postgres", editable = "packages/connectors/fcon-connector-postgres" },
+    { name = "fcon-connector-sap-s4-cpi", editable = "packages/connectors/fcon-connector-sap-s4-cpi" },
     { name = "httpx2" },
     { name = "pyright", extras = ["nodejs"] },
     { name = "pytest" },

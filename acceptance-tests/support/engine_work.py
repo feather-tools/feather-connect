@@ -10,7 +10,7 @@ dataset's whole partition on a package version, through the engine's own
 functions (`add_run`, `start_run`, `add_task`, `ensure_partition`), in the
 default tenant, as the scheduler will. `queue-run` adds a run of a flow,
 started by hand and waiting, with its plan task on a package version
-(`add_run`, `add_task`): the worker takes it from there. `past-start` adds a start of a flow
+(`add_run`, `add_task`), not before `delay_s` seconds when given: the worker takes it from there. `past-start` adds a start of a flow
 on its schedule, hours before the top of this hour, recorded skipped as an earlier leader would
 have written it (`add_run`): the scheduler's timetable resumes after it. `stored` gives the
 records in the dataset's open versions: read, not yet sealed (or, given
@@ -37,11 +37,17 @@ as the engine stamps them with its own clock); `run-state` moves a run to anothe
 `finish`, `fail`), each attempt optionally logging lines through the product's own `PackageLog`
 with a `TaskLogLines` keeper and a `Redactor` holding the task's secret; `records` stores a
 read's records as the product's block format, in a version the read wrote; `live-worker`
-starts a worker and beats; `waiting-reads` adds a run with queued reads; `other-tenant-run`
+starts a worker and beats, running its hosts as asked (host-isolation); `stopped-worker` stops it; `waiting-reads` adds a run with queued reads; `other-tenant-run`
 adds a tenant of its own and a run there.
+
+For the package-registry scenarios: `fill-registry` adds a stored file, complete, of as many bytes
+as the tenant's quota still allows, through the store's helper (a file only counted, no chunk
+written), so the registry holds as much as its quota allows; `sweep-uploads` runs the sweeper's
+job that removes uploads left incomplete for a day (`remove_incomplete_uploads`) once.
 """
 
 import faulthandler
+import hashlib
 import json
 import sys
 from dataclasses import dataclass
@@ -58,6 +64,7 @@ from fcon_server.data.partitions import ensure_partition, parse_scheme
 from fcon_server.engine.attempts import LastingError, PassingError, fail, finish, retry
 from fcon_server.engine.claims import claim
 from fcon_server.engine.runs import NewRun, add_run, start_run
+from fcon_server.engine.sweeper import remove_incomplete_uploads
 from fcon_server.engine.settings import default_settings
 from fcon_server.engine.tasks import NewTask, add_task
 from fcon_server.store.clock import SystemClock
@@ -65,6 +72,7 @@ from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
 from fcon_server.store.pool import OneConnectionEach
 from fcon_server.hosting.session import PackageLog
+from fcon_server.registry.limits import lock_and_measure
 from fcon_server.store.tables import (
     CATALOG_DEFINITION,
     CATALOG_ENTRY,
@@ -72,10 +80,11 @@ from fcon_server.store.tables import (
     OPERATOR_SETTING,
     PACKAGE_VERSION,
     PARTITION,
+    STORED_FILE,
     TENANT,
     VERSION,
 )
-from fcon_server.worker.heartbeats import Hosted, beat, start_worker
+from fcon_server.worker.heartbeats import Hosted, beat, start_worker, stop_worker
 from fcon_server.worker.log_lines import TaskLogLines
 from fcon_server.store.transaction import Store
 from fcon_server.users.tenant import DEFAULT_TENANT
@@ -138,11 +147,14 @@ def queue_read(store, context, asked):
 
 
 def queue_run(store, context, asked):
-    """A run of the flow, started by hand and queued, with its plan task on the version."""
+    """A run of the flow, started by hand and queued, with its plan task on the version, not before `delay_s` seconds
+    from now (0 unless given)."""
+    delay = timedelta(seconds=asked.get("delay_s", 0))
     with store.transaction(context) as tx:
         flow_id = _entry_id(tx, asked["package"], asked["flow"], "flow")
         run_id = add_run(tx, NewRun(flow_id=flow_id, started_by="hand", start_key=str(uuid4())))
-        task_id = add_task(tx, NewTask(kind="plan", flow_id=flow_id, package_version=asked["version"], run_id=run_id))
+        task_id = add_task(tx, NewTask(kind="plan", flow_id=flow_id, package_version=asked["version"], run_id=run_id,
+                                       delay=delay))  # fmt: skip
     return {"run_id": str(run_id), "task_id": str(task_id)}
 
 
@@ -454,10 +466,17 @@ def records(store, context, asked):
 
 
 def live_worker(store, context, asked):
-    """A worker started and heard from now."""
-    worker_id = start_worker(store, context, "1.0", (Hosted(MONITORING, MONITORING_VERSION),))
+    """A worker started and heard from now, running its hosts as `isolation` says (development when not given)."""
+    hosted = (Hosted(MONITORING, MONITORING_VERSION),)
+    worker_id = start_worker(store, context, "1.0", hosted, asked.get("isolation", "development"))
     beat(store, context, worker_id)
     return {"worker_id": str(worker_id)}
+
+
+def stopped_worker(store, context, asked):
+    """The worker `worker_id` marked stopped, as a clean stop does: no list or page counts it any more."""
+    stop_worker(store, context, UUID(asked["worker_id"]))
+    return {}
 
 
 def waiting_reads(store, context, asked):
@@ -479,6 +498,23 @@ def other_tenant_run(store, context, asked):
     return flow_run(store, other, asked)
 
 
+def fill_registry(store, context, asked):
+    """A stored file, complete, of as many bytes as the quota still allows: the registry is then full."""
+    with store.transaction(context) as tx:
+        limits, stored = lock_and_measure(tx)
+        size = limits.quota_bytes - stored
+        if size > 0:
+            filler = hashlib.sha256(("a file filling the registry, %s" % uuid4()).encode()).hexdigest()
+            tx.insert(STORED_FILE, {"sha256": filler, "size": size, "is_complete": True})
+    return {"quota_bytes": limits.quota_bytes, "added_bytes": max(size, 0)}
+
+
+def sweep_uploads(store, context, asked):
+    """The sweeper's job removing uploads left incomplete for a day, run once."""
+    remove_incomplete_uploads(store, context)
+    return {}
+
+
 WORK = {
     "queue-read": queue_read,
     "queue-run": queue_run,
@@ -496,8 +532,11 @@ WORK = {
     "attempts": attempts,
     "records": records,
     "live-worker": live_worker,
+    "stopped-worker": stopped_worker,
     "waiting-reads": waiting_reads,
     "other-tenant-run": other_tenant_run,
+    "fill-registry": fill_registry,
+    "sweep-uploads": sweep_uploads,
 }
 
 

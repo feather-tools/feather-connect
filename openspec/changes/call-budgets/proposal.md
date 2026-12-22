@@ -42,7 +42,7 @@ naming the budget, instead of waiting for ever.
 - **A read that could never fit** (R6.12; decision 7): a source may estimate a read's calls; a
   read over what the budget's longest window allows fails at once, naming the budget, and so
   does a single call too costly for its smallest window.
-- ADR 0047: budget windows are counted without an audit record.
+- ADR 0048: budget windows are counted without an audit record.
 
 ## Capabilities
 
@@ -77,7 +77,7 @@ None.
   `fcon_cli` (`fcon budgets`), the run's page.
 - Database: one expand-only migration: the budget and budget window tables, and the task's
   budget column.
-- Docs: `adr/0047`, `docs/architecture.md`, `docs/runbook.md`, `docs/requirements.md` § 7.
+- Docs: `adr/0048`, `docs/architecture.md`, `docs/runbook.md`, `docs/requirements.md` § 7.
 - Not in this change: the budgets page (R7.7, M1.1); budget use on the overview (R7.1); changing
   a budget for a while (R8.7, M2); a record's cost and previews of budget use (R13.2's second
   half, R8.8); the `fcon check` budget warning (R1.5).

@@ -26,6 +26,10 @@ with the reason given.
 An operator closing a readiness period (events-and-readiness design decision 8) is an
 `insert` or `update` of `fcon.readiness_period` by `system:cli`, its `after` holding the
 period's start, its split value and `is_closed` true, with the reason given.
+
+A package version published (package-registry) is an `update` of
+`fcon.published_version`, by its caller (a token is `token:<id>`), whose `after`
+holds the version, its file's checksum, its package's id and `published`.
 """
 
 import json
@@ -47,6 +51,8 @@ TASK_TABLE = "fcon.task"
 BY_A_TOKEN = "token:"
 NOT_ALLOWED_TO_RETRY = "not allowed to retry tasks"
 PERIOD_TABLE = "fcon.readiness_period"
+VERSION_TABLE = "fcon.published_version"
+PUBLISHED = "published"
 # Every browser of the run is on this machine and talks to 127.0.0.1.
 USER_ADDRESS = "127.0.0.1"
 # The fields of a record a password could hide in.
@@ -199,3 +205,17 @@ class AuditLog:
         ]  # fmt: skip
         return None if closed else "no close of the period %s (%s) by %s with the reason %r; %s" % (
             day, split, BY_THE_COMMAND_LINE, reason, self._show(records))  # fmt: skip
+
+    def publish_problems(self, package_id, version, checksum, actor):
+        """Why the log does not hold the publish of the package `package_id`'s `version` with `checksum` by
+        `actor` (`token:<id>`), if it does not: an update of `fcon.published_version` to `published`."""
+        records = self.records()
+        published = [
+            r for r in records
+            if r.get("table_name") == VERSION_TABLE and r.get("action") == UPDATE and r.get("created_by") == actor
+            and isinstance(r.get("after"), dict) and r["after"].get("state") == PUBLISHED
+            and str(r["after"].get("package_id")) == package_id and r["after"].get("version") == version
+            and r["after"].get("checksum") == checksum
+        ]  # fmt: skip
+        return None if published else "no publish of version %s with the checksum %s by %s; %s" % (
+            version, checksum, actor, self._show(records))  # fmt: skip

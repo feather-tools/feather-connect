@@ -9,7 +9,9 @@ A token belongs to a user and never acts above them: the user is added with
 `fcon users add` (pages/user_commands.py), with the token's role, before the
 token is made for them, and is demoted or disabled with `fcon users set-role`
 and `fcon users disable`. A token the scenario made without naming a user
-belongs to a user of its own, "<token>-bot".
+belongs to a user of its own, "<token>-bot". A publishing token
+(`fcon tokens add ... --publish`, package-registry design decision 7) is an
+operator's, made for an operator, and may do nothing but publish.
 The user's commands (`fcon status`, `runs`, `retry`, `check --env`) find the
 environment through FCON_ENV_<NAME>_URL and FCON_ENV_<NAME>_TOKEN, and run
 through the project commands' page object, which keeps each exit code, output
@@ -59,6 +61,7 @@ ROLE_FLAG = "--role"
 USER_FLAG = "--user"
 APPROVER_FLAG = "--approver"  # `fcon tokens add` and `fcon users add`: may decide holds (delivery-ledger)
 EXPIRES_FLAG = "--expires-in-days"
+PUBLISH_FLAG = "--publish"  # `fcon tokens add`: a token that may only publish (package-registry)
 STATUS, RUNS, RETRY, CHECK = "status", "runs", "retry", "check"
 ENV_FLAG = "--env"
 FLOW_FLAG = "--flow"
@@ -73,6 +76,7 @@ FINE, FAILING, REFUSED = 0, 1, 2
 USERS_TOKEN = "user"
 USERS_ROLE = "developer"
 VIEWER = "viewer"
+OPERATOR = "operator"
 TOKENS_OWN_USER = "%s-bot"  # the user of a token whose scenario named none
 GIVEN_PASSWORD = "given-%s-0001"  # a token's user never signs in: the password `fcon users add` is given
 
@@ -85,6 +89,7 @@ NOT_VALID = "the token is not valid for %s"
 ASK_FOR_A_NEW_TOKEN = "Ask an administrator of %s for a new token"
 MUST_BE_HTTPS = "must start with https://"
 RETRY_NEEDS = "only an operator or above may retry tasks"
+ONLY_PUBLISH = "the token may only publish"
 NEEDS_A_REASON = "%s needs a reason for every change"
 QUEUED_AGAIN = "the deliver task %s is queued to run again."
 NO_VALUE_ON = "%s has no value on %s"
@@ -234,15 +239,18 @@ class ServerCommands:
             extra = [APPROVER_FLAG] if approver else []
             self.users.add_with_given_password(name, role, GIVEN_PASSWORD % name, extra=extra)
 
-    def add_token(self, name, role, user, expires_in_days=None, approver=False, user_is_approver=False):
-        """`fcon tokens add <name> --user <user> --role <role> [--approver]`, the user added first (an
-        approver, when asked): the token it printed, kept."""
+    def add_token(self, name, role, user, expires_in_days=None, approver=False, user_is_approver=False,
+                  publish=False):  # fmt: skip
+        """`fcon tokens add <name> --user <user> --role <role> [--approver] [--publish]`, the user added
+        first (an approver, when asked): the token it printed, kept."""
         self._user(user, role, approver=user_is_approver)
         arguments = [TOKENS, ADD, name, USER_FLAG, user, ROLE_FLAG, role]
         if expires_in_days is not None:
             arguments += [EXPIRES_FLAG, str(expires_in_days)]
         if approver:
             arguments.append(APPROVER_FLAG)
+        if publish:
+            arguments.append(PUBLISH_FLAG)
         printed = [line for line in self._admin(arguments).splitlines() if line.startswith(TOKEN_PREFIX)]
         assert len(printed) == 1, "`fcon tokens add` printed %d tokens" % len(printed)
         self.tokens[name] = printed[0]
@@ -280,6 +288,19 @@ class ServerCommands:
         self.add_token(name, role, user or TOKENS_OWN_USER % name)
         self.use_token(name)
 
+    def own_publishing_token(self, name, user=None):
+        """A publishing token `name`, an operator's, for `user` or an operator of its own, made and used."""
+        self.add_token(name, OPERATOR, user or TOKENS_OWN_USER % name, publish=True)
+        self.use_token(name)
+
+    def has_token(self):
+        """Whether the user's commands send a token to the environment started."""
+        return _variable(self.environment, "TOKEN") in self.settings
+
+    def token_in_use(self):
+        """The token the user's commands send to the environment started."""
+        return self.settings[_variable(self.environment, "TOKEN")]
+
     def on_another_machine(self, environment):
         """The environment's address is plain http on another machine, where a listener of the scenario's own waits."""
         self.listener = Listener()
@@ -312,6 +333,10 @@ class ServerCommands:
         if done.returncode != 0:
             raise AssertionError("engine_work.py %s failed:\n%s%s" % (what, done.stdout, done.stderr))
         return json.loads(done.stdout)
+
+    def engine(self, what, asked):
+        """support/engine_work.py's `what` on the environment's database, for another page object: its answer."""
+        return self._engine_work(what, asked)
 
     def _record(self, declared):
         result = self.catalog.record(declared)
@@ -389,6 +414,11 @@ class ServerCommands:
         if reason is not None:
             arguments += [REASON_FLAG, reason]
         return self._run(*arguments)
+
+    def latest_runs(self, environment):
+        """`fcon runs --env <environment>`: its latest runs, of every flow."""
+        self._ready_to_call(environment)
+        return self._run(RUNS, ENV_FLAG, environment)
 
     def check(self, environment):
         self._ready_to_call(environment)
@@ -477,6 +507,9 @@ class ServerCommands:
         """Why the failed delivery is no longer failed, if it is not: a refused retry changes nothing."""
         state = self.task_state(self.failed_delivery)
         return None if state == FAILED else "the deliver task is %s after a refused retry, not %s" % (state, FAILED)
+
+    def refused_for_only_publishing(self):
+        return self._ended(REFUSED, ONLY_PUBLISH)
 
     def retry_refused_for_role(self):
         return self._ended(REFUSED, RETRY_NEEDS) or self._still_failed()

@@ -15,12 +15,14 @@ import pytest
 from fcon_sdk import import_declarations
 from fcon_sdk.catalog import catalog_definitions
 from fcon_server.catalog.definitions import read_definitions
+from fcon_server.hosting.process import HostSetup
 from fcon_server.store.context import Context
 from fcon_server.store.tables import PACKAGE_VERSION
 from fcon_server.store.transaction import Store
-from fcon_server.worker import describe
+from fcon_server.worker import code, describe
 from fcon_server.worker.code import CodeDiffersError, CodeNotReadError, check_code, code_checksum
 from fcon_server.worker.heartbeats import Hosted
+from fcon_server.worker.load_check import Crashed, load_check
 
 DATASETS = """
 import fcon_sdk as fc
@@ -95,3 +97,45 @@ def test_describe_prints_the_definitions_the_flow_library_writes(tmp_path: Path,
             del sys.modules[name]
 
     assert read_definitions(json.loads(capsys.readouterr().out)).checksum == expected
+
+
+def test_the_code_is_read_as_the_workers_hosts_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """On a production worker a folder's code is read as a pool user with a host's limits, never as the worker."""
+    source, module = write_package(tmp_path)
+    isolated = HostSetup(mode="isolated")
+    seen: list[HostSetup] = []
+
+    def spy(  # load_check's own parameters
+        site: Path, module: str, package: str, version: str, *, time_limit_s: float, setup: HostSetup
+    ) -> bytes | Crashed:
+        seen.append(setup)
+        return load_check(site, module, package, version, time_limit_s=time_limit_s)
+
+    monkeypatch.setattr(code, "load_check", spy)
+
+    found = code_checksum(source, module, package="orders", version="1.0", setup=isolated)
+
+    assert (found, seen) == (checksum_in_this_process(source, module), [isolated])
+
+
+def crashed(*_: object, **__: object) -> Crashed:
+    """A load check whose process was killed."""
+    return Crashed("killed by a signal")
+
+
+def test_code_whose_check_crashes_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    source, module = write_package(tmp_path)
+    monkeypatch.setattr(code, "load_check", crashed)
+
+    with pytest.raises(CodeNotReadError, match="killed by a signal"):
+        code_checksum(source, module, package="orders", version="1.0")
+
+
+def test_a_relative_folder_is_read_from_where_the_worker_started(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """`fcon worker --package ./shop-flows`: the load check runs in a folder of its own, so the path is made absolute."""
+    _, module = write_package(tmp_path)
+    monkeypatch.chdir(tmp_path)
+
+    found = code_checksum(Path("src"), module, package="orders", version="1.0")
+
+    assert found == checksum_in_this_process(tmp_path / "src", module)

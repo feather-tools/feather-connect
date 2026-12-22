@@ -5,9 +5,10 @@
 
 ## Review Summary
 
-One new ADR, 0047, for counting budget windows without an audit record. It is numbered 0047
-because main has 0044 and the packaging branch (issues 65 to 68, not yet merged) brings two
-more; whichever merges second renumbers. The rest is in `design.md`.
+One new ADR, 0048, for counting budget windows without an audit record. It is numbered 0048
+because main has 0045 to 0047: the packaging design (0045) and hosts run as pool users (0046),
+from issues 65 to 68, and the SAP connector's pass-through iFlow (0047), from issue 124. The rest
+is in `design.md`.
 
 ## In-Force ADRs Reviewed
 
@@ -18,4 +19,4 @@ more; whichever merges second renumbers. The rest is in `design.md`.
 
 ## New Durable ADRs Created
 
-- [0047 Budget windows counted without an audit record](../../../adr/0047-budget-windows-counted-without-audit.md)
+- [0048 Budget windows counted without an audit record](../../../adr/0048-budget-windows-counted-without-audit.md)

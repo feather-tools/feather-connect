@@ -13,6 +13,8 @@ and setting: set to a value of the setting's type, cleared to null, never delete
 - Seeing needs the right to see settings; setting and clearing, the right to change them.
 - A route whose `on` goes from off to on, by a set or a clear, restarts from its dataset's
   current state in the same transaction (`fcon_server.delivery.starting`, ADR 0034).
+- A flow is switched on only while every flow of another package producing data it waits for
+  has one on (R2.20; `fcon_server.catalog.waiting`), the refusal naming both.
 
 For `fcon settings` now, and the dashboard later.
 """
@@ -25,6 +27,7 @@ from typing import Any, LiteralString
 from uuid import UUID
 
 from fcon_server.catalog.known_settings import Kind, Setting, SettingRefusedError, check, setting_named, settings_of
+from fcon_server.catalog.waiting import flows_in_code, unready
 from fcon_server.delivery.holds import hold_waiting
 from fcon_server.delivery.routes import HOLDING
 from fcon_server.delivery.starting import start_route
@@ -113,6 +116,14 @@ class NotInCodeError(Exception):
     def __init__(self, name: str) -> None:
         super().__init__(f"{name} is no longer in the code; its values can be cleared, not set")
         self.name = name
+
+
+class WaitsForAnOffFlowError(Exception):
+    """A flow switched on would wait for another package's data from flows that are off (R2.20): names both of each."""
+
+    def __init__(self, problems: list[str]) -> None:
+        super().__init__("; ".join(problems))
+        self.problems = problems
 
 
 class NeedsAReasonError(Exception):
@@ -269,8 +280,8 @@ def _refuse_without_a_reason(change: _Change) -> None:
         raise NeedsAReasonError(change.name)
 
 
-type _Refusal = NoSuchEntryError | NotInCodeError | NeedsAReasonError | SettingRefusedError
-_REFUSALS = (NoSuchEntryError, NotInCodeError, NeedsAReasonError, SettingRefusedError)
+type _Refusal = NoSuchEntryError | NotInCodeError | NeedsAReasonError | SettingRefusedError | WaitsForAnOffFlowError
+_REFUSALS = (NoSuchEntryError, NotInCodeError, NeedsAReasonError, SettingRefusedError, WaitsForAnOffFlowError)
 
 
 def _audit_refusals[T](store: Store, change: _Change, work: Callable[[Transaction], T]) -> T:
@@ -301,6 +312,14 @@ def _write(tx: Transaction, entry: _Entry, row: _Value | None, setting: str, val
         tx.update(OPERATOR_SETTING, {"id": row.id}, {"value": value}, row.row_version)
 
 
+def _refuse_waiting_for_off_flows(tx: Transaction, name: str) -> None:
+    """Refuses switching the flow `name` on while another package's flow producing data it waits for is off (R2.20)."""
+    flows = [replace(each, is_on=True) if each.name == name else each for each in flows_in_code(tx)]
+    problems = [each.problem() for each in unready(flows, gone=[]) if each.waiting.name == name]
+    if problems:
+        raise WaitsForAnOffFlowError(problems)
+
+
 def _set(tx: Transaction, change: _Change, typed: str) -> Changed:
     """Sets the value in `tx`; raises one of the refusals when it cannot be taken."""
     name, setting = change.name, change.setting
@@ -312,6 +331,8 @@ def _set(tx: Transaction, change: _Change, typed: str) -> Changed:
     if row is not None and row.value == value:
         return Changed(name, setting, value, already=True)
     _refuse_without_a_reason(change)
+    if entry.kind == Kind.FLOW and setting == "on" and value == "on":
+        _refuse_waiting_for_off_flows(tx, name)
     before = _in_force(entry, setting_named(Kind(entry.kind), setting), row).value
     _write(tx, entry, row, setting, value)
     _follow_switch(tx, entry, setting, before, value)
@@ -339,8 +360,10 @@ def set_setting(  # noqa: PLR0913  # who, which entry, which setting, the value,
 
     The value is kept in its canonical spelling; the same value again writes nothing. Raises
     `NoSuchEntryError`, a `SettingRefusedError` for a setting or value that cannot be taken,
-    `NotInCodeError` for an entry no longer in the code, and, when `protected` and the caller's
-    context gives no reason, `NeedsAReasonError`; each once the refusal is audited.
+    `NotInCodeError` for an entry no longer in the code, when `protected` and the caller's
+    context gives no reason, `NeedsAReasonError`, and `WaitsForAnOffFlowError` for a flow switched
+    on while another package's flow producing data it waits for is off (R2.20); each once the
+    refusal is audited.
     """
     require(store, caller, Action.CHANGE_SETTINGS)
     change = _Change(caller, name, setting, protected)

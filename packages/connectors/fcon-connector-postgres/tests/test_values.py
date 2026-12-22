@@ -52,6 +52,12 @@ def test_a_read_resumes_a_look_back_before_a_time_position():
     assert resumed_at("2026-12-20T10:00:00+00:00", timedelta(minutes=10)) == AT_TEN - timedelta(minutes=10)
 
 
+def test_a_look_back_from_a_day_resumes_at_the_whole_day_it_reaches():
+    resumed = resumed_at("2026-12-20", timedelta(minutes=10))
+
+    assert (type(resumed), resumed) == (date, date(2026, 12, 19))  # a time would leave out the rows of the 19th
+
+
 @pytest.mark.parametrize("overlap", [None, timedelta(0)], ids=["no-look-back", "a-look-back-of-zero"])
 def test_a_read_without_a_look_back_resumes_at_its_position(overlap: timedelta | None):
     assert resumed_at("2026-12-20T10:00:00+00:00", overlap) == "2026-12-20T10:00:00+00:00"

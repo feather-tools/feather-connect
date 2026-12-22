@@ -95,10 +95,11 @@ def test_a_reset_forgets_the_sign_ins(client: TestClient, state: SystemState):
 
 def test_apps_built_again_on_one_state_share_its_sign_ins(client: TestClient, state: SystemState):
     signed_in = sign_in(client)
+    listeners = len(state.reset_listeners)
 
     with TestClient(state.system.app(state)) as built_again:
         assert built_again.get(PRODUCTS, headers=signed_in).status_code == 200
-    assert len(state.reset_listeners) == 1
+    assert len(state.reset_listeners) == listeners  # nothing listens twice
 
 
 def test_a_program_signed_in_before_a_restart_is_still_signed_in_after_it(

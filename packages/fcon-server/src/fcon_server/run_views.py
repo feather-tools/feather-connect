@@ -76,7 +76,8 @@ class Shell:
 
     The header (product, environment, who is signed in, Sign out), one plain sidebar, the
     breadcrumbs, the heading, and Reload: a `GET` form to the page's own address, its query
-    kept as hidden fields.
+    kept as hidden fields. `warning` is a line above the heading, for an operator or above while
+    a live worker runs its package hosts unisolated (host-isolation, decision 8).
     """
 
     title: str
@@ -90,16 +91,21 @@ class Shell:
     product: str = PRODUCT
     stylesheet: str = STYLESHEET_PATH
     sign_out_path: str = SIGN_OUT_PATH
+    warning: str | None = None
 
 
 @dataclass(frozen=True)
 class Who:
-    """Who is signed in, and the environment's name, as the header shows them; whether every change needs a reason."""
+    """Who is signed in, and the environment's name, as the header shows them; whether every change needs a reason.
+
+    `unisolated`: whether a live worker runs its package hosts unisolated, told only to an operator or above.
+    """
 
     environment: str
     name: str
     role: str
     protected: bool = False
+    unisolated: bool = False
 
     def may(self, action: Action) -> bool:
         """Whether the signed-in role may do `action`, so its page shows the form."""
@@ -108,6 +114,9 @@ class Who:
     def text(self) -> str:
         """The header's "who": the name and the role."""
         return f"{self.name}{WHO_SEPARATOR}{self.role}"
+
+
+UNISOLATED_WARNING = "Package code is not isolated: it can read the worker's database password."
 
 
 def page_title(name: str) -> str:
@@ -135,6 +144,7 @@ def shell(  # noqa: PLR0913  # the page's place: who, where in the menu, its hea
         crumbs=tuple(crumbs),
         reload_path=path,
         reload_fields=fields,
+        warning=UNISOLATED_WARNING if who.unisolated else None,
     )
 
 

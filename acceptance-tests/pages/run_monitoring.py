@@ -154,6 +154,14 @@ class RunMonitoring:
     def live_worker(self):
         self._work("live-worker", {})
 
+    def worker_running_hosts(self, isolation):
+        """A live worker running its package hosts as `isolation` says (host-isolation): its id."""
+        return self._work("live-worker", {"isolation": isolation})["worker_id"]
+
+    def stop_worker(self, worker_id):
+        """The worker marked stopped, so no later page counts it."""
+        self._work("stopped-worker", {"worker_id": worker_id})
+
     def waiting_reads(self, flow, count):
         self._work("waiting-reads", {"flow": flow, "count": count})
 

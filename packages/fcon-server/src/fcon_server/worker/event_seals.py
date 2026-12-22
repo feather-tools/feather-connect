@@ -43,7 +43,7 @@ from uuid import UUID
 
 from fcon_sdk.core.partitions import Values
 from fcon_server import budgets
-from fcon_server.catalog.known_settings import Kind, length_of, setting_named
+from fcon_server.catalog.known_settings import length_of
 from fcon_server.connections.for_tasks import TaskValues
 from fcon_server.connections.named import of_slice
 from fcon_server.connections.tokens import HandedToken, Rejection, SignInFailed, WaitForSignIn
@@ -76,6 +76,7 @@ from fcon_server.hosting import session
 from fcon_server.hosting.session import DatasetChecks, ReadEnding, ReadRequest
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store, Transaction
+from fcon_server.worker.dataset_settings import dataset_settings
 from fcon_server.worker.definitions import PartitionDefinition, dataset_of
 from fcon_server.worker.handing import connection_values
 from fcon_server.worker.hosts import Host, HostedCode, stopped_past
@@ -115,36 +116,9 @@ class FetchSettings:
     retry_for: str
 
 
-@dataclass(frozen=True)
-class _Chosen:
-    """A dataset's settings chosen, the code's with the operator's over them."""
-
-    chosen: dict[str, str]
-
-
-_SETTINGS = """
-    SELECT coalesce(code.definition -> 'settings', '{}'::jsonb) || coalesce(operator.chosen, '{}'::jsonb) AS chosen
-    FROM fcon.catalog_entry AS dataset
-    JOIN fcon.catalog_definition AS code
-        ON code.tenant_id = dataset.tenant_id AND code.package_version_id = dataset.package_version_id
-            AND code.entry_id = dataset.id
-    LEFT JOIN LATERAL (
-        SELECT jsonb_object_agg(setting.setting, setting.value) AS chosen
-        FROM fcon.operator_setting AS setting
-        WHERE setting.tenant_id = %(tenant_id)s AND setting.entry_id = dataset.id AND setting.value IS NOT NULL
-    ) AS operator ON true
-    WHERE dataset.tenant_id = %(tenant_id)s AND code.tenant_id = %(tenant_id)s AND dataset.id = %(dataset_id)s
-"""
-
-
 def fetch_settings(tx: Transaction, dataset_id: UUID) -> FetchSettings:
     """The dataset's fetch settings in force: the operator's, else the code's, else the product's defaults."""
-    found = tx.fetch_one(_Chosen, _SETTINGS, {"dataset_id": dataset_id})
-    chosen_values = {} if found is None else found.chosen
-
-    def value(name: str) -> str:
-        return chosen_values.get(name, setting_named(Kind.DATASET, name).default)
-
+    value = dataset_settings(tx, dataset_id)
     return FetchSettings(
         int(value("fetch-batch-size")),
         int(value("fetch-tries")),

@@ -40,6 +40,9 @@ SCAN_INDEXES: dict[AcrossTenants, str] = {
     "missed_run_wakes": "task_waiting_for_predecessor",
     "ended_day_runs": "run_day_running",
     "due_budget_waits": "task_waiting_for_budget",
+    "incomplete_versions": "published_version_incomplete",
+    "incomplete_files": "stored_file_incomplete",
+    "answered_installs": "install_request_open",
 }
 
 

@@ -128,13 +128,48 @@ INBOX_KEY = Table("fcon.inbox_key", key=("tenant_id", "dataset_id", "key"), chan
 READINESS_PERIOD = Table("fcon.readiness_period", key=("tenant_id", "id"), changes=True)
 EVENTS_AND_READINESS = (INBOX_EVENT, INBOX_EVENT_ID, INBOX_KEY, READINESS_PERIOD)
 
+# The package registry (package-registry, design decision 4; ADR 0045). A stored file's chunks hold its
+# bytes: written set-based, never audited, so the audit log never holds a file's contents. An index's
+# password is sealed under FCON_ENCRYPTION_KEY (ADR 0036) and never shown.
+STORED_FILE = Table("fcon.stored_file", key=("tenant_id", "sha256"), changes=True)
+STORED_FILE_CHUNK = Table("fcon.stored_file_chunk", key=("tenant_id", "sha256", "number"), changes=False)
+PACKAGE = Table("fcon.package", key=("tenant_id", "id"), changes=False)
+PUBLISHED_VERSION = Table("fcon.published_version", key=("tenant_id", "id"), changes=True)
+PACKAGE_LIBRARY = Table("fcon.package_library", key=("tenant_id", "sha256"), changes=False)
+PUBLISHED_VERSION_LIBRARY = Table(
+    "fcon.published_version_library", key=("tenant_id", "version_id", "library_sha256"), changes=False
+)
+PACKAGE_INDEX = Table("fcon.package_index", key=("tenant_id", "id"), changes=True, secret=frozenset({"password"}))
+REGISTRY_LIMIT = Table("fcon.registry_limit", key=("tenant_id",), changes=True)
+# A publish that passed the rate check, counted by the rate (review round 1).
+PUBLISH_ATTEMPT = Table("fcon.publish_attempt", key=("tenant_id", "id"), changes=False)
+# An install of a version, claimed by a worker (package-install, design decision 2). A claim token is
+# never shown; nor is the load check's answer, up to 1 MB, which the catalog it records holds.
+INSTALL_REQUEST = Table(
+    "fcon.install_request", key=("tenant_id", "id"), changes=True, secret=frozenset({"claim_token", "answer"})
+)
+# A package's switched-on version and its switch in progress (package-switch, design decision 1).
+PACKAGE_STATE = Table("fcon.package_state", key=("tenant_id", "id"), changes=True)
+REGISTRY = (
+    STORED_FILE,
+    STORED_FILE_CHUNK,
+    PACKAGE,
+    PUBLISHED_VERSION,
+    PACKAGE_LIBRARY,
+    PUBLISHED_VERSION_LIBRARY,
+    PACKAGE_INDEX,
+    REGISTRY_LIMIT,
+    PUBLISH_ATTEMPT,
+    INSTALL_REQUEST,
+    PACKAGE_STATE,
+)
 # The time each dataset's source said it closed through (`Block(closed_through=...)`), moved only
 # forward when a read saying it seals, through the store's helpers, audited (webhooks decision 7).
 DATASET_CLOSURE = Table("fcon.dataset_closure", key=("tenant_id", "dataset_id"), changes=True)
 
 # Call budgets (call-budgets, design decisions 2 and 3): an operator's limits, written through the
 # store's helpers and audited; each window's calls, written by fcon_server.budgets alone, stamped
-# and not audited (ADR 0047).
+# and not audited (ADR 0048).
 BUDGET = Table("fcon.budget", key=("tenant_id", "id"), changes=True)
 BUDGET_WINDOW = Table("fcon.budget_window", key=("tenant_id", "id"), changes=True)
 
@@ -164,4 +199,5 @@ TABLES = (
     DATASET_CLOSURE,
     BUDGET,
     BUDGET_WINDOW,
+    *REGISTRY,
 )

@@ -36,6 +36,7 @@ FCON_ENVIRONMENT=development FCON_SIMULATOR_SYSTEMS=erp-1,pos-1 FCON_SIMULATOR_D
 | `FCON_SIMULATOR_DATABASE` | `fcon-simulator.sqlite3` | The SQLite file each system's state is kept in, in the folder it starts in unless a path is given. `:memory:` keeps nothing. |
 | `FCON_ENVIRONMENT` | | `production` refuses to start. |
 | `FCON_SIMULATOR_ERP_1_WEBHOOK_URL` | | The hub's webhook address ERP 1 pushes price changes to (`http` or `https` only, else it refuses to start). Unset: nothing is pushed, and each change is an event "not sent: no hub address". |
+| `FCON_SIMULATOR_ERP_1_WEBHOOK_SECRET` | | The key ERP 1 signs each push with (`X-Fcon-Signature: sha256=<hex HMAC-SHA256 of the body>`), the hub's webhook secret. Unset: pushes go unsigned. Never shown or logged. |
 
 Each call a system answers is one line on stderr: `simulator <system> <METHOD> <path> <status> <ms>ms`.
 
@@ -68,11 +69,40 @@ layer puts it in front of the ERP (design: `openspec/changes/erp-simulator/`):
 - `POST oauth/token`: OAuth 2.0 client credentials (any client id and secret, in basic auth) give
   a bearer token valid an hour; every other call answers 401 without one.
 - `http/fcon/read/` and `http/fcon/write/`, the read and the write iFlow, before
-  `API_PRODUCT_SRV/A_Product` and `API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgCndnRecdValidity`:
-  OData V2 JSON lists and single entities (`('<key>')`), with `$filter=LastChangeDateTime gt
-  datetimeoffset'<time>'`, `$top`, `$skip`, `$inlinecount`, `$select` and `$format=json`; any
-  other option is refused (400). Anything else, or any call while `allow-list-refused` is on, is
-  the integration layer's plain-text 403.
+  `API_PRODUCT_SRV/A_Product`, `API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgCndnRecdValidity` and
+  `API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgConditionRecord`:
+  OData V2 JSON lists and single entities (`('<key>')`), with `$filter`, `$orderby`, `$top`,
+  `$skip`, `$inlinecount`, `$select`, `$expand` and `$format=json`; any other option is refused
+  (400). `$filter` is comparisons (`eq`, `gt`, `ge`, `lt`, `le`) joined by `and`, on the set's
+  fields and `LastChangeDateTime`, with `'text'` (quotes doubled), a whole number, `datetimeoffset'<ISO>'` or
+  `datetime'<ISO>'` (a date field compared by its day, the change time to the millisecond), so a
+  program reads page by page after a key (`Product gt 'FG-1003'`); `$orderby` is a comma list of
+  those fields (`LastChangeDateTime,Product`), ascending. Anything else, or any call while
+  `allow-list-refused` is on, is the integration layer's plain-text 403.
+- A product is served with its related records when `$expand` names them, built from its flat
+  entry (issue 124): `to_Description` (English), `to_SalesDelivery` (one per sales area, with its
+  sales status), `to_ProductSalesTax` (India, `JOIG`), `to_ProductUnitsOfMeasure` and, under it,
+  `to_ProductUnitsOfMeasure/to_InternationalArticleNumber` (its barcode, marked main). The flat
+  fields they come from (`GlobalTradeItemNumber`, `SalesAreas` as `1000/10, 2000/10:02`, a sales
+  status after the colon, `TaxClassification`) are not served at the top level. A price has its
+  `SalesOrganization` and `DistributionChannel`, and `Customer` (empty for the general price, a
+  customer's number for that customer's own price, filterable), and `$expand=to_SlsPrcgConditionRecord` gives its
+  condition record (rate and currency).
+- A price's condition record, `A_SlsPrcgConditionRecord` (key `ConditionRecord`), has its
+  `ConditionType`, `ConditionRateValue`, `ConditionCurrency` and `CreationDate` (the day the price
+  was made), no change time; `$expand=to_SlsPrcgCndnRecdValidity` gives its validity (product,
+  sales area, days). A filter may also ask SAP's day count, `NumberOfDaysSinceLastChange`: -1 for
+  a price never changed since it was made, else the whole days in UTC from its last change to
+  today (`NumberOfDaysSinceLastChange ge 0 and NumberOfDaysSinceLastChange le 3`).
+- `GET http/fcon/<iflow>/_info`, signed in, is the iFlow's description of itself:
+  `{"version": "1.0.0", "entry_point", "allow_list"}`: exactly the calls the iFlow lets through,
+  each `<METHOD> <path>`. The read list names the reads (products, prices, each service's
+  `$metadata`, and the documents posted); the write list the same reads, its changes (PATCH of one
+  entity by key) and its posts. `GET <service>/$metadata` of the products and prices services answers a small EDMX
+  document naming their entity sets and each one's properties and navigations.
+- Each answer's `X-Fcon-Source` header says who gave it: `cpi` for the integration layer's own
+  (the sign-in, an allow-list refusal, a call not signed in, `_info`), `sap` for the ERP's, its
+  refusals included.
 - Changes: a `GET` with `X-CSRF-Token: Fetch` gets the sign-in's security token; a `PATCH` of one
   product or price through the write iFlow sends it and `If-Match` with the version read (the
   `ETag`), and answers 204 with the new one (403 without the token, 428 without `If-Match`, 412
@@ -86,16 +116,23 @@ layer puts it in front of the ERP (design: `openspec/changes/erp-simulator/`):
   `to_MaterialDocumentItem`); a material document's key names its year and its number. The
   documents show as the tabs "Sales orders" and "Material documents", their items among what
   ERP 1 was sent.
-- Its own scenarios: `allow-list-refused`, `stale-etag`, `csrf-fetch-failed` and
-  `csrf-token-expired`; the common call faults answer in the ERP's error object.
+- Its own scenarios: `allow-list-refused`, `stale-etag`, `csrf-fetch-failed`,
+  `csrf-token-expired`, `old-iflow` (`_info` says version 0.9.0) and `erp-refuses-products` (a
+  read of the products answered 403 by the ERP, "No authorization for API_PRODUCT_SRV"); the
+  common call faults answer in the ERP's error object.
 - Each call's `X-Fcon-Source` header is kept in its call log. Each price added or changed is
-  pushed to `FCON_SIMULATOR_ERP_1_WEBHOOK_URL` in the background: one `POST` of
-  `{"event": "price.changed", "condition_record", "material", "amount", "currency", "valid_from",
-  "valid_to", "changed_at"}` with `X-Fcon-Source: erp-1`, a 5-second timeout and no retry;
+  pushed to `FCON_SIMULATOR_ERP_1_WEBHOOK_URL` in the background: one `POST` of the hub's event
+  `{"id", "key", "time", "source": "erp-1", "type": "price.changed"}`, the key
+  `<Material>|<SalesOrganization>|<DistributionChannel>|<ConditionType>|<start day>`
+  (`FG-1001|1000|10|PPR0|2026-01-01`), then `|Customer=<customer>` for a customer's price, `%`
+  written `%25` and `|` `%7C` in every part, with `X-Fcon-Source: erp-1`, signed with
+  `FCON_SIMULATOR_ERP_1_WEBHOOK_SECRET` when it is set, a 5-second timeout and no retry;
   each push, and the hub's answer, is shown on its Sent tab, in the table "Events sent to the hub", and at
   `GET /api/systems/erp-1/events`. A deleted price pushes nothing.
-- It starts with five products (FG-1001 to FG-1005) and six prices; automatic mode makes products
-  and prices valid from the system's today up to 30 days ahead.
+- It starts with five products (FG-1001 to FG-1005, FG-1001 sold in the sales areas 1000/10 and
+  2000/10) and eight prices, FG-1001's among them in 2000/10 and of the condition type ZPR1;
+  automatic mode makes products sold in 1000/10, each with a valid barcode, and prices in 1000/10
+  valid from the system's today up to 30 days ahead.
 
 **POS 1**, at `/systems/pos-1/`, answering as POS 1's public API documents (each call
 shape is an assumption the owner checks: `openspec/changes/pos-simulator/design.md`, Open

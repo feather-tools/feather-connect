@@ -1,4 +1,4 @@
-"""Blocks of calls taken against a budget and given back (call-budgets, design decisions 3, 5 and 7; ADR 0047).
+"""Blocks of calls taken against a budget and given back (call-budgets, design decisions 3, 5 and 7; ADR 0048).
 
 The supervisor takes a block when its task's host asks for calls, and gives the unused calls back
 when the task ends, waits or asks again. A take checks and counts every window at once, in one

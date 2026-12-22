@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from fcon_server.dashboard.runs import RunRow, TaskRow
-from fcon_server.run_views import address, lasted, run_line, task_line, task_name, waiting_for, when
+from fcon_server.run_views import Who, address, lasted, run_line, shell, task_line, task_name, waiting_for, when
 
 
 def test_a_duration_is_said_in_hours_minutes_or_seconds() -> None:
@@ -60,3 +60,11 @@ def test_a_runs_page_says_what_a_task_waits_for() -> None:
     task = a_task("waiting", "shop-api", datetime(2026, 12, 21, 14, 5, tzinfo=UTC))
 
     assert task_line(task, uuid4()).waiting == "waiting for budget shop-api until 2026-12-21 14:05:00 UTC"
+
+
+def test_the_shell_warns_when_package_hosts_run_unisolated_and_only_then() -> None:
+    warned = shell(Who("staging", "ann", "operator", unisolated=True), current="/", heading="Overview", path="/")
+    quiet = shell(Who("staging", "ann", "operator"), current="/", heading="Overview", path="/")
+
+    assert warned.warning == "Package code is not isolated: it can read the worker's database password."
+    assert quiet.warning is None

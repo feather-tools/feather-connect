@@ -1,4 +1,4 @@
-# 0047. Call budgets: window rows counted in place, without an audit record
+# 0048. Call budgets: window rows counted in place, without an audit record
 
 - Status: proposed
 - Date: 2026-12-21

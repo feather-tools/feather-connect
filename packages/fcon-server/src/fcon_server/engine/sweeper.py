@@ -1,6 +1,9 @@
 """The sweeper's jobs (engine-core tasks 8.1 to 8.3; #42 round 3): backstops for a worker that died or a wake missed, closing days.
 
-And adding the seal tasks missing for pushed slices whose events wait (events-and-readiness, task 3.5).
+And adding the seal tasks missing for pushed slices whose events wait (events-and-readiness, task 3.5),
+and removing registry uploads left incomplete for a day (package-registry, design decision 8),
+audited and logged under `fcon.registry` (`fcon_server.registry.sweeping`), and finishing the
+installs a worker answered that no one waited for (package-install, design decision 3).
 
 The scheduler's leader (#44) runs each job now and then. A job scans every tenant through the
 store's one way across tenants (`across_tenants`, ADR 0030), then writes each row it found in a
@@ -22,6 +25,8 @@ from zoneinfo import ZoneInfoNotFoundError
 from fcon_server.engine import ENGINE
 from fcon_server.engine.runs import close_day_run, finish_run, lock_run, run_held_open
 from fcon_server.events.inbox import NotPushedError, ensure_seal_tasks, pushed_dataset
+from fcon_server.registry.installing import finish_install
+from fcon_server.registry.sweeping import remove_stale_file, remove_stale_version
 from fcon_server.store.across_tenants import AcrossTenants
 from fcon_server.store.context import Context
 from fcon_server.store.errors import StoreError
@@ -277,3 +282,57 @@ def add_missing_seal_tasks(store: Store, sweeper: Context) -> None:
         with _logged_and_skipped(row), _in_tenant(store, sweeper, found.tenant_id) as tx:
             ensure_seal_tasks(tx, pushed_dataset(tx, found.dataset_name), [found.partition_id])
         logger.info("%s: events waiting with no seal task; its seal task is added while its flow is on", row)
+
+
+@dataclass(frozen=True)
+class _IncompleteVersion:
+    """A registry version left incomplete for a day, as the scan found it."""
+
+    tenant_id: str
+    id: UUID
+    package: str
+    version: str
+
+
+@dataclass(frozen=True)
+class _IncompleteFile:
+    """A registry file left incomplete for a day, named by no version, as the scan found it."""
+
+    tenant_id: str
+    sha256: str
+
+
+def remove_incomplete_uploads(store: Store, sweeper: Context) -> None:
+    """Removes every registry version, and every stored file, left incomplete for more than a day.
+
+    Each in a transaction of its own in its tenant, rechecked there (`fcon_server.registry.sweeping`),
+    audited as the sweep's context, and logged under `fcon.registry`. `sweeper` is the sweep's
+    context, as for the reclaim.
+    """
+    for version in _scan(store, sweeper, _IncompleteVersion, "incomplete_versions"):
+        row = f"tenant {version.tenant_id}: {version.package} {version.version}"
+        with _logged_and_skipped(row), _in_tenant(store, sweeper, version.tenant_id) as tx:
+            remove_stale_version(tx, version.id, row)
+    for file in _scan(store, sweeper, _IncompleteFile, "incomplete_files"):
+        row = f"tenant {file.tenant_id}: file {file.sha256}"
+        with _logged_and_skipped(row), _in_tenant(store, sweeper, file.tenant_id) as tx:
+            remove_stale_file(tx, file.sha256, row)
+
+
+@dataclass(frozen=True)
+class _AnsweredInstall:
+    """An install a worker answered, as the scan finds it."""
+
+    tenant_id: str
+    id: UUID
+
+
+def finish_answered_installs(store: Store, sweeper: Context) -> None:
+    """Finishes every install a worker answered, in its tenant, as the install route would (`finish_install`).
+
+    Each is locked and rechecked there, so one the route finished meanwhile is left as it is.
+    `sweeper` is the sweep's context, as for the reclaim.
+    """
+    for request in _scan(store, sweeper, _AnsweredInstall, "answered_installs"):
+        with _logged_and_skipped(f"tenant {request.tenant_id}: install request {request.id}"):
+            finish_install(store, replace(sweeper, tenant_id=request.tenant_id), request.id)

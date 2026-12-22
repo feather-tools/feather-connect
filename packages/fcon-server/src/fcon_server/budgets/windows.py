@@ -1,4 +1,4 @@
-"""A budget's limits and window rows as a transaction reads them (call-budgets, design decision 3; ADR 0047).
+"""A budget's limits and window rows as a transaction reads them (call-budgets, design decision 3; ADR 0048).
 
 The take, the give-back and the park each lock the budget's window rows before anything else, in
 the order tenant, budget, length (shortest first), so none of them deadlocks with another; then
@@ -59,7 +59,7 @@ _LIMITS = """
     WHERE tenant_id = %(tenant_id)s AND name = %(budget)s
 """
 
-# The rows, locked shortest first (ADR 0047's lock order). The time is read in the next statement.
+# The rows, locked shortest first (ADR 0048's lock order). The time is read in the next statement.
 _LOCK = """
     SELECT id FROM fcon.budget_window
     WHERE tenant_id = %(tenant_id)s AND budget = %(budget)s AND length = ANY(%(lengths)s)

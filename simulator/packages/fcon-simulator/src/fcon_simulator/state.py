@@ -289,9 +289,13 @@ class SystemState:
             self._events.appendleft(Event(at, event["event"], event["key"], event["answer"]))
 
     def _saved_entry(self, kind: EntryKind, values: Mapping[str, object]) -> Entry:
-        """An entry of `kind` as the state file held it, checked again; a StoreError when it no longer fits."""
+        """An entry of `kind` as the state file held it, the fields added since filled in, checked again.
+
+        A StoreError when it no longer fits.
+        """
+        filled = values if kind.saved_before is None else {**kind.saved_before(values), **values}
         try:
-            return kind.parse(values)
+            return kind.parse(filled)
         except Refusal as refusal:
             raise StoreError(
                 f"The state file holds an entry of {self.system.title}'s {kind.name} that it no longer takes: {refusal}",

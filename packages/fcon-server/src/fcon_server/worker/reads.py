@@ -3,7 +3,8 @@
 The task names its partition: a slice of a dataset, the whole dataset being its one partition.
 From it come the dataset's definition at the task's package version and the slice's values. A
 `Full()` read is a complete read of the slice, and so is a pushed dataset's, which lists every
-record (`list_all`, webhooks decision 8); any other a changes-only read from the slice's position. #53's session (`fcon_server.hosting.session.run_read`) hands the read to the host,
+record (`list_all`, webhooks decision 8); any other a changes-only read from the slice's position, less
+the dataset's look-back in force (`look_back.starts_from`). #53's session (`fcon_server.hosting.session.run_read`) hands the read to the host,
 checks each block again and writes it fenced by the task's token, so a worker that lost its
 claim writes nothing; its transforms' lookups are pinned per read, under the task's id, which
 every attempt shares (route-transforms, decision 4). Here its ending becomes the engine's: done with the read's counts on the
@@ -70,6 +71,7 @@ from fcon_server.worker.definitions import PartitionDefinition, change_kind, dat
 from fcon_server.worker.handing import connection_values
 from fcon_server.worker.hosts import Host, HostedCode
 from fcon_server.worker.log_lines import TaskLogLines
+from fcon_server.worker.look_back import starts_from
 from fcon_server.worker.seal_orphans import clean_up_seal_orphans
 
 log = logging.getLogger("fcon.worker")
@@ -150,29 +152,31 @@ def partition_of_task(store: Store, context: Context, claimed: ClaimedTask) -> P
         return partition_of(tx, claimed)
 
 
-def _request(
-    code: HostedCode, partition: PartitionDefinition, complete: bool, values: TaskValues, resumed: Read | None
-) -> ReadRequest:
-    """What the host is handed: the package, the dataset by its name in the package, the slice or the position.
+def _request(code: HostedCode, partition: PartitionDefinition, start: JsonValue, values: TaskValues) -> ReadRequest:
+    """What the host is handed: the package, the dataset by its name in the package, the slice, where the read starts.
 
-    And `values`, its source's connection's settings and secrets (`handing.connection_values`). A
-    read `resumed` after waiting for its budget carries on from its cursor, once it has one.
+    And `values`, its source's connection's settings and secrets (`handing.connection_values`).
     """
-    position = None if complete else partition.position
-    if resumed is not None and resumed.cursor is not None:
-        position = cast(JsonValue, resumed.cursor)  # as the host's block gave it
     return ReadRequest(
         package=code.hosted.package,
         contract=code.contract,
         modules=(code.module,),
         dataset=partition.dataset_name.removeprefix(f"{partition.package}."),
-        position=position,
+        position=start,
         settings=values.settings,
         secrets=values.secrets,
         partition=Partition(partition.values) if partition.values else None,
         list_all=_lists_all(partition),
         sign_in=values.sign_in,
     )
+
+
+def _handed_start(read: Read) -> JsonValue:
+    """Where the host's read starts: a read resumed after waiting for its budget carries on from its cursor, once it has one.
+
+    Else the read's start (`_set_start`); a new read has no cursor.
+    """
+    return read.start if read.cursor is None else cast(JsonValue, read.cursor)  # as the host's block gave it
 
 
 def end_read(  # noqa: PLR0913  # where it runs, the task, its read and ending, the token its host was handed
@@ -356,8 +360,19 @@ def _started(
         if not cleaned and not clean_up_seal_orphans(store, context, partition_id):  # a failed event seal's
             raise
         read = start_read(store, context, dataset, slices, read_id=task.id)
-    read.home = cast(Values, partition.values)  # a block closing a time with no version open keeps it there
+    _set_start(store, context, read, partition)
     return read
+
+
+def _set_start(store: Store, context: Context, read: Read, partition: PartitionDefinition) -> None:
+    """Sets the read's slice, and for a changes-only read where it starts: the slice's position less the look-back.
+
+    A block with no record, but a closed time or a position, keeps it in the read's slice.
+    """
+    read.home = cast(Values, partition.values)
+    if not _is_complete(partition):
+        with store.transaction(context) as tx:
+            read.start = starts_from(tx, partition.dataset_id, partition.position)
 
 
 def fenced_clean_up(store: Store, context: Context, task: RunningTask, read_id: UUID) -> bool:
@@ -393,10 +408,10 @@ def _opened(
 
     A slice with another read open, or a database that failed, tries the task again later, spending no try.
     """
-    if parked is not None:
-        parked.home = cast(Values, partition.values)
-        return parked
     try:
+        if parked is not None:
+            _set_start(store, context, parked, partition)
+            return parked
         return _started(store, context, _dataset(partition), partition, task.claimed)
     except (ReadInProgressError, StoreError) as err:  # another read of the slice is open, or the database failed
         with store.transaction(context) as tx:
@@ -442,7 +457,7 @@ def run_read(store: Store, context: Context, task: RunningTask, host: Host, code
             task.claimed,
             task.settings,
             read,
-            _request(code, partition, complete, values, parked),
+            _request(code, partition, _handed_start(read), values),
             DatasetChecks(),
             PinnedLookups(store, context, partition.package, lookups.of_read(task.claimed.id)),
             TaskLogLines(store, context, task.claimed),

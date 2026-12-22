@@ -17,6 +17,7 @@ import psycopg
 import pytest
 from bs4 import BeautifulSoup, Tag
 from fastapi.testclient import TestClient
+from install_kit import a_version
 from psycopg.types.json import Jsonb
 from server_kit import a_delivery
 
@@ -307,6 +308,19 @@ def test_a_retry_of_a_task_changed_since_it_was_read_is_refused(operator: TestCl
     assert answer.status_code == 409
     alert = words(BeautifulSoup(answer.text, "html.parser"), "[role=alert]")
     assert alert == ["Someone else changed the task since it was read: here it is as it is now."]
+
+
+def test_a_retry_of_a_task_whose_version_is_no_longer_installed_says_what_to_do(operator: TestClient, site: Site):
+    """Shop 1.0 is published in the registry and installed no more: its task is not retried there."""
+    store = Store(OneConnectionEach(site.url, "fcon-test"), SystemClock(), new_id)
+    a_version(store, Context(tenant_id=request_tenant(), actor="system:test", request_id="test"), "1.0", package="shop")
+
+    status, _, shown = press(operator, task_path(site), "Retry")
+
+    assert status == 409
+    [alert] = words(shown, "[role=alert]")
+    assert alert.startswith("Shop 1.0 is no longer installed. Run it on the switched-on version")
+    assert state(operator, task_path(site)) == ["failed"]
 
 
 def test_a_task_a_retry_cannot_requeue_has_no_retry(operator: TestClient, site: Site):

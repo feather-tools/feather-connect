@@ -26,13 +26,28 @@ Under the system's address /systems/erp-1/:
   `to_MaterialDocumentItem`): the document with its items; a material document's key names its
   year and its number.
 - A path off the allow-list: 403 in the integration layer's plain-text answer.
+
+What the SAP S4 CPI connector needs of it (openspec/changes/connector-sap-s4-cpi, design
+decision 10):
+
+- `GET http/fcon/read/<ERP path to one product>?$expand=to_Description,to_SalesDelivery,
+  to_SalesTax,to_ProductUnitsOfMeasure/to_InternationalArticleNumber`: the product with its
+  related records, each a list in `results` (the barcodes nested under each unit of measure).
+  The tax classifications are `to_ProductSalesTax`, as in SAP's API (`to_SalesTax` is refused).
+- The prices' condition records, `API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgConditionRecord`,
+  which the SAP S4 CPI connector reads its prices from (with their validities expanded).
+- Each price names its `SalesOrganization` and `DistributionChannel`.
+- `$filter=Product gt 'FG-1003'&$orderby=Product`: the entries after a key, in that order.
+- `GET http/fcon/<iflow>/_info`: `{"version", "entry_point", "allow_list": ["GET <path>", ...]}`.
+- Every answer says who gave it in `X-Fcon-Source`: `cpi` (the integration layer) or `sap` (the
+  ERP, its refusals included).
 """
 
 import base64
 import json
 import re
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from urllib.parse import quote
 
@@ -44,6 +59,7 @@ READ_IFLOW = ADDRESS + "http/fcon/read/"
 WRITE_IFLOW = ADDRESS + "http/fcon/write/"
 PRODUCTS = "sap/opu/odata/sap/API_PRODUCT_SRV/A_Product"
 PRICES = "sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgCndnRecdValidity"
+PRICE_RECORDS = "sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgConditionRecord"
 SALES_ORDERS = "sap/opu/odata/sap/API_SALES_ORDER_SRV/A_SalesOrder"
 MATERIAL_DOCUMENTS = "sap/opu/odata/sap/API_MATERIAL_DOCUMENT_SRV/A_MaterialDocumentHeader"
 # An API no iFlow lets through (its allow-list holds products, prices and the two postings).
@@ -59,6 +75,23 @@ CSRF_REQUIRED = "Required"
 CSRF_REFUSED_MESSAGE = "CSRF token validation failed"
 JSON = "application/json"
 PLAIN_TEXT = "text/plain"
+
+# A product's details, as SAP's related records (design decision 10).
+DETAILS = ("to_Description", "to_SalesDelivery", "to_ProductSalesTax", "to_ProductUnitsOfMeasure",
+           "to_ProductUnitsOfMeasure/to_InternationalArticleNumber")  # fmt: skip
+NAMES, SALES_AREAS, TAXES, UNITS, BARCODES = DETAILS[0], DETAILS[1], DETAILS[2], DETAILS[3], "to_InternationalArticleNumber"
+LANGUAGE, ENGLISH = "Language", "EN"
+SALES_ORG, CHANNEL, SALES_STATUS = "ProductSalesOrg", "ProductDistributionChnl", "ProductSalesStatus"
+TAX_CLASS, BARCODE = "TaxClassification", "ProductStandardID"
+# A price's sales area (design decision 10).
+PRICE_SALES_ORG, PRICE_CHANNEL = "SalesOrganization", "DistributionChannel"
+# An iFlow describing itself, and who gave an answer.
+READ_ENTRY, WRITE_ENTRY = "read", "write"
+INFO = "_info"
+VERSION, ALLOW_LIST = "version", "allow_list"
+FROM_CPI, FROM_SAP = "cpi", "sap"  # X-Fcon-Source on an answer
+READ_CALL = "GET %s"  # an entry of an iFlow's allow-list, by its ERP path
+NO_AUTHORIZATION = "No authorization for API_PRODUCT_SRV"  # the ERP refusing the products
 
 # The OData V2 fields read (design decision 2).
 PRODUCT, DESCRIPTION = "Product", "ProductDescription"
@@ -88,7 +121,8 @@ def odata_date(value):
     found = ODATA_DATE.fullmatch(value or "") if isinstance(value, str) else None
     if found is None:
         return None
-    return datetime.fromtimestamp(int(found.group(1)) / 1000, tz=UTC).date()
+    # Counted from the epoch rather than by fromtimestamp, which Windows refuses past the year 3000 (9999-12-31).
+    return (datetime(1970, 1, 1, tzinfo=UTC) + timedelta(milliseconds=int(found.group(1)))).date()
 
 
 def amount_of(value):
@@ -172,6 +206,40 @@ class PriceRead:
 
     record: str
     version: str | None
+
+
+def _related(entity, navigation):
+    """The related records an OData V2 entity holds under `navigation` (`{"results": [...]}`), or []."""
+    value = (entity or {}).get(navigation)
+    results = value.get("results") if isinstance(value, dict) else None
+    return [one for one in results if isinstance(one, dict)] if isinstance(results, list) else []
+
+
+@dataclass
+class ProductDetails:
+    """What a product read with its details holds: its names by language, its barcodes, its tax
+    classifications and the sales status of each sales area it is sold in ("1000/10": "")."""
+
+    names: dict
+    barcodes: list
+    tax_classes: list
+    sales_areas: dict
+
+    @classmethod
+    def of(cls, entity):
+        """The details of a product entity read with `$expand` of its related records."""
+        names = {one.get(LANGUAGE): one.get(DESCRIPTION) for one in _related(entity, NAMES)}
+        barcodes = [code.get(BARCODE) for unit in _related(entity, UNITS) for code in _related(unit, BARCODES)]
+        taxes = [one.get(TAX_CLASS) for one in _related(entity, TAXES)]
+        areas = {"%s/%s" % (one.get(SALES_ORG), one.get(CHANNEL)): one.get(SALES_STATUS) or ""
+                 for one in _related(entity, SALES_AREAS)}  # fmt: skip
+        return cls(names=names, barcodes=barcodes, tax_classes=taxes, sales_areas=areas)
+
+
+def prices_by_sales_area(answer, product):
+    """{(sales area "1000/10", amount as a Decimal), ...} of `product`'s prices a read of the prices answered."""
+    return {("%s/%s" % (price.get(PRICE_SALES_ORG), price.get(PRICE_CHANNEL)), amount_of(price.get(AMOUNT)))
+            for price in answer.results() if price.get(MATERIAL) == product}  # fmt: skip
 
 
 class ErpProgram:
@@ -267,6 +335,20 @@ class ErpProgram:
     def read_product(self, product, source=DEFAULT_SOURCE):
         """Reads one product through the read iFlow."""
         return self._call("GET", READ_IFLOW + "%s(%s)?$format=json" % (PRODUCTS, _key(product)), source=source)
+
+    def read_product_with_details(self, product):
+        """Reads one product through the read iFlow, with its related records (its details)."""
+        query = "$expand=%s&$format=json" % ",".join(DETAILS)
+        return self._call("GET", READ_IFLOW + "%s(%s)?%s" % (PRODUCTS, _key(product), query))
+
+    def read_products_after(self, product):
+        """Reads the products whose number comes after `product`, in the order of their numbers."""
+        query = "$filter=%s&$orderby=%s&$format=json" % (quote("%s gt %s" % (PRODUCT, _key(product)), safe="'"), PRODUCT)
+        return self._call("GET", READ_IFLOW + PRODUCTS + "?" + query)
+
+    def ask_iflow_about_itself(self, entry=READ_ENTRY):
+        """Asks the read (or write) iFlow about itself: its version and its allow-list."""
+        return self._call("GET", ADDRESS + "http/fcon/%s/%s" % (entry, INFO))
 
     def read_prices(self):
         """Reads every price through the read iFlow."""

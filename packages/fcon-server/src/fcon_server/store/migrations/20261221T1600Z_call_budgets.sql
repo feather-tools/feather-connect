@@ -1,4 +1,4 @@
--- Call budgets (call-budgets, design decisions 2, 3 and 8; ADR 0047).
+-- Call budgets (call-budgets, design decisions 2, 3 and 8; ADR 0048).
 -- Expand-only: two new tables, and one optional column, which the previous
 -- release ignores. The rules on names and numbers live in
 -- fcon_server.budgets; the checks here only keep a bug from storing what
@@ -32,7 +32,7 @@ CREATE TABLE fcon.budget (
 -- length, its start by the database's clock, aligned to the epoch (ADR 0029).
 -- A row whose start is behind the current one is reset by the next take.
 -- Written by fcon_server.budgets alone, stamped, without an audit record
--- (ADR 0047); locked in the order tenant, budget, length. A budget needs no
+-- (ADR 0048); locked in the order tenant, budget, length. A budget needs no
 -- row of fcon.budget to be counted: its day window always is.
 CREATE TABLE fcon.budget_window (
     tenant_id text COLLATE pg_c_utf8 NOT NULL REFERENCES fcon.tenant (tenant_id),

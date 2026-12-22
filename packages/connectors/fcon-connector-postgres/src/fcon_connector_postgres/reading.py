@@ -3,7 +3,8 @@
 A read runs on the read side, in a read-only, repeatable-read transaction, through a named
 server-side cursor, `block_size` rows per block. With a cursor column it reads the rows whose
 value is at or after the last position less the look-back, in the order of that column and the
-key, each block's position its last cursor value; the hub's fingerprints drop the rows read
+key, each block's position its last cursor value (a first read takes the rows without one first,
+so a read the hub saves part way leaves none behind); the hub's fingerprints drop the rows read
 again. Without one it reads every row, in the key's order. A query is read as a subquery, so the
 same filter and order apply. The table's and columns' names are quoted; the query is the flow's
 own code, trusted like the rest of it (Threats). Bound through the package's `table` and `query`
@@ -78,11 +79,12 @@ class _RowSource(Source, ABC):
 
     def _statement(self, pos: Position | None) -> tuple[sql.Composed, tuple[object, ...]]:
         """The read's statement and its parameters: from the position less the look-back, or every row."""
-        order = [identifier(self.key)]
+        order: list[sql.Composable] = [identifier(self.key)]
         filtered = sql.SQL("")
         params: tuple[object, ...] = ()
         if self.cursor is not None:
-            order.insert(0, identifier(self.cursor))
+            by_change = identifier(self.cursor)
+            order.insert(0, by_change if pos is not None else sql.SQL("{} NULLS FIRST").format(by_change))
             if pos is not None:
                 filtered = sql.SQL(" WHERE {} >= %s").format(identifier(self.cursor))
                 params = (resumed_at(pos, self.overlap),)

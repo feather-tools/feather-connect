@@ -26,6 +26,7 @@ from fcon_server.users.tokens import (
     ExpiryOutOfRangeError,
     NewToken,
     NoSuchTokenError,
+    PublishingNeedsAnOperatorError,
     RoleNotAllowedError,
     TokenNameNotAllowedError,
     TokenNameTakenError,
@@ -324,3 +325,50 @@ def test_the_list_shows_whether_a_token_may_decide_holds(at_now: Store, tenant: 
     make_token(at_now, administrator(tenant), NewToken("ci", "build-bot", Role.OPERATOR, may_decide_holds=True))
 
     assert [each.may_decide_holds for each in list_tokens(at_now, administrator(tenant))] == [True]
+
+
+def test_a_token_that_may_only_publish_gives_a_caller_that_may_only_publish(at_now: Store, tenant: Context):
+    """package-registry, design decision 7."""
+    new = NewToken("ci-publish", "build-bot", Role.OPERATOR, may_only_publish=True)
+    made = make_token(at_now, administrator(tenant), new)
+
+    caller = token_caller(at_now, tenant, made.token)
+
+    assert caller is not None and (caller.role, caller.may_only_publish) == (Role.OPERATOR, True)
+
+
+def test_a_token_made_as_before_may_do_all_its_role_allows(at_now: Store, tenant: Context, database_url: str):
+    make_token(at_now, administrator(tenant), NewToken("ci", "build-bot", Role.OPERATOR))
+
+    assert rows(database_url, "SELECT scope FROM fcon.api_token WHERE tenant_id = %s", tenant) == [("all",)]
+
+
+def test_a_publishing_token_is_kept_with_its_scope(at_now: Store, tenant: Context, database_url: str):
+    make_token(at_now, administrator(tenant), NewToken("ci-publish", "build-bot", Role.OPERATOR, may_only_publish=True))
+
+    assert rows(database_url, "SELECT scope FROM fcon.api_token WHERE tenant_id = %s", tenant) == [("publish",)]
+
+
+def test_a_publishing_token_for_a_user_who_may_not_publish_is_refused(at_now: Store, tenant: Context):
+    set_role(at_now, administrator(tenant), "build-bot", Role.VIEWER)
+
+    with pytest.raises(PublishingNeedsAnOperatorError, match="build-bot is a viewer"):
+        make_token(
+            at_now, administrator(tenant), NewToken("ci-publish", "build-bot", Role.OPERATOR, may_only_publish=True)
+        )
+
+
+def test_a_publishing_token_below_an_operator_is_refused(at_now: Store, tenant: Context):
+    with pytest.raises(PublishingNeedsAnOperatorError, match="a viewer's token"):
+        make_token(
+            at_now, administrator(tenant), NewToken("ci-publish", "build-bot", Role.VIEWER, may_only_publish=True)
+        )
+
+
+def test_the_list_shows_a_token_that_may_only_publish(at_now: Store, tenant: Context):
+    make_token(at_now, administrator(tenant), NewToken("ci-publish", "build-bot", Role.OPERATOR, may_only_publish=True))
+    make_token(at_now, administrator(tenant), NewToken("ci", "build-bot", Role.OPERATOR))
+
+    listed = list_tokens(at_now, administrator(tenant))
+
+    assert [(each.name, each.may_only_publish) for each in listed] == [("ci", False), ("ci-publish", True)]

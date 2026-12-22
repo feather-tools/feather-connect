@@ -16,6 +16,7 @@ from fcon_server.engine.scheduler_loop import SchedulerLoop
 from fcon_server.gate import Gate
 from fcon_server.middleware import HeadAsGet, SafetyHeaders
 from fcon_server.proxies import RealAddress, TrustedProxies
+from fcon_server.registry.indexes import Fetching, index_opener
 from fcon_server.signing import SecretKeys
 from fcon_server.store.clock import Clock, SystemClock
 from fcon_server.store.context import Context
@@ -121,7 +122,8 @@ def build_app(  # noqa: PLR0913  # keyword-only settings with defaults: each cal
     readiness keeps a connection of its own (design decision 3). With `scheduler`,
     `app.state.scheduler` is the scheduler's loop, running while the server runs; else None,
     so the app's tests start no thread (scheduler design decision 1). `app.state.encryption_key` is
-    the key for connections' secrets, or None; `app.state.environment` the environment the pages'
+    the key for connections' and package indexes' secrets, or None; `app.state.fetching` how the
+    publish route asks package indexes; `app.state.environment` the environment the pages'
     actions need a reason in.
     """
     pool = make_pool(database_url, pool_size, prepare=prepare)
@@ -138,6 +140,7 @@ def build_app(  # noqa: PLR0913  # keyword-only settings with defaults: each cal
     app.state.store = store
     app.state.scheduler = loop
     app.state.encryption_key = encryption_key
+    app.state.fetching = Fetching(index_opener())
     app.state.environment = Environment(environment, protected)
     app.state.site = pages.Site(keys=keys, environment=environment, secure_cookies=secure_cookies)
     app.include_router(health.router(database_url))

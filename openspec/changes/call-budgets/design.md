@@ -82,7 +82,7 @@ so a take that waited for the rows across a window's end counts in the window it
 (review round 1). Every
 budget counts its day window whether or not it has a limit, so `fcon budgets` shows the calls
 used today; the other windows exist only while limited. Rows are written by the budget service
-alone, without an audit record (ADR 0047). Rows are locked in the order tenant, budget, length,
+alone, without an audit record (ADR 0048). Rows are locked in the order tenant, budget, length,
 so two takes never deadlock; a give-back and a park lock all of the budget's rows, in that order,
 before anything else.
 

@@ -1,9 +1,10 @@
-"""How the command line calls a server's API (server-commands, design decisions 2 and 4).
+"""How the command line calls a server's API (server-commands, design decisions 2 and 4; package-registry, decision 3).
 
 With the standard library, the token as `Authorization: Bearer`, following no redirect, and
 waiting a limited time. Every way the call can fail is a finding a person can act on (exit code 2),
-never a traceback. A small in-process server stands in for the server here; the commands' own
-tests call the real one.
+never a traceback. A file is put as the body, read from disk as it is sent, and a refusal the
+server answers before reading it is still said. A small in-process server stands in for the
+server here; the commands' own tests call the real one.
 """
 
 import json
@@ -12,11 +13,12 @@ import struct
 import threading
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import cast
 
 import pytest
 
-from fcon_cli.api_client import call
+from fcon_cli.api_client import call, put_file
 from fcon_cli.environments import Environment
 from fcon_cli.project.findings import UsedWronglyError
 
@@ -32,11 +34,14 @@ class FakeServer(ThreadingHTTPServer):
     raw: bytes | None = None  # when set, the whole answer, status line and all, as it is sent
     then: str = "close"  # after `raw`: "close", "reset" (the connection broken off) or "hold" (silent)
 
+    reads_body = True  # a PUT's body is read before the answer; False answers without reading it
+
     def __init__(self) -> None:
         super().__init__(("127.0.0.1", 0), Answer)
         self.paths: list[str] = []
         self.authorization: list[str | None] = []
         self.released = threading.Event()  # ends a "hold"
+        self.put: list[tuple[dict[str, str], bytes]] = []  # each PUT's headers and the body read
 
 
 class Answer(BaseHTTPRequestHandler):
@@ -46,6 +51,16 @@ class Answer(BaseHTTPRequestHandler):
         fake = cast(FakeServer, self.server)
         fake.paths.append(self.path)
         fake.authorization.append(self.headers.get("Authorization"))
+        self.answer(fake)
+
+    def do_PUT(self) -> None:
+        fake = cast(FakeServer, self.server)
+        fake.paths.append(self.path)
+        length = int(self.headers.get("Content-Length", "0"))
+        fake.put.append((dict(self.headers.items()), self.rfile.read(length) if fake.reads_body else b""))
+        self.answer(fake)
+
+    def answer(self, fake: FakeServer) -> None:
         if fake.raw is not None:
             self.wfile.write(fake.raw)
             self.wfile.flush()
@@ -296,3 +311,77 @@ def test_a_command_given_an_answer_of_another_shape_says_it_is_unexpected(
     code, output = fcon(command, "--env", "staging", "--json")
 
     assert (code, json.loads(output)["findings"][0]["code"]) == (2, "unexpected-answer")
+
+
+# -- a file put, as fcon publish sends a package file ------------------------------
+
+
+@pytest.fixture
+def a_file(tmp_path: Path) -> Path:
+    """A file of 20 MB, more than the sockets between two processes on this machine hold."""
+    path = tmp_path / "shop-flows-1.3.fcon"
+    path.write_bytes(bytes(range(256)) * 78_125)
+    return path
+
+
+def put(environment: Environment, path: Path, timeout_s: float = 5) -> dict[str, object]:
+    with path.open("rb") as body:
+        return put_file(
+            environment, "/api/v1/packages/shop-flows/1.3", body, {"X-Fcon-Checksum": "c" * 64}, timeout_s=timeout_s
+        )
+
+
+def test_a_file_is_put_as_the_body_with_its_length(fake: FakeServer, a_file: Path):
+    put(at(fake.server_port), a_file)
+
+    [(headers, body)] = fake.put
+    assert (fake.paths, headers["Content-Length"], body == a_file.read_bytes()) == (
+        ["/api/v1/packages/shop-flows/1.3"],
+        str(a_file.stat().st_size),
+        True,
+    )
+
+
+def test_a_file_is_put_with_the_token_and_the_headers_given(fake: FakeServer, a_file: Path):
+    put(at(fake.server_port), a_file)
+
+    [(headers, _)] = fake.put
+    assert (headers["Authorization"], headers["X-Fcon-Checksum"], "Transfer-Encoding" in headers) == (
+        f"Bearer {TOKEN}",
+        "c" * 64,
+        False,
+    )
+
+
+def test_the_answer_to_a_file_put_is_the_json_object_the_server_sent(fake: FakeServer, a_file: Path):
+    fake.body = b'{"package": "shop-flows", "already": false}'
+
+    assert put(at(fake.server_port), a_file) == {"package": "shop-flows", "already": False}
+
+
+def test_a_refusal_answered_before_the_file_is_read_is_given_as_the_server_said_it(fake: FakeServer, a_file: Path):
+    error = {"code": "publish-size", "message": "the file has 20 MB, and a file may have at most 1 MB", "fix": "Ask."}
+    fake.reads_body, fake.status, fake.body = False, 413, json.dumps({"error": error}).encode()
+
+    with pytest.raises(UsedWronglyError) as raised:
+        put(at(fake.server_port), a_file)
+
+    finding = raised.value.finding
+    assert (finding.code, finding.message, finding.fix) == (error["code"], error["message"], "Ask.")
+
+
+def test_a_redirect_of_a_file_put_is_never_followed(fake: FakeServer, a_file: Path):
+    fake.status, fake.headers = 307, (("Location", f"http://127.0.0.1:{fake.server_port}/elsewhere"),)
+
+    with pytest.raises(UsedWronglyError) as raised:
+        put(at(fake.server_port), a_file)
+
+    assert (raised.value.finding.code, fake.paths) == ("redirect-refused", ["/api/v1/packages/shop-flows/1.3"])
+
+
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_a_file_put_to_a_server_out_of_reach_is_said(free_port: int, a_file: Path, scheme: str):
+    with pytest.raises(UsedWronglyError) as raised:
+        put(Environment("staging", f"{scheme}://127.0.0.1:{free_port}", TOKEN), a_file)
+
+    assert raised.value.finding.code == "cannot-reach"

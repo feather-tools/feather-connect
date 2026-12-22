@@ -113,6 +113,48 @@ def worker_tasks_not_a_number(text: str) -> Problem:
     )
 
 
+def host_users_not_a_number(text: str) -> Problem:
+    """The problem when FCON_HOST_USERS, which the image sets, is not a whole number from 1 up."""
+    return Problem(
+        Level.ERROR,
+        f"FCON_HOST_USERS is not a number of host users: {text}.",
+        ("Leave it as the product's image sets it: the number of host users the image makes.",),
+    )
+
+
+def hosts_unisolated_unknown(text: str) -> Problem:
+    """The problem when FCON_HOSTS_UNISOLATED is neither on nor off."""
+    return Problem(
+        Level.ERROR,
+        f"FCON_HOSTS_UNISOLATED is neither on nor off: {text}.",
+        ("Use on to run package hosts as the worker's own user, on purpose, or leave it unset.",),
+    )
+
+
+def host_limit_not_a_number(name: str, text: str, default: int) -> Problem:
+    """The problem when a host's limit (FCON_HOST_MEMORY_MB, FCON_HOST_PROCESSES, FCON_HOST_OPEN_FILES) is not a whole number from 1 up."""
+    return Problem(
+        Level.ERROR,
+        f"{name} is not a number: {text}.",
+        (f"Use a whole number from 1 up, or leave it unset for {default}.",),
+    )
+
+
+def not_isolated(step: str, found: str, fix: str) -> Problem:
+    """The problem when a worker can't keep its package hosts apart on this machine: the step that failed, and what to do."""
+    return Problem(
+        Level.ERROR,
+        f'Package hosts can\'t run isolated on this machine: the step "{step}" failed: {found}.',
+        (
+            fix,
+            (
+                "Or run the worker with FCON_HOSTS_UNISOLATED=on, on purpose: package code can then read the "
+                "worker's database password, and every dashboard page says so."
+            ),
+        ),
+    )
+
+
 def read_time_limit_not_a_number(text: str) -> Problem:
     """The problem when FCON_WORKER_READ_TIME_LIMIT is not a whole number of seconds from 1 up."""
     return Problem(
@@ -747,6 +789,11 @@ def not_in_code(reason: str) -> Problem:
     return Problem(Level.ERROR, f"{reason}.")
 
 
+def waits_for_off_flows(reason: str) -> Problem:
+    """The problem when a flow switched on waits for another package's flow that is off (R2.20); `reason` names both."""
+    return Problem(Level.ERROR, f"{reason}.", ("Switch on the flow it waits for first, or leave this flow off.",))
+
+
 def needs_a_reason(reason: str) -> Problem:
     """The problem when a protected environment refuses a change without a reason; `reason` says which."""
     return Problem(Level.ERROR, f"{reason}.", ("Say why with --reason.",))
@@ -821,9 +868,42 @@ def token_user_disabled(name: str) -> Problem:
     )
 
 
+def publishing_needs_an_operator(reason: str) -> Problem:
+    """The problem when a token that may only publish would be below an operator; `reason` says whose role is."""
+    fix = "Give the token --role operator or developer, for a user who is an operator or above"
+    return Problem(Level.ERROR, f"{reason}.", (f"{fix} (fcon users set-role <name> operator).",))
+
+
 def no_such_token(name: str) -> Problem:
     """The problem when no token has the name."""
     return Problem(Level.ERROR, f"no token is named {name}.", ("See the tokens: fcon tokens list",))
+
+
+# -- the package registry (fcon registry) --------------------------------------------
+
+
+def index_address_not_allowed(reason: str) -> Problem:
+    """The problem when a package index's address is refused; `reason` says why."""
+    fix = "Give the address of the index's simple API, over https, such as https://pypi.org/simple/;"
+    return Problem(Level.ERROR, f"{reason}.", (f"{fix} its username and password with --username and --password.",))
+
+
+def index_listed_already(url: str) -> Problem:
+    """The problem when the package index is listed already."""
+    fix = "See the list: fcon registry indexes list. To change its username or password, remove it,"
+    return Problem(Level.ERROR, f"the package index {url} is listed already.", (f"{fix} then add it again.",))
+
+
+def index_password_needs_key(reason: str) -> Problem:
+    """The problem when an index's password can't be sealed: FCON_ENCRYPTION_KEY is not set; `reason` names the index."""
+    return Problem(
+        Level.ERROR, f"{reason}.", ("Set FCON_ENCRYPTION_KEY as the server has it, then add the index again.",)
+    )
+
+
+def no_such_index(url: str) -> Problem:
+    """The problem when no package index of the address is listed."""
+    return Problem(Level.ERROR, f"no package index {url} is listed.", ("See the list: fcon registry indexes list",))
 
 
 # -- the delivery ledger -----------------------------------------------------
