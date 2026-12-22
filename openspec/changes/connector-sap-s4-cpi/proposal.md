@@ -9,7 +9,7 @@ This change (issue 124, reads only) builds that connector, the iFlow it needs, a
 ERP it is tested against.
 
 What people get. A developer binds the streams "products" and "prices" and gets one record per
-product, with its name, barcode, sales areas and tax classification, and one record per selling
+product, with its name, barcodes, sales areas and tax classification, and one record per selling
 price, keyed by product, sales area, condition type and start date. Reads find what changed
 since the last read by SAP's change time, with a look-back; every record can be listed for a
 full comparison, and a price SAP pushes is read at once. An operator gives the connection the
@@ -31,7 +31,7 @@ into CPI, its allow-lists written from one file in the package.
   prices (`PPR0` unless set). Reads go only to the iFlow's read entry point; the connector, not the
   flow, picks it, and refuses any call off its own allow-list before sending it.
 - **The stream "products"** (agreed point 2): `A_Product` with its description in the connection's
-  language, its barcode, its sales areas (sales organisation and distribution channel, with SAP's
+  language, its barcodes with their units, its sales areas (sales organisation and distribution channel, with SAP's
   sales status and deletion flag) and its tax classifications, read with `$expand` and paged by
   key; one record per product, keyed by the product number.
 - **The stream "prices"** (point 3): the selling-price condition records of the connection's

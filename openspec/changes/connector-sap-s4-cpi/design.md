@@ -53,8 +53,8 @@ given `/write`, where only CPI's role check would stop it.
 ### 2. Records keep SAP's field names; related records nest in the product
 
 A product record is `Product`, `ProductType`, `BaseUnit`, `ProductGroup`, `LastChangeDateTime`,
-`ProductDescription` (in the connection's language, else null), `GlobalTradeItemNumber` (the
-barcode marked main, else the first), `SalesAreas` (a list of `SalesOrganization`,
+`ProductDescription` (in the connection's language, else null), `Barcodes` (a list
+of `AlternativeUnit`, `ProductStandardID`, `IsMainGlobalTradeItemNumber`), `SalesAreas` (a list of `SalesOrganization`,
 `DistributionChannel`, `ProductSalesStatus`, `IsMarkedForDeletion`) and `SalesTaxes` (a list of
 `Country`, `TaxCategory`, `TaxClassification`). A price record is `Material`,
 `SalesOrganization`, `DistributionChannel`, `ConditionType`, `ConditionValidityStartDate`,
@@ -67,6 +67,10 @@ mapping (#125) is where destinations' names belong. Rejected: friendly names (`n
 `sales_org`): a translation table nobody can check against SAP. Rejected: the condition record
 number as the key: SAP gives a new number when a price is re-created, and the agreed key is the
 business one (point 3).
+
+Every barcode is kept with its unit (the owner, 22-Dec-2026): SAP marks a main one for each unit of
+measure, such as the piece and the carton, so the connector does not choose; a route does (#125).
+Rejected: the base unit's main one alone, which would lose the others.
 
 ### 3. Reads page by key, never by `$skip`
 

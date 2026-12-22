@@ -6,7 +6,7 @@
 
 ## 2. Step definitions — one task per group of pending steps; each = fails for the right reason → implement → passes → commit
 
-- [x] 2.1 sap-s4-cpi-connector: products read with name, barcode, sales areas and tax
+- [x] 2.1 sap-s4-cpi-connector: products read with name, barcodes, sales areas and tax
 - [x] 2.2 sap-s4-cpi-connector: only the products changed since the last read are a change
 - [x] 2.3 sap-s4-cpi-connector: prices of the default condition type, and of another the operator set
 - [x] 2.14 sap-s4-cpi-connector: a customer's special price kept beside the general one (the owner's answer, 22-Dec-2026)

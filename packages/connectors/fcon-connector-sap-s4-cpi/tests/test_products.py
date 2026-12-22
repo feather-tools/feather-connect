@@ -24,6 +24,11 @@ def _results(*rows: dict[str, object]) -> dict[str, object]:
     return {"results": list(rows)}
 
 
+def _barcode(unit: str, number: str, main: bool) -> dict[str, object]:
+    """A barcode of a product's record: its unit, its number, whether SAP marks it that unit's main one."""
+    return {"AlternativeUnit": unit, "ProductStandardID": number, "IsMainGlobalTradeItemNumber": main}
+
+
 def espresso_machine(**changed: object) -> dict[str, object]:
     """FG-1001 as SAP's A_Product answers it, expanded: two names, two sales areas, one tax, two barcodes."""
     return {
@@ -86,7 +91,7 @@ def test_a_product_is_read_with_its_name_barcode_sales_areas_and_tax(context: Ma
             "ProductGroup": "L001",
             "LastChangeDateTime": datetime(2025, 12, 20, 9, 10, tzinfo=UTC),
             "ProductDescription": "Espresso machine",
-            "GlobalTradeItemNumber": "8900000010011",
+            "Barcodes": [_barcode("EA", "8900000010028", False), _barcode("EA", "8900000010011", True)],
             "SalesAreas": [
                 {
                     "SalesOrganization": "1000",
@@ -130,13 +135,20 @@ def test_a_product_without_a_name_in_that_language_has_none(context: MakeContext
     assert block.records[0]["ProductDescription"] is None
 
 
-def test_without_a_main_barcode_the_first_is_read(context: MakeContext):
-    units = _results({"to_InternationalArticleNumber": _results({"ProductStandardID": "8900000010028"})})
+def test_every_barcode_is_read_with_its_unit_though_two_units_each_have_a_main_one(context: MakeContext):
+    def unit(name: str, barcode: str) -> dict[str, object]:
+        main: dict[str, object] = {"ProductStandardID": barcode, "IsMainGlobalTradeItemNumber": True}
+        return {"AlternativeUnit": name, "to_InternationalArticleNumber": _results(main)}
+
+    units = _results(unit("CS", "8900000019991"), unit("EA", "8900000010011"))
     ctx = context(lambda _: odata([espresso_machine(to_ProductUnitsOfMeasure=units)]))
 
     [block] = _read(ctx)
 
-    assert block.records[0]["GlobalTradeItemNumber"] == "8900000010028"
+    assert block.records[0]["Barcodes"] == [
+        _barcode("CS", "8900000019991", True),
+        _barcode("EA", "8900000010011", True),
+    ]
 
 
 def test_a_product_without_a_barcode_has_none(context: MakeContext):
@@ -145,7 +157,7 @@ def test_a_product_without_a_barcode_has_none(context: MakeContext):
 
     [block] = _read(ctx)
 
-    assert block.records[0]["GlobalTradeItemNumber"] is None
+    assert block.records[0]["Barcodes"] == []
 
 
 def test_a_product_with_no_related_records_has_none(context: MakeContext):
@@ -162,7 +174,7 @@ def test_a_product_with_no_related_records_has_none(context: MakeContext):
     [block] = _read(ctx)
 
     record = block.records[0]
-    assert (record["ProductDescription"], record["GlobalTradeItemNumber"], record["SalesAreas"]) == (None, None, [])
+    assert (record["ProductDescription"], record["Barcodes"], record["SalesAreas"]) == (None, [], [])
 
 
 def test_a_product_sap_gives_no_change_time_has_none(context: MakeContext):

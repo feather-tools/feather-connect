@@ -17,8 +17,8 @@ and R13.20 (its connection).
 
 ## ADDED Requirements
 
-### Requirement: Products are read with their name, barcode, sales areas and tax
-The system SHALL read each product as one record: its number, type, base unit and group, its name in the connection's language, its barcode, each sales area it is sold in with SAP's sales status there, and its tax classification.
+### Requirement: Products are read with their name, barcodes, sales areas and tax
+The system SHALL read each product as one record: its number, type, base unit and group, its name in the connection's language, every barcode with its unit of measure and whether SAP marks it that unit's main one, each sales area it is sold in with SAP's sales status there, and its tax classification.
 
 #### Scenario: The Espresso machine is read with its barcode and two sales areas
 
@@ -26,7 +26,7 @@ The system SHALL read each product as one record: its number, type, base unit an
 Given the read side of "shop-erp" has been set with client details ERP 1 accepts
 When a run of the flow that reads the products of "shop-erp" ends
 Then the products hold 5 products
-And FG-1001 is "Espresso machine", barcode 8900000010011, with tax classification 1, sold in the sales area 1000/10, and in 2000/10 with the sales status 02
+And FG-1001 is "Espresso machine", barcode 8900000010011 for the unit PC, with tax classification 1, sold in the sales area 1000/10, and in 2000/10 with the sales status 02
 ```
 
 ### Requirement: Only what changed since the last read is read again

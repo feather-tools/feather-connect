@@ -73,7 +73,8 @@ STORE = "store"  # the table of slices' field: a store's name
 PRICES_SALES_AREA = "1000/10"  # the sales area of FG-1001's prices the words name no sales area for
 
 # A product record and a price record (design decision 2).
-PRODUCT, DESCRIPTION, BARCODE = "Product", "ProductDescription", "GlobalTradeItemNumber"
+PRODUCT, DESCRIPTION, BARCODES = "Product", "ProductDescription", "Barcodes"
+BARCODE, UNIT = "ProductStandardID", "AlternativeUnit"  # of each of a product's barcodes
 SALES_AREAS, SALES_TAXES, TAX_CLASS = "SalesAreas", "SalesTaxes", "TaxClassification"
 SALES_ORG, CHANNEL, SALES_STATUS = "SalesOrganization", "DistributionChannel", "ProductSalesStatus"
 PRICE_KEY, MATERIAL, PRICE_CONDITION = "PriceKey", "Material", "ConditionType"

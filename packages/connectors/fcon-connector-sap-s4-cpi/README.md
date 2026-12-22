@@ -29,8 +29,9 @@ Records keep SAP's field names, so SAP's documentation says what each field is:
 - **A product**: `Product`, `ProductType`, `BaseUnit`, `ProductGroup`, `LastChangeDateTime` (a
   time in UTC, empty for a product SAP has not changed since it was made), `ProductDescription`
   (its name in the connection's language, else empty),
-  `GlobalTradeItemNumber` (the barcode marked main, else the first, else empty), `SalesAreas` (a
-  list of `SalesOrganization`, `DistributionChannel`, `ProductSalesStatus` and
+  `Barcodes` (a list of `AlternativeUnit`, `ProductStandardID` and `IsMainGlobalTradeItemNumber`;
+  SAP may mark a main one for each unit, so a route chooses, such as the main one whose
+  `AlternativeUnit` is the product's `BaseUnit`), `SalesAreas` (a list of `SalesOrganization`, `DistributionChannel`, `ProductSalesStatus` and
   `IsMarkedForDeletion`) and `SalesTaxes` (a list of `Country`, `TaxCategory` and
   `TaxClassification`).
 - **A price**: `PriceKey`, `Material`, `SalesOrganization`, `DistributionChannel`,

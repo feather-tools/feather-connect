@@ -1,10 +1,10 @@
-"""The stream "products": SAP's products with their name, barcode, sales areas and tax (design decision 2).
+"""The stream "products": SAP's products with their name, barcodes, sales areas and tax (design decision 2).
 
 Read from `API_PRODUCT_SRV`'s `A_Product`, its related records expanded, and kept in SAP's
 names: `Product`, `ProductType`, `BaseUnit`, `ProductGroup`, `LastChangeDateTime`,
 `ProductDescription` (in the connection's language, else None; `LastChangeDateTime` None too when
-SAP gives none, for a product not changed since it was made), `GlobalTradeItemNumber` (the
-barcode marked main, else the first, else None), `SalesAreas` (each with its sales status) and
+SAP gives none, for a product not changed since it was made), `Barcodes` (every one,
+with its unit of measure and whether SAP marks it that unit's main one), `SalesAreas` (each with its sales status) and
 `SalesTaxes`. A product is fetched by its number in a filter (`Product eq 'FG-1001'`), never in
 the path, one call each; one SAP no longer has is `Deleted`.
 """
@@ -30,7 +30,7 @@ READS = {  # every entity set the stream reads, its properties and navigations, 
     "A_ProductSalesDelivery": ("ProductSalesOrg", "ProductDistributionChnl", "ProductSalesStatus",
                                "IsMarkedForDeletion"),
     "A_ProductSalesTax": ("Country", "TaxCategory", "TaxClassification"),
-    "A_ProductUnitsOfMeasure": ("to_InternationalArticleNumber",),
+    "A_ProductUnitsOfMeasure": ("AlternativeUnit", "to_InternationalArticleNumber",),
     "A_ProductUnitsOfMeasureEAN": ("ProductStandardID", "IsMainGlobalTradeItemNumber"),
 }  # fmt: skip
 
@@ -57,7 +57,7 @@ class ProductSource(SapSource):
             "ProductGroup": row.get("ProductGroup"),
             CHANGE_TIME: time_or_none(row.get(CHANGE_TIME), CHANGE_TIME),
             "ProductDescription": _name(row, side_settings(ctx).language),
-            "GlobalTradeItemNumber": _barcode(row),
+            "Barcodes": _barcodes(row),
             "SalesAreas": [
                 {
                     "SalesOrganization": area.get("ProductSalesOrg"),
@@ -99,12 +99,14 @@ def _name(row: Row, language: str) -> object:
     return names[0] if names else None
 
 
-def _barcode(row: Row) -> object:
-    """The product's barcode (EAN) marked main, else its first, else None."""
-    barcodes = [
-        barcode
+def _barcodes(row: Row) -> list[dict[str, object]]:
+    """Every barcode (EAN) of the product, each with its unit: SAP may mark one as main for each unit (the owner, 22-Dec-2026)."""
+    return [
+        {
+            "AlternativeUnit": unit.get("AlternativeUnit"),
+            "ProductStandardID": barcode.get("ProductStandardID"),
+            "IsMainGlobalTradeItemNumber": barcode.get("IsMainGlobalTradeItemNumber"),
+        }
         for unit in related(row, "to_ProductUnitsOfMeasure")
         for barcode in related(unit, "to_InternationalArticleNumber")
     ]
-    main = [each for each in barcodes if each.get("IsMainGlobalTradeItemNumber") is True]
-    return (main or barcodes or [{}])[0].get("ProductStandardID")

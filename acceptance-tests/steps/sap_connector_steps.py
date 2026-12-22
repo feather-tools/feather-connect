@@ -246,12 +246,13 @@ def step_products_held(context, count):
     assert len(held) == count, "the products hold %d: %r" % (len(held), sorted(held))
 
 
-@then('{product:SapProduct} is "{name:SapText}", barcode {barcode:SapDigits}, with tax classification {tax:SapDigits}, '
+@then('{product:SapProduct} is "{name:SapText}", barcode {barcode:SapDigits} for the unit {unit:w}, with tax classification {tax:SapDigits}, '
       "sold in the sales area {first:SapSalesArea}, and in {second:SapSalesArea} with the sales status {status:SapDigits}")  # fmt: skip
-def step_product_is(context, product, name, barcode, tax, first, second, status):  # noqa: PLR0913 - the words' parts
+def step_product_is(context, product, name, barcode, unit, tax, first, second, status):  # noqa: PLR0913 - the words' parts
     record = _project(context).products().get(product)
     assert record is not None, "the products hold no %s" % product
-    assert (record.get(sp.DESCRIPTION), record.get(sp.BARCODE)) == (name, barcode), "%s is %r" % (product, record)
+    barcodes = [(one.get(sp.BARCODE), one.get(sp.UNIT)) for one in record.get(sp.BARCODES) or []]
+    assert (record.get(sp.DESCRIPTION), barcodes) == (name, [(barcode, unit)]), "%s is %r" % (product, record)
     taxes = [one.get(sp.TAX_CLASS) for one in record.get(sp.SALES_TAXES) or []]
     assert taxes == [tax], "%s's tax classifications are %r: %r" % (product, taxes, record)
     areas = {"%s/%s" % (one.get(sp.SALES_ORG), one.get(sp.CHANNEL)): one.get(sp.SALES_STATUS) or ""
