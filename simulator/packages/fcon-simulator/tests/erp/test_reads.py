@@ -18,6 +18,12 @@ from fcon_simulator.kit import Setting, SystemState
 
 START_MS = int(START.timestamp() * 1000)
 NO_END_MS = 253402214400000  # 9999-12-31, as the ERP writes "no end"
+FROTHING_JUG = {
+    "ProductType": "FERT",
+    "BaseUnit": "PC",
+    "ProductGroup": "COFFEE",
+    "ProductDescription": "Frothing jug",
+}
 
 
 @pytest.fixture
@@ -90,6 +96,28 @@ def test_a_key_with_a_quote_doubled_is_read_as_one_quote(client: TestClient, sig
     answer = client.get(one(PRODUCTS, "O''Brien"), headers=signed_in)
 
     assert answer.json()["error"]["message"]["value"] == 'Products hold no "O\'Brien".'
+
+
+def product_link(client: TestClient, signed_in: dict[str, str], key: str) -> str:
+    """The link a read of the products gives the product `key`."""
+    products = results(client.get(PRODUCTS, headers=signed_in).json())
+    return next(product["__metadata"]["uri"] for product in products if product["Product"] == key)
+
+
+@pytest.mark.parametrize("key", ["FG#100", "FG 100", "FG/100", "FG'100"], ids=["hash", "space", "slash", "quote"])
+def test_an_entity_link_leads_back_to_it(client: TestClient, signed_in: dict[str, str], state: SystemState, key: str):
+    state.add("products", {**FROTHING_JUG, "Product": key})
+
+    followed = client.get(product_link(client, signed_in, key), headers=signed_in)
+
+    assert (followed.status_code, followed.json()["d"]["Product"]) == (200, key)
+
+
+def test_an_entity_link_encodes_a_percent_sign(client: TestClient, signed_in: dict[str, str], state: SystemState):
+    # Checked on the link itself: Starlette's TestClient decodes a path twice, a server once.
+    state.add("products", {**FROTHING_JUG, "Product": "FG%100"})
+
+    assert product_link(client, signed_in, "FG%100").endswith("A_Product('FG%25100')")
 
 
 def test_only_the_prices_changed_after_a_time_are_read(
