@@ -81,6 +81,9 @@ SCREEN_FEATURES = (
     "Connector Packages",
     "Postgres Connector",
     "Package Registry",
+    "Package Install",
+    "Package Switch",
+    "Host Isolation",
 )
 
 
