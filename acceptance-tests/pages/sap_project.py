@@ -77,6 +77,9 @@ PRODUCT, DESCRIPTION, BARCODE = "Product", "ProductDescription", "GlobalTradeIte
 SALES_AREAS, SALES_TAXES, TAX_CLASS = "SalesAreas", "SalesTaxes", "TaxClassification"
 SALES_ORG, CHANNEL, SALES_STATUS = "SalesOrganization", "DistributionChannel", "ProductSalesStatus"
 PRICE_KEY, MATERIAL, PRICE_CONDITION = "PriceKey", "Material", "ConditionType"
+SPECIAL_FOR, CUSTOMER = "SpecialFor", "Customer"  # what a special price is for: {"Customer": "4711"}; empty when general
+CUSTOMER_PRICE_RECORD = "0000009001"  # the condition record of the customer's price a scenario adds to ERP 1
+PRICE_CURSOR = "NumberOfDaysSinceLastChange"  # the field the stream "prices" names as its cursor: SAP's day count
 AMOUNT, CURRENCY, VALID_FROM, VALID_TO = "ConditionRateValue", "ConditionCurrency", "ConditionValidityStartDate", "ConditionValidityEndDate"  # fmt: skip
 
 # What the package says (fcon_connector_sap_s4_cpi), as the steps check it.
@@ -89,7 +92,7 @@ READ_ALLOW_LIST, WRITE_ALLOW_LIST = "READ_ALLOW_LIST", "WRITE_ALLOW_LIST"
 ALLOW_LIST_SEPARATOR = ";"
 METADATA = "$metadata"  # SAP's account of what an API holds
 PRODUCT_SERVICE, PRICE_SERVICE = erp.PRODUCTS.rsplit("/", 1)[0], erp.PRICES.rsplit("/", 1)[0]
-READ_CALLS = {erp.READ_CALL % erp.PRODUCTS, erp.READ_CALL % erp.PRICES,
+READ_CALLS = {erp.READ_CALL % erp.PRODUCTS, erp.READ_CALL % erp.PRICES, erp.READ_CALL % erp.PRICE_RECORDS,
               erp.READ_CALL % ("%s/%s" % (PRODUCT_SERVICE, METADATA)),
               erp.READ_CALL % ("%s/%s" % (PRICE_SERVICE, METADATA))}  # fmt: skip
 
@@ -121,7 +124,7 @@ _POLLED = '\n%(variable)s = fc.Dataset("%(dataset)s", source=%(source)s)\n'
 _PUSHED = '\n%(variable)s = fc.Dataset("%(dataset)s", source=%(source)s, change=fc.Events(%(webhook)s), allow_empty=True)\n'
 _WEBHOOK = 'secret=fc.Secret("%s"), signature="%s"' % (WEBHOOK_SECRET, WEBHOOK_SIGNATURE)
 _BY_STORE = ('\nprices = fc.Dataset("%(dataset)s", source=fc.Slices("%(field)s", [\n%(rows)s]), key="%(key)s", '
-             'change=fc.Cursor("LastChangeDateTime", overlap=timedelta(minutes=10)))\n')  # fmt: skip
+             'change=fc.Cursor("%(cursor)s", overlap=timedelta(minutes=10)))\n')  # fmt: skip
 _STORE_ROW = '    fc.Slice("%(store)s", source=%(source)s),\n'
 _FLOW = '%(variable)s_in = fc.Flow("%(flow)s", %(variable)s, to=[MemoryDestination("%(copies)s")]%(schedule)s)\n'
 
@@ -216,7 +219,8 @@ class SapProject(ConnectorProject):
     def prices_by_store(self, stores):
         """The prices read one slice per store: {store: its sales area}."""
         rows = "".join(_STORE_ROW % {"store": store, "source": _stream(PRICES, area)} for store, area in stores.items())
-        self.declared[PRICES] = _BY_STORE % {"dataset": PRICES, "field": STORE, "rows": rows, "key": PRICE_KEY} + _flow(PRICES)
+        self.declared[PRICES] = _BY_STORE % {"dataset": PRICES, "field": STORE, "rows": rows, "key": PRICE_KEY,
+                                         "cursor": PRICE_CURSOR} + _flow(PRICES)
 
     def prices_pushed(self):
         """The prices pushed by ERP 1 through the hub's webhook, signed; their flow on a schedule, for the comparison."""

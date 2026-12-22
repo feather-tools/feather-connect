@@ -223,6 +223,14 @@ def step_price_deleted(context):
     context.erp_api.delete_price(context.erp_api.price_record_from(product, start))
 
 
+@given("a test has added {product:SapProduct}'s price of {price:SapAmount} rupees for the customer {customer:SapDigits} "
+       "in the sales area {area:SapSalesArea}, from {start:SapDay}, in ERP 1")  # fmt: skip
+def step_customer_price_added(context, product, price, customer, area, start):  # noqa: PLR0913 - the words' parts
+    _project(context).simulator.start()
+    fields = context.erp_api.customer_price(product, area, price, customer, start)
+    context.erp_api.add_price(sp.CUSTOMER_PRICE_RECORD, fields)
+
+
 @when("a test changes {product:SapProduct}'s price in the sales area {area:SapSalesArea} from {old:SapAmount} to "
       "{new:SapAmount} rupees in ERP 1")  # fmt: skip
 def step_price_changed(context, product, area, old, new):
@@ -269,6 +277,28 @@ def step_two_prices(context, product, area, first, first_end, second, second_sta
     wanted = sorted([(Decimal(first), first_end.isoformat(), RUPEES), (Decimal(second), NO_END.isoformat(), RUPEES)])
     assert shown == wanted and second_start.isoformat() in starts, "%s's prices in %s are %r" % (
         product, area, _describe(held))  # fmt: skip
+
+
+@then("the prices hold {product:SapProduct}'s general price of {price:SapAmount} rupees in the sales area "
+      "{area:SapSalesArea} from {start:SapDay}")  # fmt: skip
+def step_general_price(context, product, price, area, start):
+    held = [record for record in _prices_of(_project(context).prices(), product, area)
+            if sp.day(record, sp.VALID_FROM) == start.isoformat() and not record.get(sp.SPECIAL_FOR)]  # fmt: skip
+    assert [sp.amount(record) for record in held] == [Decimal(price)], "%s's general prices from %s in %s: %r" % (
+        product, start, area, _describe(held))  # fmt: skip
+    context.sap_general_price = held[0]
+
+
+@then("beside it, its price of {price:SapAmount} rupees from the same day, special for the customer "
+      "{customer:SapDigits}")  # fmt: skip
+def step_special_price(context, price, customer):
+    general = context.sap_general_price
+    beside = [record for record in _prices_of(_project(context).prices(), general.get(sp.MATERIAL), sp.sales_area(general))
+              if sp.day(record, sp.VALID_FROM) == sp.day(general, sp.VALID_FROM) and record.get(sp.SPECIAL_FOR)]  # fmt: skip
+    found = [(sp.amount(record), record.get(sp.SPECIAL_FOR)) for record in beside]
+    assert found == [(Decimal(price), {sp.CUSTOMER: customer})], "the special prices beside it: %r" % (
+        [(record.get(sp.PRICE_KEY), record.get(sp.SPECIAL_FOR), str(sp.amount(record))) for record in beside],)  # fmt: skip
+    assert beside[0].get(sp.PRICE_KEY) != general.get(sp.PRICE_KEY), "both prices have the key %s" % general.get(sp.PRICE_KEY)
 
 
 @then("the prices hold one price, {product:SapProduct}'s {condition:SapText} price of {price:SapAmount} rupees in the "
@@ -318,7 +348,7 @@ def step_only_reads(context):
     calls = context.erp_api.calls_since(context.sap_calls_from)
     data_calls = [call for call in calls if not context.erp_api.is_sign_in(call)]
     assert data_calls, "ERP 1 answered no call for those runs: %r" % calls
-    others = [call for call in data_calls if not context.erp_api.is_read_of(call, (erp.PRODUCTS, erp.PRICES))]
+    others = [call for call in data_calls if not context.erp_api.is_read_of(call, (erp.PRODUCTS, erp.PRICES, erp.PRICE_RECORDS))]
     assert not others, "ERP 1 answered calls other than reads of the products or prices: %r" % others
 
 

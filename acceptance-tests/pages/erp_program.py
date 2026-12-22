@@ -33,6 +33,9 @@ decision 10):
 - `GET http/fcon/read/<ERP path to one product>?$expand=to_Description,to_SalesDelivery,
   to_SalesTax,to_ProductUnitsOfMeasure/to_InternationalArticleNumber`: the product with its
   related records, each a list in `results` (the barcodes nested under each unit of measure).
+  The tax classifications are `to_ProductSalesTax`, as in SAP's API (`to_SalesTax` is refused).
+- The prices' condition records, `API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgConditionRecord`,
+  which the SAP S4 CPI connector reads its prices from (with their validities expanded).
 - Each price names its `SalesOrganization` and `DistributionChannel`.
 - `$filter=Product gt 'FG-1003'&$orderby=Product`: the entries after a key, in that order.
 - `GET http/fcon/<iflow>/_info`: `{"version", "entry_point", "allow_list": ["GET <path>", ...]}`.
@@ -56,6 +59,7 @@ READ_IFLOW = ADDRESS + "http/fcon/read/"
 WRITE_IFLOW = ADDRESS + "http/fcon/write/"
 PRODUCTS = "sap/opu/odata/sap/API_PRODUCT_SRV/A_Product"
 PRICES = "sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgCndnRecdValidity"
+PRICE_RECORDS = "sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgConditionRecord"
 SALES_ORDERS = "sap/opu/odata/sap/API_SALES_ORDER_SRV/A_SalesOrder"
 MATERIAL_DOCUMENTS = "sap/opu/odata/sap/API_MATERIAL_DOCUMENT_SRV/A_MaterialDocumentHeader"
 # An API no iFlow lets through (its allow-list holds products, prices and the two postings).
@@ -73,7 +77,7 @@ JSON = "application/json"
 PLAIN_TEXT = "text/plain"
 
 # A product's details, as SAP's related records (design decision 10).
-DETAILS = ("to_Description", "to_SalesDelivery", "to_SalesTax", "to_ProductUnitsOfMeasure",
+DETAILS = ("to_Description", "to_SalesDelivery", "to_ProductSalesTax", "to_ProductUnitsOfMeasure",
            "to_ProductUnitsOfMeasure/to_InternationalArticleNumber")  # fmt: skip
 NAMES, SALES_AREAS, TAXES, UNITS, BARCODES = DETAILS[0], DETAILS[1], DETAILS[2], DETAILS[3], "to_InternationalArticleNumber"
 LANGUAGE, ENGLISH = "Language", "EN"

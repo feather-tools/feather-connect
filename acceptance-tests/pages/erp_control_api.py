@@ -50,7 +50,8 @@ MATERIAL_DOCUMENTS, MATERIAL_DOCUMENT_ITEMS = "material-documents", "material-do
 PRODUCT, DESCRIPTION = "Product", "ProductDescription"
 RECORD, MATERIAL, AMOUNT = "ConditionRecord", "Material", "ConditionRateValue"
 SALES_ORG, CHANNEL, CONDITION_TYPE = "SalesOrganization", "DistributionChannel", "ConditionType"
-VALID_FROM = "ConditionValidityStartDate"
+VALID_FROM, VALID_TO = "ConditionValidityStartDate", "ConditionValidityEndDate"
+CURRENCY, CUSTOMER = "ConditionCurrency", "Customer"  # a customer's own price names it; the general one does not
 TOKEN_PATH_END = "oauth/token"  # a sign-in's path, under ERP 1's address
 READ_IFLOW_PATH = "http/fcon/read/"  # a read's path, under ERP 1's address, before the ERP path
 KEY_SEPARATOR = "|"  # between the parts of the key a push names a price by
@@ -153,6 +154,18 @@ class ErpControlApi:
     def delete_price(self, record):
         """Deletes the price `record`."""
         self._send("DELETE", ENTRY_PATH % (PRICES, quote(record, safe="")))
+
+    def add_price(self, record, price):
+        """Adds the price `record` with the fields of `price` (a dict of ERP 1's field names)."""
+        self._send("POST", SYSTEM_PATH + "/entries/%s" % PRICES, {RECORD: record, **price})
+
+    @staticmethod
+    def customer_price(product, sales_area, amount, customer, start):
+        """The fields of `product`'s PPR0 price for `customer` in `sales_area`, in rupees, from `start` with no end."""
+        organisation, channel = sales_area.split("/")
+        return {MATERIAL: product, SALES_ORG: organisation, CHANNEL: channel, CUSTOMER: customer,
+                CONDITION_TYPE: "PPR0", AMOUNT: amount, CURRENCY: "INR", VALID_FROM: start.isoformat(),
+                VALID_TO: "9999-12-31"}  # fmt: skip
 
     def price_record_in(self, product, sales_area, amount):
         """The condition record of `product`'s price of `amount` in `sales_area` ("1000/10")."""
