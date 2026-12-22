@@ -1,6 +1,6 @@
 # 0045. Packages are one file published into a registry in Postgres, then installed and switched on without a restart
 
-- Status: proposed
+- Status: accepted (the owner, 22-Dec-2026)
 - Date: 2026-12-19
 - Decision-makers: the project owner
 - Decided in: issue #64, points 1 to 8 with review rounds 1 and 2 (catalogue decision D-06); built from issue #65
