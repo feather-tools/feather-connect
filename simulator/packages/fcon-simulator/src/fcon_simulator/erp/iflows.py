@@ -13,15 +13,17 @@ items with `$expand`), a change of a product or a price (writes.py), or a docume
 import re
 import weakref
 from dataclasses import dataclass
-from datetime import datetime
 from urllib.parse import parse_qs
 
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse, PlainTextResponse
 
+from fcon_simulator.erp.filters import passes, sort_key
 from fcon_simulator.erp.odata import (
+    CHANGE_TIME,
     ENTITY_SETS,
     EntitySet,
+    Held,
     ODataError,
     entity,
     entity_query,
@@ -169,26 +171,25 @@ def _items(
     return items_by_document(state, entity_set.items)
 
 
-def _to_the_millisecond(since: datetime | None) -> datetime | None:
-    """`since` as the last microsecond of its millisecond: the ERP shows change times to the millisecond."""
-    return None if since is None else since.replace(microsecond=since.microsecond // 1000 * 1000 + 999)
+def _fields(one: Held) -> dict[str, object]:
+    """An entity's fields as a filter and an order see them: as held, and its change time."""
+    return {**one.entry, CHANGE_TIME: one.changed_at}
 
 
 def _read_list(state: SystemState, entity_set: EntitySet, options: dict[str, str], base: str) -> JSONResponse:
-    """The entities of `entity_set` the query asks for, sorted by key; every match unless $top says fewer."""
+    """The entities of `entity_set` the filter passes, in the order asked (else by key); every match unless $top says fewer."""
     query = list_query(options, entity_set)
     kind = entity_set.kind
     with state.lock:
+        served = [served_as_held(state, kind, entry) for entry in state.served(kind.name)]
+        chosen = [one for one in served if passes(query.where, _fields(one))]
+        if query.order:
+            in_order = sort_key(query.order, entity_set.compared)
+            chosen.sort(key=lambda one: in_order(_fields(one)))
         items = _items(state, entity_set, query.expand)
         matches = [
-            entity(
-                entity_set,
-                served_as_held(state, kind, entry),
-                base,
-                query,
-                None if items is None else items_of(entity_set, entry, items),
-            )
-            for entry in state.served(kind.name, changed_since=_to_the_millisecond(query.changed_since))
+            entity(entity_set, one, base, query, None if items is None else items_of(entity_set, one.entry, items))
+            for one in chosen
         ]
     end = None if query.top is None else query.skip + query.top
     body: dict[str, object] = {"results": matches[query.skip : end]}

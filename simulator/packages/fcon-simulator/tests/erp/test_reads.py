@@ -2,8 +2,9 @@
 
 OData V2 JSON: a list as `d.results`, one entity as `d` with its version in the `ETag` header,
 each with `__metadata`; validity dates as `/Date(ms)/`, change times as `/Date(ms+0000)/`. The
-one filter a feed needs (changed after a time), `$top`, `$skip`, `$inlinecount` and `$select`;
-any other option refused 400. The system's own answers to the common scenarios.
+filter a feed needs (changed after a time; test_filters.py has the rest of `$filter` and
+`$orderby`), `$top`, `$skip`, `$inlinecount` and `$select`; any other option refused 400. The
+system's own answers to the common scenarios.
 """
 
 from datetime import UTC, datetime
@@ -152,9 +153,7 @@ def test_select_keeps_only_the_fields_named(client: TestClient, signed_in: dict[
 @pytest.mark.parametrize(
     ("option", "value", "says"),
     [
-        ("$orderby", "Product", "The query option $orderby is not supported here."),
         ("sap-client", "100", "The query option sap-client is not supported here."),
-        ("$filter", "Product eq 'FG-1001'", "The only filter supported is LastChangeDateTime gt datetimeoffset'<time>'."),
         ("$filter", "LastChangeDateTime gt datetimeoffset'yesterday'", "'yesterday' is not a time such as 2027-01-31T08:00:00Z."),
         ("$top", "ten", "$top must be a whole number from 0 to 10000, not 'ten'."),
         ("$skip", "10001", "$skip must be a whole number from 0 to 10000, not '10001'."),
@@ -162,7 +161,7 @@ def test_select_keeps_only_the_fields_named(client: TestClient, signed_in: dict[
         ("$format", "xml", "Only $format=json is answered here."),
         ("$select", "Price", "Products have no field 'Price' to select."),
     ],
-    ids=["orderby", "sap-client", "another-filter", "a-bad-time", "top", "skip", "inlinecount", "format",
+    ids=["sap-client", "a-bad-time", "top", "skip", "inlinecount", "format",
          "select"],
 )  # fmt: skip
 def test_a_query_option_not_supported_is_refused_naming_it(

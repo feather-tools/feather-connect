@@ -15,6 +15,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from fastapi.responses import JSONResponse
 
 from fcon_simulator.erp.documents import MATERIAL_DOCUMENT_ITEMS, MATERIAL_DOCUMENTS, SALES_ORDER_ITEMS, SALES_ORDERS
+from fcon_simulator.erp.filters import Comparison, FilterError, ValueKind, parse_filter, parse_order
 from fcon_simulator.erp.kinds import PRICES, PRODUCTS
 from fcon_simulator.erp.related import PRICE_RELATED, PRODUCT_RELATED, Related
 from fcon_simulator.kit import Entry, EntryKind, NotFound, SystemState
@@ -23,9 +24,8 @@ SERVICES = "sap/opu/odata/sap/"  # where the ERP's OData V2 services are, under 
 CHANGE_TIME = "LastChangeDateTime"  # the change time each entity carries, kept by the simulator
 MAX_PAGE = 10_000  # the largest $top and $skip taken (design.md, Threats: limits on input)
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
-CHANGED_SINCE = re.compile(r"LastChangeDateTime gt datetimeoffset'([^']*)'")  # the one filter (A3)
 PAGE_NUMBER = re.compile(r"[0-9]{1,6}")
-LIST_OPTIONS = frozenset({"$format", "$filter", "$top", "$skip", "$inlinecount", "$select", "$expand"})
+LIST_OPTIONS = frozenset({"$format", "$filter", "$orderby", "$top", "$skip", "$inlinecount", "$select", "$expand"})
 ENTITY_OPTIONS = frozenset({"$format", "$select", "$expand"})
 QUOTED_KEY = re.compile(r"'((?:[^']|'')*)'")  # a key alone, quoted, a quote in it doubled
 NAMED_KEY_PART = re.compile(r"([A-Za-z][A-Za-z0-9_]*)='((?:[^']|'')*)'(,|$)")  # one field of a key of several
@@ -82,6 +82,14 @@ class EntitySet:
     items: ItemSet | None = None
     related: Related | None = None
     hidden: frozenset[str] = frozenset()
+
+    @property
+    def compared(self) -> dict[str, ValueKind]:
+        """The fields a filter or an order may name, by kind: its served fields and the change time."""
+        served: dict[str, ValueKind] = {
+            field.name: field.kind for field in self.kind.fields if field.name not in self.hidden
+        }
+        return {**served, CHANGE_TIME: "time"}
 
     @property
     def expansions(self) -> frozenset[str]:
@@ -265,9 +273,13 @@ class EntityQuery:
 
 @dataclass(frozen=True)
 class ListQuery(EntityQuery):
-    """What a read of a list asks: its entities' fields and navigations, changed after when, which page, whether to count."""
+    """What a read of a list asks: its entities' fields and navigations, which entities, in what order, which page, whether to count.
 
-    changed_since: datetime | None = None
+    `where` are the filter's comparisons; `order` the fields it is sorted by (none: by key).
+    """
+
+    where: tuple[Comparison, ...] = ()
+    order: tuple[str, ...] = ()
     top: int | None = None
     skip: int = 0
     with_count: bool = False
@@ -320,12 +332,18 @@ def item_entity(service: str, items: ItemSet, item: Entry, base: str) -> dict[st
 def list_query(options: Mapping[str, str], entity_set: EntitySet) -> ListQuery:
     """The query options of a read of a list, checked; any other option is an ODataError (400) naming it."""
     _only(options, LIST_OPTIONS)
-    filter_text = options.get("$filter")
     top = options.get("$top")
+    kinds, label = entity_set.compared, entity_set.kind.label
+    try:
+        where = parse_filter(options["$filter"], kinds, label) if "$filter" in options else ()
+        order = parse_order(options["$orderby"], kinds, label) if "$orderby" in options else ()
+    except FilterError as error:
+        raise ODataError(400, str(error)) from None
     return ListQuery(
         select=_select(options, entity_set),
         expand=_expand(options, entity_set),
-        changed_since=None if filter_text is None else _changed_since(filter_text),
+        where=where,
+        order=order,
         top=None if top is None else _page_number("$top", top),
         skip=_page_number("$skip", options.get("$skip", "0")),
         with_count=_with_count(options.get("$inlinecount", "none")),
@@ -347,18 +365,6 @@ def _only(options: Mapping[str, str], allowed: frozenset[str]) -> None:
         raise ODataError(400, "Only $format=json is answered here.")
 
 
-def _changed_since(text: str) -> datetime:
-    """The time the one filter supported names; UTC when it names no zone."""
-    found = CHANGED_SINCE.fullmatch(text.strip())
-    if found is None:
-        raise ODataError(400, "The only filter supported is LastChangeDateTime gt datetimeoffset'<time>'.")
-    try:
-        moment = datetime.fromisoformat(found.group(1))
-    except ValueError:
-        raise ODataError(400, f"{found.group(1)!r} is not a time such as 2027-01-31T08:00:00Z.") from None
-    return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
-
-
 def _page_number(name: str, text: str) -> int:
     """$top or $skip, a whole number from 0 to MAX_PAGE."""
     if not PAGE_NUMBER.fullmatch(text) or int(text) > MAX_PAGE:
@@ -378,9 +384,7 @@ def _expand(options: Mapping[str, str], entity_set: EntitySet) -> frozenset[str]
     text = options.get("$expand")
     if text is None:
         return frozenset()
-    allowed = entity_set.expansions
-    if not allowed:
-        raise ODataError(400, "The query option $expand is not supported here.")
+    allowed = entity_set.expansions  # every set the iFlows pass has some
     named = frozenset(name.strip() for name in text.split(",") if name.strip())
     unknown = sorted(named - allowed)
     if unknown:
