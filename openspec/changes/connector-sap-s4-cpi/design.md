@@ -59,7 +59,7 @@ barcode marked main, else the first), `SalesAreas` (a list of `SalesOrganization
 `Country`, `TaxCategory`, `TaxClassification`). A price record is `Material`,
 `SalesOrganization`, `DistributionChannel`, `ConditionType`, `ConditionValidityStartDate`,
 `ConditionValidityEndDate` (dates as ISO days), `ConditionRateValue` (a decimal),
-`ConditionCurrency`, `ConditionRecord` and `LastChangeDateTime`; its key is
+`ConditionCurrency` and `ConditionRecord`; its key is
 `<Material>|<SalesOrganization>|<DistributionChannel>|<ConditionType>|<start day>`, kept in a
 field `PriceKey`. SAP's names let SAP's documentation answer "what is this field", and a route's
 mapping (#125) is where destinations' names belong. Rejected: friendly names (`name`, `barcode`,
@@ -77,6 +77,25 @@ row changed at `t` with key `k`, it first reads the rest of `t` (`LastChangeDate
 never loops. A block's position is its last row's change time. Rejected: `$skip`, which skips or
 repeats rows when SAP adds or changes one between pages (the issue's point 10 asks for key
 paging).
+
+### 3b. Prices are found changed by SAP's day count, on the condition record (review round 1)
+
+SAP's validity entity has no change time, and the pricing API's condition record offers its
+changes through the virtual filter `NumberOfDaysSinceLastChange` (0 for today, -1 for a record
+never changed since it was created) and its `CreationDate`. So the stream "prices" reads
+`A_SlsPrcgConditionRecord` with `$expand=to_SlsPrcgCndnRecdValidity`, one price per validity:
+a read from a position asks, in two queries, `ConditionType eq '<type>' and
+NumberOfDaysSinceLastChange ge 0 and NumberOfDaysSinceLastChange le <d>` and `ConditionType eq
+'<type>' and CreationDate ge datetime'<day>'`, where `<d>` counts the whole days from the position,
+less the look-back, to now, plus one for SAP's time zone. Both page by `ConditionRecord`, the
+condition record's whole key, so a record's validities come together and none is skipped at a
+page's edge. A block's position is the time the read began. Each read reads whole days again;
+the hub's fingerprints drop what did not change. A sales area is filtered on the validities
+after the read (OData V2 can't filter on a related record). `list_all` reads every condition
+record of the type the same way; `fetch` reads the validity by its five fields. A price record
+has no `LastChangeDateTime`. Rejected: a change time on the validity (the simulator's until now):
+real SAP refuses the filter. Rejected: an extraction view with change tracking: which exist on
+the customer's release is still open (the owner's paper).
 
 ### 4. Every call is checked against the package's own allow-list before it is sent
 
