@@ -41,6 +41,9 @@ class SimulatedSystem:
       `hub_address`: where it pushes them, shown beside them (None: nowhere set).
     - `api_description`: its hand-written OpenAPI 3.1 document, a JSON file in its module, listing
       every call it answers: shown on the page and served at `/api/systems/<name>/openapi.json`.
+    - `serves_deletions`: whether its reads of changes report deletions (`state.deletions`). Off,
+      its state keeps no deleted entry; on, the newest MAX_ENTRIES of each kind (simulator-fixes,
+      design decision 1).
     """
 
     name: str
@@ -55,6 +58,7 @@ class SimulatedSystem:
     sends_events: bool = False
     hub_address: str | None = None
     api_description: Traversable | None = None
+    serves_deletions: bool = False
 
     def __post_init__(self) -> None:
         """Refuse a name that cannot be an address segment, or kinds the page cannot tell apart: a mistake in its module.

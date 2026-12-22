@@ -256,6 +256,8 @@ class SystemState:
     def _take_up(self, saved: Saved) -> None:
         """Take up what the state file held of the system; what it no longer declares is left out.
 
+        The deletions it holds of a system that serves none are dropped, from memory and from the file.
+
         An entry its kind no longer takes is a StoreError, saying to reset it or delete the file.
         """
         self.mode = "automatic" if saved.mode == "automatic" else "manual"
@@ -268,9 +270,10 @@ class SystemState:
                 key: Kept(self._saved_entry(kind, values), changed_at, revision)
                 for key, (values, changed_at, revision) in saved.entries.get(kind.name, {}).items()
             }
-            self._deleted[kind.name] = {
-                key: Deletion(key, deleted_at) for key, deleted_at in saved.deletions.get(kind.name, {}).items()
-            }
+            held = saved.deletions.get(kind.name, {}) if self.system.serves_deletions else {}
+            self._deleted[kind.name] = {key: Deletion(key, deleted_at) for key, deleted_at in held.items()}
+        if saved.deletions and not self.system.serves_deletions and self.store is not None:
+            self.store.forget_deletions(self.system.name)  # written before the system kept none
         for kind in self.system.receives:
             held = saved.received.get(kind.name, {})
             self._received[kind.name] = {key: self._saved_entry(kind, values) for key, values in held.items()}
@@ -478,13 +481,13 @@ class SystemState:
         return dict(entry)
 
     def delete(self, kind: str, key: str) -> None:
-        """Delete the entry of `kind` whose key is `key`, remembering when, for reads of changes."""
+        """Delete the entry of `kind` whose key is `key`, remembering when, for reads of changes, if the system serves them."""
         with self.lock:
             self._kept(kind, key)
             del self._entries[kind][key]
-            self._deleted[kind][key] = deletion = Deletion(key, self.clock())
-            self._save_deletion(kind, deletion)
-            self._tell("deleted", kind, key, None, deletion.deleted_at)
+            deleted_at = self.clock()
+            self._note_deletion(kind, Deletion(key, deleted_at))
+            self._tell("deleted", kind, key, None, deleted_at)
 
     def rewrite_key(self, kind: str, key: str, changes: Mapping[str, object]) -> Entry | None:
         """Give the entry of `kind` whose key is `key` the new key and fields `changes` hold (keys rewritten).
@@ -500,11 +503,10 @@ class SystemState:
                 return None
             now = self.clock()
             del self._entries[kind][key]
-            self._deleted[kind][key] = deletion = Deletion(key, now)
             self._entries[kind][new_key] = kept = self._new_kept(entry, now)
             self._deleted[kind].pop(new_key, None)
             with self.changes():
-                self._save_deletion(kind, deletion)
+                self._note_deletion(kind, Deletion(key, now))
                 self._save_entry(kind, new_key, kept)
             self._tell("deleted", kind, key, None, now)
             self._tell("added", kind, new_key, entry, now)
@@ -552,7 +554,10 @@ class SystemState:
         return entries
 
     def deletions(self, kind: str, since: datetime) -> list[Deletion]:
-        """The entries of `kind` deleted after `since`, sorted by key; none while rows are deleted for good."""
+        """The entries of `kind` deleted after `since`, sorted by key; none while rows are deleted for good.
+
+        A system that serves no deletions keeps none, so gets none; one that does, the newest MAX_ENTRIES.
+        """
         entry_kind = self.served_kind(kind)
         with self.lock:
             if self.hits(DELETED_FOR_GOOD):
@@ -587,10 +592,26 @@ class SystemState:
                 self.store.put_entry(self.system.name, kind, key, kept)
                 self._save_system()
 
-    def _save_deletion(self, kind: str, deletion: Deletion) -> None:
-        """Write a deletion to the state file."""
+    def _note_deletion(self, kind: str, deletion: Deletion) -> None:
+        """Note an entry of `kind` just deleted, in memory and in the state file (the lock is held).
+
+        A system that serves no deletions keeps none: the entry is only removed from the file. One
+        that serves them keeps the newest MAX_ENTRIES of each kind; the oldest past that are forgotten.
+        """
+        if not self.system.serves_deletions:
+            if self.store is not None:
+                self.store.delete_entry(self.system.name, kind, deletion.key)
+            return
+        deleted = self._deleted[kind]
+        deleted.pop(deletion.key, None)  # so the newest is last
+        deleted[deletion.key] = deletion
         if self.store is not None:
             self.store.put_deletion(self.system.name, kind, deletion.key, deletion.deleted_at)
+        while len(deleted) > MAX_ENTRIES:
+            oldest = next(iter(deleted))
+            del deleted[oldest]
+            if self.store is not None:
+                self.store.forget_deletion(self.system.name, kind, oldest)
 
     def _kept(self, kind: str, key: str) -> Kept:
         """The entry of `kind` whose key is `key`, as held, or NotFound."""
