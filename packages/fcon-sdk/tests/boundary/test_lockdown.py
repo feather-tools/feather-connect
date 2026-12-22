@@ -4,14 +4,17 @@ Each lockdown runs in a child process of its own, since it can't be undone; the 
 what its kernel says of it. The kernel's interface is Linux's: elsewhere only the limits apply.
 """
 
+import ctypes
 import json
 import os
 import subprocess
 import sys
 import textwrap
+from pathlib import Path
 
 import pytest
 
+from fcon_sdk.boundary import lockdown
 from fcon_sdk.boundary.lockdown import (
     CAP_CHOWN,
     CAP_KILL,
@@ -20,6 +23,7 @@ from fcon_sdk.boundary.lockdown import (
     CAP_SETUID,
     HostLimits,
     held_capabilities,
+    keep_only,
     limits_of,
     report,
 )
@@ -210,3 +214,36 @@ def test_a_test_host_locks_itself_down_then_reports_what_the_kernel_says_of_it()
     assert (seen["uid"], seen["gid"]) == (os.getuid(), os.getgid())
     assert seen["capabilities"] == []
     assert seen["no_new_privileges"] is True
+
+
+class FakeKernel:
+    """A C library whose calls succeed, keeping each `prctl` asked: a real drop needs root and can't be undone."""
+
+    def __init__(self) -> None:
+        self.asked: list[tuple[int, int]] = []
+
+    def prctl(self, option: int, argument: ctypes.c_ulong, *_zeros: object) -> int:
+        self.asked.append((option, argument.value))
+        return 0
+
+    def capget(self, *_arguments: object) -> int:
+        return 0
+
+    def capset(self, *_arguments: object) -> int:
+        return 0
+
+
+def test_a_process_that_may_drops_every_other_capability_from_its_bounding_set(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    last = tmp_path / "cap_last_cap"
+    last.write_text("8\n", encoding="ascii")
+    kernel = FakeKernel()
+    monkeypatch.setattr(lockdown, "_LAST_CAPABILITY", str(last))
+    monkeypatch.setattr(lockdown, "_libc", lambda: kernel)
+    monkeypatch.setattr(lockdown, "held_capabilities", lambda: frozenset({CAP_SETPCAP, CAP_SETUID}))
+
+    keep_only(frozenset({CAP_CHOWN, CAP_KILL, CAP_SETGID, CAP_SETUID}))
+
+    drop_from_bounding_set = 24  # PR_CAPBSET_DROP
+    assert [each for option, each in kernel.asked if option == drop_from_bounding_set] == [1, 2, 3, 4, 8]

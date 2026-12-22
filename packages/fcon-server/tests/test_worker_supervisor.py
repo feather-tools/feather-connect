@@ -704,3 +704,16 @@ def test_a_worker_starts_a_switchs_target_takes_it_live_and_reports_it_hosted(
 
         assert wait_for(lambda: list_packages(store, operator)[0].live == "1.3")
         assert wait_for(lambda: [each.hosts for each in listed(store, tenant)] == [(Hosted("shop-flows", "1.3"),)])
+
+
+def test_a_cache_that_cannot_be_cleaned_is_logged_and_the_worker_goes_on(
+    store: Store, tenant: Context, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: Path
+):
+    def refused(*_arguments: object) -> int:
+        raise PermissionError("the folder is in use")
+
+    monkeypatch.setattr(supervisor, "clean_cache", refused)
+
+    supervisor._clean_cache(store, tenant, tmp_path)  # pyright: ignore[reportPrivateUsage]  # it runs once an hour
+
+    assert "the environments' cache was not cleaned, tried again in an hour: the folder is in use" in caplog.text

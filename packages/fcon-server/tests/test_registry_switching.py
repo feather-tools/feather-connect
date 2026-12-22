@@ -24,12 +24,13 @@ from fcon_server.connections.changing import Target, set_secret, set_setting
 from fcon_server.connections.named import named_connections, settable_connections
 from fcon_server.connections.refusals import NoSuchConnectionError
 from fcon_server.connections.sealing import EncryptionKey
+from fcon_server.registry import switching
 from fcon_server.registry.install_refusals import VersionActionRefusedError
 from fcon_server.registry.removing import uninstall, withdraw
 from fcon_server.registry.switching import PackageShown, cancel_switch, list_packages, restart_switch, switch
 from fcon_server.store.context import Context
 from fcon_server.store.tables import CONNECTION_SECRET, OPERATOR_SETTING, PACKAGE_STATE
-from fcon_server.store.transaction import Store
+from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Caller, NotAllowedError, Role
 from fcon_server.worker.heartbeats import start_worker
 
@@ -487,3 +488,38 @@ def test_another_tenants_packages_are_not_listed(store: Store, tenant: Context, 
     installed(store, tenant, "1.3")
 
     assert list_packages(store, Caller(new_tenant(), Role.VIEWER)) == []
+
+
+def test_a_package_never_published_has_no_switch_to_cancel(store: Store, tenant: Context):
+    with pytest.raises(VersionActionRefusedError, match="shop-flows is not published here"):
+        cancel_switch(store, operator(tenant), "shop-flows")
+
+
+def test_switching_to_the_version_on_with_no_switch_in_progress_changes_nothing(store: Store, tenant: Context):
+    installed(store, tenant, "1.2")
+    switched_on(store, tenant, "1.2")
+
+    shown = switch(store, operator(tenant), "shop-flows", "1.2")
+
+    assert (shown.already, shown.live, shown.target) == (True, "1.2", None)
+
+
+def test_a_restart_that_another_person_made_first_is_refused(
+    store: Store, tenant: Context, monkeypatch: pytest.MonkeyPatch
+):
+    """The switch was failed when it was read, and is starting again by the time its row is locked."""
+    installed(store, tenant, "1.3")
+    switch(store, operator(tenant), "shop-flows", "1.3")
+    failed(store, tenant)
+    lock = switching._locked_version  # pyright: ignore[reportPrivateUsage]  # the step the race comes before
+
+    def restarted_first(tx: Transaction, package: str, version: str) -> object:
+        state = state_of(store, tenant)
+        with store.transaction(tenant) as other:
+            other.update(PACKAGE_STATE, {"id": state.id}, {"state": "switching"}, state.row_version)
+        return lock(tx, package, version)
+
+    monkeypatch.setattr(switching, "_locked_version", restarted_first)
+
+    with pytest.raises(VersionActionRefusedError, match="has not failed"):
+        restart_switch(store, operator(tenant), "shop-flows")

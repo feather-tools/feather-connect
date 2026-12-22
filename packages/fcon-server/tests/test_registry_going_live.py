@@ -304,3 +304,54 @@ def test_a_switch_whose_webhook_secret_another_package_switched_on_since_fails_w
     assert (after.state, after.live_version_id, after.target_version_id) == ("failed", None, version_id)
     assert (after.last_error or "").startswith("the switch could not be taken live: refund-flows.orders's webhook")
     assert "shop-flows.orders of shop-flows" in (after.last_error or "")
+
+
+def moved_after_each_read(store: Store, context: Context, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another worker's write on the state row comes right after every read of it, so this one always loses."""
+    read = going_live._switching_to  # pyright: ignore[reportPrivateUsage]  # the read the race comes after
+
+    def moved(tx: Transaction, package_id: UUID, version_id: UUID) -> object:
+        found = read(tx, package_id, version_id)
+        state = state_of(store, context)
+        with store.transaction(context) as other:
+            other.update(PACKAGE_STATE, {"id": state.id}, {"last_error": "another worker's"}, state.row_version)
+        return found
+
+    monkeypatch.setattr(going_live, "_switching_to", moved)
+
+
+def test_a_switch_whose_row_another_worker_changed_is_left_to_it(
+    store: Store, tenant: Context, monkeypatch: pytest.MonkeyPatch
+):
+    version_id = installed(store, tenant, "1.3")
+    switch(store, operator(tenant), "shop-flows", "1.3")
+    moved_after_each_read(store, tenant, monkeypatch)
+
+    assert not take_live(store, tenant, state_of(store, tenant).package_id, version_id)
+
+    assert state_of(store, tenant).state == "switching"
+
+
+def test_a_count_that_loses_every_race_is_given_up(store: Store, tenant: Context, monkeypatch: pytest.MonkeyPatch):
+    version_id = installed(store, tenant, "1.3")
+    switch(store, operator(tenant), "shop-flows", "1.3")
+    moved_after_each_read(store, tenant, monkeypatch)
+
+    counted = count_failed_start(store, tenant, state_of(store, tenant).package_id, version_id, "it crashed")
+
+    assert (counted, state_of(store, tenant).failed_starts) == (None, 0)
+
+
+def test_a_flow_only_a_version_never_switched_on_has_stays_out_of_the_code(
+    store: Store, tenant: Context, database_url: str
+):
+    installed(store, tenant, "1.2", definitions_of("1.2", flows=TWO_FLOWS))
+    installed(store, tenant, "1.3")
+
+    switched_on(store, tenant, "1.3")
+
+    with psycopg.connect(database_url) as connection:
+        rows = connection.execute(
+            "SELECT name, is_in_code FROM fcon.catalog_entry WHERE tenant_id = %s ORDER BY name", [tenant.tenant_id]
+        ).fetchall()
+    assert rows == [("shop-flows.orders-sync", True), ("shop-flows.returns-sync", False)]

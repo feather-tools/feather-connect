@@ -401,3 +401,32 @@ def test_the_wait_gives_up_after_its_time(store: Store, tenant: Context):
     )
 
     assert waited.state == "installing"
+
+
+def test_a_refused_version_asked_again_meanwhile_is_shown_without_the_old_refusal(
+    store: Store, tenant: Context, database_url: str
+):
+    """The version still reads as refused, and its latest request, queued since, has no refusal to show."""
+    version_id = a_version(store, tenant)
+    start_worker(store, tenant, "1.0", ())
+    asked = install(store, operator(tenant), InstallAsked("shop-flows", "1.3"))
+
+    def refused_meanwhile(_seconds: float) -> None:
+        with psycopg.connect(database_url) as connection:
+            connection.execute("UPDATE fcon.published_version SET state = 'refused' WHERE id = %s", [version_id])
+
+    shown = wait_for_install(store, operator(tenant), asked, Waiting(sleep=refused_meanwhile))
+
+    assert (shown.state, shown.refusal) == ("refused", None)
+
+
+def test_a_version_withdrawn_while_its_install_ends_stays_withdrawn(store: Store, tenant: Context, database_url: str):
+    version_id = a_version(store, tenant)
+    install(store, operator(tenant), InstallAsked("shop-flows", "1.3"))
+    request_id = answered(store, tenant, version_id, answer=answer_of())
+    with psycopg.connect(database_url) as connection:
+        connection.execute("UPDATE fcon.published_version SET state = 'withdrawn' WHERE id = %s", [version_id])
+
+    assert finish_install(store, tenant, request_id)
+
+    assert version_state(database_url, version_id)[0] == "withdrawn"

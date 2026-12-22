@@ -20,6 +20,7 @@ from fcon_server.engine.tasks import NewTask, add_task
 from fcon_server.registry.install_refusals import VersionActionRefusedError
 from fcon_server.registry.installing import InstallAsked, finish_install, install
 from fcon_server.registry.removing import Removed, uninstall, withdraw
+from fcon_server.registry.storage import empty_file
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store
 from fcon_server.users.rights import Caller, NotAllowedError, Role
@@ -232,3 +233,23 @@ def test_a_refused_uninstall_is_audited(store: Store, tenant: Context, database_
             "SELECT row_key, reason FROM fcon.audit WHERE tenant_id = %s AND action = 'refused'", [tenant.tenant_id]
         ).fetchall()
     assert found == [("shop-flows/1.3", "uninstall refused: shop-flows 1.3 is not installed")]
+
+
+@pytest.mark.parametrize("state", [None, "incomplete"], ids=["never-published", "publish-under-way"])
+def test_a_version_not_published_here_is_not_withdrawn(store: Store, tenant: Context, state: str | None):
+    if state is not None:
+        a_version(store, tenant, state=state)
+
+    with pytest.raises(VersionActionRefusedError, match="shop-flows 1.3 is not published here"):
+        withdraw(store, operator(tenant), "shop-flows", "1.3")
+
+
+def test_a_version_whose_file_is_emptied_already_is_withdrawn_all_the_same(store: Store, tenant: Context):
+    """Two versions can be one file: the first one's withdrawal emptied it."""
+    a_version(store, tenant)
+    with store.transaction(tenant) as tx:
+        assert empty_file(tx, sha256_of("shop-flows 1.3"))
+
+    removed = withdraw(store, operator(tenant), "shop-flows", "1.3")
+
+    assert (removed.already, removed.file_removed) == (False, False)

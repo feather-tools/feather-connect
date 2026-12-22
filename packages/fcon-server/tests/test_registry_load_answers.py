@@ -102,3 +102,14 @@ def test_a_wrong_code_value_is_refused():
         "shop-flows.orders-sync"
         in refused(answer(flows=[{"name": "shop-flows.orders-sync", "settings": {"tries": "x"}}])).problem
     )
+
+
+def test_an_answer_the_parser_gives_up_on_as_too_deep_is_refused(monkeypatch: pytest.MonkeyPatch):
+    """How deep the parser goes before it gives up depends on the platform's stack."""
+
+    def too_deep(_text: str) -> object:
+        raise RecursionError
+
+    monkeypatch.setattr(json, "loads", too_deep)
+
+    assert refused(b"[]").problem == f"its answer is nested deeper than {MOST_DEPTH} levels"
