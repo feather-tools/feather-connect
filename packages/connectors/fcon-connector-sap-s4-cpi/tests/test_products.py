@@ -1,0 +1,200 @@
+"""The stream "products": read by change time, listed, fetched by number, each a record in SAP's names (design 2).
+
+Spec: sap-s4-cpi-connector, "Products are read with their name, barcode, sales areas and tax",
+"Only what changed since the last read is read again" and "Every product and price can be listed".
+"""
+
+from datetime import UTC, datetime
+from typing import cast
+
+from fcon_connector_sap_s4_cpi import package
+from fcon_sdk.changes import Block
+from fcon_sdk.connectors import Context
+from fcon_sdk.values import Deleted
+
+from .conftest import Call, FakeContext, MakeContext, entity, odata, odata_error, refusal
+
+PRODUCTS = "sap/opu/odata/sap/API_PRODUCT_SRV/A_Product"
+EXPAND = "to_Description,to_SalesDelivery,to_SalesTax,to_ProductUnitsOfMeasure/to_InternationalArticleNumber"
+CHANGED = "/Date(1766221800000+0000)/"  # 2025-12-20T09:10:00Z
+
+
+def _results(*rows: dict[str, object]) -> dict[str, object]:
+    return {"results": list(rows)}
+
+
+def espresso_machine(**changed: object) -> dict[str, object]:
+    """FG-1001 as SAP's A_Product answers it, expanded: two names, two sales areas, one tax, two barcodes."""
+    return {
+        "__metadata": {"type": "API_PRODUCT_SRV.A_ProductType"},
+        "Product": "FG-1001",
+        "ProductType": "FERT",
+        "BaseUnit": "EA",
+        "ProductGroup": "L001",
+        "LastChangeDateTime": CHANGED,
+        "to_Description": _results(
+            {"Product": "FG-1001", "Language": "DE", "ProductDescription": "Espressomaschine"},
+            {"Product": "FG-1001", "Language": "EN", "ProductDescription": "Espresso machine"},
+        ),
+        "to_SalesDelivery": _results(
+            {
+                "ProductSalesOrg": "1000",
+                "ProductDistributionChnl": "10",
+                "ProductSalesStatus": "",
+                "IsMarkedForDeletion": False,
+            },
+            {
+                "ProductSalesOrg": "2000",
+                "ProductDistributionChnl": "10",
+                "ProductSalesStatus": "02",
+                "IsMarkedForDeletion": False,
+            },
+        ),
+        "to_SalesTax": _results({"Country": "IN", "TaxCategory": "JOIG", "TaxClassification": "1"}),
+        "to_ProductUnitsOfMeasure": _results(
+            {
+                "AlternativeUnit": "EA",
+                "to_InternationalArticleNumber": _results(
+                    {"ProductStandardID": "8900000010028", "IsMainGlobalTradeItemNumber": False},
+                    {"ProductStandardID": "8900000010011", "IsMainGlobalTradeItemNumber": True},
+                ),
+            }
+        ),
+    } | changed
+
+
+def _read(ctx: FakeContext) -> list[Block]:
+    return list(package.stream("products", connection="shop-erp").read(cast(Context, ctx), None))
+
+
+def test_a_product_is_read_with_its_name_barcode_sales_areas_and_tax(context: MakeContext):
+    ctx = context(lambda _: odata([espresso_machine()]))
+
+    [block] = _read(ctx)
+
+    assert block.records == (
+        {
+            "Product": "FG-1001",
+            "ProductType": "FERT",
+            "BaseUnit": "EA",
+            "ProductGroup": "L001",
+            "LastChangeDateTime": datetime(2025, 12, 20, 9, 10, tzinfo=UTC),
+            "ProductDescription": "Espresso machine",
+            "GlobalTradeItemNumber": "8900000010011",
+            "SalesAreas": [
+                {
+                    "SalesOrganization": "1000",
+                    "DistributionChannel": "10",
+                    "ProductSalesStatus": "",
+                    "IsMarkedForDeletion": False,
+                },
+                {
+                    "SalesOrganization": "2000",
+                    "DistributionChannel": "10",
+                    "ProductSalesStatus": "02",
+                    "IsMarkedForDeletion": False,
+                },
+            ],
+            "SalesTaxes": [{"Country": "IN", "TaxCategory": "JOIG", "TaxClassification": "1"}],
+        },
+    )
+
+
+def test_a_product_is_read_with_its_related_records_expanded(context: MakeContext):
+    ctx = context(lambda _: odata([]))
+
+    _read(ctx)
+
+    assert ctx.http.calls[0].path == PRODUCTS and ctx.http.calls[0].query["$expand"] == EXPAND
+
+
+def test_the_name_is_in_the_connections_language(context: MakeContext):
+    ctx = context(lambda _: odata([espresso_machine()]), language="DE")
+
+    [block] = _read(ctx)
+
+    assert block.records[0]["ProductDescription"] == "Espressomaschine"
+
+
+def test_a_product_without_a_name_in_that_language_has_none(context: MakeContext):
+    ctx = context(lambda _: odata([espresso_machine()]), language="FR")
+
+    [block] = _read(ctx)
+
+    assert block.records[0]["ProductDescription"] is None
+
+
+def test_without_a_main_barcode_the_first_is_read(context: MakeContext):
+    units = _results({"to_InternationalArticleNumber": _results({"ProductStandardID": "8900000010028"})})
+    ctx = context(lambda _: odata([espresso_machine(to_ProductUnitsOfMeasure=units)]))
+
+    [block] = _read(ctx)
+
+    assert block.records[0]["GlobalTradeItemNumber"] == "8900000010028"
+
+
+def test_a_product_without_a_barcode_has_none(context: MakeContext):
+    units = _results({"AlternativeUnit": "EA", "to_InternationalArticleNumber": _results()})
+    ctx = context(lambda _: odata([espresso_machine(to_ProductUnitsOfMeasure=units)]))
+
+    [block] = _read(ctx)
+
+    assert block.records[0]["GlobalTradeItemNumber"] is None
+
+
+def test_a_product_sap_gave_without_its_related_records_has_none(context: MakeContext):
+    row = {key: value for key, value in espresso_machine().items() if not key.startswith("to_")}
+    ctx = context(lambda _: odata([row]))
+
+    [block] = _read(ctx)
+
+    record = block.records[0]
+    assert (record["ProductDescription"], record["GlobalTradeItemNumber"], record["SalesAreas"]) == (None, None, [])
+
+
+def test_a_read_is_at_the_last_products_change_time(context: MakeContext):
+    ctx = context(lambda _: odata([espresso_machine()]))
+
+    [block] = _read(ctx)
+
+    assert (block.cursor, block.last) == ("2025-12-20T09:10:00+00:00", True)
+
+
+def test_the_products_are_listed_by_number(context: MakeContext):
+    ctx = context(lambda _: odata([espresso_machine()]))
+
+    [block] = list(package.stream("products", connection="shop-erp").list_all(cast(Context, ctx)))
+
+    assert [record["Product"] for record in block.records] == ["FG-1001"]
+    assert ctx.http.calls[0].query["$orderby"] == "Product"
+
+
+def _sap_by_number(call: Call):
+    if call.path == f"{PRODUCTS}('FG-1001')":
+        return entity(espresso_machine())
+    return refusal(404, odata_error("Resource not found for segment 'A_Product'"), "sap")
+
+
+def test_a_product_is_fetched_by_its_number(context: MakeContext):
+    ctx = context(_sap_by_number)
+
+    [block] = list(package.stream("products", connection="shop-erp").fetch(cast(Context, ctx), ["FG-1001"]))
+
+    assert [record["Product"] for record in block.records] == ["FG-1001"]
+    assert ctx.http.calls[0].query["$expand"] == EXPAND
+
+
+def test_a_product_sap_no_longer_has_is_deleted(context: MakeContext):
+    ctx = context(_sap_by_number)
+
+    [block] = list(package.stream("products", connection="shop-erp").fetch(cast(Context, ctx), ["FG-9999"]))
+
+    assert (block.records, block.deletes, block.last) == ((), (Deleted("FG-9999"),), True)
+
+
+def test_a_number_with_a_quote_is_fetched_with_the_quote_doubled(context: MakeContext):
+    ctx = context(_sap_by_number)
+
+    list(package.stream("products", connection="shop-erp").fetch(cast(Context, ctx), ["O'B"]))
+
+    assert ctx.http.calls[0].path == f"{PRODUCTS}('O''B')"
