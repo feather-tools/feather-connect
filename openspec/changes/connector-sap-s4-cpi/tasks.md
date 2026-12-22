@@ -1,21 +1,21 @@
 ## 1. First-time setup — `acceptance-tests/` exists; only what this change adds
 
-- [ ] 1.1 ERP 1's new questions for a program (a page object): read a product with its details, read after a key in an order, ask an iFlow about itself, see who gave an answer, read the signed pushes a test's receiver got (pages/erp_program.py, support/hub_receiver.py)
-- [ ] 1.2 A scenario project that installs `fcon-connector-sap-s4-cpi` into the flow package "shop-flows", binds the streams "products" and "prices" through the connection "shop-erp" (prices as a polled dataset, a dataset split by sales area, and a pushed dataset taking ERP 1's pushes), records it, sets the read side, runs, tests the connection and builds the iFlow archive (pages/sap_project.py, as pages/postgres_project.py)
-- [ ] 1.3 The acceptance stack starts ERP 1 with the webhook secret the scenarios set in the hub (support/stack.py, support/simulator.py)
+- [x] 1.1 ERP 1's new questions for a program (a page object): read a product with its details, read after a key in an order, ask an iFlow about itself, see who gave an answer, read the signed pushes a test's receiver got (pages/erp_program.py, support/hub_receiver.py)
+- [x] 1.2 A scenario project that installs `fcon-connector-sap-s4-cpi` into the flow package "shop-flows", binds the streams "products" and "prices" through the connection "shop-erp" (prices as a polled dataset, a dataset split by sales area, and a pushed dataset taking ERP 1's pushes), records it, sets the read side, runs, tests the connection and builds the iFlow archive (pages/sap_project.py, as pages/postgres_project.py)
+- [x] 1.3 The acceptance stack starts ERP 1 with the webhook secret the scenarios set in the hub (support/stack.py, support/simulator.py)
 
 ## 2. Step definitions — one task per group of pending steps; each = fails for the right reason → implement → passes → commit
 
-- [ ] 2.1 sap-s4-cpi-connector: products read with name, barcode, sales areas and tax
-- [ ] 2.2 sap-s4-cpi-connector: only the products changed since the last read are a change
-- [ ] 2.3 sap-s4-cpi-connector: prices of the default condition type, and of another the operator set
-- [ ] 2.4 sap-s4-cpi-connector: prices split by sales area, one slice per store
-- [ ] 2.5 sap-s4-cpi-connector: a pushed price read at once
-- [ ] 2.6 sap-s4-cpi-connector: a product and a price gone from ERP 1 deleted by the scheduled comparison
-- [ ] 2.7 sap-s4-cpi-connector: ERP 1's call log shows only reads through the read iFlow
-- [ ] 2.8 sap-s4-cpi-connector: a refused read names the integration layer, or gives SAP's message
-- [ ] 2.9 sap-s4-cpi-connector: the connection's test checks the iFlow; an older iFlow is named
-- [ ] 2.10 sap-s4-cpi-connector: the package builds the iFlow archive
+- [x] 2.1 sap-s4-cpi-connector: products read with name, barcode, sales areas and tax
+- [x] 2.2 sap-s4-cpi-connector: only the products changed since the last read are a change
+- [x] 2.3 sap-s4-cpi-connector: prices of the default condition type, and of another the operator set
+- [x] 2.4 sap-s4-cpi-connector: prices split by sales area, one slice per store
+- [x] 2.5 sap-s4-cpi-connector: a pushed price read at once
+- [x] 2.6 sap-s4-cpi-connector: a product and a price gone from ERP 1 deleted by the scheduled comparison
+- [x] 2.7 sap-s4-cpi-connector: ERP 1's call log shows only reads through the read iFlow
+- [x] 2.8 sap-s4-cpi-connector: a refused read names the integration layer, or gives SAP's message
+- [x] 2.9 sap-s4-cpi-connector: the connection's test checks the iFlow; an older iFlow is named
+- [x] 2.10 sap-s4-cpi-connector: the package builds the iFlow archive
 - [x] 2.11 erp-simulator: a product's details; each price's sales area; a read after a key
 - [x] 2.12 erp-simulator: an iFlow says its version and allow-list, the old iFlow 0.9.0; the ERP's refusal marked as the ERP's
 - [x] 2.13 erp-simulator: a price push is a signed event the hub's receiver takes (the modified scenario)
