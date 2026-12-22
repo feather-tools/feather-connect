@@ -381,6 +381,53 @@ def test_a_late_row_comes_later_with_its_earlier_change_time(state: SystemState,
     assert len(state.served("products")) == 2
 
 
+# -- one entry served alone (design decision 2 of simulator-fixes) -------------------------
+
+
+def test_one_entry_served_alone_is_the_entry_as_held(state: SystemState):
+    assert state.served_one("products", "P-1") == KETTLE
+
+
+def test_one_entry_not_held_is_not_served_alone(state: SystemState):
+    with pytest.raises(NotFound, match="Products hold no 'P-9'"):
+        state.served_one("products", "P-9")
+
+
+def test_late_rows_hold_back_one_entry_served_alone_changed_moments_ago(state: SystemState, clock: Clock):
+    on(state, "late-rows")
+    clock.advance(60)
+    state.change("products", "P-2", {"price": "40"})
+    clock.advance(10)
+
+    with pytest.raises(NotFound, match="Products hold no 'P-2'"):
+        state.served_one("products", "P-2")
+
+
+def test_late_rows_serve_alone_an_entry_changed_long_enough_ago(state: SystemState, clock: Clock):
+    on(state, "late-rows")
+    clock.advance(state.late_seconds + 1)
+
+    assert state.served_one("products", "P-2") == TOASTER
+
+
+def test_field_added_serves_one_entry_alone_with_one_more_field(state: SystemState):
+    on(state, "field-added")
+
+    assert ADDED_FIELD in state.served_one("products", "P-1")
+
+
+def test_field_removed_serves_one_entry_alone_without_its_last_field_but_the_key(state: SystemState):
+    on(state, "field-removed")
+
+    assert state.served_one("products", "P-1") == {"code": "P-1", "name": "Kettle"}
+
+
+def test_duplicated_entries_leave_one_entry_served_alone_as_it_is(state: SystemState):
+    on(state, "duplicates")
+
+    assert state.served_one("products", "P-1") == KETTLE
+
+
 def test_rows_deleted_for_good_leave_no_trace_for_reads_of_changes(state: SystemState, clock: Clock):
     on(state, "deleted-for-good")
     clock.advance(10)
