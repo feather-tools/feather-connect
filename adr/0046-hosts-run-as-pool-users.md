@@ -1,6 +1,6 @@
 # 0046. The worker runs as root with four rights and starts each package host as a user of a fixed pool (amends ADR 0015)
 
-- Status: proposed
+- Status: accepted (the owner, 22-Dec-2026)
 - Date: 2026-12-20
 - Decision-makers: the project owner
 - Decided in: issue #64, point 8, with review rounds 1 and 2 (catalogue decision D-06); built
