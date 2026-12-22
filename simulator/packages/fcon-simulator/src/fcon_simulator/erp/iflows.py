@@ -156,15 +156,15 @@ def read(state: SystemState, target: Target, request: Request, base: str) -> JSO
     with state.lock:
         one = held_at(state, entity_set, key)
         items = _items(state, entity_set, query.expand)
-        body = entity(
-            entity_set, one, base, query.select, None if items is None else items_of(entity_set, one.entry, items)
-        )
+        body = entity(entity_set, one, base, query, None if items is None else items_of(entity_set, one.entry, items))
     return JSONResponse({"d": body}, headers={"ETag": one.version})
 
 
-def _items(state: SystemState, entity_set: EntitySet, expand: bool) -> dict[tuple[str, ...], list[Entry]] | None:
+def _items(
+    state: SystemState, entity_set: EntitySet, expand: frozenset[str]
+) -> dict[tuple[str, ...], list[Entry]] | None:
     """A document's items by document, when the read expands them; else None."""
-    if not expand or entity_set.items is None:
+    if entity_set.items is None or entity_set.items.navigation not in expand:
         return None
     return items_by_document(state, entity_set.items)
 
@@ -185,7 +185,7 @@ def _read_list(state: SystemState, entity_set: EntitySet, options: dict[str, str
                 entity_set,
                 served_as_held(state, kind, entry),
                 base,
-                query.select,
+                query,
                 None if items is None else items_of(entity_set, entry, items),
             )
             for entry in state.served(kind.name, changed_since=_to_the_millisecond(query.changed_since))

@@ -93,7 +93,11 @@ def test_automatic_mode_sells_a_new_product_in_one_sales_area_with_a_valid_barco
     make_round(state)
 
     made = state.entry("products", "FG-1006")
-    assert (made["GlobalTradeItemNumber"], made["SalesAreas"], made["TaxClassification"]) == ("8900000010066", "1000/10", "1")
+    assert (made["GlobalTradeItemNumber"], made["SalesAreas"], made["TaxClassification"]) == (
+        "8900000010066",
+        "1000/10",
+        "1",
+    )
 
 
 def test_automatic_mode_prices_in_the_first_sales_area(state: SystemState):

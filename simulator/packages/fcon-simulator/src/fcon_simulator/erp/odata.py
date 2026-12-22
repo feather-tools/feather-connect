@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse
 
 from fcon_simulator.erp.documents import MATERIAL_DOCUMENT_ITEMS, MATERIAL_DOCUMENTS, SALES_ORDER_ITEMS, SALES_ORDERS
 from fcon_simulator.erp.kinds import PRICES, PRODUCTS
+from fcon_simulator.erp.related import PRICE_RELATED, PRODUCT_RELATED, Related
 from fcon_simulator.kit import Entry, EntryKind, NotFound, SystemState
 
 SERVICES = "sap/opu/odata/sap/"  # where the ERP's OData V2 services are, under each iFlow
@@ -69,8 +70,9 @@ class EntitySet:
 
     `key_names` are the fields of its key in a path when there are several (a material document's
     year and number); else the kind's key alone. `items` are a document's items: a set with items
-    is posted (`POST`), one without is changed (`PATCH`). `hidden` are fields of its kind kept only
-    to build its related records from (a product's barcode): never served at the top level.
+    is posted (`POST`), one without is changed (`PATCH`). `related` are the related records built
+    from its flat entries (related.py), and `hidden` the fields of its kind kept only to build
+    them from (a product's barcode): never served at the top level.
     """
 
     service: str
@@ -78,7 +80,15 @@ class EntitySet:
     kind: EntryKind
     key_names: tuple[str, ...] = ()
     items: ItemSet | None = None
+    related: Related | None = None
     hidden: frozenset[str] = frozenset()
+
+    @property
+    def expansions(self) -> frozenset[str]:
+        """The navigations `$expand` may name: a document's items, or the related records it builds."""
+        related = frozenset[str]() if self.related is None else self.related.paths
+        items = frozenset[str]() if self.items is None else frozenset({self.items.navigation})
+        return related | items
 
     @property
     def path(self) -> str:
@@ -100,9 +110,10 @@ PRODUCT_SET = EntitySet(
     "API_PRODUCT_SRV",
     "A_Product",
     PRODUCTS,
+    related=PRODUCT_RELATED,
     hidden=frozenset({"GlobalTradeItemNumber", "SalesAreas", "TaxClassification"}),
 )
-PRICE_SET = EntitySet("API_SLSPRICINGCONDITIONRECORD_SRV", "A_SlsPrcgCndnRecdValidity", PRICES)
+PRICE_SET = EntitySet("API_SLSPRICINGCONDITIONRECORD_SRV", "A_SlsPrcgCndnRecdValidity", PRICES, related=PRICE_RELATED)
 SALES_ORDER_SET = EntitySet(
     "API_SALES_ORDER_SRV",
     "A_SalesOrder",
@@ -244,17 +255,36 @@ def served_as_held(state: SystemState, kind: EntryKind, served: Entry) -> Held:
     return Held(served, state.changed_at(kind.name, key), state.revision(kind.name, key))
 
 
+@dataclass(frozen=True)
+class EntityQuery:
+    """What a read of one entity asks: which fields, and which navigations (a document's items, related records)."""
+
+    select: frozenset[str] | None = None
+    expand: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
+class ListQuery(EntityQuery):
+    """What a read of a list asks: its entities' fields and navigations, changed after when, which page, whether to count."""
+
+    changed_since: datetime | None = None
+    top: int | None = None
+    skip: int = 0
+    with_count: bool = False
+
+
 def entity(
     entity_set: EntitySet,
     held: Held,
     base: str,
-    select: frozenset[str] | None = None,
+    query: EntityQuery = EntityQuery(),
     items: list[Entry] | None = None,
 ) -> dict[str, object]:
     """An entry as an OData V2 entity under the iFlow at `base`: `__metadata`, its fields, its change time.
 
-    With `items`, a document's items too, under its navigation (`{"results": [...]}`). With
-    `select`, only the fields and the navigation it names (and `__metadata`).
+    With `items`, a document's items too, under its navigation (`{"results": [...]}`), and the
+    related records the query expands. With the query's `select`, only the fields and the
+    navigations it names (and `__metadata`).
     """
     entry, changed_at = held.entry, held.changed_at
     dates = {field.name for field in entity_set.kind.fields if field.kind == "date"}
@@ -268,8 +298,10 @@ def entity(
         values[entity_set.items.navigation] = {
             "results": [item_entity(entity_set.service, entity_set.items, item, base) for item in items]
         }
-    if select is not None:
-        values = {name: value for name, value in values.items() if name in select}
+    if entity_set.related is not None:
+        values.update(entity_set.related.build(entry, base, query.expand))
+    if query.select is not None:
+        values = {name: value for name, value in values.items() if name in query.select}
     metadata = {
         "uri": f"{base}{entity_set.path}({path_key(entity_set.keys, entry)})",
         "type": entity_set.type_name,
@@ -285,38 +317,18 @@ def item_entity(service: str, items: ItemSet, item: Entry, base: str) -> dict[st
     return {"__metadata": metadata, **{name: value for name, value in item.items() if name != items.kind.key}}
 
 
-@dataclass(frozen=True)
-class ListQuery:
-    """What a read of a list asks: changed after when, which page, whether to count, which fields."""
-
-    changed_since: datetime | None = None
-    top: int | None = None
-    skip: int = 0
-    with_count: bool = False
-    select: frozenset[str] | None = None
-    expand: bool = False
-
-
-@dataclass(frozen=True)
-class EntityQuery:
-    """What a read of one entity asks: which fields, and whether a document's items too."""
-
-    select: frozenset[str] | None = None
-    expand: bool = False
-
-
 def list_query(options: Mapping[str, str], entity_set: EntitySet) -> ListQuery:
     """The query options of a read of a list, checked; any other option is an ODataError (400) naming it."""
     _only(options, LIST_OPTIONS)
     filter_text = options.get("$filter")
     top = options.get("$top")
     return ListQuery(
+        select=_select(options, entity_set),
+        expand=_expand(options, entity_set),
         changed_since=None if filter_text is None else _changed_since(filter_text),
         top=None if top is None else _page_number("$top", top),
         skip=_page_number("$skip", options.get("$skip", "0")),
         with_count=_with_count(options.get("$inlinecount", "none")),
-        select=_select(options, entity_set),
-        expand=_expand(options, entity_set),
     )
 
 
@@ -361,16 +373,19 @@ def _with_count(text: str) -> bool:
     return text == "allpages"
 
 
-def _expand(options: Mapping[str, str], entity_set: EntitySet) -> bool:
-    """Whether $expand asks for a document's items: it names its navigation, and nothing else."""
+def _expand(options: Mapping[str, str], entity_set: EntitySet) -> frozenset[str]:
+    """The navigations $expand names, a comma list, each one the set's expansions; none when it names none."""
     text = options.get("$expand")
     if text is None:
-        return False
-    if entity_set.items is None:
+        return frozenset()
+    allowed = entity_set.expansions
+    if not allowed:
         raise ODataError(400, "The query option $expand is not supported here.")
-    if text.strip() != entity_set.items.navigation:
-        raise ODataError(400, f"$expand can only name {entity_set.items.navigation}, not {text!r}.")
-    return True
+    named = frozenset(name.strip() for name in text.split(",") if name.strip())
+    unknown = sorted(named - allowed)
+    if unknown:
+        raise ODataError(400, f"$expand can only name {', '.join(sorted(allowed))}, not {unknown[0]!r}.")
+    return named
 
 
 def _select(options: Mapping[str, str], entity_set: EntitySet) -> frozenset[str] | None:
@@ -381,8 +396,7 @@ def _select(options: Mapping[str, str], entity_set: EntitySet) -> frozenset[str]
     kind = entity_set.kind
     names = frozenset(name.strip() for name in text.split(",") if name.strip())
     known = {field.name for field in kind.fields if field.name not in entity_set.hidden} | {CHANGE_TIME}
-    if entity_set.items is not None:
-        known.add(entity_set.items.navigation)
+    known |= {path.split("/")[0] for path in entity_set.expansions}
     unknown = sorted(names - known)
     if unknown:
         raise ODataError(400, f"{kind.label} have no field {unknown[0]!r} to select.")

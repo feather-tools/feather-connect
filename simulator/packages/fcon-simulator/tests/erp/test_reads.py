@@ -153,7 +153,6 @@ def test_select_keeps_only_the_fields_named(client: TestClient, signed_in: dict[
     ("option", "value", "says"),
     [
         ("$orderby", "Product", "The query option $orderby is not supported here."),
-        ("$expand", "to_Description", "The query option $expand is not supported here."),
         ("sap-client", "100", "The query option sap-client is not supported here."),
         ("$filter", "Product eq 'FG-1001'", "The only filter supported is LastChangeDateTime gt datetimeoffset'<time>'."),
         ("$filter", "LastChangeDateTime gt datetimeoffset'yesterday'", "'yesterday' is not a time such as 2027-01-31T08:00:00Z."),
@@ -163,7 +162,7 @@ def test_select_keeps_only_the_fields_named(client: TestClient, signed_in: dict[
         ("$format", "xml", "Only $format=json is answered here."),
         ("$select", "Price", "Products have no field 'Price' to select."),
     ],
-    ids=["orderby", "expand", "sap-client", "another-filter", "a-bad-time", "top", "skip", "inlinecount", "format",
+    ids=["orderby", "sap-client", "another-filter", "a-bad-time", "top", "skip", "inlinecount", "format",
          "select"],
 )  # fmt: skip
 def test_a_query_option_not_supported_is_refused_naming_it(
