@@ -143,14 +143,23 @@ def read_limits(tx: Transaction) -> Limits:
     return _limits_of(tx.fetch_one(_Row, _LIMITS))
 
 
+def lock_limits(tx: Transaction) -> Limits:
+    """The tenant's limits, read under a lock on its limits row, added first if missing.
+
+    Publishes that count, measure and note under it take turns: two can't both pass a check on
+    what the other has not committed yet (the rate's last attempt of the hour, the quota's room).
+    """
+    tx.insert_if_absent(REGISTRY_LIMIT, {})
+    return _limits_of(tx.fetch_one(_Row, _LIMITS + " FOR UPDATE"))
+
+
 def lock_and_measure(tx: Transaction) -> tuple[Limits, int]:
     """The tenant's limits and the bytes it keeps, incomplete files' included, read under a lock on its limits row.
 
     The row is added first if it is missing, so two publishes measuring at once take turns, and
     the second sees the first's file.
     """
-    tx.insert_if_absent(REGISTRY_LIMIT, {})
-    limits = _limits_of(tx.fetch_one(_Row, _LIMITS + " FOR UPDATE"))
+    limits = lock_limits(tx)
     measured = tx.fetch_one(_Stored, _STORED)
     return limits, 0 if measured is None else measured.stored
 

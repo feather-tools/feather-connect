@@ -13,6 +13,8 @@ import hashlib
 import io
 import logging
 import os
+import threading
+import time
 import zipfile
 from collections.abc import Callable, Iterator
 from dataclasses import replace
@@ -556,6 +558,41 @@ def test_a_tokens_twenty_first_publish_in_an_hour_is_refused(registry: Registry,
     refused = refused_with(registry, operator(tenant), upload_of(a_package_file(tmp_path)))
 
     assert (refused.check, refused.problem.startswith("the token may publish 20 versions an hour")) == ("rate", True)
+
+
+@pytest.mark.database
+def test_two_publishes_at_once_cannot_both_take_the_last_one_of_the_hour(
+    registry: Registry, tenant: Context, tmp_path: Path, database_url: str
+):
+    """Another publish has counted 19 and noted its attempt, not yet committed: this one must wait and count 20."""
+    set_limits(registry.store, administrator(tenant), LimitsChange(publishes_per_hour=20))
+    for _ in range(19):
+        with registry.store.transaction(operator(tenant).context) as tx:
+            note_attempt(tx)
+    file = a_package_file(tmp_path)
+    outcome: list[PublishRefusedError | None] = []
+
+    def published() -> None:
+        try:
+            publish(registry, operator(tenant), upload_of(file))
+            outcome.append(None)
+        except PublishRefusedError as err:
+            outcome.append(err)
+
+    with psycopg.connect(database_url) as other:
+        other.execute("SELECT * FROM fcon.registry_limit WHERE tenant_id = %s FOR UPDATE", [tenant.tenant_id])
+        other.execute(
+            "INSERT INTO fcon.publish_attempt (tenant_id, id, created_at, created_by)"
+            " VALUES (%s, gen_random_uuid(), now(), 'token:ci-publish')",
+            [tenant.tenant_id],
+        )
+        thread = threading.Thread(target=published)
+        thread.start()
+        time.sleep(0.5)  # this publish, not waiting, would have counted 19 by now
+        other.commit()
+    thread.join(30)
+
+    assert len(outcome) == 1 and outcome[0] is not None and outcome[0].check == "rate"
 
 
 @pytest.mark.database

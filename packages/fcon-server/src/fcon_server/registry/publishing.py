@@ -54,9 +54,9 @@ from fcon_server.registry.limits import (
     check_rate,
     kept_under,
     lock_and_measure,
+    lock_limits,
     note_attempt,
     publishes_in_the_last_hour,
-    read_limits,
 )
 from fcon_server.registry.refusals import PublishRefusedError
 from fcon_server.registry.storage import (
@@ -241,10 +241,11 @@ class _Attempt:
     def _check_size_and_rate(self) -> Limits:
         """Refuses a declared length over the file cap, before a byte is read, then a caller over its rate.
 
-        A publish that passes is noted as an attempt, which the rate counts however it ends.
+        A publish that passes is noted as an attempt, which the rate counts however it ends; the
+        count and the note are made under the tenant's limits lock, so parallel publishes take turns.
         """
         with self._store.transaction(self._context) as tx:
-            limits = read_limits(tx)
+            limits = lock_limits(tx)
             check_file_size(self._upload.length, limits)
             check_rate(publishes_in_the_last_hour(tx, self._context.actor), limits, self._context.actor)
             note_attempt(tx)
