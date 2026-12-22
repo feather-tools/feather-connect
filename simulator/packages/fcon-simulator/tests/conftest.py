@@ -1,4 +1,4 @@
-"""The simulator's inner tests' fixtures: the shop system (shop_system.py), its state and a clock."""
+"""The simulator's inner tests' fixtures: the shop system (shop_system.py), serving deletions, its state and a clock."""
 
 import json
 from pathlib import Path
@@ -25,6 +25,7 @@ def shop(starting_set: Path) -> SimulatedSystem:
         receives=(ORDERS,),
         routes=shop_routes,
         starting_set=starting_set,
+        serves_deletions=True,  # its reads of changes report deletions, so the state keeps them
     )
 
 

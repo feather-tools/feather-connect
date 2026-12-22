@@ -8,6 +8,7 @@ without the token 403. Read back through the read iFlow with `$expand`. Spec: er
 "A sale posted as a sales order" and the requirements after it.
 """
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -535,6 +536,27 @@ def test_the_documents_and_their_items_are_there_after_a_restart(clock: Clock, t
 
     assert [item["Material"] for item in read["to_Item"]["results"]] == ["FG-1001"]
     assert next_order == "1000000002"
+
+
+class StopsAtTheSecondItem(Store):
+    """A state file whose writing stops at a document's second item, as when the simulator stops half way."""
+
+    def put_received(self, system: str, kind: str, key: str, values: Mapping[str, object]) -> None:
+        if values.get("SalesOrderItem") == "20":
+            raise RuntimeError("stopped half way")
+        super().put_received(system, kind, key, values)
+
+
+def test_a_posting_stopped_half_way_leaves_nothing_of_it_in_the_state_file(clock: Clock, tmp_path: Path):
+    store = StopsAtTheSecondItem(str(tmp_path / "simulator.sqlite3"))
+    before = SystemState(erp_system({}), clock=clock, store=store)
+    with TestClient(before.system.app(before)) as client, pytest.raises(RuntimeError):
+        Program(client).post(ORDERS, order(order_item(), order_item("FG-1002")))
+
+    after = SystemState(erp_system({}), clock=clock, store=store)
+    store.close()
+
+    assert_nothing_kept(after)
 
 
 def test_a_reset_forgets_the_documents_and_their_items(program: Program, state: SystemState):

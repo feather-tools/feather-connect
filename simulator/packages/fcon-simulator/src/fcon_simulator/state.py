@@ -17,9 +17,9 @@ import json
 import logging
 import random
 import threading
-from collections import deque
-from collections.abc import Callable, Mapping
-from contextlib import AbstractContextManager, nullcontext
+from collections import Counter, deque
+from collections.abc import Callable, Generator, Mapping
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Literal
@@ -200,6 +200,7 @@ class SystemState:
         self._events: deque[Event] = deque(maxlen=MAX_EVENTS)
         self._background = Background(system.name)
         self._kept_values: dict[str, dict[str, object]] = {}
+        self._switched_on: Counter[str] = Counter()  # times each scenario was switched on, kept in memory alone
         if store is not None and store.holds(system.name):
             self._take_up(store.load(system.name))
         else:
@@ -230,7 +231,7 @@ class SystemState:
             self._events = deque(maxlen=MAX_EVENTS)
             self._background.drop_waiting()
             self._kept_values = {}
-            with self._changes():
+            with self.changes():
                 if self.store is not None:
                     self.store.clear(self.system.name)
                 self._load_starting_set()
@@ -255,6 +256,8 @@ class SystemState:
     def _take_up(self, saved: Saved) -> None:
         """Take up what the state file held of the system; what it no longer declares is left out.
 
+        The deletions it holds of a system that serves none are dropped, from memory and from the file.
+
         An entry its kind no longer takes is a StoreError, saying to reset it or delete the file.
         """
         self.mode = "automatic" if saved.mode == "automatic" else "manual"
@@ -267,9 +270,10 @@ class SystemState:
                 key: Kept(self._saved_entry(kind, values), changed_at, revision)
                 for key, (values, changed_at, revision) in saved.entries.get(kind.name, {}).items()
             }
-            self._deleted[kind.name] = {
-                key: Deletion(key, deleted_at) for key, deleted_at in saved.deletions.get(kind.name, {}).items()
-            }
+            held = saved.deletions.get(kind.name, {}) if self.system.serves_deletions else {}
+            self._deleted[kind.name] = {key: Deletion(key, deleted_at) for key, deleted_at in held.items()}
+        if saved.deletions and not self.system.serves_deletions and self.store is not None:
+            self.store.forget_deletions(self.system.name)  # written before the system kept none
         for kind in self.system.receives:
             held = saved.received.get(kind.name, {})
             self._received[kind.name] = {key: self._saved_entry(kind, values) for key, values in held.items()}
@@ -325,16 +329,49 @@ class SystemState:
             return self._settings[self.scenario(name).name]
 
     def set_scenario(self, name: str, setting: Setting) -> None:
-        """Switch the scenario called `name` on or off, for a share of calls."""
+        """Switch the scenario called `name` on or off, for a share of calls; on counts as switched on, each time."""
         with self.lock:
             scenario = self.scenario(name).name
-            self._settings[scenario] = setting
-            if self.store is not None:
-                self.store.put_setting(self.system.name, scenario, setting)
+            if setting.on:
+                self._switched_on[scenario] += 1
+            self._put_setting(scenario, setting)
+
+    def set_scenarios(self, settings: Mapping[str, Setting]) -> None:
+        """Set several scenarios at once (the page's Save, a share for all), in one step of the state file.
+
+        Only a scenario that was off and is now on counts as switched on: saving the settings again
+        switches nothing on.
+        """
+        with self.lock, self.changes():
+            for name, setting in settings.items():
+                scenario = self.scenario(name).name
+                if setting.on and not self._settings[scenario].on:
+                    self._switched_on[scenario] += 1
+                self._put_setting(scenario, setting)
+
+    def times_switched_on(self, name: str) -> int:
+        """How many times the scenario called `name` was switched on since the state was made (a reset keeps it).
+
+        A plug-in that acts when a scenario is switched on (POS 1's access tokens expired) compares
+        it with the count it saw last. It only grows, so a reset cannot make a new count look seen.
+        """
+        with self.lock:
+            return self._switched_on[self.scenario(name).name]
+
+    def _put_setting(self, scenario: str, setting: Setting) -> None:
+        """Keep `setting` as the scenario's, in memory and in the state file (the lock is held)."""
+        self._settings[scenario] = setting
+        if self.store is not None:
+            self.store.put_setting(self.system.name, scenario, setting)
 
     def set_flaky(self, on: bool) -> None:
-        """Switch the system's flaky calls on or off: off, no failure scenario applies, each keeping its setting."""
+        """Switch the system's flaky calls on or off: off, no failure scenario applies, each keeping its setting.
+
+        Switched back on, each scenario that is on counts as switched on: it applies again.
+        """
         with self.lock:
+            if on and not self.flaky:
+                self._switched_on.update(scenario for scenario, setting in self._settings.items() if setting.on)
             self.flaky = on
             if self.store is not None:
                 self.store.put_flaky(self.system.name, on)
@@ -428,10 +465,13 @@ class SystemState:
         return dict(entry)
 
     def change(self, kind: str, key: str, values: Mapping[str, object]) -> Entry:
-        """Change the fields `values` give of the entry of `kind` whose key is `key`; the key itself stays."""
+        """Change the fields `values` give of the entry of `kind` whose key is `key`; the key itself stays.
+
+        The key may be given unchanged: compared as text, as the key is held (a number key parses as a number).
+        """
         entry_kind = self.served_kind(kind)
         changes = entry_kind.parse(values, partial=True)
-        if changes.get(entry_kind.key, key) != key:
+        if str(changes.get(entry_kind.key, key)) != key:
             raise Refusal(f"The {entry_kind.field(entry_kind.key).label} of an entry cannot change.", entry_kind.key)
         with self.lock:
             entry = {**self._kept(kind, key).values, **changes}
@@ -441,13 +481,13 @@ class SystemState:
         return dict(entry)
 
     def delete(self, kind: str, key: str) -> None:
-        """Delete the entry of `kind` whose key is `key`, remembering when, for reads of changes."""
+        """Delete the entry of `kind` whose key is `key`, remembering when, for reads of changes, if the system serves them."""
         with self.lock:
             self._kept(kind, key)
             del self._entries[kind][key]
-            self._deleted[kind][key] = deletion = Deletion(key, self.clock())
-            self._save_deletion(kind, deletion)
-            self._tell("deleted", kind, key, None, deletion.deleted_at)
+            deleted_at = self.clock()
+            self._note_deletion(kind, Deletion(key, deleted_at))
+            self._tell("deleted", kind, key, None, deleted_at)
 
     def rewrite_key(self, kind: str, key: str, changes: Mapping[str, object]) -> Entry | None:
         """Give the entry of `kind` whose key is `key` the new key and fields `changes` hold (keys rewritten).
@@ -463,11 +503,10 @@ class SystemState:
                 return None
             now = self.clock()
             del self._entries[kind][key]
-            self._deleted[kind][key] = deletion = Deletion(key, now)
             self._entries[kind][new_key] = kept = self._new_kept(entry, now)
             self._deleted[kind].pop(new_key, None)
-            with self._changes():
-                self._save_deletion(kind, deletion)
+            with self.changes():
+                self._note_deletion(kind, Deletion(key, now))
                 self._save_entry(kind, new_key, kept)
             self._tell("deleted", kind, key, None, now)
             self._tell("added", kind, new_key, entry, now)
@@ -483,21 +522,42 @@ class SystemState:
             kept = self._sorted(kind)
             if changed_since is not None:
                 kept = [one for one in kept if one.changed_at > changed_since]
-            if self.hits(LATE_ROWS):
-                held_back_after = self.clock() - timedelta(seconds=self.late_seconds)
-                kept = [one for one in kept if one.changed_at <= held_back_after]
-            entries = [dict(one.values) for one in kept]
-            if self.hits(FIELD_ADDED):
-                entries = [{**entry, ADDED_FIELD: ADDED_VALUE} for entry in entries]
-            if self.hits(FIELD_REMOVED):
-                removed = _last_field_but_the_key(self.served_kind(kind))
-                entries = [{name: value for name, value in entry.items() if name != removed} for entry in entries]
+            entries = self._faulty(kind, kept)
             if self.hits(DUPLICATES):
                 entries = [entry for entry in entries for _twice in range(2)]
             return entries
 
+    def served_one(self, kind: str, key: str) -> Entry:
+        """The entry of `kind` whose key is `key` as a program reading it alone gets it, or NotFound.
+
+        The data faults apply as to a list (`served`), but for duplicated entries: one entry is
+        one. While late rows are on, an entry changed less than `late_seconds` ago is not found,
+        as a list holds it back.
+        """
+        with self.lock:
+            served = self._faulty(kind, [self._kept(kind, key)])
+            if not served:
+                raise _not_found(self.served_kind(kind), key)
+            return served[0]
+
+    def _faulty(self, kind: str, kept: list[Kept]) -> list[Entry]:
+        """The entries `kept` of `kind` as served with late rows, field added and field removed on (the lock is held)."""
+        if self.hits(LATE_ROWS):
+            held_back_after = self.clock() - timedelta(seconds=self.late_seconds)
+            kept = [one for one in kept if one.changed_at <= held_back_after]
+        entries = [dict(one.values) for one in kept]
+        if self.hits(FIELD_ADDED):
+            entries = [{**entry, ADDED_FIELD: ADDED_VALUE} for entry in entries]
+        if self.hits(FIELD_REMOVED):
+            removed = _last_field_but_the_key(self.served_kind(kind))
+            entries = [{name: value for name, value in entry.items() if name != removed} for entry in entries]
+        return entries
+
     def deletions(self, kind: str, since: datetime) -> list[Deletion]:
-        """The entries of `kind` deleted after `since`, sorted by key; none while rows are deleted for good."""
+        """The entries of `kind` deleted after `since`, sorted by key; none while rows are deleted for good.
+
+        A system that serves no deletions keeps none, so gets none; one that does, the newest MAX_ENTRIES.
+        """
         entry_kind = self.served_kind(kind)
         with self.lock:
             if self.hits(DELETED_FOR_GOOD):
@@ -511,9 +571,19 @@ class SystemState:
         self._revisions += 1
         return Kept(entry, changed_at, self._revisions)
 
-    def _changes(self) -> AbstractContextManager[None]:
-        """One transaction of the state file, for a step of several writes (none without a file)."""
-        return nullcontext() if self.store is None else self.store.changes()
+    @contextmanager
+    def changes(self) -> Generator[None]:
+        """One transaction of the state file, under the lock, for a step of several changes (no file, no transaction).
+
+        Every write made inside, the state's own included, is in the file whole or not at all; it
+        may be nested. A plug-in's step of several changes (a document and its items) holds it, so
+        a simulator that stops half way leaves none of it in the file. It takes the lock before the
+        file's own, the order every step of the kit keeps, so a plug-in cannot take them the other
+        way round. Only the file is undone, never what is held in memory, so a step makes every
+        check before it enters.
+        """
+        with self.lock, nullcontext() if self.store is None else self.store.changes():
+            yield
 
     def _save_system(self) -> None:
         """Write the mode, the mix and the count made to the state file."""
@@ -527,17 +597,34 @@ class SystemState:
                 self.store.put_entry(self.system.name, kind, key, kept)
                 self._save_system()
 
-    def _save_deletion(self, kind: str, deletion: Deletion) -> None:
-        """Write a deletion to the state file."""
-        if self.store is not None:
-            self.store.put_deletion(self.system.name, kind, deletion.key, deletion.deleted_at)
+    def _note_deletion(self, kind: str, deletion: Deletion) -> None:
+        """Note an entry of `kind` just deleted, in memory and in the state file (the lock is held).
+
+        A system that serves no deletions keeps none: the entry is only removed from the file. One
+        that serves them keeps the newest MAX_ENTRIES of each kind; the oldest past that are forgotten.
+        """
+        if not self.system.serves_deletions:
+            if self.store is not None:
+                self.store.delete_entry(self.system.name, kind, deletion.key)
+            return
+        deleted = self._deleted[kind]
+        deleted.pop(deletion.key, None)  # so the newest is last
+        deleted[deletion.key] = deletion
+        with self.changes():  # the deletion and the oldest it pushes out are in the file together, or neither
+            if self.store is not None:
+                self.store.put_deletion(self.system.name, kind, deletion.key, deletion.deleted_at)
+            while len(deleted) > MAX_ENTRIES:
+                oldest = next(iter(deleted))
+                del deleted[oldest]
+                if self.store is not None:
+                    self.store.forget_deletion(self.system.name, kind, oldest)
 
     def _kept(self, kind: str, key: str) -> Kept:
         """The entry of `kind` whose key is `key`, as held, or NotFound."""
         entry_kind = self.served_kind(kind)
         kept = self._entries[kind].get(key)
         if kept is None:
-            raise NotFound(f"{entry_kind.label} hold no {key!r}.")
+            raise _not_found(entry_kind, key)
         return kept
 
     def _sorted(self, kind: str) -> list[Kept]:
@@ -663,6 +750,11 @@ def _kind_named(name: str, kinds: tuple[EntryKind, ...], title: str, verb: str) 
             return kind
     names = ", ".join(kind.name for kind in kinds) or "nothing"
     raise NotFound(f"{title} {verb} no {name!r}: it {verb} {names}.")
+
+
+def _not_found(kind: EntryKind, key: str) -> NotFound:
+    """The answer to a read of the entry of `kind` whose key is `key` when it is not there to serve."""
+    return NotFound(f"{kind.label} hold no {key!r}.")
 
 
 def _full(kind: EntryKind) -> Refusal:

@@ -22,6 +22,7 @@ from fcon_simulator.kit import (
     SimulatedSystem,
     SystemState,
 )
+from fcon_simulator.plugins import installed_systems
 from fcon_simulator.state import ADDED_FIELD, Mix, Setting
 
 KETTLE = {"code": "P-1", "name": "Kettle", "price": "30.00"}
@@ -88,13 +89,30 @@ def test_a_changed_entry_keeps_the_fields_not_given(state: SystemState):
     assert state.entry("products", "P-1") == {**KETTLE, "price": "27.50"}
 
 
+def numbered_jugs(shop: SimulatedSystem, clock: Clock) -> SystemState:
+    """A state serving jugs keyed by a whole number, holding jug 7."""
+    jugs = EntryKind("jugs", "Jugs", "number", (Field("number", "Number", kind="integer"), Field("name", "Name")))
+    state = SystemState(replace(shop, serves=(jugs,), receives=(), starting_set=None), clock=clock)
+    state.add("jugs", {"number": 7, "name": "Jug"})
+    return state
+
+
 def test_an_entry_key_cannot_change(state: SystemState):
     with pytest.raises(Refusal, match="The Code of an entry cannot change"):
         state.change("products", "P-1", {"code": "P-9"})
 
 
+def test_an_entry_number_key_cannot_change(shop: SimulatedSystem, clock: Clock):
+    with pytest.raises(Refusal, match="The Number of an entry cannot change"):
+        numbered_jugs(shop, clock).change("jugs", "7", {"number": 8})
+
+
 def test_the_key_may_be_given_unchanged(state: SystemState):
     assert state.change("products", "P-1", {"code": "P-1", "name": "Jug"})["name"] == "Jug"
+
+
+def test_a_number_key_may_be_given_unchanged(shop: SimulatedSystem, clock: Clock):
+    assert numbered_jugs(shop, clock).change("jugs", "7", {"number": 7, "name": "Mug"})["name"] == "Mug"
 
 
 @pytest.mark.parametrize("action", ["change", "delete", "entry"])
@@ -364,6 +382,53 @@ def test_a_late_row_comes_later_with_its_earlier_change_time(state: SystemState,
     assert len(state.served("products")) == 2
 
 
+# -- one entry served alone (design decision 2 of simulator-fixes) -------------------------
+
+
+def test_one_entry_served_alone_is_the_entry_as_held(state: SystemState):
+    assert state.served_one("products", "P-1") == KETTLE
+
+
+def test_one_entry_not_held_is_not_served_alone(state: SystemState):
+    with pytest.raises(NotFound, match="Products hold no 'P-9'"):
+        state.served_one("products", "P-9")
+
+
+def test_late_rows_hold_back_one_entry_served_alone_changed_moments_ago(state: SystemState, clock: Clock):
+    on(state, "late-rows")
+    clock.advance(60)
+    state.change("products", "P-2", {"price": "40"})
+    clock.advance(10)
+
+    with pytest.raises(NotFound, match="Products hold no 'P-2'"):
+        state.served_one("products", "P-2")
+
+
+def test_late_rows_serve_alone_an_entry_changed_long_enough_ago(state: SystemState, clock: Clock):
+    on(state, "late-rows")
+    clock.advance(state.late_seconds + 1)
+
+    assert state.served_one("products", "P-2") == TOASTER
+
+
+def test_field_added_serves_one_entry_alone_with_one_more_field(state: SystemState):
+    on(state, "field-added")
+
+    assert ADDED_FIELD in state.served_one("products", "P-1")
+
+
+def test_field_removed_serves_one_entry_alone_without_its_last_field_but_the_key(state: SystemState):
+    on(state, "field-removed")
+
+    assert state.served_one("products", "P-1") == {"code": "P-1", "name": "Kettle"}
+
+
+def test_duplicated_entries_leave_one_entry_served_alone_as_it_is(state: SystemState):
+    on(state, "duplicates")
+
+    assert state.served_one("products", "P-1") == KETTLE
+
+
 def test_rows_deleted_for_good_leave_no_trace_for_reads_of_changes(state: SystemState, clock: Clock):
     on(state, "deleted-for-good")
     clock.advance(10)
@@ -558,3 +623,90 @@ def test_a_reset_switches_flaky_calls_back_on(state: SystemState):
     state.reset()
 
     assert state.flaky is True
+
+
+# -- the times a scenario was switched on (design decision 3 of simulator-fixes) -------------
+
+
+def test_a_scenario_set_on_alone_counts_as_switched_on_each_time(state: SystemState):
+    on(state, "failed-call")
+    on(state, "failed-call")
+
+    assert state.times_switched_on("failed-call") == 2
+
+
+def test_a_scenario_set_off_does_not_count_as_switched_on(state: SystemState):
+    state.set_scenario("failed-call", Setting(on=False))
+
+    assert state.times_switched_on("failed-call") == 0
+
+
+def test_scenarios_set_at_once_count_only_those_switched_from_off_to_on(state: SystemState):
+    on(state, "failed-call")
+
+    state.set_scenarios({"failed-call": Setting(on=True, share=25), "slow-call": Setting(on=True)})
+
+    assert (state.times_switched_on("failed-call"), state.times_switched_on("slow-call")) == (1, 1)
+
+
+def test_scenarios_set_at_once_take_their_settings(state: SystemState):
+    state.set_scenarios({"failed-call": Setting(on=True, share=25), "slow-call": Setting(on=False, share=40)})
+
+    assert (state.setting("failed-call"), state.setting("slow-call")) == (Setting(True, 25), Setting(False, 40))
+
+
+def test_flaky_calls_on_again_count_each_scenario_on_as_switched_on(state: SystemState):
+    on(state, "failed-call")
+    state.set_flaky(False)
+
+    state.set_flaky(True)
+
+    assert (state.times_switched_on("failed-call"), state.times_switched_on("slow-call")) == (2, 0)
+
+
+def test_a_reset_keeps_the_times_a_scenario_was_switched_on(state: SystemState):
+    on(state, "failed-call")
+
+    state.reset()
+
+    assert state.times_switched_on("failed-call") == 1
+
+
+# -- deletions kept only by a system that serves them (design decision 1 of simulator-fixes) --
+
+
+def test_a_system_that_serves_no_deletions_keeps_none(shop: SimulatedSystem, clock: Clock):
+    state = SystemState(replace(shop, serves_deletions=False), clock=clock)
+    clock.advance(10)
+
+    state.delete("products", "P-2")
+
+    assert state.deletions("products", START) == []
+
+
+def test_a_system_that_serves_deletions_keeps_the_newest_of_each_kind(
+    state: SystemState, clock: Clock, monkeypatch: pytest.MonkeyPatch
+):
+    state.add("products", GRILL)
+    monkeypatch.setattr(state_module, "MAX_ENTRIES", 2)
+    for code in ("P-1", "P-2", "P-3"):
+        clock.advance(10)
+        state.delete("products", code)
+
+    assert [deletion.key for deletion in state.deletions("products", START)] == ["P-2", "P-3"]
+
+
+@pytest.mark.parametrize("system", ["erp-1", "pos-1"])
+def test_erp_1_and_pos_1_serve_no_deletions(system: str):
+    assert installed_systems()[system].serves_deletions is False
+
+
+def test_a_step_of_several_changes_holds_the_lock_before_the_file(state: SystemState):
+    """changes() takes the state's lock itself, so a plug-in can't take the file's first (design 5)."""
+    taken: list[bool] = []
+    with state.changes():
+        other = threading.Thread(target=lambda: taken.append(state.lock.acquire(blocking=False)))
+        other.start()
+        other.join()
+
+    assert taken == [False]

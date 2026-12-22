@@ -91,7 +91,13 @@ def _lines(text):
     return lines
 
 
-register_type(Product=_product, Amount=_amount, Lines=_lines)
+@parse.with_pattern(r"FG\S+")
+def _any_product(text):
+    """A product number with any characters in it after "FG" ("FG#100"), as a test may add one."""
+    return text
+
+
+register_type(Product=_product, AnyProduct=_any_product, Amount=_amount, Lines=_lines)
 DEFAULT_ORDERED_AS = "INV-000001"  # what a sales order is ordered as when the scenario names nothing
 
 
@@ -125,6 +131,19 @@ def step_running_with_erp_pushing(context):
     _start(context, hub=True)
 
 
+@given('ERP 1 is set to push price changes to "{address}"')
+def step_erp_set_to_push_to(context, address):
+    context.erp_hub_address = address
+    context.erp_api.set_up(address)
+
+
+@then("it says the setting for the hub's address is not a usable address, without showing the address")
+def step_says_hub_address_unusable(context):
+    said = context.simulator_exit.stderr
+    problems = context.erp_api.hub_address_refusal_problems(said, context.erp_hub_address)
+    assert not problems, "the refusal is not as expected (%s); it said:\n%s" % ("; ".join(problems), said)
+
+
 # -- a test, through the control API ----------------------------------------------
 
 
@@ -139,6 +158,18 @@ def step_test_has_changed_after_noted_time(context, name, old, new):
         time.sleep(0.05)
     context.erp_program.changed_since = noted
     context.erp_api.change_price(record, new)
+
+
+@given('a test has added the product {product:AnyProduct} "{name}" to ERP 1')
+def step_test_has_added_product(context, product, name):
+    _start(context)
+    context.erp_api.add_product(product, name)
+
+
+@given("a test has deleted every product of ERP 1")
+def step_test_has_deleted_every_product(context):
+    _start(context)
+    context.erp_api.delete_every_product()
 
 
 @when("a test changes the {name}'s price from {old:Amount} to {new:Amount} rupees")
@@ -164,6 +195,14 @@ def step_test_makes_rounds(context, rounds, adds):
     context.erp_api.make_rounds_adding(rounds, adds)
 
 
+@when(
+    "a test makes a round of automatic changes that adds {adds:d} entry of each kind, changes {changes:d} "
+    "and deletes {deletes:d} of each kind"
+)
+def step_test_makes_round(context, adds, changes, deletes):
+    context.erp_api.make_round(adds, changes, deletes)
+
+
 # -- a program, signing in and reading ------------------------------------------------
 
 
@@ -176,6 +215,13 @@ def step_program_reads_without_signing_in(context):
 def step_program_reads_products(context):
     context.erp_program.sign_in()
     context.erp_program.read_products()
+
+
+@when("a program signs in, reads the products through the read iFlow and follows {product:AnyProduct}'s link")
+def step_program_follows_link(context, product):
+    context.erp_program.sign_in()
+    context.erp_program.read_products()
+    context.erp_program.follow_link_of(product)
 
 
 @when("a program signs in and reads the prices through the read iFlow")
@@ -277,6 +323,15 @@ def step_gets_products(context, count, product, name):
     assert found, "expected %s %r among the products, the program got %r" % (product, name, answer)
 
 
+@then('it gets {product:AnyProduct} "{name}"')
+def step_gets_product(context, product, name):
+    answer = context.erp_program.last
+    entity = answer.entity() if answer.status == OK else None
+    assert entity is not None and entity.get(PRODUCT) == product and entity.get(DESCRIPTION) == name, (
+        "expected %s %r, the program got %r" % (product, name, answer)
+    )
+
+
 @then("it gets {product:Product}'s price of {amount:Amount} rupees, valid from {day:d} {month} {year:d} with no end")
 def step_gets_price_valid_from(context, product, amount, day, month, year):
     answer = context.erp_program.last
@@ -311,6 +366,22 @@ def step_new_prices_start_within(context, count, days):
         earliest,
         latest,
         outside,
+    )
+
+
+@then("a program reading the prices gets {fewer:d} prices fewer than before, none of them new")
+def step_fewer_prices_none_new(context, fewer):
+    answer = _program_signed_in(context).read_prices()
+    assert answer.status == OK, "the prices could not be read: %r" % answer
+    records = [price.get(RECORD) for price in answer.results()]
+    before = context.erp_api.noted_prices
+    new = [record for record in records if record not in before]
+    assert not new, "expected no new price, the program got %r among %r" % (new, records)
+    assert len(records) == len(before) - fewer, "expected %d prices (%d before), the program got %d: %r" % (
+        len(before) - fewer,
+        len(before),
+        len(records),
+        records,
     )
 
 

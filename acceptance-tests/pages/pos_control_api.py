@@ -5,7 +5,8 @@ design decision 6, and openspec/changes/pos-simulator's design); the steps
 only say what a test does, in the spec's words.
 
 Routes, under /api/systems/pos-1: `GET` (its whole state, the invoices under
-`serves.invoices`), `PUT scenarios/<scenario>`, `PUT entries/invoices/<invoice_id>`,
+`serves.invoices`), `PUT scenarios/<scenario>`, `PUT scenarios` (every one at once; with only
+`{"share"}`, each keeps being on or off as it was), `PUT entries/invoices/<invoice_id>`,
 `GET received/<kind>` for the kinds `items` and `prices`, `PUT mode` and `POST automatic/rounds`
 (a round of automatic changes made now).
 """
@@ -14,6 +15,7 @@ from pages.pos_program import as_decimal
 
 SYSTEM_PATH = "/api/systems/pos-1"
 SCENARIO_PATH = SYSTEM_PATH + "/scenarios/%s"
+EVERY_SCENARIO_PATH = SYSTEM_PATH + "/scenarios"
 INVOICE_PATH = SYSTEM_PATH + "/entries/invoices/%s"
 RECEIVED_PATH = SYSTEM_PATH + "/received/%s"
 MODE_PATH = SYSTEM_PATH + "/mode"
@@ -33,7 +35,7 @@ SCENARIOS = {
     "access tokens expired": "access-tokens-expired",
 }
 # The share of the calls a scenario applies to, by the spec's words, in per cent.
-SHARES = {"every call": 100}
+SHARES = {"every call": 100, "a quarter of the calls": 25}
 
 
 class PosControlApi:
@@ -68,6 +70,14 @@ class PosControlApi:
         if scenario_words not in SCENARIOS:
             raise ValueError("no failure scenario %r: one of %s" % (scenario_words, ", ".join(SCENARIOS)))
         self._send("PUT", SCENARIO_PATH % SCENARIOS[scenario_words], {"on": False, "share": SHARES["every call"]})
+
+    def give_every_scenario_share(self, share_words):
+        """Gives every failure scenario of POS 1 the share of calls the words name, in one step,
+        each left on or off as it was (as the control page's Save of every scenario does).
+        """
+        if share_words not in SHARES:
+            raise ValueError("no share %r: one of %s" % (share_words, ", ".join(SHARES)))
+        self._send("PUT", EVERY_SCENARIO_PATH, {"share": SHARES[share_words]})
 
     def expire_access_tokens_now(self):
         """Makes every access token given so far expire (the POS's own scenario, switched on)."""

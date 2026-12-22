@@ -3,7 +3,7 @@
 A price added or changed is pushed once, in the background, as JSON with `X-Fcon-Source:
 erp-1`, to the address FCON_SIMULATOR_ERP_1_WEBHOOK_URL gives; each push is an event with
 the hub's answer. Nothing is pushed for a product or a deleted price. With no address, the event
-says it was not sent. An address that is not http or https refuses the start.
+says it was not sent. An address that is not a usable http or https address refuses the start.
 """
 
 import json
@@ -20,12 +20,16 @@ from shop_system import START, Clock
 from fcon_simulator import background
 from fcon_simulator.command import run
 from fcon_simulator.erp import erp_system, system
-from fcon_simulator.erp.webhook import post_json
+from fcon_simulator.erp.webhook import hub_address, post_json
 from fcon_simulator.kit import Event, SettingsError, SystemState
 
 HUB = "http://127.0.0.1:9/webhooks/erp-1"  # never called: the tests' sender stands in for it
 SETTING = "FCON_SIMULATOR_ERP_1_WEBHOOK_URL"
 WAIT_S = 5.0
+REFUSAL = (
+    f"error: {SETTING} is not a usable http or https address: it needs a host, a port from 1 to 65535 if it names"
+    " one, and no user name, password, space, control character or non-ASCII path."
+)
 
 
 class FakeHub:
@@ -134,14 +138,43 @@ def test_a_push_past_the_waiting_limit_is_an_event_not_sent(pushing: SystemState
     assert pushing.events()[0].answer == "not sent: too many waiting"
 
 
-@pytest.mark.parametrize("address", ["file:///etc/passwd", "ftp://hub.example/x", "http://", "hub.example/webhooks"])
-def test_an_address_that_is_not_http_or_https_refuses_the_start(address: str):
+@pytest.mark.parametrize(
+    "address",
+    [
+        "file:///etc/passwd",
+        "ftp://hub.example/x",
+        "http://",
+        "hub.example/webhooks",
+        "http://hub:invalid/events",
+        "http://hub:70000/events",
+        "http://[hub/events",
+        "http://hub:8080/x?token=se cret",
+        "http://hub:8080/x\nHost: elsewhere",
+        "http://hub:0/events",
+        "http://user:pw@hub/events",
+        "http://hub:8080/p\u00e4?token=x",
+    ],
+    ids=[
+        "file",
+        "ftp",
+        "no-host",
+        "no-scheme",
+        "port-not-a-number",
+        "port-out-of-range",
+        "unclosed-bracket",
+        "space-inside",
+        "newline-inside",
+        "port-zero",
+        "user-and-password",
+        "non-ascii-path",
+    ],
+)
+def test_an_address_that_is_not_a_usable_http_or_https_address_refuses_the_start(address: str):
     with pytest.raises(SettingsError) as refused:
         erp_system({SETTING: address})
 
     assert refused.value.text() == (
-        f"error: {SETTING} is not an http or https address.\n"
-        "  Set it to the hub's webhook address, such as http://127.0.0.1:8080/webhooks/erp-1, or unset it."
+        f"{REFUSAL}\n  Set it to the hub's webhook address, such as http://127.0.0.1:8080/webhooks/erp-1, or unset it."
     )
 
 
@@ -152,7 +185,7 @@ def test_the_command_refuses_to_start_with_such_an_address(
 
     code = run({"FCON_SIMULATOR_SYSTEMS": "erp-1"}, lambda app, settings: None)
 
-    assert (code, capsys.readouterr().err.splitlines()[0]) == (2, f"error: {SETTING} is not an http or https address.")
+    assert (code, capsys.readouterr().err.splitlines()[0]) == (2, REFUSAL)
 
 
 def test_the_entry_point_reads_the_address_from_the_environment(monkeypatch: pytest.MonkeyPatch):
@@ -233,3 +266,31 @@ def test_the_sender_says_when_the_hub_cannot_be_reached():
         port = closed.getsockname()[1]
 
     assert post_json(f"http://127.0.0.1:{port}/webhooks/erp-1", b"{}", {}).startswith("failed: ")
+
+
+def test_the_sender_says_an_address_it_cannot_use_without_showing_it():
+    assert post_json("http://127.0.0.1:9/x?token=se cret", b"{}", {}) == "failed: the address cannot be used"
+
+
+def test_the_sender_says_when_the_hub_answer_cannot_be_read():
+    with socket.socket() as listening:  # a receiver that answers a line that is not HTTP
+        listening.bind(("127.0.0.1", 0))
+        listening.listen()
+
+        def answer_nonsense() -> None:
+            connection, _ = listening.accept()
+            with connection:
+                connection.recv(65536)
+                connection.sendall(b"not http\r\n\r\n")
+
+        threading.Thread(target=answer_nonsense, daemon=True).start()
+        address = f"http://127.0.0.1:{listening.getsockname()[1]}/webhooks/erp-1"
+
+        assert post_json(address, b"{}", {}) == "failed: the hub's answer cannot be read"
+
+
+def test_a_non_ascii_host_is_a_usable_address():
+    assert (
+        hub_address({SETTING: "http://h\u00fcb.example:8080/webhooks/erp-1"})
+        == "http://h\u00fcb.example:8080/webhooks/erp-1"
+    )

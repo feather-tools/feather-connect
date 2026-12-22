@@ -8,6 +8,7 @@ no access token", "A refused refresh token leaves the access tokens working".
 
 from pos_calls import Program
 
+from fcon_simulator.control import Control
 from fcon_simulator.kit import Setting, SystemState
 
 NOT_AUTHORIZED = {"code": 57, "message": "You are not authorized to perform this operation."}
@@ -64,6 +65,65 @@ def test_switching_it_on_again_expires_the_access_tokens_given_since(signed_in: 
     signed_in.sign_in()
     pos.set_scenario("access-tokens-expired", Setting(on=False))
     expire_now(pos)
+
+    assert signed_in.invoices().status_code == 401
+
+
+def test_switching_it_on_once_more_expires_the_access_tokens_given_since(signed_in: Program, pos: SystemState):
+    expire_now(pos)
+    signed_in.sign_in()
+    expire_now(pos)
+
+    assert signed_in.invoices().status_code == 401
+
+
+def test_giving_every_scenario_one_share_leaves_a_new_access_token_working(signed_in: Program, pos: SystemState):
+    expire_now(pos)
+    signed_in.sign_in()
+
+    Control({"pos-1": pos}).set_every_scenario("pos-1", {"share": 25})
+
+    assert signed_in.invoices().status_code == 200
+
+
+def test_saving_the_scenarios_again_leaves_a_new_access_token_working(signed_in: Program, pos: SystemState):
+    expire_now(pos)
+    signed_in.sign_in()
+
+    Control({"pos-1": pos}).set_scenarios(
+        "pos-1", {"access-tokens-expired": {"on": True}, "failed-call": {"on": False}}
+    )
+
+    assert signed_in.invoices().status_code == 200
+
+
+def test_switching_it_on_from_off_among_the_scenarios_saved_expires_the_access_tokens(
+    signed_in: Program, pos: SystemState
+):
+    Control({"pos-1": pos}).set_scenarios("pos-1", {"access-tokens-expired": {"on": True}})
+
+    assert signed_in.invoices().status_code == 401
+
+
+def test_switching_it_on_alone_through_the_control_once_more_expires_the_access_tokens_given_since(
+    signed_in: Program, pos: SystemState
+):
+    control = Control({"pos-1": pos})
+    control.set_scenario("pos-1", "access-tokens-expired", {"on": True})
+    signed_in.sign_in()
+
+    control.set_scenario("pos-1", "access-tokens-expired", {"on": True})
+
+    assert signed_in.invoices().status_code == 401
+
+
+def test_switching_the_flaky_calls_back_on_with_it_set_expires_the_access_tokens(signed_in: Program, pos: SystemState):
+    pos.set_flaky(False)
+    expire_now(pos)
+    signed_in.sign_in()
+    signed_in.invoices()
+
+    pos.set_flaky(True)
 
     assert signed_in.invoices().status_code == 401
 

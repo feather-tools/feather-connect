@@ -25,12 +25,12 @@ from fcon_simulator.erp.odata import (
     ODataError,
     entity,
     entity_query,
-    held_at,
     items_by_document,
     items_of,
     key_in_path,
     list_query,
     served_as_held,
+    served_at,
 )
 from fcon_simulator.erp.postings import post
 from fcon_simulator.erp.sign_in import (
@@ -146,7 +146,10 @@ def fetch_or_read(state: SystemState, signed_in: SignIn, target: Target, request
 
 
 def read(state: SystemState, target: Target, request: Request, base: str) -> JSONResponse:
-    """The ERP's answer to a read: the list, or one entity with its version in the `ETag` header."""
+    """The ERP's answer to a read: the list, or one entity with its version in the `ETag` header.
+
+    Either way the data faults apply, as a list serves them (one entity is never served twice).
+    """
     options = dict(request.query_params)
     entity_set = target.entity_set
     if target.key_literal is None:
@@ -154,7 +157,7 @@ def read(state: SystemState, target: Target, request: Request, base: str) -> JSO
     key = key_in_path(entity_set, target.key_literal)
     query = entity_query(options, entity_set)
     with state.lock:
-        one = held_at(state, entity_set, key)
+        one = served_at(state, entity_set, key)
         items = _items(state, entity_set, query.expand)
         body = entity(
             entity_set, one, base, query.select, None if items is None else items_of(entity_set, one.entry, items)
