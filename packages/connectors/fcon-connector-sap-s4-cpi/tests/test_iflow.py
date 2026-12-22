@@ -170,3 +170,38 @@ def test_the_iflow_gives_up_on_sap_before_the_hub_gives_up_on_the_iflow(archive:
     waits_ms = [int(each) for each in re.findall(r"<key>httpRequestTimeout</key>\s*<value>(\d+)</value>", flow)]
 
     assert len(waits_ms) == 2 and max(waits_ms) < TIMEOUT_S * 1000  # its 504 reaches the hub, marked as CPI's
+
+
+# The properties CPI's own exports of an iFlow give these adapters: one CPI does not know, it ignores.
+SENDER = {
+    "ComponentType", "Description", "ComponentNS", "Name", "TransportProtocolVersion", "ComponentSWCVName",
+    "urlPath", "userRole", "senderAuthType", "xsrfProtection", "maximumBodySize", "MessageProtocol", "ComponentSWCVId",
+    "direction", "componentVersion", "system", "TransportProtocol", "cmdVariantUri", "MessageProtocolVersion",
+}  # fmt: skip
+RECEIVER = {
+    "ComponentType", "Description", "ComponentNS", "Name", "TransportProtocolVersion", "ComponentSWCVName",
+    "httpAddressWithoutQuery", "httpAddressQuery", "httpMethod", "httpShouldSendBody", "proxyType", "locationID",
+    "authenticationMethod", "credentialName", "httpRequestTimeout", "throwExceptionOnFailure", "enableMPLAttachments",
+    "allowedRequestHeaders", "allowedResponseHeaders", "MessageProtocol", "ComponentSWCVId", "direction",
+    "componentVersion", "system", "TransportProtocol", "cmdVariantUri", "MessageProtocolVersion",
+}  # fmt: skip
+
+
+@pytest.mark.parametrize(("direction", "known"), [("Sender", SENDER), ("Receiver", RECEIVER)])
+def test_each_adapter_has_the_properties_cpi_knows(archive: zipfile.ZipFile, direction: str, known: set[str]):
+    flow = ET.fromstring(archive.read(IFLOW))  # noqa: S314  # the package's own file
+    adapters = [_properties(each) for each in flow.iter(f"{BPMN}messageFlow")]
+
+    found = [set(each) for each in adapters if each["direction"] == direction]
+    assert found == [known, known]
+
+
+def test_the_receivers_pass_only_the_headers_named_and_find_the_cloud_connector(archive: zipfile.ZipFile):
+    flow = ET.fromstring(archive.read(IFLOW))  # noqa: S314  # the package's own file
+    adapters = [_properties(each) for each in flow.iter(f"{BPMN}messageFlow")]
+
+    for receiver in (each for each in adapters if each["direction"] == "Receiver"):
+        assert receiver["locationID"] == "{{CLOUD_CONNECTOR_LOCATION_ID}}"
+        assert receiver["allowedRequestHeaders"] == "Accept|Content-Type|If-Match|X-Correlation-Id"
+        assert receiver["allowedResponseHeaders"] == "Content-Type|ETag|sap-message"
+        assert receiver["enableMPLAttachments"] == "false"  # SAP's answers stay out of CPI's message log

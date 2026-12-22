@@ -31,9 +31,9 @@ Records keep SAP's field names, so SAP's documentation says what each field is:
   (its name in the connection's language, else empty),
   `Barcodes` (a list of `AlternativeUnit`, `ProductStandardID` and `IsMainGlobalTradeItemNumber`;
   SAP may mark a main one for each unit, so a route chooses, such as the main one whose
-  `AlternativeUnit` is the product's `BaseUnit`), `SalesAreas` (a list of `SalesOrganization`, `DistributionChannel`, `ProductSalesStatus` and
-  `IsMarkedForDeletion`) and `SalesTaxes` (a list of `Country`, `TaxCategory` and
-  `TaxClassification`).
+  `AlternativeUnit` is the product's `BaseUnit`), `SalesAreas` (a list of `SalesOrganization`,
+  `DistributionChannel`, `ProductSalesStatus` and `IsMarkedForDeletion`) and `SalesTaxes` (a
+  list of `Country`, `TaxCategory` and `TaxClassification`).
 - **A price**: `PriceKey`, `Material`, `SalesOrganization`, `DistributionChannel`,
   `ConditionType`, `ConditionValidityStartDate` and `ConditionValidityEndDate` (days),
   `ConditionRateValue` (a decimal), `ConditionCurrency`, `ConditionQuantity` (a decimal, or
@@ -179,10 +179,16 @@ import its archive again, and the connection's test says so until you do.
 - One condition type per connection; set a second connection for another.
 - Scale prices are not read as scales: a price's amount is its condition record's rate, the one
   that applies where no scale level does.
-- A key field counts as filled when it is a text neither empty nor three zeros or more (SAP's empty number);
+- A key field counts as filled when it is a text neither empty nor three zeros or more (SAP's empty number), or a
+  zero in a field SAP keeps as a number, such as `SalesDocumentItem`;
   this rule is still to be confirmed against real data.
 - Plants, storage locations and valuation are not read (R13.19).
 - Products are read as one slice; splitting them by a hash of their number waits for #164.
+- A pushed key is fetched with a call of its own: when SAP takes longer than 0.3 s a call, lower
+  the dataset's `fetch-batch-size` (100) or raise its `fetch-time-limit` (30 s).
+- A first read, or one after a changed condition type, language or sales area, starts over when it
+  passes the worker's `FCON_WORKER_READ_TIME_LIMIT` (an hour): at 2 s a page of 200, raise it for
+  more than 300,000 records.
 - SAP pushes no deletes: a full comparison on a schedule finds what SAP no longer holds.
 - The iFlow is checked by its tests here and imported once into a CPI sandbox; this package does
   not ship the iFlow's deployment.

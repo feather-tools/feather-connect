@@ -46,6 +46,15 @@ KEY_PARTS = ("Material", "SalesOrganization", "DistributionChannel", "ConditionT
 START = "ConditionValidityStartDate"
 TIME_ZONE_DAY = timedelta(days=1)  # SAP counts days in its own time zone, at most a day off UTC's
 _SALES_AREA = re.compile(r"([^/]+)/([^/]+)")
+_NUMBERS = frozenset(  # the fields SAP keeps as numbers, with every document's item: `0` when empty
+    {
+        "ConfigurationNumber",
+        "CrsCtlgMappgPriceVersionNumber",
+        "Personnel",
+        "SubscriptionContractDuration",
+        "WBSElementInternalID",
+    }
+)
 _EMPTY_NUMBER = re.compile(r"0{3,}")
 _ENCODED = re.compile(r"%25|%7C")  # a key's encoded percent and bar
 # What a validity holds that is not what makes a price special: its key's own parts, what describes
@@ -188,20 +197,23 @@ class PriceSource(SapSource):
 def special_for(validity: Row) -> dict[str, str]:
     """What a price is special for: the validity's other filled key fields, by SAP's names, sorted; {} for a general one.
 
-    Filled is a text neither empty nor SAP's empty number, three zeros or more: `0` and `00` are
-    codes, such as the tax classification of an exempt customer, or a division. SAP's names start with a capital: its navigations (`to_...`) and anything else do not. A blocked price
+    Filled is a text neither empty nor SAP's empty number, three zeros or more, or `0` in a
+    field SAP keeps as a number: elsewhere `0` and `00` are codes, such as the tax classification of an exempt customer, or a division. SAP's names start with a capital: its navigations (`to_...`) and anything else do not. A blocked price
     (`ConditionReleaseStatus`) counts: it is not the general one (design decision 3d).
     """
     return {
         name: value.strip()
         for name, value in sorted(validity.items())
-        if name[:1].isupper() and name not in NOT_SPECIAL and not name.startswith("BPFor") and _filled(value)
+        if name[:1].isupper() and name not in NOT_SPECIAL and not name.startswith("BPFor") and _filled(value, name)
     }
 
 
-def _filled(value: object) -> TypeGuard[str]:
-    """Whether a validity's field is filled: a text neither empty nor SAP's empty number (`000000`)."""
-    return isinstance(value, str) and value.strip() != "" and not _EMPTY_NUMBER.fullmatch(value.strip())
+def _filled(value: object, name: str) -> TypeGuard[str]:
+    """Whether a validity's field is filled: a text neither empty nor SAP's empty number (`000000`; `0` in a number's field)."""
+    if not isinstance(value, str) or not value.strip():
+        return False
+    is_number = name in _NUMBERS or name.endswith("Item")
+    return not (_EMPTY_NUMBER.fullmatch(value.strip()) or (is_number and not value.strip().strip("0")))
 
 
 def price_key(parts: list[object], special: dict[str, str]) -> str:

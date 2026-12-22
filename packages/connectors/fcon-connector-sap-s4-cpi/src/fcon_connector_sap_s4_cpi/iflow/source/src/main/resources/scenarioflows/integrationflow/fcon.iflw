@@ -100,6 +100,14 @@
         <bpmn2:messageFlow id="MessageFlow_SenderRead" name="HTTPS" sourceRef="Participant_Hub" targetRef="StartEvent_Read">
             <bpmn2:extensionElements>
                 <ifl:property>
+                    <key>componentVersion</key>
+                    <value>1.5</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>system</key>
+                    <value>Feather Connect</value>
+                </ifl:property>
+                <ifl:property>
                     <key>ComponentType</key>
                     <value>HTTPS</value>
                 </ifl:property>
@@ -140,7 +148,7 @@
                     <value>0</value>
                 </ifl:property>
                 <ifl:property>
-                    <key>maximumAttachmentSize</key>
+                    <key>maximumBodySize</key>
                     <value>40</value>
                 </ifl:property>
                 <ifl:property>
@@ -171,6 +179,14 @@
         </bpmn2:messageFlow>
         <bpmn2:messageFlow id="MessageFlow_SenderWrite" name="HTTPS" sourceRef="Participant_Hub" targetRef="StartEvent_Write">
             <bpmn2:extensionElements>
+                <ifl:property>
+                    <key>componentVersion</key>
+                    <value>1.5</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>system</key>
+                    <value>Feather Connect</value>
+                </ifl:property>
                 <ifl:property>
                     <key>ComponentType</key>
                     <value>HTTPS</value>
@@ -212,7 +228,7 @@
                     <value>0</value>
                 </ifl:property>
                 <ifl:property>
-                    <key>maximumAttachmentSize</key>
+                    <key>maximumBodySize</key>
                     <value>40</value>
                 </ifl:property>
                 <ifl:property>
@@ -243,6 +259,22 @@
         </bpmn2:messageFlow>
         <bpmn2:messageFlow id="MessageFlow_ReceiverRead" name="HTTP" sourceRef="ServiceTask_CallRead" targetRef="Participant_S4">
             <bpmn2:extensionElements>
+                <ifl:property>
+                    <key>componentVersion</key>
+                    <value>1.14</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>system</key>
+                    <value>SAP S/4HANA</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>httpShouldSendBody</key>
+                    <value>false</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>enableMPLAttachments</key>
+                    <value>false</value>
+                </ifl:property>
                 <ifl:property>
                     <key>ComponentType</key>
                     <value>HTTP</value>
@@ -284,7 +316,7 @@
                     <value>sapcc</value>
                 </ifl:property>
                 <ifl:property>
-                    <key>location_id</key>
+                    <key>locationID</key>
                     <value>{{CLOUD_CONNECTOR_LOCATION_ID}}</value>
                 </ifl:property>
                 <ifl:property>
@@ -304,11 +336,11 @@
                     <value>false</value>
                 </ifl:property>
                 <ifl:property>
-                    <key>requestHeaders</key>
+                    <key>allowedRequestHeaders</key>
                     <value>Accept|Content-Type|If-Match|X-Correlation-Id</value>
                 </ifl:property>
                 <ifl:property>
-                    <key>responseHeaders</key>
+                    <key>allowedResponseHeaders</key>
                     <value>Content-Type|ETag|sap-message</value>
                 </ifl:property>
                 <ifl:property>
@@ -339,6 +371,22 @@
         </bpmn2:messageFlow>
         <bpmn2:messageFlow id="MessageFlow_ReceiverWrite" name="HTTP" sourceRef="ServiceTask_CallWrite" targetRef="Participant_S4">
             <bpmn2:extensionElements>
+                <ifl:property>
+                    <key>componentVersion</key>
+                    <value>1.14</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>system</key>
+                    <value>SAP S/4HANA</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>httpShouldSendBody</key>
+                    <value>false</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>enableMPLAttachments</key>
+                    <value>false</value>
+                </ifl:property>
                 <ifl:property>
                     <key>ComponentType</key>
                     <value>HTTP</value>
@@ -380,7 +428,7 @@
                     <value>sapcc</value>
                 </ifl:property>
                 <ifl:property>
-                    <key>location_id</key>
+                    <key>locationID</key>
                     <value>{{CLOUD_CONNECTOR_LOCATION_ID}}</value>
                 </ifl:property>
                 <ifl:property>
@@ -400,11 +448,11 @@
                     <value>false</value>
                 </ifl:property>
                 <ifl:property>
-                    <key>requestHeaders</key>
+                    <key>allowedRequestHeaders</key>
                     <value>Accept|Content-Type|If-Match|X-Correlation-Id</value>
                 </ifl:property>
                 <ifl:property>
-                    <key>responseHeaders</key>
+                    <key>allowedResponseHeaders</key>
                     <value>Content-Type|ETag|sap-message</value>
                 </ifl:property>
                 <ifl:property>
@@ -632,7 +680,7 @@
                 </ifl:property>
                 <ifl:property>
                     <key>cmdVariantUri</key>
-                    <value>ctype::FlowElementVariant/cname::GatewayRoute/version::1.0.0</value>
+                    <value>ctype::FlowstepVariant/cname::GatewayRoute/version::1.0.0</value>
                 </ifl:property>
             </bpmn2:extensionElements>
             <bpmn2:conditionExpression id="FormalExpression_ReadPass" xsi:type="bpmn2:tFormalExpression"><![CDATA[${property.fcon.route} = 'pass']]></bpmn2:conditionExpression>
@@ -649,7 +697,7 @@
                 </ifl:property>
                 <ifl:property>
                     <key>cmdVariantUri</key>
-                    <value>ctype::FlowElementVariant/cname::GatewayRoute/version::1.0.0</value>
+                    <value>ctype::FlowstepVariant/cname::GatewayRoute/version::1.0.0</value>
                 </ifl:property>
             </bpmn2:extensionElements>
         </bpmn2:sequenceFlow>
@@ -930,7 +978,7 @@
                 </ifl:property>
                 <ifl:property>
                     <key>cmdVariantUri</key>
-                    <value>ctype::FlowElementVariant/cname::GatewayRoute/version::1.0.0</value>
+                    <value>ctype::FlowstepVariant/cname::GatewayRoute/version::1.0.0</value>
                 </ifl:property>
             </bpmn2:extensionElements>
             <bpmn2:conditionExpression id="FormalExpression_WritePass" xsi:type="bpmn2:tFormalExpression"><![CDATA[${property.fcon.route} = 'pass']]></bpmn2:conditionExpression>
@@ -947,7 +995,7 @@
                 </ifl:property>
                 <ifl:property>
                     <key>cmdVariantUri</key>
-                    <value>ctype::FlowElementVariant/cname::GatewayRoute/version::1.0.0</value>
+                    <value>ctype::FlowstepVariant/cname::GatewayRoute/version::1.0.0</value>
                 </ifl:property>
             </bpmn2:extensionElements>
         </bpmn2:sequenceFlow>

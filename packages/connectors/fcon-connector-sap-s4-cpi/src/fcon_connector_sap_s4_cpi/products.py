@@ -58,23 +58,27 @@ class ProductSource(SapSource):
             CHANGE_TIME: time_or_none(row.get(CHANGE_TIME), CHANGE_TIME),
             "ProductDescription": _name(row, side_settings(ctx).language),
             "Barcodes": _barcodes(row),
-            "SalesAreas": [
-                {
-                    "SalesOrganization": area.get("ProductSalesOrg"),
-                    "DistributionChannel": area.get("ProductDistributionChnl"),
-                    "ProductSalesStatus": area.get("ProductSalesStatus"),
-                    "IsMarkedForDeletion": area.get("IsMarkedForDeletion"),
-                }
-                for area in related(row, "to_SalesDelivery")
-            ],
-            "SalesTaxes": [
-                {
-                    "Country": tax.get("Country"),
-                    "TaxCategory": tax.get("TaxCategory"),
-                    "TaxClassification": tax.get("TaxClassification"),
-                }
-                for tax in related(row, "to_ProductSalesTax")
-            ],
+            "SalesAreas": _in_order(
+                [
+                    {
+                        "SalesOrganization": area.get("ProductSalesOrg"),
+                        "DistributionChannel": area.get("ProductDistributionChnl"),
+                        "ProductSalesStatus": area.get("ProductSalesStatus"),
+                        "IsMarkedForDeletion": area.get("IsMarkedForDeletion"),
+                    }
+                    for area in related(row, "to_SalesDelivery")
+                ]
+            ),
+            "SalesTaxes": _in_order(
+                [
+                    {
+                        "Country": tax.get("Country"),
+                        "TaxCategory": tax.get("TaxCategory"),
+                        "TaxClassification": tax.get("TaxClassification"),
+                    }
+                    for tax in related(row, "to_ProductSalesTax")
+                ]
+            ),
         }
 
     def fetch(self, ctx: Context, keys: Sequence[str]) -> Iterator[Block]:
@@ -101,12 +105,19 @@ def _name(row: Row, language: str) -> object:
 
 def _barcodes(row: Row) -> list[dict[str, object]]:
     """Every barcode (EAN) of the product, each with its unit: SAP may mark one as main for each unit (the owner, 22-Dec-2026)."""
-    return [
-        {
-            "AlternativeUnit": unit.get("AlternativeUnit"),
-            "ProductStandardID": barcode.get("ProductStandardID"),
-            "IsMainGlobalTradeItemNumber": barcode.get("IsMainGlobalTradeItemNumber"),
-        }
-        for unit in related(row, "to_ProductUnitsOfMeasure")
-        for barcode in related(unit, "to_InternationalArticleNumber")
-    ]
+    return _in_order(
+        [
+            {
+                "AlternativeUnit": unit.get("AlternativeUnit"),
+                "ProductStandardID": barcode.get("ProductStandardID"),
+                "IsMainGlobalTradeItemNumber": barcode.get("IsMainGlobalTradeItemNumber"),
+            }
+            for unit in related(row, "to_ProductUnitsOfMeasure")
+            for barcode in related(unit, "to_InternationalArticleNumber")
+        ]
+    )
+
+
+def _in_order(records: list[dict[str, object]]) -> list[dict[str, object]]:
+    """The records sorted by their values: SAP promises no order, and another one is no change of the product."""
+    return sorted(records, key=lambda record: [str(value) for value in record.values()])

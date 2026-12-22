@@ -410,6 +410,16 @@ def test_a_tax_classification_of_zero_makes_a_price_special(context: MakeContext
     assert [record["PriceKey"] for record in _records(ctx)] == [KEY, f"{KEY}|{name}=0"]
 
 
+def test_the_zeros_sap_gives_for_numbers_left_empty_make_no_price_special(context: MakeContext):
+    # As SAP's published example answers them: https://help.sap.com, "Read Pricing Condition Records".
+    empty = {"SalesDocumentItem": "0", "ConfigurationNumber": "0", "ServiceDocumentItem": "0"}
+    ctx = context(lambda _: odata([record_1002(validity_2030(**empty, Customer="10100001"))]), name="prices")
+
+    [record] = _records(ctx)
+
+    assert record["PriceKey"] == f"{KEY}|Customer=10100001"
+
+
 def test_a_field_not_spelled_as_saps_makes_no_price_special(context: MakeContext):
     ctx = context(lambda _: odata([record_1002(validity_2030(added_field="new"))]), name="prices")
 

@@ -185,6 +185,19 @@ web client; it takes SAP itself to send it, and it reaches only what the client'
   reaches: the hub now hands it a real position, and the day before would have been left out.
 - The README has the customer create the roles `fcon.read` and `fcon.write` first.
 
+### 3h. Corrections from the adversarial review, round 4
+
+- SAP answers an empty number as `0` (`SalesDocumentItem`, `ConfigurationNumber`): in the fields
+  it keeps as numbers any zeros are empty, elsewhere three or more (3d).
+- The iFlow's adapters carry the property names of CPI's own exports (`locationID`,
+  `allowedRequestHeaders`, `allowedResponseHeaders`, `maximumBodySize`), compared with two
+  published exports: CPI ignores a name it does not know.
+- A product's sales areas, taxes and barcodes are sorted: SAP promises no order, and another one
+  would be a change that never happened.
+- A Postgres first read takes the rows without a change time first: the hub may save a long read
+  part way, and the next one asks only from a time.
+- The README names the settings to raise for a slow SAP: the fetch batch and the read's time limit.
+
 ### 4. Every call is checked against the package's own allow-list before it is sent
 
 The allow-list file (`allow_list.toml`, in the package) names each entry point's calls as a method

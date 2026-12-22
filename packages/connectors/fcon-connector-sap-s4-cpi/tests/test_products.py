@@ -91,7 +91,7 @@ def test_a_product_is_read_with_its_name_barcode_sales_areas_and_tax(context: Ma
             "ProductGroup": "L001",
             "LastChangeDateTime": datetime(2025, 12, 20, 9, 10, tzinfo=UTC),
             "ProductDescription": "Espresso machine",
-            "Barcodes": [_barcode("EA", "8900000010028", False), _barcode("EA", "8900000010011", True)],
+            "Barcodes": [_barcode("EA", "8900000010011", True), _barcode("EA", "8900000010028", False)],
             "SalesAreas": [
                 {
                     "SalesOrganization": "1000",
@@ -149,6 +149,20 @@ def test_every_barcode_is_read_with_its_unit_though_two_units_each_have_a_main_o
         _barcode("CS", "8900000019991", True),
         _barcode("EA", "8900000010011", True),
     ]
+
+
+def test_related_records_in_another_order_give_the_same_product(context: MakeContext):
+    machine = espresso_machine()
+    turned = {
+        name: _results(*reversed(cast(dict[str, list[dict[str, object]]], given)["results"]))
+        for name, given in machine.items()
+        if name.startswith("to_")
+    }
+
+    [as_given] = _read(context(lambda _: odata([machine])))
+    [as_turned] = _read(context(lambda _: odata([machine | turned])))
+
+    assert as_turned.records == as_given.records
 
 
 def test_a_product_without_a_barcode_has_none(context: MakeContext):
