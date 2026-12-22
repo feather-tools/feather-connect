@@ -1,9 +1,9 @@
 """The webhook: each price added or changed pushed to the hub, in the background (design decision 7, A7).
 
 The hub's address is the setting FCON_SIMULATOR_ERP_1_WEBHOOK_URL, read once at start and
-never from a call, the page or the control API (Threats); it must be an http or https address,
-else the simulator refuses to start. A change listener on prices hands each push to the system's
-background thread, so a slow hub holds up nothing; each push is an event with the hub's answer.
+never from a call, the page or the control API (Threats); it must be an http or https address
+with a host and a usable port, else the simulator refuses to start. A change listener on prices
+hands each push to the system's background thread, so a slow hub holds up nothing; each push is an event with the hub's answer.
 A deleted price, or a product, pushes nothing. No signature and no retry until #58 settles them.
 A push goes to that address alone: it follows no redirect and uses no proxy setting (Threats).
 """
@@ -33,17 +33,30 @@ type Send = Callable[[str, bytes, Mapping[str, str]], str]
 
 
 def hub_address(environ: Mapping[str, str]) -> str | None:
-    """The hub's webhook address the setting gives, or None when unset; anything not http or https is refused."""
+    """The hub's webhook address the setting gives, or None when unset.
+
+    Refused (SettingsError) unless it is an http or https address with a host, and a port, if any,
+    that is a number from 0 to 65535: checked here, since `urlsplit` reads the port only when asked.
+    """
     address = environ.get(SETTING, "").strip()
     if not address:
         return None
-    parts = urlsplit(address)
-    if parts.scheme not in {"http", "https"} or not parts.hostname:
+    if not _is_usable(address):
         raise SettingsError(  # the address itself is not echoed: it may hold a secret
             f"{SETTING} is not an http or https address.",
             "Set it to the hub's webhook address, such as http://127.0.0.1:8080/webhooks/erp-1, or unset it.",
         )
     return address
+
+
+def _is_usable(address: str) -> bool:
+    """Whether `address` is an http or https address with a host and, if it names one, a port it can reach."""
+    try:
+        parts = urlsplit(address)
+        parts.port  # noqa: B018 - read only to check it: a port that is not a number, or out of range, raises
+    except ValueError:  # a host urlsplit cannot read (an unclosed "["), or such a port
+        return False
+    return parts.scheme in {"http", "https"} and bool(parts.hostname)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
