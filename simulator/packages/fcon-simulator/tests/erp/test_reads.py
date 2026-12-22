@@ -126,14 +126,20 @@ def test_the_prices_come_in_pages_with_their_count(client: TestClient, signed_in
 
     body = answer.json()["d"]
     assert [price["ConditionRecord"] for price in body["results"]] == ["0000001004", "0000001005"]
-    assert body["__count"] == "6"
+    assert body["__count"] == "8"
 
 
 def test_a_list_holds_every_entity_without_top(client: TestClient, signed_in: dict[str, str], state: SystemState):
     for number in range(2001, 3094):  # 1,093 more, numbered clear of the starting set
         state.add("prices", {**state.entry("prices", "0000001002"), "ConditionRecord": f"{number:010d}"})
 
-    assert len(results(client.get(PRICES, headers=signed_in).json())) == 1099
+    assert len(results(client.get(PRICES, headers=signed_in).json())) == 1101
+
+
+def test_a_field_kept_for_a_related_record_cannot_be_selected(client: TestClient, signed_in: dict[str, str]):
+    answer = client.get(PRODUCTS, params={"$select": "GlobalTradeItemNumber"}, headers=signed_in)
+
+    assert answer.json()["error"]["message"]["value"] == "Products have no field 'GlobalTradeItemNumber' to select."
 
 
 def test_select_keeps_only_the_fields_named(client: TestClient, signed_in: dict[str, str]):

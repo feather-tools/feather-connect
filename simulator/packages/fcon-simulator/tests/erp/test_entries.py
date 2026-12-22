@@ -24,33 +24,51 @@ def test_the_starting_set_holds_five_products(state: SystemState):
         "ProductType": "FERT",
         "BaseUnit": "PC",
         "ProductGroup": "COFFEE",
+        "GlobalTradeItemNumber": "8900000010011",
+        "SalesAreas": "1000/10, 2000/10:02",
+        "TaxClassification": "1",
         "ProductDescription": "Espresso machine",
     }
 
 
-def test_the_espresso_machine_costs_349_until_2030_and_369_from_then(state: SystemState):
+def test_every_product_has_a_valid_barcode(state: SystemState):
+    barcodes = [str(product["GlobalTradeItemNumber"]) for product in state.entries("products")]
+
+    assert all(is_valid_ean13(barcode) for barcode in barcodes)
+    assert len(set(barcodes)) == 5
+
+
+def test_the_espresso_machine_has_prices_in_two_sales_areas_and_two_condition_types(state: SystemState):
     espresso = [price for price in state.entries("prices") if price["Material"] == "FG-1001"]
 
     assert espresso == [
-        {
-            "ConditionRecord": "0000001001",
-            "Material": "FG-1001",
-            "ConditionType": "PPR0",
-            "ConditionRateValue": "349.00",
-            "ConditionCurrency": "INR",
-            "ConditionValidityStartDate": "2026-01-01",
-            "ConditionValidityEndDate": "2029-12-31",
-        },
-        {
-            "ConditionRecord": "0000001006",
-            "Material": "FG-1001",
-            "ConditionType": "PPR0",
-            "ConditionRateValue": "369.00",
-            "ConditionCurrency": "INR",
-            "ConditionValidityStartDate": "2030-01-01",
-            "ConditionValidityEndDate": "9999-12-31",
-        },
+        espresso_price("0000001001", "1000", "PPR0", "349.00", ("2026-01-01", "2029-12-31")),
+        espresso_price("0000001006", "1000", "PPR0", "369.00", ("2030-01-01", "9999-12-31")),
+        espresso_price("0000001007", "2000", "PPR0", "339.00", ("2026-01-01", "9999-12-31")),
+        espresso_price("0000001008", "1000", "ZPR1", "329.00", ("2026-01-01", "9999-12-31")),
     ]
+
+
+def espresso_price(record: str, sales_organization: str, condition_type: str, amount: str, valid: tuple[str, str]):
+    return {
+        "ConditionRecord": record,
+        "Material": "FG-1001",
+        "SalesOrganization": sales_organization,
+        "DistributionChannel": "10",
+        "ConditionType": condition_type,
+        "ConditionRateValue": amount,
+        "ConditionCurrency": "INR",
+        "ConditionValidityStartDate": valid[0],
+        "ConditionValidityEndDate": valid[1],
+    }
+
+
+def is_valid_ean13(barcode: str) -> bool:
+    """Whether `barcode` is thirteen digits whose last is the check digit of the twelve before it."""
+    if len(barcode) != 13 or not barcode.isdigit():
+        return False
+    weighted = sum(int(digit) * (3 if place % 2 else 1) for place, digit in enumerate(barcode[:12]))
+    return (10 - weighted % 10) % 10 == int(barcode[12])
 
 
 def test_every_product_has_a_price_in_rupees(state: SystemState):
@@ -69,14 +87,32 @@ def test_automatic_mode_adds_products_numbered_after_those_held(state: SystemSta
     assert {state.entry("products", key)["ProductType"] for key in ("FG-1006", "FG-1007")} == {"FERT"}
 
 
+def test_automatic_mode_sells_a_new_product_in_one_sales_area_with_a_valid_barcode(state: SystemState):
+    state.set_mode("manual", Mix(adds=1, changes=0, deletes=0))
+
+    make_round(state)
+
+    made = state.entry("products", "FG-1006")
+    assert (made["GlobalTradeItemNumber"], made["SalesAreas"], made["TaxClassification"]) == ("8900000010066", "1000/10", "1")
+
+
+def test_automatic_mode_prices_in_the_first_sales_area(state: SystemState):
+    state.set_mode("manual", Mix(adds=2, changes=0, deletes=0))
+
+    make_round(state)
+
+    made = [price for price in state.entries("prices") if str(price["ConditionRecord"]) > "0000001008"]
+    assert {(price["SalesOrganization"], price["DistributionChannel"]) for price in made} == {("1000", "10")}
+
+
 def test_automatic_mode_adds_prices_for_products_held_from_today_up_to_30_days_ahead(state: SystemState, clock: Clock):
     state.set_mode("manual", Mix(adds=2, changes=0, deletes=0))
 
     for _round in range(20):
         make_round(state)
 
-    made = [price for price in state.entries("prices") if str(price["ConditionRecord"]) > "0000001006"]
-    assert [price["ConditionRecord"] for price in made][:2] == ["0000001007", "0000001008"]
+    made = [price for price in state.entries("prices") if str(price["ConditionRecord"]) > "0000001008"]
+    assert [price["ConditionRecord"] for price in made][:2] == ["0000001009", "0000001010"]
     assert len(made) == 40 and {price["Material"] for price in made} <= set(state.keys("products"))
     starts = {str(price["ConditionValidityStartDate"]) for price in made}
     assert min(starts) >= START.date().isoformat() and max(starts) <= "2027-03-02"

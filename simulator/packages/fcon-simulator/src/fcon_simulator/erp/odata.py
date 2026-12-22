@@ -69,7 +69,8 @@ class EntitySet:
 
     `key_names` are the fields of its key in a path when there are several (a material document's
     year and number); else the kind's key alone. `items` are a document's items: a set with items
-    is posted (`POST`), one without is changed (`PATCH`).
+    is posted (`POST`), one without is changed (`PATCH`). `hidden` are fields of its kind kept only
+    to build its related records from (a product's barcode): never served at the top level.
     """
 
     service: str
@@ -77,6 +78,7 @@ class EntitySet:
     kind: EntryKind
     key_names: tuple[str, ...] = ()
     items: ItemSet | None = None
+    hidden: frozenset[str] = frozenset()
 
     @property
     def path(self) -> str:
@@ -94,7 +96,12 @@ class EntitySet:
         return self.key_names or (self.kind.key,)
 
 
-PRODUCT_SET = EntitySet("API_PRODUCT_SRV", "A_Product", PRODUCTS)
+PRODUCT_SET = EntitySet(
+    "API_PRODUCT_SRV",
+    "A_Product",
+    PRODUCTS,
+    hidden=frozenset({"GlobalTradeItemNumber", "SalesAreas", "TaxClassification"}),
+)
 PRICE_SET = EntitySet("API_SLSPRICINGCONDITIONRECORD_SRV", "A_SlsPrcgCndnRecdValidity", PRICES)
 SALES_ORDER_SET = EntitySet(
     "API_SALES_ORDER_SRV",
@@ -252,7 +259,9 @@ def entity(
     entry, changed_at = held.entry, held.changed_at
     dates = {field.name for field in entity_set.kind.fields if field.kind == "date"}
     values: dict[str, object] = {
-        name: odata_date(str(value)) if name in dates else value for name, value in entry.items()
+        name: odata_date(str(value)) if name in dates else value
+        for name, value in entry.items()
+        if name not in entity_set.hidden
     }
     values[CHANGE_TIME] = odata_time(changed_at)
     if entity_set.items is not None and items is not None:
@@ -371,7 +380,7 @@ def _select(options: Mapping[str, str], entity_set: EntitySet) -> frozenset[str]
         return None
     kind = entity_set.kind
     names = frozenset(name.strip() for name in text.split(",") if name.strip())
-    known = {field.name for field in kind.fields} | {CHANGE_TIME}
+    known = {field.name for field in kind.fields if field.name not in entity_set.hidden} | {CHANGE_TIME}
     if entity_set.items is not None:
         known.add(entity_set.items.navigation)
     unknown = sorted(names - known)
