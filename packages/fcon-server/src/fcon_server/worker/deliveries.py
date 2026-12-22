@@ -546,7 +546,7 @@ def _rejected(tx: Transaction, sending_: _Sending, reason: str) -> str:
 
 
 def _waiting(tx: Transaction, sending_: _Sending, waited: budgets.MustWait, reason: str) -> str:
-    """Ends the attempt kept but spending no try, the delivery back to waiting, and parks the task for its budget; "waiting".
+    """Ends the attempt kept but spending no try, the delivery back to waiting, and parks the task for its budget; how the park ended.
 
     `reason`, the session's, names the budget and the time. The delivery's next start, when the
     task is woken, sends the block again (`order.start`). In the caller's transaction.
@@ -555,7 +555,7 @@ def _waiting(tx: Transaction, sending_: _Sending, waited: budgets.MustWait, reas
     delivery = ledger.read(tx, sending_.attempt.delivery_id, held=True)
     if delivery.state == "applying":  # a reverse stays reversing: its next attempt reverses it again
         ledger.wait_for_budget(tx, delivery)
-    budgets.park(
+    return budgets.park(  # "queued" when calls were given back since the take: its delivery waits all the same
         tx,
         sending_.claimed,
         waited.budget,
@@ -564,7 +564,6 @@ def _waiting(tx: Transaction, sending_: _Sending, waited: budgets.MustWait, reas
         calls=waited.calls,
         priority=waited.priority,
     )
-    return "waiting"
 
 
 def _crashed(tx: Transaction, sending_: _Sending) -> str:
