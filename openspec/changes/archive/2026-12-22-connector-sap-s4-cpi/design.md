@@ -205,6 +205,15 @@ time would find it, while its prices would come. A read from a position therefor
 key, the products whose `CreationDate` is from the day before the position, as the prices' does
 (3b); these blocks keep the old position. ERP 1 serves and filters its products' `CreationDate`.
 
+### 3j. The look-back, found by the full CI run
+
+Once polls had a real position (3e), a row turning up late was missed: the hub never took the
+dataset's look-back off it, which reading everything each time had hidden (HC-04; #149, point 2).
+A changes-only read now starts the look-back in force, the operator's, else the code's, before the
+position: when it is a time, a day, or an object whose `at` is one, as this connector's. A source
+that gives back the position it was handed moves nothing, or empty polls would go back for ever.
+The connectors' own overlaps stay, on top of it: rows read twice are dropped.
+
 ### 4. Every call is checked against the package's own allow-list before it is sent
 
 The allow-list file (`allow_list.toml`, in the package) names each entry point's calls as a method

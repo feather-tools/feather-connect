@@ -50,6 +50,9 @@ Records keep SAP's field names, so SAP's documentation says what each field is:
   `%25` and `|` `%7C`. It is the business key, since SAP gives a price a new condition record
   number when it is made again.
 
+A read starts ten minutes before where the last one stopped, less the dataset's look-back
+(`overlap`), which an operator may lengthen for a system that posts late.
+
 A product SAP never changed since it was made has no change time, so a read from where the last
 one stopped also asks for the products made since the day before then (`CreationDate`).
 

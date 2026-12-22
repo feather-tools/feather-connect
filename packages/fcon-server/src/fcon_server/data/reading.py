@@ -27,6 +27,7 @@ from fcon_sdk.boundary.blocks import latest
 from fcon_sdk.core.fingerprints import record_fingerprint
 from fcon_sdk.core.keys import record_key
 from fcon_sdk.core.partitions import Values, business_name, slice_values, values_key
+from fcon_sdk.values import JsonValue
 from fcon_server.data import lookups, sealing
 from fcon_server.data.blocks import BlockRecord, decode_fingerprints, encode_keys, encode_records
 from fcon_server.data.partitions import Partition, ensure_partition
@@ -173,6 +174,8 @@ class Read:
         # A read task's own slice: a block closing a time, or bringing a position, when no version is open
         # opens one there, so a seal elsewhere finds it; and the latest time its blocks closed through, for its own seals.
         self.home: Values | None = None
+        # Where a changes-only read task's source was told to start: the slice's position less the look-back.
+        self.start: JsonValue = None
         self.closed_through: datetime | None = None
         self._store = store
         self._context = context
@@ -207,7 +210,8 @@ class Read:
         """Adds one block of records in one short transaction, with the read cursor and a renewed lease.
 
         `cursor` is where the source is after these records (kept so a resumed read goes on from
-        it); `position`, the dataset position they bring the read to, moved when it seals;
+        it); `position`, the dataset position they bring the read to, moved when it seals, unless it
+        is where the read started;
         `closed_through`, the time the source said it closed through, kept on each open version,
         the latest of the read, until its seal closes the dataset through it (webhooks decision 7);
         `read_keys`, every key the block read, those set aside included, which a complete read keeps
@@ -220,6 +224,8 @@ class Read:
         slice has another read open, `ValueError` for a record without its key or its slice's
         fields, and what `fence` raises.
         """
+        if position == self.start:  # the source got nowhere: kept, it would go back by the look-back each time
+            position = None
         rows = [self._record(fields) for fields in records]
         self._blocks += 1
         with self._store.transaction(self._context) as tx:

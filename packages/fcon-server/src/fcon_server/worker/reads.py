@@ -3,7 +3,8 @@
 The task names its partition: a slice of a dataset, the whole dataset being its one partition.
 From it come the dataset's definition at the task's package version and the slice's values. A
 `Full()` read is a complete read of the slice, and so is a pushed dataset's, which lists every
-record (`list_all`, webhooks decision 8); any other a changes-only read from the slice's position. #53's session (`fcon_server.hosting.session.run_read`) hands the read to the host,
+record (`list_all`, webhooks decision 8); any other a changes-only read from the slice's position, less
+the dataset's look-back in force (`look_back.starts_from`). #53's session (`fcon_server.hosting.session.run_read`) hands the read to the host,
 checks each block again and writes it fenced by the task's token, so a worker that lost its
 claim writes nothing; its transforms' lookups are pinned per read, under the task's id, which
 every attempt shares (route-transforms, decision 4). Here its ending becomes the engine's: done with the read's counts on the
@@ -23,7 +24,7 @@ from typing import cast
 from uuid import UUID
 
 from fcon_sdk.core.partitions import Values
-from fcon_sdk.values import Partition
+from fcon_sdk.values import JsonValue, Partition
 from fcon_server.connections.for_tasks import TaskValues
 from fcon_server.connections.named import of_slice
 from fcon_server.connections.sealing import EncryptionKey
@@ -65,6 +66,7 @@ from fcon_server.worker.definitions import PartitionDefinition, change_kind, dat
 from fcon_server.worker.handing import connection_values
 from fcon_server.worker.hosts import Host, HostedCode
 from fcon_server.worker.log_lines import TaskLogLines
+from fcon_server.worker.look_back import starts_from
 from fcon_server.worker.seal_orphans import clean_up_seal_orphans
 
 log = logging.getLogger("fcon.worker")
@@ -135,8 +137,8 @@ def partition_of_task(store: Store, context: Context, claimed: ClaimedTask) -> P
         return partition_of(tx, claimed)
 
 
-def _request(code: HostedCode, partition: PartitionDefinition, complete: bool, values: TaskValues) -> ReadRequest:
-    """What the host is handed: the package, the dataset by its name in the package, the slice or the position.
+def _request(code: HostedCode, partition: PartitionDefinition, start: JsonValue, values: TaskValues) -> ReadRequest:
+    """What the host is handed: the package, the dataset by its name in the package, the slice, where the read starts.
 
     And `values`, its source's connection's settings and secrets (`handing.connection_values`).
     """
@@ -145,7 +147,7 @@ def _request(code: HostedCode, partition: PartitionDefinition, complete: bool, v
         contract=code.contract,
         modules=(code.module,),
         dataset=partition.dataset_name.removeprefix(f"{partition.package}."),
-        position=None if complete else partition.position,
+        position=start,
         settings=values.settings,
         secrets=values.secrets,
         partition=Partition(partition.values) if partition.values else None,
@@ -296,9 +298,11 @@ def _started(
         if not cleaned and not clean_up_seal_orphans(store, context, partition_id):  # a failed event seal's
             raise
         read = start_read(store, context, dataset, slices, read_id=task.id)
-    read.home = cast(
-        Values, partition.values
-    )  # a block with no record, but a closed time or a position, keeps it there
+    # a block with no record, but a closed time or a position, keeps it there
+    read.home = cast(Values, partition.values)
+    if not complete:
+        with store.transaction(context) as tx:
+            read.start = starts_from(tx, partition.dataset_id, partition.position)
     return read
 
 
@@ -351,7 +355,7 @@ def run_read(store: Store, context: Context, task: RunningTask, host: Host, code
             task.claimed,
             task.settings,
             read,
-            _request(code, partition, complete, values),
+            _request(code, partition, read.start, values),
             DatasetChecks(),
             PinnedLookups(store, context, partition.package, lookups.of_read(task.claimed.id)),
             TaskLogLines(store, context, task.claimed),

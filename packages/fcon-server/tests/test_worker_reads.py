@@ -16,6 +16,7 @@ from uuid import UUID
 
 import pytest
 
+from fcon_server.catalog import operator_settings
 from fcon_server.data.blocks import decode_records
 from fcon_server.data.partitions import ensure_partition, parse_scheme
 from fcon_server.data.reading import start_read
@@ -30,12 +31,15 @@ from fcon_server.store.context import Context
 from fcon_server.store.errors import StoreError
 from fcon_server.store.ids import new_id
 from fcon_server.store.transaction import Store
+from fcon_server.users.rights import Caller, Role
 from fcon_server.worker.hosts import Host, HostedCode, start_host
 from fcon_server.worker.reads import INCOMPLETE, RunningTask, partition_of_task, run_read
 
 pytestmark = [pytest.mark.database, pytest.mark.usefixtures("empty_queue")]
 
 DATASETS = """
+from datetime import timedelta
+
 import fcon_sdk as fc
 from fcon_sdk.testing import MemoryDestination, MemorySource
 
@@ -133,6 +137,30 @@ class Listing(MemorySource):
 
     def list_all(self, ctx):
         yield fc.Block(list(self.records.values()), last=True)
+
+
+class Stamped(MemorySource):
+    # A source of one record saying where its read was handed to start, which it leaves at 10:00.
+
+    def read(self, ctx, pos, partition=None):
+        yield fc.Block([{"id": 1, "read_from": pos}], cursor="2026-12-22T10:00:00+00:00", last=True)
+
+
+stamped = fc.Dataset(
+    "stamped", source=Stamped([], key="id"), key="id", change=fc.Cursor("read_from", overlap=timedelta(hours=1))
+)
+stamped_flow = fc.Flow("stamped-copy", stamped, to=[MemoryDestination("stamped-copy-destination")])
+
+
+class Quiet(MemorySource):
+    # A source read up to 10:00 once, with nothing new since: it gives back the position it was handed.
+
+    def read(self, ctx, pos, partition=None):
+        yield fc.Block(cursor=pos or "2026-12-22T10:00:00+00:00", last=True)
+
+
+quiet = fc.Dataset("quiet", source=Quiet([], key="id"), key="id", change=fc.Cursor("at", overlap=timedelta(hours=1)))
+quiet_flow = fc.Flow("quiet-copy", quiet, to=[MemoryDestination("quiet-copy-destination")])
 
 
 class Closing(MemorySource):
@@ -259,6 +287,43 @@ def test_once_sealed_the_next_changes_read_is_handed_where_the_last_one_stopped(
         seal_in(tx, Dataset(dataset.id, "id"), claimed.id)
 
     assert partition_of_task(store, tenant, claimed).position == {"offset": 2}
+
+
+def read_and_seal(store: Store, tenant: Context, recorded: HostedCode, host: Host, dataset: str) -> list[object]:
+    """Reads the dataset once by a task and seals it: where its records say the read was handed to start."""
+    package = recorded.hosted.package
+    claimed = claimed_read(store, tenant, package, dataset)
+    run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
+    with store.transaction(tenant) as tx:
+        found = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.{dataset}"})
+        assert found is not None
+        blocks = tx.fetch_all(Data, _OPEN_RECORDS, {"dataset_id": found.id})
+        seal_in(tx, Dataset(found.id, "id"), claimed.id)
+        tx.execute("DELETE FROM fcon.task WHERE tenant_id = %(tenant_id)s AND kind = 'deliver'", {})  # none runs here
+    return [record.fields["read_from"] for block in blocks for record in decode_records(block.data)]
+
+
+def test_a_changes_read_starts_the_look_back_in_force_before_where_the_last_one_stopped(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host
+):
+    assert read_and_seal(store, tenant, recorded, host, "stamped") == [None]
+    assert read_and_seal(store, tenant, recorded, host, "stamped") == ["2026-12-22T09:00:00+00:00"]  # the code's 1 h
+
+    operator = Caller(tenant, Role.OPERATOR)
+    name = f"{recorded.hosted.package}.stamped"
+    operator_settings.set_setting(store, operator, name, "look-back", "3h", protected=False)
+
+    assert read_and_seal(store, tenant, recorded, host, "stamped") == ["2026-12-22T07:00:00+00:00"]
+
+
+def test_reads_that_find_nothing_never_move_the_position_back_by_the_look_back(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host
+):
+    for _ in range(3):
+        read_and_seal(store, tenant, recorded, host, "quiet")
+
+    claimed = claimed_read(store, tenant, recorded.hosted.package, "quiet")
+    assert partition_of_task(store, tenant, claimed).position == "2026-12-22T10:00:00+00:00"
 
 
 @dataclass(frozen=True)
