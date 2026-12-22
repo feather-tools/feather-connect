@@ -113,6 +113,37 @@ def test_a_folder_of_the_same_name_and_number_wins(registry: Registry, tmp_path:
     pool.stop_all()
 
 
+def test_a_target_given_as_a_folder_is_started_from_it_and_taken_live(registry: Registry, tmp_path: Path):
+    """The only worker was started with --package for the version switched to: it takes the switch live."""
+    registry.versions = [a_version("1.2"), a_version("1.3", is_target=True)]
+    folder = HostedCode(Hosted("shop-flows", "1.3"), registry.folder, "shop_flows")
+    pool = HostPool({}, size=2)
+
+    hosting(registry, pool, folders=[folder], loaded=Crashed("never loaded: the folder was checked at start")).refresh()
+
+    assert (registry.taken, registry.failed) == (["1.3"], [])
+    assert pool.code_of[Hosted("shop-flows", "1.3")] is folder
+    assert pool.take(TENANT, Hosted("shop-flows", "1.3")).process.is_running()  # the host started ahead
+    pool.stop_all()
+
+
+def test_a_target_given_as_a_folder_whose_host_fails_to_start_is_counted(
+    registry: Registry, monkeypatch: pytest.MonkeyPatch
+):
+    registry.versions = [a_version("1.3", is_target=True)]
+    folder = HostedCode(Hosted("shop-flows", "1.3"), registry.folder, "shop_flows")
+    pool = HostPool({}, size=1)
+
+    def no_process(_tenant_id: str, _code: HostedCode) -> None:
+        raise OSError("no process can start")
+
+    monkeypatch.setattr(pool, "start_idle", no_process)
+
+    hosting(registry, pool, folders=[folder]).refresh()
+
+    assert (registry.taken, registry.failed) == ([], [("1.3", "no process can start")])
+
+
 def test_a_version_no_longer_needed_is_no_longer_hosted(registry: Registry):
     registry.versions = [a_version("1.2")]
     pool = HostPool({}, size=2)

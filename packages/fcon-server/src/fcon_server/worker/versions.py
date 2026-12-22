@@ -177,7 +177,10 @@ class RegistryHosting:
         self._started_here &= targets
         code = dict(self._folders)
         for version in versions:
-            if version.hosted in self._folders:
+            folder = self._folders.get(version.hosted)
+            if folder is not None:  # the folder wins; a target given as one is started from it, then taken live
+                if version.is_target:
+                    self._target_code(version, folder)
                 continue
             found = self._target_code(version) if version.is_target else self._code(version)
             if found is None and version.is_target and version.version_id not in self._started_here:
@@ -197,8 +200,8 @@ class RegistryHosting:
             return None
         return HostedCode(version.hosted, site, version.module, version.contract)
 
-    def _target_code(self, version: HostableVersion) -> HostedCode | None:
-        """The target's code once this worker has started it and taken it live; None until then."""
+    def _target_code(self, version: HostableVersion, folder: HostedCode | None = None) -> HostedCode | None:
+        """The target's code once this worker has started it, from `folder` if given, and taken it live; None until then."""
         started_here = version.version_id in self._started_here and version.hosted in self._pool.code_of
         if started_here:  # the row changed before it went live
             try:
@@ -211,7 +214,7 @@ class RegistryHosting:
         if self._clock() < try_at:
             return None
         try:
-            code = self._started(version)
+            code = self._started(version) if folder is None else self._started_from(folder)
             self._started_here.add(version.version_id)
             self._take_live(version)
         except _StartFailedError as err:
@@ -259,3 +262,11 @@ class RegistryHosting:
         except (NoFreeSlotError, NoFreeUserError, StoreError, OSError) as err:
             raise _StartFailedError(str(err)) from None
         return code
+
+    def _started_from(self, folder: HostedCode) -> HostedCode:
+        """Starts a host of a `--package` folder, its code checked when the worker started; raises `_StartFailedError`."""
+        try:
+            self._pool.start_idle(self._tenant_id, folder)
+        except (NoFreeSlotError, NoFreeUserError, OSError) as err:
+            raise _StartFailedError(str(err)) from None
+        return folder
