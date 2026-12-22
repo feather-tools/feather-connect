@@ -53,7 +53,9 @@ not times, in its own time zone, so each read reads whole days again, and the ex
 time zone up to a day off UTC; the hub's fingerprints drop the prices that did not change. Both
 queries page by the condition record's number (`ConditionRecord`), its whole key, so a condition
 record's validities come together and none is skipped at a page's edge. The first read, and a
-full list, ask every condition record of the condition type. A sales area is kept after the read,
+full list, ask every condition record of the condition type. Only the read's last block moves
+the stream's position on, to the time the read began, so a long read the hub saves part way
+starts again where it started, not past prices it never read. A sales area is kept after the read,
 since SAP's OData can't filter a condition record by its validities' fields.
 
 The property names (`NumberOfDaysSinceLastChange`, `CreationDate`, `ConditionRateValue`,

@@ -176,12 +176,31 @@ def test_each_query_of_a_read_from_a_position_pages_by_condition_record(context:
     ]
 
 
-def test_every_block_of_a_read_is_where_the_read_began(context: MakeContext):
-    ctx = context(_by_filter({CHANGED_LATELY: [record_1002()], CREATED_LATELY: [record_1002()]}), name="prices")
+def test_only_the_last_block_of_a_read_is_where_the_read_began(context: MakeContext):
+    full = [record_1002(number=f"{each:010d}") for each in range(TOP)]
+    rest_of_changed = CHANGED_LATELY + f" and ConditionRecord gt '{TOP - 1:010d}'"
+    pages = {CHANGED_LATELY: full, rest_of_changed: [record_1002(number="0000009999")], CREATED_LATELY: [record_1002()]}
+    ctx = context(_by_filter(pages), name="prices")
 
     found = _read(ctx, TWO_DAYS_AGO)
 
-    assert [(block.cursor, block.last) for block in found] == [(ON_NOW, False), (ON_NOW, True)]
+    assert [(block.cursor, block.last) for block in found] == [
+        (TWO_DAYS_AGO, False),
+        (TWO_DAYS_AGO, False),
+        (ON_NOW, True),
+    ]
+
+
+def test_a_first_reads_blocks_have_no_position_but_the_last(context: MakeContext):
+    full = [record_1002(number=f"{each:010d}") for each in range(TOP)]
+    rest = f"ConditionType eq 'PPR0' and ConditionRecord gt '{TOP - 1:010d}'"
+    ctx = context(
+        _by_filter({"ConditionType eq 'PPR0'": full, rest: [record_1002(number="0000009999")]}), name="prices"
+    )
+
+    found = _read(ctx)
+
+    assert [(block.cursor, block.last) for block in found] == [(None, False), (ON_NOW, True)]
 
 
 def test_an_empty_read_is_one_last_block_where_the_read_began(context: MakeContext):

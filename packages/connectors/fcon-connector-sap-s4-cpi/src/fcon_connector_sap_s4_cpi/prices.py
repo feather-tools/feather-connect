@@ -6,7 +6,7 @@ price per validity, its amount and currency from the condition record, kept in S
 decision 2), with the quantity it is for and SAP's deletion flag (design decision 3c). SAP keeps no change time on a price, so a read from a position asks, in two queries,
 the condition records SAP's day count (`NumberOfDaysSinceLastChange`) says changed since the day
 of the position less the look-back, and those created since the day before it; both page by the
-condition record, and each block is at the time the read began (design decision 3b). A first read
+condition record, and the read's last block is at the time it began (design decisions 3b, 3c). A first read
 and a list ask every condition record of the type. Its key, `PriceKey`, is
 `<Material>|<SalesOrganization>|<DistributionChannel>|<ConditionType>|<start day>`: the business
 key, not the condition record's number, which SAP changes when a price is made again. The option
@@ -24,7 +24,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import cast
 
 from fcon_connector_sap_s4_cpi.odata import ODataClient, Row
-from fcon_connector_sap_s4_cpi.paging import OVERLAP, EntitySet, blocks, by_key
+from fcon_connector_sap_s4_cpi.paging import OVERLAP, EntitySet, by_key, held_blocks
 from fcon_connector_sap_s4_cpi.reading import SapSource, related, side_settings
 from fcon_connector_sap_s4_cpi.values import day_of, decimal_of, literal
 from fcon_sdk.changes import Block, Record
@@ -67,7 +67,8 @@ class PriceSource(SapSource):
     def read(self, ctx: Context, pos: Position | None, partition: Partition | None = None) -> Iterator[Block]:
         """The blocks of the prices SAP changed or made since the day of `pos` less ten minutes; every price the first time.
 
-        Each block is at the time the read began. `partition` is not used: a slice of the prices is
+        Every block is where the read started but the last, which is at the time the read began
+        (design decision 3c). `partition` is not used: a slice of the prices is
         its own source (design decision 9).
         """
         now = ctx.clock()
@@ -77,7 +78,7 @@ class PriceSource(SapSource):
             every = self.entity_set(ctx)
             queries = [every] if pos is None else _changed_or_made(every, cast(str, pos), now)
             pages = (self.rows(ctx, page) for query in queries for page in by_key(client, query))
-            yield from blocks(pages, lambda row: self.record(ctx, row), began, at=lambda _: began)
+            yield from held_blocks(pages, lambda row: self.record(ctx, row), pos, after=lambda: began)
 
     def rows(self, ctx: Context, page: list[Row]) -> list[Row]:
         """Each validity of the page's condition records, with its condition record; only the stream's sales area's."""

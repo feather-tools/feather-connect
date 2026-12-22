@@ -7,7 +7,9 @@ is not full, then what changed after `t`, so rows sharing one change time never 
 every row by key, then after the last key read. Each query starts with the stream's own clauses.
 `blocks` makes a source's blocks of the pages: each at the position the source gives a page (its
 last row's change time, `last_change`, for a read by change time), the last one `last=True`, one
-even for an empty read.
+even for an empty read. `held_blocks` does so for a read not ordered by change: the hub may seal
+a long read part way at its last block's position, so every block but the last stays where the
+read started, and only the last gives the new position (design decision 3c).
 """
 
 from collections.abc import Callable, Iterator
@@ -89,6 +91,18 @@ def blocks(
         yield Block([], pos, last=True)
     else:
         yield Block([record(row) for row in held], at(held), last=True)
+
+
+def held_blocks(
+    pages: Iterator[list[Row]], record: Callable[[Row], Record], before: Position, after: Callable[[], Position]
+) -> Iterator[Block]:
+    """A block of records per page at `before`, the last `last=True` at `after()`, asked once every page is read."""
+    held: list[Row] = []
+    for page in pages:
+        if held:
+            yield Block([record(row) for row in held], before, last=False)
+        held = page
+    yield Block([record(row) for row in held], after(), last=True)
 
 
 def last_change(page: list[Row]) -> Position:
