@@ -176,6 +176,8 @@ class ErpControlApi:
         `adds`, changing `changes` and deleting `deletes` entries of each kind.
         """
         self.noted_prices = {price[RECORD] for price in self.prices()}
+        # The no-product scenario relies on a round doing products before prices, and on its mix
+        # (add 1, change 1, delete 2) deleting the product just added before prices come.
         self._send("PUT", MODE_PATH, {"mode": "manual", "adds": adds, "changes": changes, "deletes": deletes})
         self._send("POST", ROUNDS_PATH, {"rounds": 1})
 
