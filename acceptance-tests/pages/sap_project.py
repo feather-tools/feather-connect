@@ -253,8 +253,7 @@ class SapProject(ConnectorProject):
         version = self.recorded[-1]
         self.workers.folders[(PACKAGE, version)] = self.folder
         self.workers.latest[PACKAGE] = version
-        self.workers.start_versions((PACKAGE, version))
-        why = self.workers.running((PACKAGE, version))
+        why = self.workers.running((PACKAGE, version))  # started, and seen hosting the version
         if why:
             raise AssertionError(why)
         for dataset in self.pushed:
