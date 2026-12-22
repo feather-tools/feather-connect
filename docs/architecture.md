@@ -21,6 +21,14 @@ queries of a Postgres database outside Feather Connect, with the read side's use
 rows with the write side's, keeping a record of its changes, `fcon_change`, in that database so a
 delivery can be reversed (ADR 0042). That database is the operator's, never the product's.
 
+The SAP S4 CPI connector (`packages/connectors/fcon-connector-sap-s4-cpi`, #124) reads SAP
+S/4HANA's products and selling prices through one pass-through integration flow (iFlow) in the
+customer's SAP Integration Suite (CPI), which passes calls on its allow-list to SAP's standard
+APIs and refuses the rest (ADR 0047). The worker signs in at CPI's token address with the read
+side's client details (ADR 0044); the package's code calls only the iFlow's read entry point,
+`/http/fcon/read`. The package ships the iFlow's source and builds the archive the customer
+imports into CPI; the iFlow and its technical users are the customer's.
+
 ## Containers: what runs, and where data lives
 
 ```mermaid

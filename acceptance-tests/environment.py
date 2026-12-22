@@ -37,6 +37,7 @@ from pages.package_publishing import PackagePublishing
 from pages.package_switching import PackageSwitching
 from pages.own_product import OwnProduct
 from pages.postgres_project import PostgresProject
+from pages.sap_project import SapProject
 from pages.run_actions import RunActions
 from pages.run_monitoring import RunMonitoring
 from pages.erp_control_api import ErpControlApi
@@ -80,6 +81,7 @@ SCREEN_FEATURES = (
     "Events and Readiness",
     "Connector Packages",
     "Postgres Connector",
+    "SAP S4 CPI Connector",
     "Package Registry",
     "Package Install",
     "Package Switch",
@@ -189,6 +191,8 @@ def before_scenario(context, scenario):
     context.oauth2_project = OAuth2Project(context.world, context.catalog, context.workers, context.connections,
                                            context.simulator, context.connection_tokens, context.given_tokens,
                                            context.pos_program)  # fmt: skip
+    context.sap_project = SapProject(context.world, context.catalog, context.workers, context.connections,
+                                     context.simulator, context.server_commands)  # fmt: skip
     if scenario.feature.name in SCREEN_FEATURES:
         context.world.screen.open()  # VIDEO=1 only: these scenarios open no web page
 
@@ -233,6 +237,9 @@ def after_scenario(context, scenario):
     oauth2_project = getattr(context, "oauth2_project", None)
     if oauth2_project is not None:
         oauth2_project.close()  # the scenario's connector packages, flow packages and token addresses
+    sap_project = getattr(context, "sap_project", None)
+    if sap_project is not None:
+        sap_project.close()  # the scenario's flow package and its folder
     postgres_project = getattr(context, "postgres_project", None)
     if postgres_project is not None:
         postgres_project.close()  # the scenario's flow package, and its shop database with its users

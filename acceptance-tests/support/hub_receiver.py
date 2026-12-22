@@ -5,8 +5,14 @@ port, run on a thread, that keeps every POST it gets and answers each with
 202 Accepted. The steps give its address to the simulator as a setting and
 ask it what it got; it is closed when the scenario ends (environment.py).
 It never calls anything itself.
+
+A push is signed (openspec/changes/connector-sap-s4-cpi, design decision 10) with the header
+`X-Fcon-Signature: sha256=<hex HMAC-SHA256 of the exact body>` under the webhook secret, as the
+hub's webhook receiver checks it; a push can say whether it was signed with a given secret.
 """
 
+import hashlib
+import hmac
 import json
 import threading
 import time
@@ -17,6 +23,8 @@ WEBHOOK_PATH = "/webhooks/erp-1"  # where the receiver's address points; any pat
 ANSWER_STATUS = 202  # what it answers every push with, so a test can tell its answer from another
 ANSWER_PHRASE = "Accepted"
 MAX_BODY_BYTES = 1_000_000  # a push is a small JSON object; anything bigger is cut
+SIGNATURE_HEADER = "X-Fcon-Signature"
+SIGNATURE_PREFIX = "sha256="
 
 
 @dataclass
@@ -38,6 +46,11 @@ class Push:
     def header(self, name):
         """The value of the header `name` (any case), or None when it was not sent."""
         return self.headers.get(name.lower())
+
+    def signed_with(self, secret):
+        """Whether the push was signed with `secret`: its signature header is the HMAC-SHA256 of its exact body."""
+        expected = SIGNATURE_PREFIX + hmac.new(secret.encode("utf-8"), self.body, hashlib.sha256).hexdigest()
+        return hmac.compare_digest(self.header(SIGNATURE_HEADER) or "", expected)
 
     def __repr__(self):
         return "POST %s %s %s" % (self.path, self.headers, self.body[:400])

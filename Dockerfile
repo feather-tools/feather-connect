@@ -23,6 +23,7 @@ COPY packages/fcon-sdk/pyproject.toml packages/fcon-sdk/README.md packages/fcon-
 COPY packages/fcon-server/pyproject.toml packages/fcon-server/README.md packages/fcon-server/
 COPY packages/fcon-cli/pyproject.toml packages/fcon-cli/README.md packages/fcon-cli/
 COPY packages/connectors/fcon-connector-postgres/pyproject.toml packages/connectors/fcon-connector-postgres/README.md packages/connectors/fcon-connector-postgres/
+COPY packages/connectors/fcon-connector-sap-s4-cpi/pyproject.toml packages/connectors/fcon-connector-sap-s4-cpi/README.md packages/connectors/fcon-connector-sap-s4-cpi/
 RUN uv sync --locked --no-dev --no-editable --no-install-workspace
 
 # Then the three packages, installed as built wheels.
