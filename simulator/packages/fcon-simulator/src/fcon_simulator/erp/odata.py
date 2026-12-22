@@ -221,10 +221,18 @@ def held(state: SystemState, kind: EntryKind, key: str) -> Held:
             raise ODataError(404, str(missing)) from None
 
 
-def held_at(state: SystemState, entity_set: EntitySet, key: Mapping[str, str]) -> Held:
-    """The entity `key` names (key_in_path), as held, or an ODataError (404): not held, or another of its key's fields."""
+def served_at(state: SystemState, entity_set: EntitySet, key: Mapping[str, str]) -> Held:
+    """The entity `key` names (key_in_path) as a read of it alone serves it, or an ODataError (404).
+
+    The data faults apply as to a list, but for duplicated entries (`SystemState.served_one`):
+    404 when it is not held, is held back while late rows are on, or has another of its key's fields.
+    """
     kind = entity_set.kind
-    one = held(state, kind, key[kind.key])
+    with state.lock:
+        try:
+            one = served_as_held(state, kind, state.served_one(kind.name, key[kind.key]))
+        except NotFound as missing:
+            raise ODataError(404, str(missing)) from None
     if any(str(one.entry.get(name)) != value for name, value in key.items()):
         raise ODataError(404, f"{kind.label} hold no {path_key(entity_set.keys, key)}.")
     return one
