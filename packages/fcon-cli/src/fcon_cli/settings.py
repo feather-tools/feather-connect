@@ -347,11 +347,17 @@ def load_sign_in_allow_http(environ: Mapping[str, str], directory: Path) -> bool
     return sign_in_allow_http({**read_env_file(directory / ENV_FILE), **environ})
 
 
+def _from(directory: Path, path: Path) -> Path:
+    """`path` as given when it starts at a root, else read from `directory`."""
+    return path if path.root else directory / path
+
+
 def load_worker_settings(environ: Mapping[str, str], directory: Path) -> WorkerSettings:
     """How `fcon worker` runs: `environ` over the .env file in `directory`, with its key for secrets, if any.
 
-    Its cache of environments is FCON_WORKER_CACHE, else the user's own (package-install, decision 8),
-    or, with a pool of host users, one every host can read (host-isolation).
+    Its cache of environments is FCON_WORKER_CACHE, read from `directory` when relative (the load
+    check runs in a host's own folder), else the user's own (package-install, decision 8), or, with
+    a pool of host users, one every host can read (host-isolation).
     Raises SettingsError for FCON_WORKER_TASKS, FCON_WORKER_READ_TIME_LIMIT, FCON_HOST_USERS or a
     host's limit that is not a whole number from 1 up, FCON_HOSTS_UNISOLATED neither on nor off, for
     an FCON_ENCRYPTION_KEY or FCON_ENCRYPTION_KEY_PREVIOUS that is not a Fernet key, and for an
@@ -364,7 +370,7 @@ def load_worker_settings(environ: Mapping[str, str], directory: Path) -> WorkerS
         tasks_at_once=_worker_tasks(variables),
         read_time_limit_s=_read_time_limit(variables),
         encryption_key=_encryption_key(variables),
-        cache=Path(cache) if cache else default_cache(pooled=host_users is not None),
+        cache=_from(directory, Path(cache)) if cache else default_cache(pooled=host_users is not None),
         host_users=host_users,
         hosts_unisolated=_hosts_unisolated(variables),
         host_limits=_host_limits(variables),

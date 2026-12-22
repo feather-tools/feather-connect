@@ -352,6 +352,11 @@ def test_a_workers_cache_is_read_from_fcon_worker_cache(tmp_path: Path):
     assert load_worker_settings({"FCON_WORKER_CACHE": "/var/cache/fcon"}, tmp_path).cache == Path("/var/cache/fcon")
 
 
+def test_a_relative_workers_cache_is_read_from_the_workers_folder(tmp_path: Path):
+    """The load check runs in a host's own folder: a relative cache would be looked for there."""
+    assert load_worker_settings({"FCON_WORKER_CACHE": "cache"}, tmp_path).cache == tmp_path / "cache"
+
+
 def test_a_workers_read_time_limit_is_an_hour_when_unset(tmp_path: Path):
     assert load_worker_settings({}, tmp_path).read_time_limit_s == 3600
 
