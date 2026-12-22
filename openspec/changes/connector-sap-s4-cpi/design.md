@@ -120,6 +120,22 @@ Checked against SAP's own definitions of the two services (pricing 1.2.0, and th
   lack it. The self-check looks for every field the package reads in each API's `$metadata`, and
   fails naming those that are missing, before a flow runs.
 
+### 3d. All prices are read; a special price's key says what it is special for (the owner, 22-Dec-2026)
+
+SAP keeps special prices under the same condition type as the general one: a customer's, a price
+list's, a plant's, a blocked price's. The agreed key (point 3) leaves those out, so a special
+price would overwrite the general one. The owner chose to read them all. A price record gains
+`SpecialFor`, the validity's other filled key fields by SAP's names (`{"Customer": "4711"}`,
+`{"ConditionReleaseStatus": "A"}`), empty for a general, released price, and `PriceKey` gains
+`|<Field>=<value>` for each, in the names' order. A general price's key is unchanged. In every part `%` is
+written `%25` and `|` `%7C`, so a key splits one way only. A field counts as filled when it is a
+text neither empty nor all zeros (SAP's empty number), and is not one that describes the record
+rather than its key (its number, dates, application, processing status, scale base, ETag, the
+`BPFor...` copies). `fetch` asks SAP by the key's five first parts and keeps the row whose own key is
+the one asked for. Rejected: a fixed list of extra fields (`Customer`, `PriceListType`): a price
+special for anything else would still collide, unseen. #125's routes choose which prices a store
+gets; `SpecialFor` empty is the general price.
+
 ### 4. Every call is checked against the package's own allow-list before it is sent
 
 The allow-list file (`allow_list.toml`, in the package) names each entry point's calls as a method

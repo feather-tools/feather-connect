@@ -36,7 +36,9 @@ into CPI, its allow-lists written from one file in the package.
   key; one record per product, keyed by the product number.
 - **The stream "prices"** (point 3): the selling-price condition records of the connection's
   condition type, one record per product, sales organisation, distribution channel, condition type
-  and valid-from date, with the amount, currency and valid-to date. Every record is kept; the
+  and valid-from date, with the amount, currency and valid-to date, and the quantity the amount is for. Special prices, such as one customer's, are
+  read too, each saying what it is special for in its record and its key (owner, 22-Dec-2026).
+  Every record is kept; the
   connector does not pick the price in force.
 - **Finding changes** (point 4): each stream reads by SAP's change time with a look-back (a
   cursor), lists every record (for a scheduled full comparison), and reads records by key (for a

@@ -9,6 +9,7 @@
 - [x] 2.1 sap-s4-cpi-connector: products read with name, barcode, sales areas and tax
 - [x] 2.2 sap-s4-cpi-connector: only the products changed since the last read are a change
 - [x] 2.3 sap-s4-cpi-connector: prices of the default condition type, and of another the operator set
+- [ ] 2.14 sap-s4-cpi-connector: a customer's special price kept beside the general one (the owner's answer, 22-Dec-2026)
 - [x] 2.4 sap-s4-cpi-connector: prices split by sales area, one slice per store
 - [x] 2.5 sap-s4-cpi-connector: a pushed price read at once
 - [x] 2.6 sap-s4-cpi-connector: a product and a price gone from ERP 1 deleted by the scheduled comparison

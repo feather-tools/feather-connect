@@ -42,7 +42,7 @@ Then the new version of the products holds one change, FG-1001 named "Espresso m
 ```
 
 ### Requirement: Prices are the selling prices of one condition type
-The system SHALL read each selling price of the connection's condition type, PPR0 unless the operator sets another, as one record per product, sales area and start date, with its amount, currency and end date, keeping every price however far it lies in the past or the future.
+The system SHALL read each selling price of the connection's condition type, PPR0 unless the operator sets another, as one record per product, sales area and start date, with its amount, the quantity it is for, its currency and end date, keeping every price however far it lies in the past or the future.
 
 #### Scenario: The Espresso machine costs 349.00 rupees until 2030 in sales area 1000/10
 
@@ -58,6 +58,19 @@ Then the prices hold FG-1001's prices in the sales area 1000/10: 349.00 rupees u
 Given the read side of "shop-erp" has been set with client details ERP 1 accepts, and its condition type set to ZPR1
 When a run of the flow that reads the prices of "shop-erp" ends
 Then the prices hold one price, FG-1001's ZPR1 price of 329.00 rupees in the sales area 1000/10
+```
+
+### Requirement: A special price is kept beside the general one
+The system SHALL read special prices too, such as one customer's, each as a price of its own that says what it is special for, so it never replaces the general price of the same product, sales area and start date.
+
+#### Scenario: One customer's price for the Espresso machine leaves the general price as it is
+
+```gherkin
+Given the read side of "shop-erp" has been set with client details ERP 1 accepts
+And a test has added FG-1001's price of 319.00 rupees for the customer 4711 in the sales area 1000/10, from 1 January 2026, in ERP 1
+When a run of the flow that reads the prices of "shop-erp" ends
+Then the prices hold FG-1001's general price of 349.00 rupees in the sales area 1000/10 from 1 January 2026
+And beside it, its price of 319.00 rupees from the same day, special for the customer 4711
 ```
 
 ### Requirement: Each sales area's prices can be read apart
