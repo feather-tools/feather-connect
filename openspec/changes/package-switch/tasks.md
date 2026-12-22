@@ -29,8 +29,8 @@
 
 ## 4. Completion
 
-- [ ] 4.1 The end-of-change checks (outside-in-tdd § Reconcile): ruff, pyright strict, vulture, deptry per package, pytest with 100% coverage, the dependency audit
+- [x] 4.1 The end-of-change checks (outside-in-tdd § Reconcile): ruff, pyright strict, vulture, deptry per package, pytest with 100% coverage, the dependency audit
 - [x] 4.2 Docs: `docs/architecture.md`, `docs/runbook.md` (a switch that keeps failing, "no free host slot", a package running a withdrawn version), `docs/server-commands.md`, `docs/requirements.md` § 7 (R2.4, R2.5, R2.9, R2.18, R2.19, R2.20, R2.21; R13.6, R13.16)
-- [ ] 4.3 The code review (AGENTS.md § Review guidelines), its findings triaged
-- [ ] 4.4 Run the full suite: every scenario passes, zero pending or undefined steps
+- [x] 4.3 The code review (AGENTS.md § Review guidelines), its findings triaged
+- [x] 4.4 Run the full suite: every scenario passes, zero pending or undefined steps
 - [ ] 4.5 Archive the change as the branch's last commit, after the owner has watched the review videos

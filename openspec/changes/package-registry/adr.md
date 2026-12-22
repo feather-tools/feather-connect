@@ -1,6 +1,6 @@
 # ADR Review Manifest
 
-- Status: proposed
+- Status: accepted (the owner, 22-Dec-2026)
 - Review date: 2026-12-19
 
 ## Review Summary

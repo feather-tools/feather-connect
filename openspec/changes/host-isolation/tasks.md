@@ -8,12 +8,12 @@
 
 ## 2. Step definitions — one task per group of pending steps; each = fails for the right reason → implement → passes → commit
 
-- [ ] 2.1 host-isolation: the check says why a machine can't keep hosts apart
-- [ ] 2.2 host-isolation: the standard setup's worker keeps its hosts apart
-- [ ] 2.3 host-isolation: a worker that can't switch users does not start; more tasks at once than pool users
-- [ ] 2.4 host-isolation: a worker started unisolated says so; the dashboard warns
-- [ ] 2.5 host-isolation: a developer's worker runs hosts as the developer
-- [ ] 2.6 host-isolation: a read that uses too much memory is stopped alone
+- [x] 2.1 host-isolation: the check says why a machine can't keep hosts apart
+- [x] 2.2 host-isolation: the standard setup's worker keeps its hosts apart
+- [x] 2.3 host-isolation: a worker that can't switch users does not start; more tasks at once than pool users
+- [x] 2.4 host-isolation: a worker started unisolated says so; the dashboard warns
+- [x] 2.5 host-isolation: a developer's worker runs hosts as the developer
+- [x] 2.6 host-isolation: a read that uses too much memory is stopped alone
 
 ## 3. What no scenario drives — each arrives with the inner test that needs it
 
@@ -28,8 +28,8 @@
 
 ## 4. Completion
 
-- [ ] 4.1 The end-of-change checks (outside-in-tdd § Reconcile): ruff, pyright strict, vulture, deptry per package, pytest with 100% coverage, the dependency audit
+- [x] 4.1 The end-of-change checks (outside-in-tdd § Reconcile): ruff, pyright strict, vulture, deptry per package, pytest with 100% coverage, the dependency audit
 - [x] 4.2 Docs: `docs/deploy.md`, `docs/runbook.md` (a worker refusing to start for isolation; running unisolated), `docs/architecture.md`, `docs/requirements.md` § 7 (R2.17, Q-10)
-- [ ] 4.3 The code review (AGENTS.md § Review guidelines), its findings triaged; an adversarial review proposed to the owner (security)
-- [ ] 4.4 Run the full suite: every scenario passes, zero pending or undefined steps
+- [x] 4.3 The code review (AGENTS.md § Review guidelines), its findings triaged; an adversarial review proposed to the owner (security)
+- [x] 4.4 Run the full suite: every scenario passes, zero pending or undefined steps
 - [ ] 4.5 Archive the change as the branch's last commit, after the owner has watched the review videos
