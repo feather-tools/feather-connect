@@ -35,11 +35,12 @@ FCON_ENVIRONMENT=development FCON_SIMULATOR_SYSTEMS=erp-1,pos-1 FCON_SIMULATOR_D
 | `FCON_SIMULATOR_ALLOWED_HOSTS` | | A comma list of host names it answers at besides `127.0.0.1`, `localhost`, `[::1]` and `FCON_SIMULATOR_HOST` (`simulator` in a test environment). A request to any other host name is refused (400), so a web page cannot reach it through a name that resolves to this machine. |
 | `FCON_SIMULATOR_DATABASE` | `fcon-simulator.sqlite3` | The SQLite file each system's state is kept in, in the folder it starts in unless a path is given. `:memory:` keeps nothing. |
 | `FCON_ENVIRONMENT` | | `production` refuses to start. |
-| `FCON_SIMULATOR_ERP_1_WEBHOOK_URL` | | The hub's webhook address ERP 1 pushes price changes to (`http` or `https` only, else it refuses to start). Unset: nothing is pushed, and each change is an event "not sent: no hub address". |
+| `FCON_SIMULATOR_ERP_1_WEBHOOK_URL` | | The hub's webhook address ERP 1 pushes price changes to (`http` or `https` only, with a host and, if it names one, a port from 0 to 65535, else it refuses to start, without showing the address). Unset: nothing is pushed, and each change is an event "not sent: no hub address". |
 
 Each call a system answers is one line on stderr: `simulator <system> <METHOD> <path> <status> <ms>ms`.
 
-**Kept across a restart.** Every change to a system (its entries and deletions, what it was sent,
+**Kept across a restart.** Every change to a system (its entries and, for a system that serves
+them, its deletions; what it was sent,
 its mode and mix, its failure scenarios, whether its flaky calls are on, its last calls, and what
 its module keeps of its own) is
 written to the state file as it is made. Started again on the same file, each system takes up
@@ -69,7 +70,8 @@ layer puts it in front of the ERP (design: `openspec/changes/erp-simulator/`):
   a bearer token valid an hour; every other call answers 401 without one.
 - `http/fcon/read/` and `http/fcon/write/`, the read and the write iFlow, before
   `API_PRODUCT_SRV/A_Product` and `API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgCndnRecdValidity`:
-  OData V2 JSON lists and single entities (`('<key>')`), with `$filter=LastChangeDateTime gt
+  OData V2 JSON lists and single entities (`('<key>')`; each entity's `__metadata.uri` leads back
+  to it, its key percent-encoded inside the quotes), with `$filter=LastChangeDateTime gt
   datetimeoffset'<time>'`, `$top`, `$skip`, `$inlinecount`, `$select` and `$format=json`; any
   other option is refused (400). Anything else, or any call while `allow-list-refused` is on, is
   the integration layer's plain-text 403.
@@ -120,7 +122,7 @@ Its own failure scenarios, and its answers to the common ones:
 
 | Name | Label | While on |
 |---|---|---|
-| `access-tokens-expired` | Access tokens expired | at the first call after it is switched on, every access token given so far expires; a new one works (to expire again, switch it off and on) |
+| `access-tokens-expired` | Access tokens expired | at the first call after it is switched on, every access token given so far expires; a new one works (to expire again, switch it on again; saving every scenario with it left on expires nothing) |
 | `refresh-refused` | Refresh token refused | the token address answers 400 `invalid_code`; calls with a current access token are still answered |
 | `record-refused` | Record refused (validation) | an item call is refused, 400 code 1001 `name is invalid`, the item not kept |
 | `day-limit-reached` | Daily limit reached | calls under `/api/v1/` answer 429 code 45, `Retry-After` the seconds to midnight UTC |
@@ -197,8 +199,8 @@ keeping its setting, and back on (on at the start and after a reset).
 | `call-limit-reached` | Call limit reached | 429 with `Retry-After: 60` |
 | `sign-in-expired` | Sign-in expired | 401, the sign-in has expired |
 | `sign-in-refused` | Sign-in refused | 401, the sign-in was refused |
-| `duplicates` | Duplicated entries | each entry served twice |
-| `late-rows` | Late rows | an entry changed in the last 30 seconds is held back, then served with its earlier change time |
+| `duplicates` | Duplicated entries | each entry served twice in a list (a read of one entry gets it once) |
+| `late-rows` | Late rows | an entry changed in the last 30 seconds is held back, then served with its earlier change time; a read of it alone does not find it meanwhile |
 | `deleted-for-good` | Rows deleted for good | a read of changes gets no deletions |
 | `keys-rewritten` | Keys rewritten | an automatic change gives an entry a new key |
 | `field-added` | Field added | each entry served carries one more field |
@@ -227,12 +229,16 @@ A simulated system's module writes:
 2. **Its starting set**: a JSON file in its module, `{"<kind>": [entry, ...]}`.
 3. **Its routes**: `routes(state) -> APIRouter`, the calls a connector makes, written with FastAPI
    against its `SystemState`: `state.served(kind, changed_since=...)` (with the data faults applied),
-   `state.deletions(kind, since)`, `state.add`, `state.change`, `state.delete`,
+   `state.served_one(kind, key)` (one entry read alone, the same faults but duplicates; `NotFound`
+   while late rows hold it back), `state.deletions(kind, since)`, `state.add`, `state.change`, `state.delete`,
    `state.receive(kind, values)`, `state.entry(kind, key)`, and `state.hits("<scenario>")` for a
    scenario its routes apply themselves. `json_object(request)` and `parse_time(text)` check what a
    program sends; raising `Refusal` answers 422 (`NotFound` 404, `AlreadyThere` 409). A route may
    be `async def` or plain `def` (FastAPI runs those on a thread pool): every read and change of
    the state holds its lock, and a step of several reads and changes may hold `state.lock` too.
+   A step of several changes that must be kept whole (a document and its items) also holds
+   `state.changes()`: one transaction of the state file, so a simulator that stops half way keeps
+   none of it.
 4. **Its own failure scenarios** (optional): `Scenario(name, label, answer)`. With an `answer`, every
    call is answered with it while the scenario is on; without one, its routes ask
    `state.hits(name)` and act (a stale ETag on a conditional write, say).
@@ -243,7 +249,11 @@ A simulated system's module writes:
    given as `api_description`. The page's API tab lists it and the control API serves it;
    `tests/test_openapi.py` checks, for each system it names, that every route is described and
    every described call is a route, so add a new system there.
-7. **A function returning its `SimulatedSystem`**, and the entry point to it:
+7. **Whether it serves deletions**: `SimulatedSystem(serves_deletions=True)` when its reads of
+   changes report the entries deleted (`state.deletions`). Off by default, as for ERP 1 and POS 1:
+   its state then keeps no deleted entry, in memory or in the state file (and drops those an older
+   file holds). On, it keeps the newest 10,000 of each kind and forgets the oldest past that.
+8. **A function returning its `SimulatedSystem`**, and the entry point to it:
 
 ```toml
 # packages/fcon-simulator/pyproject.toml
@@ -342,7 +352,11 @@ state, so a plug-in adds its listeners once per state (ERP 1 keeps a weak map).
 
 **A plug-in's own parts.** `state.changed_at(kind, key)` is when an entry last changed, and
 `state.revision(kind, key)` its revision, one more at each change and from 1 again after a reset
-(a version or an ETag: two changes at the same clock time differ in revision). `state.reset_listeners` are called after each reset, for what a plug-in
+(a version or an ETag: two changes at the same clock time differ in revision). `state.times_switched_on(name)`
+counts the times a failure scenario was switched on (each time it is set on alone; only from off to
+on when every scenario is set at once, as the page's Save does; and when the flaky calls come back
+on with it set): a plug-in that acts when a scenario is switched on compares it with the count it
+saw last, as POS 1's `access-tokens-expired` does. `state.reset_listeners` are called after each reset, for what a plug-in
 keeps of its own (sign-ins, say). A plug-in's own setting is read in its system function from the
 environment; one it cannot use raises `SettingsError(what, todo)` (in the kit), and the command
 prints it and refuses to start.
