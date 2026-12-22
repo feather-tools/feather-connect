@@ -27,7 +27,7 @@
 - [ ] 3.3 ERP 1: the push as a hub event `{id, key, time, source, type}`, signed with `FCON_SIMULATOR_ERP_1_WEBHOOK_SECRET` when set (design 6, 10)
 - [x] 3.4 The package's workspace member `packages/connectors/fcon-connector-sap-s4-cpi`: `pyproject.toml` (depends on fcon-sdk only), the `fcon.connectors` entry point, the package object with its capabilities and `sign_in=OAuth2(grant="client_credentials", ...)`; the root `pyproject.toml` runs and measures its tests; the import contract still holds
 - [x] 3.5 The connection's settings: base address, token address, client id, sealed client secret, language (`EN`), condition type (`PPR0`) (design 1)
-- [ ] 3.6 The allow-list file and its reading: each entry point's calls and the iFlow version the package needs (design 4)
+- [x] 3.6 The allow-list file and its reading: each entry point's calls and the iFlow version the package needs (design 4)
 - [ ] 3.7 The OData client: the read entry point's address, the allow-list check before sending, `X-Correlation-Id` and `X-Fcon-Source`, OData V2 JSON (dates, decimals), key paging and `__next`, who refused and SAP's message cut to 300 characters (design 3, 4, 5)
 - [ ] 3.8 The products source: read by change time with the look-back, `list_all`, `fetch`; records as design 2 says
 - [ ] 3.9 The prices source: read by change time, `list_all`, `fetch` by the five-part key, the condition type from the settings, the option `sales_area`; records and key as design 2 says (design 6, 9)

@@ -1,0 +1,15 @@
+# The calls each entry point of the iFlow "fcon" lets through, as a method and a path under the
+# entry point, and the iFlow version this package needs (design decision 4). The package checks
+# every call against it before sending; the iFlow build writes it into the iFlow's parameters.
+iflow_version = "1.0.0"
+
+[read]
+calls = [
+  "GET sap/opu/odata/sap/API_PRODUCT_SRV/A_Product",
+  "GET sap/opu/odata/sap/API_PRODUCT_SRV/$metadata",
+  "GET sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgCndnRecdValidity",
+  "GET sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV/$metadata",
+]
+
+[write]
+calls = []
