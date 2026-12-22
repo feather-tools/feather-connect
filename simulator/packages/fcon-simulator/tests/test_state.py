@@ -88,13 +88,30 @@ def test_a_changed_entry_keeps_the_fields_not_given(state: SystemState):
     assert state.entry("products", "P-1") == {**KETTLE, "price": "27.50"}
 
 
+def numbered_jugs(shop: SimulatedSystem, clock: Clock) -> SystemState:
+    """A state serving jugs keyed by a whole number, holding jug 7."""
+    jugs = EntryKind("jugs", "Jugs", "number", (Field("number", "Number", kind="integer"), Field("name", "Name")))
+    state = SystemState(replace(shop, serves=(jugs,), receives=(), starting_set=None), clock=clock)
+    state.add("jugs", {"number": 7, "name": "Jug"})
+    return state
+
+
 def test_an_entry_key_cannot_change(state: SystemState):
     with pytest.raises(Refusal, match="The Code of an entry cannot change"):
         state.change("products", "P-1", {"code": "P-9"})
 
 
+def test_an_entry_number_key_cannot_change(shop: SimulatedSystem, clock: Clock):
+    with pytest.raises(Refusal, match="The Number of an entry cannot change"):
+        numbered_jugs(shop, clock).change("jugs", "7", {"number": 8})
+
+
 def test_the_key_may_be_given_unchanged(state: SystemState):
     assert state.change("products", "P-1", {"code": "P-1", "name": "Jug"})["name"] == "Jug"
+
+
+def test_a_number_key_may_be_given_unchanged(shop: SimulatedSystem, clock: Clock):
+    assert numbered_jugs(shop, clock).change("jugs", "7", {"number": 7, "name": "Mug"})["name"] == "Mug"
 
 
 @pytest.mark.parametrize("action", ["change", "delete", "entry"])
