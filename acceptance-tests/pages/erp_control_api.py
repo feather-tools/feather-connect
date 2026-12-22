@@ -8,7 +8,7 @@ openspec/changes/erp-simulator, design decisions 3, 5, 7 and 8, and
 
 Routes, under /api/systems/erp-1 (the kit's control API, simulator/README.md):
 `GET` (its whole state: `serves.products`, `serves.prices`, entries in the kit's form, decimals as
-"349.00", dates as "2026-01-01"), `PUT mode`, `POST automatic/rounds`, `PUT scenarios/<scenario>`,
+"349.00", dates as "2026-01-01"), `PUT mode`, `POST automatic/rounds`, `PUT scenarios/<scenario>`, `POST entries/products`,
 `PUT entries/prices/<condition record>`, `GET events` (`{"events": [{"at", "event", "key",
 "answer"}]}`, newest first) and `GET calls` (each call with `"headers": {"X-Fcon-Source": ...}`).
 The whole state also holds the sales orders and material documents posted (`serves.sales-orders`,
@@ -30,6 +30,7 @@ MODE_PATH = SYSTEM_PATH + "/mode"
 ROUNDS_PATH = SYSTEM_PATH + "/automatic/rounds"
 SCENARIO_PATH = SYSTEM_PATH + "/scenarios/%s"
 PRICE_PATH = SYSTEM_PATH + "/entries/prices/%s"
+ENTRIES_PATH = SYSTEM_PATH + "/entries/%s"
 EVENTS_PATH = SYSTEM_PATH + "/events"
 CALLS_PATH = SYSTEM_PATH + "/calls"
 
@@ -38,6 +39,8 @@ SALES_ORDERS, SALES_ORDER_ITEMS = "sales-orders", "sales-order-items"
 MATERIAL_DOCUMENTS, MATERIAL_DOCUMENT_ITEMS = "material-documents", "material-document-items"
 PRODUCT, DESCRIPTION = "Product", "ProductDescription"
 RECORD, MATERIAL, AMOUNT = "ConditionRecord", "Material", "ConditionRateValue"
+# The fields of a product a test adds beside its number and description: those of the starting set's.
+NEW_PRODUCT = {"ProductType": "FERT", "BaseUnit": "PC", "ProductGroup": "COFFEE"}
 PRICE_CHANGED = "price.changed"
 SOURCE_HEADER = "X-Fcon-Source"
 
@@ -139,6 +142,10 @@ class ErpControlApi:
             if price.get(MATERIAL) == product and Decimal(str(price.get(AMOUNT))) == Decimal(amount):
                 return price[RECORD]
         raise AssertionError("ERP 1 holds no price of %s for %s" % (amount, product))
+
+    def add_product(self, number, name):
+        """Adds the product `number` ("FG#100") described as `name`, with the starting set's other fields."""
+        self._send("POST", ENTRIES_PATH % PRODUCTS, {PRODUCT: number, DESCRIPTION: name, **NEW_PRODUCT})
 
     def change_price(self, record, amount):
         """Changes the price `record` to `amount` ("359.00")."""

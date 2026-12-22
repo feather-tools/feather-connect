@@ -26,6 +26,7 @@ Under the system's address /systems/erp-1/:
   `to_MaterialDocumentItem`): the document with its items; a material document's key names its
   year and its number.
 - A path off the allow-list: 403 in the integration layer's plain-text answer.
+- Each entity read carries its own link, `__metadata.uri`: the full address of its read alone.
 """
 
 import base64
@@ -267,6 +268,17 @@ class ErpProgram:
     def read_product(self, product, source=DEFAULT_SOURCE):
         """Reads one product through the read iFlow."""
         return self._call("GET", READ_IFLOW + "%s(%s)?$format=json" % (PRODUCTS, _key(product)), source=source)
+
+    def follow_link_of(self, product):
+        """Follows the link (`__metadata.uri`) the last read of the products gave `product`,
+        as it was given; fails the step when that read holds no such product or link.
+        """
+        read = self.last
+        found = [one for one in (read.results() if read else []) if one.get(PRODUCT) == product]
+        link = ((found[0].get("__metadata") if found else None) or {}).get("uri")
+        if not link:
+            raise AssertionError("the products read hold no link to %s: %r" % (product, read))
+        return self._call("GET", link)
 
     def read_prices(self):
         """Reads every price through the read iFlow."""

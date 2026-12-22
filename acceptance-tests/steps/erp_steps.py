@@ -91,7 +91,13 @@ def _lines(text):
     return lines
 
 
-register_type(Product=_product, Amount=_amount, Lines=_lines)
+@parse.with_pattern(r"FG\S+")
+def _any_product(text):
+    """A product number with any characters in it after "FG" ("FG#100"), as a test may add one."""
+    return text
+
+
+register_type(Product=_product, AnyProduct=_any_product, Amount=_amount, Lines=_lines)
 DEFAULT_ORDERED_AS = "INV-000001"  # what a sales order is ordered as when the scenario names nothing
 
 
@@ -154,6 +160,12 @@ def step_test_has_changed_after_noted_time(context, name, old, new):
     context.erp_api.change_price(record, new)
 
 
+@given('a test has added the product {product:AnyProduct} "{name}" to ERP 1')
+def step_test_has_added_product(context, product, name):
+    _start(context)
+    context.erp_api.add_product(product, name)
+
+
 @when("a test changes the {name}'s price from {old:Amount} to {new:Amount} rupees")
 def step_test_changes_price(context, name, old, new):
     record = context.erp_api.price_record_of(context.erp_api.product_named(name), old)
@@ -189,6 +201,13 @@ def step_program_reads_without_signing_in(context):
 def step_program_reads_products(context):
     context.erp_program.sign_in()
     context.erp_program.read_products()
+
+
+@when("a program signs in, reads the products through the read iFlow and follows {product:AnyProduct}'s link")
+def step_program_follows_link(context, product):
+    context.erp_program.sign_in()
+    context.erp_program.read_products()
+    context.erp_program.follow_link_of(product)
 
 
 @when("a program signs in and reads the prices through the read iFlow")
@@ -288,6 +307,15 @@ def step_gets_products(context, count, product, name):
     assert len(products) == count, "expected %d products, the program got %d: %r" % (count, len(products), answer)
     found = [one for one in products if one.get(PRODUCT) == product and one.get(DESCRIPTION) == name]
     assert found, "expected %s %r among the products, the program got %r" % (product, name, answer)
+
+
+@then('it gets {product:AnyProduct} "{name}"')
+def step_gets_product(context, product, name):
+    answer = context.erp_program.last
+    entity = answer.entity() if answer.status == OK else None
+    assert entity is not None and entity.get(PRODUCT) == product and entity.get(DESCRIPTION) == name, (
+        "expected %s %r, the program got %r" % (product, name, answer)
+    )
 
 
 @then("it gets {product:Product}'s price of {amount:Amount} rupees, valid from {day:d} {month} {year:d} with no end")
