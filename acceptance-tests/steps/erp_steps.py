@@ -9,6 +9,10 @@ connector would (pages/erp_program.py); "a test" drives the control API
 (pages/erp_control_page.py), in the one scenario that needs a browser.
 The simulator is started for each scenario (support/simulator.py) with
 ERP 1 alone.
+
+The SAP S4 CPI connector's change (openspec/changes/connector-sap-s4-cpi) adds a product read with
+its details, each price's sales area, a read after a key, an iFlow describing itself, who gave an
+answer, and the push as a signed event the hub's webhook receiver takes.
 """
 
 import time
@@ -17,6 +21,8 @@ from decimal import Decimal
 
 import parse
 from behave import given, register_type, then, when
+from pages import erp_control_api as api
+from pages import erp_program as program
 from pages.erp_control_api import MATERIAL_DOCUMENT_ITEMS, MATERIAL_DOCUMENTS, SALES_ORDER_ITEMS, SALES_ORDERS
 from pages.erp_program import (
     AMOUNT,
@@ -91,7 +97,26 @@ def _lines(text):
     return lines
 
 
-register_type(Product=_product, Amount=_amount, Lines=_lines)
+@parse.with_pattern(r"\d{4}/\d{2}")
+def _sales_area(text):
+    """A sales area: a sales organisation and a distribution channel, "1000/10"."""
+    return text
+
+
+@parse.with_pattern(r"\d+")
+def _digits(text):
+    """A code of digits, kept as text: a barcode, a tax classification, a sales status ("02")."""
+    return text
+
+
+@parse.with_pattern(r"\d+\.\d+\.\d+")
+def _version(text):
+    """An iFlow's version: "1.0.0"."""
+    return text
+
+
+register_type(Product=_product, Amount=_amount, Lines=_lines, SalesArea=_sales_area, Digits=_digits,
+              IflowVersion=_version)  # fmt: skip
 DEFAULT_ORDERED_AS = "INV-000001"  # what a sales order is ordered as when the scenario names nothing
 
 
@@ -219,6 +244,25 @@ def _price_today(context, product):
     raise AssertionError("ERP 1 holds no price for %s in force today" % product)
 
 
+@when("a program signs in and reads {product:Product} with its details through the read iFlow")
+def step_program_reads_product_details(context, product):
+    context.erp_program.sign_in()
+    context.erp_program.read_product_with_details(product)
+
+
+@when("a program signs in and reads the products after {product:Product} through the read iFlow, in the order of "
+      "their numbers")  # fmt: skip
+def step_program_reads_products_after(context, product):
+    context.erp_program.sign_in()
+    context.erp_program.read_products_after(product)
+
+
+@when("a program signs in and asks the read iFlow about itself")
+def step_program_asks_iflow(context):
+    context.erp_program.sign_in()
+    context.erp_program.ask_iflow_about_itself()
+
+
 # -- a program, changing a price ---------------------------------------------------------
 
 
@@ -337,6 +381,72 @@ def step_reads_that_price_again(context, amount):
     )
 
 
+@then('it gets {product:Product} named "{name}" in English, with barcode {barcode:Digits}, tax classification '
+      "{tax:Digits}, the sales area {first:SalesArea}, and the sales area {second:SalesArea} with the sales status "
+      "{status:Digits}")  # fmt: skip
+def step_gets_product_details(context, product, name, barcode, tax, first, second, status):  # noqa: PLR0913 - the words' parts
+    answer = context.erp_program.last
+    entity = answer.entity() if answer.status == OK else None
+    assert entity is not None and entity.get(PRODUCT) == product, "expected %s, the program got %r" % (product, answer)
+    details = program.ProductDetails.of(entity)
+    assert details.names.get(program.ENGLISH) == name, "expected %r in English, got %r" % (name, details)
+    assert details.barcodes == [barcode], "expected the barcode %s, got %r" % (barcode, details)
+    assert details.tax_classes == [tax], "expected the tax classification %s, got %r" % (tax, details)
+    assert details.sales_areas == {first: "", second: status}, "expected %s, and %s with the status %s, got %r" % (
+        first, second, status, details)  # fmt: skip
+
+
+@then("it gets {product:Product}'s price of {first:Amount} rupees in the sales area {first_area:SalesArea} and its "
+      "price of {second:Amount} rupees in the sales area {second_area:SalesArea}")  # fmt: skip
+def step_gets_prices_by_sales_area(context, product, first, first_area, second, second_area):
+    answer = context.erp_program.last
+    assert answer.status == OK, "the prices could not be read: %r" % answer
+    held = program.prices_by_sales_area(answer, product)
+    wanted = {(first_area, Decimal(first)), (second_area, Decimal(second))}
+    assert wanted <= held, "expected %s's prices %r, the program got %r" % (product, wanted, held)
+
+
+@then("it gets {first:Product} and {second:Product}, in that order")
+def step_gets_products_in_order(context, first, second):
+    answer = context.erp_program.last
+    assert answer.status == OK, "the products could not be read: %r" % answer
+    numbers = [one.get(PRODUCT) for one in answer.results()]
+    assert numbers == [first, second], "expected %s and %s, the program got %r" % (first, second, numbers)
+
+
+@then("it gets the version {version:IflowVersion}, and an allow-list that lets through the products and the prices")
+def step_gets_version_and_allow_list(context, version):
+    body = _iflow_about_itself(context, version)
+    wanted = {program.READ_CALL % program.PRODUCTS, program.READ_CALL % program.PRICES}
+    listed = set(body.get(program.ALLOW_LIST) or [])
+    assert wanted <= listed, "expected the allow-list to let through %r, it lists %r" % (wanted, listed)
+
+
+@then("it gets the version {version:IflowVersion}")
+def step_gets_version(context, version):
+    _iflow_about_itself(context, version)
+
+
+def _iflow_about_itself(context, version):
+    """What the read iFlow said about itself, once it is checked to say `version`."""
+    answer = context.erp_program.last
+    body = answer.json() if answer.status == OK else None
+    assert isinstance(body, dict) and body.get(program.VERSION) == version, (
+        "expected the version %s, the program got %r" % (version, answer))  # fmt: skip
+    return body
+
+
+@then("it is refused with the ERP's message that the user has no authorization for the products, the answer marked "
+      "as from the ERP")  # fmt: skip
+def step_refused_by_erp(context):
+    answer = context.erp_program.last
+    assert answer.status == FORBIDDEN, "expected a refusal (403), the program got %r" % answer
+    assert program.NO_AUTHORIZATION in (answer.error_message() or ""), "expected %r, the program got %r" % (
+        program.NO_AUTHORIZATION, answer)  # fmt: skip
+    assert answer.header(program.SOURCE_HEADER) == program.FROM_SAP, "expected %s: %s, the program got %r" % (
+        program.SOURCE_HEADER, program.FROM_SAP, answer)  # fmt: skip
+
+
 @then("it is told the security token is missing or wrong")
 def step_told_token_wrong(context):
     answer = context.erp_program.last
@@ -415,15 +525,38 @@ def step_receiver_gets_price_change(context, seconds, product, amount):
         push,
     )
     assert (push.json() or {}).get("currency") == RUPEES, "expected the amount in rupees, the push was %r" % push
-    context.erp_pushed_record = push.json().get("condition_record")
+    context.erp_pushed_keys = (push.json().get("condition_record"),)
+
+
+@then("within {seconds:d} seconds the receiver gets an event naming {product:Product}'s {condition} price in the sales "
+      "area {area:SalesArea} from {day:d} {month} {year:d}, marked as coming from ERP 1 and signed with the webhook "
+      "secret")  # fmt: skip
+def step_receiver_gets_event(context, seconds, product, condition, area, day, month, year):  # noqa: PLR0913 - the words' parts
+    key = context.erp_api.push_key(product, area, condition, date(year, MONTHS[month], day))
+
+    def is_the_event(push):
+        return (push.json() or {}).get(api.PUSH_KEY) == key
+
+    push = context.hub_receiver.wait_for(is_the_event, seconds)
+    assert push is not None, "expected an event naming %s within %d s, the receiver got %r" % (
+        key, seconds, context.hub_receiver.pushes())  # fmt: skip
+    body = push.json()
+    marked = (body.get(api.PUSH_SOURCE), body.get(api.PUSH_TYPE), push.header(api.SOURCE_HEADER))
+    assert marked == (api.ERP_SOURCE, api.PRICE_CHANGED, api.ERP_SOURCE), (
+        "expected an event %s from %s (and %s: %s), the push was %r"
+        % (api.PRICE_CHANGED, api.ERP_SOURCE, api.SOURCE_HEADER, api.ERP_SOURCE, push))  # fmt: skip
+    missing = [field for field in (api.PUSH_ID, api.PUSH_TIME) if not body.get(field)]
+    assert not missing, "expected the event to give its %s, the push was %r" % (" and ".join(missing), push)
+    assert push.signed_with(api.WEBHOOK_SECRET), "expected the push signed with the webhook secret: %r" % push
+    context.erp_pushed_keys = (key, context.erp_api.record_of_push_key(key))
 
 
 @then("a test reading the events ERP 1 sent gets that price change, with the receiver's answer")
 def step_test_reads_events(context):
-    record = context.erp_pushed_record
-    event, events = context.erp_api.event_within(record, context.hub_receiver.answer(), EVENT_RECORDED_WITHIN_S)
+    keys = context.erp_pushed_keys
+    event, events = context.erp_api.event_within(keys, context.hub_receiver.answer(), EVENT_RECORDED_WITHIN_S)
     assert event is not None, "expected the price change of %s with the answer %r, the test read %r" % (
-        record,
+        keys,
         context.hub_receiver.answer(),
         events,
     )
@@ -431,10 +564,10 @@ def step_test_reads_events(context):
 
 @then("the control page shows that price change among the events ERP 1 sent, with the receiver's answer")
 def step_page_shows_event(context):
-    record = context.erp_pushed_record
-    shown, rows = context.erp_page.shows_event(PRICE_CHANGED, record, context.hub_receiver.answer())
+    keys = context.erp_pushed_keys
+    shown, rows = context.erp_page.shows_event(PRICE_CHANGED, keys, context.hub_receiver.answer())
     assert shown, "expected the price change of %s with the answer %r, the page shows %r" % (
-        record,
+        keys,
         context.hub_receiver.answer(),
         rows,
     )

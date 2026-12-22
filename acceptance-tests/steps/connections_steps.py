@@ -198,7 +198,9 @@ def step_second_sets(context, value):
 
 @when('the operator tests the connection "{name:CText}"')
 def step_tests(context, name):
-    if context.connector_project.is_connection(name):
+    if context.sap_project.in_use and context.sap_project.is_connection(name):  # "shop-erp" read through SAP S4 CPI
+        context.sap_project.test()
+    elif context.connector_project.is_connection(name):
         context.connector_project.test()
     elif context.postgres_project.is_connection(name):
         context.postgres_project.test()
