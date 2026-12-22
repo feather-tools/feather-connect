@@ -36,7 +36,6 @@
 - [ ] 3.12 Logs: a read's start with its correlation id; a failed read names the connection, the stream and who refused, never a token, a secret or a record's value
 - [ ] 3.13 Docs: the package's README (streams and records, the connection, the CPI setup: importing the archive, the technical user with role `fcon.read`, the display-only SAP user; limits; support level; the trademark notice), `docs/architecture.md` (SAP through CPI), `docs/runbook.md` (a refused allow-list, an iFlow older than the package, a sign-in CPI refuses), `docs/requirements.md` § 7 (R13.8, R13.20, R9.3, R13.21), ADR 0047 accepted
 - [ ] 3.14 At sync, the main erp-simulator spec's Purpose updated: several prices per product, sales areas, a product's details, the source header naming who answered
-- [ ] 3.15 The hub issue for one dataset polled, compared nightly and pushed (proposed answer 1), filed in M1 and named as blocking #125, if the owner confirms the answer
 
 ## 4. Completion
 

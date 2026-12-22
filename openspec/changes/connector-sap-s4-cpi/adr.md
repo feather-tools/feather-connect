@@ -1,12 +1,12 @@
 # ADR Review Manifest
 
-- Status: proposed
+- Status: accepted
 - Review date: 2026-12-22
 
 ## Review Summary
 
 One new ADR, 0047, for reaching SAP S/4HANA through one CPI pass-through iFlow with SAP's data
-model kept in the connector; it waits for the owner's acceptance with the proposal and specs. The
+model kept in the connector; accepted by the owner, 22-Dec-2026. The
 issue's "Touches" line claimed 0040, which the simulator's ADR has since taken. The rest is in
 `design.md`.
 

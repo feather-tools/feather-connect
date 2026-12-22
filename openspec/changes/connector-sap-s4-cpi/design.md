@@ -28,12 +28,14 @@ flowchart LR
 ## Goals / Non-Goals
 
 **Goals:** the package (connection, two streams with read, list-all and fetch, the self-check),
-the iFlow source and its build script, inner tests against ERP 1 served in process, acceptance
+the iFlow source and its build script, inner tests against a fake of the kit's web client
+(the product never imports the simulator, ADR 0040), acceptance
 scenarios against the simulator, and ERP 1 grown to SAP's shape for what is read.
 
 **Non-Goals:** writes (#154); SAP's own price pushes (#155); the write side falling back to the
-read side's client (#154, proposed answer 2); one dataset polled, compared and pushed (a hub
-issue, proposed answer 1); plants, storage and valuation (R13.19); extraction views with change
+read side's client, the "same client" line and the shared-client warning (#154, the owner's
+answer 2); one dataset polled, compared and pushed, and a polled dataset split by hash (#164,
+the owner's answer 1); plants, storage and valuation (R13.19); extraction views with change
 tracking.
 
 ## Decisions
@@ -124,7 +126,7 @@ allow-list.
 and fails naming each call of the package's read list that `_info`'s allow-list lacks; then it
 reads `$metadata` of `API_PRODUCT_SRV` and `API_SLSPRICINGCONDITIONRECORD_SRV`. The streams are
 tried by the kit's self-check as for any package (their first block). The write side is not set in
-this version, so it reports "write side not configured" (proposed answer 2). Rejected: checking
+this version, so it reports "write side not configured" (#154). Rejected: checking
 `$metadata` alone: a missing allow-list entry would surface only in a run.
 
 ### 9. Prices are split by sales area through a table of slices; products stay one slice
@@ -134,8 +136,7 @@ source; it plans hash buckets only for a pushed dataset (`fcon_server.worker.pla
 stream "prices" takes an option `sales_area` (`"1000/10"`), which adds `SalesOrganization eq
 '1000' and DistributionChannel eq '10'` to every read, list and fetch, and a flow gives each store
 row its own prices stream (`fc.Slice("north", source=sap.stream("prices", ...,
-sales_area="1000/10"))`). Products are read as one slice; splitting them by hash waits for the hub
-issue of proposed answer 1, and their scheduled comparison runs, until then, on a dataset the hub
+sales_area="1000/10"))`). Products are read as one slice; splitting them by hash waits for #164, and their scheduled comparison runs, until then, on a dataset the hub
 treats as pushed (`Events()` with no webhook) with a flow schedule. Rejected: `ByValue` splits on
 the dataset: the hub fails such a plan ("read it from a table").
 

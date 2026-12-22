@@ -1,6 +1,6 @@
 # 0047. SAP S/4HANA is reached through one CPI pass-through iFlow, its data model kept in the connector
 
-- Status: proposed
+- Status: accepted (the owner, 22-Dec-2026)
 - Date: 2026-12-22
 - Decision-makers: the project owner
 - Decided in: issue #124 (`openspec/changes/connector-sap-s4-cpi`)

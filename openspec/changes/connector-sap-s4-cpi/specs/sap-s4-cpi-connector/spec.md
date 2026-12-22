@@ -9,7 +9,10 @@ through. The iFlow has a read entry point and a write entry point, each with its
 and its own CPI role; in this version the write entry point lets nothing through. The connector
 signs in with the client details of a CPI technical user. A *sales area* is a sales organisation
 and a distribution channel, such as 1000/10. The examples use ERP 1, the simulated SAP S/4HANA,
-its product FG-1001 "Espresso machine" and the connection "shop-erp". Covers R13.8 (SAP S4 CPI)
+its product FG-1001 "Espresso machine" and the connection "shop-erp". This version reads only;
+writes come with #154. Each stream can read what changed, list everything and read a record by
+key; one dataset using all three at once, and products split by a hash of their number, come
+with the hub's #164. Covers R13.8 (SAP S4 CPI)
 and R13.20 (its connection).
 
 ## ADDED Requirements

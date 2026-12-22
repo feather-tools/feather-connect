@@ -45,7 +45,7 @@ into CPI, its allow-lists written from one file in the package.
 - **Slices** (point 6): the stream "prices" can read one sales area alone and each price carries
   its sales organisation and distribution channel, so a flow splits prices by sales area through a
   table of slices (one row per store, each reading its sales area), as the hub plans today.
-  Products are read as one slice for now (proposed answer 1).
+  Products are read as one slice until #164.
 - **Reads only**: every call goes through the read entry point and is a read on the package's
   allow-list; the scenarios check it in ERP 1's call log.
 - **The iFlow** (owner, 22-Dec-2026): one iFlow source, kept unzipped in the package, with two
@@ -65,32 +65,31 @@ into CPI, its allow-lists written from one file in the package.
   products", SAP's own authorization refusal), and a price push becomes an event the hub's
   receiver takes, signed with the webhook secret.
 
-Proposed answers to questions the agreed design leaves open, for the owner to confirm (they are
-built this way unless the owner says otherwise):
+The owner's answers to the questions the agreed design left open (22-Dec-2026, on #124):
 
 1. **Polling, the nightly comparison and pushes on one dataset.** The hub finds a dataset's
    changes one way: a cursor poll, a full read, or pushed events with a scheduled comparison.
    Point 4 asks for a cursor poll every 15 minutes and a nightly comparison on the same dataset,
    and pushes too for prices. The hub also splits a polled dataset only through a table of slices,
    so products can't yet be split by a hash of their number (point 6; hash buckets are planned for
-   pushed datasets only). Proposed: this change builds the connector's side of all three (read by
+   pushed datasets only). The owner chose: this change builds the connector's side of all three (read by
    change time, list everything, read by key) and proves each with the kind of dataset the hub
    runs today; letting one dataset be polled, compared nightly and pushed, and splitting a polled
-   dataset by hash, is a hub change filed as its own M1 issue, which #125 waits for. The
+   dataset by hash, is the hub's side, issue #164 (M1), which #125 waits for. The
    15-minute and nightly schedules are the flow's, set in #125's template.
 2. **One client by default.** In this change the write side makes no call, so it never signs in.
-   Proposed: the write side's client id and secret falling back to the read side's, the "same
+   The owner chose: the write side's client id and secret falling back to the read side's, the "same
    client" line on the connection's page, and what the self-check says of a shared client, come
    with #154, the first change whose write side signs in. Here the write side is declared, and the
    test says "write side not configured" until it is set.
-3. **Sellable.** Proposed: each sales area carries SAP's own sales status and deletion flag as they
-   are, and the connector derives no "sellable" flag, because what a sales status means is set up
+3. **Sellable.** Each sales area carries SAP's own sales status and deletion flag as they
+   are (the owner's choice), and the connector derives no "sellable" flag, because what a sales status means is set up
    per SAP system; #125's routes decide which products a store sells.
 
 Not in this change: writes through the write entry point (#154); SAP's price pushes from S/4HANA
 (#155); plants, storage and valuation data (later versions, R13.19); the price in force on a day
 (#125); extraction views with change tracking; one dataset polled, compared and pushed, and
-products split by hash (proposed answer 1); the flows' schedules (#125).
+products split by hash (#164); the flows' schedules (#125).
 
 How we will know it is broken: a read that fails names the connection, the stream and who refused
 it (the integration layer or SAP, with SAP's message), never a token, a secret or a record's
