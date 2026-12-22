@@ -31,9 +31,9 @@ package = ConnectorPackage(
     ),
     sign_in=OAuth2(
         grant="client_credentials",
-        token_url="token_url",
+        token_url="token_url",  # noqa: S106  # the names of the connection's fields, not their values
         client_id="client_id",
-        client_secret="client_secret",
+        client_secret="client_secret",  # noqa: S106  # likewise
         base_url="base_url",
     ),
 )
