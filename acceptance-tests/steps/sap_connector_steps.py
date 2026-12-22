@@ -157,13 +157,13 @@ def step_products_compared(context, name, product):
 @when('a run of the flow that reads the products of "{name:SapText}" ends')
 def step_products_run(context, name):
     _is(name, sp.CONNECTION, "connection")
-    _project(context).run(sp.PRODUCTS)
+    _project(context).run_to_end(sp.PRODUCTS)
 
 
 @when('a run of the flow that reads the prices of "{name:SapText}" ends')
 def step_prices_run(context, name):
     _is(name, sp.CONNECTION, "connection")
-    _project(context).run(sp.PRICES)
+    _project(context).run_to_end(sp.PRICES)
 
 
 @when("a run of that flow ends")

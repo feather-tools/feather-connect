@@ -184,6 +184,7 @@ class SapProject(ConnectorProject):
         self.sides_set = False
         self.runs = []  # (flow, run id) of every run, in order
         self.versions_before = 0  # the products' versions before the latest run
+        self.run_problem = None  # why the latest run the steps waited for did not succeed, if it did not
 
     # -- the flow package -------------------------------------------------------------
 
@@ -303,6 +304,11 @@ class SapProject(ConnectorProject):
         if why:
             raise AssertionError(why)
 
+    def run_to_end(self, dataset):
+        """A run of the flow reading the dataset, waited for until it ends; why it did not succeed is kept for the
+        steps that read what it stored (a scenario's run may be meant to fail)."""
+        self.run_problem = self.workers.run_succeeded(self.queue(dataset))
+
     def read_failed_saying(self, *texts):
         """Why the latest run did not fail, a task of it saying every one of `texts`, if it did not."""
         return self.workers.run_failed_saying(self.runs[-1][1], *texts)
@@ -310,7 +316,9 @@ class SapProject(ConnectorProject):
     # -- what the datasets hold -----------------------------------------------------------
 
     def stored(self, dataset):
-        """The records the dataset's sealed versions hold, version by version."""
+        """The records the dataset's sealed versions hold, version by version; fails when the latest run failed."""
+        if self.run_problem is not None:
+            raise AssertionError(self.run_problem)
         asked = {"package": PACKAGE, "dataset": dataset, "state": "sealed"}
         return self.workers.engine_work("stored", asked)["records"]
 
