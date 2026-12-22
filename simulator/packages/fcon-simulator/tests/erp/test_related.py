@@ -117,7 +117,9 @@ def test_the_barcode_comes_under_the_unit_of_measure_marked_main(client: TestCli
 
 
 def test_a_list_read_expands_several_related_records_at_once(client: TestClient, signed_in: dict[str, str]):
-    expand = "to_Description,to_SalesDelivery, to_ProductSalesTax,to_ProductUnitsOfMeasure/to_InternationalArticleNumber"
+    expand = (
+        "to_Description,to_SalesDelivery, to_ProductSalesTax,to_ProductUnitsOfMeasure/to_InternationalArticleNumber"
+    )
 
     answer = client.get(PRODUCTS, params={"$expand": expand}, headers=signed_in)
 
