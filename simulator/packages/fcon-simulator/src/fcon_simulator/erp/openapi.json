@@ -2140,7 +2140,7 @@
           "type": "string"
         },
         "example": "Product gt 'FG-1003' and LastChangeDateTime ge datetimeoffset'2027-01-31T08:00:00Z'",
-        "description": "Comparisons (eq, gt, ge, lt, le) joined by and, on the set's fields and LastChangeDateTime (a condition record: CreationDate and NumberOfDaysSinceLastChange, -1 for a price never changed): 'text' (quotes doubled), a whole number, datetimeoffset'<ISO>' or datetime'<ISO>' (a date field by its day, the change time to the millisecond)"
+        "description": "Comparisons (eq, gt, ge, lt, le) joined by and, on the set's fields and LastChangeDateTime (a product: CreationDate too; a condition record: CreationDate and NumberOfDaysSinceLastChange, -1 for a price never changed): 'text' (quotes doubled), a whole number, datetimeoffset'<ISO>' or datetime'<ISO>' (a date field by its day, the change time to the millisecond)"
       },
       "top": {
         "name": "$top",
@@ -2294,6 +2294,10 @@
           },
           "LastChangeDateTime": {
             "type": "string"
+          },
+          "CreationDate": {
+            "type": "string",
+            "description": "/Date(<ms>)/: the day the product was made"
           },
           "to_Description": {
             "type": "object",

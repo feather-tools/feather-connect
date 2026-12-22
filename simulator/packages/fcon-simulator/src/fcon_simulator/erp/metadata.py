@@ -15,7 +15,7 @@ from fcon_simulator.erp.odata import CONDITION_RECORD_SET, PRICE_SET, PRODUCT_SE
 METADATA = re.compile(rf"{re.escape(SERVICES)}(?P<service>[A-Za-z0-9_]+)/\$metadata")  # a service's $metadata path
 ENTITY_TYPES = {  # each service's entity sets, and the properties and navigations (to_...) of each one's type
     PRODUCT_SET.service: {
-        PRODUCT_SET.name: ("Product", "ProductType", "BaseUnit", "ProductGroup", "LastChangeDateTime",
+        PRODUCT_SET.name: ("Product", "ProductType", "BaseUnit", "ProductGroup", "LastChangeDateTime", "CreationDate",
                            "ProductDescription", "to_Description", "to_SalesDelivery", "to_ProductSalesTax",
                            "to_ProductUnitsOfMeasure"),
         "A_ProductDescription": ("Product", "Language", "ProductDescription"),

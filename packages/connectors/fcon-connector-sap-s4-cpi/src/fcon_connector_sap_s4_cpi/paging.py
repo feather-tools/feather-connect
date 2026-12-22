@@ -13,8 +13,8 @@ read started, and only the last gives the new position (design decision 3c).
 """
 
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
-from datetime import datetime, timedelta
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
 from typing import cast
 
 from fcon_connector_sap_s4_cpi.odata import ODataClient, Row
@@ -25,6 +25,7 @@ from fcon_sdk.values import Position
 TOP = 200  # rows a page asks for
 CHANGE_TIME = "LastChangeDateTime"  # SAP's change time, which each stream is read by
 OVERLAP = timedelta(minutes=10)  # each read by change time starts this long before the last one stopped
+TIME_ZONE_DAY = timedelta(days=1)  # SAP counts days in its own time zone, at most a day off UTC's
 MILLISECOND = timedelta(milliseconds=1)  # the finest time SAP's JSON shows
 
 
@@ -70,6 +71,13 @@ def changed_since(client: ODataClient, entity_set: EntitySet, pos: str) -> Itera
             (f"{CHANGE_TIME} ge {time_literal(shown)}", f"{CHANGE_TIME} lt {time_literal(next_millisecond)}"),
         )
         clauses = (f"{CHANGE_TIME} ge {time_literal(next_millisecond)}",)
+
+
+def made_since(entity_set: EntitySet, at: str) -> EntitySet:
+    """The rows made since the day before `at` (an ISO time) less ten minutes: SAP counts days in its own time zone."""
+    day = (datetime.fromisoformat(at) - OVERLAP).astimezone(UTC).date() - TIME_ZONE_DAY
+    made = f"CreationDate ge datetime'{day.isoformat()}T00:00:00'"
+    return replace(entity_set, filters=(*entity_set.filters, made))
 
 
 def by_key(client: ODataClient, entity_set: EntitySet, clauses: tuple[str, ...] = ()) -> Iterator[list[Row]]:

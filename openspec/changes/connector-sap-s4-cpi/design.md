@@ -198,6 +198,13 @@ web client; it takes SAP itself to send it, and it reaches only what the client'
   part way, and the next one asks only from a time.
 - The README names the settings to raise for a slow SAP: the fetch batch and the read's time limit.
 
+### 3i. Correction from the adversarial review, round 5
+
+A product made after the first read and never changed has no change time (3c), so no read by change
+time would find it, while its prices would come. A read from a position therefore first asks, by
+key, the products whose `CreationDate` is from the day before the position, as the prices' does
+(3b); these blocks keep the old position. ERP 1 serves and filters its products' `CreationDate`.
+
 ### 4. Every call is checked against the package's own allow-list before it is sent
 
 The allow-list file (`allow_list.toml`, in the package) names each entry point's calls as a method

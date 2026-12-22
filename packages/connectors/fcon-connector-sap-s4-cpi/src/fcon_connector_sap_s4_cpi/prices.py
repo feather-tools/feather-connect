@@ -23,11 +23,20 @@ decision 6).
 import re
 from collections.abc import Iterator, Sequence
 from dataclasses import replace
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from typing import TypeGuard
 
 from fcon_connector_sap_s4_cpi.odata import ODataClient, Row
-from fcon_connector_sap_s4_cpi.paging import OVERLAP, EntitySet, by_key, held_blocks, placed, resumed
+from fcon_connector_sap_s4_cpi.paging import (
+    OVERLAP,
+    TIME_ZONE_DAY,
+    EntitySet,
+    by_key,
+    held_blocks,
+    made_since,
+    placed,
+    resumed,
+)
 from fcon_connector_sap_s4_cpi.reading import SapSource, related, related_one, side_settings
 from fcon_connector_sap_s4_cpi.values import day_of, decimal_of, literal
 from fcon_sdk.changes import Block, Record
@@ -44,7 +53,6 @@ VALIDITIES_OF_RECORD = "to_SlsPrcgCndnRecdValidity"  # a condition record's vali
 DAYS_SINCE_CHANGE = "NumberOfDaysSinceLastChange"  # SAP's day count: 0 for today, -1 for never changed
 KEY_PARTS = ("Material", "SalesOrganization", "DistributionChannel", "ConditionType")  # then the start day
 START = "ConditionValidityStartDate"
-TIME_ZONE_DAY = timedelta(days=1)  # SAP counts days in its own time zone, at most a day off UTC's
 _SALES_AREA = re.compile(r"([^/]+)/([^/]+)")
 _NUMBERS = frozenset(  # the fields SAP keeps as numbers, with every document's item: `0` when empty
     {
@@ -241,8 +249,7 @@ def _changed_or_made(every: EntitySet, pos: str, now: datetime) -> list[EntitySe
     since = (datetime.fromisoformat(pos) - OVERLAP).astimezone(UTC).date()
     days = (now.astimezone(UTC).date() - since).days + TIME_ZONE_DAY.days
     changed = (f"{DAYS_SINCE_CHANGE} ge 0", f"{DAYS_SINCE_CHANGE} le {days}")
-    made = (f"CreationDate ge datetime'{(since - TIME_ZONE_DAY).isoformat()}T00:00:00'",)
-    return [replace(every, filters=(*every.filters, *changed)), replace(every, filters=(*every.filters, *made))]
+    return [replace(every, filters=(*every.filters, *changed)), made_since(every, pos)]
 
 
 def _decimal(value: object, field: str) -> object:

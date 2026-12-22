@@ -50,6 +50,9 @@ Records keep SAP's field names, so SAP's documentation says what each field is:
   `%25` and `|` `%7C`. It is the business key, since SAP gives a price a new condition record
   number when it is made again.
 
+A product SAP never changed since it was made has no change time, so a read from where the last
+one stopped also asks for the products made since the day before then (`CreationDate`).
+
 Reads page by key, 200 rows a page, never by position, so a row SAP adds or changes between pages
 is neither skipped nor read twice. A read by change time that fills a page takes all the rows of
 its last millisecond by key before it goes on, since SAP keeps times finer than it shows.

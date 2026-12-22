@@ -1,24 +1,25 @@
-"""When each of ERP 1's prices was made, so its condition record can say its creation day (issue 124, design 3b).
+"""When each of ERP 1's products and prices was made, so it can say its creation day (issue 124, design 3b and 3i).
 
 The simulator's state keeps when an entry last changed, not when it was made. `listen(state)`
-keeps, once per state, the time each price is added (a key rewritten adds it again) among what
-the ERP module keeps, so it is in the state file too, and forgets it when the price is deleted.
-The prices already held when it starts listening, and those a reset puts back, are taken as made
-when they last changed. `created_at` gives it, or, for a price with none kept, its change time.
+keeps, once per state, the time each one is added (a key rewritten adds it again) among what
+the ERP module keeps, so it is in the state file too, and forgets it when it is deleted.
+Those already held when it starts listening, and those a reset puts back, are taken as made
+when they last changed. `created_at` gives it, or, for one with none kept, its change time.
 """
 
 import weakref
 from datetime import datetime
 
-from fcon_simulator.erp.kinds import PRICES
+from fcon_simulator.erp.kinds import PRICES, PRODUCTS
 from fcon_simulator.kit import Change, SystemState
 
-CREATED = "price-created"  # the name the creation times are kept under, by condition record
+# The name each kind's creation times are kept under, by key.
+CREATED = {PRICES.name: "price-created", PRODUCTS.name: "product-created"}
 _LISTENING: weakref.WeakSet[SystemState] = weakref.WeakSet()  # the states already listened to
 
 
 def listen(state: SystemState) -> None:
-    """Keep the time each price of `state` is added, from now on; once per state."""
+    """Keep the time each product and price of `state` is added, from now on; once per state."""
     if state in _LISTENING:
         return
     _LISTENING.add(state)
@@ -28,25 +29,27 @@ def listen(state: SystemState) -> None:
 
 
 def _note_held(state: SystemState) -> None:
-    """Take each price held with no creation time kept as made when it last changed."""
+    """Take each one held with no creation time kept as made when it last changed."""
     with state.lock:
-        kept = state.kept(CREATED)
-        for key in state.keys(PRICES.name):
-            if key not in kept:
-                state.keep(CREATED, key, state.changed_at(PRICES.name, key).isoformat())
+        for kind, name in CREATED.items():
+            kept = state.kept(name)
+            for key in state.keys(kind):
+                if key not in kept:
+                    state.keep(name, key, state.changed_at(kind, key).isoformat())
 
 
 def _note(state: SystemState, change: Change) -> None:
-    """Keep a price's creation time when it is added; forget it when it is deleted."""
-    if change.kind != PRICES.name:
+    """Keep a product's or a price's creation time when it is added; forget it when it is deleted."""
+    name = CREATED.get(change.kind)
+    if name is None:
         return
     if change.what == "added":
-        state.keep(CREATED, change.key, change.at.isoformat())
+        state.keep(name, change.key, change.at.isoformat())
     elif change.what == "deleted":
-        state.forget(CREATED, change.key)
+        state.forget(name, change.key)
 
 
 def created_at(state: SystemState, kind: str, key: str, changed_at: datetime) -> datetime:
-    """When the entry of `kind` whose key is `key` was made: as kept for a price, else `changed_at`."""
-    kept = state.kept(CREATED).get(key) if kind == PRICES.name else None
+    """When the entry of `kind` whose key is `key` was made: as kept for a product or a price, else `changed_at`."""
+    kept = state.kept(CREATED[kind]).get(key) if kind in CREATED else None
     return datetime.fromisoformat(kept) if isinstance(kept, str) else changed_at

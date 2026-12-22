@@ -32,7 +32,7 @@ from fcon_simulator.kit import Entry, EntryKind, NotFound, SystemState
 
 SERVICES = "sap/opu/odata/sap/"  # where the ERP's OData V2 services are, under each iFlow
 CHANGE_TIME = "LastChangeDateTime"  # the change time each entity carries, kept by the simulator
-CREATION_DATE = "CreationDate"  # a condition record's creation day, which it carries instead
+CREATION_DATE = "CreationDate"  # a product's creation day, and a condition record's, which carries it instead
 DAYS_SINCE_CHANGE = "NumberOfDaysSinceLastChange"  # SAP's day count on a condition record, to filter on only
 NEVER_CHANGED = -1  # the day count of a condition record never changed since it was made
 MAX_PAGE = 10_000  # the largest $top and $skip taken (design.md, Threats: limits on input)
@@ -86,7 +86,7 @@ class EntitySet:
     from its flat entries (related.py), and `hidden` the fields of its kind kept only to build
     them from (a product's barcode): never served at the top level. A set without `change_time`
     (SAP's condition record) carries its creation day instead of its change time, and a filter may
-    ask its day count (DAYS_SINCE_CHANGE).
+    ask its day count (DAYS_SINCE_CHANGE). One that `says_creation` (a product) carries both times.
     """
 
     service: str
@@ -97,6 +97,7 @@ class EntitySet:
     related: Related | None = None
     hidden: frozenset[str] = frozenset()
     change_time: bool = True
+    says_creation: bool = False
 
     @property
     def compared(self) -> dict[str, ValueKind]:
@@ -106,7 +107,8 @@ class EntitySet:
         }
         if not self.change_time:
             return {**served, CREATION_DATE: "date", DAYS_SINCE_CHANGE: "integer"}
-        return {**served, CHANGE_TIME: "time"}
+        made: dict[str, ValueKind] = {CREATION_DATE: "date"} if self.says_creation else {}
+        return {**served, CHANGE_TIME: "time", **made}
 
     @property
     def expansions(self) -> frozenset[str]:
@@ -137,6 +139,7 @@ PRODUCT_SET = EntitySet(
     PRODUCTS,
     related=PRODUCT_RELATED,
     hidden=frozenset({"GlobalTradeItemNumber", "SalesAreas", "TaxClassification"}),
+    says_creation=True,
 )
 PRICE_SET = EntitySet("API_SLSPRICINGCONDITIONRECORD_SRV", "A_SlsPrcgCndnRecdValidity", PRICES, related=PRICE_RELATED)
 CONDITION_RECORD_SET = EntitySet(  # each price's condition record: its amount, its validity under it
@@ -293,11 +296,12 @@ def compared_values(entity_set: EntitySet, one: Held, today: date) -> dict[str, 
     The day count is SAP's: NEVER_CHANGED for an entity not changed since it was made, else the
     whole days in UTC from its last change to `today`.
     """
+    created_on = one.created_at.astimezone(UTC).date().isoformat()
     if entity_set.change_time:
-        return {**one.entry, CHANGE_TIME: one.changed_at}
+        return {**one.entry, CHANGE_TIME: one.changed_at, CREATION_DATE: created_on}
     changed_on = one.changed_at.astimezone(UTC).date()
     days = NEVER_CHANGED if one.changed_at == one.created_at else (today - changed_on).days
-    return {**one.entry, CREATION_DATE: one.created_at.astimezone(UTC).date().isoformat(), DAYS_SINCE_CHANGE: days}
+    return {**one.entry, CREATION_DATE: created_on, DAYS_SINCE_CHANGE: days}
 
 
 @dataclass(frozen=True)
@@ -346,6 +350,7 @@ def entity(
         values[CHANGE_TIME] = odata_time(changed_at)
     else:  # a condition record
         values.update(CONDITION_RECORD_FIXED)
+    if entity_set.says_creation or not entity_set.change_time:
         values[CREATION_DATE] = odata_date(held.created_at.astimezone(UTC).date().isoformat())
     if entity_set.items is not None and items is not None:
         values[entity_set.items.navigation] = {

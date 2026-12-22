@@ -22,6 +22,7 @@ from fcon_connector_sap_s4_cpi.paging import (
     changed_since,
     held_blocks,
     last_change,
+    made_since,
     nowhere,
     placed,
     resumed,
@@ -87,7 +88,8 @@ class SapSource(Source, ABC):
 
         The first time, every record by key, the last block at the greatest change time seen and
         the others at none, since the hub may seal a long read part way (design decision 3c).
-        So too when `pos` is of something else than the stream now reads.
+        So too when `pos` is of something else than the stream now reads. The records made since
+        come first, by their creation day, at `pos`: SAP gives one never changed no change time.
         `partition` is not used: a slice of the prices is its own source (design decision 9).
         """
         client = ODataClient(ctx, f"reading {self.what}")
@@ -102,6 +104,8 @@ class SapSource(Source, ABC):
                     pages, lambda row: self.record(ctx, row), None, after=lambda: placed(latest.until(began), of)
                 )
             else:
+                for page in by_key(client, made_since(entity_set, since)):
+                    yield Block([self.record(ctx, row) for row in self.rows(ctx, page)], pos, last=False)
                 pages = (self.rows(ctx, page) for page in changed_since(client, entity_set, since))
                 yield from blocks(
                     pages, lambda row: self.record(ctx, row), pos, at=lambda page: placed(last_change(page), of)

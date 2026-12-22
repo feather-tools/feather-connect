@@ -243,14 +243,29 @@ def test_a_read_in_another_language_than_the_last_reads_every_product_again(cont
 
 
 def test_a_read_from_a_position_is_by_change_time_at_the_last_products(context: MakeContext):
-    ctx = context(lambda _: odata([espresso_machine()]))
+    ctx = context(lambda call: odata([] if "CreationDate" in call.query["$filter"] else [espresso_machine()]))
 
     [block] = list(
         package.stream("products", connection="shop-erp").read(cast(Context, ctx), _at("2025-12-20T09:00:00+00:00"))
     )
 
     assert (block.cursor, block.last) == (_at("2025-12-20T09:10:00+00:00"), True)
-    assert ctx.http.calls[0].query["$orderby"] == "LastChangeDateTime,Product"
+    assert ctx.http.calls[-1].query["$orderby"] == "LastChangeDateTime,Product"
+
+
+def test_a_product_made_since_and_never_changed_is_read_though_it_has_no_change_time(context: MakeContext):
+    made = espresso_machine(Product="FG-2001", LastChangeDateTime=None)
+    ctx = context(lambda call: odata([made] if "CreationDate" in call.query["$filter"] else []))
+    began = _at("2025-12-20T00:05:00+00:00")  # ten minutes before it is still the 19th
+
+    first, last = package.stream("products", connection="shop-erp").read(cast(Context, ctx), began)
+
+    assert ([record["Product"] for record in first.records], first.cursor, first.last) == (["FG-2001"], began, False)
+    assert last == Block([], began, last=True)
+    assert (ctx.http.calls[0].query["$filter"], ctx.http.calls[0].query["$orderby"]) == (
+        "CreationDate ge datetime'2025-12-18T00:00:00'",  # a day earlier: SAP counts days in its own time zone
+        "Product",
+    )
 
 
 def test_a_first_read_of_products_with_no_change_time_has_no_position(context: MakeContext):

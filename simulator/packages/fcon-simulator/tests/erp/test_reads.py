@@ -48,6 +48,7 @@ def test_the_products_are_a_list_of_entities(client: TestClient, signed_in: dict
         "ProductGroup": "COFFEE",
         "ProductDescription": "Espresso machine",
         "LastChangeDateTime": f"/Date({START_MS}+0000)/",
+        "CreationDate": "/Date(1801353600000)/",  # 2027-01-31, the day the starting set was put in place
     }
 
 
@@ -212,3 +213,16 @@ def test_a_call_limit_says_when_to_try_again(client: TestClient, signed_in: dict
     state.set_scenario("call-limit-reached", Setting(on=True))
 
     assert client.get(PRODUCTS, headers=signed_in).headers["retry-after"] == "60"
+
+
+def test_products_are_filtered_by_the_day_they_were_made(client: TestClient, state: SystemState, clock: Clock):
+    clock.advance(2 * 24 * 3600.0)
+    state.add("products", {**state.entry("products", "FG-1001"), "Product": "FG-2001"})
+    state.change("products", "FG-1001", {"ProductDescription": "Espresso machine 2"})
+    signed_in = sign_in(client)
+
+    answer = client.get(
+        PRODUCTS, params={"$filter": "CreationDate ge datetime'2027-02-01T00:00:00'"}, headers=signed_in
+    )
+
+    assert [each["Product"] for each in answer.json()["d"]["results"]] == ["FG-2001"]

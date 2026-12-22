@@ -24,7 +24,7 @@ EXPAND = "to_Description,to_SalesDelivery,to_ProductSalesTax,to_ProductUnitsOfMe
 PRODUCTS = EntitySet(PATH, "Product", expand=EXPAND)
 API = "API_PRODUCT_SRV"  # the service whose $metadata names READS
 READS = {  # every entity set the stream reads, its properties and navigations, which the self-check looks for
-    "A_Product": ("Product", "ProductType", "BaseUnit", "ProductGroup", "LastChangeDateTime", "to_Description",
+    "A_Product": ("Product", "ProductType", "BaseUnit", "ProductGroup", "LastChangeDateTime", "CreationDate", "to_Description",
                   "to_SalesDelivery", "to_ProductSalesTax", "to_ProductUnitsOfMeasure"),
     "A_ProductDescription": ("Language", "ProductDescription"),
     "A_ProductSalesDelivery": ("ProductSalesOrg", "ProductDistributionChnl", "ProductSalesStatus",
