@@ -230,7 +230,7 @@ class SystemState:
             self._events = deque(maxlen=MAX_EVENTS)
             self._background.drop_waiting()
             self._kept_values = {}
-            with self._changes():
+            with self.changes():
                 if self.store is not None:
                     self.store.clear(self.system.name)
                 self._load_starting_set()
@@ -469,7 +469,7 @@ class SystemState:
             self._deleted[kind][key] = deletion = Deletion(key, now)
             self._entries[kind][new_key] = kept = self._new_kept(entry, now)
             self._deleted[kind].pop(new_key, None)
-            with self._changes():
+            with self.changes():
                 self._save_deletion(kind, deletion)
                 self._save_entry(kind, new_key, kept)
             self._tell("deleted", kind, key, None, now)
@@ -514,8 +514,13 @@ class SystemState:
         self._revisions += 1
         return Kept(entry, changed_at, self._revisions)
 
-    def _changes(self) -> AbstractContextManager[None]:
-        """One transaction of the state file, for a step of several writes (none without a file)."""
+    def changes(self) -> AbstractContextManager[None]:
+        """One transaction of the state file, for a step of several changes (none without a file).
+
+        Every write made inside, the state's own included, is in the file whole or not at all; it
+        may be nested. A plug-in's step of several changes (a document and its items) holds it,
+        with the lock, so a simulator that stops half way leaves none of it in the file.
+        """
         return nullcontext() if self.store is None else self.store.changes()
 
     def _save_system(self) -> None:
