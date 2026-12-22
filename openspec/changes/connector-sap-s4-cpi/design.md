@@ -1,0 +1,186 @@
+## Context
+
+The connector kit (#118, ADR 0041) declares a package as one `ConnectorPackage`; #88 (ADR 0044)
+lets its connection sign in with OAuth2, the hub's worker getting one token per side and the
+package's code calling only `ctx.http.signed_in`, which sends the token to the side's base
+address's origin alone. #58 (ADR 0043) takes pushed events through a webhook receiver and asks a
+pushed dataset's source to `fetch` the records an event names, and to `list_all` on its flow's
+schedule. The simulated ERP 1 (#132) answers as SAP S/4HANA behind a CPI pass-through iFlow, but
+its products and prices are flat and its reads filter only by change time.
+
+This change builds issue 124's agreed design (owner, 21-Dec-2026, points 1 to 6) with the owner's
+change of 22-Dec-2026 (one iFlow, two entry points, one client by default), reads only. ADR 0047
+holds the lasting choice: SAP through one pass-through iFlow, SAP's data model on our side. This
+file holds the rest.
+
+```mermaid
+flowchart LR
+    flow["flow package<br/>sap.stream(&quot;products&quot;)<br/>sap.stream(&quot;prices&quot;)"] --> src["ProductSource / PriceSource<br/>read, list_all, fetch"]
+    src --> odata["OData client<br/>allow-list check, key paging,<br/>who refused"]
+    odata -- "ctx.http.signed_in<br/>read side's token" --> read["CPI iFlow fcon<br/>/http/fcon/read (role fcon.read)"]
+    worker["hub worker"] -- "client credentials" --> token["CPI token address"]
+    read -- "Cloud Connector" --> s4[("SAP S/4HANA<br/>API_PRODUCT_SRV<br/>API_SLSPRICINGCONDITIONRECORD_SRV")]
+    write["/http/fcon/write (role fcon.write)<br/>empty allow-list until #154"] -.-> s4
+    s4 -. "price push (#155)" .-> hook["hub webhook receiver (#58)"] --> src
+    pkg["package files<br/>iflow/ source + allow_list.toml"] -- "build script" --> zip["fcon-iflow.zip<br/>imported into CPI"]
+```
+
+## Goals / Non-Goals
+
+**Goals:** the package (connection, two streams with read, list-all and fetch, the self-check),
+the iFlow source and its build script, inner tests against ERP 1 served in process, acceptance
+scenarios against the simulator, and ERP 1 grown to SAP's shape for what is read.
+
+**Non-Goals:** writes (#154); SAP's own price pushes (#155); the write side falling back to the
+read side's client (#154, proposed answer 2); one dataset polled, compared and pushed (a hub
+issue, proposed answer 1); plants, storage and valuation (R13.19); extraction views with change
+tracking.
+
+## Decisions
+
+### 1. The connection holds the iFlow's runtime address; the connector adds the entry point
+
+`base_url` is the CPI runtime's address (`https://<tenant>.it-cpi....hana.ondemand.com`); a read
+goes to `<base_url>/http/fcon/read/<SAP path>`, and a write (#154) will go to `/http/fcon/write`.
+The OAuth2 declaration names `base_url`, so the token goes only to that origin. A side therefore
+can't be pointed at the other side's entry point by a typo, and point 3 ("the connector, not the
+flow, picks the side") holds in code. Rejected: each side's full entry-point address as its
+setting (the issue's first wording): one setting more to get wrong, and the read side could be
+given `/write`, where only CPI's role check would stop it.
+
+### 2. Records keep SAP's field names; related records nest in the product
+
+A product record is `Product`, `ProductType`, `BaseUnit`, `ProductGroup`, `LastChangeDateTime`,
+`ProductDescription` (in the connection's language, else null), `GlobalTradeItemNumber` (the
+barcode marked main, else the first), `SalesAreas` (a list of `SalesOrganization`,
+`DistributionChannel`, `ProductSalesStatus`, `IsMarkedForDeletion`) and `SalesTaxes` (a list of
+`Country`, `TaxCategory`, `TaxClassification`). A price record is `Material`,
+`SalesOrganization`, `DistributionChannel`, `ConditionType`, `ConditionValidityStartDate`,
+`ConditionValidityEndDate` (dates as ISO days), `ConditionRateValue` (a decimal),
+`ConditionCurrency`, `ConditionRecord` and `LastChangeDateTime`; its key is
+`<Material>|<SalesOrganization>|<DistributionChannel>|<ConditionType>|<start day>`, kept in a
+field `PriceKey`. SAP's names let SAP's documentation answer "what is this field", and a route's
+mapping (#125) is where destinations' names belong. Rejected: friendly names (`name`, `barcode`,
+`sales_org`): a translation table nobody can check against SAP. Rejected: the condition record
+number as the key: SAP gives a new number when a price is re-created, and the agreed key is the
+business one (point 3).
+
+### 3. Reads page by key, never by `$skip`
+
+A list read asks `$orderby` the key (or the change time, then the key) with `$top` 200 and a
+`$filter` that starts after the last key read, and follows `__next` when SAP gives it. A read by
+change time asks `LastChangeDateTime ge <position less the look-back>`; after a page whose last
+row changed at `t` with key `k`, it first reads the rest of `t` (`LastChangeDateTime eq t and
+<key> gt 'k'`), then `LastChangeDateTime gt t`, so a page of rows that all share one change time
+never loops. A block's position is its last row's change time. Rejected: `$skip`, which skips or
+repeats rows when SAP adds or changes one between pages (the issue's point 10 asks for key
+paging).
+
+### 4. Every call is checked against the package's own allow-list before it is sent
+
+The allow-list file (`allow_list.toml`, in the package) names each entry point's calls as a method
+and a path under the entry point (`GET sap/opu/odata/sap/API_PRODUCT_SRV/A_Product`,
+`.../$metadata`). The OData client refuses, as `Fail`, a call whose path is not on the read list,
+before it is sent; CPI refuses it too. The same file gives the iFlow's externalized parameters
+and the version the package needs. Rejected: trusting CPI's allow-list alone: a mistake in a
+package version would show only as a 403 at the customer's.
+
+### 5. Who refused: CPI's header first, the answer's shape second
+
+The iFlow marks its own answers `X-Fcon-Source: cpi` and SAP's `X-Fcon-Source: sap`. A refusal
+(4xx) fails the read with "SAP Integration Suite refused <what>: <why>" or "SAP refused <what>:
+<SAP's message>", SAP's message read from its OData error object and cut to 300 characters; with
+no header, an OData error object means SAP. 401 is the hub's (`TokenRejected`, #88); 408, 425, 429
+and 5xx are passing (`Retry`, the web client's). Each read sends `X-Correlation-Id`, a new UUID per
+read, and logs it with the read's start, so a failed read can be found in CPI's message monitor.
+Rejected: one generic "the call failed": the operator could not tell a CPI setup problem from SAP
+data.
+
+### 6. Fetch by key is one filtered read per key; pushes are trigger events
+
+A push names a price by its key (a trigger event, #58); `fetch` splits the key into its five
+parts and reads `A_SlsPrcgCndnRecdValidity` with `$filter` on all five, quotes doubled, one call
+per key; a key not found is `Deleted(key)`. A product key is read as `A_Product('<number>')` with
+the same `$expand`. Rejected: the push carrying the whole record: SAP's outbound side (#155) would
+need the connector's record shape, and a read gives the record as it is now, not as it was when
+pushed.
+
+### 7. The iFlow's source is a directory of plain files; the build is a Python module
+
+`src/fcon_connector_sap_s4_cpi/iflow/` holds the iFlow project as CPI exports it unzipped
+(`META-INF/MANIFEST.MF`, `.project`, `src/main/resources/scenarioflows/integrationflow/fcon.iflw`,
+`parameters.propdef`, a Groovy script that checks the allow-list). `python -m
+fcon_connector_sap_s4_cpi.iflow <out.zip>` writes the zip with the standard library, filling
+`parameters.prop` with each entry point's allow-list and the version from `allow_list.toml`.
+Inner tests check the zip's files and parameters; the owner checks once in the CPI sandbox that
+it imports and runs, and that the read user is refused at `/write` (owner, 22-Dec-2026, point 5).
+Rejected: keeping the exported zip in git: a binary nobody can review, and two copies of each
+allow-list.
+
+### 8. The self-check reads `_info`, then each service's `$metadata`
+
+`check` runs on each set side. On the read side it signs in through the first call, reads
+`/http/fcon/read/_info`, fails when the version's major differs from the package's or is older,
+and fails naming each call of the package's read list that `_info`'s allow-list lacks; then it
+reads `$metadata` of `API_PRODUCT_SRV` and `API_SLSPRICINGCONDITIONRECORD_SRV`. The streams are
+tried by the kit's self-check as for any package (their first block). The write side is not set in
+this version, so it reports "write side not configured" (proposed answer 2). Rejected: checking
+`$metadata` alone: a missing allow-list entry would surface only in a run.
+
+### 9. Prices are split by sales area through a table of slices; products stay one slice
+
+The hub plans a polled dataset as one slice or as a table of slices, a row per slice with its own
+source; it plans hash buckets only for a pushed dataset (`fcon_server.worker.plans`). So the
+stream "prices" takes an option `sales_area` (`"1000/10"`), which adds `SalesOrganization eq
+'1000' and DistributionChannel eq '10'` to every read, list and fetch, and a flow gives each store
+row its own prices stream (`fc.Slice("north", source=sap.stream("prices", ...,
+sales_area="1000/10"))`). Products are read as one slice; splitting them by hash waits for the hub
+issue of proposed answer 1, and their scheduled comparison runs, until then, on a dataset the hub
+treats as pushed (`Events()` with no webhook) with a flow schedule. Rejected: `ByValue` splits on
+the dataset: the hub fails such a plan ("read it from a table").
+
+### 10. ERP 1 keeps its flat entries and serves SAP's related records from them
+
+The simulator's kit holds flat entries (its control page edits them). A product entry gains
+`GlobalTradeItemNumber`, `SalesAreas` (`1000/10, 2000/10:02`, a status after the colon) and
+`TaxClassification`; `$expand` of
+`to_Description`, `to_SalesDelivery`, `to_SalesTax` and `to_ProductUnitsOfMeasure/
+to_InternationalArticleNumber` builds SAP's related records from them, and the flat helper fields
+are not served at the top level. A price entry gains `SalesOrganization` and
+`DistributionChannel`. `$filter` takes a conjunction of comparisons (`eq`, `gt`, `ge`) on a kind's
+fields, `$orderby` takes its fields. A push becomes `{"id", "key", "time", "source": "erp-1",
+"type": "price.changed"}`, signed `X-Fcon-Signature: sha256=<hex>` with the setting
+`FCON_SIMULATOR_ERP_1_WEBHOOK_SECRET` (unsigned when unset). Two failure scenarios join the
+module's: `old-iflow` (`_info` answers version 0.9.0) and `erp-refuses-products` (a read of
+`A_Product` answered 403 by the ERP with its OData error "No authorization for API_PRODUCT_SRV",
+marked `sap`). Rejected: nested entries in the
+kit: a change to the kit and its control page for every system, for one module's need.
+
+## Threats
+
+- **A stranger on the internet** calls CPI's entry points: CPI requires the OAuth2 token and the
+  role; the connector never sends a token elsewhere (#88's origin check, tested in the kit).
+- **A leaked read credential** used to change SAP: the read entry point passes only GET calls on
+  its allow-list, the role `fcon.read` is refused at `/write`, and SAP's technical user behind it
+  has display rights only (README, the owner's sandbox check). Test: the package's client refuses
+  any method but GET and any path off the read list before sending.
+- **A flow's code** reaching another SAP API: streams take no path from the flow; the connector's
+  allow-list check refuses any path not on the read list (inner test).
+- **A forged price push**: the hub verifies the webhook's HMAC before storing (#58); the event
+  carries only a key, and the record is read from SAP. A key is quoted in `$filter` with quotes
+  doubled, and a key of the wrong shape is refused (inner tests).
+- **SAP's answers** are outside input: JSON parsed strictly, a page larger than the asked `$top`
+  refused, an error message cut to 300 characters before it reaches a log or a reason; no
+  record value is logged.
+- **The client secret** stays in the worker (ADR 0044): the package's code is never given it, and
+  no log, reason or self-check line holds a token or a secret.
+
+Checklist (security-baseline): permissions (CPI roles, allow-lists, display-only user), input
+(keys, SAP's JSON, sizes), secrets (sealed, worker-only), limits (the web client's 30 s timeout,
+page size 200, retries by the hub's backoff), audit (#88 audits each sign-in) all apply; forms,
+cookies, redirects and headers are untouched (no page changes).
+
+## Undoing it
+
+Nothing is written to the product's database. Removing the package from a flow package and the
+iFlow from CPI undoes it; the simulator's new fields are additions its other scenarios ignore.
