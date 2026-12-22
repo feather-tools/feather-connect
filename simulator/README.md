@@ -87,9 +87,10 @@ layer puts it in front of the ERP (design: `openspec/changes/erp-simulator/`):
   `SalesOrganization` and `DistributionChannel`, and `$expand=to_SlsPrcgConditionRecord` gives its
   condition record (rate and currency).
 - `GET http/fcon/<iflow>/_info`, signed in, is the iFlow's description of itself:
-  `{"version": "1.0.0", "entry_point", "allow_list"}`, the read list naming the four reads a
-  connector makes (products, prices and each service's `$metadata`), the write list its changes
-  and posts. `GET <service>/$metadata` of the products and prices services answers a small EDMX
+  `{"version": "1.0.0", "entry_point", "allow_list"}`: exactly the calls the iFlow lets through,
+  each `<METHOD> <path>`. The read list names the reads (products, prices, each service's
+  `$metadata`, and the documents posted); the write list the same reads, its changes (PATCH of one
+  entity by key) and its posts. `GET <service>/$metadata` of the products and prices services answers a small EDMX
   document naming their entity sets.
 - Each answer's `X-Fcon-Source` header says who gave it: `cpi` for the integration layer's own
   (the sign-in, an allow-list refusal, a call not signed in, `_info`), `sap` for the ERP's, its

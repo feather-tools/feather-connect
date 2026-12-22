@@ -2,7 +2,7 @@
 
 A route of a system's router is one operation, method and path, except the ERP's one catch-all route
 for its iFlows: that one stands for every call its allow-list passes, which this test lists from the
-allow-list itself (erp/iflows.py): each entity set with a key in parentheses or without, each
+allow-list itself (erp/info.py, erp/iflows.py): each entity set with a key in parentheses or without, each
 iFlow's own description (`_info`) and each service's `$metadata` that passes.
 """
 
@@ -14,8 +14,8 @@ import pytest
 from fastapi.routing import APIRoute
 
 from fcon_simulator.erp import erp_system
-from fcon_simulator.erp.iflows import ANY_METHOD, IFLOW_METHODS, allowed_call, allowed_target
-from fcon_simulator.erp.info import INFO
+from fcon_simulator.erp.iflows import ANY_METHOD, allowed_call
+from fcon_simulator.erp.info import ALLOW_LISTS, INFO
 from fcon_simulator.erp.metadata import METADATA_SERVICES, metadata_path
 from fcon_simulator.erp.odata import ENTITY_SETS
 from fcon_simulator.erp.webhook import EVENT
@@ -44,16 +44,16 @@ def described(document: dict[str, Any]) -> set[Operation]:
 def iflow_calls() -> set[Operation]:
     """Every call the ERP's iFlow allow-list passes, written as the description writes it."""
     calls: set[Operation] = set()
-    for iflow in (*IFLOW_METHODS, "unknown"):
+    for iflow in (*ALLOW_LISTS, "unknown"):
         for method in ANY_METHOD:
             for own_path in (INFO, *(metadata_path(service) for service in METADATA_SERVICES)):
                 if allowed_call(iflow, method, own_path):
                     calls.add((method, f"/http/fcon/{iflow}/{own_path}"))
             for entity_set in ENTITY_SETS.values():
                 base = f"/http/fcon/{iflow}/{entity_set.path}"
-                if allowed_target(iflow, method, entity_set.path):
+                if allowed_call(iflow, method, entity_set.path):
                     calls.add((method, base))
-                if allowed_target(iflow, method, f"{entity_set.path}('X')"):
+                if allowed_call(iflow, method, f"{entity_set.path}('X')"):
                     calls.add((method, f"{base}({path_key(entity_set.keys)})"))
     return calls
 

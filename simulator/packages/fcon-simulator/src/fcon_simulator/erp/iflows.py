@@ -23,7 +23,7 @@ from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from fcon_simulator.erp.filters import passes, sort_key
-from fcon_simulator.erp.info import INFO, OLD_IFLOW, iflow_info
+from fcon_simulator.erp.info import ALLOW_LISTS, INFO, OLD_IFLOW, iflow_info
 from fcon_simulator.erp.metadata import metadata_answer, metadata_service
 from fcon_simulator.erp.odata import (
     CHANGE_TIME,
@@ -58,7 +58,6 @@ ALLOW_LIST_REFUSED = Scenario(  # applied below
 LAYER_REFUSAL = (
     "Forbidden: the integration flow does not allow this call."  # the integration layer's answer names no data
 )
-IFLOW_METHODS = {"read": frozenset({"GET"}), "write": frozenset({"GET", "PATCH", "POST"})}  # what each iFlow passes
 ANY_METHOD = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]  # all reach the allow-list
 TARGET = re.compile(r"(?P<path>[^()]+)(?:\((?P<key>.*)\))?")  # an entity set, and a key in parentheses
 SIGN_INS: weakref.WeakKeyDictionary[SystemState, SignIns] = weakref.WeakKeyDictionary()  # each state's, made once
@@ -172,32 +171,23 @@ def sign_ins_of(state: SystemState) -> SignIns:
 
 
 def allowed_call(iflow: str, method: str, erp_path: str) -> Call | None:
-    """What the call is for, when the iFlow passes it; else None.
+    """What the call is for, when the iFlow's allow-list (info.py) passes it; else None.
 
-    Its own description or a service's `$metadata`, each a GET through either iFlow, or an entity
-    set (allowed_target).
+    Its own description, a GET through either iFlow; a service's `$metadata`; or an entity set:
+    a GET of its list or of one entity by key, a change (PATCH) of one entity, a post to its list.
     """
-    is_a_get = method == "GET" and iflow in IFLOW_METHODS
     if erp_path == INFO:
-        return IflowInfo() if is_a_get else None
-    service = metadata_service(erp_path)
-    if service is not None:
-        return ServiceMetadata(service) if is_a_get else None
-    return allowed_target(iflow, method, erp_path)
-
-
-def allowed_target(iflow: str, method: str, erp_path: str) -> Target | None:
-    """What the call is for, when the iFlow's allow-list passes its method and path; else None."""
+        return IflowInfo() if method == "GET" and iflow in ALLOW_LISTS else None
     found = TARGET.fullmatch(erp_path)
-    if method not in IFLOW_METHODS.get(iflow, ()) or found is None:
+    if found is None or f"{method} {found.group('path')}" not in ALLOW_LISTS.get(iflow, ()):
         return None
-    entity_set = ENTITY_SETS.get(found.group("path"))
-    if entity_set is None:
-        return None
-    one, document = found.group("key") is not None, entity_set.items is not None
-    if (method == "PATCH" and (not one or document)) or (method == "POST" and (one or not document)):
-        return None  # a change is of one product or price; a post makes a document, in its list
-    return Target(entity_set, found.group("key"))
+    path, key = found.group("path", "key")
+    service = metadata_service(path)
+    if service is not None:
+        return ServiceMetadata(service) if key is None else None
+    if (method == "PATCH" and key is None) or (method == "POST" and key is not None):
+        return None  # a change is of one entity; a post makes a document, in its list
+    return Target(ENTITY_SETS[path], key)
 
 
 def with_security_token(

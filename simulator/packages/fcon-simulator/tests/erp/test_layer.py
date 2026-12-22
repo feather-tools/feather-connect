@@ -36,17 +36,25 @@ def test_the_read_iflow_says_its_version_and_the_reads_it_lets_through(client: T
                 "GET sap/opu/odata/sap/API_PRODUCT_SRV/$metadata",
                 "GET sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgCndnRecdValidity",
                 "GET sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV/$metadata",
+                "GET sap/opu/odata/sap/API_SALES_ORDER_SRV/A_SalesOrder",
+                "GET sap/opu/odata/sap/API_MATERIAL_DOCUMENT_SRV/A_MaterialDocumentHeader",
             ],
         },
     )
 
 
-def test_the_write_iflow_names_its_changes_and_posts(client: TestClient, signed_in: dict[str, str]):
+def test_the_write_iflow_names_its_reads_changes_and_posts(client: TestClient, signed_in: dict[str, str]):
     answer = client.get(WRITE + "_info", headers=signed_in)
 
     assert (answer.json()["entry_point"], answer.json()["allow_list"]) == (
         "write",
         [
+            "GET sap/opu/odata/sap/API_PRODUCT_SRV/A_Product",
+            "GET sap/opu/odata/sap/API_PRODUCT_SRV/$metadata",
+            "GET sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgCndnRecdValidity",
+            "GET sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV/$metadata",
+            "GET sap/opu/odata/sap/API_SALES_ORDER_SRV/A_SalesOrder",
+            "GET sap/opu/odata/sap/API_MATERIAL_DOCUMENT_SRV/A_MaterialDocumentHeader",
             "PATCH sap/opu/odata/sap/API_PRODUCT_SRV/A_Product",
             "PATCH sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgCndnRecdValidity",
             "POST sap/opu/odata/sap/API_SALES_ORDER_SRV/A_SalesOrder",
