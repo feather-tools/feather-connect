@@ -80,6 +80,9 @@ _UNSTARTED = """
     WHERE tenant_id = %(tenant_id)s AND flow_id = ANY(%(flows)s::uuid[]) AND state IN ('queued', 'waiting')
     ORDER BY id
 """
+# One of them read again just before it is cancelled: cancelling another may have ended its run,
+# and a run that ends wakes the next one's plan, a new row version (#160 review, finding 12).
+_AS_IT_IS_NOW = "SELECT id, row_version FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
 
 
 def _switching_to(tx: Transaction, package_id: UUID, version_id: UUID) -> _State | None:
@@ -95,8 +98,10 @@ def _went_live(tx: Transaction, state: _State, version_id: UUID) -> _Target:
     values = {"live_version_id": version_id, "target_version_id": None, "state": "none", "started_at": None}
     tx.update(PACKAGE_STATE, {"id": state.id}, values | {"failed_starts": 0, "last_error": None}, state.row_version)
     moved = move_entries(tx, target.package, target.kept_id)
-    for task in tx.fetch_all(_Task, _UNSTARTED, {"flows": list(moved.dropped_flows)}):
-        cancel_task(tx, task.id, task.row_version)
+    for found in tx.fetch_all(_Task, _UNSTARTED, {"flows": list(moved.dropped_flows)}):
+        now = tx.fetch_one(_Task, _AS_IT_IS_NOW, {"id": found.id})
+        assert now is not None  # noqa: S101 - a task is never removed, and its row is in this transaction's view
+        cancel_task(tx, now.id, now.row_version)
     if target.first_served_at is None:
         tx.update(PUBLISHED_VERSION, {"id": version_id}, {"first_served_at": tx.now()}, target.row_version)
     return target

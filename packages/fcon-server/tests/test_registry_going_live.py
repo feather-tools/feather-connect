@@ -152,6 +152,30 @@ def test_a_dropped_flows_unstarted_work_is_cancelled_and_its_run_ended(
     assert task_states(database_url, tenant) == ["cancelled", "queued"]
 
 
+def test_a_dropped_flows_run_that_ends_and_wakes_the_next_cancels_that_one_too(
+    store: Store, tenant: Context, database_url: str
+):
+    """Cancelling the running run's last task ends it, which wakes the run waiting behind it: that one is cancelled too."""
+    installed(store, tenant, "1.2", definitions_of("1.2", flows=TWO_FLOWS))
+    switched_on(store, tenant, "1.2")
+    returns = entry_of(database_url, tenant, "shop-flows.returns-sync")
+    with store.transaction(tenant) as tx:
+        running = add_run(tx, NewRun(flow_id=returns, started_by="hand", start_key="first"))
+        add_task(tx, NewTask(kind="plan", flow_id=returns, package_version="1.2", run_id=running))
+        behind = add_run(tx, NewRun(flow_id=returns, started_by="hand", start_key="second"))
+        waiting = NewTask(
+            kind="plan", flow_id=returns, package_version="1.2", run_id=behind, waiting_reason="predecessor"
+        )
+        add_task(tx, waiting)
+    with psycopg.connect(database_url) as connection:  # the first run has started: the engine moves it so
+        connection.execute("UPDATE fcon.run SET state = 'running' WHERE id = %s", [running])
+    installed(store, tenant, "1.3")
+
+    switched_on(store, tenant, "1.3")
+
+    assert task_states(database_url, tenant) == ["cancelled", "cancelled"]
+
+
 def test_a_worker_that_lost_the_race_finds_the_switch_done(store: Store, tenant: Context):
     version_id = installed(store, tenant, "1.3")
     switch(store, operator(tenant), "shop-flows", "1.3")
