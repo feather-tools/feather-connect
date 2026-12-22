@@ -3,8 +3,9 @@
 Read from `API_SLSPRICINGCONDITIONRECORD_SRV`'s condition records (`A_SlsPrcgConditionRecord`) of
 the condition type the connection sets (PPR0 unless set), each with its validities expanded: one
 price per validity, its amount and currency from the condition record, kept in SAP's names (design
-decision 2), with the quantity it is for and SAP's deletion flag (design decision 3c). SAP keeps no change time on a price, so a read from a position asks, in two queries,
-the condition records SAP's day count (`NumberOfDaysSinceLastChange`) says changed since the day
+decision 2), with the quantity it is for and SAP's deletion flag (design decision 3c). SAP shows a
+change time on the condition record, but documents its day count for asking what changed, so a
+read from a position asks, in two queries, the condition records SAP's day count (`NumberOfDaysSinceLastChange`) says changed since the day
 of the position less the look-back, and those created since the day before it; both page by the
 condition record, and the read's last block is at the time it began (design decisions 3b, 3c). A first read
 and a list ask every condition record of the type. Its key, `PriceKey`, is
