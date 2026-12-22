@@ -10,7 +10,7 @@ Adding a setting is one line in `SETTINGS`; no migration.
 
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import StrEnum
 from functools import cache
 from zoneinfo import available_timezones
@@ -61,6 +61,14 @@ class ValueType:
 
 
 _LENGTH = re.compile(r"(\d{1,9})([smhd])")
+
+
+_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}  # a length of time's unit, in seconds
+
+
+def length_of(text: str) -> timedelta:
+    """The length of time a canonical `Length` value spells, such as `30s`."""
+    return timedelta(seconds=int(text[:-1]) * _SECONDS[text[-1]])
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -217,6 +225,8 @@ SETTINGS: dict[Kind, tuple[Setting, ...]] = {
         # R5.9, as #42 point 5 says: one run for all missed starts, one each (the engine caps it), or none.
         Setting("catch-up", Choice(options=("latest", "each", "none")), "latest"),
         _ALERT_AFTER_FAILURES,
+        # How long a task's log lines are kept (events-and-readiness, decision 9).
+        Setting("keep-logs", _LENGTH_OF_TIME, "180d"),
     ),
     Kind.DATASET: (
         Setting("look-back", _LENGTH_OF_TIME, "0s"),
@@ -228,11 +238,16 @@ SETTINGS: dict[Kind, tuple[Setting, ...]] = {
         Setting("late-data", Choice(options=("run-again", "warn", "ignore")), "warn"),
         Setting("schema-changes", Choice(options=("ask", "accept", "refuse")), "ask"),
         Setting("alert-when-stale-after", Length(optional=True), NONE),
-        Setting("keep-records", _LENGTH_OF_TIME, "14d"),
-        Setting("keep-versions", _LENGTH_OF_TIME, "400d"),
+        Setting("keep-records", _LENGTH_OF_TIME, "180d"),
+        Setting("keep-versions", _LENGTH_OF_TIME, "180d"),
         Setting("fetch-batch-size", Count(least=1), "100"),
-        Setting("fetch-tries", Count(least=1), "6"),
+        Setting("fetch-tries", Count(least=1), "7"),  # attempts of a seal whose host crashes, before it is set aside
         Setting("fetch-time-limit", _LENGTH_OF_TIME, "30s"),
+        # How long an event whose fetch or seal fails for now is tried again, from when it was stored, before
+        # its next failure sets it aside (the owner, 18-Dec-2026).
+        Setting("retry-for", _LENGTH_OF_TIME, "7d"),
+        # How long a pushed dataset's events, and the ids taken once, are kept (events-and-readiness, decision 9).
+        Setting("keep-events", _LENGTH_OF_TIME, "180d"),
     ),
     Kind.ROUTE: (
         Setting("on", _SWITCH, "on"),
@@ -246,7 +261,7 @@ SETTINGS: dict[Kind, tuple[Setting, ...]] = {
         Setting("parent-wait-limit", _LENGTH_OF_TIME, "1d"),
         _ALERT_AFTER_FAILURES,
         Setting("keep-deliveries", _LENGTH_OF_TIME, "180d"),
-        Setting("keep-answers", _LENGTH_OF_TIME, "30d"),
+        Setting("keep-answers", _LENGTH_OF_TIME, "180d"),
     ),
 }
 

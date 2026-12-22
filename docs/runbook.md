@@ -97,12 +97,243 @@ not build the feature. A change that adds an alert adds its entry here (`change-
   `FCON_ENCRYPTION_KEY_PREVIOUS` until every secret was set again; after it was lost, set every
   secret again. Then retry the task.
 
+### A task fails with "read not configured" or "write not configured"
+
+- **What it means:** the task's connector is a connector package's stream (it reads) or
+  operation (it writes), and the side of its connection it uses has no value: no setting by an
+  operator, the project or the environment, and no secret. The call stopped before it reached
+  the other system, so nothing was read or written. A connector package's connection has a read
+  side and a write side, set apart (ADR 0041); a read is never given the write side's values, so
+  setting only one side is not enough for a flow that both reads and writes.
+- **First checks:** the task's failure names the connection and the side, and says how to set
+  it. `fcon connections show <name>` lists each side's settings and secrets as
+  `read.<name>` and `write.<name>`, with their sources.
+- **What to do:** set the side the failure names: `fcon connections set <name> <side>.<setting>
+  <value> --reason "..."`, or `fcon connections set-secret <name> <side>.<secret> --reason "..."`
+  (the value is read from the terminal or standard input), or on the connection's page. Test it
+  with `fcon connectors check <name> --package <folder>`, then retry the task.
+
+### A connection's self-check warns that writes are not separated from reads
+
+- **What it means:** testing a connector package's connection (`fcon connections test`, `fcon
+  connectors check`, or Test connection on its page) found every secret of the read side equal
+  to the write side's: "warning: writes are not separated from reads: both sides use the same
+  credentials". The test still passes. It is a choice the operator may make when the other system
+  offers only one key, but then a read could change data with the credentials it holds.
+- **First checks:** `fcon connections show <name>`, or the connection's page, shows the last
+  test's lines; ask who looks after the other system whether it can give a user that can only
+  read.
+- **What to do:** where it can, give the read side a key of its own with display-only rights
+  (`fcon connections set-secret <name> read.<secret> --reason "..."`) and test again. Where it
+  cannot, leave it, and say so in the reason of the change.
+
+### A task fails with "sign-in failed"
+
+- **What it means:** the task's connection signs in with OAuth2 (its package declares
+  `sign_in=`), and the side it uses couldn't get an access token. The reason follows the words
+  "sign-in failed:". "the system refused the sign-in", "the client is not accepted" and the other
+  OAuth2 reasons come from the system's token address; "the client secret and refresh token aren't
+  set" and "the sign-in's secrets were not saved for its token and base addresses" mean the
+  secrets are missing or were set for an address the side no longer uses; "the token address
+  must use https" means the address is plain http on a server not set up for development. Every
+  task of that side fails the same way, without calling the system, and the worker asks the
+  token address again at most every 5 minutes (ADR 0044).
+- **First checks:** the connection's page, or `fcon connections show <name>`, gives a Sign-in
+  line per side: "sign-in failed at <time>: <reason>". The audit log has the failure, naming the
+  connection and side. The worker's log has one line on `fcon.connections` per token call, with
+  its outcome and OAuth2 code, never a token.
+- **What to do:** fix what the reason names, on the side it names: set the client secret or the
+  refresh token again (`fcon connections set-secret <name> <side>.<secret> --reason "..."`), or
+  correct the token address or the client id. Any change to a side's sign-in clears its failure,
+  so the next task signs in at once. Then retry the failed deliveries: a failed sign-in fails
+  them for good, as any lasting error.
+
+### A task fails with "the system refused the sign-in: check the connection's client details"
+
+- **What it means:** the system turned down the access token a task sent, the worker got a new
+  one and ran the task once more, and the system turned that one down too. The side is paused
+  for 5 minutes ("paused until" on its Sign-in line): its tasks fail without calling the system.
+  The usual causes are a client whose rights were taken away on the system, or a token issued for
+  another organization or scope.
+- **First checks:** the Sign-in line and the audit log, as above. Ask who looks after the other
+  system whether the client still has its rights and scopes.
+- **What to do:** fix the client on the system, or change the side's client id, scope or secret
+  (which ends the pause at once). Then retry the failed tasks.
+
+### A refresh token is refused when it is saved
+
+- **What it means:** "already used by the <side> side of <connection>": one refresh token signs
+  in one side only, because the system replaces it with each new token, and two sides holding one
+  would undo each other (R13.20's note).
+- **What to do:** get a refresh token of its own for this side from the system (below), and save
+  that.
+
+### Getting a Zakya refresh token
+
+Zakya (Zoho's POS) signs in by refresh token, which the operator gets once (A15):
+
+1. In Zoho's API console for the account's region (accounts.zoho.com, .in, .eu and so on: the
+   region of the Zakya organization), add a **Self Client**. Note its client id and client secret.
+2. Generate a code for the scopes the flows need (Zakya's read scopes for the read side, its
+   write scopes for the write side), with a short lifetime. This code is **not** a refresh token:
+   it lasts minutes and works once.
+3. Trade the code for a refresh token at the same region's accounts address:
+   `POST https://accounts.zoho.<region>/oauth/v2/token` with `grant_type=authorization_code`,
+   `client_id`, `client_secret` and `code`. The answer's `refresh_token` is the value to save.
+4. Save the client id as a setting and the client secret and refresh token as secrets of the side
+   (`fcon connections set-secret <name> read.refresh-token --reason "..."`), and set the token
+   address to that region's `https://accounts.zoho.<region>/oauth/v2/token`. Do the same, with
+   its own code and refresh token, for the write side.
+
+Pasting the code instead of the refresh token fails the first sign-in with "the system refused
+the sign-in".
+
+### A Postgres delivery fails because the record of changes is missing
+
+- **What it means:** a route writing through the Postgres connector failed its block, or the
+  connection's test failed its operations, with "the record of changes <table> is missing". Every
+  Postgres write keeps a record of what it changed, in a table of the operator's database
+  (`public.fcon_change` unless the connection's `change_table` names another), written with the
+  rows; nothing is written without it (ADR 0042).
+- **First checks:** `fcon connections show <name>` gives the connection's `change_table`; the
+  last test's lines say which operations failed.
+- **What to do:** create the table with the SQL in the package's README
+  (`fcon_connector_postgres/change_table.sql`), as a user that may create tables, and give the
+  write side's user `SELECT`, `INSERT`, `UPDATE` and `DELETE` on it. Test the connection again,
+  then retry the delivery.
+
+### A Postgres read or delivery fails because a side may not use a table
+
+- **What it means:** "the read side may not read the table <table>" or "the write side may not
+  write the table <table>": the database user of that side lacks the right. The read side needs
+  only `SELECT` on what flows read; the write side needs `SELECT`, `INSERT`, `UPDATE` and
+  `DELETE` on the tables its routes write, and on the record of changes.
+- **First checks:** the task's log line names the connection's host and database, the table and
+  what Postgres said (never a row's value or a password).
+- **What to do:** grant the right to that side's user in the operator's database (never give the
+  read side's user a right to change data, R13.20), then retry.
+
+### A Postgres connection fails because of TLS
+
+- **What it means:** the connection's test or a task says the database offers no TLS, or that
+  the certificate could not be checked. The connection's `tls_mode` is `verify-full` unless set:
+  TLS, with the database's certificate checked against the machine's trusted authorities and
+  the host's name.
+- **First checks:** whether the database offers TLS, and whose authority signed its certificate.
+- **What to do:** turn TLS on at the database; for a certificate from a private authority, set
+  `tls_mode` to `require` on both sides until the connector takes that authority's certificate;
+  only for a database on the same private network, and with a reason, set `disable`.
+### A publish fails because a package index can't be reached
+
+- **What it means:** `fcon publish` was refused with `publish-index`: the server could not reach
+  one of the environment's package indexes to fetch a library the package's lock pins. Nothing
+  of the version was kept; the same command can be run again.
+- **First checks:** `fcon registry indexes list` on the server's machine shows the indexes, in
+  the order they are asked (PyPI's when none is listed). The `fcon.registry` log line of the
+  refusal names the index's address, never its password. Check the server's network route to it,
+  and its proxy settings.
+- **What to do:** fix the route, or the index's address or password (`fcon registry indexes
+  remove`, then `add`), and publish again; or build the file with its libraries (`fcon build
+  --bundle`), which needs no index.
+
+### A publish fails because the registry's quota is used up or the publish rate is reached
+
+- **What it means:** `publish-quota`: the tenant's registry holds as much as its quota allows
+  (10 GB unless set), counting uploads that haven't finished. `publish-rate`: the token or user
+  has tried as many publishes in the last hour as it may (20 unless set), refused and broken-off
+  ones included. A rate reached by a CI token no one expected to publish that often may mean the
+  token leaked.
+- **First checks:** `fcon registry limits` on the server's machine shows the limits. For the
+  rate, the audit log shows who published and when.
+- **What to do:** for the quota, an administrator raises it (`fcon registry limits --quota-gb
+  <n>`); a withdrawn version that is not installed gives back its file's space (`fcon withdraw`). For the rate, wait for the hour
+  to pass or raise it (`--publishes-per-hour <n>`); if the token may have leaked, revoke it
+  (`fcon tokens revoke`) and make a new one.
+
+### An install waits for a worker
+
+- **What it means:** `fcon install` says `waiting for a worker`: no worker of the environment has
+  been heard from in the last 30 seconds, so no one has taken the install. It stays queued and
+  starts as soon as a worker runs; nothing is lost.
+- **First checks:** `fcon workers` (or `fcon status --env <name>`'s live workers). The worker's
+  log names each install it takes (`install request …, try N: …`) under `fcon.worker`.
+- **What to do:** start a worker (any worker installs, whatever it hosts), then run the same
+  `fcon install` again to see the outcome. An install still `installing` after its worker ran it
+  is finished by the scheduler within 30 seconds.
+
+### An install is refused by its load check
+
+- **What it means:** `install-load`: the version's code failed when the worker imported it (the
+  answer gives its last error line), its process crashed three times (killed, out of memory, or
+  past 60 seconds), or what it declares is wrong. `install-environment`: a file or library wheel
+  is missing from the registry or doesn't match its hash, or a library has no wheel for the
+  worker's machine. The version can't be used; the version before it is not touched.
+- **First checks:** the `fcon.registry` log line of the refusal, and the worker's `fcon.worker`
+  lines for the request (each try and its time). Run `fcon test` and `fcon build` on the
+  project at that version: the load check imports the code as they do, without the server's
+  settings.
+- **What to do:** fix the code or the lock, publish a new version, and install that. A refusal
+  caused by the worker's machine (memory, a missing wheel for its processor) is fixed there, and
+  the same version installed again.
+
+### A switch waits, or keeps failing
+
+- **What it means:** `fcon packages --env <name>` shows `switching to <version>`: the version
+  switched on still serves, and no worker has started the target yet (`fcon switch` said
+  `waiting for a worker` when none was heard from). `failed to switch to <version>: <error>`:
+  ten starts failed in total, across workers, and the version before it stays on. Each start
+  is counted with its error; each worker waits 1, 2, 4, 8, then 10 minutes before its next try.
+- **First checks:** the error on `fcon packages`, and the worker's `fcon.worker` lines: "a start
+  of <package> <version> failed (N of the switch's, so far): <error>" or "started <package>
+  <version>: switched on". "its code crashed when it was imported" is the load check's error,
+  as at install.
+- **What to do:** fix the cause (the code, the worker's machine, its free host slots), then
+  `fcon switch <package> --restart --env <name>` to try again from no failed starts, or
+  `fcon switch <package> --cancel --env <name>` to give up; a person's own switch to another
+  version replaces it. A cancel needs `--reason` in production, as a switch does.
+
+### A switch fails with "no free host slot"
+
+- **What it means:** the worker had every host slot (`FCON_WORKER_TASKS`) busy with a task when
+  it tried to start the target. Only a free slot, or one whose idle host it can close, takes a
+  new version; a running task is never stopped for a switch.
+- **First checks:** `fcon workers`: how busy each worker is, and how much work waits. Long reads
+  or deliveries keep slots busy.
+- **What to do:** usually nothing: the next try, after its wait, finds a slot when a task ends.
+  If it keeps failing, start another worker, or raise `FCON_WORKER_TASKS` on one, then
+  `fcon switch <package> --restart`.
+
+### A package runs a withdrawn version
+
+- **What it means:** `fcon packages` flags `running a withdrawn version`: the version switched on
+  was withdrawn (`fcon withdraw` warned so). It keeps serving; no install chooses it again, and
+  no switch goes back to it.
+- **First checks:** why it was withdrawn (the audit record of the withdraw, and its reason).
+- **What to do:** switch to another installed version, or install a fixed one and switch to it:
+  `fcon switch <package> <version> --env <name> --reason "<why>"`. Uninstalling it is refused
+  while it is switched on.
+
+### Reading the connector packages' log lines
+
+- **Where:** every line about connector packages is on the logger `fcon.connectors`, one JSON
+  object per line with the `tenant`; none holds a setting's or a secret's value.
+- **A self-check:** one line per test of a connector package's connection, from the command
+  line or a worker: "tenant <tenant>: <who> self-checked <connection> with <package>:
+  <outcome>: <lines>", the lines as each part and its outcome ("read side ok, stream invoices
+  ok, operation stock not_tried"). The reasons are with the test: `fcon connections show <name>`.
+- **A refused binding:** a warning when loading a flow package's code refuses how it uses a
+  package, before anything runs: "refused binding the <stream|operation> <name> of <package>:
+  <code>: <message>", such as `option-not-overridable` for an option the package does not let a
+  flow set. It is the developer's to fix in the flow's code; `fcon check` shows the same.
+- **What uses which package:** `fcon connectors list`, or the Connectors page, lists the
+  connector packages the recorded code uses, with their versions and the flows that use them.
+
 ### Work waits, and no worker runs it
 
 Run `fcon workers` (with `docker compose -f deploy/compose.yaml exec worker` before it on one
 machine). A worker shown as gone has been silent for 30 s: look at its logs, and restart it. A
 version listed as one no worker hosts needs a worker started with that package's folder; until
-packages are installed by the product, the setup's worker hosts none. A read that ends with "its
+installed versions are hosted (#68), the setup's worker hosts none, though it installs them. A read that ends with "its
 package crashed" counts against its task; at the third it fails: read the worker's log lines
 naming the task (`package host … said:`) for the package's own output.
 
@@ -115,6 +346,43 @@ deliver`; `--json` gives it under `"waiting"`). What piles up says where to look
   hosts are listed below the count. Deliver tasks also wait, on purpose, behind an earlier
   delivery of their route and slice, while a route is paused, or while another sender holds the
   delivery (a minute, the pause, a lease): `fcon data deliveries <route>` says which.
+
+### A worker refuses to start: "Package hosts can't run isolated on this machine"
+
+- **What it means:** the worker has a pool of host users (`FCON_HOST_USERS`, set by the image),
+  so it runs each package host as one of them, and a step it needs for that failed. It names the
+  step, what it found and what to do. Nothing was written: it never reached the database.
+- **First checks:** run the same steps by hand and read them, one per line, `ok` or `no`:
+  `docker compose -f deploy/compose.yaml run --rm --no-deps worker worker --check-isolation`
+  (docs/deploy.md, "Package hosts kept apart"). `root` or `rights`: the worker's container lost
+  `user: "0:0"` or its `cap_add`. `tasks at once`: `FCON_WORKER_TASKS` is above the pool's size.
+  `folders`: `/var/lib/fcon/hosts` is not root's, or others can write to it. `test host`: the
+  machine or its runtime refuses user switching (a security module, a rootless runtime).
+  `cache`: a pool user can't read `FCON_WORKER_CACHE` (set under root's home, or a folder above it
+  not 0755); leave it unset for `/var/cache/fcon/environments`.
+- **What to do:** fix the step the check names and start the worker again. If the machine can't
+  allow it, decide whether to run hosts unisolated (below), or move the worker to one that can.
+
+### A worker runs its package hosts unisolated
+
+- **What it means:** `FCON_HOSTS_UNISOLATED=on`: hosts run as the worker's own user. Package code
+  can read the worker's database password and other packages' processes and files. `fcon workers`
+  shows the worker as `unisolated`, the audit log has its row's insert with the reason "package
+  hosts run unisolated (FCON_HOSTS_UNISOLATED)", its log warns once at start, and every dashboard
+  page tells an operator "Package code is not isolated: it can read the worker's database
+  password." while it is live.
+- **First checks:** was it on purpose? Run the isolation check above on that machine.
+- **What to do:** when the check passes, remove `FCON_HOSTS_UNISOLATED` and restart the worker;
+  the warning goes once no live worker runs unisolated (30 s after it was last heard from).
+
+### A pool user is not given to another host
+
+The worker's log (`fcon.hosting`) says "pool user fcon-host-<n> is not given to another host: it
+could not be cleaned" and why. Before a pool user serves a new host, and once its host has ended,
+a process run as that user kills every process left under it and empties its folder; one that
+can't be cleaned is kept out until the worker restarts, and the worker has one host slot fewer.
+Restart the worker; if it keeps happening, a package starts processes faster than they are
+killed: find which from the worker's log lines naming the tasks before it.
 
 ### A task's log is missing lines on the dashboard
 
@@ -187,6 +455,66 @@ have been compacted away since. Its lookup then fails the delivery, never readin
   otherwise `fcon data skip <delivery id> --reason "..."`.
 - **When to escalate:** the same failure on a delivery that is not a replay: its pin should
   have kept the state, so it goes to the developers with the attempt's output.
+
+### Events pile up in the inbox
+
+Each pushed event is kept at once and sealed a few seconds later by its slice's seal task, on a
+worker that hosts the package. Events that only name a record wait while their source can't be
+fetched, and are tried again after 30 s, 2 min, 10 min, then every hour (or after the wait the
+source asks for, when longer), for the dataset's `retry-for` (7 days by default, counted from
+when the event was stored).
+
+- **First checks:** the worker's log line for each seal names the slice, the events taken, the
+  keys fetched, failed and set aside. `fcon workers` shows whether a worker hosts the package's
+  version and how much work waits. Waiting events of a switched-off flow are expected: they wait
+  until it is on again.
+- **What to do:** start a worker hosting the version, or fix the source (its address, its
+  secret). Events still failing once `retry-for` has passed are set aside as "fetch failed" with
+  the last reason: `fcon data set-aside <route>` lists them. Raise `retry-for` or
+  `fetch-time-limit` with `fcon settings` if the source is slow but healthy. A fetch or seal that
+  fails for good (`fc.Fail`, a programming error, or a record breaking a `fail_version`
+  dataset's shape) sets the failing record's events aside at once, "fetch failed" for a fetch
+  and "invalid" for a seal, with the reason; the other events seal normally. A host that keeps
+  crashing on an event sets it aside as "invalid" after `fetch-tries` attempts (7, about 3 h).
+- **When to escalate:** events waiting while a hosting worker is alive and its log shows no seal,
+  or seals that fail with an error naming the product.
+
+### Webhooks are refused
+
+A source's system sends its events to `/hooks/<dataset>`, signed with the webhook's secret. Every
+request the hub can't verify is answered 401 `not-signed`, whatever the reason, so the sender
+learns nothing; the reason is only in the server's log.
+
+- **First checks:** the `fcon.webhooks` log lines name the dataset asked for, the request id and
+  the reason: no such dataset or not fed by events, no webhook secret in its code, the secret not
+  set (or not openable with this server's `FCON_ENCRYPTION_KEY`), or a missing or wrong signature.
+  A 413 is a request over 1 MiB; a 400 names the event, by its place, the hub could not take.
+- **What to do:** set the secret on the dataset's source's connection
+  (`fcon connections set-secret <connection> <secret>`), the same value the sender signs with;
+  check the sender signs the exact body with HMAC-SHA256 into `X-Fcon-Signature: sha256=<hex>`.
+  A secret that clashes with a connector's secret of the same name is never given to that
+  connector's tasks: rename one of them in the code. Two datasets on one connection can't share
+  a webhook secret: recording the catalog refuses it (`shared-webhook-secret`).
+- **Rotate the secret** (set a new value at the sender and with `set-secret`) when a webhook moves
+  to another dataset, or takes a secret a connector's tasks were once given: deliveries signed with
+  the old value would otherwise still be taken.
+- **When to escalate:** refusals for a bad signature while the sender and the hub hold the same
+  secret: send the log lines (never the secret) to the developers.
+
+### A period of a waiting flow stays waiting
+
+A flow that waits for its data (`fc.Ready`) starts once per period and value of its split field,
+when every dataset it names is read through the period, or delivered through it to a route.
+
+- **First checks:** `fcon readiness <flow>` lists the periods with their state and what each
+  waits for: a dataset not yet read through, a route not yet applied, "switched off", or the
+  readiness interval. A dataset fed by events also waits for its quiet time and for its events
+  still in the inbox.
+- **What to do:** read the missing dataset, or fix the route the period waits for. A period that
+  will get no more data (a shop closed for the day) is closed by hand:
+  `fcon readiness close <flow> <period start> [--split <value>] --reason "..."`, audited.
+- **When to escalate:** a period whose datasets were read after its end and still waits: send
+  `fcon readiness <flow> --json` to the developers.
 
 ## Alerts
 

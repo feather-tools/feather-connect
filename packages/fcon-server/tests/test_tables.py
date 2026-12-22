@@ -64,13 +64,19 @@ def test_a_described_secret_is_a_column_of_the_table(database_url: str, table: T
 
 
 def looks_secret(column: str) -> bool:
-    return column in {"password", "sealed"} or column.endswith(("_hash", "_token", "_secret"))
+    return column in {"password", "sealed"} or column.endswith(("_hash", "_token", "_secret", "_sealed"))
+
+
+# Columns kept out of the audit log though their names don't look secret: the load check's answer,
+# package output up to 1 MB that the recorded catalog holds anyway (package-install).
+KEPT_OUT = {"fcon.install_request": {"answer"}}
 
 
 @pytest.mark.parametrize("table", TABLES, ids=lambda table: table.name)
 def test_every_column_that_holds_a_secret_is_described_as_one(database_url: str, table: Table):
     """So the audit log never shows it: the store leaves a secret's value out."""
-    assert {column for column in columns(database_url, table) if looks_secret(column)} == table.secret
+    looking_secret = {column for column in columns(database_url, table) if looks_secret(column)}
+    assert looking_secret | KEPT_OUT.get(table.name, set()) == table.secret
 
 
 @pytest.mark.parametrize("table", TABLES, ids=lambda table: table.name)

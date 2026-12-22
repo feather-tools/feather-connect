@@ -64,6 +64,11 @@ def step_no_key(context):
     _project(context).leave_out_key()
 
 
+@given("the project uses a library that has no ready-made build for ARM processors")
+def step_library_without_arm(context):
+    _project(context).use_library_without_arm_build()
+
+
 @given("the developer has built the package once")
 def step_built_once(context):
     _project(context).built_with_transform()
@@ -154,7 +159,12 @@ def step_test_json(context):
 
 @when("the developer builds the package")
 def step_build(context):
-    _project(context).fcon("build")
+    _project(context).build()
+
+
+@when("the developer builds the package with its libraries")
+def step_build_bundled(context):
+    _project(context).build(pc.BUNDLE_FLAG)
 
 
 # -- Then ------------------------------------------------------------------
@@ -347,6 +357,22 @@ def step_json_test_failed(context, count, name):
 def step_built(context, package, version):
     _ok(_project(context).exited(pc.FINE))
     _ok(_project(context).wheel_built(package, version))
+
+
+@then('the package file of "{package:Code} {version:Code}" is built, and its checksum shown')
+def step_package_file_built(context, package, version):
+    _ok(_project(context).package_file_built(package, version))
+
+
+@then('the package file of "{package:Code} {version:Code}" carries every library the project uses')
+def step_carries_libraries(context, package, version):
+    _ok(_project(context).carries_every_library(package, version))
+
+
+@then("the finding names that library, saying to choose a version that has one")
+def step_finding_names_library(context):
+    _ok(_project(context).says(pc.NO_ARM_BUILD % (pc.FAST_SUMS, pc.FAST_SUMS_VERSION),
+                               pc.CHOOSE_ANOTHER_VERSION % pc.FAST_SUMS))  # fmt: skip
 
 
 @then('its catalog lists the flow "{flow:Code}"')

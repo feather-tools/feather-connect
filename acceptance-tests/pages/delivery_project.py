@@ -41,6 +41,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from pages.data_commands import day_of, slice_name
+from pages.package_index import DevelopersIndex
 from support import stack
 
 PACKAGE = "shop-orders"
@@ -78,6 +79,7 @@ ASKS_TO_TRY_AGAIN = "the warehouse asks to be tried again"
 SOURCE_FILE = "source-orders.jsonl"  # the orders a worker's read of the orders returns
 
 IDS_GIVEN = "ids-given.jsonl"  # one line per id the warehouse gave: route, key, id
+WRITES = "writes.jsonl"  # one line per change the warehouse wrote (posted or deleted): route, key, op
 
 _PYPROJECT = """[project]
 name = "%(package)s"
@@ -95,7 +97,8 @@ _FCON_TOML = "# The contract of the flow library this package is written for.\nc
 _GITIGNORE = "fcon.local.toml\ndist/\n__pycache__/\n"
 _INIT = '"""The orders of a shop and the warehouse they go to: written by the acceptance suite."""\n'
 
-_MODULE = '''"""The orders of a shop and their lines, delivered to a test warehouse: version %(version)s.
+# The module's head: its imports, the orders' source file and the warehouse (pages/events_project.py reuses it).
+_MODULE_HEAD = '''"""The orders of a shop and their lines, delivered to a test warehouse: version %(version)s.
 
 The warehouse keeps each posting as a JSON file under postings/<route>/ in the scenario's
 folder, by the id it gave the posting. Marker files in markers/ make it misbehave: down, refuse
@@ -105,6 +108,7 @@ before writing a second.
 
 import json
 import os
+import time
 import uuid
 from dataclasses import replace
 from pathlib import Path
@@ -122,6 +126,31 @@ def _marker(name):
     return FOLDER / "markers" / name
 
 
+def _append(name, line):
+    """Appends one line to the folder's file `name`, one host at a time: hosts of several slices write at once,
+    and appends from two processes can lose a line on Windows. A lock older than 5 s was left by a
+    host the scenario killed, and is taken over."""
+    lock = FOLDER / (name + ".lock")
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            handle = os.open(lock, os.O_CREAT | os.O_EXCL)
+            break
+        except (FileExistsError, PermissionError):  # Windows: PermissionError while another host deletes it
+            if time.monotonic() > deadline:
+                try:
+                    lock.unlink(missing_ok=True)
+                except PermissionError:  # another host is taking it now
+                    pass
+            time.sleep(0.005)
+    try:
+        with (FOLDER / name).open("a", encoding="utf-8") as appended:
+            appended.write(line + "\\n")
+    finally:
+        os.close(handle)
+        lock.unlink(missing_ok=True)
+
+
 def _slice_of(record):
     """A record's shop and day, as the fail-slice marker names them: 12-2026-10-18."""
     return "%%s-%%s" %% (record.get("shop"), str(record.get("ordered_at"))[:10])
@@ -135,6 +164,7 @@ class FileSource(MemorySource):
         path = FOLDER / "%(source_file)s"
         lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
         self.put(*(json.loads(line) for line in lines if line.strip()))
+        ctx.log.info("reading the orders of the source file")
         yield from super().read(ctx, pos, partition)
 
 
@@ -200,10 +230,13 @@ class Warehouse(fc.Destination):
             dest_id = known
         if dest_id is None:
             dest_id = "W-" + uuid.uuid4().hex[:8]
-            with (FOLDER / "%(ids_given)s").open("a", encoding="utf-8") as given:
-                given.write(json.dumps({"route": self.name, "key": change.key, "dest_id": dest_id}) + "\\n")
+            _append("%(ids_given)s", json.dumps({"route": self.name, "key": change.key, "dest_id": dest_id}))
         self._save(dest_id, change, block)
         return fc.Outcome("applied", dest_id=dest_id)
+
+    def _note_write(self, change):
+        """One line per change written, so a scenario can count how many times a key was written."""
+        _append("%(writes)s", json.dumps({"route": self.name, "key": change.key, "op": change.op}))
 
     def _answer(self, change, block):
         refused = _marker("%(refuse)s" %% change.key)
@@ -211,6 +244,7 @@ class Warehouse(fc.Destination):
             return fc.Outcome("refused", reason=refused.read_text(encoding="utf-8"))
         if _marker("%(current)s" %% change.key).exists():
             return fc.Outcome("already_current", dest_id=change.dest_ids.get(change.change_id))
+        self._note_write(change)
         if change.op == "delete":
             self._remove_key(change.key)
             return fc.Outcome("applied")
@@ -243,7 +277,10 @@ class Warehouse(fc.Destination):
         for change in block.changes:
             self._remove_key(change.key)
         return fc.Outcomes.all_applied(block)
+'''
 
+# The orders read from the source file, and their flow (the deliveries scenarios).
+_ORDERS = '''
 
 orders = fc.Dataset(
     "%(orders)s",
@@ -253,6 +290,9 @@ orders = fc.Dataset(
 )
 orders_flow = fc.Flow("%(orders_flow)s", orders, to=[%(routes)s])
 '''
+
+# The module head with its warehouse, and the orders: what this page object writes.
+_MODULE = _MODULE_HEAD + _ORDERS
 
 _ROUTE = 'fc.Route(Warehouse("%(name)s"%(replaces)s), name="%(name)s"%(write_mode)s)'
 
@@ -342,6 +382,7 @@ class DeliveryProject:
         self.world = world
         self.catalog = catalog
         self._parent = None
+        self._index = None  # the developer's package index the project locks from, started at its first build
         self.version = None  # (major, minor, patch) recorded last
         self.routes = [WAREHOUSE]  # the routes of the orders, in order
         self.replaces_slices = False
@@ -372,6 +413,8 @@ class DeliveryProject:
         return folder
 
     def close(self):
+        if self._index is not None:
+            self._index.close()
         if self._parent is not None:
             shutil.rmtree(self._parent, ignore_errors=True)
 
@@ -395,21 +438,31 @@ class DeliveryProject:
 
     # -- writing, building and recording --------------------------------------------
 
-    def _write(self):
-        names = {
+    def _names(self):
+        """The names the module's code is written with."""
+        return {
             "package": PACKAGE, "version": self.version_text(), "folder": str(self.warehouse),
             "killed_exit": KILLED_EXIT, "orders": ORDERS, "ids_given": IDS_GIVEN, "refuse": REFUSE,
             "current": CURRENT, "kill_before": KILL_BEFORE_SECOND_BLOCK, "kill_after": KILL_AFTER_WRITING,
             "down": DOWN, "could_not": COULD_NOT_BE_REACHED, "fail_slice": FAIL_SLICE, "slice_failed": SLICE_FAILED,
             "routes": ", ".join(_route_code(name, self.replaces_slices and name == WAREHOUSE) for name in self.routes),
             "try_again": TRY_AGAIN_ONCE, "asks_again": ASKS_TO_TRY_AGAIN, "source_file": SOURCE_FILE,
-            "partition": _SPLIT if self.split else "", "orders_flow": ORDERS_FLOW,
+            "partition": _SPLIT if self.split else "", "orders_flow": ORDERS_FLOW, "writes": WRITES,
         }  # fmt: skip
+
+    def _module(self, names):
+        """The code of the package's module: the warehouse, the orders and what the scenario added."""
         module = _MODULE % names
         module += self._lookup_code()
         if self.with_lines:
             module += _LINES % {"order_lines": ORDER_LINES, "line_key": ORDER_LINE_KEY, "lines_route": WAREHOUSE_LINES,
                                 "warehouse": WAREHOUSE, "link": PARENT_LINK}  # fmt: skip
+        return module
+
+    def _write(self):
+        """The project's files, written at its current version."""
+        names = self._names()
+        module = self._module(names)
         code = self.folder / "src" / MODULE
         code.mkdir(parents=True, exist_ok=True)
         (self.folder / "pyproject.toml").write_text(_PYPROJECT % names, encoding="utf-8")
@@ -431,7 +484,13 @@ class DeliveryProject:
         return code
 
     def _build(self):
-        """`fcon build` in the project's folder, as a developer runs it: the catalog file it wrote."""
+        """`fcon build` in the project's folder, as a developer runs it: the catalog file it wrote.
+
+        The build locks the project's libraries, so the project first locks them from the developer's
+        package index (pages/package_index.py), which serves the flow library's placeholder."""
+        if self._index is None:
+            self._index = DevelopersIndex()
+        self._index.lock_from_it(self.folder)
         command = [shutil.which("uv") or "uv", "run", "--project", str(stack.REPO_ROOT), "fcon", "build"]
         done = subprocess.run(  # noqa: S603 - our own uv, our own command
             command, cwd=str(self.folder), env=stack.fcon_environment({"PYTHONIOENCODING": "utf-8"}),
@@ -589,6 +648,13 @@ class DeliveryProject:
         lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
         given = [json.loads(line) for line in lines if line.strip()]
         return next((each["dest_id"] for each in given if each["route"] == route and each["key"] == str(key)), None)
+
+    def writes_of(self, key, route=WAREHOUSE):
+        """How many times the warehouse wrote that key on that route (posted or deleted)."""
+        path = self.warehouse / WRITES
+        lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+        written = [json.loads(line) for line in lines if line.strip()]
+        return sum(1 for each in written if each["route"] == route and each["key"] == str(key))
 
     def customer_names_sent(self, key, route=CRM):
         """The customer name of each posting of that key on that route, None where it has none."""

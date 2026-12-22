@@ -11,7 +11,7 @@ its database, but for `fcon check --env`, which asks the server's API. Design: i
 | `fcon check` | Imports the package's declarations, runs no flow, and lists every finding |
 | `fcon run <flow>` | Runs the flow once, in memory, with the project's and the local settings; prints the counts and each route's results |
 | `fcon test [pytest arguments]` | Runs the project's tests with pytest |
-| `fcon build` | Checks the project; then writes the wheel and `dist/<package>-<version>.catalog.json` (the file `fcon catalog record` takes) |
+| `fcon build [--bundle]` | Checks the project; then pins every library with `uv lock` and writes the package file `dist/<package>-<version>.fcon` (the wheel, `pylock.toml` and a manifest with the catalog; its checksum, the file's SHA-256, is shown), the wheel, and `dist/<package>-<version>.catalog.json` (the file `fcon catalog record` takes). Every library needs a wheel for Linux on x86-64 and on ARM. `--bundle` downloads those wheels from the lock's addresses, checks each hash, and puts them in the file, for a server that reaches no package index |
 
 Every command takes `--json`. `fcon check --env` and the server commands are in `docs/server-commands.md`.
 
@@ -58,7 +58,8 @@ one raises `schema`.
 | `package`, `version`, `flows`, `datasets`, `routes` | `check` | what the package declares, by local name |
 | `flow`, `counts`, `routes` | `run` | `counts`: `read`, `added`, `changed`, `unchanged`, `deleted`, `set_aside`, `held`; each route: `name`, `received` (a number), `set_aside` (`key`, `reason`), `holds` (`key`, `op`, `reason`), `deliveries` (`state`, `reason`) |
 | `tests` | `test` | `passed`, `failed`, `errors`, `skipped` |
-| `files` | `build` | the wheel and the catalog file, relative to the project; empty when nothing was built |
+| `files` | `build` | the wheel, the catalog file and the package file, relative to the project; empty when nothing was built |
+| `package_file`, `checksum` | `build` | the package file, relative to the project, and its SHA-256 as 64 lower-case hex digits; only when it was built |
 
 A finding:
 
@@ -77,7 +78,7 @@ A finding:
   `personal-not-in-shape`, `personal-without-person-key`, `dataset-shared`,
   `cursor-misses-deletes`, `deletes-not-applied`, `read-failed`, `delivery-failed`, `set-aside`,
   `held`, `test-failed`, `no-tests`, `tests-did-not-run`, `pytest-missing`, `uv-missing`,
-  `build-failed`).
+  `build-failed`, `lock-failed`, `lock-refused`, `package-file-refused`, `bundle-failed`).
 - `where`: the declaration, file or setting it is about (`dataset orders`, `fcon.toml [secrets]`,
   `route crm`, a test's `module::name`).
 - `message`: what is wrong, a sentence without its full stop; `fix`: what to do. Neither ever

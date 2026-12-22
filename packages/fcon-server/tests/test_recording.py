@@ -22,7 +22,10 @@ from fcon_server.catalog.recording import (
     KindChangedError,
     RenameAcrossKindsError,
     Renamed,
+    SharedWebhookSecretError,
     counted,
+    keep_definitions,
+    move_entries,
     record,
 )
 from fcon_server.store.context import Context
@@ -364,3 +367,81 @@ def test_a_flagged_value_is_logged_as_a_warning(
 
 def test_the_catalog_is_empty_before_anything_is_recorded(store: Store, tenant: Context):
     assert names(store, tenant) == []
+
+
+def pushed_by_webhook(
+    package: str,
+    secret: str = "shop_webhook",  # noqa: S107  # a secret's name, not its value
+    version: str = "1.0",
+    datasets: tuple[str, ...] = ("orders",),
+) -> PackageDefinitions:
+    """`package`'s `datasets`, each pushed by a webhook signed with `secret` of the connection shop-orders; none: none."""
+    source: dict[str, object] = {
+        "class": "shop.Orders",
+        "described": {},
+        "settings_schema": None,
+        "connection": "shop-orders",
+    }
+    items: list[dict[str, object]] = [
+        {
+            "name": f"{package}.{name}",
+            "key": ["order_id"],
+            "source": source,
+            "change": {"kind": "events", "secret": secret, "signature": "hmac-sha256"},
+        }
+        for name in datasets
+    ]
+    return read_definitions({"package": package, "version": version, "flows": [], "datasets": items, "routes": []})
+
+
+def test_a_webhook_secret_another_packages_dataset_has_on_the_connection_is_refused(store: Store, tenant: Context):
+    record(store, developer(tenant), pushed_by_webhook("shop-flows"))
+
+    with pytest.raises(SharedWebhookSecretError) as refused:
+        record(store, developer(tenant), pushed_by_webhook("refund-flows"))
+
+    assert "shop-flows.orders of shop-flows" in str(refused.value)
+
+
+def test_another_webhook_secret_on_the_connection_is_recorded(store: Store, tenant: Context):
+    record(store, developer(tenant), pushed_by_webhook("shop-flows"))
+
+    assert not record(store, developer(tenant), pushed_by_webhook("refund-flows", "refund_webhook")).already
+
+
+def test_a_packages_own_next_version_keeps_its_webhook_secret(store: Store, tenant: Context):
+    record(store, developer(tenant), pushed_by_webhook("shop-flows"))
+
+    assert not record(store, developer(tenant), pushed_by_webhook("shop-flows", version="2.0")).already
+
+
+def test_a_version_recorded_already_is_recorded_already_though_its_secret_is_another_packages_since(
+    store: Store, tenant: Context
+):
+    record(store, developer(tenant), pushed_by_webhook("shop-flows"))
+    record(store, developer(tenant), pushed_by_webhook("shop-flows", version="2.0", datasets=()))  # lets it go
+    record(store, developer(tenant), pushed_by_webhook("refund-flows"))  # and another package takes it
+
+    assert record(store, developer(tenant), pushed_by_webhook("shop-flows")).already
+
+
+def test_two_datasets_of_one_version_sharing_a_webhook_secret_are_refused(store: Store, tenant: Context):
+    with pytest.raises(SharedWebhookSecretError) as refused:
+        record(store, developer(tenant), pushed_by_webhook("shop-flows", datasets=("orders", "refunds")))
+
+    assert "shop-flows.orders of shop-flows" in str(refused.value)
+
+
+def test_a_webhook_secret_another_package_brought_into_the_code_since_it_was_kept_is_refused_when_its_entries_move(
+    store: Store, tenant: Context
+):
+    with store.transaction(tenant) as tx:  # both kept while neither is in the code, as two installs keep them
+        shop_flows = keep_definitions(tx, pushed_by_webhook("shop-flows"))
+        refund_flows = keep_definitions(tx, pushed_by_webhook("refund-flows"))
+        move_entries(tx, "shop-flows", shop_flows.version_id)
+
+    with pytest.raises(SharedWebhookSecretError) as refused, store.transaction(tenant) as tx:
+        move_entries(tx, "refund-flows", refund_flows.version_id)
+
+    assert "refund-flows.orders's webhook secret shop_webhook" in str(refused.value)
+    assert "shop-flows.orders of shop-flows" in str(refused.value)

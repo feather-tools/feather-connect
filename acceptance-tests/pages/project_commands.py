@@ -12,15 +12,27 @@ or without a new transform version) are made here, on the texts
 `fcon new` writes. Each command's exit code, output and JSON answer are kept.
 A server command (pages/server_commands.py) runs here too, given the
 settings that name its environment, so its answer is read the same way.
+
+`fcon build` locks the project's libraries with uv, so before each build the
+project is pointed at the developer's package index (pages/package_index.py),
+which serves the flow library's placeholder and the libraries a scenario says
+the project uses ("fast-sums 1.0", built for x86-64 only; "tidy-dates 2.1").
+The package file it writes, `dist/<package>-<version>.fcon`, is a zip: its
+manifest (`manifest.json`, with the catalog), its lock (`pylock.toml`) and, when
+it carries its libraries, their wheels under `libraries/`.
 Every code text and phrase the steps rely on lives here.
 """
 
+import hashlib
 import json
 import shutil
 import subprocess
 import tempfile
+import tomllib
+import zipfile
 from pathlib import Path
 
+from pages.package_index import FAST_SUMS, FAST_SUMS_VERSION, FLOW_LIBRARY, DevelopersIndex
 from support import stack
 
 FINE, FAILING, USED_WRONGLY = 0, 1, 2  # the project commands' exit codes (#49 point 7)
@@ -39,6 +51,14 @@ NO_VALUE = "the secret %s has no value"
 NO_SUCH_FLOW = "the project has no flow %s"
 TRANSFORM_UNVERSIONED = "the transform changed but its transform_version did not, so stored records are not made again"
 TRANSFORM_UNVERSIONED_CODE = "[transform-changed-same-version]"
+CHOOSE_ANOTHER_VERSION = "Choose a version of %s that has one"
+NO_ARM_BUILD = "the library %s %s has no ready-made build for Linux on ARM processors"
+CHECKSUM_SHOWN = "checksum %s"
+BUNDLE_FLAG = "--bundle"
+
+# The package file's members (design decision 1).
+PACKAGE_FILE = "%s-%s.fcon"
+MANIFEST, LOCK, LIBRARIES = "manifest.json", "pylock.toml", "libraries/"
 
 # The generated flow's texts the edits replace.
 _WITH_KEY = '), key="id", change='
@@ -127,6 +147,8 @@ class ProjectCommands:
         self.parent = None
         self.folder = None
         self.answer = None
+        self.index = DevelopersIndex()  # where the project locks its libraries from
+        self.uses = []  # the libraries the scenario added to the project, "name==version"
 
     # -- the folder and the commands ------------------------------------------
 
@@ -156,6 +178,19 @@ class ProjectCommands:
         self.answer = Answer(" ".join(arguments), code, text(out), text(err), timed_out)
         self.world.screen.command("fcon " + self.answer.command, self.answer.output, code)
         return self.answer
+
+    def build(self, *flags):
+        """`fcon build <flags>`, the project first pointed at the developer's package index."""
+        self.index.lock_from_it(self.folder, self.uses)
+        return self.fcon("build", *flags)
+
+    def use_library(self, name, version):
+        """The project uses the library `name` `version`, from the developer's package index."""
+        self.uses.append("%s==%s" % (name, version))
+        self.index.lock_from_it(self.folder, self.uses)
+
+    def use_library_without_arm_build(self):
+        self.use_library(FAST_SUMS, FAST_SUMS_VERSION)
 
     def started_flow(self, folder, flow, git=False):
         self.empty_folder(folder)
@@ -200,7 +235,7 @@ class ProjectCommands:
         self._edit(FLOW_MODULE, _IMPORTS, "from dataclasses import replace\n\n" + _IMPORTS)
         with (self.folder / FLOW_MODULE).open("a", encoding="utf-8") as file:
             file.write(_TRANSFORM)
-        answer = self.fcon("build")
+        answer = self.build()
         assert answer.exit_code == FINE, answer
 
     def change_transform(self, raise_version):
@@ -223,6 +258,7 @@ class ProjectCommands:
         (self.folder / "tests" / "test_totals.py").write_text(_FAILING_TEST % name, encoding="utf-8")
 
     def close(self):
+        self.index.close()
         if self.parent is not None:
             shutil.rmtree(self.parent, ignore_errors=True)
 
@@ -255,11 +291,63 @@ class ProjectCommands:
         wheel = self.folder / "dist" / ("%s-%s-py3-none-any.whl" % (package.replace("-", "_"), version))
         return None if wheel.is_file() else "no %s: %r" % (wheel.name, self.answer)
 
+    def package_file(self, package, version):
+        """The path of the package file `fcon build` wrote for `package` `version`."""
+        return self.folder / "dist" / (PACKAGE_FILE % (package, version))
+
     def catalog_flows(self, package, version):
-        path = self.folder / "dist" / ("%s-%s.catalog.json" % (package, version))
-        if not path.is_file():
-            raise AssertionError("no %s: %r" % (path.name, self.answer))
-        return [flow["name"] for flow in json.loads(path.read_text(encoding="utf-8"))["flows"]]
+        """The flows the package file's catalog lists (the catalog file's, for a build before the package file)."""
+        packed = self.package_file(package, version)
+        if packed.is_file():
+            with zipfile.ZipFile(packed) as archive:
+                catalog = json.loads(archive.read(MANIFEST))["catalog"]
+        else:
+            path = self.folder / "dist" / ("%s-%s.catalog.json" % (package, version))
+            if not path.is_file():
+                raise AssertionError("no %s and no %s: %r" % (packed.name, path.name, self.answer))
+            catalog = json.loads(path.read_text(encoding="utf-8"))
+        return [flow["name"] for flow in catalog["flows"]]
+
+    def package_file_built(self, package, version):
+        """Why the package file of `package` `version` was not built with its checksum shown, if it was not."""
+        why = self.exited(FINE)
+        if why:
+            return why
+        packed = self.package_file(package, version)
+        if not packed.is_file():
+            return "no dist/%s: %r" % (packed.name, self.answer)
+        checksum = hashlib.sha256(packed.read_bytes()).hexdigest()
+        return self.says(CHECKSUM_SHOWN % checksum)
+
+    def carries_every_library(self, package, version):
+        """Why the package file does not carry every library its lock pins, each wheel the lock's hash, if so.
+
+        The flow library and the project itself stay out of the file: the contract covers the one, the
+        file is the other."""
+        why = self.exited(FINE)
+        if why:
+            return why
+        with zipfile.ZipFile(self.package_file(package, version)) as archive:
+            manifest = json.loads(archive.read(MANIFEST))
+            lock = tomllib.loads(archive.read(LOCK).decode("utf-8"))
+            carried = {name[len(LIBRARIES) :]: archive.read(name) for name in archive.namelist()
+                       if name.startswith(LIBRARIES) and name != LIBRARIES}  # fmt: skip
+        if manifest.get("bundled") is not True:
+            return "the manifest does not say the file carries its libraries: %r" % manifest
+        problems = []
+        for library in lock.get("packages", []):
+            if library.get("name") == FLOW_LIBRARY or "directory" in library:
+                continue
+            for each in library.get("wheels", []):
+                filename = each.get("name") or each["url"].rsplit("/", 1)[-1]
+                if not (filename.endswith("-any.whl") or "linux" in filename):
+                    continue  # a build for another system: no Linux worker needs it
+                data = carried.get(filename)
+                if data is None or hashlib.sha256(data).hexdigest() != each["hashes"]["sha256"]:
+                    problems.append("%s of %s %s" % (filename, library["name"], library["version"]))
+        if problems:
+            return "the file does not carry %s; it carries %r" % (", ".join(problems), sorted(carried))
+        return None
 
     def nothing_built(self):
         dist = self.folder / "dist"

@@ -4,7 +4,7 @@ Each row is a record after the dataset transforms, in the columns `columns` make
 columns: `_fcon_source_key`, the key the record was read with, so the supervisor can refuse a
 transform that changed it; and `_fcon_invalid`, the host's shape-check reasons, or null, so an
 invalid record is set aside rather than lost. The cursor, deletes and last mark travel in the
-frame's header. Decoding validates the stream fully, since the host runs untrusted code.
+frame's header, and so does the time the source closed through, when it says one (`closing`). Decoding validates the stream fully, since the host runs untrusted code.
 """
 
 # pyarrow ships no type information, so pyright cannot follow its calls; the tests check every way in and out.
@@ -13,6 +13,7 @@ frame's header. Decoding validates the stream fully, since the host runs untrust
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 import pyarrow as pa
@@ -33,6 +34,16 @@ _SENT_TYPES = (  # what `columns.column` writes; a block with any other type was
     pa.types.is_timestamp,
     pa.types.is_date,
 )
+
+
+def closing(closed_through: datetime | None) -> dict[str, object]:
+    """A block frame's `closed_through` field, ISO 8601, when its source closed a period; none when it did not."""
+    return {} if closed_through is None else {"closed_through": closed_through.isoformat()}
+
+
+def latest(known: datetime | None, said: datetime | None) -> datetime | None:
+    """The later of two closed-through times, either of which may be None: a period once closed stays closed."""
+    return said if known is None or (said is not None and said > known) else known
 
 
 @dataclass(frozen=True)

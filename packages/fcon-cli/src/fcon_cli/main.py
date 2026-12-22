@@ -1,10 +1,11 @@
 """The `fcon` command.
 
-The operator commands (`server`, `db`, `users`, `tokens`, `catalog`, `settings`, `connections`, `data`, `worker`,
-`workers`) say every problem they stop for through the error helper (fcon_cli.problems) on stderr, with exit code 2;
-a connection's test that failed ends with 1. The project commands (`new`, `check`, `run`,
-`test`, `build`, fcon_cli.project) and the server commands (`status`, `runs`, `retry`, fcon_cli.server_commands) print
-a report, as text or `--json`, and end with 0, 1 or 2.
+The operator commands (`server`, `db`, `users`, `tokens`, `registry`, `catalog`, `settings`, `connections`,
+`connectors`, `data`, `worker`, `workers`) say every problem they stop for through the error helper (fcon_cli.problems)
+on stderr, with exit code 2; a connection's test that failed ends with 1. The project commands (`new`, `check`, `run`,
+`test`, `build`, fcon_cli.project) and the server commands (`status`, `runs`, `retry`, `holds`, `publish`,
+`install`, `withdraw`, `uninstall`, `switch`, `packages`, fcon_cli.server_commands) print a report, as text or
+`--json`, and end with 0, 1 or 2.
 """
 
 import argparse
@@ -18,10 +19,13 @@ from typing import Any, NoReturn
 
 from fcon_cli import catalog as catalog_commands
 from fcon_cli import connections as connection_commands
+from fcon_cli import connectors as connector_commands
 from fcon_cli import data as data_commands
 from fcon_cli import deliveries as ledger_commands
-from fcon_cli import delivering, problems, server_commands
+from fcon_cli import delivering, problems, pushing, server_commands
 from fcon_cli import operator_settings as settings_commands
+from fcon_cli import readiness as readiness_commands
+from fcon_cli import registry as registry_commands
 from fcon_cli import tokens as token_commands
 from fcon_cli import users as user_commands
 from fcon_cli import worker as worker_command
@@ -37,6 +41,7 @@ from fcon_cli.settings import (
     load_database_settings,
     load_encryption_key,
     load_settings,
+    load_sign_in_allow_http,
     load_worker_settings,
 )
 from fcon_server.store.clock import Clock, SystemClock
@@ -115,9 +120,12 @@ def _parser() -> argparse.ArgumentParser:
     record.add_argument("file", help="the definitions file: JSON in UTF-8, at most 1 MB")
     catalog_commands_parser.add_parser("list", help="list every flow, dataset and route the code declares now")
     _add_settings_parser(commands)
+    _add_readiness_parser(commands)
     _add_connections_parser(commands)
+    _add_connectors_parser(commands)
     _add_data_commands(commands)
     _add_tokens_parser(commands)
+    registry_commands.add_parsers(commands)
     worker = commands.add_parser("worker", help="run a worker: it runs the work of the package versions it hosts")
     worker.add_argument(
         "--package",
@@ -126,11 +134,43 @@ def _parser() -> argparse.ArgumentParser:
         default=[],
         help="a package's folder to host (repeatable); with none, the worker plans and seals but reads nothing",
     )
+    worker.add_argument(
+        "--check-isolation",
+        action="store_true",
+        help="check whether this machine lets a worker keep its package hosts apart, then stop",
+    )
     workers = commands.add_parser("workers", help="list the workers, and the package versions no worker hosts")
     workers.add_argument("--json", action="store_true", help="answer in JSON")
     project_commands.add_parsers(commands)
     server_commands.add_parsers(commands)
     return parser
+
+
+def _add_readiness_parser(commands: Any) -> None:
+    """`fcon readiness <flow>` and `fcon readiness close <flow> <period start>` (events-and-readiness, decision 8)."""
+    readiness = commands.add_parser(
+        "readiness", help="list the periods of a flow that waits for its data, or close one: close <flow> <start>"
+    )
+    readiness.add_argument("words", nargs="+", metavar="flow", help="the flow's full name, or close <flow> <start>")
+    readiness.add_argument("--json", action="store_true", help="print JSON")
+    readiness.add_argument("--split", help="the split value of the period closed, when the flow is split")
+    readiness.add_argument("--reason", help="why the period is closed (needed to close)")
+
+
+def _readiness_command(args: argparse.Namespace) -> None:
+    """Run `fcon readiness <flow>`, or `fcon readiness close <flow> <period start>`, against the settings' database.
+
+    A flow's full name has a dot, so it is never the word `close`.
+    """
+    settings = load_database_settings(os.environ, Path.cwd())
+    words: list[str] = args.words
+    match words:
+        case [name]:
+            readiness_commands.show(settings, name, sys.stdout, as_json=args.json)
+        case ["close", name, starts]:
+            readiness_commands.close(settings, (name, starts, args.split), args.reason, sys.stdout)
+        case _:
+            raise ProblemError(problems.readiness_usage())
 
 
 def _add_settings_parser(commands: Any) -> None:
@@ -180,21 +220,35 @@ def _add_connections_parser(commands: Any) -> None:
     test.add_argument("--package", type=Path, required=True, help="the folder of a package that uses it")
 
 
+def _add_connectors_parser(commands: Any) -> None:
+    """`fcon connectors`: list the connector packages in use; check one's connection, as `fcon connections test` does."""
+    connectors = commands.add_parser(
+        "connectors", help="list the connector packages the code uses, and check their connections"
+    )
+    parser = connectors.add_subparsers(dest="connectors_command", required=True, metavar="command")
+    parser.add_parser("list", help="list the connector packages the recorded code uses, with what each can do")
+    check = parser.add_parser("check", help="run a connection's self-check with a package's code; exit 1 when it fails")
+    check.add_argument("name", help="the connection's name, such as shop-till")
+    check.add_argument("--package", type=Path, required=True, help="the folder of a package that uses it")
+
+
 def _connections_command(args: argparse.Namespace) -> int:
     """Run the `fcon connections` command in `args` against the database the settings name; gives its exit code.
 
-    Each change, refusal and test logs one line on stderr, never a secret's value.
+    `fcon connectors check` is `fcon connections test`: one code path (connector-packages, design
+    decision 5). Each change, refusal and test logs one line on stderr, never a secret's value.
     """
     settings = load_database_settings(os.environ, Path.cwd())
     configure_logging("", sys.stderr)
-    command = args.connections_command
+    command = args.connections_command if args.command == "connections" else "test"
     if command == "list":
         connection_commands.show_list(settings, sys.stdout)
     elif command == "show":
         connection_commands.show(settings, args.name, sys.stdout)
     elif command == "test":
         key = load_encryption_key(os.environ, Path.cwd())
-        return connection_commands.test(settings, args.name, args.package, key, sys.stdout)
+        allow_http = load_sign_in_allow_http(os.environ, Path.cwd())
+        return connection_commands.test(settings, args.name, args.package, key, allow_http, sys.stdout)
     else:
         name = args.secret if command == "set-secret" else args.setting
         change = connection_commands.Change(args.name, name, args.reason, args.version)
@@ -220,6 +274,11 @@ def _add_tokens_parser(commands: Any) -> None:
     )
     add.add_argument("--personal-data", action="store_true", help="it may see personal data unmasked")
     add.add_argument("--approver", action="store_true", help="it may decide holds, when its user may too")
+    add.add_argument(
+        "--publish",
+        action="store_true",
+        help="it may only publish package versions (a CI's token): an operator or above",
+    )
     add.add_argument("--expires-in-days", type=int, default=90, metavar="N", help="1 to 365 (default 90)")
     tokens_parser.add_parser("list", help="list the tokens, with their user, role, state and expiry; never a token")
     revoke = tokens_parser.add_parser("revoke", help="revoke a token: it stops working at once")
@@ -232,7 +291,13 @@ def _tokens_command(args: argparse.Namespace) -> None:
     match args.tokens_command:
         case "add":
             new = NewToken(
-                args.name, args.user, Role(args.role), args.personal_data, args.expires_in_days, args.approver
+                args.name,
+                args.user,
+                Role(args.role),
+                args.personal_data,
+                args.expires_in_days,
+                args.approver,
+                may_only_publish=args.publish,
             )
             token_commands.add(settings, new, sys.stdout)
         case "list":
@@ -242,8 +307,10 @@ def _tokens_command(args: argparse.Namespace) -> None:
 
 
 def _add_data_commands(commands: Any) -> None:
-    """The `fcon data read|versions|record` commands (stored-versions, design decision 12)."""
-    data = commands.add_parser("data", help="read records into a dataset, list its versions, follow a record")
+    """The `fcon data read|versions|record|push` commands (stored-versions, design decision 12; events-and-readiness, 10)."""
+    data = commands.add_parser(
+        "data", help="read records into a dataset, list its versions, follow a record, push events"
+    )
     data_commands = data.add_subparsers(dest="data_command", required=True, metavar="command")
     read = data_commands.add_parser("read", help="read a JSON-lines file into the dataset as one read")
     read.add_argument("dataset", help="the dataset's full name in the catalog")
@@ -266,6 +333,11 @@ def _add_data_commands(commands: Any) -> None:
     record.add_argument("dataset", help="the dataset's full name in the catalog")
     record.add_argument("key", help="the record's key")
     record.add_argument("--as-of", type=int, metavar="N", help="the record as it was at commit N")
+    push = data_commands.add_parser("push", help="push a JSON-lines file of events to a dataset fed by events")
+    push.add_argument("dataset", help="the dataset's full name in the catalog")
+    push.add_argument(
+        "file", type=Path, help='the events, one a line: {"id": ..., "record": {...}} or {"id": ..., "key": ...}'
+    )
     _add_ledger_commands(data_commands)
 
 
@@ -365,6 +437,9 @@ def _data_command(args: argparse.Namespace) -> int:
     if args.data_command == "record":
         data_commands.record(settings, args.dataset, args.key, sys.stdout, args.as_of)
         return 0
+    if args.data_command == "push":
+        pushing.push(settings, args.dataset, args.file, sys.stdout)
+        return 0
     fields = tuple(name.strip() for name in args.fields.split(",")) if args.fields else None
     options = data_commands.ReadOptions(
         args.dataset, args.file, args.key, args.by, args.time_zone, fields, tuple(args.slice), args.complete,
@@ -428,27 +503,49 @@ def _database_command(command: str, clock: Clock) -> None:
         show_status(settings, sys.stdout)
 
 
-def _operator_command(args: argparse.Namespace, clock: Clock | None) -> int | None:
-    """Runs `fcon db`, `users`, `tokens`, `data`, `catalog`, `settings`, `connections`, `worker` or `workers`.
+def _registry_command(args: argparse.Namespace) -> None:
+    """Run the `fcon registry` command in `args` against the database the settings name (package-registry, decision 6)."""
+    registry_commands.run_command(args, sys.stdin, sys.stdout)
 
-    Gives its exit code; None for `fcon server`, which `main` starts.
+
+# The commands an administrator runs on the server's machine: the people, their API tokens, the registry's indexes and limits.
+_ADMINISTRATION_COMMANDS: dict[str, Callable[[argparse.Namespace], None]] = {
+    "users": _users_command,
+    "tokens": _tokens_command,
+    "registry": _registry_command,
+}
+
+# The commands on the catalog's entries: what the code declares, their settings, a waiting flow's periods.
+_CATALOG_COMMANDS: dict[str, Callable[[argparse.Namespace], None]] = {
+    "catalog": _catalog_command,
+    "settings": _settings_command,
+    "readiness": _readiness_command,
+}
+
+
+def _operator_command(args: argparse.Namespace, clock: Clock | None) -> int | None:
+    """Runs an operator command: `fcon db`, `users`, `tokens`, `registry`, `data`, `catalog`, `settings` or `readiness`.
+
+    Or `connections`, `connectors`, `worker` or `workers`. Gives its exit code; None for
+    `fcon server`, which `main` starts.
     """
     match args.command:
         case "db":
             _database_command(args.db_command, clock or SystemClock())
-        case "users":
-            _users_command(args)
-        case "tokens":
-            _tokens_command(args)
+        case "users" | "tokens" | "registry":
+            _ADMINISTRATION_COMMANDS[args.command](args)
         case "data":
             return _data_command(args)
-        case "catalog":
-            _catalog_command(args)
-        case "settings":
-            _settings_command(args)
-        case "connections":
+        case "catalog" | "settings" | "readiness":
+            _CATALOG_COMMANDS[args.command](args)
+        case "connectors" if args.connectors_command == "list":
+            connector_commands.show_list(load_database_settings(os.environ, Path.cwd()), sys.stdout)
+        case "connections" | "connectors":
             return _connections_command(args)
+        case "worker" if args.check_isolation:
+            worker_command.show_isolation(load_worker_settings(os.environ, Path.cwd()), sys.stdout)
         case "worker":
+            configure_logging("", sys.stderr)  # without it, only warnings come out
             stop = threading.Event()
             worker_command.stop_on_signals(stop)
             worker_settings = load_worker_settings(os.environ, Path.cwd())

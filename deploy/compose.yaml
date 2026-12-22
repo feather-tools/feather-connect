@@ -69,30 +69,58 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
 
-  # A worker, from the same image. Until packages are installed for it (D-06) it hosts none: it
-  # sends heartbeats, so `fcon workers` shows it live, and claims nothing. It needs the database
-  # and the encryption key that opens connection secrets (ADR 0036), never the secret key that
-  # signs sign-in forms; package code it runs gets neither.
+  # A worker, from the same image. It hosts the package versions installed for it (D-06) and
+  # needs the database and the encryption key that opens connection secrets (ADR 0036), never
+  # the secret key that signs sign-in forms; package code it runs gets neither.
+  #
+  # Each package host runs as its own user of the image's pool (fcon-host-1 to fcon-host-8), with
+  # no right and no way to gain one (host-isolation; ADR 0046, amending ADR 0015). For that the
+  # worker alone runs as root, with every capability dropped but the three that switching users
+  # and handing each host its folder need; "no-new-privileges" stays (it governs programs started,
+  # not the switch). It refuses to start when the machine does not allow it: check a machine first
+  # with `docker compose -f deploy/compose.yaml run --rm --no-deps worker worker --check-isolation`
+  # (docs/deploy.md). FCON_HOSTS_UNISOLATED=on runs hosts as the worker's own user instead, on
+  # purpose: package code can then read the worker's database password, and the dashboard says so.
   worker:
     build:
       context: ..
     image: fcon:local
     command: ["worker"]
+    user: "0:0"
     environment:
       FCON_DATABASE_URL: ${FCON_DATABASE_URL:?set FCON_DATABASE_URL in deploy/.env, the app user's database address (see deploy/.env.example)}
       FCON_ENCRYPTION_KEY: ${FCON_ENCRYPTION_KEY:-}
       FCON_ENCRYPTION_KEY_PREVIOUS: ${FCON_ENCRYPTION_KEY_PREVIOUS:-}
+      FCON_WORKER_TASKS: ${FCON_WORKER_TASKS:-}
+      FCON_WORKER_CACHE: /var/cache/fcon/environments
+      FCON_HOSTS_UNISOLATED: ${FCON_HOSTS_UNISOLATED:-}
+      FCON_HOST_MEMORY_MB: ${FCON_HOST_MEMORY_MB:-}
+      FCON_HOST_PROCESSES: ${FCON_HOST_PROCESSES:-}
+      FCON_HOST_OPEN_FILES: ${FCON_HOST_OPEN_FILES:-}
     healthcheck:
       disable: true  # the image's check asks the server's page; a worker serves none
     depends_on:
       migrate:
         condition: service_completed_successfully
     restart: unless-stopped
+    # Reaps the processes a stopped host leaves, which would otherwise stay as zombies counted
+    # against their pool user's process limit.
+    init: true
     read_only: true
     tmpfs:
       - /tmp
+      # Each host's own folder, made by the worker at its start: root's, others may not write it.
+      - /var/lib/fcon/hosts:mode=0755
+    volumes:
+      # The environments of the versions it installs: the worker's, read by every host.
+      - worker_cache:/var/cache/fcon
     cap_drop:
       - ALL
+    cap_add:
+      - SETUID  # start a host as its pool user
+      - SETGID  # with that user's group and no other
+      - CHOWN  # hand each pool user its folder
+      - KILL  # kill a pool user's processes, to stop its host and before its next one
     security_opt:
       - "no-new-privileges:true"
     extra_hosts:
@@ -118,3 +146,4 @@ services:
 volumes:
   caddy_data:
   caddy_config:
+  worker_cache:

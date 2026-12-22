@@ -1,18 +1,29 @@
-# The checks every change passes (issue 4, point 9). Seven jobs side by side;
-# "other-systems" shows red when it fails but blocks nothing until M1 (#5);
-# "image-arm64" runs on pushes to main only.
+# The checks every change passes (issue 4, point 9).
+# When they run (#152): a push to a pull request runs only the quick checks,
+# Checks and Specs. The merge queue (merge_group) runs everything, once, on the
+# pull request combined with the latest main; a manual run (workflow_dispatch)
+# does the same on any branch. A push to main runs only "image-arm64": the
+# queue already tested what lands. A job a trigger skips reports as skipped,
+# which a required check accepts.
+# Acceptance runs as 4 parallel shards; the job named "Acceptance" needs them
+# all, so main's required check names stay the same.
+# "other-systems" shows red when it fails but blocks nothing until M1 (#5).
+# "isolation" runs the tests that switch users, as root (host-isolation, #66).
 # Safety: every action pinned to its full commit id, a read-only token, no
 # secrets.
 name: CI
 
 on:
   pull_request:
+  merge_group:
+  workflow_dispatch:
   push:
     branches: [main]
 
-# A newer push cancels the older run on the same branch.
+# A newer push cancels the older run on the same branch; a manual run and a
+# push to the same branch do not cancel each other.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.head_ref || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -24,6 +35,7 @@ env:
 jobs:
   checks:
     name: Checks
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -45,13 +57,15 @@ jobs:
       - run: uv run --directory packages/fcon-sdk deptry .
       - run: uv run --directory packages/fcon-server deptry .
       - run: uv run --directory packages/fcon-cli deptry .
+      - run: uv run --directory packages/connectors/fcon-connector-postgres deptry .
       # A migration on main is never edited, renamed or removed (design decision 6).
       - run: uv run scripts/check_migrations.py origin/main
 
   tests:
     name: Tests
+    if: github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:18
@@ -78,13 +92,83 @@ jobs:
           enable-cache: true
           cache-dependency-glob: "**/uv.lock"
       - run: uv sync --locked
-      # 100% coverage across the three packages and scripts/ (pyproject.toml).
+      # 100% coverage across the three packages, the connector packages and scripts/ (pyproject.toml),
+      # without the isolation tests, which need root: the Isolation job runs them.
+      - run: uv run pytest -m "not isolation"
+
+  # The isolation tests (host-isolation, design decision 9): two package hosts started as two
+  # users of the pool, which needs root. This job makes the users and the hosts' folder as the
+  # image does, lets them reach the checkout and its Python, and runs only the tests marked
+  # `isolation`, as root; they fail, never skip, without any of it.
+  isolation:
+    name: Isolation
+    if: github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: "**/uv.lock"
+      - run: uv sync --locked
+      - name: Make the pool's first two users and the hosts' folder, as the Dockerfile does
+        run: |
+          for number in 1 2; do
+            sudo groupadd --system --gid "$((20000 + number))" "fcon-host-$number"
+            sudo useradd --system --uid "$((20000 + number))" --gid "$((20000 + number))" \
+              --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "fcon-host-$number"
+          done
+          sudo install -d -m 0755 -o root -g root /var/lib/fcon /var/lib/fcon/hosts
+      - name: Let the pool's users pass through the folders of the checkout and of its Python (no listing)
+        run: |
+          for folder in "$GITHUB_WORKSPACE" "$(dirname "$(readlink -f .venv/bin/python)")"; do
+            while [ "$folder" != / ]; do sudo chmod o+x "$folder"; folder=$(dirname "$folder"); done
+          done
+      - run: >-
+          sudo --preserve-env=PATH "$(command -v uv)" run --no-sync
+          pytest -m isolation --no-cov -p no:cacheprovider packages/fcon-server/tests/test_isolation.py
+
+  # The simulator (#131): a uv project of its own, apart from the product's
+  # workspace and lock (ADR 0040); the same checks, run from simulator/.
+  simulator:
+    name: Simulator
+    if: github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: simulator
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: "**/uv.lock"
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run pyright
+      - run: uv run vulture
+      - run: uv run --directory packages/fcon-simulator deptry .
       - run: uv run pytest
 
-  acceptance:
-    name: Acceptance
+  # One shard of the suite: whole features, balanced by the recorded seconds
+  # in acceptance-tests/feature-seconds.json (scripts/acceptance_shards.py).
+  acceptance-shard:
+    name: Acceptance (shard ${{ matrix.shard }}/4)
+    if: github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    # About 10 minutes each; the whole suite in one job took 38 (20-Dec-2026).
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     services:
       postgres:
         image: postgres:18
@@ -113,6 +197,8 @@ jobs:
           cache-dependency-glob: "**/uv.lock"
       - run: uv sync --locked
       - run: uv sync --locked --project acceptance-tests
+      # The simulator's scenarios start fcon-simulator from its own project.
+      - run: uv sync --locked --project simulator
       # Playwright's browser download, kept between runs; keyed on the
       # suite's lock file, which pins Playwright's version.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -120,19 +206,32 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('acceptance-tests/uv.lock') }}
       - run: uv run --project acceptance-tests playwright install --with-deps chromium
-      - run: uv run --project acceptance-tests python acceptance-tests/run_acceptance.py
+      - run: uv run --project acceptance-tests python acceptance-tests/run_acceptance.py --shard ${{ matrix.shard }}/4
       # The HTML report, screenshots, recordings and traces, for download.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: acceptance-reports
+          name: acceptance-reports-${{ matrix.shard }}
           path: acceptance-tests/reports/
           if-no-files-found: warn
+
+  # The required check: passes only when every shard passed.
+  acceptance:
+    name: Acceptance
+    needs: acceptance-shard
+    if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "$SHARDS" = success
+        env:
+          SHARDS: ${{ needs.acceptance-shard.result }}
 
   # The product's image (issue 17): built, then smoke-tested against the
   # job's Postgres 18 (scripts/smoke-image.sh).
   image:
     name: Image (amd64)
+    if: github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
@@ -209,6 +308,7 @@ jobs:
 
   other-systems:
     name: Tests (${{ matrix.os }}, no database)
+    if: github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     # Relaxed until M1 (#5): shows red when it fails, blocks nothing.
@@ -226,12 +326,13 @@ jobs:
           enable-cache: true
           cache-dependency-glob: "**/uv.lock"
       - run: uv sync --locked
-      # The tests marked as needing a database run on Linux; without them the
-      # coverage is not complete, so no threshold here.
-      - run: uv run pytest -m "not database" --cov-fail-under=0
+      # The tests marked as needing a database, or root to switch users, run on
+      # Linux; without them the coverage is not complete, so no threshold here.
+      - run: uv run pytest -m "not database and not isolation" --cov-fail-under=0
 
   specs:
     name: Specs
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

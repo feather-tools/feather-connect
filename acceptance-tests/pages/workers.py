@@ -61,6 +61,7 @@ HOST_PACKAGE = "package"
 HOST_VERSION = "version"
 LAST_HEARD_FROM = "last_heard_from"  # ISO 8601, with its offset
 GONE = "gone"
+ISOLATION = "isolation"  # how the worker runs its package hosts: isolated, unisolated, development
 UNHOSTED_KEY = "unhosted"  # package versions queued reads need and no live worker hosts
 UNHOSTED_PACKAGE = "package"
 UNHOSTED_VERSION = "version"
@@ -92,6 +93,8 @@ DEFAULT_VERSION = "1.0"  # the version of a package when the words name none
 # What a read does, switched per dataset at read time by the scenario's switches file, which
 # lives outside the package folders: the packages' code never changes with a switch.
 READS, HANGS, CRASHES, SLOW, LOOKS_AROUND = "reads", "hangs", "crashes", "slow", "looks-around"
+TOO_MUCH_MEMORY = "too-much-memory"  # a read that asks for more memory than its host may use
+TOO_MUCH_BYTES = 4 * 1024**3  # what it asks for, at once: past HOST_MEMORY_MB, never really used
 SWITCHES_FILE = "switches.json"
 SLOW_RECORDS = 5
 SLOW_BLOCK_S = 2  # a slow read: one record a block, one block every SLOW_BLOCK_S seconds
@@ -195,6 +198,8 @@ class ScenarioSource(MemorySource):
                 time.sleep(1)
         if switch == "%(crashes)s":
             os._exit(%(crash_exit)d)
+        if switch == "%(too_much_memory)s":
+            bytearray(%(too_much_bytes)d)
         for block in super().read(ctx, pos, partition):
             if switch == "%(slow)s":
                 time.sleep(%(slow_s)d)
@@ -227,6 +232,9 @@ ENGINE_WORK = stack.ACCEPTANCE / "support" / "engine_work.py"
 READ_TIME_LIMIT_SETTING = "FCON_WORKER_READ_TIME_LIMIT"  # seconds
 SHORT_READ_TIME_LIMIT_S = 5
 TASKS_SETTING = "FCON_WORKER_TASKS"  # tasks at once
+HOST_MEMORY_SETTING = "FCON_HOST_MEMORY_MB"  # what a host may use (host-isolation)
+HOST_MEMORY_MB = 512  # room for a host to start (about 200 MB of address space), not for TOO_MUCH_BYTES
+OUT_OF_MEMORY = "(out_of_memory)"  # how the worker's log line names a read's host that ran out of memory
 
 # A task's row (#43's fcon.task and fcon.task_attempt), and what this change adds to it.
 WAITING_STATES = ("queued",)  # waiting to run: no worker has claimed it
@@ -377,6 +385,7 @@ class Workers:
             "package": package, "version": version, "switches": str(self._scenario_folder() / SWITCHES_FILE),
             "received": str(self._received()), "route_switch": ROUTE_SWITCH, "refuses": REFUSES, "refusal": REFUSAL,
             "reads": READS, "hangs": HANGS, "crashes": CRASHES, "slow": SLOW, "looks_around": LOOKS_AROUND,
+            "too_much_memory": TOO_MUCH_MEMORY, "too_much_bytes": TOO_MUCH_BYTES,
             "slow_s": SLOW_BLOCK_S, "crash_exit": CRASH_EXIT, "code_field": CODE_FIELD,
             "database_field": DATABASE_ADDRESS_FIELD, "secret_field": SECRET_KEY_FIELD,
         }  # fmt: skip
@@ -493,9 +502,17 @@ class Workers:
         return {DATABASE_SETTING: self.world.scenario_database, stack.SECRET_KEY_SETTING: stack.SECRET_KEY,
                 stack.ENCRYPTION_KEY_SETTING: stack.ENCRYPTION_KEY, **self.settings}  # fmt: skip
 
+    def worker_settings(self):
+        """The settings a worker of the scenario starts with, for another command run as a worker would be."""
+        return self._settings()
+
     def short_read_time_limit(self):
         """The scenario's workers stop a read after SHORT_READ_TIME_LIMIT_S."""
         self.settings[READ_TIME_LIMIT_SETTING] = str(SHORT_READ_TIME_LIMIT_S)
+
+    def small_host_memory(self):
+        """The scenario's workers' hosts may use HOST_MEMORY_MB of memory."""
+        self.settings[HOST_MEMORY_SETTING] = str(HOST_MEMORY_MB)
 
     def one_task_at_a_time(self):
         """The scenario's workers take one task at once."""
@@ -605,6 +622,15 @@ class Workers:
                 return "after %d s, not %s; the last list: %r\nthe worker printed:\n%s" % (
                     timeout_s, what, result, self.output())  # fmt: skip
             time.sleep(POLL_S)
+
+    def shows_one_worker_running_hosts(self, isolation):
+        """Why the list does not come to show one live worker running its package hosts as `isolation` says, if it does not."""
+
+        def found(listing):
+            live = self.live(listing)
+            return len(live) == 1 and live[0].get(ISOLATION) == isolation
+
+        return self._wait_for(found, START_TIMEOUT_S, "one live worker running its hosts %s" % isolation)
 
     def shows_one_worker_hosting(self, package, version):
         """Why the list does not come to show one live worker hosting that version, if it does not."""
@@ -794,6 +820,17 @@ class Workers:
             return None
         return "the read is %s (to be tried later: %s); its attempts: %r" % (state, later, attempts)
 
+    def stopped_for_memory(self, task_id):
+        """Why the read was not stopped for running out of memory, to be tried again later, if it was not."""
+        deadline = time.monotonic() + READ_ENDS_WITHIN_S
+        while not self._rows(_ATTEMPTS, task_id) and time.monotonic() < deadline and self.is_running():
+            time.sleep(POLL_S)
+        later = self.stopped_for_later(task_id)
+        if later is not None:
+            return later
+        output = self.output()
+        return None if OUT_OF_MEMORY in output else "the worker never said %r of the read:\n%s" % (OUT_OF_MEMORY, output)
+
     def tried_until_ended(self, task_id):
         """Lets the worker try the read until it ends, each wait before a try skipped; None, or why it never ended."""
         deadline = time.monotonic() + READ_ENDS_WITHIN_S * CRASHES_TO_FAIL
@@ -842,13 +879,23 @@ class Workers:
     def run_project_flow(self, folder, package, flow, version):
         """A run of a flow of a project written and recorded elsewhere (pages/delivery_project.py), queued with
         its plan task on that version, and a worker for the project's folder started: the run's id."""
+        run_id = self.queue_project_flow(folder, package, flow, version)
+        self.start_versions((package, version))
+        return run_id
+
+    def queue_project_flow(self, folder, package, flow, version):
+        """A run of a flow of a project written and recorded elsewhere, queued with its plan task on that version, for
+        a worker on the project's folder: the run's id."""
         self.folders[(package, version)] = folder
         self.latest[package] = version
         run_id = self._engine_work("queue-run", {"package": package, "flow": flow, "version": version})["run_id"]
         self.runs.append((flow, run_id))
         self.world.screen.note("a run of %s waiting on %s %s (run %s)" % (flow, package, version, run_id))
-        self.start_versions((package, version))
         return run_id
+
+    def is_running(self):
+        """Whether the latest worker started is still running."""
+        return self.process is not None and self.process.poll() is None
 
     def last_run(self):
         """The id of the latest run queued."""
@@ -874,6 +921,10 @@ class Workers:
             time.sleep(POLL_S)
         return self.run_state(run_id)
 
+    def run_ended(self, run_id):
+        """The run's state once it ended, succeeded or not, or once RUN_ENDS_WITHIN_S or the worker ran out."""
+        return self._run_ended(run_id)
+
     def run_succeeded(self, run_id):
         """Why the run did not end succeeded within RUN_ENDS_WITHIN_S, if it did not."""
         state = self._run_ended(run_id)
@@ -895,11 +946,35 @@ class Workers:
         name = "%s.%s" % (package_of(dataset), dataset)
         return [(number, added) for number, added in self._select(_SEALED_VERSIONS, name=name)]
 
-    def deliveries(self, route, dataset="orders"):
-        """The route's deliveries, each a dict: id, version (its number), kind, state, reason, messages, tasks."""
-        name = "%s.%s" % (package_of(dataset), route)
+    def deliveries_of(self, name):
+        """The deliveries of the route named in full ("shop-flows.prices"), each a dict: id, version (its number),
+        kind, state, reason, messages, tasks."""
         columns = ("id", "version", "kind", "state", "reason", "messages", "tasks")
         return [dict(zip(columns, row, strict=True)) for row in self._select(_DELIVERIES, name=name)]
+
+    def deliveries(self, route, dataset="orders"):
+        """The route's deliveries, each a dict: id, version (its number), kind, state, reason, messages, tasks."""
+        return self.deliveries_of("%s.%s" % (package_of(dataset), route))
+
+    def route_delivery_failed_saying(self, name, *texts):
+        """Why no delivery of the route named in full ended failed, saying every one of `texts`, within
+        DELIVERED_WITHIN_S of the latest run's end, if none did."""
+        if self.runs:
+            self._run_ended(self.last_run())
+        deadline = time.monotonic() + DELIVERED_WITHIN_S
+        while (not any(each["state"] in DELIVERY_ENDED_STATES for each in self.deliveries_of(name))
+               and time.monotonic() < deadline):  # fmt: skip
+            if self.process is not None and self.process.poll() is not None:
+                break
+            time.sleep(POLL_S)
+        deliveries = self.deliveries_of(name)
+        for delivery in deliveries:
+            said = "%s %s" % (delivery["reason"] or "", delivery["messages"] or "")
+            if delivery["state"] == DELIVERY_FAILED and all(text in said for text in texts):
+                return None
+        run = self._run_shown(self.last_run()) if self.runs else "no run queued"
+        return "no delivery of %s ended failed, saying %r, within %d s; its deliveries: %r; %s" % (
+            name, texts, DELIVERED_WITHIN_S, deliveries, run)  # fmt: skip
 
     def received(self, route):
         """The records the route's destination wrote to its folder, by their key."""

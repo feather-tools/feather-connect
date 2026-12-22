@@ -15,6 +15,11 @@ The source's settings, as the scenario's words declare them:
 - `batch_size`, a whole number with a default, only when the words name it;
 - `api_key`, the secret `erp-api-key`.
 
+For the webhooks scenario the package instead declares the dataset "orders",
+sent by the shop's webhook through the connection "shop-orders"
+(`fc.Events(secret=fc.Secret("shop_webhook"), signature="hmac-sha256")`):
+its one secret is the webhook's, and nothing is read from the shop.
+
 The pretend ERP accepts one key, ACCEPTED_KEY. The source's `test` signs in
 with the secret's value and raises "the ERP refused the key" for any other
 one. Its read logs the key through `ctx.log` (the product must mask it) and
@@ -46,6 +51,13 @@ ACCEPTED_KEY = "k3y-0f-the-trial"  # the key the pretend ERP accepts
 REFUSED_KEY = "wr0ng-key-0f-the-trial"  # a key it refuses
 ERP_REFUSED = "the ERP refused the key"
 SIGNING_IN = "signing in to the ERP with the key"  # the read's log line, followed by the key
+
+# The webhooks scenario's dataset, its connection and the webhook's secret.
+WEBHOOK_DATASET = "orders"
+WEBHOOK_FLOW = "orders-out"
+WEBHOOK_CONNECTION = "shop-orders"
+WEBHOOK_SECRET = "shop_webhook"
+WEBHOOK_SIGNATURE = "hmac-sha256"
 
 # The settings a scenario's words name, by their field names in the code.
 SETTING_FIELDS = {"base address": "base_address", "client id": "client_id", "batch size": "batch_size"}
@@ -118,6 +130,26 @@ prices = fc.Dataset("%(dataset)s", source=ErpPrices(key="id"), key="id", change=
 prices_flow = fc.Flow("%(flow)s", prices, to=[MemoryDestination("prices-destination")])
 '''
 
+_WEBHOOK_MODULE = '''"""Orders sent by the shop's webhook through the connection %(connection)s: version %(version)s.
+
+The shop signs each request with the secret %(secret)s, which an operator sets on the hub.
+"""
+
+import fcon_sdk as fc
+from fcon_sdk.testing import MemoryDestination
+
+
+class ShopOrders(fc.Source):
+    """The shop, sending its orders to the hub's webhook: nothing is read from it."""
+
+    connection = "%(connection)s"
+
+
+orders = fc.Dataset("%(dataset)s", source=ShopOrders(), key="order_id",
+                    change=fc.Events(secret=fc.Secret("%(secret)s"), signature="%(signature)s"))
+orders_flow = fc.Flow("%(flow)s", orders, to=[MemoryDestination("orders-destination")])
+'''
+
 _CATALOG_SCRIPT = """
 import sys
 import fcon_sdk as fc
@@ -141,6 +173,7 @@ class ConnectionProject:
         self.recorded = False
         self.base_address = CODE_BASE_ADDRESS
         self.with_batch_size = False
+        self.webhook = False  # the dataset "orders", sent by the shop's webhook, instead of "prices"
 
     @property
     def folder(self):
@@ -151,8 +184,8 @@ class ConnectionProject:
 
     @property
     def dataset(self):
-        """The dataset's name in the catalog: "shop-flows.prices"."""
-        return "%s.%s" % (PACKAGE, DATASET)
+        """The dataset's name in the catalog: "shop-flows.prices" (the webhooks scenario's: "shop-flows.orders")."""
+        return "%s.%s" % (PACKAGE, WEBHOOK_DATASET if self.webhook else DATASET)
 
     def close(self):
         if self._parent is not None:
@@ -171,7 +204,12 @@ class ConnectionProject:
         (self.folder / "pyproject.toml").write_text(_PYPROJECT % names, encoding="utf-8")
         (self.folder / "fcon.toml").write_text(_FCON_TOML, encoding="utf-8")
         (code / "__init__.py").write_text(_INIT % names, encoding="utf-8")
-        (code / "flows.py").write_text(_MODULE % names, encoding="utf-8")
+        if self.webhook:
+            webhook = {"connection": WEBHOOK_CONNECTION, "version": VERSION, "secret": WEBHOOK_SECRET,
+                       "signature": WEBHOOK_SIGNATURE, "dataset": WEBHOOK_DATASET, "flow": WEBHOOK_FLOW}  # fmt: skip
+            (code / "flows.py").write_text(_WEBHOOK_MODULE % webhook, encoding="utf-8")
+        else:
+            (code / "flows.py").write_text(_MODULE % names, encoding="utf-8")
 
     def _definitions(self):
         """The package's definitions, written by the flow library from its code."""
@@ -189,17 +227,19 @@ class ConnectionProject:
                                  % (PACKAGE, VERSION, done.stdout, done.stderr))  # fmt: skip
         return json.loads(path.read_text(encoding="utf-8"))
 
-    def record(self, base_address=CODE_BASE_ADDRESS, with_batch_size=False):
-        """As setup: the package written with those settings and recorded in the scenario's catalog."""
+    def record(self, base_address=CODE_BASE_ADDRESS, with_batch_size=False, webhook=False):
+        """As setup: the package written with those settings (or its orders sent by a webhook) and recorded."""
         self.base_address = base_address
         self.with_batch_size = with_batch_size
+        self.webhook = webhook
         self._write()
         result = self.catalog.record(self._definitions())
         if not result.ended_well():
             raise AssertionError("%s %s was not recorded: %r" % (PACKAGE, VERSION, result))
         self.recorded = True
-        self.world.screen.note("%s %s recorded: %s reads through the connection %s"
-                               % (PACKAGE, VERSION, self.dataset, CONNECTION))  # fmt: skip
+        how = "is sent by a webhook through" if webhook else "reads through"
+        self.world.screen.note("%s %s recorded: %s %s the connection %s"
+                               % (PACKAGE, VERSION, self.dataset, how, WEBHOOK_CONNECTION if webhook else CONNECTION))  # fmt: skip
 
     def record_as(self, package_version, **declared):
         """As setup: the package, named as the words name it ("shop-flows 1.0"), recorded with those settings."""

@@ -30,6 +30,10 @@ REPO_ROOT = ACCEPTANCE.parent
 LOGS = ACCEPTANCE / "reports" / "logs"
 
 PORT = int(os.environ.get("ACCEPTANCE_PORT", "8030"))
+# ACCEPTANCE_PRODUCT=off: the run starts no product and makes no database, for
+# scenarios that need neither, such as the simulator's (support/simulator.py),
+# so they run where no Postgres is. Any other value, or none: the product runs.
+PRODUCT = os.environ.get("ACCEPTANCE_PRODUCT", "on").strip().lower() != "off"
 # 127.0.0.1, not localhost: on Windows localhost is tried as ::1 first, and a
 # server bound to 127.0.0.1 then answers slowly or not at all.
 BASE_URL = "http://127.0.0.1:%d" % PORT
@@ -46,6 +50,13 @@ SECRET_KEY = secrets.token_urlsafe(32)
 ENCRYPTION_KEY_SETTING = "FCON_ENCRYPTION_KEY"
 ENCRYPTION_KEY = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()
 
+# The simulated systems answer on plain http (127.0.0.1), so every server, worker and command of
+# the run may sign in to them over http (oauth2-tokens, design decision 3). A scenario that needs
+# a server not set up for development gives the setting "false" (SIGN_IN_HTTP_REFUSED).
+SIGN_IN_ALLOW_HTTP_SETTING = "FCON_SIGN_IN_ALLOW_HTTP"
+SIGN_IN_HTTP_ALLOWED = {SIGN_IN_ALLOW_HTTP_SETTING: "true"}
+SIGN_IN_HTTP_REFUSED = {SIGN_IN_ALLOW_HTTP_SETTING: "false"}
+
 # PROJECT: the command that starts the app on this port and on its own,
 # freshly reset database, and a URL that answers 2xx once it is up.
 # A server-rendered app is one service: the server renders the pages itself.
@@ -55,7 +66,7 @@ SERVICES = [
     {
         "name": "server",
         "command": ["uv", "run", "fcon", "server", "--host", "127.0.0.1", "--port", str(PORT)],
-        "env": {SECRET_KEY_SETTING: SECRET_KEY, ENCRYPTION_KEY_SETTING: ENCRYPTION_KEY},  # FCON_DATABASE_URL: the run's own database, set by prepare()
+        "env": {SECRET_KEY_SETTING: SECRET_KEY, ENCRYPTION_KEY_SETTING: ENCRYPTION_KEY, **SIGN_IN_HTTP_ALLOWED},  # FCON_DATABASE_URL: the run's own database, set by prepare()
         "ready_url": BASE_URL + "/readyz",
         "port": (PORT, "ACCEPTANCE_PORT"),
     },
@@ -124,11 +135,12 @@ def drop_database(database_url):
 
 
 def fcon_environment(settings):
-    """The environment of an `fcon` command: none of the developer's FCON_*
-    variables, only the settings given."""
+    """The environment of an `fcon` command (a worker and a local run too): none of the developer's
+    FCON_* variables, only signing in over http allowed and the settings given, which may refuse it."""
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("FCON_")}
     for name in CLEARED_VARIABLES:
         env.pop(name, None)
+    env.update(SIGN_IN_HTTP_ALLOWED)
     env.update(settings)
     return env
 
@@ -210,6 +222,9 @@ def _start(service):
     LOGS.mkdir(parents=True, exist_ok=True)
     log_path = LOGS / ("%s.log" % service["name"])
     env = dict(os.environ)
+    if service.get("only_given_settings"):
+        # None of the developer's FCON_* variables, nor the suite's environment: only its own.
+        env = {k: v for k, v in env.items() if not k.upper().startswith("FCON_") and k not in CLEARED_VARIABLES}
     # The suite's own import path (run_acceptance.py) is not the app's: with
     # it, the suite's `support` or `pages` could hide a module of the app.
     kept = [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p and Path(p).resolve() != ACCEPTANCE]
@@ -296,7 +311,7 @@ def start_server(name, database_url, ready_path="/healthz", settings=None, port=
         "name": name,
         "command": ["uv", "run", "fcon", "server", "--host", "127.0.0.1", "--port", str(port)],
         "env": {"FCON_DATABASE_URL": database_url, SECRET_KEY_SETTING: SECRET_KEY, ENCRYPTION_KEY_SETTING: ENCRYPTION_KEY,
-                **(settings or {})},
+                **SIGN_IN_HTTP_ALLOWED, **(settings or {})},
         "ready_url": base_url + ready_path,
     }
     process, log_path = _start(service)
@@ -306,6 +321,25 @@ def start_server(name, database_url, ready_path="/healthz", settings=None, port=
         stop(process)
         raise
     return base_url, process
+
+
+def start_service(name, command, settings, ready_url, only_given_settings=False):
+    """Starts `command` from the repo root for one scenario, with `settings`
+    added to its environment (with only_given_settings, none of the
+    developer's FCON_* variables beside them), its output in
+    reports/logs/<name>.log, and waits until `ready_url` answers 2xx.
+    Returns the process; give it to stop() at the scenario's end (stop_all()
+    takes any that are left). If it does not come up, it is stopped and the
+    error says what it printed last."""
+    service = {"name": name, "command": command, "env": settings, "ready_url": ready_url,
+               "only_given_settings": only_given_settings}  # fmt: skip
+    process, log_path = _start(service)
+    try:
+        _wait_for(service, process, log_path)
+    except Exception:
+        stop(process)
+        raise
+    return process
 
 
 def _stop(process):

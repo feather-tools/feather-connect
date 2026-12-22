@@ -25,17 +25,20 @@ PRODUCT = "Feather Connect"
 OVERVIEW_PATH = "/"
 RUNS_PATH = "/runs"
 CONNECTIONS_PATH = "/connections"
+CONNECTORS_PATH = "/connectors"
 # The sidebar's items, in order, each with its group, its address, the action its page needs, and,
 # for an item not built yet, when it is expected (its milestone, or "later" when none is set) in
 # place of an address. An item shows only to a person who may do its action, as the server's own
 # check decides (menu-by-role, design decision 1); a planned item names the nearest existing
-# action. The groups come in the order of their first item.
+# action. The groups come in the order of their first item. Connectors goes with Connections, though its
+# page also answers a viewer: a viewer's menu is Monitor only (#114, checklist point 1).
 MENU = (
     ("Monitor", "Overview", OVERVIEW_PATH, Action.SEE_OVERVIEW, ""),
     ("Monitor", "Runs", RUNS_PATH, Action.SEE_RUNS, ""),
     ("Monitor", "Deliveries", "", Action.SEE_RUNS, "M1.1"),
     ("Approvals", "Holds", "", Action.DECIDE_HOLDS, "M1"),
     ("Configure", "Connections", CONNECTIONS_PATH, Action.SEE_CONNECTIONS, ""),
+    ("Configure", "Connectors", CONNECTORS_PATH, Action.SEE_CONNECTIONS, ""),
     ("Build", "Flows", "", Action.RECORD_CATALOG, "M1.1"),
     ("Build", "Datasets", "", Action.RECORD_CATALOG, "M1.1"),
     ("Admin", "Users", "", Action.MANAGE_USERS, "later"),
@@ -93,7 +96,8 @@ class Shell:
 
     The header (product, environment, who is signed in, Sign out), the sidebar's groups, the
     breadcrumbs, the heading, and Reload: a `GET` form to the page's own address, its query
-    kept as hidden fields.
+    kept as hidden fields. `warning` is a line above the heading, for an operator or above while
+    a live worker runs its package hosts unisolated (host-isolation, decision 8).
     """
 
     title: str
@@ -107,6 +111,7 @@ class Shell:
     product: str = PRODUCT
     stylesheet: str = STYLESHEET_PATH
     sign_out_path: str = SIGN_OUT_PATH
+    warning: str | None = None
 
 
 @dataclass(frozen=True)
@@ -114,6 +119,7 @@ class Who:
     """Who is signed in, and the environment's name, as the header shows them; whether every change needs a reason.
 
     `is_hold_approver` is the approver grant, read fresh with the role (menu-by-role, design decision 2).
+    `unisolated`: whether a live worker runs its package hosts unisolated, told only to an operator or above.
     """
 
     environment: str
@@ -121,6 +127,7 @@ class Who:
     role: str
     protected: bool = False
     is_hold_approver: bool = False
+    unisolated: bool = False
 
     def may(self, action: Action) -> bool:
         """Whether the signed-in role may do `action`, so its page shows the form; deciding holds also needs the grant."""
@@ -131,6 +138,9 @@ class Who:
     def text(self) -> str:
         """The header's "who": the name and the role."""
         return f"{self.name}{WHO_SEPARATOR}{self.role}"
+
+
+UNISOLATED_WARNING = "Package code is not isolated: it can read the worker's database password."
 
 
 def page_title(name: str) -> str:
@@ -163,6 +173,7 @@ def shell(  # noqa: PLR0913  # the page's place: who, where in the menu, its hea
         crumbs=tuple(crumbs),
         reload_path=path,
         reload_fields=fields,
+        warning=UNISOLATED_WARNING if who.unisolated else None,
     )
 
 

@@ -1,8 +1,9 @@
 """A worker's run of the connection tests asked for on the pages (run-actions, design decision 3).
 
-The supervisor, when it has room, claims the oldest request, of any tenant, for a package
+The supervisor, when it has room, claims the oldest request of its own tenant for a package
 version it hosts: queued, or claimed by a worker whose lease ran out (`claim_test`, the store's
-`connection_test_claim`). It runs it on a thread of its own (`run_test_request`): the connector's
+`connection_test_claim`). Never another tenant's: two tenants may hold the same package and
+number with other code (package-switch, decision 2). It runs it on a thread of its own (`run_test_request`): the connector's
 test through #105's `run_connection_test`, in a host of its own, as the person who asked (the
 request's `created_by`, so the last test names them), with the worker's key for secrets. A test
 that cannot run (no connector with a test, the package not using the connection) is recorded as
@@ -21,6 +22,7 @@ from fcon_server.connections.changing import record_test
 from fcon_server.connections.refusals import ConnectionRefusedError
 from fcon_server.connections.sealing import EncryptionKey
 from fcon_server.connections.testing import run_connection_test
+from fcon_server.hosting.process import AS_THE_WORKER, HostSetup
 from fcon_server.hosting.session import TEST_TIME_LIMIT_S
 from fcon_server.store.context import Context
 from fcon_server.store.errors import StoreError
@@ -56,12 +58,16 @@ class ClaimedTest:
 
 
 def claim_test(store: Store, context: Context, hosted: Sequence[Hosted]) -> ClaimedTest | None:
-    """The next test request of a package version in `hosted`, claimed; None when there is none or the database is out of reach."""
+    """The next test request of the worker's tenant (`context`'s) of a package version in `hosted`, claimed.
+
+    None when there is none or the database is out of reach.
+    """
     if not hosted:
         return None
     params = {
         "packages": [each.package for each in hosted],
         "versions": [each.version for each in hosted],
+        "hosted_tenant": context.tenant_id,
         "claim_token": new_id(),
         "lease": LEASE,
         "now": store.clock.now(),
@@ -76,10 +82,19 @@ def claim_test(store: Store, context: Context, hosted: Sequence[Hosted]) -> Clai
     return claimed[0] if claimed else None
 
 
-def run_test_request(
-    store: Store, context: Context, claimed: ClaimedTest, code: HostedCode, key: EncryptionKey | None
+def run_test_request(  # noqa: PLR0913  # the store and worker, the claim, the code, the key, how its host starts, http
+    store: Store,
+    context: Context,
+    claimed: ClaimedTest,
+    code: HostedCode,
+    key: EncryptionKey | None,
+    setup: HostSetup = AS_THE_WORKER,
+    *,
+    allow_http: bool = False,
 ) -> None:
-    """Runs the claimed test as the person who asked, records its outcome, and marks the request done.
+    """Runs the claimed test as the person who asked, in a host started as `setup` says, records its outcome, and marks the request done.
+
+    `allow_http` is the worker's FCON_SIGN_IN_ALLOW_HTTP, for a connection that signs in with OAuth2.
 
     A store error (the database out of reach, the request claimed again meanwhile) gives it up:
     its lease runs out and a worker claims it again, or its new worker ends it.
@@ -88,7 +103,7 @@ def run_test_request(
     asker = Caller(replace(in_tenant, actor=claimed.created_by), Role.OPERATOR)
     try:
         try:
-            run_connection_test(store, asker, claimed.connection, code, key)
+            run_connection_test(store, asker, claimed.connection, code, key, setup=setup, allow_http=allow_http)
         except ConnectionRefusedError as cannot_run:
             record_test(store, asker, claimed.connection, str(cannot_run))
         with store.transaction(in_tenant) as tx:

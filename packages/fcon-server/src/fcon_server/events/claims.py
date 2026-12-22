@@ -1,0 +1,536 @@
+"""A slice's events as an event seal takes them (events-and-readiness, design decision 4): claimed, chosen, then marked.
+
+`claim_events` claims up to `SEAL_AT` waiting events of a slice row by row (`FOR UPDATE SKIP
+LOCKED`), with the seal task's claim token and an expiry by the database's clock, keeping those
+that one `read` frame can carry (`fitting`) and letting the rest go; none of a key while an
+earlier-stored event of it waits a try, so a key's events seal in the order stored.
+`release_events` gives a seal's events back when it ends without sealing them, and
+`release_earlier_claims` those an earlier attempt left claimed. `chosen` is the
+plain rule of what goes to the host: for full events, each key's newest event unless it is older
+than the one kept for the key (`fcon.inbox_key`, the owner's choice A, 17-Dec-2026); for trigger
+events, each key once. In the seal's transaction, `still_held` checks the claim, `mark_sealed`
+marks the answered events done with their version (none for one older than the one kept, or than its key's one sealed, or whose record did not change) and
+the unanswered ones back to waiting for the wait of `RETRY_WAITS` their try has come to, or set
+aside: after a temporary failure once the dataset's `retry-for` has passed since they were stored,
+after a host's crash once they reach the dataset's fetch tries, and at once after a permanent
+failure (of the seal, or of their fetch batch); and those whose record was set aside set aside with its reason; `keep_newest` moves each sealed key's mark, never back. The engine's own
+moves: no audit record (ADR 0030); called by `fcon_server.worker.event_seals`.
+"""
+
+import json
+from collections import defaultdict
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import cast
+from uuid import UUID
+
+from fcon_sdk.boundary.event_reads import EventRecord, spelled_event
+from fcon_sdk.boundary.frames import BLOCK_CAP, HEADER_CAP
+from fcon_sdk.core.exact_json import read_exact_json
+from fcon_server.catalog.known_settings import length_of
+from fcon_server.engine import ENGINE
+from fcon_server.events.inbox import SEAL_AT
+from fcon_server.events.ordering import EventMark, is_older, newest
+from fcon_server.store.tables import SET_ASIDE_RECORD
+from fcon_server.store.transaction import Transaction
+
+# The waits after a seal's 1st, 2nd... failure for now (the owner, 18-Dec-2026): every try past the
+# last waits the last, 1 hour, until the dataset's `retry-for` has passed (a crash: its `fetch-tries`).
+RETRY_WAITS = (timedelta(seconds=30), timedelta(minutes=2), timedelta(minutes=10), timedelta(hours=1))
+FETCH_FAILED = "fetch_failed"  # the set-aside record's reason kind for a fetch failed
+INVALID = "invalid"  # and for a record the transforms or the shape check set aside
+
+
+@dataclass(frozen=True)
+class ClaimedEvent:
+    """An event claimed for a seal: its row, kind, key, marks, record and tries so far."""
+
+    id: UUID
+    created_at: datetime
+    kind: str
+    key: str
+    sequence: int | None
+    event_time: datetime | None
+    payload_text: str | None  # the record's JSON as Postgres keeps it, read by `payload` with no float on the way
+    is_deleted: bool
+    tries: int
+
+    @property
+    def payload(self) -> dict[str, object] | None:
+        """The event's record, its numbers exact decimals (owner, 18-Dec-2026): never read through a float."""
+        return None if self.payload_text is None else cast(dict[str, object], read_exact_json(self.payload_text))
+
+    @property
+    def mark(self) -> EventMark:
+        """What orders the event among its key's."""
+        return EventMark(self.sequence, self.event_time)
+
+
+# Waiting events of the slice whose "not before" has passed and that no live claim holds, in the
+# claim's order (decision 4), locked row by row so two seals never take the same event. A key's
+# events go in the order stored, so a claim cut short leaves only later-stored ones (review F3);
+# and none is taken while an earlier-stored one of its key waits a try, which would else be sealed
+# over it when its wait ends (adversarial H1).
+_CLAIM = """
+    WITH chosen AS (
+        SELECT tenant_id, id, created_at FROM fcon.inbox_event AS event
+        WHERE tenant_id = %(tenant_id)s AND partition_id = %(partition_id)s AND state = 'waiting'
+            AND (not_before IS NULL OR not_before <= statement_timestamp())
+            AND (event_claim_token IS NULL OR claim_expires_at < statement_timestamp())
+            AND NOT EXISTS (
+                SELECT FROM fcon.inbox_event AS earlier
+                WHERE earlier.tenant_id = %(tenant_id)s AND earlier.partition_id = %(partition_id)s
+                    AND earlier.state = 'waiting' AND earlier.key = event.key
+                    AND earlier.not_before > statement_timestamp()
+                    AND (earlier.created_at, earlier.id) < (event.created_at, event.id)
+            )
+        ORDER BY key, created_at, id
+        LIMIT %(seal_at)s
+        FOR UPDATE SKIP LOCKED
+    )
+    UPDATE fcon.inbox_event AS event
+    SET event_claim_token = %(token)s, claim_expires_at = statement_timestamp() + %(expiry)s,
+        updated_at = %(now)s, updated_by = %(engine)s, row_version = event.row_version + 1
+    FROM chosen
+    WHERE event.tenant_id = %(tenant_id)s AND event.id = chosen.id AND event.created_at = chosen.created_at
+    RETURNING event.id, event.created_at, event.kind, event.key, event.sequence, event.event_time,
+        event.payload::text AS payload_text,
+        event.is_deleted, event.tries
+"""
+
+
+def claim_events(tx: Transaction, partition_id: UUID, token: UUID, expiry: timedelta) -> list[ClaimedEvent]:
+    """Claims the slice's events ready to seal, up to `SEAL_AT`, with `token` until `expiry` from the database's clock.
+
+    Gives them in the claim's order: by key, then the order stored.
+    """
+    params = {"partition_id": partition_id, "token": token, "expiry": expiry, "seal_at": SEAL_AT}
+    claimed = in_claim_order(tx.fetch_all(ClaimedEvent, _CLAIM, params | {"now": tx.now(), "engine": ENGINE}))
+    count = fitting(claimed)
+    if count < len(claimed):
+        let_go = [each.id for each in claimed[count:]]
+        tx.execute(_LET_GO, {"ids": let_go, "token": token, "now": tx.now(), "engine": ENGINE})
+    return claimed[:count]
+
+
+_LET_GO = """
+    UPDATE fcon.inbox_event
+    SET event_claim_token = NULL, claim_expires_at = NULL,
+        updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
+    WHERE tenant_id = %(tenant_id)s AND id = ANY(%(ids)s) AND event_claim_token = %(token)s
+"""
+
+
+def in_claim_order(claimed: Sequence[ClaimedEvent]) -> list[ClaimedEvent]:
+    """The events in the claim's order: by key, the time stored, then the id; never by the source's number.
+
+    Events stored by one call share their time; their ids, ordered by time, keep the order stored.
+    So a claim or frame cut short leaves a key only events stored after those taken: the next
+    claim compares them with the mark this one kept, as one claim of them all would (review F3).
+    """
+    return sorted(claimed, key=lambda each: (each.key, each.created_at, each.id))
+
+
+HEADER_SHARE = HEADER_CAP // 2  # bytes of a `read` frame's header its events or keys may take; the rest is the task's
+BODY_SHARE = (
+    BLOCK_CAP // 2
+)  # bytes of records' JSON its body may take: the crossing block holds them with room to spare
+
+
+def fitting(claimed: Sequence[ClaimedEvent]) -> int:
+    """How many of the events, in order, one `read` frame can hand the host: within its header's and body's caps.
+
+    Always at least one, so a large event is still sealed; the inbox caps an event's size.
+    """
+    header = body = 0
+    for count, each in enumerate(claimed):
+        header += _header_bytes(each)
+        body += len((each.payload_text or "").encode())
+        if count and (header > HEADER_SHARE or body > BODY_SHARE):
+            return count
+    return len(claimed)
+
+
+def _header_bytes(event: ClaimedEvent) -> int:
+    """The bytes a `read` frame's header takes to spell the event, its fields sent as null among them."""
+    may_have_nulls = event.payload_text is not None and "null" in event.payload_text  # else not worth reading
+    record = event.payload if may_have_nulls else {}
+    return len(json.dumps(spelled_event(EventRecord(event.key, None if event.is_deleted else record)))) + 2
+
+
+@dataclass(frozen=True)
+class Chosen:
+    """What an event seal hands its host: the full events to seal, or the keys to fetch; and what it leaves.
+
+    `sent` are the full events sealed, one per key; `older` the ids of events older than the one
+    kept for their key, done without being sealed; `superseded` the ids of the key's others not
+    sent, older than the one sent, done without a version too (adversarial A9).
+    """
+
+    events: tuple[EventRecord, ...] | None = None
+    fetch: tuple[str, ...] | None = None
+    sent: tuple[ClaimedEvent, ...] = ()
+    older: frozenset[UUID] = field(default_factory=frozenset[UUID])
+    superseded: frozenset[UUID] = field(default_factory=frozenset[UUID])
+
+
+def chosen(claimed: Sequence[ClaimedEvent], kept: Mapping[str, EventMark]) -> Chosen:
+    """What goes to the host for the claimed events, given the mark kept for each key.
+
+    Trigger events fetch each key once. A full event older than the one kept for its key is left
+    out first, so it never hides a newer one; of the key's others, the newest is sealed, and every
+    other is older than it.
+    """
+    if any(each.kind == "trigger" for each in claimed):
+        return Chosen(fetch=tuple(dict.fromkeys(each.key for each in claimed)))
+    older = {each.id for each in claimed if each.key in kept and is_older(each.mark, kept[each.key])}
+    by_key: dict[str, list[ClaimedEvent]] = defaultdict(list)
+    for each in claimed:
+        if each.id not in older:
+            by_key[each.key].append(each)
+    sent: list[ClaimedEvent] = []
+    for claim_ordered in by_key.values():
+        events = sorted(claim_ordered, key=lambda each: (each.created_at, each.id))  # `newest` takes the order stored
+        sent.append(events[newest([each.mark for each in events])])
+    records = tuple(EventRecord(each.key, None if each.is_deleted else each.payload) for each in sent)
+    superseded = {each.id for each in claimed} - older - {each.id for each in sent}
+    return Chosen(events=records, sent=tuple(sent), older=frozenset(older), superseded=frozenset(superseded))
+
+
+_RELEASE = """
+    UPDATE fcon.inbox_event
+    SET event_claim_token = NULL, claim_expires_at = NULL,
+        updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
+    WHERE tenant_id = %(tenant_id)s AND partition_id = %(partition_id)s AND state = 'waiting'
+        AND event_claim_token = %(token)s AND NOT key = ANY(%(keeping)s)
+"""
+
+
+def release_events(tx: Transaction, partition_id: UUID, token: UUID | None, keeping: Collection[str] = ()) -> None:
+    """Gives the slice's events claimed with `token` back to waiting, for the next seal to take at once; none for no token.
+
+    The events of the keys in `keeping` stay claimed.
+    """
+    params = {"partition_id": partition_id, "token": token, "keeping": sorted(keeping)}
+    tx.execute(_RELEASE, params | {"now": tx.now(), "engine": ENGINE})
+
+
+# Every claim of the slice's events but the seal's own: only the seal holding the slice's read lock
+# claims, so any other claim is left by an attempt that no longer runs.
+_RELEASE_OTHERS = """
+    UPDATE fcon.inbox_event
+    SET event_claim_token = NULL, claim_expires_at = NULL,
+        updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
+    WHERE tenant_id = %(tenant_id)s AND partition_id = %(partition_id)s AND state = 'waiting'
+        AND event_claim_token <> %(token)s
+"""
+
+
+def release_earlier_claims(tx: Transaction, partition_id: UUID, token: UUID) -> None:
+    """Gives back the slice's events claimed by an attempt before the seal claiming with `token`, which holds its lock.
+
+    An attempt that died leaves its events claimed until their claim expires; were they left so,
+    newer events of their keys would be sealed first, and theirs over them after.
+    """
+    tx.execute(_RELEASE_OTHERS, {"partition_id": partition_id, "token": token, "now": tx.now(), "engine": ENGINE})
+
+
+@dataclass(frozen=True)
+class _Kept:
+    """The mark kept for a key: its newest sealed event's number and own time."""
+
+    key: str
+    newest_sequence: int | None
+    newest_event_time: datetime | None
+
+
+_KEPT = """
+    SELECT key, newest_sequence, newest_event_time FROM fcon.inbox_key
+    WHERE tenant_id = %(tenant_id)s AND dataset_id = %(dataset_id)s AND key = ANY(%(keys)s)
+"""
+
+
+def kept_marks(tx: Transaction, dataset_id: UUID, keys: Sequence[str]) -> dict[str, EventMark]:
+    """The mark kept for each of `keys` that has one: its newest sealed event's."""
+    rows = tx.fetch_all(_Kept, _KEPT, {"dataset_id": dataset_id, "keys": list(set(keys))})
+    return {row.key: EventMark(row.newest_sequence, row.newest_event_time) for row in rows}
+
+
+@dataclass(frozen=True)
+class _Held:
+    """A claimed event, still held."""
+
+    id: UUID
+
+
+_HELD = """
+    SELECT id FROM fcon.inbox_event
+    WHERE tenant_id = %(tenant_id)s AND partition_id = %(partition_id)s AND state = 'waiting'
+        AND event_claim_token = %(token)s
+    FOR UPDATE
+"""
+
+
+def still_held(tx: Transaction, partition_id: UUID, token: UUID, count: int) -> bool:
+    """Whether the `count` events the seal claimed with `token` are all still waiting under its claim, locked."""
+    found = tx.fetch_all(_Held, _HELD, {"partition_id": partition_id, "token": token})
+    return len(found) == count
+
+
+@dataclass(frozen=True)
+class Marked:
+    """What a seal did to its claimed events: done, done as older than the one kept, waiting again, set aside."""
+
+    done: int
+    older: int
+    waiting: int
+    set_aside: int
+
+
+# An event gets the version only when its key's record changed in it: one skipped or unchanged
+# is done without (adversarial B2).
+_DONE = """
+    UPDATE fcon.inbox_event AS e
+    SET state = 'done', is_older_than_kept = id = ANY(%(older)s),
+        version_id = CASE WHEN id = ANY(%(older)s) OR id = ANY(%(superseded)s) OR NOT EXISTS (
+            SELECT FROM fcon.record_state s WHERE s.tenant_id = %(tenant_id)s AND s.dataset_id = %(dataset_id)s
+                AND s.key = e.key AND s.changed_version_id = %(version_id)s::uuid
+        ) THEN NULL ELSE %(version_id)s::uuid END,
+        event_claim_token = NULL, claim_expires_at = NULL,
+        updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
+    WHERE tenant_id = %(tenant_id)s AND partition_id = %(partition_id)s AND state = 'waiting'
+        AND event_claim_token = %(token)s AND NOT key = ANY(%(unanswered)s)
+        AND (id = ANY(%(older)s) OR NOT key = ANY(%(invalid)s))
+    RETURNING is_older_than_kept AS is_older
+"""
+
+# An answered key whose record the transforms or the shape check set aside: its events set aside,
+# but those older than the one kept, which are done as such.
+_INVALID = """
+    UPDATE fcon.inbox_event
+    SET state = 'set_aside', event_claim_token = NULL, claim_expires_at = NULL,
+        updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
+    WHERE tenant_id = %(tenant_id)s AND partition_id = %(partition_id)s AND state = 'waiting'
+        AND event_claim_token = %(token)s AND key = ANY(%(invalid)s) AND NOT key = ANY(%(unanswered)s)
+        AND NOT id = ANY(%(older)s)
+    RETURNING key, state
+"""
+
+# An unanswered key's events: tried once more, back to waiting for the schedule's wait of the try
+# (`RETRY_WAITS`, its last past its end) or the source's own when longer, the seal's or the key's
+# fetch batch's; set aside once the dataset's `retry-for` has passed since they were stored, or,
+# after a host's crash, once their tries reach the dataset's fetch tries; set aside at once after
+# a permanent failure, the seal's or the key's fetch batch's.
+_UNANSWERED = """
+    UPDATE fcon.inbox_event
+    SET tries = tries + 1, event_claim_token = NULL, claim_expires_at = NULL,
+        state = CASE WHEN %(at_once)s OR key = ANY(%(for_good)s)
+                OR (%(is_crash)s AND tries + 1 >= %(fetch_tries)s)
+                OR (NOT %(is_crash)s AND created_at <= %(now)s - %(retry_for)s::interval)
+            THEN 'set_aside' ELSE 'waiting' END,
+        not_before = statement_timestamp()
+            + greatest((%(waits)s::interval[])[least(tries + 1, cardinality(%(waits)s::interval[]))],
+                %(retry_after)s::interval, (
+                    SELECT asked.wait FROM unnest(%(asked_keys)s::text[], %(asked_waits)s::interval[])
+                        AS asked (key, wait)
+                    WHERE asked.key = inbox_event.key
+                )),
+        updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
+    WHERE tenant_id = %(tenant_id)s AND partition_id = %(partition_id)s AND state = 'waiting'
+        AND event_claim_token = %(token)s AND key = ANY(%(unanswered)s)
+    RETURNING key, state
+"""
+
+
+@dataclass(frozen=True)
+class _IsOlder:
+    """Whether an event marked done was older than the one kept."""
+
+    is_older: bool
+
+
+@dataclass(frozen=True)
+class _Moved:
+    """An unanswered event's key and its new state."""
+
+    key: str
+    state: str
+
+
+@dataclass(frozen=True)
+class Sealed:
+    """A seal's outcome for its claimed events: the dataset and slice, the claim, the version, what went unanswered.
+
+    `invalid` are the answered keys whose record was set aside, each with its reason. `failure` is
+    the reason of a seal that failed, whose events are all unanswered (adversarial G2); `retry_after`
+    the wait its source asked for, which they wait when longer than the schedule's; `is_permanent`
+    says the failure is never tried again (the owner, 18-Dec-2026): its events are set aside at once;
+    `is_crash` that the package host crashed, its events bounded by the dataset's fetch tries.
+    `failed_for_good` are the unanswered keys whose fetch batch failed for good, each with its
+    reason, set aside at once too; `failed_for_now` those whose batch failed for now, with its
+    reason; `fetch_waits` those whose batch asked for a wait, which they wait when longer than the
+    schedule's.
+    """
+
+    dataset_id: UUID
+    partition_id: UUID
+    token: UUID
+    version_id: UUID | None
+    unanswered: frozenset[str]
+    older: frozenset[UUID]
+    invalid: Mapping[str, str] = field(default_factory=dict[str, str])
+    superseded: frozenset[UUID] = field(default_factory=frozenset[UUID])
+    failure: str | None = None
+    retry_after: timedelta | None = None
+    is_permanent: bool = False
+    is_crash: bool = False
+    failed_for_good: Mapping[str, str] = field(default_factory=dict[str, str])
+    failed_for_now: Mapping[str, str] = field(default_factory=dict[str, str])
+    fetch_waits: Mapping[str, timedelta] = field(default_factory=dict[str, timedelta])
+
+
+def mark_sealed(tx: Transaction, sealed: Sealed, fetch_tries: int, retry_for: str) -> Marked:
+    """Marks the seal's claimed events, in its transaction: answered ones done, unanswered ones tried again or set aside.
+
+    A key set aside gets one open set-aside record for every route of the dataset: `fetch_failed`
+    (saying so when its fetch batch failed for good), or `invalid` with the seal's failure when it failed for good, or `invalid` with its reason for an
+    answered key whose record was set aside, whose events are set aside at once.
+    """
+    params = {
+        "dataset_id": sealed.dataset_id,
+        "partition_id": sealed.partition_id,
+        "token": sealed.token,
+        "unanswered": sorted(sealed.unanswered),
+        "older": list(sealed.older),
+        "superseded": list(sealed.superseded),
+        "invalid": sorted(sealed.invalid),
+        "now": tx.now(),
+        "engine": ENGINE,
+    }
+    done = tx.fetch_all(_IsOlder, _DONE, params | {"version_id": sealed.version_id})
+    invalid = tx.fetch_all(_Moved, _INVALID, params)
+    moved = tx.fetch_all(
+        _Moved,
+        _UNANSWERED,
+        params
+        | {
+            "fetch_tries": fetch_tries,
+            "retry_for": length_of(retry_for),
+            "is_crash": sealed.is_crash,
+            "waits": list(RETRY_WAITS),
+            "retry_after": sealed.retry_after,
+            "at_once": sealed.is_permanent,
+            "for_good": sorted(sealed.failed_for_good),
+            "asked_keys": list(sealed.fetch_waits),
+            "asked_waits": list(sealed.fetch_waits.values()),
+        },
+    )
+    for key in sorted({each.key for each in invalid}):
+        _set_aside(tx, sealed.dataset_id, key, (INVALID, sealed.invalid[key]))
+    for key in sorted({each.key for each in moved if each.state == "set_aside"}):
+        _set_aside(tx, sealed.dataset_id, key, _reason_set_aside(sealed, key, fetch_tries, retry_for))
+    return Marked(
+        done=sum(not each.is_older for each in done),
+        older=sum(each.is_older for each in done),
+        waiting=sum(each.state == "waiting" for each in moved),
+        set_aside=len(invalid) + sum(each.state == "set_aside" for each in moved),
+    )
+
+
+def _reason_set_aside(sealed: Sealed, key: str, fetch_tries: int, retry_for: str) -> tuple[str, str]:
+    """Why an unanswered key's events are set aside: kind and reason, for a fetch or a seal, failed for good or for now.
+
+    The reason is the last failure's: its fetch batch's, or the seal's.
+    """
+    if key in sealed.failed_for_good:
+        return FETCH_FAILED, f"the record could not be fetched, it failed for good: {sealed.failed_for_good[key]}"
+    if sealed.failure is None:
+        last = sealed.failed_for_now.get(key)
+        return FETCH_FAILED, f"the record could not be fetched for {retry_for}" + ("" if last is None else f": {last}")
+    if sealed.is_permanent:
+        return INVALID, sealed.failure
+    if sealed.is_crash:
+        return INVALID, f"the seal failed in {fetch_tries} tries: {sealed.failure}"
+    return INVALID, f"the seal failed for {retry_for}: {sealed.failure}"
+
+
+def _set_aside(tx: Transaction, dataset_id: UUID, key: str, why: tuple[str, str]) -> None:
+    """Sets the key's record aside for every route of the dataset, for `why`'s kind and reason; kept as it is when one is open."""
+    tx.insert_if_absent(
+        SET_ASIDE_RECORD,
+        {
+            "dataset_id": dataset_id,
+            "route_id": None,
+            "version_id": None,
+            "block_number": 0,
+            "row_index": 0,
+            "key": key,
+            "reason_kind": why[0],
+            "reason": why[1],
+            "state": "open",
+        },
+    )
+
+
+# A key's mark only moves forward: an event older than the one kept (`ordering.is_older`) leaves it.
+_KEEP_NEWEST = """
+    INSERT INTO fcon.inbox_key AS kept (tenant_id, dataset_id, key, newest_sequence, newest_event_time,
+        created_at, created_by, updated_at, updated_by, row_version)
+    SELECT %(tenant_id)s, %(dataset_id)s, newest.key, newest.sequence, newest.event_time,
+        %(stamped_at)s, %(stamped_by)s, %(stamped_at)s, %(stamped_by)s, 1
+    FROM unnest(%(keys)s::text[], %(sequences)s::bigint[], %(times)s::timestamptz[]) AS newest (key, sequence, event_time)
+    ON CONFLICT (tenant_id, dataset_id, key) DO UPDATE SET newest_sequence = EXCLUDED.newest_sequence,
+        newest_event_time = EXCLUDED.newest_event_time, updated_at = EXCLUDED.updated_at,
+        updated_by = EXCLUDED.updated_by, row_version = kept.row_version + 1
+    WHERE kept.tenant_id = %(tenant_id)s AND NOT CASE
+        WHEN EXCLUDED.newest_sequence IS NOT NULL AND kept.newest_sequence IS NOT NULL
+            THEN EXCLUDED.newest_sequence <= kept.newest_sequence
+        WHEN EXCLUDED.newest_event_time IS NOT NULL AND kept.newest_event_time IS NOT NULL
+            THEN EXCLUDED.newest_event_time <= kept.newest_event_time
+        ELSE false
+    END
+"""
+
+
+def keep_newest(tx: Transaction, dataset_id: UUID, sent: Sequence[ClaimedEvent]) -> None:
+    """Moves each sealed key's mark to its sealed event's, whether or not the record's content changed; never back."""
+    if not sent:
+        return
+    params = {
+        "dataset_id": dataset_id,
+        "keys": [each.key for each in sent],
+        "sequences": [each.sequence for each in sent],
+        "times": [each.event_time for each in sent],
+    }
+    tx.execute(_KEEP_NEWEST, params | tx.stamp())
+
+
+@dataclass(frozen=True)
+class _Wait:
+    """How long until a slice's first waiting event may be claimed; None when none waits."""
+
+    wait: timedelta | None
+
+
+# The time each waiting event may be claimed again: its live claim's expiry, and the latest "not
+# before" of its key's events stored up to it, its own included, as the claim waits for those (H1).
+_NEXT_WAIT = """
+    SELECT greatest(min(greatest(
+            coalesce(key_not_before, '-infinity'::timestamptz),
+            CASE WHEN event_claim_token IS NULL THEN '-infinity'::timestamptz ELSE claim_expires_at END
+        )) - statement_timestamp(), interval '0') AS wait
+    FROM (
+        SELECT event_claim_token, claim_expires_at,
+            max(not_before) OVER (PARTITION BY key ORDER BY created_at, id) AS key_not_before
+        FROM fcon.inbox_event
+        WHERE tenant_id = %(tenant_id)s AND partition_id = %(partition_id)s AND state = 'waiting'
+    ) AS waiting
+    HAVING count(*) > 0
+"""
+
+
+def next_wait(tx: Transaction, partition_id: UUID) -> timedelta | None:
+    """How long until the slice's first waiting event may be claimed, by the database's clock; None when none waits."""
+    found = tx.fetch_one(_Wait, _NEXT_WAIT, {"partition_id": partition_id})
+    return None if found is None else found.wait

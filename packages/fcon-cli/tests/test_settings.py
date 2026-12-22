@@ -16,8 +16,10 @@ from fcon_cli.settings import (
     load_database_settings,
     load_encryption_key,
     load_settings,
+    load_sign_in_allow_http,
     load_worker_settings,
 )
+from fcon_sdk.boundary.lockdown import HostLimits
 from fcon_server.connections.sealing import EncryptionKey, Place
 
 URL = "postgresql://feather:feather@127.0.0.1:5442/feather"
@@ -336,6 +338,25 @@ def test_tasks_at_once_that_are_not_a_whole_number_from_1_are_a_settings_mistake
     assert raised.value.problem == problems.worker_tasks_not_a_number(text)
 
 
+def test_a_workers_cache_is_the_users_own_when_unset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    assert load_worker_settings({}, tmp_path).cache == tmp_path / ".cache" / "fcon" / "environments"
+
+
+def test_a_workers_cache_with_a_pool_of_host_users_is_one_every_host_can_read_when_unset(tmp_path: Path):
+    assert load_worker_settings({"FCON_HOST_USERS": "8"}, tmp_path).cache == Path("/var/cache/fcon/environments")
+
+
+def test_a_workers_cache_is_read_from_fcon_worker_cache(tmp_path: Path):
+    assert load_worker_settings({"FCON_WORKER_CACHE": "/var/cache/fcon"}, tmp_path).cache == Path("/var/cache/fcon")
+
+
+def test_a_relative_workers_cache_is_read_from_the_workers_folder(tmp_path: Path):
+    """The load check runs in a host's own folder: a relative cache would be looked for there."""
+    assert load_worker_settings({"FCON_WORKER_CACHE": "cache"}, tmp_path).cache == tmp_path / "cache"
+
+
 def test_a_workers_read_time_limit_is_an_hour_when_unset(tmp_path: Path):
     assert load_worker_settings({}, tmp_path).read_time_limit_s == 3600
 
@@ -411,3 +432,75 @@ def test_the_server_gets_the_key_for_secrets(tmp_path: Path):
     assert (
         settings.encryption_key is not None and settings.encryption_key.key_id == EncryptionKey(ENCRYPTION_KEY).key_id
     )
+
+
+def test_a_worker_signs_in_only_at_https_token_addresses_when_unset(tmp_path: Path):
+    assert load_worker_settings({}, tmp_path).sign_in_allow_http is False
+
+
+@pytest.mark.parametrize(("text", "allowed"), [("true", True), ("false", False)])
+def test_a_worker_may_sign_in_at_plain_http_addresses_for_development(tmp_path: Path, text: str, allowed: bool):
+    assert load_worker_settings({"FCON_SIGN_IN_ALLOW_HTTP": text}, tmp_path).sign_in_allow_http is allowed
+
+
+def test_signing_in_over_http_set_to_other_than_true_or_false_is_a_settings_mistake(tmp_path: Path):
+    with pytest.raises(SettingsError) as raised:
+        load_worker_settings({"FCON_SIGN_IN_ALLOW_HTTP": "yes"}, tmp_path)
+
+    assert raised.value.problem == problems.sign_in_allow_http_unknown("yes")
+
+
+def test_a_connections_test_may_sign_in_at_plain_http_addresses_as_the_env_file_says(tmp_path: Path):
+    (tmp_path / ".env").write_text("FCON_SIGN_IN_ALLOW_HTTP=true\n", encoding="utf-8")
+
+    assert load_sign_in_allow_http({}, tmp_path) is True
+
+
+# How a worker runs its hosts (host-isolation, decisions 2 and 6).
+
+
+def test_a_worker_has_no_pool_of_host_users_and_its_hosts_default_limits_when_unset(tmp_path: Path):
+    worker = load_worker_settings({}, tmp_path)
+
+    assert (worker.host_users, worker.hosts_unisolated) == (None, False)
+    assert worker.host_limits == HostLimits(memory_mb=4096, processes=256, open_files=1024)
+
+
+def test_a_workers_pool_its_unisolated_switch_and_its_hosts_limits_are_read_from_their_settings(tmp_path: Path):
+    worker = load_worker_settings(
+        {
+            "FCON_HOST_USERS": "8",
+            "FCON_HOSTS_UNISOLATED": "on",
+            "FCON_HOST_MEMORY_MB": "512",
+            "FCON_HOST_PROCESSES": "32",
+            "FCON_HOST_OPEN_FILES": "64",
+        },
+        tmp_path,
+    )
+
+    assert (worker.host_users, worker.hosts_unisolated) == (8, True)
+    assert worker.host_limits == HostLimits(memory_mb=512, processes=32, open_files=64)
+
+
+def test_running_hosts_unisolated_is_off_when_said_so(tmp_path: Path):
+    assert not load_worker_settings({"FCON_HOSTS_UNISOLATED": "off"}, tmp_path).hosts_unisolated
+
+
+def test_an_unisolated_switch_that_is_not_on_or_off_is_a_settings_mistake(tmp_path: Path):
+    with pytest.raises(SettingsError) as raised:
+        load_worker_settings({"FCON_HOSTS_UNISOLATED": "yes"}, tmp_path)
+
+    assert raised.value.problem == problems.hosts_unisolated_unknown("yes")
+
+
+@pytest.mark.parametrize(
+    ("name", "default"), [("FCON_HOST_MEMORY_MB", 4096), ("FCON_HOST_PROCESSES", 256), ("FCON_HOST_OPEN_FILES", 1024)]
+)
+@pytest.mark.parametrize("text", ["0", "lots"], ids=["zero", "a-word"])
+def test_a_hosts_limit_that_is_not_a_whole_number_from_1_is_a_settings_mistake(
+    tmp_path: Path, name: str, default: int, text: str
+):
+    with pytest.raises(SettingsError) as raised:
+        load_worker_settings({name: text}, tmp_path)
+
+    assert raised.value.problem == problems.host_limit_not_a_number(name, text, default)

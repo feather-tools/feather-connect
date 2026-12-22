@@ -1,10 +1,14 @@
-"""The server commands `fcon status`, `fcon runs`, `fcon retry` and `fcon holds` (server-commands, design decisions 4 to 6; ADR 0032).
+"""The server commands `fcon status`, `runs`, `retry`, `holds`, `publish`, `install`, `withdraw`, `uninstall`, `switch` and `packages`.
 
 Each reaches the server `--env` names (`fcon_cli.environments`) through its API
 (`fcon_cli.api_client`), and answers as the project commands do: a report, as text or `--json`
 (`docs/server-commands.md`), exit code 0 when fine and 2 for a problem a person fixes (no address
 or token, a server out of reach, a token refused, not allowed, no reason in a protected
 environment, an answer not of the API's shape). The rules are the server's; this module asks and prints.
+`fcon publish` (package-registry, design decision 3) is in `fcon_cli.publishing`; `fcon install`,
+`withdraw` and `uninstall`, and `fcon publish --install` (package-install, design decision 5), in
+`fcon_cli.installing`; `fcon switch` and `fcon packages` (package-switch, design decision 7) in
+`fcon_cli.switching`. Server-commands, design decisions 4 to 6; ADR 0032.
 """
 
 import argparse
@@ -19,10 +23,13 @@ from uuid import UUID
 
 from fcon_cli.api_client import call, unexpected_answer
 from fcon_cli.environments import Environment, environment
+from fcon_cli.installing import install, install_after_publish, uninstall, withdraw
 from fcon_cli.project.findings import Report, UsedWronglyError
+from fcon_cli.publishing import publish
+from fcon_cli.switching import packages, switch
 from fcon_cli.table import print_table
 
-COMMANDS = ("status", "runs", "retry", "holds")
+COMMANDS = ("status", "runs", "retry", "holds", "publish", "install", "withdraw", "uninstall", "switch", "packages")
 JSON_HELP = "answer with one JSON object (docs/server-commands.md)"
 ENV_HELP = "the environment's name: its address and token are FCON_ENV_<NAME>_URL and _TOKEN, or in fcon.local.toml"
 MOST_RUNS = 100
@@ -37,8 +44,30 @@ def _limit(text: str) -> int:
     return int(text)
 
 
+def _add_package_parsers(commands: Any) -> None:
+    """Adds `install`, `withdraw` and `uninstall` (package-install, design decision 5)."""
+    installing = commands.add_parser("install", help="install a published package version (an operator's token)")
+    installing.add_argument("package", help="the package's name, such as shop-flows")
+    installing.add_argument("version", nargs="?", help="its version; the newest not withdrawn when left out")
+    installing.add_argument("--trial", action="store_true", help="let a trial version (such as 1.4rc1) be chosen")
+    for name, says in (("withdraw", "so no install chooses it"), ("uninstall", "keeping its history")):
+        removing = commands.add_parser(name, help=f"{name} a package version, {says} (an operator's token)")
+        removing.add_argument("package", help="the package's name, such as shop-flows")
+        removing.add_argument("version", help="its version, such as 1.3")
+        removing.add_argument("--reason", help="why, for the audit log (needed in a protected environment)")
+    switching = commands.add_parser(
+        "switch", help="switch a package to an installed version, or cancel or restart its switch (an operator's token)"
+    )
+    switching.add_argument("package", help="the package's name, such as shop-flows")
+    switching.add_argument("version", nargs="?", help="the installed version to switch to, such as 1.3")
+    switching.add_argument("--cancel", action="store_true", help="cancel the switch in progress or failed")
+    switching.add_argument("--restart", action="store_true", help="start a failed switch again")
+    switching.add_argument("--reason", help="why, for the audit log (needed in a protected environment)")
+    commands.add_parser("packages", help="each package's switched-on version and checksum, and its switch")
+
+
 def add_parsers(commands: Any) -> None:
-    """Adds `status`, `runs`, `retry` and `holds` to the command line's subcommands."""
+    """Adds the server commands (`COMMANDS`) to the command line's subcommands."""
     commands.add_parser("status", help="an environment's status: its workers, and each flow's last run")
     runs = commands.add_parser("runs", help="an environment's latest runs, newest first, with their failed tasks")
     runs.add_argument("--flow", help="only the runs of this flow, by its full name")
@@ -46,10 +75,21 @@ def add_parsers(commands: Any) -> None:
     retry = commands.add_parser("retry", help="queue a failed task to run again (an operator's token)")
     retry.add_argument("task", type=UUID, help="the task's id, as fcon runs shows it")
     retry.add_argument("--reason", help="why, for the audit log (needed in a protected environment)")
+    retry.add_argument(
+        "--on-switched-on-version",
+        action="store_true",
+        help="run a task of a version no longer installed on the package's switched-on version",
+    )
     holds = commands.add_parser("holds", help="list the holds, or approve or reject one (an approver's token)")
     holds.add_argument("decision", nargs="?", choices=("approve", "reject"), help="approve or reject the hold")
     holds.add_argument("hold", nargs="?", type=UUID, help="the hold's id, as fcon holds shows it")
     holds.add_argument("--reason", help="why (needed to decide)")
+    publishing = commands.add_parser(
+        "publish", help="publish a package file to an environment's registry (an operator's or a publishing token)"
+    )
+    publishing.add_argument("file", type=Path, help="the package file fcon build wrote: dist/<package>-<version>.fcon")
+    publishing.add_argument("--install", action="store_true", help="then install it (an operator's token)")
+    _add_package_parsers(commands)
     for name in COMMANDS:
         commands.choices[name].add_argument("--env", required=True, help=ENV_HELP)
         commands.choices[name].add_argument("--json", action="store_true", help=JSON_HELP)
@@ -103,13 +143,20 @@ def runs(env: Environment, report: Report, flow: str | None, limit: int) -> None
             report.lines.append(f"  failed {task['kind']} task {task['id']}: fcon retry {task['id']} --env {env.name}")
 
 
-def retry(env: Environment, report: Report, task_id: UUID, reason: str | None) -> None:
-    """`fcon retry`: reads the task's row version, then asks to requeue it at that version, with the reason."""
+def retry(env: Environment, report: Report, task_id: UUID, reason: str | None, *, on_switched_on: bool = False) -> None:
+    """`fcon retry`: reads the task's row version, then asks to requeue it at that version, with the reason.
+
+    With `on_switched_on`, a task of a version no longer installed runs on the package's switched-on version.
+    """
     path = f"/api/v1/tasks/{quote(str(task_id))}"
     row_version = call(env, "GET", path).get("row_version")
-    task = call(env, "POST", f"{path}/retry", {"row_version": row_version, "reason": reason})
+    body: dict[str, object] = {"row_version": row_version, "reason": reason}
+    if on_switched_on:
+        body["on_switched_on_version"] = True
+    task = call(env, "POST", f"{path}/retry", body)
     report.data = {"task": task}
-    report.closing = f"the {task.get('kind')} task {task.get('id')} is queued to run again."
+    where = ", on the switched-on version" if on_switched_on else ""
+    report.closing = f"the {task.get('kind')} task {task.get('id')} is queued to run again{where}."
 
 
 def holds(env: Environment, report: Report, decision: str | None, hold: UUID | None, reason: str | None) -> None:
@@ -134,6 +181,42 @@ def holds(env: Environment, report: Report, decision: str | None, hold: UUID | N
     report.closing = f"the hold {hold} is {decided.get('state')}."
 
 
+def _run_package_command(args: argparse.Namespace, env: Environment, report: Report) -> None:
+    """Runs `install`, `withdraw`, `uninstall`, `switch` or `packages` against `env`, into `report`."""
+    match args.command:
+        case "install":
+            install(env, report, args.package, args.version, trial=args.trial)
+        case "withdraw":
+            withdraw(env, report, args.package, args.version, args.reason)
+        case "uninstall":
+            uninstall(env, report, args.package, args.version, args.reason)
+        case "switch":
+            switch(
+                env, report, args.package, args.version, cancel=args.cancel, restart=args.restart, reason=args.reason
+            )
+        case _:
+            packages(env, report)
+
+
+def _run(args: argparse.Namespace, env: Environment, report: Report, cwd: Path) -> None:
+    """Runs the server command `args` names against `env`, into `report`."""
+    match args.command:
+        case "status":
+            status(env, report)
+        case "runs":
+            runs(env, report, args.flow, args.limit)
+        case "holds":
+            holds(env, report, args.decision, args.hold, args.reason)
+        case "publish":
+            package, version = publish(env, report, cwd / args.file, str(args.file))
+            if args.install:
+                install_after_publish(env, report, package, version)
+        case "retry":
+            retry(env, report, args.task, args.reason, on_switched_on=args.on_switched_on_version)
+        case _:
+            _run_package_command(args, env, report)
+
+
 def run_command(args: argparse.Namespace, *, cwd: Path, environ: Mapping[str, str], out: TextIO) -> int:
     """Runs the server command in `args`, prints its report on `out`, and gives its exit code.
 
@@ -144,15 +227,7 @@ def run_command(args: argparse.Namespace, *, cwd: Path, environ: Mapping[str, st
     try:
         env = environment(args.env, cwd, environ)
         try:
-            match args.command:
-                case "status":
-                    status(env, report)
-                case "runs":
-                    runs(env, report, args.flow, args.limit)
-                case "holds":
-                    holds(env, report, args.decision, args.hold, args.reason)
-                case _:
-                    retry(env, report, args.task, args.reason)
+            _run(args, env, report, cwd)
         except KeyError, TypeError, ValueError:  # an answer of another shape: a key missing, a type or a time wrong
             report = Report(args.command)  # nothing half-printed from it
             raise unexpected_answer(env) from None

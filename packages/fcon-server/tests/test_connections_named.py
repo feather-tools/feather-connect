@@ -18,6 +18,7 @@ from fcon_server.connections.named import (
     connector_of,
     merged,
     of_slice,
+    side_of,
     uses,
 )
 
@@ -115,6 +116,20 @@ def test_a_connections_plain_fields_and_secrets_come_from_its_schema():
     }
 
 
+def test_a_datasets_webhook_secret_is_a_secret_of_its_sources_connection():
+    orders = dataset("shop-orders") | {
+        "change": {"kind": "events", "secret": "shop_webhook", "signature": "hmac-sha256"}
+    }
+
+    assert merged([("shop.orders", orders)])["shop-orders"].secrets == {"shop_webhook": "shop_webhook"}
+
+
+def test_a_dataset_pushed_without_a_webhook_secret_adds_no_secret():
+    orders = dataset("shop-orders") | {"change": {"kind": "events", "secret": None, "signature": None}}
+
+    assert merged([("shop.orders", orders)])["shop-orders"].secrets == {}
+
+
 def test_entries_naming_no_connection_are_left_out():
     assert merged([("shop.prices", dataset(None, ErpSettings.schema()))]) == {}
 
@@ -183,3 +198,64 @@ def test_connections_of_other_names_are_kept_apart():
 )
 def test_a_value_is_spelled_as_the_environments_text(value: object, text: str):
     assert as_text(value) == text
+
+
+def sided(definition: dict[str, Any], side: str) -> dict[str, Any]:
+    """The definition, its connector bound from a connector package's stream or operation on `side` (ADR 0041)."""
+    kind = "source" if "source" in definition else "destination"
+    return {**definition, kind: {**definition[kind], "side": side}}
+
+
+def test_a_connector_of_a_package_names_each_setting_on_both_sides():
+    found = merged([("shop.invoices", sided(dataset("shop-till", ErpSettings.schema()), "read"))])
+
+    assert set(found["shop-till"].settings) == {
+        f"{side}.{name}" for side in ("read", "write") for name in ("base_address", "client_id", "batch_size")
+    }
+
+
+def test_a_connector_of_a_package_names_each_secret_on_both_sides():
+    found = merged([("shop.invoices", sided(dataset("shop-till", ErpSettings.schema()), "read"))])
+
+    assert found["shop-till"].secrets == {"read.erp-api-key": "read.api_key", "write.erp-api-key": "write.api_key"}
+
+
+def test_a_side_keeps_its_settings_schema():
+    found = merged([("shop.prices", sided(route("shop-till", ErpWriteSettings.schema()), "write"))])
+
+    assert found["shop-till"].settings["write.timeout_s"] == ErpWriteSettings.schema()["properties"]["timeout_s"]
+
+
+def test_a_connector_with_no_known_side_keeps_its_names():
+    found = merged([("shop.prices", sided(dataset("erp-prices", ErpSettings.schema()), "both"))])
+
+    assert set(found["erp-prices"].secrets) == {"erp-api-key"}
+
+
+@pytest.mark.parametrize(("side", "found"), [("read", "read"), ("write", "write"), ("both", None), (None, None)])
+def test_a_connectors_side_is_read_or_write(side: str | None, found: str | None):
+    connector = dataset("shop-till")["source"] | ({} if side is None else {"side": side})
+
+    assert side_of(connector) == found
+
+
+def signing_in(definition: dict[str, Any], side: str) -> dict[str, Any]:
+    """The entry's connector bound from a package on `side`, whose connection signs in (a sign_in, as names)."""
+    sided_definition = sided(definition, side)
+    kind = "source" if "source" in sided_definition else "destination"
+    return {**sided_definition, kind: {**sided_definition[kind], "sign_in": {"grant": "client_credentials"}}}
+
+
+def test_a_connection_a_package_signs_in_to_keeps_the_first_connector_by_name_that_does():
+    first = signing_in(dataset("shop-till", ErpSettings.schema()), "read")
+    found = merged(
+        [("shop.prices", signing_in(route("shop-till", ErpWriteSettings.schema()), "write")), ("shop.invoices", first)]
+    )
+
+    assert found["shop-till"].sign_in == first["source"]
+
+
+def test_a_connection_no_connector_signs_in_to_keeps_none():
+    found = merged([("shop.invoices", sided(dataset("shop-till", ErpSettings.schema()), "read"))])
+
+    assert found["shop-till"].sign_in is None

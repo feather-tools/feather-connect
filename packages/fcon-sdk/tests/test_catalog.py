@@ -1,5 +1,6 @@
 """Writing a package version's catalog: the definitions file, with each connector's settings schema (spec: flow-library; design decision 2)."""
 
+import hashlib
 import importlib.util
 import json
 from collections.abc import Mapping, Sequence
@@ -40,6 +41,20 @@ def test_the_catalog_names_everything_in_the_package(
     assert [each["name"] for each in written["routes"]] == ["shop-flows.dw", "shop-flows.crm"]
 
 
+# The SHA-256 of the definitions below as the catalog's file held them before connector packages (#118), spelled as
+# the server spells them for its checksum: code that binds no connector package records exactly as before.
+_BEFORE_CONNECTOR_PACKAGES = "db451103aa3cb6b4e2c6cbfe7d58b2a81a3158b01c08243f894241af5df6b464"
+
+
+def test_the_definitions_of_code_that_binds_no_connector_package_are_unchanged(
+    orders: fc.Dataset, warehouse: fc.Destination, crm: fc.Destination
+):
+    written = catalog(fc.Flow("orders-sync", orders, to=[warehouse, crm], schedule="*/15 * * * *"))
+
+    spelled = json.dumps(written, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    assert hashlib.sha256(spelled.encode()).hexdigest() == _BEFORE_CONNECTOR_PACKAGES
+
+
 def test_a_dataset_item_holds_what_the_code_decides(orders: fc.Dataset, crm: fc.Destination):
     source = type(orders.source)
     dataset = item(catalog(fc.Flow("orders-sync", orders, to=[crm])), "datasets", "shop-flows.orders")
@@ -65,6 +80,14 @@ def test_a_cursors_overlap_is_the_codes_look_back(shop: fc.Source, crm: fc.Desti
     assert item(catalog(fc.Flow("f", orders, to=[crm])), "datasets", "shop-flows.orders")["settings"] == {
         "look-back": "1h"
     }
+
+
+def test_a_route_item_holds_the_deletes_its_destination_was_given(orders: fc.Dataset, crm: fc.Destination):
+    crm.deletes = "soft"
+
+    route = item(catalog(fc.Flow("orders-sync", orders, to=[crm])), "routes", "shop-flows.crm")
+
+    assert route["destination"]["deletes"] == "soft"
 
 
 def test_a_route_item_holds_its_destination_with_its_settings_schema(orders: fc.Dataset, crm: fc.Destination):
@@ -314,3 +337,35 @@ def test_a_connection_name_the_catalog_cannot_take_is_refused(crm: fc.Destinatio
         catalog(fc.Flow("prices-sync", prices(connection), to=[crm]))
 
     assert caught.value.code == "bad-connection-name"
+
+
+def test_a_webhook_secret_on_a_source_with_no_connection_is_refused(crm: fc.Destination):
+    events = fc.Events(secret=fc.Secret("shop_webhook"), signature="hmac-sha256")
+    source = PricesApi()
+    source.connection = None
+    dataset = fc.Dataset("orders", source, key="order_id", change=events)
+
+    with pytest.raises(fc.FlowCodeError) as caught:
+        catalog(fc.Flow("orders-sync", dataset, to=[crm]))
+
+    assert caught.value.code == "webhook-without-connection"
+
+
+def test_a_webhook_secret_on_a_source_with_a_connection_is_written(crm: fc.Destination):
+    events = fc.Events(secret=fc.Secret("shop_webhook"), signature="hmac-sha256")
+    written = catalog(
+        fc.Flow("orders-sync", fc.Dataset("orders", PricesApi(), key="order_id", change=events), to=[crm])
+    )
+
+    assert item(written, "datasets", "shop-flows.orders")["change"]["secret"] == "shop_webhook"
+
+
+def test_two_datasets_sharing_a_connections_webhook_secret_are_refused(crm: fc.Destination):
+    events = fc.Events(secret=fc.Secret("shop_webhook"), signature="hmac-sha256")
+    orders = fc.Dataset("orders", PricesApi(), key="order_id", change=events)
+    refunds = fc.Dataset("refunds", PricesApi(), key="refund_id", change=events)
+
+    with pytest.raises(fc.FlowCodeError) as caught:
+        catalog(fc.Flow("orders-sync", orders, to=[crm]), datasets=[refunds])
+
+    assert caught.value.code == "shared-webhook-secret"

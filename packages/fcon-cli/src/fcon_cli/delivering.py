@@ -15,6 +15,9 @@ delivery being reversed) while a timer on a connection of its own renews the att
 then records each piece's answer and the piece sent. A passing error (a `Retry`, a connection's, the database busy or unreachable, or a row changed
 meanwhile) counts as a try and leaves the delivery applying for the next run;
 `fc.Fail` or any other error fails it. Every stored text is cleaned of the project's secret values.
+A destination whose package signs in with OAuth2 is signed in once, in this process, before any
+delivery starts, and given only the access token (`project.local_sign_in`); a failed sign-in
+stops the command.
 
 The database's address leaves the environment before package code is imported (convention 16).
 """
@@ -37,16 +40,19 @@ from fcon_cli.problems import ProblemError
 from fcon_cli.project.declared_checks import secret_names
 from fcon_cli.project.findings import Report, UsedWronglyError
 from fcon_cli.project.layout import Project, importing, load, require_root, run_values, secret_values
+from fcon_cli.project.local_sign_in import sign_in
 from fcon_cli.services import open_store
-from fcon_cli.settings import DatabaseSettings
+from fcon_cli.settings import DatabaseSettings, sign_in_allow_http
 from fcon_sdk import Destination, FlowCodeError, import_declarations
 from fcon_sdk.boundary.context import masked
 from fcon_sdk.boundary.delivering import SentPiece
 from fcon_sdk.boundary.secrets import Redactor
+from fcon_sdk.boundary.web import SignIn, WebClient
 from fcon_sdk.changes import Change, Fail, Outcomes, Retry
 from fcon_sdk.connectors import Lookup
 from fcon_sdk.core.route_pieces import RouteShaping, shaped_block
 from fcon_sdk.core.sending import outcomes_of
+from fcon_sdk.engine.context import settings_for
 from fcon_sdk.settings import Settings
 from fcon_server.data import lookups
 from fcon_server.data.lookups import DatasetLookup, PinnedLookups
@@ -67,12 +73,16 @@ UNSHAPED = RouteShaping((), (), "")  # a route without transforms: it sends each
 
 
 class DestinationContext:
-    """The `ctx` a route's transforms and destination get: settings in force, a logger by the route's name, the clock, lookups."""
+    """The `ctx` a route's transforms and destination get: settings in force, a logger by the route's name, the clock, lookups.
 
-    def __init__(self, settings: Settings | None, name: str) -> None:
+    Its web client, `http`, makes signed-in calls with `sign_in`, for a destination whose connection signs in.
+    """
+
+    def __init__(self, settings: Settings | None, name: str, sign_in: SignIn | None = None) -> None:
         self.settings = settings
         self.log = logging.getLogger(f"fcon.flow.{name}")
         self.cancelled = False
+        self.http = WebClient(sign_in)
         self._lookups: PinnedLookups | None = None
 
     def clock(self) -> datetime:
@@ -126,9 +136,10 @@ def _forget_database(environ: MutableMapping[str, str]) -> None:
 
 
 def load_sender(folder: Path, name: str, environ: Mapping[str, str]) -> Sender:
-    """The sender of the route `name` (in full) declared by the project in `folder`.
+    """The sender of the route `name` (in full) declared by the project in `folder`, signed in if its destination signs in.
 
-    Raises `ProblemError` when the project cannot be loaded or declares no such route.
+    Raises `ProblemError` when the project cannot be loaded, declares no such route, or its
+    destination cannot sign in.
     """
     report = Report("deliver")
     try:
@@ -166,15 +177,21 @@ def _sender(
     environ: Mapping[str, str],
     shaping: RouteShaping = UNSHAPED,
 ) -> Sender:
-    """The sender of the destination, its settings resolved as `fcon run` resolves them, shaping as the route does."""
+    """The sender of the destination, its settings resolved and its sign-in got as `fcon run` does, shaping as the route does.
+
+    Its masker hides the run's secrets and the access token.
+
+    Raises `ProblemError` when the destination cannot sign in.
+    """
     secrets = secret_values(secret_names(destination), project, environ)
-    settings = None
-    if destination.settings is not None:
-        resolved = destination.settings.resolve(project=run_values(project).get(local, {}), secrets=secrets)
-        settings = resolved.values
-    return Sender(
-        destination, DestinationContext(settings, local), Redactor(secrets.values()), shaping, project.package
-    )
+    values = run_values(project).get(local, {})
+    try:
+        signed = sign_in(destination, values, secrets, allow_http=sign_in_allow_http(environ))
+    except FlowCodeError as err:
+        raise ProblemError(problems.destination_not_signed_in(local, err.message)) from None
+    context = DestinationContext(settings_for(destination, values, secrets), local, signed)
+    hidden = [*secrets.values(), *([] if signed is None else [signed.access_token])]
+    return Sender(destination, context, Redactor(hidden), shaping, project.package)
 
 
 def deliver(settings: DatabaseSettings, name: str, folder: Path, out: TextIO) -> int:

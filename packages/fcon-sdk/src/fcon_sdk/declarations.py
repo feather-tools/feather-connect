@@ -1,4 +1,4 @@
-"""The declarations a flow is written with: `Dataset`, `Route`, `ParentRoute`, `Flow`, and a table of slices (#49 point 1; #94).
+"""The declarations a flow is written with: `Dataset`, `Route`, `ParentRoute`, `Flow`, a table of slices, and `Ready` (#49 point 1; #94).
 
 Declarations are plain data, checked when they are made, so a mistake stops the import with
 what is wrong and how to fix it (R1.10); making one connects nowhere and reads no secret.
@@ -8,6 +8,7 @@ Behaviour beyond the defaults is a function the developer attaches: `@dataset.tr
 A table of slices (`Slices`, a `Slice` per row, such as a store) lists a dataset's slices in
 code: a dataset read from it has a slice per row, read through the row's source, and a route over
 it fans out to a route per row, named `<route>-<row>`, sending to the row's destination (#94).
+A flow that waits for its datasets says so with `Ready` and `Delivered` (events-and-readiness, decision 5).
 Names are the local half of a catalog name (`shop-flows.orders`): a letter, then up to 63 of
 a-z, 0-9, `-` and `_`.
 """
@@ -15,6 +16,7 @@ a-z, 0-9, `-` and `_`.
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import timedelta
 from typing import Literal, cast
 
 from fcon_sdk.change_detection import ChangeDetection, Cursor, Events, Full
@@ -23,7 +25,7 @@ from fcon_sdk.core.partitions import Scheme
 from fcon_sdk.core.schedules import TOO_LONG, TOO_SHORT, WHAT_A_SCHEDULE_IS, ScheduleError, read_schedule
 from fcon_sdk.core.shape import Shape, read_shape
 from fcon_sdk.errors import FlowCodeError
-from fcon_sdk.partitioning import ByKeyHash, ByValue, Split, scheme_of, splits_of
+from fcon_sdk.partitioning import ByKeyHash, ByValue, Split, checked_zone, scheme_of, splits_of
 from fcon_sdk.values import Partition, is_count
 
 type OnInvalid = Literal["set_aside", "fail_version"]
@@ -161,6 +163,8 @@ class Dataset:
     `fingerprint_exclude` names fields that change on every read; `allow_empty` lets a
     complete read empty a slice; `partition_labels` gives a slice's labels from its values.
     A dataset whose `source` is a table of slices is split by the table's field, a slice per row.
+    One whose source was bound from a connector package's stream takes the stream's key, change
+    and shape where it gives none of its own (`fcon_sdk.kit`).
     """
 
     name: str
@@ -191,6 +195,8 @@ class Dataset:
             raise _refuse(
                 where, "not-a-source", f"the source is {self.source!r}", "Give an instance of a Source class."
             )
+        else:
+            self._take_from_stream(source)
         if not isinstance(self.key, str) or not self.key:
             raise _refuse(
                 where,
@@ -202,6 +208,18 @@ class Dataset:
         self.scheme = scheme_of(where, self._splits(where))
         self._check_shape(where)
         self._check_rest(where)
+
+    def _take_from_stream(self, source: Source) -> None:
+        """Takes the key, change and shape of the stream `source` was bound from, where the dataset gives none (ADR 0041)."""
+        binding = source.binding
+        if binding is None:
+            return
+        if self.key is None:
+            self.key = binding.key
+        if self.change is None:
+            self.change = binding.change
+        if self.shape is None:
+            self.shape = binding.shape
 
     def _check_change(self, where: str) -> None:
         """Refuses a dataset that does not say how change is found."""
@@ -505,11 +523,95 @@ class Route:
             )
 
 
+type Period = Literal["hour", "day"]
+_PERIODS = ("hour", "day")
+_WAITS_FOR = "Give datasets, or Delivered(dataset, route=...) for a dataset delivered through a route."
+
+
+def _waited_for(where: str, dataset: object) -> Dataset:
+    """`dataset`, when it is a dataset a flow can wait for; refused otherwise."""
+    if not isinstance(dataset, Dataset):
+        raise _refuse(where, "ready-for-not-a-dataset", f"it waits for {dataset!r}", _WAITS_FOR)
+    return dataset
+
+
+@dataclass(frozen=True)
+class Delivered:
+    """A dataset a flow waits for until its records are delivered through the route `route`, not only read.
+
+    `route` is the route's local name in this package, such as `warehouse`.
+    """
+
+    dataset: Dataset
+    route: str
+
+    def __post_init__(self) -> None:
+        _waited_for("Delivered", self.dataset)
+        check_name("route", self.route)
+
+
+@dataclass(frozen=True)
+class Ready:
+    """What a flow waits for before it runs, per period (events-and-readiness, design decision 5).
+
+    The flow runs once per `period` ("hour" or "day", in `time_zone`) when every dataset named is
+    read through it, and each `Delivered` one delivered through its route. With `split`, a
+    partition field of every dataset named, it runs per period and value of that field. `quiet`
+    is how long a dataset fed by events must have had no event before its period counts as in.
+    Refused when made with anything else, with what is wrong and how to fix it.
+    """
+
+    datasets: Sequence[Dataset | Delivered]
+    period: Period = "day"
+    time_zone: str = "UTC"
+    split: str | None = None
+    quiet: timedelta | None = None
+
+    def __post_init__(self) -> None:
+        where = "Ready"
+        if not self.datasets:
+            raise _refuse(where, "ready-for-nothing", "it waits for no dataset", _WAITS_FOR)
+        for each in self.datasets:
+            _waited_for(where, each.dataset if isinstance(each, Delivered) else each)
+        if self.period not in _PERIODS:
+            raise _refuse(where, "bad-period", f"the period is {self.period!r}", 'Give period="hour" or period="day".')
+        checked_zone(where, self.time_zone)
+        self._check_split(where)
+        quiet = cast(object, self.quiet)  # the code that made it is not type-checked
+        if quiet is not None and (
+            not isinstance(quiet, timedelta) or quiet < timedelta(0) or quiet % timedelta(seconds=1)
+        ):
+            raise _refuse(
+                where, "bad-quiet", f"the quiet time is {quiet!r}", "Give a timedelta of whole seconds, 0 or more."
+            )
+
+    @property
+    def waited_for(self) -> tuple[tuple[Dataset, str | None], ...]:
+        """Each dataset waited for, with the route it must be delivered through, or None when read through is enough."""
+        return tuple(
+            (each.dataset, each.route) if isinstance(each, Delivered) else (each, None) for each in self.datasets
+        )
+
+    def _check_split(self, where: str) -> None:
+        """Refuses a split that is not a partition field of every dataset waited for."""
+        if self.split is None:
+            return
+        for dataset, _ in self.waited_for:
+            if self.split not in (each.name for each in dataset.scheme.fields):
+                raise _refuse(
+                    where,
+                    "split-not-a-partition-field",
+                    f"the split {self.split} is not a partition field of the dataset {dataset.name}",
+                    'Split by a field every dataset waited for is partitioned by, such as ByValue("shop"), or leave split out.',
+                )
+
+
 @dataclass(eq=False)
 class Flow:
-    """A piece of work that runs: one dataset, sent to its routes, on an optional schedule.
+    """A piece of work that runs: one dataset, sent to its routes, on an optional schedule or when ready.
 
     A schedule is five cron fields or an interval of a minute or more (`fcon_sdk.core.schedules`).
+    A flow `when_ready` runs once its datasets are in for a period (`Ready`), so it has no schedule.
 
     `to` takes routes and destinations; a destination gets a default route, and a route over a
     table a route per row. Two routes need different names.
@@ -519,6 +621,7 @@ class Flow:
     dataset: Dataset
     to: Sequence[Route | Destination]
     schedule: str | None = None
+    when_ready: Ready | None = None
     routes: tuple[Route, ...] = field(default=(), init=False)
 
     def __post_init__(self) -> None:
@@ -539,6 +642,7 @@ class Flow:
         self.routes = tuple(route for each in given for route in each.fanned_out())
         if self.schedule is not None:
             _check_schedule(where, self.schedule)
+        self._check_ready(where)
         if not self.routes:
             raise _refuse(
                 where, "flow-without-routes", "the flow sends its dataset nowhere", "Give to=[a destination]."
@@ -550,6 +654,21 @@ class Flow:
                 "route-named-twice",
                 f"two routes are named {twice}",
                 'Give one of them its own name, such as Route(destination, name="crm-eu").',
+            )
+
+    def _check_ready(self, where: str) -> None:
+        """Refuses a `when_ready` that is not a `Ready`, and one beside a schedule."""
+        ready = cast(object, self.when_ready)  # the code that made it is not type-checked
+        if ready is None:
+            return
+        if not isinstance(ready, Ready):
+            raise _refuse(where, "not-ready", f"when_ready is {ready!r}", "Give when_ready=Ready([datasets]).")
+        if self.schedule is not None:
+            raise _refuse(
+                where,
+                "ready-with-schedule",
+                "the flow has a schedule and waits for its datasets",
+                "Leave the schedule out: a flow that waits runs once its datasets are in.",
             )
 
     @property

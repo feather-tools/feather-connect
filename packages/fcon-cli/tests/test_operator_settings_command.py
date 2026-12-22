@@ -22,7 +22,7 @@ ORDERS = "shop-flows.orders"
 DATASET_SETTINGS = (
     "  A dataset's settings: look-back, full-comparison-schedule, batch-size, tries, time-limit, readiness-interval,"
     " late-data, schema-changes, alert-when-stale-after, keep-records, keep-versions, fetch-batch-size, fetch-tries,"
-    " fetch-time-limit"
+    " fetch-time-limit, retry-for, keep-events"
 )
 NEEDS_A_REASON = [
     "error: shop-flows.orders was not changed: a protected environment needs a reason for every change.",
@@ -111,7 +111,7 @@ def test_show_gives_each_rows_schedule_of_a_flow_over_a_table(database: str, cap
 
 
 def test_show_lists_every_setting_of_the_kind(database: str, capsys: pytest.CaptureFixture[str]):
-    assert len(run(capsys, "show", ORDERS)[1].splitlines()) == 2 + 14
+    assert len(run(capsys, "show", ORDERS)[1].splitlines()) == 2 + 16
 
 
 def test_show_says_an_entry_is_no_longer_in_the_code(database: str, capsys: pytest.CaptureFixture[str]):
@@ -298,3 +298,33 @@ def test_list_shows_every_operator_value_flagged_when_no_longer_in_the_code(
 
 def test_an_empty_list_says_so(database: str, capsys: pytest.CaptureFixture[str]):
     assert run(capsys, "list")[:2] == (0, "no operator values yet.\n")
+
+
+def test_switching_on_a_flow_waiting_for_another_packages_off_flow_names_it(
+    database: str, capsys: pytest.CaptureFixture[str]
+):
+    """R2.20 (package-switch, design decision 5)."""
+    stock = {
+        "package": "stock-flows",
+        "version": "2.0",
+        "flows": [{"name": "stock-flows.stock-feed", "dataset": "stock-flows.stock"}],
+        "datasets": [],
+        "routes": [],
+    }
+    record(stock)
+    waiting = {
+        "name": "shop-flows.daily",
+        "dataset": ORDERS,
+        "ready": {"datasets": [{"dataset": "stock-flows.stock", "route": None}], "period": "day"},
+    }
+    record(shop("1.1", flows=[waiting]))
+
+    code, _, err = run(capsys, "set", "shop-flows.daily", "on", "on")
+
+    assert (code, err.splitlines()) == (
+        2,
+        [
+            "error: shop-flows.daily waits for the data of stock-flows.stock-feed, which is off.",
+            "  Switch on the flow it waits for first, or leave this flow off.",
+        ],
+    )

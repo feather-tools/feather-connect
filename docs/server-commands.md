@@ -4,14 +4,22 @@ The server commands reach an environment — one server with its own database, s
 production — from the command line on any machine: a developer's, CI's or an AI agent's. They
 never need the database's address and never sign in to the dashboard: they call the server's JSON
 API with an API token. Design: OpenSpec change `server-commands` (issue #57), decisions 1 to 6;
-ADR 0032.
+ADR 0032. Publishing: OpenSpec change `package-registry` (issue #65); installing, withdrawing and
+uninstalling: OpenSpec change `package-install` (issue #67); switching versions: OpenSpec change
+`package-switch` (issue #68); ADR 0045.
 
 | Command | What it does | Least role |
 |---|---|---|
 | `fcon status --env <name>` | The environment's name, whether it is protected, its live workers, and each flow in the code with its last run | viewer |
 | `fcon runs --env <name> [--flow <name>] [--limit N]` | The latest runs, newest first (20 unless told, 1 to 100), each with its failed tasks | viewer |
-| `fcon retry <task id> --env <name> [--reason <text>]` | Queues a failed task to run again, at the row version just read | operator |
+| `fcon retry <task id> --env <name> [--reason <text>] [--on-switched-on-version]` | Queues a failed task to run again, at the row version just read; on the switched-on version when its own is no longer installed and the flag is given | operator |
 | `fcon check --env <name>` | The offline check (`docs/project-commands.md`), then what only the environment knows | developer |
+| `fcon publish <file> --env <name> [--install]` | Sends a package file (`fcon build`'s `dist/<package>-<version>.fcon`) to the environment's registry, which keeps it with every library its lock pins ([Publishing](#publishing-a-package-version)); with `--install`, installs it next | operator, or a publishing token |
+| `fcon install <package> [<version>] [--trial] --env <name>` | Installs a published version, the newest not withdrawn when none is named ([Installing](#installing-withdrawing-and-uninstalling)) | operator |
+| `fcon withdraw <package> <version> --env <name> [--reason <text>]` | Withdraws a version, so no install chooses or installs it | operator |
+| `fcon uninstall <package> <version> --env <name> [--reason <text>]` | Uninstalls a version no unfinished work uses, keeping its history | operator |
+| `fcon switch <package> <version> --env <name> [--reason <text>]` | Switches an installed version on, without a restart; `--cancel` ends a switch in progress or failed, `--restart` tries a failed one again ([Switching](#switching-versions)) | operator |
+| `fcon packages --env <name>` | Each package's switched-on version, its checksum, and its switch in progress or failed | viewer |
 
 Every command takes `--json`.
 
@@ -21,7 +29,7 @@ An administrator makes tokens on the server's machine, as `fcon users` is run th
 database the server's settings name.
 
 ```
-fcon tokens add ci --user build-bot --role developer [--personal-data] [--expires-in-days 90]
+fcon tokens add ci --user build-bot --role developer [--personal-data] [--publish] [--expires-in-days 90]
 fcon tokens list
 fcon tokens revoke ci
 ```
@@ -43,6 +51,11 @@ fcon tokens revoke ci
   83) will.
 - It lasts 90 days unless told, at most 365. `revoke` stops it at once. Making and revoking are
   in the audit log; the token's actions are recorded as `token:<id>`.
+- `--publish` makes a token that may only publish package versions, for CI: every other route
+  refuses it, saying the token may only publish, so a leaked one can't change what runs or read
+  any data. It is an operator's or a developer's, for a user who is an operator or above; below
+  that it is refused, saying a token that may only publish needs an operator. `list` shows each
+  token's scope: `all` or `publish only`.
 - A token lives in one server's database, so it works only in that environment. Its name is 1 to
   64 of `a-z`, `0-9`, `.`, `_` and `-`, unique in the tenant, revoked or not.
 
@@ -83,6 +96,168 @@ token = "fcon_..."
   token; a call elsewhere uses the proxy your settings name (`HTTPS_PROXY`), through which https
   stays encrypted.
 
+## Publishing a package version
+
+```
+fcon build                                    # writes dist/shop-flows-1.3.fcon
+fcon publish dist/shop-flows-1.3.fcon --env staging
+```
+
+- The command first reads the file's manifest and lock as the server will: a file that is not a
+  package file, or whose name, version, summary or lock the registry would refuse, is refused
+  before a byte is sent, naming the check (`publish-file`, `publish-description`, `publish-lock`).
+- It computes the file's SHA-256, its checksum, then sends the file, read from disk as it goes,
+  in one request: `PUT /api/v1/packages/<package>/<version>`, the package and version from the
+  manifest, with its length and `X-Fcon-Checksum`. The server checks the length against its file
+  cap before reading, the checksum, the description, the flow library's version (the contract)
+  and the lock, and keeps every library the lock pins: from the file when it was built with
+  `--bundle`, else fetched from the environment's package indexes (`fcon registry indexes`),
+  each checked against the lock's hash.
+- It waits up to 15 minutes for the answer, as fetching the libraries can take minutes.
+- It answers what was kept, one line per library and where it came from: `fetched` from an
+  index, `bundled` in the file, or `kept` already by the registry:
+
+  ```
+  published shop-flows 1.3, checksum 4f1c...e2
+    tidy-dates 2.1 (fetched)
+  ```
+
+- The same file again answers `shop-flows 1.3 is already published, checksum 4f1c...e2`, exit
+  code 0. Another file under the same version is refused (`publish-version`): raise the version.
+  An upload cut off halfway can be sent again.
+- A refusal prints the server's problem and what to do, exit code 2: a viewer's token
+  (`not-allowed`, publishing needs an operator), the file cap (`publish-size`), the registry's
+  quota (`publish-quota`), the token's or user's publishes an hour (`publish-rate`), an index out
+  of reach (`publish-index`), or a check of the file.
+- Publishing needs no reason in a protected environment: a published version changes nothing
+  that runs. Every publish and refusal is in the audit log, with the token or user that sent it.
+
+## Installing, withdrawing and uninstalling
+
+```
+fcon install shop-flows 1.3 --env staging     # or: fcon install shop-flows --env staging
+fcon withdraw shop-flows 1.4 --env production --reason "orders lost their totals"
+fcon uninstall shop-flows 1.2 --env production --reason "replaced by 1.3"
+```
+
+- `fcon install` posts to `POST /api/v1/packages/<package>/install`. Without a version the
+  server chooses the newest published version not withdrawn, by Python's version order (PEP 440);
+  a trial version (`1.4rc1`, `1.4.dev2`) only when named, or with `--trial`. A worker builds the
+  version's environment from the registry alone and loads its code in a process of its own; the
+  server checks what it declares and records it in the catalog, every new flow switched off.
+- It waits while the server does (up to 45 seconds) and says where the version stands:
+
+  ```
+  chose shop-flows 1.3, the newest not withdrawn, checksum 4f1c...e2, published by token:5
+  installed shop-flows 1.3
+  ```
+
+  or `installed shop-flows 1.3, checksum 4f1c...e2, published by token:5` when the version was
+  named; `shop-flows 1.3 is already installed, checksum 4f1c...e2`; `installing shop-flows 1.3:
+  waiting for a worker` when no worker is running (the install starts once one does); or
+  `shop-flows 1.3 is still installing: run fcon install shop-flows 1.3 --env staging again to see
+  its state`. Each ends with exit code 0. Running the command again queues nothing new.
+- A version refused prints its check, what is wrong and the fix, exit code 2: `install-load`
+  (the code failed when it was imported, its process crashed three times, or what it declares is
+  wrong) or `install-environment` (a file or library missing from the registry or not matching
+  its hash, or no wheel of a library for the worker's machine). A refused version can be
+  installed again, once the cause is fixed elsewhere; most often a new version is published.
+- `fcon withdraw` posts to `.../<version>/withdraw`: no install chooses or installs the version.
+  Its file is removed, its entry kept, unless it is installed, when it stays installed. It
+  says `withdrew shop-flows 1.4: its file is removed` (with the library wheels no kept version
+  uses, removed with it), `withdrew shop-flows 1.4: it stays installed, and no install chooses
+  it`, or `shop-flows 1.4 is already withdrawn`.
+- `fcon uninstall` posts to `.../<version>/uninstall`. It is refused while a task of the version
+  is queued, claimed or waiting (`uninstall-in-use`, naming how many), or while the version is
+  being installed. Workers then remove its environments; its catalog, runs, data and audit stay,
+  and it can be installed again unless it is withdrawn, whose file then goes.
+- Withdraw and uninstall need a reason in a protected environment; installing needs none, since
+  every new flow starts switched off. Each, and each refusal, is in the audit log.
+- `fcon publish --install` publishes, then installs the version published. A token that may only
+  publish gets the publish's answer and a last line saying installing needs an operator, exit
+  code 0.
+
+## Switching versions
+
+```
+fcon switch shop-flows 1.3 --env production --reason "1.3 fixes the order totals"
+fcon switch shop-flows --cancel --env production --reason "1.3 can't start here"
+fcon switch shop-flows --restart --env production --reason "a worker added"
+fcon packages --env production
+```
+
+- `fcon switch` posts to `POST /api/v1/packages/<package>/switch`. The server checks the version
+  before anything changes: it is installed and not withdrawn; a version older than the one
+  switched on has served here before; each connection its flows, datasets and routes use has
+  every secret and every required setting; no flow that is on waits for the data of a flow that
+  would be off or gone, in either direction across packages. The version switched on serves
+  until a worker has started the new one, then the first worker that has switches it on. Runs
+  started keep their version; each flow keeps its on or off switch, a new flow starts off, and
+  the queued work of a flow the new version no longer has is cancelled.
+- It says where the switch stands, exit code 0:
+
+  ```
+  switching shop-flows from 1.2 to 1.3: 1.2 serves until a worker has started 1.3; fcon packages --env production shows it
+  ```
+
+  or `switching shop-flows from 1.2 to 1.3: waiting for a worker` when no worker is running,
+  `switching shop-flows to 1.3: ...` when no version was on yet, `shop-flows 1.3 is already
+  switched on`, and for `--cancel` `cancelled the switch of shop-flows: 1.2 stays switched on`.
+  Switching to the version switched on cancels a switch in progress.
+- A refusal prints the check, what is wrong and the fix, exit code 2: `switch-not-ready` (not
+  installed, withdrawn, older and never served here, a secret or setting with no value, or a
+  flow waiting for an off one), `switch-not-found`, `switch-no-switch` (a cancel with none in
+  progress) or `switch-not-failed` (a restart of one that has not failed). A version or one of
+  `--cancel` and `--restart` is needed: given none or two, the command says so (`switch-asked-wrongly`).
+- Each worker tries to start the version when it has a free host slot, or an idle one it can
+  free; a failed start is counted with its error, and each worker waits 1, 2, 4, 8, then 10
+  minutes before trying again. After 10 failed starts in total the switch has failed and the
+  version before it stays on, until `--restart` or `--cancel`.
+- `fcon packages` lists each package:
+
+  ```
+  PACKAGE     SWITCHED ON  CHECKSUM     STATE
+  shop-flows  1.2          4f1c...e2    switching to 1.3
+  till-flows  2.0          9a0b...17    failed to switch to 2.1: its code crashed when it was imported: ...
+  ```
+
+  `running a withdrawn version` flags a switched-on version that was withdrawn; `no packages
+  published.` when there are none. Withdrawing the switched-on version is allowed and says so;
+  uninstalling it is refused (`uninstall-switched-on`), as is a switch to an uninstalled one.
+- A switch, cancel and restart need a reason in a protected environment. Each, and each refusal,
+  is in the audit log.
+- `fcon retry <task id> --on-switched-on-version` retries a task whose version is no longer
+  installed on the version switched on instead (`the <kind> task <id> is queued to run again,
+  on the switched-on version.`); without the flag it is refused (`retry-not-installed`).
+
+## The registry's indexes and limits
+
+An administrator sets, on the server's machine as `fcon tokens` is run there, the package indexes
+a publish fetches libraries from and the registry's limits. Every change is in the audit log.
+
+```
+fcon registry indexes add https://packages.example.com/simple/ [--username ci-reader] [--password]
+fcon registry indexes list
+fcon registry indexes remove https://packages.example.com/simple/
+fcon registry limits [--file-mb 500] [--quota-gb 10] [--publishes-per-hour 20]
+```
+
+- An index is the address of its simple API (PEP 691, or PEP 503), over https (http only to this
+  machine), with no username, password, query or fragment in it. The indexes are asked in the
+  order they were added. With none listed, PyPI's, `https://pypi.org/simple/`, is asked; once
+  one is listed, only the listed ones are: list PyPI's too to keep it. An index may be on a
+  private network (a company's index); a file it sends the server to on another host must be on
+  the public internet, unless the server reaches the outside through a proxy (`HTTPS_PROXY`),
+  which then decides where it may go. Only Python project names are asked for, and only pages
+  under the index's own address.
+- `--password` asks for the index's password on a terminal (twice), else reads one line of
+  stdin. It is sealed with `FCON_ENCRYPTION_KEY` (set it as the server has it) and never shown
+  again: `list` says only `set` or `not set`. To change a username or password, remove the
+  index and add it again.
+- `limits` with no option shows the limits; each option changes one, and the command shows them
+  all after. A file's size is in MB and the quota in GB (decimal), each a whole number from 1 to
+  1,000,000. The defaults: 500 MB a file, 10 GB in all, 20 publishes an hour per token or user.
+
 ## A protected environment
 
 A server started with `FCON_PROTECTED=on` needs a reason for every change made through the API:
@@ -110,7 +285,7 @@ answer. A package that cannot be imported, or whose name the catalog cannot take
 |---|---|
 | 0 | Fine |
 | 1 | `fcon check --env`: a finding is an error |
-| 2 | A problem a person fixes: a bad argument, no address or token, an address not https, the server out of reach or silent, the token not valid, a role too low, no reason in a protected environment, a task changed or not retryable |
+| 2 | A problem a person fixes: a bad argument, no address or token, an address not https, the server out of reach or silent, the token not valid, a role too low, no reason in a protected environment, a task changed or not retryable, a package file or publish refused, a version refused by its install or a withdraw, uninstall or switch refused, a retry of a version no longer installed |
 
 ## The JSON answer (schema 1)
 
@@ -126,40 +301,63 @@ its `where` `environment <name>`, and the `code` below or the server's own.
 | `runs` | `runs` | newest first: `id`, `flow`, `state`, `started_by`, `created_at`, `failed_tasks` (`id`, `kind`, `row_version`) |
 | `task` | `retry` | the task as it is now: `id`, `kind`, `state` (`queued`), `row_version`, `flow` |
 | `environment` | `check --env` | the name given to `--env`, beside the fields `fcon check` gives |
+| `package`, `version`, `checksum`, `already` | `publish` | the version kept, its file's SHA-256, and whether it was published already |
+| `libraries` | `publish` | each library kept for the version: `name`, `version`, `filename` (its wheel), `source` (`fetched`, `bundled` or `kept`) |
+| `package`, `version`, `checksum`, `published_by`, `state`, `chosen`, `already`, `waiting_for_worker`, `refusal` | `install` | the version, its file's SHA-256, who published it, `installing`, `installed` or `refused`, whether it was chosen as the newest, installed already, or waits for a worker; a refusal's `check`, `problem` and `fix` |
+| `package`, `version`, `checksum`, `file_removed`, `already`, `libraries_removed` | `withdraw`, `uninstall` | the version, whether its file's bytes went, whether it was withdrawn already, how many unused library wheels went with it |
 
 The command line's own codes: `bad-environment-name`, `environments-in-project`, `no-address`,
 `no-token`, `bad-token`, `address-not-https`, `address-has-user`, `bad-toml`, `token-not-valid`,
-`redirect-refused`, `cannot-reach`, `no-answer`, `unexpected-answer`, and `usage` for a bad
-argument.
+`redirect-refused`, `cannot-reach`, `no-answer`, `unexpected-answer`, `file-unreadable` (no
+package file at the path given), `publish-file`, `publish-description` and `publish-lock` (a
+package file refused before it is sent, `where` its path), and `usage` for a bad argument.
 
 ## The API
 
 The commands call `/api/v1/` with `Authorization: Bearer <token>`; a program can too. Every
 route checks the token: a missing, unknown, revoked or expired one, or one whose user is disabled, gets the same 401, logged on
 the server with the request id, never the token. Requests work in the token's tenant. A body is
-one JSON object of at most 1 MB. A flow's name asked for is at most 300 characters; neither it
-nor a reason holds a control character.
+one JSON object of at most 1 MB, except a publish's, which is the package file. A flow's name
+asked for is at most 300 characters; neither it nor a reason holds a control character.
 
 | Route | Body | Answer |
 |---|---|---|
 | `GET /api/v1/status` | | the status fields above |
 | `GET /api/v1/runs?flow=<name>&limit=<1-100>` | | `{"runs": [...]}` |
 | `GET /api/v1/tasks/<id>` | | the task |
-| `POST /api/v1/tasks/<id>/retry` | `{"row_version": N, "reason": "..."}` | the task, queued |
+| `POST /api/v1/tasks/<id>/retry` | `{"row_version": N, "reason": "...", "on_switched_on_version": false}` | the task, queued |
 | `POST /api/v1/check` | `{"catalog": {...}, "settings": {"<full name>": ["<setting>", ...]}}` | `{"findings": [...]}` |
+| `PUT /api/v1/packages/<package>/<version>` | the package file, with `Content-Length` and `X-Fcon-Checksum` (its SHA-256, 64 lower-case hex digits) | the `publish` fields above |
+| `POST /api/v1/packages/<package>/install` | `{"version": "1.3" or null, "trial": false}` | the `install` fields above, once installed or refused, or after 45 seconds |
+| `POST /api/v1/packages/<package>/<version>/withdraw` | `{"reason": "..."}` | the `withdraw` fields above |
+| `POST /api/v1/packages/<package>/<version>/uninstall` | `{"reason": "..."}` | the `uninstall` fields above |
+| `GET /api/v1/packages` | | `{"packages": [...]}`, each with `package`, `live`, `checksum`, `target`, `state`, `failed_starts`, `last_error`, `live_withdrawn` |
+| `POST /api/v1/packages/<package>/switch` | `{"version": "1.3"}`, `{"cancel": true}` or `{"restart": true}`, with `"reason"` | the package as listed, with `already` and `waiting_for_worker` |
 
 A refusal is `{"error": {"code", "message", "fix"}}`:
 
 | Status | Code | When |
 |---|---|---|
+| 400 | `upload-cut-off` | the publish's body ended before its length: publish again |
 | 401 | `token-not-valid` | no live token |
-| 403 | `not-allowed` | the token's role is below the action's (the refusal is audited) |
+| 403 | `not-allowed` | the token's role is below the action's (the refusal is audited), or a token that may only publish asked for anything else |
 | 404 | `not-found` | no task of the tenant has the id |
+| 404 | `install-not-found`, `withdraw-not-found`, `uninstall-not-found` | no published version of that package and number |
 | 409 | `changed-by-someone-else` | the task is no longer at the row version sent |
 | 409 | `not-retryable` | only a failed deliver task, or a failed seal task of a day's run still open, is retried; a failed run is started again |
-| 413 | `body-too-large` | the body is over 1 MB |
+| 409 | `publish-version` | the version is published already with another checksum |
+| 409 | `install-withdrawn`, `<command>-installing`, `uninstall-not-installed`, `uninstall-in-use` | the version is withdrawn, being installed, not installed, or used by unfinished work |
+| 409 | `uninstall-switched-on`, `switch-not-ready`, `switch-no-switch`, `switch-not-failed` | the version is switched on; it fails a switch-on check; no switch to cancel; no failed switch to restart |
+| 404 | `switch-not-found` | no published version, or package, of that name |
+| 409 | `retry-not-installed` | the task's version is no longer installed, and `on_switched_on_version` was not asked |
+| 411 | `length-required` | a publish without `Content-Length` |
+| 413 | `body-too-large` | a JSON body is over 1 MB |
+| 413 | `publish-size`, `publish-quota` | the file is over the file cap, or the registry's quota is used up |
 | 422 | `needs-a-reason` | a change in a protected environment without a reason |
 | 422 | `bad-request` | a parameter or body not of the form above |
+| 422 | `publish-checksum`, `publish-description`, `publish-contract`, `publish-lock`, `publish-file` | the publish's check of that name refused the file |
+| 429 | `publish-rate` | the token or user has published as many versions in the last hour as it may |
+| 502 | `publish-index` | a package index could not be reached for a library |
 | 503 | `database-unavailable` | the server cannot reach its database |
 
 There are no API description pages, no CORS headers and no cookies; a change sent from another

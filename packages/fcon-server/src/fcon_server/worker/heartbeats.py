@@ -5,11 +5,12 @@ move only their own columns, by the database's clock (ADR 0029), without an audi
 lease's renewal does: they are no edit a person makes.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from uuid import UUID
 
 from psycopg.types.json import Jsonb
 
+from fcon_server.hosting.process import Mode
 from fcon_server.store.context import Context
 from fcon_server.store.tables import WORKER
 from fcon_server.store.transaction import Store
@@ -35,29 +36,46 @@ _REMOVE_OLD = """
 """
 
 
-def start_worker(store: Store, context: Context, code_version: str, hosted: tuple[Hosted, ...]) -> UUID:
+UNISOLATED_REASON = "package hosts run unisolated (FCON_HOSTS_UNISOLATED)"
+
+
+def start_worker(
+    store: Store, context: Context, code_version: str, hosted: tuple[Hosted, ...], isolation: Mode = "development"
+) -> UUID:
     """Adds the row of a worker starting now, running the product's `code_version`, and gives its id.
 
-    The tenant's workers last heard from over a week ago, stopped or gone, are removed first.
+    The row says how it runs its package hosts (`isolation`; host-isolation, decision 7); when
+    unisolated on purpose, its audit record gives that as its reason. The tenant's workers last
+    heard from over a week ago, stopped or gone, are removed first.
     """
-    with store.transaction(context) as tx:
+    reason = UNISOLATED_REASON if isolation == "unisolated" else context.reason
+    with store.transaction(replace(context, reason=reason)) as tx:
         tx.execute(_REMOVE_OLD)
-        values = {"code_version": code_version, "hosts": hosts_json(hosted), "started_at": tx.now()}
+        values = {
+            "code_version": code_version,
+            "hosts": hosts_json(hosted),
+            "started_at": tx.now(),
+            "isolation": isolation,
+        }
         key = tx.insert(WORKER, values)
     return UUID(str(key["id"]))
 
 
-# Only when it was last heard from moves: no new row version, no audit record (see above).
+# Only when it was last heard from, and what it hosts, move: no new row version, no audit record (see above).
 _BEAT = """
-    UPDATE fcon.worker SET last_heard_at = statement_timestamp()
+    UPDATE fcon.worker SET last_heard_at = statement_timestamp(), hosts = coalesce(%(hosts)s, hosts)
     WHERE tenant_id = %(tenant_id)s AND id = %(id)s
 """
 
 
-def beat(store: Store, context: Context, worker_id: UUID) -> None:
-    """Marks the worker as heard from now, by the database's clock, in a short transaction of its own."""
+def beat(store: Store, context: Context, worker_id: UUID, hosted: tuple[Hosted, ...] | None = None) -> None:
+    """Marks the worker as heard from now, by the database's clock, with the versions it `hosted` now when given.
+
+    In a short transaction of its own. A worker's hosted versions change as switches take effect
+    (package-switch, design decision 2).
+    """
     with store.transaction(context) as tx:
-        tx.execute(_BEAT, {"id": worker_id})
+        tx.execute(_BEAT, {"id": worker_id, "hosts": None if hosted is None else hosts_json(hosted)})
 
 
 _STOP = """

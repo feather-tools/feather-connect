@@ -1,5 +1,6 @@
-"""The operator's terminal for connections: `fcon connections list|show|set|clear|set-secret|test`,
-what they printed, the audit records they left, and a scan of every table for a secret's value.
+"""The operator's terminal for connections: `fcon connections list|show|set|clear|set-secret|test` and
+`fcon connectors check|list`, what they printed, the audit records they left, and a scan of every table
+for a secret's value.
 
 The commands run as an operator runs them on the server: on the scenario's own
 database (the one the catalog's page object records on), with the run's key for
@@ -18,6 +19,21 @@ value "not set" when neither gives one; a secret, by its secret's name, is
 "Set" or "Not set". Columns are apart by two spaces or more. A refusal is a
 problem of the error helper: exit 2, an "error: ..." line.
 
+A connection made by a connector package has a read side and a write side: each
+side's setting or secret is named `<side>.<name>` (`read.api-key`), in every
+command (design decision 4). Testing such a connection runs its package's
+self-check (`fcon connections test`, or `fcon connectors check`, which prints
+the same): after the first line, "ok: <name>" or "failed: <name>: <reason>",
+one line per side, stream and operation, "  <part>: <outcome>[, <detail>]"
+(the part "read side", "stream invoices", "operation prices"; the outcome ok,
+failed, not tried or not configured), then a line "warning: <text>" for each
+warning.
+
+A side that signs in with OAuth2 (openspec/changes/oauth2-tokens) has a Sign-in line in `show`, one per
+side, "Sign-in (<side> side): <words>", the words the connection's page uses (pages/connection_pages.py):
+"signed in until <when>", "sign-in failed at <when>: <reason>", "paused until <when>: <why>" or "not
+signed in yet".
+
 The commands, their flags, the headings and every text the steps rely on live
 here; the steps only ask questions.
 """
@@ -30,6 +46,7 @@ import psycopg
 from psycopg import sql
 
 from pages import connection_project as cp
+from pages.connection_pages import PAUSED_UNTIL, SIGN_IN_FAILED_AT
 from pages.database_commands import Result
 from support import stack
 
@@ -41,6 +58,9 @@ SET = "set"
 CLEAR = "clear"
 SET_SECRET = "set-secret"
 TEST = "test"
+CONNECTORS = "connectors"
+CHECK = "check"
+LIST_CONNECTORS = "list"
 REASON_FLAG = "--reason"
 VERSION_FLAG = "--version"
 PACKAGE_FLAG = "--package"
@@ -68,6 +88,24 @@ TIME_FORMAT = "%Y-%m-%d %H:%M"
 OK = "ok"
 FAILED = "failed"
 MASK = "****"  # how the product masks a secret's value in a log line
+SECRET_NOT_SET = "Not set"
+
+# A side's setting or secret, as the commands name it (design decision 4).
+SIDES = ("read", "write")
+SIDE_NAME = "%s.%s"
+
+# The self-check's lines in what a test printed.
+CHECK_LINE = re.compile(
+    r"^  (?P<part>(?:read|write) side|stream \S+|operation \S+): "
+    r"(?P<outcome>ok|failed|not tried|not configured)(?:, (?P<detail>.+))?$"
+)
+WARNING_LINE = re.compile(r"^warning: (?P<text>.+)$")
+SIDE_PART, STREAM_PART, OPERATION_PART = "%s side", "stream %s", "operation %s"
+LINE_OK, LINE_NOT_TRIED, LINE_NOT_CONFIGURED = "ok", "not tried", "not configured"
+CANT_CHECK_WITHOUT_WRITING = "it can't be checked without writing"
+SIGN_IN_LINE = re.compile(r"^Sign-in \((?P<side>read|write) side\): (?P<words>.+)$")  # a side's, in `show`
+FLOW_NAMES_WHAT_IT_READS = "a flow names what it reads"  # a general stream's line
+NOT_SEPARATED = "writes are not separated from reads"
 
 # What a refusal's "error:" line names, lower case, by what it refuses.
 NOT_A_WHOLE_NUMBER = ("batch_size", "a whole number")
@@ -206,10 +244,38 @@ class ConnectionCommands:
         return self._run([CONNECTIONS, SET_SECRET, name, secret, *self._change_flags(reason, version)],
                          stdin_text=value + "\n")  # fmt: skip
 
-    def test(self, name):
-        """`fcon connections test <name> --package <the scenario's package>`."""
-        self.test_result = self._run([CONNECTIONS, TEST, name, PACKAGE_FLAG, str(self.project.folder)])
+    def test(self, name, folder=None):
+        """`fcon connections test <name> --package <folder>`, by default the connections scenarios' package."""
+        folder = folder or self.project.folder
+        self.test_result = self._run([CONNECTIONS, TEST, name, PACKAGE_FLAG, str(folder)])
         return self.test_result
+
+    def check_connector(self, name, folder):
+        """`fcon connectors check <name> --package <folder>`: the same test as `fcon connections test`."""
+        self.test_result = self._run([CONNECTORS, CHECK, name, PACKAGE_FLAG, str(folder)])
+        return self.test_result
+
+    def list_connectors(self):
+        """`fcon connectors list`: the connector packages the recorded code uses (pages/connector_listing.py reads it)."""
+        return self._run([CONNECTORS, LIST_CONNECTORS])
+
+    @staticmethod
+    def side_name(side, name):
+        """A side's setting or secret as the commands name it: ("read", "api-key") -> "read.api-key"."""
+        if side not in SIDES:
+            raise AssertionError("a connection's sides are %r, not %s" % (SIDES, side))
+        return SIDE_NAME % (side, name)
+
+    def set_side_secret(self, name, side, secret, value, reason=None):
+        """`fcon connections set-secret <name> <side>.<secret>`, the value typed on standard input."""
+        return self.set_secret(name, self.side_name(side, secret), value, reason=reason)
+
+    def set_side_setting(self, name, side, setting, value, reason=None):
+        """`fcon connections set <name> <side>.<setting> <value>`, the setting by its field's name (`token_url`)."""
+        field = self.side_name(side, setting)
+        self.last_change = (name, field, value)
+        self.last_change_at = _now()
+        return self._run([CONNECTIONS, SET, name, field, value, *self._change_flags(reason, None)])
 
     @staticmethod
     def is_connection(name):
@@ -229,6 +295,16 @@ class ConnectionCommands:
     def has_set_secret(self, name, secret, value, reason=SETUP_REASON):
         """As setup: the operator's value of the secret."""
         self._done(self.set_secret(name, secret, value, reason=reason), "setting the secret %s of %s" % (secret, name))
+
+    def has_set_side_setting(self, name, side, setting, value, reason=SETUP_REASON):
+        """As setup: the operator's value of a side's setting, by its field's name (`host`)."""
+        result = self.set_side_setting(name, side, setting, value, reason=reason)
+        self._done(result, "setting the %s side's %s of %s" % (side, setting, name))
+
+    def has_set_side_secret(self, name, side, secret, value, reason=SETUP_REASON):
+        """As setup: the operator's value of a side's secret."""
+        result = self.set_side_secret(name, side, secret, value, reason=reason)
+        self._done(result, "setting the %s side's secret %s of %s" % (side, secret, name))
 
     def ready_to_connect(self, name):
         """As setup: the client id the code leaves to the operator, which every sign-in needs."""
@@ -304,6 +380,15 @@ class ConnectionCommands:
         wrong = {heading: row[heading] for heading, value in expected.items() if row[heading] != value}
         return ("expected %r, got %r\n%s" % (expected, wrong, shown)) if wrong else None
 
+    def lists_secrets(self, name, used_by, secrets):
+        """Why the list does not show the connection used by that entry, with that count of secrets set, if not."""
+        row, shown = self.listed(name)
+        if row is None:
+            return "%s is not listed\n%s" % (name, shown)
+        expected = {"USED BY": used_by, "SECRETS": COUNT % secrets}
+        wrong = {heading: row[heading] for heading, value in expected.items() if row[heading] != value}
+        return ("expected %r, got %r\n%s" % (expected, wrong, shown)) if wrong else None
+
     def shows_from_code(self, name, setting, value):
         """Why the setting does not show that value, from the code, if it does not."""
         row, shown = self.row(name, cp.SETTING_FIELDS[setting])
@@ -332,6 +417,48 @@ class ConnectionCommands:
         if not _minute(since) <= at <= _now():
             return "the change is shown at %s, not between %s and now\n%s" % (at, _minute(since), shown)
         return None
+
+    def shows_side_secret(self, name, side, secret, is_set):
+        """Why the side's secret does not show as set (or as not set), if it does not."""
+        wanted = SECRET_SET if is_set else SECRET_NOT_SET
+        row, shown = self.row(name, self.side_name(side, secret))
+        if row is None or row.value != wanted:
+            return "expected the %s side's secret %s shown as %r, got %r\n%s" % (side, secret, wanted, row, shown)
+        return None
+
+    def side_secret_without_values(self, name, side, secret, values):
+        """Why `show` does not print the side's secret as set, or prints one of `values` anywhere, if either."""
+        problem = self.shows_side_secret(name, side, secret, is_set=True)
+        if problem is not None:
+            return problem
+        shown = self.result
+        if any(value in shown.output + shown.errors for value in values):
+            return "the output of `fcon %s` holds a sign-in secret's value" % shown.command  # never the value itself
+        return None
+
+    def sign_in_line(self, name, side):
+        """The words of the side's Sign-in line in `show`, or None when it prints none or more than one; and what was shown."""
+        result = self.show(name)
+        if not result.ended_well():
+            raise AssertionError("the connection %s could not be shown: %r" % (name, result))
+        words = [found["words"] for line in result.lines()
+                 if (found := SIGN_IN_LINE.match(line.strip())) and found["side"] == side]  # fmt: skip
+        return (words[0] if len(words) == 1 else None), repr(result)
+
+    def sign_in_not_failed(self, name, side):
+        """Why `show` prints no Sign-in line for the side, or one saying its sign-in failed or is paused, if it does."""
+        words, shown = self.sign_in_line(name, side)
+        if words is None or SIGN_IN_FAILED_AT.search(words) or PAUSED_UNTIL in words:
+            return "expected the %s side's Sign-in line, not failed or paused; it reads %r\n%s" % (side, words, shown)
+        return None
+
+    def lists_secrets_set(self, name, secrets):
+        """Why the list does not show the connection with (set, total) of its secrets set, if it does not."""
+        row, shown = self.listed(name)
+        if row is None:
+            return "%s is not listed\n%s" % (name, shown)
+        wanted = COUNT % secrets
+        return None if row["SECRETS"] == wanted else "expected %r secrets, got %r\n%s" % (wanted, row["SECRETS"], shown)
 
     def shows_operator_value(self, name, setting, value):
         """Why the setting does not show that value, from the operator, with who and when, if it does not."""
@@ -388,6 +515,66 @@ class ConnectionCommands:
             return "expected exit %d and a line saying it failed, %r; %r" % (TEST_FAILED_EXIT, reason, result)
         return None
 
+    def check_lines(self):
+        """The self-check's lines the latest test printed, by part: (outcome, detail); and its warnings."""
+        lines, warnings = {}, []
+        for line in self.test_result.lines():
+            if found := CHECK_LINE.match(line):
+                lines[found["part"]] = (found["outcome"], found["detail"])
+            elif found := WARNING_LINE.match(line):
+                warnings.append(found["text"])
+        return lines, warnings
+
+    @staticmethod
+    def side_part(side):
+        return SIDE_PART % side
+
+    @staticmethod
+    def stream_part(stream):
+        return STREAM_PART % stream
+
+    @staticmethod
+    def operation_part(operation):
+        return OPERATION_PART % operation
+
+    def test_said_ok_with(self, outcomes):
+        """Why the latest test did not say OK with those lines (part -> outcome), whatever their details, if it did not."""
+        problem = self.test_said_ok()
+        if problem is not None:
+            return problem
+        lines, _warnings = self.check_lines()
+        wrong = {part: lines.get(part) for part, outcome in outcomes.items() if (lines.get(part) or (None,))[0] != outcome}
+        return None if not wrong else "expected the lines %r, got %r; %r" % (outcomes, wrong, self.test_result)
+
+    def line_says(self, part, outcome, detail):
+        """Why the latest test's line for that part does not say that outcome and detail, if it does not."""
+        lines, _warnings = self.check_lines()
+        if lines.get(part) != (outcome, detail):
+            return "expected the line %r: %s, %s; %r" % (part, outcome, detail, self.test_result)
+        return None
+
+    def line_outcome(self, part, outcome):
+        """Why the latest test's line for that part does not say that outcome, whatever its detail, if it does not."""
+        lines, _warnings = self.check_lines()
+        if (lines.get(part) or (None,))[0] != outcome:
+            return "expected the line %r to say %s; %r" % (part, outcome, self.test_result)
+        return None
+
+    def line_failed_saying(self, part, text):
+        """Why the latest test's line for that part does not say it failed, its detail holding `text`, if it does not."""
+        outcome, detail = self.check_lines()[0].get(part) or (None, None)
+        if outcome != FAILED or text not in (detail or ""):
+            return "expected the line %r to say it failed, saying %r; %r" % (part, text, self.test_result)
+        return None
+
+    def test_warned(self, text):
+        """Why the latest test did not say OK with a warning holding `text`, if it did not."""
+        problem = self.test_said_ok()
+        _lines, warnings = self.check_lines()
+        if problem is None and not any(text in warning for warning in warnings):
+            problem = "expected a warning saying %r; %r" % (text, self.test_result)
+        return problem
+
     def _last_test_time_problem(self, at, shown):
         since = _minute(self.started[self.results.index(self.test_result)])
         return None if since <= at <= _now() else "the last test is shown at %s, not since %s\n%s" % (at, since, shown)
@@ -443,11 +630,15 @@ class ConnectionCommands:
             found.append(("the worker", self.workers.output()))
         return found
 
+    def logs_holding(self, value):
+        """Every log of the run's servers and the scenario's workers that holds `value`."""
+        return ["the log %s" % where for where, text in self._logs() if value in text]
+
     def places_holding(self, value):
         """Every command output, log and audit record of the scenario that holds `value`."""
         places = ["the output of `fcon %s`" % result.command for result in self.results
                   if value in result.output + result.errors]  # fmt: skip
-        places += ["the log %s" % where for where, text in self._logs() if value in text]
+        places += self.logs_holding(value)
         places += ["the audit record %s %s" % (record.get("table_name"), record.get("action"))
                    for record in self.audit_log.records() if value in json.dumps(record, default=str)]  # fmt: skip
         return places

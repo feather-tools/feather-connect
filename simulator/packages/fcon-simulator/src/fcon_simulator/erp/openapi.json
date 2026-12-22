@@ -1,0 +1,1964 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "ERP 1",
+    "version": "1",
+    "description": "A simulated ERP behind an integration layer: a sign-in, a read and a write integration flow (iFlow) before its products, prices, sales orders and material documents, answered in OData V2 JSON. Products and prices are read and changed; sales orders and material documents are read and posted with their items. Every call but the sign-in carries the bearer token. A GET through either iFlow with X-CSRF-Token: Fetch also answers the security token a change or a post needs. A call the iFlow's allow-list does not pass is refused 403 in plain text."
+  },
+  "servers": [
+    {
+      "url": "/systems/erp-1",
+      "description": "This simulator"
+    }
+  ],
+  "security": [
+    {
+      "bearer": []
+    }
+  ],
+  "paths": {
+    "/oauth/token": {
+      "post": {
+        "operationId": "signIn",
+        "summary": "Sign in with client credentials; a bearer token for an hour",
+        "security": [
+          {
+            "clientCredentials": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "grant_type"
+                ],
+                "properties": {
+                  "grant_type": {
+                    "const": "client_credentials"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "access_token": {
+                      "type": "string"
+                    },
+                    "token_type": {
+                      "const": "bearer"
+                    },
+                    "expires_in": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Another grant type"
+          },
+          "401": {
+            "description": "No client credentials in basic auth"
+          }
+        }
+      }
+    },
+    "/http/fcon/read/sap/opu/odata/sap/API_PRODUCT_SRV/A_Product": {
+      "get": {
+        "operationId": "read_products",
+        "summary": "Read the products, those changed since a time with $filter, a page with $top and $skip; with X-CSRF-Token: Fetch, the security token too",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/csrfFetch"
+          },
+          {
+            "$ref": "#/components/parameters/filter"
+          },
+          {
+            "$ref": "#/components/parameters/top"
+          },
+          {
+            "$ref": "#/components/parameters/skip"
+          },
+          {
+            "$ref": "#/components/parameters/inlinecount"
+          },
+          {
+            "$ref": "#/components/parameters/select"
+          },
+          {
+            "$ref": "#/components/parameters/format"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The products",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "d": {
+                      "type": "object",
+                      "properties": {
+                        "results": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/Product"
+                          }
+                        },
+                        "__count": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "headers": {
+              "X-CSRF-Token": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/http/fcon/read/sap/opu/odata/sap/API_PRODUCT_SRV/A_Product('{Product}')": {
+      "get": {
+        "operationId": "read_one_product",
+        "summary": "Read one product and its version (ETag); with X-CSRF-Token: Fetch, the security token too",
+        "parameters": [
+          {
+            "name": "Product",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/csrfFetch"
+          },
+          {
+            "$ref": "#/components/parameters/select"
+          },
+          {
+            "$ref": "#/components/parameters/format"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One product; its version in ETag",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-CSRF-Token": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "d": {
+                      "$ref": "#/components/schemas/Product"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/http/fcon/write/sap/opu/odata/sap/API_PRODUCT_SRV/A_Product": {
+      "get": {
+        "operationId": "fetch_token_products",
+        "summary": "Read the products through the write iFlow; with X-CSRF-Token: Fetch, get the security token a change needs",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/csrfFetch"
+          },
+          {
+            "$ref": "#/components/parameters/filter"
+          },
+          {
+            "$ref": "#/components/parameters/top"
+          },
+          {
+            "$ref": "#/components/parameters/skip"
+          },
+          {
+            "$ref": "#/components/parameters/inlinecount"
+          },
+          {
+            "$ref": "#/components/parameters/select"
+          },
+          {
+            "$ref": "#/components/parameters/format"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The products",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "d": {
+                      "type": "object",
+                      "properties": {
+                        "results": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/Product"
+                          }
+                        },
+                        "__count": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "headers": {
+              "X-CSRF-Token": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    },
+    "/http/fcon/write/sap/opu/odata/sap/API_PRODUCT_SRV/A_Product('{Product}')": {
+      "get": {
+        "operationId": "fetch_token_one_product",
+        "summary": "Read one product through the write iFlow; with X-CSRF-Token: Fetch, get the security token",
+        "parameters": [
+          {
+            "name": "Product",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/csrfFetch"
+          },
+          {
+            "$ref": "#/components/parameters/select"
+          },
+          {
+            "$ref": "#/components/parameters/format"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One product; its version in ETag",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-CSRF-Token": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "d": {
+                      "$ref": "#/components/schemas/Product"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "change_product",
+        "summary": "Change one product; needs the security token and If-Match with the version read",
+        "parameters": [
+          {
+            "name": "Product",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/csrfToken"
+          },
+          {
+            "$ref": "#/components/parameters/ifMatch"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Product"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Changed; the new version in ETag",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "description": "No or a wrong security token (X-CSRF-Token: Required), or refused by the integration layer"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "412": {
+            "$ref": "#/components/responses/Error"
+          },
+          "428": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/http/fcon/read/sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgCndnRecdValidity": {
+      "get": {
+        "operationId": "read_prices",
+        "summary": "Read the prices, those changed since a time with $filter, a page with $top and $skip; with X-CSRF-Token: Fetch, the security token too",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/csrfFetch"
+          },
+          {
+            "$ref": "#/components/parameters/filter"
+          },
+          {
+            "$ref": "#/components/parameters/top"
+          },
+          {
+            "$ref": "#/components/parameters/skip"
+          },
+          {
+            "$ref": "#/components/parameters/inlinecount"
+          },
+          {
+            "$ref": "#/components/parameters/select"
+          },
+          {
+            "$ref": "#/components/parameters/format"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The prices",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "d": {
+                      "type": "object",
+                      "properties": {
+                        "results": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/Price"
+                          }
+                        },
+                        "__count": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "headers": {
+              "X-CSRF-Token": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/http/fcon/read/sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgCndnRecdValidity('{ConditionRecord}')": {
+      "get": {
+        "operationId": "read_one_price",
+        "summary": "Read one price and its version (ETag); with X-CSRF-Token: Fetch, the security token too",
+        "parameters": [
+          {
+            "name": "ConditionRecord",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/csrfFetch"
+          },
+          {
+            "$ref": "#/components/parameters/select"
+          },
+          {
+            "$ref": "#/components/parameters/format"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One price; its version in ETag",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-CSRF-Token": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "d": {
+                      "$ref": "#/components/schemas/Price"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/http/fcon/write/sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgCndnRecdValidity": {
+      "get": {
+        "operationId": "fetch_token_prices",
+        "summary": "Read the prices through the write iFlow; with X-CSRF-Token: Fetch, get the security token a change needs",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/csrfFetch"
+          },
+          {
+            "$ref": "#/components/parameters/filter"
+          },
+          {
+            "$ref": "#/components/parameters/top"
+          },
+          {
+            "$ref": "#/components/parameters/skip"
+          },
+          {
+            "$ref": "#/components/parameters/inlinecount"
+          },
+          {
+            "$ref": "#/components/parameters/select"
+          },
+          {
+            "$ref": "#/components/parameters/format"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The prices",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "d": {
+                      "type": "object",
+                      "properties": {
+                        "results": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/Price"
+                          }
+                        },
+                        "__count": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "headers": {
+              "X-CSRF-Token": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    },
+    "/http/fcon/write/sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgCndnRecdValidity('{ConditionRecord}')": {
+      "get": {
+        "operationId": "fetch_token_one_price",
+        "summary": "Read one price through the write iFlow; with X-CSRF-Token: Fetch, get the security token",
+        "parameters": [
+          {
+            "name": "ConditionRecord",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/csrfFetch"
+          },
+          {
+            "$ref": "#/components/parameters/select"
+          },
+          {
+            "$ref": "#/components/parameters/format"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One price; its version in ETag",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-CSRF-Token": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "d": {
+                      "$ref": "#/components/schemas/Price"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "change_price",
+        "summary": "Change one price; needs the security token and If-Match with the version read",
+        "parameters": [
+          {
+            "name": "ConditionRecord",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/csrfToken"
+          },
+          {
+            "$ref": "#/components/parameters/ifMatch"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Price"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Changed; the new version in ETag",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "description": "No or a wrong security token (X-CSRF-Token: Required), or refused by the integration layer"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "412": {
+            "$ref": "#/components/responses/Error"
+          },
+          "428": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/http/fcon/read/sap/opu/odata/sap/API_SALES_ORDER_SRV/A_SalesOrder": {
+      "get": {
+        "operationId": "read_sales_orders",
+        "summary": "Read the sales orders, those changed since a time with $filter, a page with $top and $skip, items with $expand; with X-CSRF-Token: Fetch, the security token too",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/csrfFetch"
+          },
+          {
+            "$ref": "#/components/parameters/filter"
+          },
+          {
+            "$ref": "#/components/parameters/top"
+          },
+          {
+            "$ref": "#/components/parameters/skip"
+          },
+          {
+            "$ref": "#/components/parameters/inlinecount"
+          },
+          {
+            "$ref": "#/components/parameters/select"
+          },
+          {
+            "$ref": "#/components/parameters/format"
+          },
+          {
+            "$ref": "#/components/parameters/expandItems"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The sales orders",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "d": {
+                      "type": "object",
+                      "properties": {
+                        "results": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/SalesOrder"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "headers": {
+              "X-CSRF-Token": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/http/fcon/read/sap/opu/odata/sap/API_SALES_ORDER_SRV/A_SalesOrder('{SalesOrder}')": {
+      "get": {
+        "operationId": "read_one_sales_order",
+        "summary": "Read one sales order, its items with $expand, and its version (ETag); with X-CSRF-Token: Fetch, the security token too",
+        "parameters": [
+          {
+            "name": "SalesOrder",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/csrfFetch"
+          },
+          {
+            "$ref": "#/components/parameters/select"
+          },
+          {
+            "$ref": "#/components/parameters/format"
+          },
+          {
+            "$ref": "#/components/parameters/expandItems"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One sales order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "d": {
+                      "$ref": "#/components/schemas/SalesOrder"
+                    }
+                  }
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-CSRF-Token": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/http/fcon/read/sap/opu/odata/sap/API_MATERIAL_DOCUMENT_SRV/A_MaterialDocumentHeader": {
+      "get": {
+        "operationId": "read_material_documents",
+        "summary": "Read the material documents, those changed since a time with $filter, a page with $top and $skip, items with $expand; with X-CSRF-Token: Fetch, the security token too",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/csrfFetch"
+          },
+          {
+            "$ref": "#/components/parameters/filter"
+          },
+          {
+            "$ref": "#/components/parameters/top"
+          },
+          {
+            "$ref": "#/components/parameters/skip"
+          },
+          {
+            "$ref": "#/components/parameters/inlinecount"
+          },
+          {
+            "$ref": "#/components/parameters/select"
+          },
+          {
+            "$ref": "#/components/parameters/format"
+          },
+          {
+            "$ref": "#/components/parameters/expandItems"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The material documents",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "d": {
+                      "type": "object",
+                      "properties": {
+                        "results": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/MaterialDocument"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "headers": {
+              "X-CSRF-Token": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/http/fcon/read/sap/opu/odata/sap/API_MATERIAL_DOCUMENT_SRV/A_MaterialDocumentHeader(MaterialDocumentYear='{MaterialDocumentYear}',MaterialDocument='{MaterialDocument}')": {
+      "get": {
+        "operationId": "read_one_material_document",
+        "summary": "Read one material document, its items with $expand, and its version (ETag); with X-CSRF-Token: Fetch, the security token too",
+        "parameters": [
+          {
+            "name": "MaterialDocumentYear",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "MaterialDocument",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/csrfFetch"
+          },
+          {
+            "$ref": "#/components/parameters/select"
+          },
+          {
+            "$ref": "#/components/parameters/format"
+          },
+          {
+            "$ref": "#/components/parameters/expandItems"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One material document",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "d": {
+                      "$ref": "#/components/schemas/MaterialDocument"
+                    }
+                  }
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-CSRF-Token": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/http/fcon/write/sap/opu/odata/sap/API_SALES_ORDER_SRV/A_SalesOrder": {
+      "get": {
+        "operationId": "fetch_token_sales_orders",
+        "summary": "Read the sales orders through the write iFlow; with X-CSRF-Token: Fetch, get the security token a post needs",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/filter"
+          },
+          {
+            "$ref": "#/components/parameters/top"
+          },
+          {
+            "$ref": "#/components/parameters/skip"
+          },
+          {
+            "$ref": "#/components/parameters/inlinecount"
+          },
+          {
+            "$ref": "#/components/parameters/select"
+          },
+          {
+            "$ref": "#/components/parameters/format"
+          },
+          {
+            "$ref": "#/components/parameters/expandItems"
+          },
+          {
+            "$ref": "#/components/parameters/csrfFetch"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The sales orders",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "d": {
+                      "type": "object",
+                      "properties": {
+                        "results": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/SalesOrder"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "headers": {
+              "X-CSRF-Token": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "operationId": "post_sales_order",
+        "summary": "Post a sales order with its items (a sale); needs the security token",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/csrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SalesOrder"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Posted; the document with its assigned number and its items",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "d": {
+                      "$ref": "#/components/schemas/SalesOrder"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "description": "No or a wrong security token (X-CSRF-Token: Required), or refused by the integration layer"
+          }
+        }
+      }
+    },
+    "/http/fcon/write/sap/opu/odata/sap/API_SALES_ORDER_SRV/A_SalesOrder('{SalesOrder}')": {
+      "get": {
+        "operationId": "fetch_token_one_sales_order",
+        "summary": "Read one sales order through the write iFlow; with X-CSRF-Token: Fetch, get the security token a post needs",
+        "parameters": [
+          {
+            "name": "SalesOrder",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/select"
+          },
+          {
+            "$ref": "#/components/parameters/format"
+          },
+          {
+            "$ref": "#/components/parameters/expandItems"
+          },
+          {
+            "$ref": "#/components/parameters/csrfFetch"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One sales order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "d": {
+                      "$ref": "#/components/schemas/SalesOrder"
+                    }
+                  }
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-CSRF-Token": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/http/fcon/write/sap/opu/odata/sap/API_MATERIAL_DOCUMENT_SRV/A_MaterialDocumentHeader": {
+      "get": {
+        "operationId": "fetch_token_material_documents",
+        "summary": "Read the material documents through the write iFlow; with X-CSRF-Token: Fetch, get the security token a post needs",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/filter"
+          },
+          {
+            "$ref": "#/components/parameters/top"
+          },
+          {
+            "$ref": "#/components/parameters/skip"
+          },
+          {
+            "$ref": "#/components/parameters/inlinecount"
+          },
+          {
+            "$ref": "#/components/parameters/select"
+          },
+          {
+            "$ref": "#/components/parameters/format"
+          },
+          {
+            "$ref": "#/components/parameters/expandItems"
+          },
+          {
+            "$ref": "#/components/parameters/csrfFetch"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The material documents",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "d": {
+                      "type": "object",
+                      "properties": {
+                        "results": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/MaterialDocument"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "headers": {
+              "X-CSRF-Token": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "operationId": "post_material_document",
+        "summary": "Post a material document with its items (a goods movement, such as stock sold); needs the security token",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/csrfToken"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MaterialDocument"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Posted; the document with its assigned number and its items",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "d": {
+                      "$ref": "#/components/schemas/MaterialDocument"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "description": "No or a wrong security token (X-CSRF-Token: Required), or refused by the integration layer"
+          }
+        }
+      }
+    },
+    "/http/fcon/write/sap/opu/odata/sap/API_MATERIAL_DOCUMENT_SRV/A_MaterialDocumentHeader(MaterialDocumentYear='{MaterialDocumentYear}',MaterialDocument='{MaterialDocument}')": {
+      "get": {
+        "operationId": "fetch_token_one_material_document",
+        "summary": "Read one material document through the write iFlow; with X-CSRF-Token: Fetch, get the security token a post needs",
+        "parameters": [
+          {
+            "name": "MaterialDocumentYear",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "MaterialDocument",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/select"
+          },
+          {
+            "$ref": "#/components/parameters/format"
+          },
+          {
+            "$ref": "#/components/parameters/expandItems"
+          },
+          {
+            "$ref": "#/components/parameters/csrfFetch"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One material document",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "d": {
+                      "$ref": "#/components/schemas/MaterialDocument"
+                    }
+                  }
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-CSRF-Token": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    }
+  },
+  "webhooks": {
+    "price.changed": {
+      "post": {
+        "operationId": "priceChanged",
+        "summary": "Sends price.changed to the hub address after each price added or changed",
+        "parameters": [
+          {
+            "name": "X-Fcon-Source",
+            "in": "header",
+            "schema": {
+              "const": "erp-1"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "event": {
+                    "const": "price.changed"
+                  },
+                  "condition_record": {
+                    "type": "string"
+                  },
+                  "material": {
+                    "type": "string"
+                  },
+                  "amount": {
+                    "type": "string"
+                  },
+                  "currency": {
+                    "type": "string"
+                  },
+                  "valid_from": {
+                    "type": "string",
+                    "format": "date"
+                  },
+                  "valid_to": {
+                    "type": "string",
+                    "format": "date"
+                  },
+                  "changed_at": {
+                    "type": "string",
+                    "format": "date-time"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "2XX": {
+            "description": "Taken by the hub"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer"
+      },
+      "clientCredentials": {
+        "type": "http",
+        "scheme": "basic",
+        "description": "Any client id and secret"
+      }
+    },
+    "parameters": {
+      "filter": {
+        "name": "$filter",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        },
+        "example": "LastChangeDateTime gt datetimeoffset'2027-01-31T08:00:00Z'"
+      },
+      "top": {
+        "name": "$top",
+        "in": "query",
+        "schema": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "skip": {
+        "name": "$skip",
+        "in": "query",
+        "schema": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "inlinecount": {
+        "name": "$inlinecount",
+        "in": "query",
+        "schema": {
+          "enum": [
+            "allpages",
+            "none"
+          ]
+        }
+      },
+      "select": {
+        "name": "$select",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "format": {
+        "name": "$format",
+        "in": "query",
+        "schema": {
+          "const": "json"
+        }
+      },
+      "csrfFetch": {
+        "name": "X-CSRF-Token",
+        "in": "header",
+        "schema": {
+          "type": "string"
+        },
+        "example": "Fetch"
+      },
+      "csrfToken": {
+        "name": "X-CSRF-Token",
+        "in": "header",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      "ifMatch": {
+        "name": "If-Match",
+        "in": "header",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      "expandItems": {
+        "name": "$expand",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        },
+        "example": "to_Item",
+        "description": "The document's items: to_Item for a sales order, to_MaterialDocumentItem for a material document"
+      }
+    },
+    "responses": {
+      "Error": {
+        "description": "The ERP's OData error",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Refused": {
+        "description": "Refused by the integration layer's allow-list",
+        "content": {
+          "text/plain": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "Product": {
+        "type": "object",
+        "properties": {
+          "Product": {
+            "type": "string",
+            "description": "The product's number, FG-1001 and on"
+          },
+          "ProductType": {
+            "type": "string"
+          },
+          "BaseUnit": {
+            "type": "string"
+          },
+          "ProductGroup": {
+            "type": "string"
+          },
+          "ProductDescription": {
+            "type": "string"
+          },
+          "LastChangeDateTime": {
+            "type": "string"
+          }
+        }
+      },
+      "Price": {
+        "type": "object",
+        "properties": {
+          "ConditionRecord": {
+            "type": "string",
+            "description": "Ten digits"
+          },
+          "Material": {
+            "type": "string",
+            "description": "The product priced"
+          },
+          "ConditionType": {
+            "type": "string"
+          },
+          "ConditionRateValue": {
+            "type": "string",
+            "description": "The amount, as a decimal"
+          },
+          "ConditionCurrency": {
+            "type": "string"
+          },
+          "ConditionValidityStartDate": {
+            "type": "string",
+            "description": "/Date(<ms>)/"
+          },
+          "ConditionValidityEndDate": {
+            "type": "string",
+            "description": "/Date(<ms>)/"
+          },
+          "LastChangeDateTime": {
+            "type": "string"
+          }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "object",
+                "properties": {
+                  "lang": {
+                    "type": "string"
+                  },
+                  "value": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "SalesOrderItem": {
+        "type": "object",
+        "required": [
+          "Material",
+          "RequestedQuantity",
+          "RequestedQuantityUnit"
+        ],
+        "properties": {
+          "SalesOrderItem": {
+            "type": "string",
+            "readOnly": true,
+            "example": "10"
+          },
+          "Material": {
+            "type": "string",
+            "maxLength": 40
+          },
+          "RequestedQuantity": {
+            "type": "string",
+            "pattern": "^[0-9]+(\\.[0-9]{1,3})?$",
+            "example": "2.000"
+          },
+          "RequestedQuantityUnit": {
+            "type": "string",
+            "maxLength": 3
+          }
+        }
+      },
+      "SalesOrder": {
+        "type": "object",
+        "required": [
+          "SalesOrderType",
+          "SalesOrganization",
+          "DistributionChannel",
+          "OrganizationDivision",
+          "SoldToParty",
+          "PurchaseOrderByCustomer",
+          "to_Item"
+        ],
+        "properties": {
+          "SalesOrder": {
+            "type": "string",
+            "readOnly": true,
+            "example": "1000000001"
+          },
+          "SalesOrderType": {
+            "type": "string",
+            "maxLength": 4,
+            "example": "OR"
+          },
+          "SalesOrganization": {
+            "type": "string",
+            "maxLength": 4
+          },
+          "DistributionChannel": {
+            "type": "string",
+            "maxLength": 2
+          },
+          "OrganizationDivision": {
+            "type": "string",
+            "maxLength": 2
+          },
+          "SoldToParty": {
+            "type": "string",
+            "maxLength": 10
+          },
+          "PurchaseOrderByCustomer": {
+            "type": "string",
+            "maxLength": 35
+          },
+          "SalesOrderDate": {
+            "type": "string",
+            "description": "/Date(ms)/ or a day; today when left out"
+          },
+          "to_Item": {
+            "oneOf": [
+              {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 1000,
+                "items": {
+                  "$ref": "#/components/schemas/SalesOrderItem"
+                }
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "results": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/SalesOrderItem"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "MaterialDocumentItem": {
+        "type": "object",
+        "required": [
+          "Material",
+          "Plant",
+          "StorageLocation",
+          "GoodsMovementType",
+          "QuantityInEntryUnit",
+          "EntryUnit"
+        ],
+        "properties": {
+          "MaterialDocumentItem": {
+            "type": "string",
+            "readOnly": true,
+            "example": "1"
+          },
+          "Material": {
+            "type": "string",
+            "maxLength": 40
+          },
+          "Plant": {
+            "type": "string",
+            "maxLength": 4
+          },
+          "StorageLocation": {
+            "type": "string",
+            "maxLength": 4
+          },
+          "GoodsMovementType": {
+            "type": "string",
+            "maxLength": 3,
+            "example": "251"
+          },
+          "QuantityInEntryUnit": {
+            "type": "string",
+            "pattern": "^[0-9]+(\\.[0-9]{1,3})?$",
+            "example": "2.000"
+          },
+          "EntryUnit": {
+            "type": "string",
+            "maxLength": 3
+          }
+        }
+      },
+      "MaterialDocument": {
+        "type": "object",
+        "required": [
+          "GoodsMovementCode",
+          "to_MaterialDocumentItem"
+        ],
+        "properties": {
+          "MaterialDocument": {
+            "type": "string",
+            "readOnly": true,
+            "example": "4900000001"
+          },
+          "MaterialDocumentYear": {
+            "type": "string",
+            "readOnly": true
+          },
+          "GoodsMovementCode": {
+            "type": "string",
+            "enum": [
+              "01",
+              "02",
+              "03",
+              "04",
+              "05",
+              "06",
+              "07"
+            ],
+            "example": "03"
+          },
+          "PostingDate": {
+            "type": "string",
+            "description": "/Date(ms)/ or a day; today when left out"
+          },
+          "to_MaterialDocumentItem": {
+            "oneOf": [
+              {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 1000,
+                "items": {
+                  "$ref": "#/components/schemas/MaterialDocumentItem"
+                }
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "results": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/MaterialDocumentItem"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

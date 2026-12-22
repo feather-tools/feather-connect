@@ -6,7 +6,10 @@ copy of its output for the frames and points file descriptor 1 at standard error
 the package prints cannot corrupt them (host-boundary decision 2).
 
 For a `read` task it imports the package, refuses a contract it does not support, resolves the
-source's settings with the secrets handed over, and reads: a slice of a dataset read from a table
+source's settings with the secrets handed over, and reads, or, for a pushed dataset's scheduled
+comparison (`list_all`), lists every record and keeps the slice's own, passing on no closed-through
+time, as each bucket lists for itself (an event seal's read, of events given
+or keys fetched, is `event_reads.py`'s): a slice of a dataset read from a table
 through its row's source, the table's field set on each record to the row's name (#94). Each block's records go through the
 dataset transforms and the shape check (an invalid record is marked with its reason, not dropped,
 #49 round 5), are masked of the task's secrets and sent beside their source keys (round 6); then
@@ -15,22 +18,31 @@ an `end` frame saying how (decision 7), or a `crash` frame when it runs out of m
 
 A `test` task runs a dataset's source's or a route's destination's `test` with the connection's
 values, and ends `ok`, `failed` with the reason masked, or `no_test` for a connector without one
-(connection-secrets decision 6).
+(connection-secrets decision 6). A `check` task runs a connector package's self-check
+(`self_check.py`) with both sides' values, and ends `ok` or `failed` with its lines.
+
+A connector bound from a connector package's stream or operation is refused before its first
+call when its task was given no value of its side: "read not configured" or "write not
+configured" (`fcon_sdk.kit.sides`; connector-packages, design decision 4).
 """
 
 import os
 import sys
-import traceback
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import IO, cast
 
-from fcon_sdk.boundary.blocks import CrossingRecord, encode_block
+from fcon_sdk.boundary.blocks import CrossingRecord, closing, encode_block
 from fcon_sdk.boundary.context import HostContext, Wire, cut, masked, masked_record
+from fcon_sdk.boundary.crossing import crossing
 from fcon_sdk.boundary.delivering import decode_changes, encode_outcomes
+from fcon_sdk.boundary.endings import ended
+from fcon_sdk.boundary.event_reads import EventRecord, events_of, read_events, read_fetched
 from fcon_sdk.boundary.frames import BLOCK_CAP, Frame, ProtocolError, read_frame
 from fcon_sdk.boundary.secrets import Redactor
+from fcon_sdk.boundary.self_check import CheckTask, run_check
+from fcon_sdk.boundary.web import SignIn
 from fcon_sdk.changes import (
     Block,
     BlockKind,
@@ -40,18 +52,16 @@ from fcon_sdk.changes import (
     Outcome,
     Outcomes,
     Record,
-    Retry,
-    SourceChange,
 )
 from fcon_sdk.connectors import Destination, Source, implements
 from fcon_sdk.contract import check_contract
+from fcon_sdk.core.keys import record_key
+from fcon_sdk.core.partitions import slice_values, values_key
 from fcon_sdk.core.route_pieces import RouteShaping, shaped_block, skipped_keys
 from fcon_sdk.core.sending import outcomes_of
-from fcon_sdk.core.shape import invalid_reasons
 from fcon_sdk.declarations import Dataset, Route
-from fcon_sdk.engine.delivering import PROGRAMMING_ERRORS
-from fcon_sdk.engine.reading import transformed
 from fcon_sdk.errors import FlowCodeError
+from fcon_sdk.kit.sides import check_side
 from fcon_sdk.reading import import_declarations
 from fcon_sdk.settings import Settings
 from fcon_sdk.values import JsonValue, Partition, Position
@@ -72,10 +82,15 @@ class ReadTask:
     settings: Mapping[str, Mapping[str, object]]  # by layer: "project", "environment"
     secrets: Mapping[str, str]
     block_cap: int
+    events: tuple[EventRecord, ...] | None = None  # an event seal's full events, in the source's order
+    fetch: tuple[str, ...] | None = None  # an event seal's keys to fetch
+    fetch_batch_size: int = 1
+    list_all: bool = False  # a pushed dataset's scheduled comparison: every record listed, the slice's kept
+    sign_in: JsonValue = None  # a connection that signs in: its scheme and base origin (`web.SignIn`)
 
     @classmethod
-    def from_header(cls, header: Mapping[str, JsonValue]) -> ReadTask:
-        """The task a `read` frame's header describes."""
+    def from_header(cls, header: Mapping[str, JsonValue], body: bytes = b"") -> ReadTask:
+        """The task a `read` frame's header describes; an event seal's events' records are in its `body`."""
         spelled = cast(dict[str, JsonValue] | None, header.get("partition"))
         return cls(
             package=cast(str, header["package"]),
@@ -87,6 +102,11 @@ class ReadTask:
             settings=cast(dict[str, dict[str, object]], header.get("settings") or {}),
             secrets=cast(dict[str, str], header.get("secrets") or {}),
             block_cap=cast(int, header.get("block_cap") or BLOCK_CAP),
+            events=events_of(header.get("events"), body),
+            fetch=None if header.get("fetch") is None else tuple(cast(list[str], header["fetch"])),
+            fetch_batch_size=cast(int, header.get("fetch_batch_size") or 1),
+            list_all=header.get("list_all") is True,
+            sign_in=header.get("sign_in"),
         )
 
 
@@ -121,6 +141,7 @@ class DeliverTask:
     kind: BlockKind
     block_key: str
     reverse: bool
+    sign_in: JsonValue = None  # a connection that signs in: its scheme and base origin (`web.SignIn`)
 
     @classmethod
     def from_header(cls, header: Mapping[str, JsonValue]) -> DeliverTask:
@@ -139,6 +160,7 @@ class DeliverTask:
             kind=cast(BlockKind, header["kind"]),
             block_key=cast(str, header["block_key"]),
             reverse=header.get("reverse") is True,
+            sign_in=header.get("sign_in"),
         )
 
 
@@ -170,29 +192,6 @@ class TestTask:
         )
 
 
-def _crossing(dataset: Dataset, record: Record, ctx: HostContext) -> CrossingRecord | None:
-    """A record read, after the dataset transforms and the shape check: None when a transform skips it.
-
-    A record without its key, one a transform could not take, and one that fails the shape cross
-    with the reason, for the supervisor to set aside.
-    """
-    if record.get(dataset.key_field) is None:
-        return CrossingRecord("", record, f"the record has no {dataset.key_field}, the dataset's key")
-    change = SourceChange(str(record[dataset.key_field]), record)
-    for transform in dataset.transforms:
-        outcome = transformed(change, transform, ctx)
-        if outcome is None:
-            return None
-        if isinstance(outcome, str):
-            return CrossingRecord(change.key, record, outcome)
-        change = outcome
-    shape = dataset.declared_shape
-    reasons = [] if shape is None else invalid_reasons(shape, change.record)
-    if reasons and dataset.on_invalid == "fail_version":
-        raise Fail(f"the shape check failed the read: record {change.key}: {'; '.join(reasons)}")
-    return CrossingRecord(change.key, change.record, "; ".join(reasons) or None)
-
-
 def _owned(dataset: Dataset, partition: Partition | None, records: Sequence[Record]) -> Sequence[Record]:
     """The records, each set to the slice's row when the dataset is read from a table: what a row reads is its own."""
     table = dataset.table
@@ -202,11 +201,37 @@ def _owned(dataset: Dataset, partition: Partition | None, records: Sequence[Reco
     return [{**record, table.field: row} for record in records]
 
 
-def _block_body(task: ReadTask, dataset: Dataset, block: Block, ctx: HostContext, redactor: Redactor) -> bytes:
-    """The block's records as they cross: their row's, transformed, checked, masked of the task's secrets."""
-    records = _owned(dataset, task.partition, block.records)
-    crossing = [each for record in records if (each := _crossing(dataset, record, ctx)) is not None]
-    return encode_block([masked_record(redactor, each) for each in crossing])
+def _of_slice(dataset: Dataset, partition: Partition | None, records: Sequence[Record]) -> Sequence[Record]:
+    """The records `list_all` gave that are the slice's own, by their key's slice; one without a key crosses, set aside."""
+    if partition is None:
+        return records
+    wanted = values_key(partition.values)
+    return [
+        record
+        for record in records
+        if record.get(dataset.key_field) is None
+        or values_key(slice_values(dataset.scheme, record, record_key(record, dataset.key_field))) == wanted
+    ]
+
+
+def _block_body(
+    task: ReadTask, dataset: Dataset, block: Block, ctx: HostContext, redactor: Redactor
+) -> tuple[bytes, list[str]]:
+    """The block's records as they cross: the slice's when listed, their row's, transformed, checked, masked.
+
+    And the keys of those a transform skipped, masked: read all the same, so a complete read keeps them.
+    """
+    listed = _of_slice(dataset, task.partition, block.records) if task.list_all else block.records
+    records = _owned(dataset, task.partition, listed)
+    crossed: list[CrossingRecord] = []
+    skipped: list[str] = []
+    for record in records:
+        each = crossing(dataset, record, ctx)
+        if each is None:
+            skipped.append(redactor.text(str(record[dataset.key_field])))
+        else:
+            crossed.append(each)
+    return encode_block([masked_record(redactor, each) for each in crossed]), skipped
 
 
 def _read(task: ReadTask, dataset: Dataset, ctx: HostContext, wire: Wire) -> dict[str, object] | None:
@@ -215,10 +240,11 @@ def _read(task: ReadTask, dataset: Dataset, ctx: HostContext, wire: Wire) -> dic
     Gives the `end` frame's fields, or None when the supervisor said `stop`. Raises what the
     source or the transforms raise, and `ProtocolError` for an answer that is neither.
     """
-    blocks: Iterator[Block] = dataset.source_of(task.partition).read(ctx, task.position, task.partition)
+    source = dataset.source_of(task.partition)
+    blocks: Iterator[Block] = source.list_all(ctx) if task.list_all else source.read(ctx, task.position, task.partition)
     try:
         for block in blocks:
-            body = _block_body(task, dataset, block, ctx, wire.redactor)
+            body, skipped = _block_body(task, dataset, block, ctx, wire.redactor)
             if len(body) > task.block_cap:
                 raise Fail(f"a block of {len(body)} bytes is over the cap of {task.block_cap}: yield smaller blocks")
             calls = ctx.http.take_calls()
@@ -230,6 +256,9 @@ def _read(task: ReadTask, dataset: Dataset, ctx: HostContext, wire: Wire) -> dic
                 last=block.last,
                 read=len(block.records),
                 calls=calls,
+                # a listing read is one bucket's: its source's word would close the whole dataset (webhooks review 2)
+                **closing(None if task.list_all else block.closed_through),
+                **({"skipped": skipped} if skipped else {}),
             )
             answer = wire.receive()
             if answer.type == "stop":
@@ -249,6 +278,15 @@ def _read(task: ReadTask, dataset: Dataset, ctx: HostContext, wire: Wire) -> dic
             close()
 
 
+def _read_of(task: ReadTask, dataset: Dataset, ctx: HostContext, wire: Wire) -> dict[str, object] | None:
+    """Runs the read the task asks for: of the events given, of the keys to fetch, or from its position."""
+    if task.events is not None:
+        return read_events(dataset, task.events, ctx, wire)
+    if task.fetch is not None:
+        return read_fetched(dataset, task.fetch, task.fetch_batch_size, ctx, wire)
+    return _read(task, dataset, ctx, wire)
+
+
 def _dataset(task: ReadTask) -> Dataset:
     """The task's dataset, from the package's declarations; raises `FlowCodeError` when it is not declared."""
     check_contract(task.package, task.contract)
@@ -263,14 +301,23 @@ def _dataset(task: ReadTask) -> Dataset:
     return found
 
 
-def _settings(task: ReadTask | DeliverTask | TestTask, settings_class: type[Settings] | None) -> Settings | None:
-    """A connector's settings in force for this task: the claim's values and the handed-over secrets."""
+def _settings(task: ReadTask | DeliverTask | TestTask, connector: Source | Destination) -> Settings | None:
+    """A connector's settings in force for this task: the claim's values and the handed-over secrets.
+
+    The fields a package's sign-in names but its base address are the worker's alone: they are
+    not needed (oauth2-tokens, design decision 6). Raises `FlowCodeError` for a package's
+    connector whose side the task was given no value of, and for values its settings refuse.
+    """
+    check_side(connector, task.settings, task.secrets)
+    settings_class = connector.settings
     if settings_class is None:
         return None
+    sign_in = None if connector.binding is None else connector.binding.package.sign_in
     return settings_class.resolve(
         project=task.settings.get("project", {}),
         environment=cast(Mapping[str, str], task.settings.get("environment", {})),
         secrets=task.secrets,
+        worker_only=frozenset() if sign_in is None else sign_in.worker_only(),
     ).values
 
 
@@ -281,31 +328,14 @@ def _run_read(task: ReadTask, wire: Wire) -> dict[str, object] | None:
     """
     try:
         dataset = _dataset(task)
-        with HostContext(_settings(task, dataset.source_of(task.partition).settings), dataset.name, wire) as ctx:
-            ending = _read(task, dataset, ctx, wire)
+        settings = _settings(task, dataset.source_of(task.partition))
+        with HostContext(settings, dataset.name, wire, SignIn.of_task(task.sign_in, task.secrets)) as ctx:
+            ending = _read_of(task, dataset, ctx, wire)
             return None if ending is None else ending | {"calls": ctx.http.take_calls()}
     except ProtocolError, MemoryError:  # a broken wire, or no memory left, ends the host (never an `end` frame)
         raise
-    except Exception as err:  # noqa: BLE001  # every error of the package's classed, as `_ended` says
-        return _ended(err, "the source asked to try again")
-
-
-def _ended(err: Exception, asked: str) -> dict[str, object]:
-    """How a task its package's error stopped ended, as the `end` frame's fields.
-
-    `Retry` is passing with its wait (`asked` its reason when it gives none); `Fail`, a package
-    that cannot be used and a programming error are lasting; any other error is passing (#49
-    round 2 fix 1). A traceback is the reason of the last two.
-    """
-    if isinstance(err, Retry):
-        wait = None if err.after is None else err.after.total_seconds()
-        return {"outcome": "passing", "reason": err.reason or asked, "retry_after_s": wait}
-    if isinstance(err, Fail):
-        return {"outcome": "lasting", "reason": err.reason}
-    if isinstance(err, FlowCodeError):
-        return {"outcome": "lasting", "reason": f"{err.code}: {err}"}
-    traceback_text = "".join(traceback.format_exception(err)).strip()
-    return {"outcome": "lasting" if isinstance(err, PROGRAMMING_ERRORS) else "passing", "reason": traceback_text}
+    except Exception as err:  # noqa: BLE001  # every error of the package's classed, as `ended` says
+        return ended(err, "the source asked to try again")
 
 
 def _route(task: DeliverTask) -> tuple[Route, RouteShaping]:
@@ -365,7 +395,7 @@ def _run_test(task: TestTask, wire: Wire) -> dict[str, object]:
         connector = _tested_connector(task)
         if not implements(connector, "test"):
             return {"outcome": "no_test"}
-        with HostContext(_settings(task, connector.settings), task.name, wire) as ctx:
+        with HostContext(_settings(task, connector), task.name, wire) as ctx:
             connector.test(ctx)
     except ProtocolError, MemoryError:  # a broken wire, or no memory left, ends the host (never an `end` frame)
         raise
@@ -417,13 +447,14 @@ def _run_deliver(task: DeliverTask, body: bytes, wire: Wire) -> tuple[str, bytes
     block = ChangeBlock(task.delivery_id, task.block_no, task.partition, task.kind, task.block_key, changes)
     try:
         route, shaping = _route(task)
-        with HostContext(_settings(task, route.connector.settings), route.local_name, wire) as ctx:
+        sign_in = SignIn.of_task(task.sign_in, task.secrets)
+        with HostContext(_settings(task, route.connector), route.local_name, wire, sign_in) as ctx:
             sent = block if task.reverse else shaped_block(block, shaping, ctx)
             outcomes = outcomes_of(route.connector, ctx, sent, reversing=task.reverse)
     except ProtocolError, MemoryError:  # a broken wire, or no memory left, ends the host (never an `end` frame)
         raise
-    except Exception as err:  # noqa: BLE001  # every error of the package's classed, as `_ended` says
-        return "end", b"", _ended(err, "the destination asked to try again")
+    except Exception as err:  # noqa: BLE001  # every error of the package's classed, as `ended` says
+        return "end", b"", ended(err, "the destination asked to try again")
     pieces = _masked_pieces(wire.redactor, sent.changes)
     skipped = skipped_keys(block, sent)  # keys the supervisor sent: echoed as they came, to be matched
     return "outcomes", encode_outcomes(pieces, _masked_outcomes(wire.redactor, outcomes), skipped), {}
@@ -435,7 +466,7 @@ def _run(frame: Frame, wire: Wire) -> tuple[str, bytes, dict[str, object]] | Non
     Raises `ProtocolError` for a frame that is not a task.
     """
     if frame.type == "read":
-        task = ReadTask.from_header(frame.header)
+        task = ReadTask.from_header(frame.header, frame.body)
         wire.body_cap, wire.redactor = task.block_cap, Redactor(task.secrets.values())
         ending = _run_read(task, wire)
         return None if ending is None else ("end", b"", ending)
@@ -447,11 +478,15 @@ def _run(frame: Frame, wire: Wire) -> tuple[str, bytes, dict[str, object]] | Non
         task = TestTask.from_header(frame.header)
         wire.redactor = Redactor(task.secrets.values())
         return "end", b"", _run_test(task, wire)
+    if frame.type == "check":
+        check = CheckTask.from_header(frame.header)
+        wire.redactor = Redactor(check.secrets())
+        return "end", b"", run_check(check, wire)
     raise ProtocolError(f"the host was asked for {frame.type}, not a task")
 
 
 def serve(incoming: IO[bytes], outgoing: IO[bytes]) -> None:
-    """Serves `read`, `deliver` and `test` tasks one after another until the supervisor closes the wire.
+    """Serves `read`, `deliver`, `test` and `check` tasks one after another until the supervisor closes the wire.
 
     Raises `ProtocolError` for a frame that is not a task or an answer it expects, and
     `SystemExit` after reporting that it ran out of memory.

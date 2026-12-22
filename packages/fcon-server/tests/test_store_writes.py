@@ -452,3 +452,127 @@ def test_a_refusal_changes_no_row(fixed_store: Store, tenant: Context):
 
     [audit] = audits(fixed_store, tenant)
     assert (audit.before, audit.after) == (None, None)
+
+
+# -- removing a row ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Removal:
+    action: str
+    row_key: str
+    before: dict[str, Any]
+    after: dict[str, Any] | None
+
+
+REMOVALS = """
+    SELECT action, row_key, before, after FROM fcon.audit
+    WHERE tenant_id = %(tenant_id)s AND table_name = 'fcon_test.thing' AND action = 'delete'
+"""
+
+
+def test_a_delete_removes_the_row(fixed_store: Store, tenant: Context):
+    thing_id = insert_thing(fixed_store, tenant)
+
+    with fixed_store.transaction(tenant) as tx:
+        tx.delete(THING, {"id": thing_id})
+
+    assert read_thing(fixed_store, tenant, thing_id) is None
+
+
+def test_a_delete_writes_an_audit_record_of_the_row_removed(fixed_store: Store, tenant: Context):
+    thing_id = insert_thing(fixed_store, tenant)
+
+    with fixed_store.transaction(tenant) as tx:
+        tx.delete(THING, {"id": thing_id})
+
+    audit = audits(fixed_store, tenant)[-1]
+    assert audit.before is not None
+    assert (audit.action, audit.row_key, audit.before["name"], audit.after) == ("delete", str(thing_id), "first", None)
+
+
+def test_a_deleted_secret_is_audited_as_changed(fixed_store: Store, tenant: Context):
+    thing_id = insert_thing(fixed_store, tenant, password="hunter2")
+
+    with fixed_store.transaction(tenant) as tx:
+        tx.delete(THING, {"id": thing_id})
+
+    audit = audits(fixed_store, tenant)[-1]
+    assert audit.before is not None and audit.before["password"] == "(secret changed)"
+
+
+def test_a_delete_is_audited_with_the_reason_given(fixed_store: Store, tenant: Context):
+    thing_id = insert_thing(fixed_store, replace(tenant, reason="the operator's own"))
+
+    with fixed_store.transaction(replace(tenant, reason="the operator's own")) as tx:
+        tx.delete(THING, {"id": thing_id}, reason="the address changed")
+
+    assert audits(fixed_store, tenant)[-1].reason == "the address changed"
+
+
+def test_a_delete_of_a_missing_row_writes_nothing(fixed_store: Store, tenant: Context):
+    with fixed_store.transaction(tenant) as tx:
+        removed = tx.delete(THING, {"id": FIXED_ID})
+
+    assert (removed, audits(fixed_store, tenant)) == (False, [])
+
+
+def test_a_delete_at_a_version_writes_an_audit_record_with_the_row_before_and_its_secret_hidden(
+    fixed_store: Store, tenant: Context
+):
+    thing_id = insert_thing(fixed_store, tenant, password="hunter2")
+
+    with fixed_store.transaction(tenant) as tx:
+        tx.delete(THING, {"id": thing_id}, row_version=1)
+        [removal] = tx.fetch_all(Removal, REMOVALS)
+
+    assert (removal.row_key, removal.before["name"], removal.before["password"], removal.after) == (
+        str(thing_id),
+        "first",
+        "(secret changed)",
+        None,
+    )
+
+
+def test_a_delete_at_an_old_version_is_changed_by_someone_else(fixed_store: Store, tenant: Context):
+    thing_id = insert_thing(fixed_store, tenant)
+    with fixed_store.transaction(tenant) as tx:
+        tx.update(THING, {"id": thing_id}, {"name": "second"}, row_version=1)
+
+    with pytest.raises(ChangedBySomeoneElseError), fixed_store.transaction(tenant) as tx:
+        tx.delete(THING, {"id": thing_id}, row_version=1)
+
+
+def test_a_delete_at_a_version_of_a_missing_row_is_not_found(fixed_store: Store, tenant: Context):
+    with pytest.raises(NotFoundError), fixed_store.transaction(tenant) as tx:
+        tx.delete(THING, {"id": FIXED_ID}, row_version=1)
+
+
+def test_a_row_only_added_is_never_deleted_at_a_version(fixed_store: Store, tenant: Context):
+    with pytest.raises(ValueError, match="only added"), fixed_store.transaction(tenant) as tx:
+        tx.delete(NOTE, {"id": FIXED_ID}, row_version=1)
+
+
+def test_another_tenant_cannot_delete_a_tenants_row(
+    fixed_store: Store, tenant: Context, new_tenant: Callable[[], Context]
+):
+    thing_id = insert_thing(fixed_store, tenant)
+
+    with fixed_store.transaction(new_tenant()) as tx:
+        tx.delete(THING, {"id": thing_id})
+
+    assert read_thing(fixed_store, tenant, thing_id) is not None
+
+
+def test_a_delete_never_takes_the_tenant_from_the_callers_key(fixed_store: Store, tenant: Context):
+    with pytest.raises(UnscopedQueryError), fixed_store.transaction(tenant) as tx:
+        tx.delete(THING, {"tenant_id": tenant.tenant_id, "id": FIXED_ID})
+
+
+def test_another_tenant_cannot_delete_a_tenants_row_at_a_version(
+    fixed_store: Store, tenant: Context, new_tenant: Callable[[], Context]
+):
+    thing_id = insert_thing(fixed_store, tenant)
+
+    with pytest.raises(NotFoundError), fixed_store.transaction(new_tenant()) as tx:
+        tx.delete(THING, {"id": thing_id}, row_version=1)

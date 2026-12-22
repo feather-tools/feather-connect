@@ -11,20 +11,27 @@
   constraint and gets the same refusal. Without one, the row is held (`FOR UPDATE`).
 - A refusal is rolled back, audited in a transaction of its own, then raised.
 - Each change, refusal and test writes one line on the logger `fcon.connections`, never a value
-  of a secret.
+  of a secret. A test of a connector package's connection keeps its self-check's lines.
+- A change to a side's OAuth2 sign-in setting or secret starts the side's shared token afresh in
+  the same transaction, the side's token row locked first; a new address clears the side's
+  secrets, a refresh token another side holds is refused, and a sign-in secret keeps the
+  addresses it was saved under (`sign_in_edits`; oauth2-tokens decision 9).
 """
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import LiteralString
 from uuid import UUID
 
+from psycopg.types.json import Jsonb
+
 from fcon_sdk.boundary.secrets import SHORTEST
+from fcon_sdk.boundary.self_check import CheckLine
 from fcon_sdk.errors import FlowCodeError
 from fcon_sdk.settings import environment_value
 from fcon_server.api.environment import LONGEST_REASON
-from fcon_server.connections.named import NamedConnection, as_text, named_connections
+from fcon_server.connections.named import NamedConnection, as_text, settable_connections
 from fcon_server.connections.refusals import (
     BadValueError,
     ChangedSinceReadError,
@@ -33,11 +40,14 @@ from fcon_server.connections.refusals import (
     NeedsAReasonError,
     NoEncryptionKeyError,
     NoSuchConnectionError,
+    RefreshTokenInUseError,
     SecretTooShortError,
     UnknownSecretError,
     UnknownSettingError,
 )
 from fcon_server.connections.sealing import EncryptionKey, Place
+from fcon_server.connections.self_check import as_json
+from fcon_server.connections.sign_in_edits import HeldSide, edited_part, hold, secret_edited, setting_edited
 from fcon_server.store.context import Context
 from fcon_server.store.errors import AlreadyExistsError
 from fcon_server.store.tables import CONNECTION_SECRET, CONNECTION_SETTING, CONNECTION_TEST, Table
@@ -108,7 +118,7 @@ _SET_SECRET = _Kind(CONNECTION_SECRET, "secret", _SEALED_HELD, "set the secret")
 
 # The refusals of a secret that come after its name was found among the connection's secrets:
 # only they may repeat the name given.
-_AFTER_THE_NAME = (ChangedSinceReadError, SecretTooShortError, NoEncryptionKeyError)
+_AFTER_THE_NAME = (ChangedSinceReadError, SecretTooShortError, NoEncryptionKeyError, RefreshTokenInUseError)
 
 
 def _shown(kind: _Kind, target: Target, refused: Exception | None) -> Target:
@@ -188,8 +198,8 @@ def _changing(
 
 
 def _named(tx: Transaction, connection: str) -> NamedConnection:
-    """The connection the code names `connection`; raises `NoSuchConnectionError` when it names none."""
-    found = named_connections(tx).get(connection)
+    """The connection the code or an installed version names `connection`; raises `NoSuchConnectionError` when none does."""
+    found = settable_connections(tx).get(connection)
     if found is None:
         raise NoSuchConnectionError(connection)
     return found
@@ -217,8 +227,17 @@ def _write(tx: Transaction, kind: _Kind, target: Target, values: dict[str, objec
     return Changed(target.connection, target.name, tx.update(kind.table, {"id": row.id}, values, row.row_version))
 
 
+def _held_sign_in(tx: Transaction, connection: NamedConnection | None, name: str) -> HeldSide | None:
+    """The side whose sign-in the setting or secret `name` is part of, its token row locked; None when it is none's."""
+    edited = edited_part(connection, name)
+    return None if edited is None else hold(tx, edited)
+
+
 def _set(tx: Transaction, target: Target, value: str) -> Changed:
-    """Sets the setting in `tx`, in the environment's spelling; raises a refusal when it cannot be taken."""
+    """Sets the setting in `tx`, in the environment's spelling; raises a refusal when it cannot be taken.
+
+    A sign-in setting starts its side afresh (`sign_in_edits.setting_edited`).
+    """
     connection = _named(tx, target.connection)
     if target.name in connection.secrets or target.name in connection.secrets.values():
         raise IsASecretError(target.connection, target.name)
@@ -229,7 +248,11 @@ def _set(tx: Transaction, target: Target, value: str) -> Changed:
         typed = environment_value(target.name, schema, value)
     except FlowCodeError as wrong:
         raise BadValueError(target.connection, f"{wrong.message}. {wrong.fix}") from wrong
-    return _write(tx, _SET, target, {"value": as_text(typed)})
+    held = _held_sign_in(tx, connection, target.name)
+    changed = _write(tx, _SET, target, {"value": as_text(typed)})
+    if held is not None:
+        setting_edited(tx, held)
+    return changed
 
 
 def set_setting(store: Store, caller: Caller, target: Target, value: str) -> Changed:
@@ -242,14 +265,17 @@ def set_setting(store: Store, caller: Caller, target: Target, value: str) -> Cha
 
 
 def _clear(tx: Transaction, target: Target) -> Changed:
-    """Clears the setting in `tx`; with no operator's value, checks the name and writes nothing."""
+    """Clears the setting in `tx`; with no operator's value, checks the name and writes nothing.
+
+    A sign-in setting cleared starts its side afresh (`sign_in_edits.setting_edited`).
+    """
+    held = _held_sign_in(tx, settable_connections(tx).get(target.connection), target.name)
     row = _held_row(tx, _CLEARED, target)
     if row is not None and row.value is not None:
-        return Changed(
-            target.connection,
-            target.name,
-            tx.update(CONNECTION_SETTING, {"id": row.id}, {"value": None}, row.row_version),
-        )
+        version = tx.update(CONNECTION_SETTING, {"id": row.id}, {"value": None}, row.row_version)
+        if held is not None:
+            setting_edited(tx, held)
+        return Changed(target.connection, target.name, version)
     connection = _named(tx, target.connection)
     if target.name not in connection.settings:
         raise UnknownSettingError(target.connection, target.name, connection.settings)
@@ -265,7 +291,11 @@ def clear_setting(store: Store, caller: Caller, target: Target) -> Changed:
 
 
 def _set_secret(tx: Transaction, context: Context, target: Target, value: str, key: EncryptionKey | None) -> Changed:
-    """Seals and stores the secret in `tx`; raises a refusal when it cannot be taken."""
+    """Seals and stores the secret in `tx`; raises a refusal when it cannot be taken.
+
+    A sign-in secret starts its side afresh (`sign_in_edits.secret_edited`) and keeps the
+    fingerprint of the addresses in force; any other keeps none.
+    """
     connection = _named(tx, target.connection)
     if target.name not in connection.secrets:
         raise UnknownSecretError(target.connection, connection.secrets)
@@ -273,8 +303,12 @@ def _set_secret(tx: Transaction, context: Context, target: Target, value: str, k
         raise SecretTooShortError(SHORTEST)
     if key is None:
         raise NoEncryptionKeyError
+    held = _held_sign_in(tx, connection, target.name)
+    if held is not None:
+        secret_edited(tx, held, value, key)
     sealed = key.seal(value, Place(context.tenant_id, target.connection, target.name))
-    return _write(tx, _SET_SECRET, target, {"sealed": sealed, "key_id": key.key_id})
+    addresses = None if held is None else held.addresses
+    return _write(tx, _SET_SECRET, target, {"sealed": sealed, "key_id": key.key_id, "addresses_fingerprint": addresses})
 
 
 def set_secret(store: Store, caller: Caller, target: Target, value: str, *, key: EncryptionKey | None) -> Changed:
@@ -287,14 +321,19 @@ def set_secret(store: Store, caller: Caller, target: Target, value: str, *, key:
     return _changing(store, caller, target, _SET_SECRET, lambda tx: _set_secret(tx, caller.context, target, value, key))
 
 
-def record_test(store: Store, caller: Caller, connection: str, failed: str | None) -> None:
+def record_test(
+    store: Store, caller: Caller, connection: str, failed: str | None, lines: Sequence[CheckLine] = ()
+) -> None:
     """Records a test of `connection`: OK when `failed` is None, else failed for that (masked) reason.
 
-    For a caller who may test connections; raises `NotAllowedError` otherwise.
+    `lines` are a connector package's self-check's, kept with the test. For a caller who may
+    test connections; raises `NotAllowedError` otherwise.
     """
     _require(store, caller, Action.TEST_CONNECTIONS, Target(connection, "test"))
     context = caller.context
+    kept = as_json(lines)
+    values = {"connection": connection, "is_ok": failed is None, "reason": failed}
     with store.transaction(context) as tx:
-        tx.insert(CONNECTION_TEST, {"connection": connection, "is_ok": failed is None, "reason": failed})
+        tx.insert(CONNECTION_TEST, values | {"lines": None if kept is None else Jsonb(kept)})
     outcome = "ok" if failed is None else "failed"
     logger.info("tenant %s: %s tested %s: %s", context.tenant_id, context.actor, connection, outcome)

@@ -6,7 +6,7 @@ by the scheduler (#44), by a plan or a seal task's effect, and by the ledger (#3
 """
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Literal
 from uuid import UUID
 
@@ -26,7 +26,10 @@ class NewTask:
     """A task to add: its kind, its flow and package version, and the references its kind takes.
 
     A plan takes its run only; a read its run, and a partition or a poll's `interval_at`; a seal
-    its run and partition; a deliver its delivery, and its run when it has one.
+    its run and partition; a deliver its delivery, and its run when it has one. A seal of a pushed
+    slice `is_hosted`: it runs in its package's host (events-and-readiness, decision 3). `delay`
+    puts its "not before" that long after the database's clock, so a few seconds of events seal
+    together (decision 2).
     """
 
     kind: TaskKind
@@ -38,6 +41,8 @@ class NewTask:
     interval_at: datetime | None = None
     priority: Priority = "normal"
     waiting_reason: WaitingReason | None = None
+    is_hosted: bool = False
+    delay: timedelta = timedelta(0)
 
 
 @dataclass(frozen=True)
@@ -59,6 +64,13 @@ class _RunState:
 # the plan in one transaction, takes the same lock twice rather than upgrading one.
 _LOCKED_RUN = "SELECT state FROM fcon.run WHERE tenant_id = %(tenant_id)s AND id = %(id)s FOR UPDATE"
 
+# Run in the transaction that added the task, so its "not before" is the database's clock plus
+# the delay (ADR 0029) from the start.
+_DELAY = """
+    UPDATE fcon.task SET not_before = statement_timestamp() + %(delay)s
+    WHERE tenant_id = %(tenant_id)s AND id = %(id)s
+"""
+
 _OPEN_SEAL_TASK = """
     SELECT id FROM fcon.task
     WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND partition_id = %(partition_id)s
@@ -72,8 +84,8 @@ def add_task(tx: Transaction, task: NewTask) -> UUID | None:
     A run queued behind another (overlap) has its plan task added waiting for its predecessor,
     and woken when the earlier run finishes.
 
-    Its "not before" is left to the column's default, the database's clock (ADR 0029). The
-    engine's own work: no audit record (ADR 0030).
+    Its "not before" is the database's clock (ADR 0029), plus the task's `delay`. The engine's
+    own work: no audit record (ADR 0030).
 
     Raises `StateMoveError` for a plan, read or seal task of a run that has ended: work added
     after a cancel or a finish would run with no run to end. A deliver task doesn't hold its run
@@ -93,9 +105,15 @@ def add_task(tx: Transaction, task: NewTask) -> UUID | None:
         "delivery_id": task.delivery_id,
         "interval_at": task.interval_at,
         "priority": task.priority,
+        "is_hosted": task.is_hosted,
     }
     key = tx.insert_engine_work(TASK, values)
-    return None if key is None else UUID(str(key["id"]))
+    if key is None:
+        return None
+    task_id = UUID(str(key["id"]))
+    if task.delay:
+        tx.execute(_DELAY, {"id": task_id, "delay": task.delay})
+    return task_id
 
 
 def _refuse_unless_open(tx: Transaction, run_id: UUID) -> None:

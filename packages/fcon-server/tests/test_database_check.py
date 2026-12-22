@@ -267,3 +267,12 @@ def test_the_days_ahead_are_the_fewest_of_any_table_split_by_day(empty_database_
         connection.execute(f"DROP TABLE fcon.delivery_answer_{last:%Y%m%d}".encode())
 
     assert check_database(url).days_ahead == 89
+
+
+@pytest.mark.database
+def test_a_database_with_no_inbox_day_for_today_is_not_ready(empty_database_url: str):
+    url = upgraded(empty_database_url)
+    with psycopg.connect(url, autocommit=True) as connection:
+        connection.execute(f"DROP TABLE fcon.inbox_event_{datetime.now(UTC):%Y%m%d}".encode())
+
+    assert check_database(url).problem is Problem.RECORD_DAY_MISSING

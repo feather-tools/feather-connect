@@ -10,7 +10,6 @@ import logging
 import os
 import subprocess
 import sys
-import tempfile
 import textwrap
 import threading
 import time
@@ -18,6 +17,7 @@ import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from uuid import UUID
 
@@ -25,6 +25,7 @@ import pytest
 from server_kit import ScriptedHost, a_delivery
 
 from fcon_sdk.boundary.blocks import CrossingRecord, encode_block
+from fcon_sdk.boundary.event_reads import EventRecord, events_of
 from fcon_sdk.core.partitions import Field, Scheme
 from fcon_sdk.core.shape import read_shape
 from fcon_sdk.values import Partition
@@ -36,8 +37,17 @@ from fcon_server.engine.claims import ClaimedTask, claim
 from fcon_server.engine.settings import default_settings
 from fcon_server.engine.tasks import NewTask, add_task
 from fcon_server.hosting import process, session
-from fcon_server.hosting.process import Crash, HostProcess, StopReason, crash_of, host_environment, start_host
-from fcon_server.hosting.session import DatasetChecks, ReadRequest, run_read
+from fcon_server.hosting.process import (
+    Crash,
+    HostProcess,
+    HostSetup,
+    Place,
+    StopReason,
+    crash_of,
+    host_environment,
+    start_host,
+)
+from fcon_server.hosting.session import DatasetChecks, FailedFetch, ReadRequest, run_read
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
 from fcon_server.store.transaction import Store
@@ -183,14 +193,14 @@ def read_cursor(store: Store, tenant: Context, read: Read) -> object:
     return None if row is None else row.read_cursor
 
 
-def test_closing_a_host_that_ignores_its_input_ending_kills_it(tmp_path: Path) -> None:
+def test_closing_a_host_that_ignores_its_input_ending_kills_it() -> None:
     stubborn = subprocess.Popen(  # a package that ignores its input ending
         [sys.executable, "-c", "import time; time.sleep(120)"],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
-    host = HostProcess(stubborn, tempfile.TemporaryDirectory(dir=tmp_path))
+    host = HostProcess(stubborn, Place(HostSetup()))
 
     host.close()
 
@@ -483,12 +493,12 @@ class TestCrashKinds:
         assert crash_of(status, stopped_for) == crash
 
 
-def test_a_host_that_stops_talking_but_runs_on_is_killed_when_its_end_is_awaited(tmp_path: Path) -> None:
+def test_a_host_that_stops_talking_but_runs_on_is_killed_when_its_end_is_awaited() -> None:
     pipe = subprocess.PIPE
     process = subprocess.Popen(
         [sys.executable, "-c", "import time; time.sleep(60)"], stdin=pipe, stdout=pipe, stderr=pipe
     )
-    host = HostProcess(process, tempfile.TemporaryDirectory(dir=tmp_path))
+    host = HostProcess(process, Place(HostSetup()))
 
     crash = host.ended(timeout_s=0.5)
     host.close()
@@ -844,3 +854,301 @@ class _BrokenAfter(io.BytesIO):
             raise BrokenPipeError
         self.left -= 1
         return super().write(data)  # pyright: ignore[reportArgumentType]  # bytes, from write_frame
+
+
+class TestAnEventSealsRead:
+    """An event seal's read (events-and-readiness, decision 4): the events or the keys to fetch, the keys answered."""
+
+    def test_the_read_frame_carries_the_events_in_order(
+        self, store: Store, tenant: Context, claimed: ClaimedTask, read: Read, package: Package
+    ) -> None:
+        host = ScriptedHost(END)
+        events = (EventRecord("1", {"order_id": 1}), EventRecord("2", None))
+
+        run_read(host, claimed, ENGINE, read, package.request(events=events), CHECKS, NoCustomers())
+
+        told = host.told()[0]
+        assert events_of(told.header["events"], told.body) == events
+
+    def test_the_events_numbers_go_to_the_host_as_the_exact_decimals_kept(
+        self, store: Store, tenant: Context, claimed: ClaimedTask, read: Read, package: Package
+    ) -> None:
+        host = ScriptedHost(END)
+        record = {"order_id": 1, "total": Decimal("12.10"), "share": Decimal("0.30000000000000004")}
+
+        run_read(
+            host, claimed, ENGINE, read, package.request(events=(EventRecord("1", record),)), CHECKS, NoCustomers()
+        )
+
+        told = host.told()[0]
+        assert events_of(told.header["events"], told.body) == (EventRecord("1", record),)
+
+    def test_the_read_frame_carries_the_keys_to_fetch_and_the_batch_size(
+        self, store: Store, tenant: Context, claimed: ClaimedTask, read: Read, package: Package
+    ) -> None:
+        host = ScriptedHost(END)
+
+        run_read(
+            host, claimed, ENGINE, read, package.request(fetch=("1", "2"), fetch_batch_size=50), CHECKS, NoCustomers()
+        )
+
+        told = host.told()[0].header
+        assert (told["fetch"], told["fetch_batch_size"]) == (["1", "2"], 50)
+
+    def test_the_keys_each_block_answers_are_the_reads_answered_keys(
+        self, store: Store, tenant: Context, claimed: ClaimedTask, read: Read, package: Package
+    ) -> None:
+        host = ScriptedHost(block(answered=["1"], last=False), block(answered=["2", "3"]), END)
+
+        ending = run_read(host, claimed, ENGINE, read, package.request(fetch=("1", "2", "3")), CHECKS, NoCustomers())
+
+        assert ending.answered == frozenset({"1", "2", "3"})
+
+    def test_a_batch_failed_for_good_is_kept_on_the_ending(
+        self, claimed: ClaimedTask, read: Read, package: Package
+    ) -> None:
+        failed = {"keys": ["1", "2"], "outcome": "lasting", "reason": "the order is archived"}
+        host = ScriptedHost(block(failed=failed, last=False), block(answered=["3"]), END)
+
+        ending = run_read(host, claimed, ENGINE, read, package.request(fetch=("1", "2", "3")), CHECKS, NoCustomers())
+
+        assert ending.failed_fetches == (FailedFetch(frozenset({"1", "2"}), True, "the order is archived", None),)
+
+    def test_the_wait_a_batch_failed_for_now_asked_for_is_kept_on_the_ending(
+        self, claimed: ClaimedTask, read: Read, package: Package
+    ) -> None:
+        failed = {"keys": ["1"], "outcome": "passing", "reason": "busy", "retry_after_s": 7200}
+        host = ScriptedHost(block(failed=failed), END)
+
+        ending = run_read(host, claimed, ENGINE, read, package.request(fetch=("1",)), CHECKS, NoCustomers())
+
+        assert ending.failed_fetches == (FailedFetch(frozenset({"1"}), False, "busy", timedelta(hours=2)),)
+
+    @pytest.mark.parametrize(
+        "failed",
+        ["1", {"keys": "1", "outcome": "passing"}, {"keys": ["1"], "outcome": "done"}],
+        ids=["not an object", "keys not a list", "an outcome no batch has"],
+    )
+    def test_a_failed_batch_spelled_wrong_breaks_the_protocol(
+        self, claimed: ClaimedTask, read: Read, package: Package, failed: object
+    ) -> None:
+        host = ScriptedHost(block(failed=failed), END)
+
+        ending = run_read(host, claimed, ENGINE, read, package.request(fetch=("1",)), CHECKS, NoCustomers())
+
+        assert (ending.outcome, host.stopped_for) == ("lasting", "protocol")
+
+    def test_the_keys_a_block_deletes_are_written_as_deletes(
+        self, store: Store, tenant: Context, claimed: ClaimedTask, package: Package
+    ) -> None:
+        dataset = Dataset(id=new_id(), key_field="order_id")
+        first = start_read(store, tenant, dataset)
+        first.add_block([{"order_id": 1, "amount": 10}])
+        first.seal()
+        read = start_read(store, tenant, dataset)
+        host = ScriptedHost(block(deleted_keys=["1"], answered=["1"]), END)
+
+        run_read(host, claimed, ENGINE, read, package.request(fetch=("1",)), CHECKS, NoCustomers())
+
+        [result] = read.seal()
+        assert result.counts.deleted == 1
+
+    @pytest.mark.parametrize("header", [{"deleted_keys": "1"}, {"answered": [1]}], ids=["deleted", "answered"])
+    def test_keys_that_are_not_a_list_of_texts_break_the_protocol(
+        self,
+        store: Store,
+        tenant: Context,
+        claimed: ClaimedTask,
+        read: Read,
+        package: Package,
+        header: dict[str, object],
+    ) -> None:
+        host = ScriptedHost(block(**header), END)
+
+        ending = run_read(host, claimed, ENGINE, read, package.request(fetch=("1",)), CHECKS, NoCustomers())
+
+        assert (ending.outcome, host.stopped_for) == ("lasting", "protocol")
+
+    @pytest.mark.parametrize(
+        ("asked", "header"),
+        [
+            ({}, {"deleted_keys": ["1"]}),
+            ({}, {"answered": ["1"]}),
+            ({"fetch": ("1",)}, {"deleted_keys": ["2"], "answered": ["1"]}),
+            ({"events": (EventRecord("1", None),)}, {"answered": ["2"]}),
+            ({"fetch": ("1",)}, {"failed": {"keys": ["2"], "outcome": "passing", "reason": "busy"}}),
+        ],
+        ids=[
+            "deletes on a read of a position",
+            "answers on a read of a position",
+            "a delete not asked",
+            "an answer not asked",
+            "a failed key not asked",
+        ],
+    )
+    def test_keys_the_read_did_not_ask_for_break_the_protocol(
+        self,
+        claimed: ClaimedTask,
+        read: Read,
+        package: Package,
+        asked: dict[str, object],
+        header: dict[str, object],
+    ) -> None:
+        host = ScriptedHost(block(**header), END)
+
+        ending = run_read(host, claimed, ENGINE, read, package.request(**asked), CHECKS, NoCustomers())
+
+        assert (ending.outcome, host.stopped_for) == ("lasting", "protocol")
+
+    def test_a_record_of_a_key_the_read_did_not_ask_for_breaks_the_protocol(
+        self, claimed: ClaimedTask, read: Read, package: Package
+    ) -> None:
+        asked, unasked = CrossingRecord("1", {"order_id": 1}), CrossingRecord("2", {"order_id": 2})
+        host = ScriptedHost(block(asked, unasked, answered=["1"]), END)
+
+        ending = run_read(host, claimed, ENGINE, read, package.request(fetch=("1",)), CHECKS, NoCustomers())
+
+        assert (ending.outcome, host.stopped_for, ending.records) == ("lasting", "protocol", 0)
+
+    def test_a_record_whose_key_a_transform_changed_is_set_aside_under_the_key_asked_for(
+        self, claimed: ClaimedTask, read: Read, package: Package
+    ) -> None:
+        host = ScriptedHost(block(CrossingRecord("1", {"order_id": 99, "amount": 10}), answered=["1"]), END)
+
+        ending = run_read(host, claimed, ENGINE, read, package.request(fetch=("1",)), CHECKS, NoCustomers())
+
+        assert [each.key for each in ending.set_aside] == ["1"]
+
+
+@dataclass(frozen=True)
+class _ClosedThrough:
+    closed_through: datetime
+
+
+class TestASourceClosingAPeriod:
+    """A block's `closed_through`, and a pushed dataset's listing read (webhooks decisions 7 and 8)."""
+
+    def test_a_block_closed_through_a_time_closes_the_dataset_when_the_read_seals(
+        self, store: Store, tenant: Context, claimed: ClaimedTask, read: Read, package: Package
+    ) -> None:
+        host = ScriptedHost(block(CrossingRecord("1", {"order_id": 1, "amount": 10}), closed_through=MIDNIGHT), END)
+        run_read(host, claimed, ENGINE, read, package.request(), CHECKS, Customers())
+
+        read.seal()
+
+        with store.transaction(tenant) as tx:
+            found = tx.fetch_one(
+                _ClosedThrough,
+                "SELECT closed_through FROM fcon.dataset_closure"
+                " WHERE tenant_id = %(tenant_id)s AND dataset_id = %(dataset_id)s",
+                {"dataset_id": read.dataset.id},
+            )
+        assert found == _ClosedThrough(datetime(2026, 10, 19, tzinfo=UTC))
+
+    @pytest.mark.parametrize(
+        "closed_through", ["yesterday", "2026-10-19T00:00:00", 5], ids=["not-a-time", "no-offset", "a-number"]
+    )
+    def test_a_closed_through_that_is_not_a_time_with_its_offset_breaks_the_protocol(
+        self, claimed: ClaimedTask, read: Read, package: Package, closed_through: object
+    ) -> None:
+        host = ScriptedHost(block(closed_through=closed_through), END)
+
+        ending = run_read(host, claimed, ENGINE, read, package.request(), CHECKS, Customers())
+
+        assert (ending.outcome, host.stopped_for) == ("lasting", "protocol")
+
+    def test_a_listing_read_asks_the_host_to_list_all(self, claimed: ClaimedTask, read: Read, package: Package) -> None:
+        host = ScriptedHost(END)
+
+        run_read(host, claimed, ENGINE, read, package.request(list_all=True), CHECKS, Customers())
+
+        assert host.told()[0].header["list_all"] is True
+
+
+MIDNIGHT = "2026-10-19T00:00:00+00:00"
+
+
+class TestACompleteReadsSetAsideRecords:
+    """A record a complete read set aside was still read: its stored record is not deleted (webhooks review 2, A)."""
+
+    def test_a_stored_record_read_again_and_set_aside_is_not_deleted(
+        self, store: Store, tenant: Context, claimed: ClaimedTask, package: Package
+    ) -> None:
+        dataset = Dataset(id=new_id(), key_field="order_id")
+        first = start_read(store, tenant, dataset, [{}])
+        first.add_block([{"order_id": 1, "amount": 10}, {"order_id": 2, "amount": 20}])
+        first.seal()
+        read = start_read(store, tenant, dataset, [{}])
+        host = ScriptedHost(
+            block(
+                CrossingRecord("1", {"order_id": 1, "amount": 10}),
+                CrossingRecord("2", {"order_id": 2, "amount": "twenty"}),
+            ),
+            END,
+        )
+
+        run_read(host, claimed, ENGINE, read, package.request(), CHECKS, Customers())
+
+        [result] = read.seal()
+        assert result.counts.deleted == 0
+
+    def test_a_stored_record_read_again_and_skipped_by_a_transform_is_not_deleted(
+        self, store: Store, tenant: Context, claimed: ClaimedTask, package: Package
+    ) -> None:
+        dataset = Dataset(id=new_id(), key_field="order_id")
+        first = start_read(store, tenant, dataset, [{}])
+        first.add_block([{"order_id": 1, "amount": 10}, {"order_id": 2, "amount": 20}])
+        first.seal()
+        read = start_read(store, tenant, dataset, [{}])
+        host = ScriptedHost(block(CrossingRecord("1", {"order_id": 1, "amount": 10}), skipped=["2"]), END)
+
+        run_read(host, claimed, ENGINE, read, package.request(), CHECKS, Customers())
+
+        [result] = read.seal()
+        assert result.counts.deleted == 0
+
+
+SIGN_IN = {"scheme": "Zoho-oauthtoken", "origin": "https://pos.example.test", "allow_http": False}
+REJECTED: tuple[dict[str, object], bytes] = (
+    {"type": "end", "outcome": "token_rejected", "reason": "the system turned down the access token"},
+    b"",
+)
+
+
+class TestASignedInRead:
+    def test_the_read_frame_carries_the_tasks_sign_in(self, claimed: ClaimedTask, read: Read, package: Package) -> None:
+        host = ScriptedHost(END)
+
+        run_read(host, claimed, ENGINE, read, package.request(sign_in=SIGN_IN), CHECKS, Customers())
+
+        assert host.told()[0].header["sign_in"] == SIGN_IN
+
+    def test_a_read_frame_without_a_sign_in_carries_none(
+        self, claimed: ClaimedTask, read: Read, package: Package
+    ) -> None:
+        host = ScriptedHost(END)
+
+        run_read(host, claimed, ENGINE, read, package.request(), CHECKS, Customers())
+
+        assert "sign_in" not in host.told()[0].header
+
+    def test_a_read_that_signs_in_may_end_with_its_token_rejected(
+        self, claimed: ClaimedTask, read: Read, package: Package
+    ) -> None:
+        host = ScriptedHost(REJECTED)
+
+        ending = run_read(host, claimed, ENGINE, read, package.request(sign_in=SIGN_IN), CHECKS, Customers())
+
+        assert ending.outcome == "token_rejected"
+
+    def test_a_read_that_signs_in_no_way_ending_with_its_token_rejected_breaks_the_protocol(
+        self, claimed: ClaimedTask, read: Read, package: Package
+    ) -> None:
+        host = ScriptedHost(REJECTED)
+
+        ending = run_read(host, claimed, ENGINE, read, package.request(), CHECKS, Customers())
+
+        assert (ending.outcome, ending.reason) == (
+            "lasting",
+            "the package host broke the protocol: a task cannot end token_rejected",
+        )

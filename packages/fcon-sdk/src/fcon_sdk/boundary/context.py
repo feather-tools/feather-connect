@@ -8,6 +8,7 @@ block, and keeps every answer until the block boundary (#49 round 2).
 """
 
 import logging
+import threading
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import IO, Self
@@ -15,7 +16,7 @@ from typing import IO, Self
 from fcon_sdk.boundary.blocks import CrossingRecord, decode_block
 from fcon_sdk.boundary.frames import BLOCK_CAP, Frame, ProtocolError, read_frame, write_frame
 from fcon_sdk.boundary.secrets import Redactor
-from fcon_sdk.boundary.web import WebClient
+from fcon_sdk.boundary.web import SignIn, WebClient
 from fcon_sdk.settings import Settings
 
 type Record = Mapping[str, object]
@@ -29,20 +30,27 @@ def cut(text: str) -> str:
 
 
 class Wire:
-    """The host's end of the frames: what it sends goes out with secrets stripped from the header's texts."""
+    """The host's end of the frames: what it sends goes out with secrets stripped from the header's texts.
+
+    A frame is written whole before another starts, so a self-check line's thread logging as the
+    host sends a frame never interleaves the two.
+    """
 
     def __init__(self, incoming: IO[bytes], outgoing: IO[bytes], body_cap: int = BLOCK_CAP) -> None:
         self.incoming = incoming
         self.outgoing = outgoing
         self.body_cap = body_cap
         self.redactor = Redactor()
+        self._sending = threading.Lock()
 
     def send(self, kind: str, body: bytes = b"", /, **fields: object) -> None:
         """Sends one frame of type `kind` with `fields`, every text in them masked where it holds a secret.
 
         Raises `ProtocolError` for a body over the cap.
         """
-        write_frame(self.outgoing, {"type": kind, **masked(self.redactor, fields)}, body, self.body_cap)
+        header = {"type": kind, **masked(self.redactor, fields)}
+        with self._sending:
+            write_frame(self.outgoing, header, body, self.body_cap)
 
     def receive(self) -> Frame:
         """The supervisor's next frame; raises `ProtocolError` when it has closed the wire."""
@@ -98,12 +106,15 @@ class Lookup:
 
 
 class HostContext:
-    """The `ctx` of one task in the host: its settings, logger, clock, cancel flag, lookups and web client."""
+    """The `ctx` of one task in the host: its settings, logger, clock, cancel flag, lookups and web client.
 
-    def __init__(self, settings: Settings | None, name: str, wire: Wire) -> None:
+    `sign_in`, for a task of a connection that signs in, lets the web client make signed-in calls.
+    """
+
+    def __init__(self, settings: Settings | None, name: str, wire: Wire, sign_in: SignIn | None = None) -> None:
         self.settings = settings
         self.cancelled = False
-        self.http = WebClient()
+        self.http = WebClient(sign_in)
         self.log = logging.getLogger(f"fcon.flow.{name}")
         self._handler = _ToSupervisor(wire)
         self._wire = wire

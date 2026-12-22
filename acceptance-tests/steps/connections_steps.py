@@ -4,6 +4,14 @@ on the package "shop-flows" whose dataset reads through the connection
 "erp-prices" (pages/connection_project.py), and what a run of its flow gets
 (pages/workers.py).
 
+Testing a connection and a run of the flow that reads are shared with the
+steps of a connector package's connection (connection_sides_steps.py): given
+the till's connection or the dataset "shop-flows.invoices", they go to the
+connector packages' project (pages/connector_project.py); given the shop
+database's connection "shop-db", testing it goes to the Postgres connector's
+project (pages/postgres_project.py); given "shop-pos" or "shop-erp", which sign
+in with OAuth2, to the oauth2-sign-in project (pages/oauth2_project.py).
+
 Five step texts are shared with catalog-and-settings: '"shop-flows 1.0" has
 been recorded', 'the operator has set the ... of ... to ...', 'the operator
 sets the ... of ... to ..., giving the reason ...' and '..., giving no
@@ -19,6 +27,7 @@ from behave import given, register_type, then, when
 
 from pages import connection_commands as cc
 from pages import connection_project as cp
+from pages import connector_packages as cpk
 
 
 @parse.with_pattern(r'[^"]+')
@@ -53,6 +62,14 @@ def _is_the_connection(name):
 def step_recorded_reading_through(context, package_version, dataset, name):
     _is_the_connection(name)
     context.connection_project.record_as(package_version)
+    assert dataset == context.connection_project.dataset, "the suite's dataset is %s" % context.connection_project.dataset
+
+
+@given('"{package_version:CText}" has been recorded, its dataset "{dataset:CText}" sent by a webhook through the '
+       'connection "{name:CText}"')  # fmt: skip
+def step_recorded_webhook_through(context, package_version, dataset, name):
+    assert name == cp.WEBHOOK_CONNECTION, "the suite's webhook comes through the connection %r" % cp.WEBHOOK_CONNECTION
+    context.connection_project.record_as(package_version, webhook=True)
     assert dataset == context.connection_project.dataset, "the suite's dataset is %s" % context.connection_project.dataset
 
 
@@ -181,7 +198,14 @@ def step_second_sets(context, value):
 
 @when('the operator tests the connection "{name:CText}"')
 def step_tests(context, name):
-    context.connections.test(name)
+    if context.connector_project.is_connection(name):
+        context.connector_project.test()
+    elif context.postgres_project.is_connection(name):
+        context.postgres_project.test()
+    elif context.oauth2_project.is_connection(name):
+        context.oauth2_project.test(name)
+    else:
+        context.connections.test(name)
 
 
 @when("someone reads every table of the database")
@@ -191,6 +215,9 @@ def step_reads_every_table(context):
 
 @when('a run of the flow that reads "{dataset:CText}" ends')
 def step_run_ends(context, dataset):
+    if dataset == context.connector_project.full_name(cpk.INVOICES):
+        context.connector_project.run_read()
+        return
     assert dataset == context.connection_project.dataset, "the suite's dataset is %s" % context.connection_project.dataset
     _ok(context.connections.run_the_read())
 
@@ -202,6 +229,11 @@ def step_run_ends(context, dataset):
       "set, {secrets:d} of {secrets_total:d} secrets set, and no test yet")  # fmt: skip
 def step_list_shows(context, name, used_by, settings, settings_total, secrets, secrets_total):
     _ok(context.connections.lists(name, used_by, (settings, settings_total), (secrets, secrets_total)))
+
+
+@then('the list shows "{name:CText}", used by "{used_by:CText}", with {secrets:d} of {secrets_total:d} secrets set')
+def step_list_shows_secrets(context, name, used_by, secrets, secrets_total):
+    _ok(context.connections.lists_secrets(name, used_by, (secrets, secrets_total)))
 
 
 @then('it shows the {setting:CSetting} "{value:CText}", from the code')

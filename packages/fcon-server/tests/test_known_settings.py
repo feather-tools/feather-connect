@@ -35,6 +35,8 @@ def test_a_datasets_settings_are_listed_in_order():
         "fetch-batch-size",
         "fetch-tries",
         "fetch-time-limit",
+        "retry-for",
+        "keep-events",
     ]
 
 
@@ -50,6 +52,7 @@ def test_a_flows_settings_are_listed_in_order():
         "overlap",
         "catch-up",
         "alert-after-failures",
+        "keep-logs",
     ]
 
 
@@ -77,9 +80,16 @@ def test_a_routes_settings_are_listed_in_order():
         (Kind.ROUTE, "on", "on"),
         (Kind.DATASET, "tries", "6"),
         (Kind.DATASET, "look-back", "0s"),
+        (Kind.DATASET, "retry-for", "7d"),  # temporary failures retry for a week (owner, 18-Dec-2026)
         (Kind.FLOW, "schedule", "none"),
         (Kind.FLOW, "time-zone", "UTC"),
-        (Kind.DATASET, "keep-versions", "400d"),
+        # Every keep time is 180 days until retention (#126) acts on them (owner, 18-Dec-2026).
+        (Kind.DATASET, "keep-records", "180d"),
+        (Kind.DATASET, "keep-versions", "180d"),
+        (Kind.DATASET, "keep-events", "180d"),
+        (Kind.FLOW, "keep-logs", "180d"),
+        (Kind.ROUTE, "keep-answers", "180d"),
+        (Kind.ROUTE, "keep-deliveries", "180d"),
     ],
 )
 def test_a_setting_has_the_products_default(kind: Kind, setting: str, default: str):

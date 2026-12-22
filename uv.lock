@@ -10,6 +10,7 @@ resolution-markers = [
 [manifest]
 members = [
     "fcon-cli",
+    "fcon-connector-postgres",
     "fcon-sdk",
     "fcon-server",
     "fcon-workspace",
@@ -394,10 +395,26 @@ requires-dist = [
 ]
 
 [[package]]
+name = "fcon-connector-postgres"
+version = "0.1.0"
+source = { editable = "packages/connectors/fcon-connector-postgres" }
+dependencies = [
+    { name = "fcon-sdk" },
+    { name = "psycopg", extra = ["binary"] },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "fcon-sdk", editable = "packages/fcon-sdk" },
+    { name = "psycopg", extras = ["binary"], specifier = ">=3.3.9" },
+]
+
+[[package]]
 name = "fcon-sdk"
 version = "0.0.0"
 source = { editable = "packages/fcon-sdk" }
 dependencies = [
+    { name = "packaging" },
     { name = "pyarrow" },
     { name = "tzdata" },
 ]
@@ -409,6 +426,7 @@ testing = [
 
 [package.metadata]
 requires-dist = [
+    { name = "packaging", specifier = ">=26.0" },
     { name = "pyarrow", specifier = ">=26.0.1" },
     { name = "pytest", marker = "extra == 'testing'", specifier = ">=9.0" },
     { name = "tzdata", specifier = ">=2026.6" },
@@ -464,6 +482,7 @@ dependencies = [
 dev = [
     { name = "beautifulsoup4" },
     { name = "deptry" },
+    { name = "fcon-connector-postgres" },
     { name = "httpx2" },
     { name = "pyright", extra = ["nodejs"] },
     { name = "pytest" },
@@ -483,6 +502,7 @@ requires-dist = [
 dev = [
     { name = "beautifulsoup4", specifier = ">=4.15.0" },
     { name = "deptry" },
+    { name = "fcon-connector-postgres", editable = "packages/connectors/fcon-connector-postgres" },
     { name = "httpx2" },
     { name = "pyright", extras = ["nodejs"] },
     { name = "pytest" },

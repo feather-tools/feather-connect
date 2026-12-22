@@ -16,15 +16,23 @@ keys its transforms skipped, which `run_deliver` checks against the block's sour
 statuses (a host could lie), or with an `end`. The deliver task
 (`fcon_server.worker.deliveries`) records each block's answers through the ledger.
 
+A read or deliver task of a connection that signs in with OAuth2 carries its `sign_in` (the
+scheme and the base address's origin; the access token is among its secrets), and only such a
+task may end `token_rejected`, when the system turned the token down (oauth2-tokens, design
+decision 7; A11); any other ending so breaks the protocol.
+
 A connection's test (connection-secrets decision 6) goes in one `test` frame with the
 connection's values; the host answers with an `end` saying ok, failed with a reason, or no test.
-A host that gives no answer within the time limit is stopped, and the test failed.
+A host that gives no answer within the time limit is stopped, and the test failed. A connector
+package's connection is tested by its self-check (connector-packages, design decision 5): one
+`check` frame with both sides' values, answered by an `end` saying ok or failed, with a line per
+side, stream and operation, each checked and masked again here.
 """
 
 import json
 import logging
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import IO, Literal, Protocol, cast, get_args
@@ -33,8 +41,10 @@ from fcon_sdk import changes as sdk
 from fcon_sdk.boundary.blocks import CrossingRecord, decode_block, encode_block
 from fcon_sdk.boundary.context import masked, masked_record
 from fcon_sdk.boundary.delivering import SentPiece, decode_outcomes, encode_changes
+from fcon_sdk.boundary.event_reads import EventRecord, events_body
 from fcon_sdk.boundary.frames import BLOCK_CAP, Frame, ProtocolError, StreamEndedError, read_frame, write_frame
 from fcon_sdk.boundary.secrets import Redactor
+from fcon_sdk.boundary.self_check import CheckLine, LineOutcome, Part, SideValues
 from fcon_sdk.changes import ChangeBlock, Outcomes, Status
 from fcon_sdk.core.keys import key_of, record_key
 from fcon_sdk.core.partitions import slice_values
@@ -51,11 +61,13 @@ from fcon_server.engine.settings import Settings
 from fcon_server.hosting.process import Crash, StopReason
 from fcon_server.store.transaction import Transaction
 
-type Outcome = Literal["done", "cancelled", "passing", "lasting", "lease_lost", "crashed"]
+type Outcome = Literal["done", "cancelled", "passing", "lasting", "lease_lost", "crashed", "token_rejected"]
 
 _log = logging.getLogger("fcon.hosting")
 DECODED_PER_BODY = 4  # a block may hold this many times its body's cap once read (room for typed columns)
 _OUTCOMES = frozenset({"done", "cancelled", "passing", "lasting"})
+_SIGNED_IN_ENDS = frozenset({"token_rejected"})  # how a task that signs in may end besides (A11)
+_FAILED_OUTCOMES = frozenset({"passing", "lasting"})  # how a fetch batch that raised ended: for now, or for good
 _LONGEST_WAIT_S = 366 * 24 * 3600  # a wait a host may ask for: a year; the engine caps it far lower anyway
 KEPT_SET_ASIDE = 1_000  # set-aside records a read's ending keeps; the rest are counted (#76)
 LOGGED_LINES = 10_000  # lines a task's package may log; the rest are dropped, saying so once (#76)
@@ -111,6 +123,14 @@ class ReadRequest:
     secrets: Mapping[str, str] = field(default_factory=dict[str, str], repr=False)
     block_cap: int = BLOCK_CAP
     partition: Partition | None = None  # a slice, for a `Full()` read split by slice; None for the whole dataset
+    # An event seal's read (events-and-readiness, decision 4): the full events given, or the keys to fetch.
+    events: tuple[EventRecord, ...] | None = None
+    fetch: tuple[str, ...] | None = None
+    fetch_batch_size: int = 1
+    list_all: bool = False  # a pushed dataset's scheduled comparison: every record listed (webhooks decision 8)
+    sign_in: Mapping[str, object] | None = (
+        None  # a connection that signs in: its scheme, base origin, plain http allowed
+    )
 
 
 @dataclass(frozen=True)
@@ -119,6 +139,20 @@ class DatasetChecks:
 
     shape: Shape | None = None
     fail_version: bool = False
+
+
+@dataclass(frozen=True)
+class FailedFetch:
+    """An event seal's fetch batch that raised: its keys, whether for good, the reason masked, the wait its source asked for.
+
+    For good, its keys are set aside at once; for now, they wait the schedule's wait, or this one
+    when longer (the owner, 18-Dec-2026).
+    """
+
+    keys: frozenset[str]
+    is_permanent: bool
+    reason: str | None
+    retry_after: timedelta | None
 
 
 @dataclass(frozen=True)
@@ -141,6 +175,11 @@ class ReadEnding:
     set_aside: tuple[SetAside, ...] = ()
     set_aside_count: int = 0
     spends_try: bool = True  # False for a passing end that only waits for another read (no failure)
+    answered: frozenset[str] = (
+        frozenset()
+    )  # an event seal's keys its blocks answered (events-and-readiness, decision 4)
+    failing_key: str | None = None  # the key of the record that ended the read lasting, when one did
+    failed_fetches: tuple[FailedFetch, ...] = ()  # an event seal's fetch batches that raised
 
 
 LONGEST_REASON = 2_000  # characters of a host's reason that are kept
@@ -152,7 +191,11 @@ def _storable(text: str) -> str:
 
 
 class _Lasting(Exception):
-    """A read that can't go on whatever is tried: its reason becomes the task's lasting error."""
+    """A read that can't go on whatever is tried: its reason becomes the task's lasting error; `key` the record's that did it."""
+
+    def __init__(self, reason: str, key: str | None = None) -> None:
+        super().__init__(reason)
+        self.key = key
 
 
 def lookup_answer(lookups: Lookups, frame: Frame, block_cap: int) -> tuple[str, bytes, dict[str, object]]:
@@ -176,13 +219,14 @@ def lookup_answer(lookups: Lookups, frame: Frame, block_cap: int) -> tuple[str, 
 
 
 def _checked(
-    dataset: Dataset, checks: DatasetChecks, records: Sequence[CrossingRecord]
+    dataset: Dataset, checks: DatasetChecks, records: Sequence[CrossingRecord], *, by_source_key: bool = False
 ) -> tuple[list[dict[str, object]], list[SetAside]]:
     """The block's records that pass the second checks, and those set aside with their reasons.
 
     The host's reason sets a record aside as it is; then the key, its slice's fields, the key
-    unchanged from the source's (#49 round 6) and the shape. Raises `_Lasting` for a misfit
-    when the dataset asks a misfit to fail the read.
+    unchanged from the source's (#49 round 6) and the shape. A record is set aside under its
+    key, or `by_source_key` under the key it was read with: an event seal's, which marks the
+    events of that key. Raises `_Lasting` for a misfit when the dataset asks a misfit to fail the read.
     """
     passing: list[dict[str, object]] = []
     set_aside: list[SetAside] = []
@@ -199,10 +243,10 @@ def _checked(
                 raise ValueError(f"a dataset transform changed the key from {each.source_key} to {key}")
             if reasons := ([] if checks.shape is None else invalid_reasons(checks.shape, each.record)):
                 if checks.fail_version:
-                    raise _Lasting(f"the shape check failed the read: record {key}: {'; '.join(reasons)}")
+                    raise _Lasting(f"the shape check failed the read: record {key}: {'; '.join(reasons)}", key)
                 raise ValueError("; ".join(reasons))
         except ValueError as err:
-            set_aside.append(SetAside(_storable(key), _storable(str(err))))
+            set_aside.append(SetAside(_storable(each.source_key if by_source_key else key), _storable(str(err))))
             continue
         passing.append(dict(each.record))
     return passing, set_aside
@@ -285,6 +329,52 @@ class PackageLog:
             self.keeping_failed = True
 
 
+def _keys(frame: Frame, name: str) -> list[str]:
+    """The keys a block's header lists under `name`, none when it has none; raises `ProtocolError` for a list not of texts."""
+    keys = frame.header.get(name) or []
+    if not isinstance(keys, list) or not all(isinstance(key, str) for key in keys):
+        raise ProtocolError(f"a block's {name} must be a list of texts")
+    return cast(list[str], keys)
+
+
+def _closed_through(frame: Frame) -> datetime | None:
+    """The time a block says its source closed through, None when it says none.
+
+    Raises `ProtocolError` for one that is not an ISO 8601 time with its offset.
+    """
+    said = frame.header.get("closed_through")
+    if said is None:
+        return None
+    try:
+        moment = datetime.fromisoformat(said) if isinstance(said, str) else None
+    except ValueError:
+        moment = None
+    if moment is None or moment.utcoffset() is None:
+        raise ProtocolError("a block's closed_through must be a time with its offset")
+    return moment
+
+
+def _asked_keys(request: ReadRequest) -> frozenset[str] | None:
+    """The keys an event seal's read asks about, the events' or the keys to fetch; None for any other read."""
+    if request.events is None and request.fetch is None:
+        return None
+    return frozenset(each.key for each in request.events or ()) | frozenset(request.fetch or ())
+
+
+def _check_asked(asked: frozenset[str] | None, keys: Sequence[str]) -> None:
+    """Raises `ProtocolError` for a block naming keys deleted, answered or read that its read did not ask about.
+
+    Only an event seal's read names such keys, and only its own (a forged delete could remove an
+    unrelated record). The key is not named: a reason is kept and logged.
+    """
+    if not keys:
+        return
+    if asked is None:
+        raise ProtocolError("only an event seal's read names keys deleted or answered")
+    if not asked.issuperset(keys):
+        raise ProtocolError("a block names a key deleted, answered or read that the read did not ask about")
+
+
 class _Session:
     """The supervisor's half of one read task: its host, its read, its claim, and what it has done so far."""
 
@@ -305,6 +395,8 @@ class _Session:
         self.done = ReadEnding("done")
         self.redactor = Redactor(request.secrets.values())
         self.package_log = PackageLog(claimed, self.redactor, keeper)
+        self.asked = _asked_keys(request)
+        self.outcomes = _OUTCOMES | (_SIGNED_IN_ENDS if request.sign_in is not None else frozenset[str]())
 
     def send(self, kind: str, body: bytes = b"", /, **fields: object) -> None:
         """Sends the host one frame."""
@@ -313,15 +405,20 @@ class _Session:
     def write_block(self, dataset: Dataset, checks: DatasetChecks, frame: Frame) -> None:
         """Checks a block again and writes what passes, fenced by the task's lease; answers the host with the cancel flag.
 
-        Raises `LeaseLostError` (nothing written), `_Lasting`, and `ProtocolError` for a block
-        that does not decode.
+        An event seal's block also names the keys it deletes, written as deletes, and the keys it
+        answers, kept on the ending (events-and-readiness, decision 4), with the fetch batch that
+        raised, when one did (`FailedFetch`), and its records, each of a key its read asked about. A
+        block saying its source closed through a time has it kept on the read (`closed_through`). Raises `LeaseLostError` (nothing written), `_Lasting`, and `ProtocolError` for a
+        block that does not decode or names, or holds a record of, a key its read did not ask about.
         """
         if frame.header.get("deletes"):
             raise _Lasting("the source reported deletes; storing them from a read is not built yet")
         records = [
             masked_record(self.redactor, each) for each in decode_block(frame.body, DECODED_PER_BODY * self.block_cap)
         ]
-        passing, set_aside = _checked(dataset, checks, records)
+        if self.asked is not None:  # an event seal's record of a key not asked for would overwrite an unrelated one
+            _check_asked(self.asked, [each.source_key for each in records])
+        passing, set_aside = _checked(dataset, checks, records, by_source_key=self.asked is not None)
         cancel: list[bool] = []
 
         def fence(tx: Transaction) -> None:
@@ -330,11 +427,21 @@ class _Session:
         cursor = frame.header.get("cursor")
         if "\\u0000" in json.dumps(cursor):
             raise _Lasting("the read cursor holds a NUL character, which the store cannot keep")
-        refused = self.read.add_block(passing, cursor, cursor, fence)
+        deleted, answered = _keys(frame, "deleted_keys"), _keys(frame, "answered")
+        failed = _failed_fetch(frame, self.redactor)
+        _check_asked(self.asked, deleted + answered + sorted(failed.keys if failed else ()))
+        crossed = [each.source_key for each in records if each.source_key]  # those set aside included
+        read_keys = [key for key in crossed + _keys(frame, "skipped") if "\x00" not in key]  # skipped: by a transform
+        refused = self.read.add_block(
+            passing, cursor, cursor, fence, closed_through=_closed_through(frame), read_keys=read_keys
+        )
+        self.read.add_deletes(deleted, fence)
         if refused and checks.fail_version:  # a key another store holds is a misfit too (slice-table, decision 2)
-            raise _Lasting(f"the read failed: record {refused[0].key}: {refused[0].reason}")
+            raise _Lasting(f"the read failed: record {refused[0].key}: {refused[0].reason}", refused[0].key)
         set_aside += [SetAside(_storable(each.key), _storable(each.reason)) for each in refused]
-        if set_aside:  # one line per block, so a source whose every record misfits can't flood the log
+        if set_aside and self.asked is not None:  # an event's key and reason can hold personal data: counts only
+            _log.warning("task %s set %d records aside in a block", self.claimed.id, len(set_aside))
+        elif set_aside:  # one line per block, so a source whose every record misfits can't flood the log
             first = set_aside[0]
             _log.warning(
                 "task %s set %d records aside in a block; the first: key %s, %s",
@@ -350,6 +457,8 @@ class _Session:
             calls=self.done.calls + _count(frame.header.get("calls")),
             set_aside=(self.done.set_aside + tuple(set_aside))[:KEPT_SET_ASIDE],
             set_aside_count=self.done.set_aside_count + len(set_aside),
+            answered=self.done.answered | set(answered),
+            failed_fetches=self.done.failed_fetches + ((failed,) if failed else ()),
         )
         self.send("ack", cancel=cancel[0])
 
@@ -364,15 +473,38 @@ class _Session:
 
     def ended(self, frame: Frame) -> ReadEnding:
         """The task's end as the host said it; raises `ProtocolError` for an outcome it does not know."""
-        said = _said_end(frame, _OUTCOMES, "task", self.redactor)
+        said = _said_end(frame, self.outcomes, "task", self.redactor)
         return replace(
             self.done,
             outcome=cast(Outcome, said.outcome),
             reason=said.reason,
             retry_after=said.retry_after,
             complete=frame.header.get("complete") is True,
+            failing_key=_failing_key(frame, self.redactor),
             calls=self.done.calls + _count(frame.header.get("calls")),
         )
+
+
+def _failed_fetch(frame: Frame, redactor: Redactor) -> FailedFetch | None:
+    """The fetch batch a block says raised, its `failed` field; None when it names none.
+
+    Spelled as a task's end (`_said_end`), passing or lasting, with the batch's keys. Raises
+    `ProtocolError` for one spelled wrong.
+    """
+    failed = frame.header.get("failed")
+    if failed is None:
+        return None
+    if not isinstance(failed, dict):
+        raise ProtocolError("a block's failed batch must be an object")
+    said = _said_end(Frame(failed), _FAILED_OUTCOMES, "fetch batch", redactor)
+    keys = _keys(Frame(failed), "keys")
+    return FailedFetch(frozenset(keys), said.outcome == "lasting", said.reason, said.retry_after)
+
+
+def _failing_key(frame: Frame, redactor: Redactor) -> str | None:
+    """The key of the record an `end` frame says failed the read, masked; None when it names none, or not as a text."""
+    key = frame.header.get("key")
+    return _storable(redactor.text(key)) if isinstance(key, str) else None
 
 
 @dataclass(frozen=True)
@@ -452,7 +584,7 @@ def run_read(  # noqa: PLR0913  # what one read task needs: the host, the claim,
     host.redactor = host.redactor.joined(request.secrets.values())
     try:  # the package's log lines are kept however the read ends, even when an error goes on up
         try:
-            session.send("read", **_task(request))
+            session.send("read", _events_body(request), **_task(request))
             ending = _converse(session, request, read.dataset, checks, lookups)
         except LeaseLostError:
             ending = _stopped(session, replace(session.done, outcome="lease_lost", reason="the task's lease was lost"))
@@ -467,7 +599,7 @@ def run_read(  # noqa: PLR0913  # what one read task needs: the host, the claim,
                 ),
             )
         except _Lasting as err:
-            ending = _stopped(session, replace(session.done, outcome="lasting", reason=str(err)))
+            ending = _stopped(session, replace(session.done, outcome="lasting", reason=str(err), failing_key=err.key))
         except ProtocolError as err:
             host.stop("protocol")
             ending = replace(session.done, outcome="lasting", reason=f"the package host broke the protocol: {err}")
@@ -493,7 +625,29 @@ def _task(request: ReadRequest) -> dict[str, object]:
         "secrets": dict(request.secrets),
         "block_cap": request.block_cap,
         "partition": None if request.partition is None else _spelled(request.partition),
+        **_event_fields(request),
+        **({"list_all": True} if request.list_all else {}),
+        **_sign_in_field(request.sign_in),
     }
+
+
+def _sign_in_field(sign_in: Mapping[str, object] | None) -> dict[str, object]:
+    """A task frame's `sign_in` field, for a connection that signs in; none for any other."""
+    return {} if sign_in is None else {"sign_in": dict(sign_in)}
+
+
+def _event_fields(request: ReadRequest) -> dict[str, object]:
+    """An event seal's `read` frame fields: its events' keys, or its keys to fetch and their batch size; none for any other read."""
+    if request.events is not None:
+        return {"events": events_body(request.events)[0]}
+    if request.fetch is not None:
+        return {"fetch": list(request.fetch), "fetch_batch_size": request.fetch_batch_size}
+    return {}
+
+
+def _events_body(request: ReadRequest) -> bytes:
+    """The `read` frame's body: an event seal's events' records as a crossing block, numbers exact; none for any other read."""
+    return b"" if request.events is None else events_body(request.events)[1]
 
 
 def _spelled(partition: Partition) -> dict[str, object]:
@@ -546,9 +700,12 @@ class DeliverRequest:
     settings: Mapping[str, Mapping[str, object]] = field(default_factory=dict[str, Mapping[str, object]])
     secrets: Mapping[str, str] = field(default_factory=dict[str, str], repr=False)
     block_cap: int = BLOCK_CAP
+    sign_in: Mapping[str, object] | None = (
+        None  # a connection that signs in: its scheme, base origin, plain http allowed
+    )
 
 
-type DeliverOutcome = Literal["done", "passing", "lasting", "crashed"]
+type DeliverOutcome = Literal["done", "passing", "lasting", "crashed", "token_rejected"]
 _BLOCK_ENDS = frozenset({"passing", "lasting"})  # how a host may say a block could not be sent
 _STATUSES = frozenset(get_args(Status.__value__))
 
@@ -635,6 +792,7 @@ def _deliver_fields(request: DeliverRequest, block: ChangeBlock) -> dict[str, ob
         "kind": block.kind,
         "block_key": block.block_key,
         "reverse": request.reverse,
+        **_sign_in_field(request.sign_in),
     }
 
 
@@ -657,7 +815,8 @@ def _block_answer(
                 outcomes, pieces = _checked_outcomes(block, frame.body, request.block_cap, package_log.redactor)
                 return DeliverEnding("done", outcomes, pieces)
             case "end":
-                said = _said_end(frame, _BLOCK_ENDS, "block", package_log.redactor)
+                ends = _BLOCK_ENDS | (_SIGNED_IN_ENDS if request.sign_in is not None else frozenset[str]())
+                said = _said_end(frame, ends, "block", package_log.redactor)
                 return DeliverEnding(
                     cast(DeliverOutcome, said.outcome), reason=said.reason, retry_after=said.retry_after
                 )
@@ -737,10 +896,14 @@ class ConnectionTestRequest:
 
 @dataclass(frozen=True)
 class ConnectionTestEnding:
-    """How a connection's test ended: ok, failed with the reason (masked), or no test in the connector."""
+    """How a connection's test ended: ok, failed with the reason (masked), or no test in the connector.
+
+    `lines` are a self-check's, one per side, stream and operation, masked; none for a connector's test.
+    """
 
     outcome: TestOutcome
     reason: str | None = None
+    lines: tuple[CheckLine, ...] = ()
 
 
 def _test_fields(request: ConnectionTestRequest) -> dict[str, object]:
@@ -765,8 +928,11 @@ def _ended_without_an_answer(host: Host, time_limit_s: float) -> ConnectionTestE
     return ConnectionTestEnding("failed", f"the package host ended without an answer ({crash.kind})")
 
 
-def _test_answer(host: Host, request: ConnectionTestRequest, redactor: Redactor) -> ConnectionTestEnding | None:
-    """Logs the host's lines, masked, until it says how the test ended; None when it went first.
+type _Ends = Callable[[Frame, Redactor], ConnectionTestEnding]
+
+
+def _test_answer(host: Host, label: str, ends: _Ends, redactor: Redactor) -> ConnectionTestEnding | None:
+    """Logs the host's lines, masked, as `label`'s, until it says how the test ended (`ends`); None when it went first.
 
     Raises `ProtocolError` for anything else it sends.
     """
@@ -774,16 +940,42 @@ def _test_answer(host: Host, request: ConnectionTestRequest, redactor: Redactor)
         match frame.type:
             case "log":
                 level = logging.getLevelNamesMapping().get(str(frame.header.get("level")), logging.WARNING)
-                message = redactor.text(str(frame.header.get("message")))
-                _log.log(level, "test of %s, %s: %s", request.connection, request.name, message)
+                _log.log(level, "%s: %s", label, redactor.text(str(frame.header.get("message"))))
             case "end":
-                said = _said_end(frame, _TEST_ENDS, "test", redactor)
-                return ConnectionTestEnding(cast(TestOutcome, said.outcome), said.reason)
+                return ends(frame, redactor)
             case "crash":
                 return None
             case other:
                 raise ProtocolError(f"the host sent {other}")
     return None
+
+
+def _tested(  # noqa: PLR0913  # the host, the frame, its secrets, the log's label, how it ends, the time limit
+    host: Host, header: dict[str, object], secrets: Sequence[str], label: str, ends: _Ends, time_limit_s: float
+) -> ConnectionTestEnding:
+    """Sends a `test` or `check` frame through `host` and gives how it ended, within `time_limit_s`."""
+    redactor = Redactor(secrets)
+    host.redactor = host.redactor.joined(secrets)
+    timer = threading.Timer(time_limit_s, lambda: host.stop("time_limit"))
+    timer.start()
+    try:
+        write_frame(host.outgoing, header, b"", BLOCK_CAP)
+        ending = _test_answer(host, label, ends, redactor)
+    except ProtocolError as err:
+        host.stop("protocol")
+        ending = ConnectionTestEnding("failed", _storable(redactor.text(f"the package host broke the protocol: {err}")))
+    except OSError:  # the host went while the supervisor was talking to it
+        ending = None
+    finally:
+        timer.cancel()
+        timer.join()
+    return ending if ending is not None else _ended_without_an_answer(host, time_limit_s)
+
+
+def _test_ended(frame: Frame, redactor: Redactor) -> ConnectionTestEnding:
+    """How a connector's test ended, as its `end` frame says."""
+    said = _said_end(frame, _TEST_ENDS, "test", redactor)
+    return ConnectionTestEnding(cast(TestOutcome, said.outcome), said.reason)
 
 
 def run_test(
@@ -795,19 +987,80 @@ def run_test(
     that breaks the protocol is stopped, and one that goes before answering failed it. The
     reason is masked of the request's secrets.
     """
-    redactor = Redactor(request.secrets.values())
-    host.redactor = host.redactor.joined(request.secrets.values())
-    timer = threading.Timer(time_limit_s, lambda: host.stop("time_limit"))
-    timer.start()
-    try:
-        write_frame(host.outgoing, {"type": "test", **_test_fields(request)}, b"", BLOCK_CAP)
-        ending = _test_answer(host, request, redactor)
-    except ProtocolError as err:
-        host.stop("protocol")
-        ending = ConnectionTestEnding("failed", _storable(redactor.text(f"the package host broke the protocol: {err}")))
-    except OSError:  # the host went while the supervisor was talking to it
-        ending = None
-    finally:
-        timer.cancel()
-        timer.join()
-    return ending if ending is not None else _ended_without_an_answer(host, time_limit_s)
+    header = {"type": "test", **_test_fields(request)}
+    label = f"test of {request.connection}, {request.name}"
+    return _tested(host, header, list(request.secrets.values()), label, _test_ended, time_limit_s)
+
+
+_CHECK_ENDS = frozenset({"ok", "failed"})
+_HOST_PARTS: frozenset[Part] = frozenset({"side", "stream", "operation"})  # a warning is the server's own
+_HOST_OUTCOMES: frozenset[LineOutcome] = frozenset({"ok", "failed", "not_tried", "not_configured"})
+MOST_CHECK_LINES = 500  # lines a self-check may give: a side each, and a package's streams and operations
+_LONGEST_PART_NAME = 64  # a stream's or operation's name, as the catalog checks it
+
+
+@dataclass(frozen=True)
+class SelfCheckRequest:
+    """What the host is handed for a connector package's self-check: the flow package, the connector package, the sides.
+
+    `connector_package` is the distribution's name as the catalog records it; `sides` maps
+    "read" and "write" to what each side is given, values the server keeps for that side only.
+    """
+
+    package: str
+    contract: int
+    connector_package: str
+    connection: str
+    sides: Mapping[str, SideValues]
+
+    def secrets(self) -> list[str]:
+        """Every secret value of both sides, for the redactors."""
+        return [value for side in self.sides.values() for value in side.secrets.values()]
+
+
+def _check_line(said: object, redactor: Redactor) -> CheckLine:
+    """One line the host gave, checked, its reason masked and cut; raises `ProtocolError` for one it cannot give."""
+    line = cast(dict[str, object], said) if isinstance(said, dict) else {}
+    part, name, outcome, reason = (line.get(field) for field in ("part", "name", "outcome", "reason"))
+    if (
+        not isinstance(part, str)
+        or not isinstance(outcome, str)
+        or part not in _HOST_PARTS
+        or outcome not in _HOST_OUTCOMES
+    ):
+        # Never repeated: a secret in it, escaped by repr, would get past the redactor.
+        raise ProtocolError("a self-check gave a line whose part or outcome it cannot give")
+    if not isinstance(name, str) or not 0 < len(name) <= _LONGEST_PART_NAME or not isinstance(reason, str | None):
+        raise ProtocolError("a self-check's line needs a name and a text or no reason")
+    masked_reason = None if reason is None else _storable(redactor.text(reason))
+    return CheckLine(part, redactor.text(name), outcome, masked_reason)
+
+
+def _check_ended(frame: Frame, redactor: Redactor) -> ConnectionTestEnding:
+    """How a self-check ended, as its `end` frame says, with its lines; raises `ProtocolError` for lines it cannot give."""
+    said = _said_end(frame, _CHECK_ENDS, "check", redactor)
+    given = frame.header.get("lines")
+    if not isinstance(given, list) or len(given) > MOST_CHECK_LINES:
+        raise ProtocolError(f"a self-check gives a list of at most {MOST_CHECK_LINES} lines")
+    lines = tuple(_check_line(each, redactor) for each in cast(list[object], given))
+    return ConnectionTestEnding(cast(TestOutcome, said.outcome), said.reason, lines)
+
+
+def run_self_check(
+    host: Host, request: SelfCheckRequest, time_limit_s: float = TEST_TIME_LIMIT_S
+) -> ConnectionTestEnding:
+    """Runs a connector package's self-check through `host` and gives how it ended, with its lines.
+
+    As `run_test`: past `time_limit_s` the host is stopped and the check failed, with no line; a
+    host that breaks the protocol is stopped. Reasons are masked of both sides' secrets.
+    """
+    header: dict[str, object] = {
+        "type": "check",
+        "package": request.package,
+        "contract": request.contract,
+        "connector_package": request.connector_package,
+        "connection": request.connection,
+        "sides": {side: values.as_json() for side, values in request.sides.items()},
+    }
+    label = f"self-check of {request.connection}"
+    return _tested(host, header, request.secrets(), label, _check_ended, time_limit_s)

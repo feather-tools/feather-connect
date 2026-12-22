@@ -178,7 +178,7 @@ def test_a_wrong_code_value_is_refused_saying_what_is_expected(database: str, ca
 DATASET_SETTINGS = (
     "  A dataset's settings: look-back, full-comparison-schedule, batch-size, tries, time-limit, readiness-interval,"
     " late-data, schema-changes, alert-when-stale-after, keep-records, keep-versions, fetch-batch-size, fetch-tries,"
-    " fetch-time-limit\n"
+    " fetch-time-limit, retry-for, keep-events\n"
 )
 
 
@@ -238,3 +238,80 @@ def test_the_list_shows_every_entry_in_the_code_with_its_package_version(
 
 def test_an_empty_catalog_says_so(database: str, capsys: pytest.CaptureFixture[str]):
     assert run(capsys, "list")[:2] == (0, "the catalog is empty.\n")
+
+
+def pushed_by_webhook(package: str) -> dict[str, Any]:
+    """`package`'s orders, pushed by a webhook signed with the secret shop_webhook of the connection shop-orders."""
+    source: dict[str, Any] = {"class": "shop.Orders", "described": {}, "settings_schema": None}
+    source["connection"] = "shop-orders"
+    change = {"kind": "events", "secret": "shop_webhook", "signature": "hmac-sha256"}
+    dataset: dict[str, Any] = {"name": f"{package}.orders", "key": ["order_id"], "source": source, "change": change}
+    return {"package": package, "version": "1.0", "flows": [], "datasets": [dataset], "routes": []}
+
+
+def test_a_webhook_secret_another_packages_dataset_has_is_refused_saying_what_to_do(
+    database: str, capsys: pytest.CaptureFixture[str]
+):
+    record(capsys, pushed_by_webhook("shop-flows"))
+
+    code, _, err = record(capsys, pushed_by_webhook("refund-flows"))
+
+    assert code == 2
+    assert "shop-flows.orders of shop-flows" in err
+    assert "its own webhook secret" in err
+
+
+SIGN_IN = {
+    "grant": "client_credentials",
+    "token_url": "token_url",
+    "client_id": "client_id",
+    "client_secret": "client_secret",
+    "refresh_token": None,
+    "scope": None,
+    "client_auth": "basic",
+    "auth_scheme": "Bearer",
+    "base_url": "base_url",
+}
+
+
+def signed_in(
+    package: str,
+    token_url: str = "token_url",  # noqa: S107  # a field's name, not a secret
+    secret: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """`package`'s orders, read through the connection shop-erp, which signs in with OAuth2 at the field `token_url`."""
+    text = {"type": "string", "x-fcon-sign-in": True}
+    properties = {
+        "token_url": text,
+        "other_token_url": text,
+        "client_id": text,
+        "client_secret": secret or {"type": "string", "x-fcon-secret": "client-secret", "x-fcon-sign-in": True},
+        "base_url": text,
+    }
+    properties["other_token_url" if token_url == "token_url" else "token_url"] = {"type": "string"}
+    source: dict[str, Any] = {"class": "erp.Orders", "described": {}, "settings_schema": {"properties": properties}}
+    source |= {"connection": "shop-erp", "sign_in": SIGN_IN | {"token_url": token_url}}
+    dataset: dict[str, Any] = {"name": f"{package}.orders", "key": ["order_id"], "source": source}
+    return {"package": package, "version": "1.0", "datasets": [dataset]}
+
+
+def test_a_connection_signing_in_another_way_than_in_another_package_is_refused_saying_what_to_do(
+    database: str, capsys: pytest.CaptureFixture[str]
+):
+    record(capsys, signed_in("shop-flows"))
+
+    code, _, err = record(capsys, signed_in("stock-flows", "other_token_url"))
+
+    assert code == 2
+    assert "shop-erp already signs in another way in shop-flows" in err
+    assert "the same sign-in" in err
+
+
+def test_a_client_secret_kept_as_a_plain_setting_is_refused_saying_what_to_do(
+    database: str, capsys: pytest.CaptureFixture[str]
+):
+    code, _, err = record(capsys, signed_in("shop-flows", secret={"type": "string", "x-fcon-sign-in": True}))
+
+    assert code == 2
+    assert "the client secret of the sign-in must be a secret" in err
+    assert "Declare it as a secret" in err

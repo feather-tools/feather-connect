@@ -3,6 +3,7 @@
 `a_delivery`: a waiting delivery of a route, dataset and slice of its own, for a deliver task to
 name now that a task's delivery is a foreign key (delivery-ledger).
 `a_catalog`: a dataset by day of its own, its flow and the flow's routes, recorded in a package version of their own.
+`a_pushed_catalog`: a dataset fed by events, of its own, and the flows reading it (events-and-readiness).
 `Ledger`: one route of such a dataset, with what the ledger's tests do to it: seal records, start
 a delivery, apply it whole, move it, read it.
 `ScriptedHost`: a package host that sends frames written ahead, for a session's tests of a host
@@ -105,6 +106,68 @@ def a_catalog(
             for name, items in routes.items()
         }
     return dataset_id, route_ids
+
+
+@dataclass(frozen=True)
+class PushedCatalog:
+    """A dataset fed by events, by its full name and id, its flows' ids by local name, and its source's connection."""
+
+    dataset: str
+    dataset_id: UUID
+    flows: dict[str, UUID]
+    connection: str
+
+
+def a_pushed_catalog(
+    store: Store,
+    context: Context,
+    *,
+    event_kind: str = "full",
+    buckets: int = 4,
+    flows: tuple[str, ...] = ("orders-copy",),
+    webhook: str | None = None,
+) -> PushedCatalog:
+    """Records a package version declaring the dataset `<package>.order-events`, fed by events, and flows reading it.
+
+    The dataset is keyed by `order_id` and split into `buckets` of its key's hash; its events are
+    `event_kind` (full or trigger). With a `webhook` secret, signed `hmac-sha256`, its source reads
+    through the connection `<package>-orders`, which `PushedCatalog.connection` names. Every flow is
+    switched off, as the product's default is.
+    """
+    package = f"shop-{secrets.token_hex(3)}"
+    dataset = f"{package}.order-events"
+    connection = f"{package}-orders"
+    source: dict[str, object] = {
+        "class": "shop.Orders",
+        "described": {},
+        "settings_schema": None,
+        "connection": connection,
+    }
+    signed = {} if webhook is None else {"secret": webhook, "signature": "hmac-sha256"}
+    definition: dict[str, object] = {
+        "name": dataset,
+        "key": "order_id",
+        "partition": [{"name": "bucket", "kind": "bucket", "source": "", "buckets": buckets}],
+        "time_zone": "UTC",
+        "change": {"kind": "events", **signed},
+        "event_kind": event_kind,
+    }
+    if webhook is not None:
+        definition["source"] = source
+    with store.transaction(context) as tx:
+        version = tx.insert(PACKAGE_VERSION, {"package": package, "version": "1.0", "checksum": "0" * 64})["id"]
+        dataset_id = _entry(tx, "dataset", dataset, version, definition)
+        flow_ids = {
+            name: _entry(
+                tx,
+                "flow",
+                f"{package}.{name}",
+                version,
+                {"name": f"{package}.{name}", "dataset": dataset, "settings": {}},
+            )
+            for name in flows
+        }
+    return PushedCatalog(dataset, dataset_id, flow_ids, connection)
 
 
 def an_order(order_id: int, day: str = "2026-10-18", amount: str = "10.00") -> dict[str, object]:

@@ -1,6 +1,7 @@
-# The uv workspace: the three packages under packages/, one lock file, one
-# environment for development. acceptance-tests/ is a project of its own and
-# is not a member: it never imports the product's code.
+# The uv workspace: the product's three packages under packages/, the connector
+# and template packages under packages/connectors/ and packages/templates/
+# (ADR 0041), one lock file, one environment for development. acceptance-tests/
+# is a project of its own and is not a member: it never imports the product's code.
 [project]
 name = "fcon-workspace"
 version = "0"
@@ -11,15 +12,19 @@ dependencies = ["fcon-sdk", "fcon-server", "fcon-cli"]
 package = false
 
 [tool.uv.workspace]
-members = ["packages/*"]
+members = ["packages/fcon-*", "packages/connectors/*", "packages/templates/*"]
 
 [tool.uv.sources]
 fcon-sdk = { workspace = true }
 fcon-server = { workspace = true }
 fcon-cli = { workspace = true }
+fcon-connector-postgres = { workspace = true }
 
 [dependency-groups]
+# The built-in connector packages are in development's environment only, for their tests: the
+# product's image installs none of them (R13.16).
 dev = [
+    "fcon-connector-postgres",
     "pytest",
     "pytest-cov",
     "ruff",
@@ -32,7 +37,13 @@ dev = [
 
 [tool.pytest.ini_options]
 minversion = "9.0"
-testpaths = ["packages/fcon-sdk/tests", "packages/fcon-server/tests", "packages/fcon-cli/tests", "tests"]
+testpaths = [
+    "packages/fcon-sdk/tests",
+    "packages/fcon-server/tests",
+    "packages/fcon-cli/tests",
+    "packages/connectors/fcon-connector-postgres/tests",
+    "tests",
+]
 # The repo's own scripts (scripts/worktree_env.py) and the server tests' kit (server_kit.py) are imported by name.
 pythonpath = ["scripts", "packages/fcon-server/tests"]
 addopts = [
@@ -42,6 +53,7 @@ addopts = [
     "--cov=fcon_sdk",
     "--cov=fcon_server",
     "--cov=fcon_cli",
+    "--cov=fcon_connector_postgres",
     "--cov=scripts",
     "--cov-branch",
     "--cov-report=term-missing:skip-covered",
@@ -49,6 +61,7 @@ addopts = [
 ]
 markers = [
     "database: needs the Postgres server FCON_DATABASE_URL names; fails, never skips, when it is not running",
+    "isolation: switches users: needs root on Linux and the pool users fcon-host-1 and fcon-host-2; fails, never skips, without them",
 ]
 filterwarnings = ["error"]
 
@@ -82,7 +95,7 @@ convention = "google"
 max-complexity = 10
 
 [tool.ruff.lint.isort]
-known-first-party = ["fcon_sdk", "fcon_server", "fcon_cli", "worktree_env", "check_migrations"]
+known-first-party = ["fcon_sdk", "fcon_server", "fcon_cli", "fcon_connector_postgres", "worktree_env", "check_migrations"]
 
 [tool.ruff.lint.per-file-ignores]
 # Tests assert, start the command they test, and use made-up passwords.
@@ -104,7 +117,7 @@ paths = ["packages", "scripts"]
 min_confidence = 60
 # Called by the framework, not by our code: routes, fixtures, and the transforms a flow's
 # dataset or route registers, which its engine calls.
-ignore_decorators = ["@routes.get", "@routes.post", "@pytest.fixture", "@*.transform", "@*.transform_table"]
+ignore_decorators = ["@routes.get", "@routes.post", "@routes.put", "@pytest.fixture", "@*.transform", "@*.transform_table"]
 # The short reviewed list of names only something outside our code reads.
 ignore_names = [
     "format",  # logging.Formatter.format, called by the logging module
@@ -152,13 +165,28 @@ ignore_names = [
     # Called from outside our code: `ctx.lookup` by a package's transforms; a test web API's handlers by http.server.
     "lookup",
     "do_GET",
+    "do_PUT",
     "log_message",
-    # Read from outside our code (server-commands): urllib calls a redirect handler's `redirect_request`; uvicorn
-    # reads a test server's `should_exit`; FastAPI reads the API's answers' fields as it writes them as JSON.
+    # Read from outside our code (server-commands): urllib calls a redirect handler's `redirect_request` and an
+    # opening handler's `http_open` and `https_open`; uvicorn reads a test server's `should_exit`; FastAPI reads
+    # the API's answers' fields as it writes them as JSON.
     "redirect_request",
+    "http_open",
+    "https_open",
     "should_exit",
+    # Called by the standard library (package-registry): html.parser's handlers of a page's tags, and io's
+    # `readinto` of a stored file opened for zipfile.
+    "handle_starttag",
+    "handle_data",
+    "handle_endtag",
+    "readinto",
+    # Read by the kernel (host-isolation): the capability sets a host or worker hands to `capset` through ctypes.
+    "permitted",
+    "inheritable",
     "failed_tasks",
     "last_run_state",
     "last_run_at",
     "live_workers",
+    "parse_shard",  # scripts/acceptance_shards.py: called by acceptance-tests/run_acceptance.py, outside vulture's paths
+    "assign",
 ]

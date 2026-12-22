@@ -146,3 +146,23 @@ def test_the_cannot_open_error_names_the_connection_and_secret_never_the_value(k
 def test_the_key_never_shows_its_text():
     assert KEY_TEXT not in repr(EncryptionKey(KEY_TEXT, OTHER_TEXT))
     assert OTHER_TEXT not in repr(EncryptionKey(KEY_TEXT, OTHER_TEXT))
+
+
+def test_a_keyed_hash_of_one_value_under_one_key_is_the_same_each_time(key: EncryptionKey):
+    assert key.keyed_hash(VALUE, b"fcon refresh token hash") == EncryptionKey(KEY_TEXT).keyed_hash(
+        VALUE, b"fcon refresh token hash"
+    )
+
+
+def test_a_keyed_hash_under_another_key_differs(key: EncryptionKey):
+    assert key.keyed_hash(VALUE, b"fcon refresh token hash") != EncryptionKey(OTHER_TEXT).keyed_hash(
+        VALUE, b"fcon refresh token hash"
+    )
+
+
+def test_a_keyed_hash_for_another_purpose_differs(key: EncryptionKey):
+    assert key.keyed_hash(VALUE, b"fcon refresh token hash") != key.keyed_hash(VALUE, b"another purpose")
+
+
+def test_a_keyed_hash_does_not_hold_the_value(key: EncryptionKey):
+    assert VALUE not in key.keyed_hash(VALUE, b"fcon refresh token hash")

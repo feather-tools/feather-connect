@@ -1,0 +1,88 @@
+"""The sweeper adds the missing seal tasks of slices whose events wait (events-and-readiness, task 3.5; issue 42 round 3).
+
+A switched-off flow's events wait with no seal task; once the flow is on again, the sweeper adds
+the slice's task. It also adds one when a seal task was lost (failed) while events still wait.
+A slice with a seal task open gets no second. The scan sees other tests' rows too, so each test
+looks only at its own tenant's.
+"""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from uuid import UUID
+
+import psycopg
+import pytest
+from server_kit import PushedCatalog, a_pushed_catalog
+
+from fcon_server.engine.sweeper import add_missing_seal_tasks
+from fcon_server.events.inbox import Event, pushed_dataset, store_events
+from fcon_server.store.context import Context
+from fcon_server.store.transaction import Store
+
+pytestmark = [pytest.mark.database, pytest.mark.usefixtures("empty_queue")]
+
+type SetSetting = Callable[[Context, UUID, str, str], None]
+
+
+@dataclass(frozen=True)
+class Task:
+    state: str
+    is_hosted: bool
+
+
+def seal_tasks(store: Store, tenant: Context) -> list[Task]:
+    with store.transaction(tenant) as tx:
+        return tx.fetch_all(
+            Task, "SELECT state, is_hosted FROM fcon.task WHERE tenant_id = %(tenant_id)s AND kind = 'seal' ORDER BY id"
+        )
+
+
+def pushed_with_an_event(store: Store, tenant: Context) -> PushedCatalog:
+    """A dataset fed by events, its flow switched off, with one event waiting."""
+    catalog = a_pushed_catalog(store, tenant)
+    with store.transaction(tenant) as tx:
+        store_events(tx, pushed_dataset(tx, catalog.dataset), [Event("evt-1", record={"order_id": 1001})])
+    return catalog
+
+
+def test_a_slice_whose_flow_is_on_again_gets_its_seal_task(store: Store, tenant: Context, set_setting: SetSetting):
+    catalog = pushed_with_an_event(store, tenant)
+    set_setting(tenant, catalog.flows["orders-copy"], "on", "on")
+
+    add_missing_seal_tasks(store, tenant)
+
+    assert seal_tasks(store, tenant) == [Task("queued", True)]
+
+
+def test_a_slice_whose_flow_is_still_off_gets_no_seal_task(store: Store, tenant: Context):
+    pushed_with_an_event(store, tenant)
+
+    add_missing_seal_tasks(store, tenant)
+
+    assert seal_tasks(store, tenant) == []
+
+
+def test_a_slice_whose_seal_task_was_lost_gets_another(
+    store: Store, tenant: Context, set_setting: SetSetting, database_url: str
+):
+    catalog = a_pushed_catalog(store, tenant)
+    set_setting(tenant, catalog.flows["orders-copy"], "on", "on")
+    with store.transaction(tenant) as tx:
+        store_events(tx, pushed_dataset(tx, catalog.dataset), [Event("evt-1", record={"order_id": 1001})])
+    with psycopg.connect(database_url) as connection:
+        connection.execute("UPDATE fcon.task SET state = 'failed' WHERE tenant_id = %s", [tenant.tenant_id])
+
+    add_missing_seal_tasks(store, tenant)
+
+    assert seal_tasks(store, tenant) == [Task("failed", True), Task("queued", True)]
+
+
+def test_a_slice_with_its_seal_task_open_gets_no_second(store: Store, tenant: Context, set_setting: SetSetting):
+    catalog = a_pushed_catalog(store, tenant)
+    set_setting(tenant, catalog.flows["orders-copy"], "on", "on")
+    with store.transaction(tenant) as tx:
+        store_events(tx, pushed_dataset(tx, catalog.dataset), [Event("evt-1", record={"order_id": 1001})])
+
+    add_missing_seal_tasks(store, tenant)
+
+    assert seal_tasks(store, tenant) == [Task("queued", True)]

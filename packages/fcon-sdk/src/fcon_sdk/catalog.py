@@ -3,13 +3,20 @@
 The file is JSON: `package`, `version`, and the lists `flows`, `datasets` and `routes`, each item
 named `<package>.<local name>`. What the code decides is kept in the item as plain data: a
 dataset's source, key, partition fields, change detection and shape; a route's destination,
-write mode and parent. A dataset read from a table of slices lists its rows with their sources
+write mode and parent; what a flow waits for (`ready`). A dataset read from a table of slices lists its rows with their sources
 (`slices`), and its flow lists the rows' slices with their schedules, which the scheduler reads. A source's or destination's own settings are described by its
 `settings_schema` (JSON Schema, a secret by its name only), so the server checks an operator's
 values without importing the code. The code's values of operator settings go under `settings`:
 a flow's `schedule` and a cursor's overlap as the dataset's `look-back`. A connector's
 `connection` is written only when it names one, so the definitions (and their checksum) of code
-that names none are unchanged (connection-secrets decision 1). No secret's value is ever written. Each dataset transform has a fingerprint of its code, a hash of
+that names none are unchanged (connection-secrets decision 1). A connector bound from a connector
+package's stream or operation (`fcon_sdk.kit`) also has its `binding` (package, version, stream or
+operation, whether the flow's own and what it builds on) and the connection's `side` it uses, and,
+when the package's connection signs in with OAuth2, its `sign_in` as names, its settings schema
+marking each sign-in field `x-fcon-sign-in` (oauth2-tokens, design decision 1); the
+top-level `connector_packages` lists each package bound, with its version, capabilities, streams
+and operations. Both are written only when the code binds a package, so the definitions (and their
+checksum) of code that binds none are unchanged (ADR 0041). No secret's value is ever written. Each dataset transform has a fingerprint of its code, a hash of
 its parsed source, which `fcon check` compares with the last build's (design decision 6).
 """
 
@@ -19,15 +26,16 @@ import inspect
 import json
 import re
 import textwrap
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import cast
 
 from fcon_sdk.change_detection import Cursor, Events, length_setting
 from fcon_sdk.connectors import Destination, Source, implements
 from fcon_sdk.core.shape import shape_json
-from fcon_sdk.declarations import Dataset, Flow, Route, Slices
+from fcon_sdk.declarations import Dataset, Flow, Ready, Route, Slices
 from fcon_sdk.errors import FlowCodeError
+from fcon_sdk.kit import Binding
 from fcon_sdk.reading import Declarations
 
 type Item = dict[str, object]
@@ -67,14 +75,41 @@ def _connection(connector: Source | Destination) -> Item:
     return {"connection": name}
 
 
+def _binding(connector: Source | Destination) -> Item:
+    """The connector's `binding` and the connection's `side` it uses; empty when it was bound from no package."""
+    binding = connector.binding
+    if binding is None:
+        return {}
+    made_from = {"package": binding.package.name, "version": binding.version, binding.kind: binding.name}
+    return {"binding": made_from | {"own": binding.own, "based_on": binding.based_on}, "side": binding.side}
+
+
+def _sign_in(connector: Source | Destination) -> Item:
+    """The connector's package's `sign_in`, as names; empty when it was bound from no package, or one that signs in no way."""
+    sign_in = None if connector.binding is None else connector.binding.package.sign_in
+    return {} if sign_in is None else {"sign_in": sign_in.as_json()}
+
+
+def _settings_schema(connector: Source | Destination) -> Item | None:
+    """The connector's settings' JSON Schema: a package's connection's with its sign-in fields marked; None without settings."""
+    if connector.binding is not None:
+        return connector.binding.package.connection_schema()
+    settings = connector.settings
+    return None if settings is None else settings.schema()
+
+
 def _connector(connector: Source | Destination) -> Item:
-    """A source or destination as the catalog keeps it: its class, what it describes itself by, its settings, its connection."""
-    settings = type(connector).settings
-    return {
-        "class": _qualified(type(connector)),
-        "described": connector.describe(),
-        "settings_schema": None if settings is None else settings.schema(),
-    } | _connection(connector)
+    """A source or destination as the catalog keeps it: its class, what it describes itself by, its settings, its connection, its binding, its sign-in."""
+    return (
+        {
+            "class": _qualified(type(connector)),
+            "described": connector.describe(),
+            "settings_schema": _settings_schema(connector),
+        }
+        | _connection(connector)
+        | _binding(connector)
+        | _sign_in(connector)
+    )
 
 
 def _source(source: Source) -> Item:
@@ -95,6 +130,45 @@ def _destination(destination: Destination) -> Item:
     }
 
 
+def _webhook_connection(dataset: Dataset) -> None:
+    """Refuse a webhook secret on a source that names no connection: the secret is the connection's.
+
+    Raises `FlowCodeError` (`webhook-without-connection`).
+    """
+    change = dataset.change
+    source = dataset.source
+    secret = change.secret if isinstance(change, Events) else None
+    if secret is not None and isinstance(source, Source) and source.connection is None:
+        raise FlowCodeError(
+            "webhook-without-connection",
+            f"Dataset({dataset.name!r})",
+            f"its webhook secret {secret.name!r} needs a connection to belong to, and its source names none",
+            'Name the connection on the source, such as connection = "shop-orders".',
+        )
+
+
+def _refuse_shared_webhooks(datasets: Sequence[Dataset]) -> None:
+    """Refuse two datasets whose webhooks share a connection's secret: a request signed for one would be taken by the other.
+
+    Raises `FlowCodeError` (`shared-webhook-secret`).
+    """
+    first: dict[tuple[str, str], str] = {}
+    for dataset in datasets:
+        change, source = dataset.change, dataset.source
+        if not (isinstance(change, Events) and change.secret is not None and isinstance(source, Source)):
+            continue
+        place = (str(source.connection), change.secret.name)
+        if place in first:
+            raise FlowCodeError(
+                "shared-webhook-secret",
+                f"Dataset({dataset.name!r})",
+                f"its webhook secret {place[1]!r} of the connection {place[0]!r} is also {first[place]!r}'s, so a"
+                " request signed for one would be taken by the other",
+                'Give each dataset its own webhook secret, such as Secret("orders_webhook") and Secret("refunds_webhook").',
+            )
+        first[place] = dataset.name
+
+
 def _table(table: Slices) -> Item:
     """A dataset's table of slices: its field, and each row's name and source."""
     # every row of a dataset's table has a source (`Slices.needing`)
@@ -104,6 +178,7 @@ def _table(table: Slices) -> Item:
 
 def _dataset(full: Callable[[str], str], dataset: Dataset) -> Item:
     """A dataset's catalog item; one read from a table has no source of its own, and lists its rows instead."""
+    _webhook_connection(dataset)
     change = dataset.change
     source = dataset.source
     settings = {"look-back": length_setting(change.overlap)} if isinstance(change, Cursor) and change.overlap else {}
@@ -160,8 +235,26 @@ def _route(full: Callable[[str], str], flow: Flow, route: Route) -> Item:
     }
 
 
+def _ready(full: Callable[[str], str], ready: Ready) -> Item:
+    """What a flow waits for, as the catalog keeps it: each dataset and the route it must be delivered through, or None."""
+    return {
+        "datasets": [
+            {"dataset": full(dataset.name), "route": None if route is None else full(route)}
+            for dataset, route in ready.waited_for
+        ],
+        "period": ready.period,
+        "time_zone": ready.time_zone,
+        "split": ready.split,
+        "quiet": None if ready.quiet is None else length_setting(ready.quiet),
+    }
+
+
 def _flow(full: Callable[[str], str], flow: Flow) -> Item:
-    """A flow's catalog item; one over a table lists its rows' slices, each with its own schedule or None."""
+    """A flow's catalog item; one over a table lists its rows' slices, each with its own schedule or None.
+
+    A flow that waits for its datasets has its `ready` item; one that does not has none, so its
+    definitions (and their checksum) are unchanged.
+    """
     item: Item = {
         "name": full(flow.name),
         "dataset": full(flow.dataset.name),
@@ -171,13 +264,47 @@ def _flow(full: Callable[[str], str], flow: Flow) -> Item:
     if flow.table is not None:
         field = flow.table.field
         item["slices"] = [{"values": {field: row.name}, "schedule": row.schedule} for row in flow.table.rows]
+    if flow.when_ready is not None:
+        item["ready"] = _ready(full, flow.when_ready)
     return item
+
+
+def _connectors(declarations: Declarations) -> Iterator[Source | Destination]:
+    """Every source and destination the declarations use, in the catalog's order: datasets' (a table's rows'), then routes'."""
+    for dataset in declarations.datasets:
+        source = dataset.source
+        # every row of a dataset's table has a source (`Slices.needing`)
+        yield from (cast(Source, row.source) for row in source.rows) if isinstance(source, Slices) else (source,)
+    yield from (route.connector for flow in declarations.flows for route in flow.routes)
+
+
+def _package(binding: Binding) -> Item:
+    """A connector package as the catalog lists it: its name, version, display name, capabilities, streams and operations."""
+    package = binding.package
+    return {
+        "name": package.name,
+        "version": binding.version,
+        "display_name": package.display_name,
+        "capabilities": package.capabilities.as_json(),
+        "streams": [stream.as_json() for stream in package.streams],
+        "operations": [operation.as_json() for operation in package.operations],
+    }
+
+
+def _connector_packages(declarations: Declarations) -> list[Item]:
+    """Each connector package the declarations bind, once, in the order they first use it."""
+    used: dict[str, Binding] = {}
+    for connector in _connectors(declarations):
+        if connector.binding is not None:
+            used.setdefault(connector.binding.package.name, connector.binding)
+    return [_package(binding) for binding in used.values()]
 
 
 def catalog_definitions(declarations: Declarations, *, package: str, version: str) -> Item:
     """The package version's definitions, as the catalog's file holds them.
 
-    Raises `FlowCodeError` for a package or connection name the catalog cannot take.
+    Raises `FlowCodeError` for a package or connection name the catalog cannot take, and for code
+    the catalog refuses, such as two datasets sharing a webhook secret.
     """
     if not _PACKAGE.fullmatch(package):
         raise FlowCodeError(
@@ -193,7 +320,11 @@ def catalog_definitions(declarations: Declarations, *, package: str, version: st
     flows = [_flow(full, flow) for flow in declarations.flows]
     routes = [_route(full, flow, route) for flow in declarations.flows for route in flow.routes]
     datasets = [_dataset(full, dataset) for dataset in declarations.datasets]
-    return {"package": package, "version": version, "flows": flows, "datasets": datasets, "routes": routes}
+    _refuse_shared_webhooks(declarations.datasets)
+    definitions: Item = {"package": package, "version": version, "flows": flows, "datasets": datasets, "routes": routes}
+    if packages := _connector_packages(declarations):
+        definitions["connector_packages"] = packages
+    return definitions
 
 
 def write_catalog(path: str | Path, declarations: Declarations, *, package: str, version: str) -> None:

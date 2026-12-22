@@ -77,6 +77,9 @@ them from one dashboard.
 
 **Front end** (owner, 13-Nov-2026):
 
+- Screens are laptops, desktops and larger monitors (owner, 19-Dec-2026): pages are built and
+  checked at 1280 px and wider. No work goes into phone, tablet or other narrow widths, and a
+  review raises nothing about them, until R7.22 (MX) is brought forward.
 - Pages are server-rendered first. A part of a page is refreshed through HTMX attributes.
   Hand-written JavaScript is kept to what a browser test pins down; the rules are in the
   `test-driven-development` skill, `references/python.md` § JavaScript in a server-rendered page.
@@ -114,7 +117,9 @@ weekly as a report, the Windows and macOS tests do not block, Dependabot propose
 6. The flow library never imports the server or the command line.
 7. Database calls are sync, through psycopg, with plain SQL in the store layer.
 8. Tests that need a database are marked as such, and never skip.
-9. Examples and names are generic: no real organisation, customer, vendor system or site.
+9. Examples and names are generic: no real organisation, customer, vendor system or site. The
+   exception is a built-in connector package, simulator or template, which names the system it
+   connects to or simulates under `docs/requirements.md` R13.17. Checked by review.
 10. Technical names use `fcon`: the packages, imports, the command, `FCON_*` settings, and
     anything new such as the database schema, loggers, cookies and images. Text people read says
     Feather Connect.
@@ -142,9 +147,12 @@ weekly as a report, the Windows and macOS tests do not block, Dependabot propose
     The exceptions are the bulk data rows that sealing and compaction write set-based (record
     state, record and snapshot blocks): stamped through `tx.stamp()`, audited once per sealed
     version (ADR 0022); task log lines, written set-based by the worker, never audited (ADR
-    0037); and the engine's own moves, without an audit record, and its claim's
-    index, not led by `tenant_id` (ADR 0030). Record state's last-changed version is a plain id,
-    unindexed, so its updates stay HOT (ADR 0020). Checked by review.
+    0037); inbox events, written set-based when they are stored, never audited (ADR 0038; the
+    owner, 18-Dec-2026); a registry's file chunks, written set-based, never audited, so the audit
+    log never holds a file's contents (ADR 0045; the owner, 22-Dec-2026); and the engine's own
+    moves, without an audit record, and its claim's index, not led by `tenant_id` (ADR 0030).
+    Record state's last-changed version is a plain id, unindexed, so its updates stay HOT (ADR
+    0020). Checked by review.
 15. Migrations expand, then contract: a migration only adds (tables, columns that are optional or
     have a default); removing or renaming waits for a later release; a migration that ran is never
     edited. The code review checks every migration against this.

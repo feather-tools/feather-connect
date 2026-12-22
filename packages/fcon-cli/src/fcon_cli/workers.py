@@ -1,7 +1,7 @@
 """`fcon workers [--json]`: the list of workers (running-work; engine-workers, design decisions 5 and 6).
 
 It prints what the server's list of workers gives (`fcon_server.worker.listing`), the one the
-workers page will show: the workers not stopped, those gone, the work waiting to run by kind
+workers page will show: the workers not stopped, how each runs its package hosts, those gone, the work waiting to run by kind
 (plan, read, seal, deliver), and the package versions waiting reads and deliveries need that no
 live worker hosts; and the server scheduling, since when (scheduler design decision 1). It acts as
 `system:cli` in the request's tenant.
@@ -25,7 +25,8 @@ def _hosted_json(hosted: tuple[Hosted, ...]) -> list[dict[str, str]]:
 def listing_json(listing: WorkerListing) -> dict[str, object]:
     """The list as `fcon workers --json` answers it.
 
-    {"workers": [...], "unhosted": [...], "waiting": {kind: n}, "scheduler": {"server", "since", "term"} or null}.
+    {"workers": [...], "unhosted": [...], "waiting": {kind: n}, "scheduler": {"server", "since", "term"} or null};
+    each worker's "isolation" is isolated, unisolated, development, or null for one of an earlier release.
     """
     workers = [
         {
@@ -34,6 +35,7 @@ def listing_json(listing: WorkerListing) -> dict[str, object]:
             "hosts": _hosted_json(worker.hosts),
             "last_heard_from": worker.last_heard_at.isoformat(),
             "gone": worker.is_gone,
+            "isolation": worker.isolation,
         }
         for worker in listing.workers
     ]
@@ -48,7 +50,7 @@ def listing_json(listing: WorkerListing) -> dict[str, object]:
     }
 
 
-HEADINGS = ("WORKER", "CODE", "HOSTS", "LAST HEARD FROM", "STATE")
+HEADINGS = ("WORKER", "CODE", "HOSTS", "ISOLATION", "LAST HEARD FROM", "STATE")
 
 
 def _print_workers(listing: WorkerListing, out: TextIO) -> None:
@@ -61,6 +63,7 @@ def _print_workers(listing: WorkerListing, out: TextIO) -> None:
             str(worker.id),
             worker.code_version,
             ", ".join(f"{each.package} {each.version}" for each in worker.hosts),
+            worker.isolation or "-",
             worker.last_heard_at.isoformat(timespec="seconds"),
             "gone" if worker.is_gone else "running",
         )

@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from starlette.types import ASGIApp
 
-from fcon_server import connection_pages, health, pages, run_pages
+from fcon_server import connection_pages, connector_pages, health, hooks, pages, run_pages
 from fcon_server.api import routes as api
 from fcon_server.api.environment import Environment
 from fcon_server.connections.sealing import EncryptionKey
@@ -16,6 +16,7 @@ from fcon_server.engine.scheduler_loop import SchedulerLoop
 from fcon_server.gate import Gate
 from fcon_server.middleware import HeadAsGet, SafetyHeaders
 from fcon_server.proxies import RealAddress, TrustedProxies
+from fcon_server.registry.indexes import Fetching, index_opener
 from fcon_server.signing import SecretKeys
 from fcon_server.store.clock import Clock, SystemClock
 from fcon_server.store.context import Context
@@ -71,12 +72,14 @@ def create_app(  # noqa: PLR0913  # keyword-only settings with defaults: each ca
         clock=clock,
         new_id=new_id,
         open_paths=pages.OPEN_PATHS | {health.LIVENESS_PATH, health.READINESS_PATH},
-        open_prefixes=(*pages.OPEN_PREFIXES, api.PREFIX),  # the API checks its own token on every route
+        # the API checks its own token on every route, the receiver each webhook's signature
+        open_prefixes=(*pages.OPEN_PREFIXES, api.PREFIX, hooks.PREFIX),
         sign_in_path=pages.SIGN_IN_PATH,
         error_page=pages.error_page,
         form_expired_page=pages.form_expired_page,
         choose_password_path=pages.CHOOSE_PASSWORD_PATH,
         while_choosing=pages.WHILE_CHOOSING,
+        signed_prefixes=(hooks.PREFIX,),  # a webhook carries no cookie: its signature is its check
     )
     return with_middleware(RealAddress(gate, trusted_proxies, on_untrusted_forwarding))
 
@@ -119,7 +122,8 @@ def build_app(  # noqa: PLR0913  # keyword-only settings with defaults: each cal
     readiness keeps a connection of its own (design decision 3). With `scheduler`,
     `app.state.scheduler` is the scheduler's loop, running while the server runs; else None,
     so the app's tests start no thread (scheduler design decision 1). `app.state.encryption_key` is
-    the key for connections' secrets, or None; `app.state.environment` the environment the pages'
+    the key for connections' and package indexes' secrets, or None; `app.state.fetching` how the
+    publish route asks package indexes; `app.state.environment` the environment the pages'
     actions need a reason in.
     """
     pool = make_pool(database_url, pool_size, prepare=prepare)
@@ -136,6 +140,7 @@ def build_app(  # noqa: PLR0913  # keyword-only settings with defaults: each cal
     app.state.store = store
     app.state.scheduler = loop
     app.state.encryption_key = encryption_key
+    app.state.fetching = Fetching(index_opener())
     app.state.environment = Environment(environment, protected)
     app.state.site = pages.Site(keys=keys, environment=environment, secure_cookies=secure_cookies)
     app.include_router(health.router(database_url))
@@ -143,7 +148,9 @@ def build_app(  # noqa: PLR0913  # keyword-only settings with defaults: each cal
     app.include_router(run_pages.router())
     app.include_router(run_pages.actions_router())
     app.include_router(connection_pages.router())
+    app.include_router(connector_pages.router())
     app.include_router(api.router(app.state.environment))
+    app.include_router(hooks.router())
     app.mount(pages.STATIC_PATH, StaticFiles(directory=pages.STATIC_DIRECTORY))
     pages.install_error_pages(app)
     return app

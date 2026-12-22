@@ -412,3 +412,34 @@ class TestLookups:
             "the answer to a lookup of customers is over the block cap of 8000 bytes",
             "protocol",
         )
+
+
+SIGN_IN = {"scheme": "Bearer", "origin": "https://erp.example.test", "allow_http": False}
+REJECTED: tuple[dict[str, object], bytes] = (
+    {"type": "end", "outcome": "token_rejected", "reason": "the system turned down the access token"},
+    b"",
+)
+
+
+class TestASignedInDelivery:
+    def test_the_deliver_frame_carries_the_tasks_sign_in(self, claimed: ClaimedTask, package: Package) -> None:
+        host = ScriptedHost(REJECTED)
+
+        run_deliver(host, claimed, package.request(sign_in=SIGN_IN), BLOCK)
+
+        assert host.told()[0].header["sign_in"] == SIGN_IN
+
+    def test_a_block_that_signs_in_may_end_with_its_token_rejected(
+        self, claimed: ClaimedTask, package: Package
+    ) -> None:
+        ending = run_deliver(ScriptedHost(REJECTED), claimed, package.request(sign_in=SIGN_IN), BLOCK)
+
+        assert ending.outcome == "token_rejected"
+
+    def test_a_block_that_signs_in_no_way_ending_with_its_token_rejected_breaks_the_protocol(
+        self, claimed: ClaimedTask, package: Package
+    ) -> None:
+        ending = run_deliver(ScriptedHost(REJECTED), claimed, package.request(), BLOCK)
+
+        assert ending.outcome == "lasting"
+        assert "a block cannot end token_rejected" in str(ending.reason)

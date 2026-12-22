@@ -67,3 +67,6 @@ tmp/
 temp/
 *.tmp
 *.log
+
+# The simulator's state file (simulator/README.md, ADR 0040)
+fcon-simulator.sqlite3*

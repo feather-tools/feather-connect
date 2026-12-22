@@ -5,7 +5,8 @@ forgotten entry makes a page too closed, which shows at once. An address that is
 no route at all is closed too: only a signed-in user is told it is not found, so
 a stranger can't tell which addresses exist. The exception is `/api/`, open here to
 the API's own token check (`fcon_server.api.routes`), so an unknown `/api/` address
-answers 404 to anyone.
+answers 404 to anyone; and `/hooks/`, open to the webhook receiver's own signature check
+(`fcon_server.hooks`).
 
 For every request it makes the context: the request's tenant (decision 2), a
 request id, and `system:anonymous` until a session says who it is. For a closed
@@ -15,7 +16,7 @@ one that has run out), and puts them on the request as
 naming the page asked for (`/sign-in?next=...`) when it was a GET.
 
 A POST, PUT, PATCH or DELETE whose Origin names another site is refused before
-anything else, signed in or not; one behind sign-in whose form token (the field
+anything else, signed in or not, except a webhook's under `/hooks/`, checked by its signature; one behind sign-in whose form token (the field
 `csrf_token`, or the header `X-CSRF-Token`) is not the session's is refused too.
 Both get the form-expired page (403) and a refused audit record (design point
 5).
@@ -101,7 +102,8 @@ async def form_token(scope: Scope, receive: Receive) -> tuple[str, Receive]:
 class Gate:
     """Lets a request through to the app only when the gate's rules allow it, and answers it otherwise.
 
-    `open_paths` and `open_prefixes` need no sign-in; `while_choosing` are the
+    `open_paths` and `open_prefixes` need no sign-in; `signed_prefixes` are checked by their own
+    signature and skip the Origin check; `while_choosing` are the
     paths a user who must choose a password may still open. `error_page` answers
     when the session cannot be read, and `form_expired_page` answers a refused
     form.
@@ -121,6 +123,7 @@ class Gate:
         form_expired_page: Callable[[], Response],
         choose_password_path: str,
         while_choosing: frozenset[str],
+        signed_prefixes: tuple[str, ...] = (),
     ) -> None:
         self.app = app
         self.store = store
@@ -133,6 +136,7 @@ class Gate:
         self.form_expired_page = form_expired_page
         self.choose_password_path = choose_password_path
         self.while_choosing = while_choosing
+        self.signed_prefixes = signed_prefixes
 
     def _is_open(self, path: str) -> bool:
         """Whether `path` is open to anyone: on the open list, or under an open prefix."""
@@ -159,7 +163,11 @@ class Gate:
         state["signed_in"] = None
         with bind(context):
             changes = scope["method"] in CHANGES
-            if changes and comes_from_another_site(Headers(scope=scope)):
+            # A signed request (`signed_prefixes`, the webhooks) carries no cookie, so another site's
+            # Origin forges nothing: its signature is its check. `/api/` keeps the check: a browser
+            # holding a token has no business calling it from another site.
+            signed = scope["path"].startswith(self.signed_prefixes)  # none given: never
+            if changes and not signed and comes_from_another_site(Headers(scope=scope)):
                 await self._refuse(scope, receive, send, None, FOREIGN_ORIGIN)
                 return
             if self._is_open(scope["path"]):

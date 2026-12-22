@@ -49,6 +49,8 @@ PACKAGE_VERSION = Table("fcon.package_version", key=("tenant_id", "id"), changes
 CATALOG_ENTRY = Table("fcon.catalog_entry", key=("tenant_id", "id"), changes=True)
 CATALOG_DEFINITION = Table("fcon.catalog_definition", key=("tenant_id", "id"), changes=False)
 OPERATOR_SETTING = Table("fcon.operator_setting", key=("tenant_id", "id"), changes=True)
+# A connector package a package version's code binds, with what it offers (connector-packages, design decision 6).
+CONNECTOR_PACKAGE_USE = Table("fcon.connector_package_use", key=("tenant_id", "id"), changes=False)
 
 # The engine's (ADR 0028): only fcon_server.engine writes them. A claim token is never shown.
 RUN = Table("fcon.run", key=("tenant_id", "id"), changes=True)
@@ -103,7 +105,71 @@ CONNECTION_TEST = Table("fcon.connection_test", key=("tenant_id", "id"), changes
 CONNECTION_TEST_REQUEST = Table(
     "fcon.connection_test_request", key=("tenant_id", "id"), changes=True, secret=frozenset({"claim_token"})
 )
-CONNECTIONS = (CONNECTION_SETTING, CONNECTION_SECRET, CONNECTION_TEST, CONNECTION_TEST_REQUEST)
+# A side's OAuth2 sign-in, shared by every worker (oauth2-tokens, design decision 4): its tokens
+# sealed (ADR 0036) and its refresh token's keyed hash are never shown.
+CONNECTION_TOKEN = Table(
+    "fcon.connection_token",
+    key=("tenant_id", "id"),
+    changes=True,
+    secret=frozenset({"access_sealed", "refresh_sealed", "refresh_hash"}),
+)
+CONNECTIONS = (CONNECTION_SETTING, CONNECTION_SECRET, CONNECTION_TEST, CONNECTION_TEST_REQUEST, CONNECTION_TOKEN)
+
+# Events and readiness (events-and-readiness, design § Tables): the engine's own work, written
+# without an audit record (ADR 0030). The inbox is split by day like record blocks (ADR 0023); an
+# event id is taken once per dataset, keyed by it (ADR 0038). A readiness period's close by an
+# operator is audited. An event's claim token is never shown.
+INBOX_EVENT = Table(
+    "fcon.inbox_event", key=("tenant_id", "id", "created_at"), changes=True, secret=frozenset({"event_claim_token"})
+)
+INBOX_EVENT_ID = Table("fcon.inbox_event_id", key=("tenant_id", "dataset_id", "event_id"), changes=True)
+# The newest full event sealed per record key, so an older one is never sealed (the owner's choice A, 17-Dec-2026).
+INBOX_KEY = Table("fcon.inbox_key", key=("tenant_id", "dataset_id", "key"), changes=True)
+READINESS_PERIOD = Table("fcon.readiness_period", key=("tenant_id", "id"), changes=True)
+EVENTS_AND_READINESS = (INBOX_EVENT, INBOX_EVENT_ID, INBOX_KEY, READINESS_PERIOD)
+
+# The package registry (package-registry, design decision 4; ADR 0045). A stored file's chunks hold its
+# bytes: written set-based, never audited, so the audit log never holds a file's contents. An index's
+# password is sealed under FCON_ENCRYPTION_KEY (ADR 0036) and never shown.
+STORED_FILE = Table("fcon.stored_file", key=("tenant_id", "sha256"), changes=True)
+STORED_FILE_CHUNK = Table("fcon.stored_file_chunk", key=("tenant_id", "sha256", "number"), changes=False)
+PACKAGE = Table("fcon.package", key=("tenant_id", "id"), changes=False)
+PUBLISHED_VERSION = Table("fcon.published_version", key=("tenant_id", "id"), changes=True)
+PACKAGE_LIBRARY = Table("fcon.package_library", key=("tenant_id", "sha256"), changes=False)
+PUBLISHED_VERSION_LIBRARY = Table(
+    "fcon.published_version_library", key=("tenant_id", "version_id", "library_sha256"), changes=False
+)
+PACKAGE_INDEX = Table("fcon.package_index", key=("tenant_id", "id"), changes=True, secret=frozenset({"password"}))
+REGISTRY_LIMIT = Table("fcon.registry_limit", key=("tenant_id",), changes=True)
+# A publish that passed the rate check, counted by the rate (review round 1).
+PUBLISH_ATTEMPT = Table("fcon.publish_attempt", key=("tenant_id", "id"), changes=False)
+# An install of a version, claimed by a worker (package-install, design decision 2). A claim token is
+# never shown; nor is the load check's answer, up to 1 MB, which the catalog it records holds.
+INSTALL_REQUEST = Table(
+    "fcon.install_request", key=("tenant_id", "id"), changes=True, secret=frozenset({"claim_token", "answer"})
+)
+# A package's switched-on version and its switch in progress (package-switch, design decision 1).
+PACKAGE_STATE = Table("fcon.package_state", key=("tenant_id", "id"), changes=True)
+REGISTRY = (
+    STORED_FILE,
+    STORED_FILE_CHUNK,
+    PACKAGE,
+    PUBLISHED_VERSION,
+    PACKAGE_LIBRARY,
+    PUBLISHED_VERSION_LIBRARY,
+    PACKAGE_INDEX,
+    REGISTRY_LIMIT,
+    PUBLISH_ATTEMPT,
+    INSTALL_REQUEST,
+    PACKAGE_STATE,
+)
+# The time each dataset's source said it closed through (`Block(closed_through=...)`), moved only
+# forward when a read saying it seals, through the store's helpers, audited (webhooks decision 7).
+DATASET_CLOSURE = Table("fcon.dataset_closure", key=("tenant_id", "dataset_id"), changes=True)
+
+# The tables whose rows the engine adds as its own work, without an audit record (ADR 0030): its
+# runs and tasks, and the readiness periods its checks make (events-and-readiness, decision 6).
+ENGINE_WORK = (*ENGINE, READINESS_PERIOD)
 
 TABLES = (
     TENANT,
@@ -114,6 +180,7 @@ TABLES = (
     CATALOG_ENTRY,
     CATALOG_DEFINITION,
     OPERATOR_SETTING,
+    CONNECTOR_PACKAGE_USE,
     *STORED_DATA,
     *ENGINE,
     TASK_LOG_LINE,
@@ -122,4 +189,7 @@ TABLES = (
     *DELIVERY_LEDGER,
     LOOKUP_PIN,
     *CONNECTIONS,
+    *EVENTS_AND_READINESS,
+    DATASET_CLOSURE,
+    *REGISTRY,
 )

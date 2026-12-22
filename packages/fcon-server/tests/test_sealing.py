@@ -6,6 +6,7 @@ the changes set-based, numbers the version in its slice and gives the commit num
 
 import logging
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from typing import LiteralString
 from uuid import UUID
@@ -16,12 +17,13 @@ from fcon_sdk.core.fingerprints import fingerprint
 from fcon_sdk.core.partitions import Field, Scheme, Values
 from fcon_server.data import sealing
 from fcon_server.data.blocks import decode_records
-from fcon_server.data.reading import ReadSettings, start_read
+from fcon_server.data.reading import Read, ReadSettings, start_read
 from fcon_server.data.sealing import SliceResult
 from fcon_server.data.versions import Counts, Dataset, EmptySliceError
+from fcon_server.store.clock import FixedClock
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
-from fcon_server.store.transaction import Store
+from fcon_server.store.transaction import ConnectionSource, Store
 
 pytestmark = pytest.mark.database
 
@@ -709,3 +711,204 @@ def test_a_key_stored_before_the_dataset_was_read_from_a_table_moves_to_the_stor
     refused = read.add_block([a_sale("store-02", "20.00")])
 
     assert (refused, read.seal()[0].counts.changed) == ([], 1)
+
+
+# -- when a sealed read started (events-and-readiness, design decision 6) ------------------------------
+
+
+@dataclass(frozen=True)
+class LastRead:
+    last_read_at: datetime | None
+
+
+def progress_read_at(store: Store, tenant: Context, dataset: Dataset) -> datetime | None:
+    with store.transaction(tenant) as tx:
+        row = tx.fetch_one(
+            LastRead,
+            "SELECT last_read_at FROM fcon.dataset_progress"
+            " WHERE tenant_id = %(tenant_id)s AND dataset_id = %(dataset_id)s",
+            {"dataset_id": dataset.id},
+        )
+    assert row is not None
+    return row.last_read_at
+
+
+def slices_read_at(store: Store, tenant: Context, dataset: Dataset) -> list[datetime | None]:
+    with store.transaction(tenant) as tx:
+        rows = tx.fetch_all(
+            LastRead,
+            "SELECT last_read_at FROM fcon.partition"
+            " WHERE tenant_id = %(tenant_id)s AND dataset_id = %(dataset_id)s ORDER BY values_key",
+            {"dataset_id": dataset.id},
+        )
+    return [row.last_read_at for row in rows]
+
+
+def a_read_started_at(store: Store, tenant: Context, dataset: Dataset, records: list[dict[str, object]]) -> datetime:
+    """Starts a read of `records`, seals it, and gives when it started."""
+    read = start_read(store, tenant, dataset)
+    read.add(records)
+    read.seal()
+    return read.started_at
+
+
+def test_a_seal_keeps_when_its_read_started_on_the_datasets_progress(store: Store, tenant: Context):
+    dataset = orders()
+
+    started = a_read_started_at(store, tenant, dataset, [an_order(1001)])
+
+    assert progress_read_at(store, tenant, dataset) == started
+
+
+def test_a_seal_that_stores_nothing_keeps_when_its_read_started_on_its_slices(store: Store, tenant: Context):
+    dataset = orders()
+    three_orders(store, tenant, dataset)
+
+    started = a_read_started_at(store, tenant, dataset, [an_order(1001), an_order(1002, day="2026-10-19")])
+
+    assert slices_read_at(store, tenant, dataset) == [started, started]
+
+
+def test_a_slice_the_read_had_no_version_of_keeps_its_last_read(store: Store, tenant: Context):
+    dataset = orders()
+    first = a_read_started_at(store, tenant, dataset, [an_order(1001)])
+
+    second = a_read_started_at(store, tenant, dataset, [an_order(1002, day="2026-10-19")])
+
+    assert slices_read_at(store, tenant, dataset) == [first, second]
+
+
+def test_a_read_that_started_earlier_never_moves_the_datasets_last_read_back(store: Store, tenant: Context):
+    dataset = orders()
+    earlier = start_read(store, tenant, dataset)
+    earlier.add([an_order(1001)])
+    later = a_read_started_at(store, tenant, dataset, [an_order(1002, day="2026-10-19")])
+
+    earlier.seal()
+
+    assert progress_read_at(store, tenant, dataset) == later
+
+
+def test_a_read_that_started_earlier_never_moves_a_slices_last_read_back(store: Store, tenant: Context):
+    # The earlier read sealed its first day partway; a later read of that day sealed before it (adversarial A17).
+    dataset = orders()
+    earlier = a_read_sealed_partway(store, tenant, dataset)
+    later = a_read_started_at(store, tenant, dataset, [an_order(1001)])
+
+    earlier.seal()
+
+    assert slices_read_at(store, tenant, dataset) == [later, earlier.started_at]
+
+
+@pytest.fixture
+def clock() -> FixedClock:
+    # Tomorrow (UTC): the audit log's partitions are made ahead from today.
+    return FixedClock(datetime.combine(datetime.now(UTC).date() + timedelta(days=1), time(6), UTC))
+
+
+@pytest.fixture
+def timed_store(store_source: ConnectionSource, clock: FixedClock) -> Store:
+    return Store(store_source, clock, new_id)
+
+
+def test_a_read_that_found_nothing_keeps_when_it_started_on_the_datasets_progress(
+    timed_store: Store, tenant: Context, clock: FixedClock
+):
+    dataset = orders()
+    read = start_read(timed_store, tenant, dataset)
+    started = clock.at
+    clock.at += timedelta(minutes=5)
+
+    read.seal()
+
+    assert progress_read_at(timed_store, tenant, dataset) == started
+
+
+def test_a_read_that_found_nothing_and_started_earlier_never_moves_the_datasets_last_read_back(
+    timed_store: Store, tenant: Context, clock: FixedClock
+):
+    dataset = orders()
+    earlier = start_read(timed_store, tenant, dataset)
+    clock.at += timedelta(minutes=5)
+    later = start_read(timed_store, tenant, dataset)
+    later.seal()
+
+    earlier.seal()
+
+    assert progress_read_at(timed_store, tenant, dataset) == clock.at
+
+
+def test_a_seal_of_a_read_nobody_says_the_start_of_keeps_no_last_read(store: Store, tenant: Context):
+    dataset = orders()
+    start_read(store, tenant, dataset)
+
+    with store.transaction(tenant) as tx:
+        sealing.seal_in(tx, dataset, new_id())
+
+    assert progress_read_at(store, tenant, dataset) is None
+
+
+def test_a_slow_read_is_dated_by_its_start_not_its_first_block(timed_store: Store, tenant: Context, clock: FixedClock):
+    dataset = orders()
+    read = start_read(timed_store, tenant, dataset)
+    started = clock.at
+    clock.at += timedelta(minutes=5)
+    read.add([an_order(1001)])
+
+    read.seal()
+
+    assert (progress_read_at(timed_store, tenant, dataset), slices_read_at(timed_store, tenant, dataset)) == (
+        started,
+        [started],
+    )
+
+
+def a_read_sealed_partway(store: Store, tenant: Context, dataset: Dataset) -> Read:
+    """A changes-only read that sealed its first slice when its candidates reached the limit, then read another."""
+    read = start_read(store, tenant, dataset, settings=ReadSettings(block_size=1, seal_every=2))
+    read.add([an_order(1001), an_order(1002), an_order(1003, day="2026-10-19")])
+    return read
+
+
+def test_a_seal_partway_through_a_read_leaves_the_datasets_last_read(store: Store, tenant: Context):
+    dataset = orders()
+
+    a_read_sealed_partway(store, tenant, dataset)
+
+    assert progress_read_at(store, tenant, dataset) is None
+
+
+def test_a_seal_partway_through_a_read_leaves_its_slices_last_read(store: Store, tenant: Context):
+    dataset = orders()
+
+    a_read_sealed_partway(store, tenant, dataset)
+
+    assert slices_read_at(store, tenant, dataset) == [None, None]
+
+
+def test_a_slice_sealed_partway_keeps_when_the_read_started_once_the_read_is_sealed(store: Store, tenant: Context):
+    dataset = orders()
+    read = a_read_sealed_partway(store, tenant, dataset)
+
+    read.seal()
+
+    assert slices_read_at(store, tenant, dataset) == [read.started_at, read.started_at]
+
+
+def test_a_sealed_version_keeps_when_its_read_started_not_its_first_record(
+    timed_store: Store, tenant: Context, clock: FixedClock
+):
+    read = start_read(timed_store, tenant, orders())
+    started = clock.at
+    clock.at += timedelta(minutes=5)
+    read.add([an_order(1001)])
+
+    [result] = read.seal()
+
+    with timed_store.transaction(tenant) as tx:
+        row = tx.fetch_one(
+            LastRead,
+            "SELECT read_started_at AS last_read_at FROM fcon.version WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+            {"id": result.version_id},
+        )
+    assert row == LastRead(started)

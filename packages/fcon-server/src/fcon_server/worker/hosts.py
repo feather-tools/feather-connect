@@ -14,7 +14,7 @@ from pathlib import Path
 
 from fcon_sdk import CONTRACT
 from fcon_server.hosting import process
-from fcon_server.hosting.process import Crash, HostProcess, StopReason
+from fcon_server.hosting.process import AS_THE_WORKER, Crash, HostProcess, HostSetup, StopReason
 from fcon_server.worker.heartbeats import Hosted
 
 
@@ -51,9 +51,9 @@ class Host:
         self.process.close()
 
 
-def start_host(code: HostedCode) -> Host:
-    """Starts a host of the package version's code."""
-    return Host(process.start_host([str(code.source)]))
+def start_host(code: HostedCode, setup: HostSetup = AS_THE_WORKER) -> Host:
+    """Starts a host of the package version's code, as the worker's `setup` says (host-isolation)."""
+    return Host(process.start_host([str(code.source)], setup=setup))
 
 
 @contextmanager

@@ -12,33 +12,56 @@ from pages.choose_password_page import ChoosePasswordPage
 from pages.connection_commands import ConnectionCommands
 from pages.connection_pages import ConnectionPage, ConnectionsListPage, Dashboard
 from pages.connection_project import ConnectionProject
+from pages.connection_token import ConnectionTokens, GivenTokens
+from pages.connector_listing import ConnectorListing
+from pages.connector_project import ConnectorProject
 from pages.container_host import ContainerHost
 from pages.data_commands import DataCommands
 from pages.database_commands import DatabaseCommands
 from pages.delivery_commands import DeliveryCommands
-from pages.delivery_project import DeliveryProject
+from pages.event_commands import EventCommands
+from pages.events_project import EventsProject
 from pages.first_admin import FirstAdministrator
 from pages.flow_code import FlowCode
 from pages.flow_tests import FlowTests
 from pages.project_commands import ProjectCommands
+from pages.readiness import Readiness
 from pages.form_expired_page import FormExpiredPage
+from pages.host_isolation import HostIsolation
 from pages.monitor import Monitor
 from pages.not_found_page import NotFoundPage
+from pages.oauth2_project import OAuth2Project
 from pages.overview_page import OverviewPage
+from pages.package_installing import PackageInstalling
+from pages.package_publishing import PackagePublishing
+from pages.package_switching import PackageSwitching
 from pages.own_product import OwnProduct
+from pages.postgres_project import PostgresProject
 from pages.run_actions import RunActions
 from pages.run_monitoring import RunMonitoring
+from pages.erp_control_api import ErpControlApi
+from pages.erp_control_page import ErpControlPage
+from pages.erp_program import ErpProgram
 from pages.server_commands import ServerCommands
+from pages.scenario_engine import ScenarioEngine
 from pages.scheduling import Scheduling
 from pages.server_log import ServerLog
 from pages.sidebar import Sidebar
+from pages.shop_webhook import ShopWebhook
 from pages.sign_in_page import SignInPage
+from pages.simulator_control_api import SimulatorControlApi
+from pages.simulator_control_page import SimulatorControlPage
 from pages.standard_setup import StandardSetup
 from pages.terminal import Terminal
 from pages.user_commands import UserCommands
 from pages.store_table import StoreTable
 from pages.workers import Workers
+from pages.pos_control_api import PosControlApi
+from pages.pos_control_page import PosControlPage
+from pages.pos_program import PosProgram
 from support import auth, captions, docker, run_database, stack, world
+from support.hub_receiver import HubReceiver
+from support.simulator import Simulator
 
 
 # Capabilities whose scenarios open no web page: with VIDEO=1 they are shown on
@@ -55,6 +78,13 @@ SCREEN_FEATURES = (
     "Server Commands",
     "Deliveries",
     "Connections",
+    "Events and Readiness",
+    "Connector Packages",
+    "Postgres Connector",
+    "Package Registry",
+    "Package Install",
+    "Package Switch",
+    "Host Isolation",
 )
 
 
@@ -64,7 +94,8 @@ def before_all(context):
             "Run the suite via `python run_acceptance.py` (not plain `behave`).\n"
             "The wrapper extracts Gherkin from openspec/**/spec.md and composes the effective spec."
         )
-    stack.start_all()
+    if stack.PRODUCT:  # ACCEPTANCE_PRODUCT=off: no product, no database (README)
+        stack.start_all()
     context.suite = world.Run()
 
 
@@ -83,7 +114,8 @@ def after_all(context):
 def before_scenario(context, scenario):
     # The run's database starts every scenario with no users, sessions or
     # sign-in attempts; the sign-ins kept for the run go with them.
-    run_database.reset_users()
+    if stack.PRODUCT:
+        run_database.reset_users()
     context.suite.signed_in_states.clear()
     auth.dispose_api()
     context.world = world.World(context.suite, scenario.name)
@@ -111,21 +143,54 @@ def before_scenario(context, scenario):
     context.server_log = ServerLog(context.world)
     context.workers = Workers(context.world, context.catalog)
     context.run_monitoring = RunMonitoring(context.world, context.user_commands)
+    context.host_isolation = HostIsolation(context.world, context.workers, context.run_monitoring)
     context.server_commands = ServerCommands(context.world, context.catalog, context.project_commands, context.user_commands)
+    context.package_publishing = PackagePublishing(context.world, context.project_commands, context.server_commands,
+                                                   context.audit_log, context.server_log)  # fmt: skip
+    context.package_installing = PackageInstalling(context.world, context.package_publishing, context.workers,
+                                                   context.audit_log)  # fmt: skip
+    context.package_switching = PackageSwitching(context.world, context.package_installing, context.catalog)
     context.scheduling = Scheduling(context.world, context.catalog, context.workers, context.server_commands)
     context.store_table = StoreTable(context.world, context.catalog, context.workers, context.scheduling)
-    context.delivery_project = DeliveryProject(context.world, context.catalog)
+    # The deliveries project, which the events-and-readiness scenarios extend (pages/events_project.py).
+    context.delivery_project = EventsProject(context.world, context.catalog)
+    context.events_project = context.delivery_project
+    context.scenario_engine = ScenarioEngine(context.world, context.catalog, context.workers, context.server_commands,
+                                             context.events_project)  # fmt: skip
+    context.readiness = Readiness(context.world, context.events_project, context.scenario_engine)
     context.deliveries = DeliveryCommands(context.world, context.delivery_project, context.data_commands,
                                           context.server_commands)  # fmt: skip
+    context.event_commands = EventCommands(context.world, context.events_project, context.deliveries)
     context.connection_project = ConnectionProject(context.world, context.catalog)
     context.connections = ConnectionCommands(context.world, context.connection_project, context.audit_log,
                                              context.workers, scenario.feature.name)  # fmt: skip
+    context.shop_webhook = ShopWebhook(context.world, context.events_project, context.scenario_engine,
+                                       context.connections, context.event_commands, context.server_log)  # fmt: skip
+    context.connector_project = ConnectorProject(context.world, context.catalog, context.workers, context.connections)
+    context.postgres_project = PostgresProject(context.world, context.catalog, context.workers, context.connections)
     context.dashboard = Dashboard(context.world, context.user_commands)
     context.connections_list = ConnectionsListPage(context.world)
+    context.connector_listing = ConnectorListing(context.world, context.connections, context.dashboard,
+                                                 context.accessibility)  # fmt: skip
     context.connection_page = ConnectionPage(context.world)
     context.run_actions = RunActions(context.world, context.catalog, context.audit_log)
     context.container_host = ContainerHost(context.world)
     context.standard_setup = StandardSetup(context.world, context.container_host)
+    context.simulator = Simulator(context.world)
+    context.simulator_page = SimulatorControlPage(context.world, context.simulator, context.accessibility)
+    context.simulator_api = SimulatorControlApi(context.simulator)
+    context.erp_api = ErpControlApi(context.simulator)
+    context.erp_program = ErpProgram(context.simulator)
+    context.erp_page = ErpControlPage(context.world, context.simulator, context.accessibility)
+    context.hub_receiver = HubReceiver()
+    context.pos_program = PosProgram(context.simulator)
+    context.pos_api = PosControlApi(context.simulator)
+    context.pos_page = PosControlPage(context.world, context.simulator, context.accessibility)
+    context.connection_tokens = ConnectionTokens(context.world)
+    context.given_tokens = GivenTokens(context.simulator)
+    context.oauth2_project = OAuth2Project(context.world, context.catalog, context.workers, context.connections,
+                                           context.simulator, context.connection_tokens, context.given_tokens,
+                                           context.pos_program)  # fmt: skip
     if scenario.feature.name in SCREEN_FEATURES:
         context.world.screen.open()  # VIDEO=1 only: these scenarios open no web page
 
@@ -149,6 +214,12 @@ def after_scenario(context, scenario):
     workers = getattr(context, "workers", None)
     if workers is not None:
         workers.close()  # the scenario's workers, stopped, and its package folders
+    host_isolation = getattr(context, "host_isolation", None)
+    if host_isolation is not None:
+        host_isolation.close()  # the run's worker running its hosts unisolated, stopped
+    package_installing = getattr(context, "package_installing", None)
+    if package_installing is not None:
+        package_installing.close()  # the workers' cache of environments, once they have stopped
     server_commands = getattr(context, "server_commands", None)
     if server_commands is not None:
         server_commands.close()  # the scenario's listener and scratch folder
@@ -158,9 +229,27 @@ def after_scenario(context, scenario):
     connection_project = getattr(context, "connection_project", None)
     if connection_project is not None:
         connection_project.close()  # the scenario's package folder
+    connector_project = getattr(context, "connector_project", None)
+    if connector_project is not None:
+        connector_project.close()  # the scenario's connector packages, flow package and till
+    oauth2_project = getattr(context, "oauth2_project", None)
+    if oauth2_project is not None:
+        oauth2_project.close()  # the scenario's connector packages, flow packages and token addresses
+    postgres_project = getattr(context, "postgres_project", None)
+    if postgres_project is not None:
+        postgres_project.close()  # the scenario's flow package, and its shop database with its users
+    package_publishing = getattr(context, "package_publishing", None)
+    if package_publishing is not None:
+        package_publishing.close()  # the team's own package index stops, the copies of package files go
     project_commands = getattr(context, "project_commands", None)
     if project_commands is not None:
         project_commands.close()  # the scenario's project folder
+    simulator = getattr(context, "simulator", None)
+    if simulator is not None:
+        simulator.close()  # its HTTP client; the World stops it after the pages close
+    hub_receiver = getattr(context, "hub_receiver", None)
+    if hub_receiver is not None:
+        hub_receiver.close()  # the stand-in for the hub lets go of its port
     standard_setup = getattr(context, "standard_setup", None)
     container_host = getattr(context, "container_host", None)
     try:

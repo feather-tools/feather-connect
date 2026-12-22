@@ -13,8 +13,10 @@ the sender's masker first.
 
 `finish` applies the delivery once every block is done (the move lets a state delivery's pin go);
 `fail` ends the attempt, counting tries from the delivery's last move to waiting or reversing;
-`gave_up` says whether that attempt gave the delivery up. `fail_unstarted` fails a delivery its
-sender could not even start.
+`gave_up` says whether that attempt gave the delivery up. An attempt that spends no try (the free
+rerun after a token turned down, oauth2-tokens decision 8) is kept with its number and record, so
+a resend still sees what it may have sent, but not counted among the tries (`chargeable_tries`, C5).
+`fail_unstarted` fails a delivery its sender could not even start, or resume.
 """
 
 import json
@@ -25,7 +27,7 @@ from uuid import UUID
 
 from fcon_sdk.core.keys import block_key
 from fcon_server.data.blocks import BlockRecord, encode_records
-from fcon_server.delivery import ledger, parents, resending
+from fcon_server.delivery import ledger, order, parents, resending
 from fcon_server.delivery.ledger import Delivery, DeliveryState
 from fcon_server.delivery.order import Started, lock_slices
 from fcon_server.delivery.routes import route
@@ -357,20 +359,56 @@ def finish(tx: Transaction, attempt: Started) -> None:
     ledger.move(tx, delivery, "applied")
 
 
-def fail(tx: Transaction, attempt: Started, kind: ErrorKind, message: str, *, mask: Masker = unmasked) -> DeliveryState:
+@dataclass(frozen=True)
+class _Tries:
+    """The tries a delivery's attempts have spent."""
+
+    tries: int
+
+
+# The chargeable attempts since the delivery's last move to waiting or reversing, up to this one.
+_CHARGEABLE = """
+    SELECT count(*) AS tries FROM fcon.delivery_attempt
+    WHERE tenant_id = %(tenant_id)s AND delivery_id = %(delivery_id)s AND is_chargeable
+        AND number BETWEEN %(since)s AND %(number)s
+"""
+
+
+def chargeable_tries(tx: Transaction, attempt: Started) -> int:
+    """The tries the delivery has spent up to this attempt, since its last move to waiting or reversing (round 2).
+
+    Only chargeable attempts count: the free rerun's does not (C5).
+    """
+    delivery = ledger.read(tx, attempt.delivery_id)
+    params = {"delivery_id": attempt.delivery_id, "since": delivery.tries_from_attempt, "number": attempt.attempt}
+    found = tx.fetch_one(_Tries, _CHARGEABLE, params)
+    return 0 if found is None else found.tries
+
+
+def fail(  # noqa: PLR0913  # the masker and whether it spends a try are options beside the error
+    tx: Transaction,
+    attempt: Started,
+    kind: ErrorKind,
+    message: str,
+    *,
+    mask: Masker = unmasked,
+    chargeable: bool = True,
+) -> DeliveryState:
     """Ends the attempt with the error, its message cleaned by the masker; gives the delivery's state after.
 
-    The tries count from the delivery's last move to waiting or reversing (round 2). A lasting
-    error, or a passing one at the route's last try, fails the delivery; a reverse instead stays
-    reversing, saying it is stuck (round 3). Another passing error ends the attempt `retried` and
-    leaves the delivery as it was, for the next run.
+    The tries count from the delivery's last move to waiting or reversing (`chargeable_tries`). A
+    lasting error, or a passing one at the route's last try, fails the delivery; a reverse instead
+    stays reversing, saying it is stuck (round 3). Another passing error ends the attempt `retried`
+    and leaves the delivery as it was, for the next run. An attempt not `chargeable` is kept but
+    spends no try (C5).
     """
     delivery = running_delivery(tx, attempt)
     running = check_running(tx, attempt)
     tries = int(route(tx, delivery.route_id).setting("tries"))
-    gives_up = kind == "lasting" or attempt.attempt - delivery.tries_from_attempt + 1 >= tries
+    spent = chargeable_tries(tx, attempt) - (not chargeable)  # this attempt, running, is counted as chargeable
+    gives_up = kind == "lasting" or spent >= tries
     cleaned = mask(message)
-    values = {"error_kind": kind, "error_message": cleaned, "ended_at": tx.now()}
+    values = {"error_kind": kind, "error_message": cleaned, "ended_at": tx.now(), "is_chargeable": chargeable}
     state = "failed" if gives_up else "retried"
     tx.update(DELIVERY_ATTEMPT, {"id": running.id}, {"state": state, **values}, running.row_version)
     if not gives_up:
@@ -415,21 +453,39 @@ _LAST_NUMBER = """
 """
 
 
-def fail_unstarted(tx: Transaction, delivery_id: UUID, message: str, *, mask: Masker = unmasked) -> None:
-    """Fails, as lasting, a waiting delivery its sender could not start (its slice can no longer be read).
+_UNSTARTED = frozenset({"waiting", "applying", "reversing"})  # the states `fail_unstarted` fails a delivery in
 
-    The ledger has no move from waiting to failed, so the delivery goes through applying, as a
-    start would take it (a delivery in any other state raises `StateMoveError`), with one attempt
-    that failed at once with the message, cleaned by the masker. The route and slice's lock is
-    taken before the delivery's row (#36's order).
+
+def fail_unstarted(tx: Transaction, delivery_id: UUID, message: str, *, mask: Masker = unmasked) -> None:
+    """Fails, as lasting, a delivery its sender could not start or resume: its slice can no longer be read, or its sign-in failed.
+
+    One attempt is added that failed at once with the message, cleaned by the masker. The ledger
+    has no move from waiting to failed, so a waiting delivery goes through applying first, as a
+    start would take it. One applying, resumed after its token was turned down (oauth2-tokens
+    decision 8), fails as it is; a reverse stays reversing, saying it is stuck, as `fail` leaves
+    one. A delivery in any other state, or one another sender is delivering (a live attempt),
+    raises `StateMoveError`. The route and slice's lock is taken before the delivery's row (#36's
+    order).
     """
     found = ledger.read(tx, delivery_id)
     lock_slices(tx, [(found.route_id, found.partition_id)])
-    ledger.move(tx, ledger.read(tx, delivery_id, held=True), "applying")
+    held = ledger.read(tx, delivery_id, held=True)
+    if held.state not in _UNSTARTED:
+        raise ledger.StateMoveError(f"a {held.state} delivery is not failed unstarted")
+    if order.is_being_delivered(tx, held):
+        raise ledger.StateMoveError("another sender is delivering it")
+    if held.state == "waiting":
+        ledger.move(tx, held, "applying")
     last = tx.fetch_one(_Number, _LAST_NUMBER, {"delivery_id": delivery_id})
     if last is None:  # pragma: no cover - an aggregate always gives its one row
         raise LookupError(delivery_id)
     number = last.number + 1
     ended = {"state": "failed", "error_kind": "lasting", "error_message": mask(message), "ended_at": tx.now()}
     tx.insert(DELIVERY_ATTEMPT, {"delivery_id": delivery_id, "number": number, "started_at": tx.now(), **ended})
-    ledger.move(tx, ledger.read(tx, delivery_id, held=True), "failed")
+    after = ledger.read(tx, delivery_id, held=True)
+    if after.state == "reversing":
+        tx.update(
+            DELIVERY, {"id": delivery_id}, {"reason": f"the reverse is stuck: {mask(message)}"}, after.row_version
+        )
+        return
+    ledger.move(tx, after, "failed")

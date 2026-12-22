@@ -12,6 +12,7 @@ table of stores (#94), each row's source through its store's own connection, `st
 
 import json
 import logging
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -43,6 +44,7 @@ from fcon_server.worker.supervisor import WorkerSettings, run_worker
 
 pytestmark = [pytest.mark.database, pytest.mark.usefixtures("empty_queue")]
 
+CACHE = Path(tempfile.mkdtemp(prefix="fcon-test-environments-"))  # never the user's own cache, which a worker cleans
 KEY = EncryptionKey(KEY_TEXT)
 ACCEPTED = "k3y-0f-the-trial"
 PRICES_ADDRESS = "https://prices.example.test/api"
@@ -339,7 +341,13 @@ def test_a_worker_given_the_key_hands_its_reads_their_secrets(erp: Erp):
     stop = threading.Event()
     worker = threading.Thread(
         target=run_worker,
-        args=(erp.store, erp.tenant, (erp.code,), stop, WorkerSettings(beat_every_s=0.05, encryption_key=KEY)),
+        args=(
+            erp.store,
+            erp.tenant,
+            (erp.code,),
+            stop,
+            WorkerSettings(beat_every_s=0.05, encryption_key=KEY, cache=CACHE),
+        ),
     )
     worker.start()
     try:

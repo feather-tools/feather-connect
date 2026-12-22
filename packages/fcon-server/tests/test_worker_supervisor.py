@@ -5,6 +5,7 @@ to stop through the event a stop signal sets.
 """
 
 import logging
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Generator, Iterator
@@ -16,13 +17,18 @@ from uuid import UUID
 
 import psycopg
 import pytest
+from install_kit import a_stored_version, requests_of
 
 from fcon_server.data.partitions import ensure_partition, parse_scheme
+from fcon_server.engine.claims import ClaimedTask
 from fcon_server.engine.errors import LeaseLostError
 from fcon_server.engine.runs import NewRun, add_run, start_run
 from fcon_server.engine.tasks import NewTask, add_task
+from fcon_server.events.inbox import Event, pushed_dataset, store_events
+from fcon_server.registry.installing import InstallAsked, finish_install, install
+from fcon_server.registry.switching import list_packages, switch
 from fcon_server.store.clock import SystemClock
-from fcon_server.store.context import Context
+from fcon_server.store.context import Context, bound
 from fcon_server.store.errors import StoreError
 from fcon_server.store.ids import new_id
 from fcon_server.store.transaction import ConnectionSource, Store
@@ -36,7 +42,8 @@ from fcon_server.worker.supervisor import WorkerSettings, run_worker
 pytestmark = [pytest.mark.database, pytest.mark.usefixtures("empty_queue")]
 
 ORDERS_1 = HostedCode(Hosted("orders", "1.0"), Path("src"), "orders")  # its code never runs: no task is queued
-QUICK = WorkerSettings(beat_every_s=0.05)
+CACHE = Path(tempfile.mkdtemp(prefix="fcon-test-environments-"))  # never the user's own cache, which a worker cleans
+QUICK = WorkerSettings(beat_every_s=0.05, refresh_every_s=0.05, cache=CACHE)
 WITHIN_S = 10
 
 
@@ -85,6 +92,27 @@ class Stuck(MemoryDestination):
 
 stuck = fc.Dataset("stuck", source=MemorySource([{"id": 1}], key="id"), key="id", change=fc.Full())
 stuck_flow = fc.Flow("stuck-copy", stuck, to=[Stuck("stuck-copy-destination")])
+
+
+class Shop(fc.Source):
+    # The shop, pushing its orders as events.
+    pass
+
+
+pushed = fc.Dataset("pushed", source=Shop(), key="id", change=fc.Events())
+pushed_flow = fc.Flow("pushed-copy", pushed, to=[MemoryDestination("pushed-copy-destination")])
+
+
+class SlowShop(fc.Source):
+    # The shop's system, taking two seconds over each fetch.
+
+    def fetch(self, ctx, keys):
+        time.sleep(2)
+        yield fc.Block([{"id": int(key)} for key in keys], last=True)
+
+
+fetched = fc.Dataset("fetched", source=SlowShop(), key="id", change=fc.Events())
+fetched_flow = fc.Flow("fetched-copy", fetched, to=[MemoryDestination("fetched-copy-destination")])
 """
 
 
@@ -455,7 +483,9 @@ def test_a_claim_that_fails_is_tried_again(
     caplog.set_level(logging.WARNING, logger="fcon.worker")
 
     with worker_running(Store(flaky, SystemClock(), new_id), tenant, ORDERS_1):
-        flaky.failures = 3  # the heartbeat, every 50 ms, may take some of them
+        # The install's and the connection test's claims come first, and the heartbeat and the versions
+        # thread may take some of them too: enough that the task's claim fails as well.
+        flaky.failures = 8
         assert wait_for(lambda: "a claim failed, tried again" in caplog.text)
         assert wait_for(lambda: flaky.failures == 0)  # the database is back before the worker stops
 
@@ -565,3 +595,125 @@ def test_a_worker_asked_to_stop_mid_read_lets_the_read_end_and_claims_no_more(
     assert not worker.is_alive()
     assert (task_state(store, tenant, first), task_state(store, tenant, second)) == ("done", "queued")
     assert listed(store, tenant) == ()
+
+
+def pushed_to(
+    store: Store,
+    tenant: Context,
+    set_setting: Callable[[Context, UUID, str, str], None],
+    package: str,
+    dataset: str,
+    event: Event,
+) -> UUID:
+    """Pushes the event to the package's dataset, its flow switched on; the seal task's id."""
+    with store.transaction(tenant) as tx:
+        flow = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.{dataset}-copy"})
+    assert flow is not None
+    set_setting(tenant, flow.id, "on", "on")
+    with store.transaction(tenant) as tx:
+        store_events(tx, pushed_dataset(tx, f"{package}.{dataset}"), [event])
+        seal = tx.fetch_one(Id, "SELECT id FROM fcon.task WHERE tenant_id = %(tenant_id)s AND kind = 'seal'")
+    assert seal is not None
+    return seal.id
+
+
+def test_a_worker_seals_a_pushed_slices_events_in_a_host_of_its_version(
+    store: Store,
+    tenant: Context,
+    record_package: Callable[[str], HostedCode],
+    set_setting: Callable[[Context, UUID, str, str], None],
+):
+    code = record_package(DATASETS)
+    seal = pushed_to(store, tenant, set_setting, code.hosted.package, "pushed", Event("evt-1", record={"id": 1}))
+
+    with worker_running(store, tenant, code):
+        assert wait_for(lambda: task_state(store, tenant, seal) == "done")
+
+
+def test_a_fetch_within_its_own_time_limit_outlasts_the_seal_time_limit(
+    store: Store,
+    tenant: Context,
+    record_package: Callable[[str], HostedCode],
+    set_setting: Callable[[Context, UUID, str, str], None],
+):
+    code = record_package(DATASETS)
+    seal = pushed_to(store, tenant, set_setting, code.hosted.package, "fetched", Event("evt-1", key="1"))
+
+    with worker_running(store, tenant, code, settings=replace(QUICK, seal_time_limit_s=1.0)):
+        assert wait_for(lambda: task_state(store, tenant, seal) == "done")
+
+    with store.transaction(tenant) as tx:
+        found = tx.fetch_one(State, "SELECT state FROM fcon.inbox_event WHERE tenant_id = %(tenant_id)s")
+    assert found == State("done")
+
+
+def test_a_task_runs_bound_to_its_tenant_for_the_log(store: Store, tenant: Context, monkeypatch: pytest.MonkeyPatch):
+    now = datetime.now(UTC)
+    claimed = ClaimedTask(
+        tenant.tenant_id, new_id(), "plan", None, new_id(), "1.0.0", None, None, None, new_id(), 1, 0, now, now
+    )
+    seen: list[str | None] = []
+
+    def watched(*_args: object) -> None:
+        context = bound()
+        seen.append(None if context is None else context.tenant_id)
+
+    monkeypatch.setattr(supervisor, "_run_supervised", watched)
+    worker = replace(tenant, tenant_id="the-workers")  # a worker's own context, across tenants
+
+    supervisor._run_task(store, worker, claimed, None, WorkerSettings())  # pyright: ignore[reportPrivateUsage, reportArgumentType]  # no host needed
+
+    assert seen == [tenant.tenant_id]
+
+
+# Installs (package-install, design decisions 2 and 8).
+
+
+def test_a_worker_hosting_nothing_answers_an_install_of_any_version(store: Store, tenant: Context, tmp_path: Path):
+    version_id = a_stored_version(store, tenant, tmp_path)
+    install(store, Caller(replace(tenant, actor="user:7"), Role.OPERATOR), InstallAsked("shop-flows", "1.3"))
+
+    with worker_running(store, tenant):
+        assert wait_for(lambda: [each.state for each in requests_of(store, tenant, version_id)] == ["answered"])
+
+    assert finish_install(store, tenant, requests_of(store, tenant, version_id)[0].id)
+
+
+def test_a_starting_worker_removes_an_environment_installed_nowhere(store: Store, tenant: Context, tmp_path: Path):
+    cache = tmp_path / "cache"
+    (cache / ("e" * 64) / "site").mkdir(parents=True)
+
+    with worker_running(store, tenant, settings=replace(QUICK, cache=cache)):
+        assert wait_for(lambda: not (cache / ("e" * 64)).exists())
+
+
+# Hosting installed versions and switching (package-switch, design decisions 2 and 3).
+
+
+def test_a_worker_starts_a_switchs_target_takes_it_live_and_reports_it_hosted(
+    store: Store, tenant: Context, tmp_path: Path
+):
+    version_id = a_stored_version(store, tenant, tmp_path)
+    operator = Caller(replace(tenant, actor="user:7"), Role.OPERATOR)
+    install(store, operator, InstallAsked("shop-flows", "1.3"))
+
+    with worker_running(store, tenant, settings=replace(QUICK, cache=tmp_path / "cache")):
+        assert wait_for(lambda: [each.state for each in requests_of(store, tenant, version_id)] == ["answered"])
+        assert finish_install(store, tenant, requests_of(store, tenant, version_id)[0].id)
+        switch(store, operator, "shop-flows", "1.3")
+
+        assert wait_for(lambda: list_packages(store, operator)[0].live == "1.3")
+        assert wait_for(lambda: [each.hosts for each in listed(store, tenant)] == [(Hosted("shop-flows", "1.3"),)])
+
+
+def test_a_cache_that_cannot_be_cleaned_is_logged_and_the_worker_goes_on(
+    store: Store, tenant: Context, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: Path
+):
+    def refused(*_arguments: object) -> int:
+        raise PermissionError("the folder is in use")
+
+    monkeypatch.setattr(supervisor, "clean_cache", refused)
+
+    supervisor._clean_cache(store, tenant, tmp_path)  # pyright: ignore[reportPrivateUsage]  # it runs once an hour
+
+    assert "the environments' cache was not cleaned, tried again in an hour: the folder is in use" in caplog.text

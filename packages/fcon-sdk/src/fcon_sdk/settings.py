@@ -11,7 +11,7 @@ environment's secrets, never from the code or the project, and it always prints 
 """
 
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from types import NoneType, UnionType
@@ -53,6 +53,16 @@ class Secret:
 
     name: str
     _value: str | None = field(default=None, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        """Refuses a name a side's secret is stored under, "read.<name>" or "write.<name>": it would be given that side's."""
+        if self.name.startswith(("read.", "write.")):
+            raise FlowCodeError(
+                "secret-name-of-a-side",
+                self.name,
+                f"the secret {self.name} is named as a side's secret is stored",
+                "Name it without the read. or write. start: a connector package's sides add those themselves.",
+            )
 
     def with_value(self, value: str) -> Self:
         """The same secret, holding its value: only the hub, or a local run, calls this."""
@@ -286,7 +296,9 @@ class Settings:
             setattr(self, each.name, _checked(type(self).__name__, each, value, Layer.CODE))
 
     def __repr__(self) -> str:
-        shown = ", ".join(f"{each.name}={getattr(self, each.name)!r}" for each in self.setting_fields)
+        shown = ", ".join(  # a field the worker alone is given may have no value here (`resolve`)
+            f"{each.name}={getattr(self, each.name)!r}" for each in self.setting_fields if hasattr(self, each.name)
+        )
         return f"{type(self).__name__}({shown})"
 
     @classmethod
@@ -308,11 +320,14 @@ class Settings:
         project: Mapping[str, object] | None = None,
         environment: Mapping[str, str] | None = None,
         secrets: Mapping[str, str] | None = None,
+        worker_only: Collection[str] = frozenset(),
     ) -> Resolved[Self]:
         """Each field's value in force, from the environment, else the project, else the code; a secret from `secrets`.
 
+        A field named in `worker_only` is one a sign-in's worker alone is given (oauth2-tokens,
+        design decision 6): with no value, a setting is left without one, and a secret holds none.
         Raises `FlowCodeError`, naming the setting, its layer and the fix, for a name the class
-        does not have, a value of the wrong type, a secret's value set as a setting, or a
+        does not have, a value of the wrong type, a secret's value set as a setting, or another
         setting or secret with no value.
         """
         given = {Layer.ENVIRONMENT: environment or {}, Layer.PROJECT: project or {}}
@@ -324,16 +339,23 @@ class Settings:
         layers: dict[str, Layer] = {}
         for each in cls.setting_fields:
             if each.kind == "secret":
+                if each.name in worker_only and cast(Secret, each.default).name not in (secrets or {}):
+                    continue  # its default, a secret with no value
                 chosen[each.name] = _secret_value(cls, each, given, secrets or {})
                 layers[each.name] = Layer.ENVIRONMENT
                 continue
             layer = next((layer for layer, values in given.items() if each.name in values), Layer.CODE)
             if layer is Layer.CODE and not each.has_default:
+                if each.name in worker_only:
+                    continue
                 raise _without_value(cls, each)
             raw = given[layer][each.name] if layer is not Layer.CODE else each.default
             chosen[each.name] = _checked(cls.__name__, each, raw, layer)
             layers[each.name] = layer
-        return Resolved(cls(**chosen), layers)
+        resolved = cls.__new__(cls)  # each value is checked already, and a worker's field may have none
+        for name, value in chosen.items():
+            setattr(resolved, name, value)
+        return Resolved(resolved, layers)
 
 
 def _secret_value(

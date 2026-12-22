@@ -252,11 +252,18 @@ class DataCommands:
 
     def read_unsplit(self, dataset, key, records, setup=False):
         """`fcon data read` of those records, given as dicts, into a dataset kept in one slice."""
+        return self._read_records(dataset, [KEY_FLAG, key], records, setup)
+
+    def read_split(self, dataset, key, records, setup=False):
+        """`fcon data read` of those records, given as dicts, into a dataset split by shop and by day."""
+        return self._read_records(dataset, [KEY_FLAG, key, BY_FLAG, SCHEME, TIME_ZONE_FLAG, TIME_ZONE], records, setup)
+
+    def _read_records(self, dataset, flags, records, setup):
         handle, path = tempfile.mkstemp(prefix="fcon-records-", suffix=".jsonl")
         try:
             with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as file:
                 file.writelines(json.dumps(record) + "\n" for record in records)
-            result = self._run([READ, dataset, path, KEY_FLAG, key])
+            result = self._run([READ, dataset, path, *flags])
         finally:
             os.remove(path)
         return self._as_setup(result) if setup else result

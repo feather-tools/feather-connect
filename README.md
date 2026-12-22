@@ -11,6 +11,8 @@ product must do, milestone by milestone, is in [`docs/requirements.md`](docs/req
 
 - **Flows in plain Python**, built with the `fcon-sdk` library: read from a source, shape the
   data, deliver it to several destinations.
+- **Connectors in packages of their own:** a flow uses a connector package's streams and
+  operations by name, and someone else's package works like a built-in one.
 - **One dashboard** to see every flow, run, slice and delivery, find what failed and why, and put
   it right without a command line.
 - **Safe by default:** every record carries its tenant, every change is audited, and a failed
@@ -21,7 +23,7 @@ product must do, milestone by milestone, is in [`docs/requirements.md`](docs/req
 
 | Part | Choice |
 |---|---|
-| Language | Python 3.14, managed with [uv](https://docs.astral.sh/uv/): three packages, `fcon-sdk`, `fcon-server` and `fcon-cli` |
+| Language | Python 3.14, managed with [uv](https://docs.astral.sh/uv/): three packages, `fcon-sdk`, `fcon-server` and `fcon-cli`, and a distribution per connector package and template ([ADR 0041](adr/0041-connector-packages.md)) |
 | Web | FastAPI and Jinja2, pages rendered on the server, HTMX for parts that refresh |
 | Database | Postgres 18 or later, plain SQL through psycopg |
 | Tests | pytest (100% coverage), behave with Playwright for the acceptance suite |
@@ -34,7 +36,7 @@ Why each choice was made: [`adr/`](adr/).
 ## Run it
 
 ```sh
-git clone -c core.symlinks=true https://github.com/siraj-samsudeen/feather-connect.git
+git clone -c core.symlinks=true https://github.com/feather-tools/feather-connect.git
 cd feather-connect
 docker compose up -d       # Postgres 18 on 127.0.0.1:5442
 cp .env.example .env       # PowerShell: Copy-Item .env.example .env

@@ -95,12 +95,63 @@ def log_format_unknown(text: str) -> Problem:
     )
 
 
+def sign_in_allow_http_unknown(text: str) -> Problem:
+    """The problem when FCON_SIGN_IN_ALLOW_HTTP is neither true nor false."""
+    return Problem(
+        Level.ERROR,
+        f"FCON_SIGN_IN_ALLOW_HTTP is not true or false: {text}.",
+        ("Use true only for development with simulated systems, or leave it unset for false.",),
+    )
+
+
 def worker_tasks_not_a_number(text: str) -> Problem:
     """The problem when FCON_WORKER_TASKS is not a whole number from 1 up."""
     return Problem(
         Level.ERROR,
         f"FCON_WORKER_TASKS is not a number of tasks: {text}.",
         ("Use a whole number from 1 up, or leave it unset for 4.",),
+    )
+
+
+def host_users_not_a_number(text: str) -> Problem:
+    """The problem when FCON_HOST_USERS, which the image sets, is not a whole number from 1 up."""
+    return Problem(
+        Level.ERROR,
+        f"FCON_HOST_USERS is not a number of host users: {text}.",
+        ("Leave it as the product's image sets it: the number of host users the image makes.",),
+    )
+
+
+def hosts_unisolated_unknown(text: str) -> Problem:
+    """The problem when FCON_HOSTS_UNISOLATED is neither on nor off."""
+    return Problem(
+        Level.ERROR,
+        f"FCON_HOSTS_UNISOLATED is neither on nor off: {text}.",
+        ("Use on to run package hosts as the worker's own user, on purpose, or leave it unset.",),
+    )
+
+
+def host_limit_not_a_number(name: str, text: str, default: int) -> Problem:
+    """The problem when a host's limit (FCON_HOST_MEMORY_MB, FCON_HOST_PROCESSES, FCON_HOST_OPEN_FILES) is not a whole number from 1 up."""
+    return Problem(
+        Level.ERROR,
+        f"{name} is not a number: {text}.",
+        (f"Use a whole number from 1 up, or leave it unset for {default}.",),
+    )
+
+
+def not_isolated(step: str, found: str, fix: str) -> Problem:
+    """The problem when a worker can't keep its package hosts apart on this machine: the step that failed, and what to do."""
+    return Problem(
+        Level.ERROR,
+        f'Package hosts can\'t run isolated on this machine: the step "{step}" failed: {found}.',
+        (
+            fix,
+            (
+                "Or run the worker with FCON_HOSTS_UNISOLATED=on, on purpose: package code can then read the "
+                "worker's database password, and every dashboard page says so."
+            ),
+        ),
     )
 
 
@@ -518,6 +569,24 @@ def line_not_an_object(path: str, number: int) -> Problem:
     return Problem(Level.ERROR, f"line {number} of {path} is not a JSON object.", (_JSON_LINES,))
 
 
+def event_not_readable(path: str, number: int, reason: str) -> Problem:
+    """The problem when a line of the events' file is not an event, or the inbox refuses its event; `reason` says why."""
+    return Problem(
+        Level.ERROR,
+        f"line {number} of {path} is not an event: {reason}.",
+        ('Give one event a line: {"id": "evt-1", "record": {...}} or {"id": "evt-2", "key": "1001"}.',),
+    )
+
+
+def dataset_not_pushed(name: str) -> Problem:
+    """The problem when events are pushed to a dataset that is not fed by events."""
+    return Problem(
+        Level.ERROR,
+        f"the dataset {name} is not fed by events, so it takes none.",
+        ("Push to a dataset declared with change=Events(), or read this one with fcon data read.",),
+    )
+
+
 def record_not_readable(path: str, number: int, reason: str) -> Problem:
     """The problem when the record on a line lacks its key or a field its slice comes from."""
     return Problem(
@@ -646,6 +715,29 @@ def kind_changed(reason: str) -> Problem:
     return Problem(Level.ERROR, f"{reason}.", ("A name keeps its kind: give the new one a name of its own.",))
 
 
+def shared_webhook_secret(reason: str) -> Problem:
+    """The problem (`shared-webhook-secret`) when a dataset's webhook secret is another package's dataset's too."""
+    return Problem(
+        Level.ERROR,
+        f"{reason}.",
+        ('Give each dataset its own webhook secret, such as Secret("refunds_webhook").',),
+    )
+
+
+def bad_sign_in(reason: str, fix: str) -> Problem:
+    """The problem when a connector's sign-in breaks a rule of the kit; `fix` is the kit's."""
+    return Problem(Level.ERROR, f"{reason}.", (fix,))
+
+
+def sign_in_differs(reason: str) -> Problem:
+    """The problem (`sign-in-differs`) when a connection signs in another way in another package, or in the version."""
+    return Problem(
+        Level.ERROR,
+        f"{reason}.",
+        ("Declare the same sign-in in each package that uses the connection, or give this one another connection.",),
+    )
+
+
 def rename_across_kinds(reason: str) -> Problem:
     """The problem when a package version renames an entry of one kind to a name of another."""
     return Problem(
@@ -669,9 +761,37 @@ def no_such_entry(name: str) -> Problem:
     return Problem(Level.ERROR, f"no flow, dataset or route is named {name}.", ("fcon catalog list shows the names.",))
 
 
+def flow_not_waiting(name: str) -> Problem:
+    """The problem when `fcon readiness` names a flow that runs on a schedule or by hand, so has no periods."""
+    return Problem(
+        Level.ERROR,
+        f"the flow {name} does not wait for its data.",
+        ("Only a flow declared with when_ready=fc.Ready([...]) has periods.",),
+    )
+
+
+def not_a_period(reason: str) -> Problem:
+    """The problem when `fcon readiness close` names no period of the flow; `reason` says why."""
+    return Problem(Level.ERROR, f"{reason}.", ("fcon readiness <flow> lists its periods and their starts.",))
+
+
+def readiness_usage() -> Problem:
+    """The problem when `fcon readiness` is given neither a flow nor `close <flow> <period start>`."""
+    return Problem(
+        Level.ERROR,
+        "give a flow, or close <flow> <period start>.",
+        ("fcon readiness shop-flows.report, or fcon readiness close shop-flows.report 2026-10-18 --reason <why>",),
+    )
+
+
 def not_in_code(reason: str) -> Problem:
     """The problem when a value is set on an entry the code no longer has; `reason` names it."""
     return Problem(Level.ERROR, f"{reason}.")
+
+
+def waits_for_off_flows(reason: str) -> Problem:
+    """The problem when a flow switched on waits for another package's flow that is off (R2.20); `reason` names both."""
+    return Problem(Level.ERROR, f"{reason}.", ("Switch on the flow it waits for first, or leave this flow off.",))
 
 
 def needs_a_reason(reason: str) -> Problem:
@@ -748,9 +868,42 @@ def token_user_disabled(name: str) -> Problem:
     )
 
 
+def publishing_needs_an_operator(reason: str) -> Problem:
+    """The problem when a token that may only publish would be below an operator; `reason` says whose role is."""
+    fix = "Give the token --role operator or developer, for a user who is an operator or above"
+    return Problem(Level.ERROR, f"{reason}.", (f"{fix} (fcon users set-role <name> operator).",))
+
+
 def no_such_token(name: str) -> Problem:
     """The problem when no token has the name."""
     return Problem(Level.ERROR, f"no token is named {name}.", ("See the tokens: fcon tokens list",))
+
+
+# -- the package registry (fcon registry) --------------------------------------------
+
+
+def index_address_not_allowed(reason: str) -> Problem:
+    """The problem when a package index's address is refused; `reason` says why."""
+    fix = "Give the address of the index's simple API, over https, such as https://pypi.org/simple/;"
+    return Problem(Level.ERROR, f"{reason}.", (f"{fix} its username and password with --username and --password.",))
+
+
+def index_listed_already(url: str) -> Problem:
+    """The problem when the package index is listed already."""
+    fix = "See the list: fcon registry indexes list. To change its username or password, remove it,"
+    return Problem(Level.ERROR, f"the package index {url} is listed already.", (f"{fix} then add it again.",))
+
+
+def index_password_needs_key(reason: str) -> Problem:
+    """The problem when an index's password can't be sealed: FCON_ENCRYPTION_KEY is not set; `reason` names the index."""
+    return Problem(
+        Level.ERROR, f"{reason}.", ("Set FCON_ENCRYPTION_KEY as the server has it, then add the index again.",)
+    )
+
+
+def no_such_index(url: str) -> Problem:
+    """The problem when no package index of the address is listed."""
+    return Problem(Level.ERROR, f"no package index {url} is listed.", ("See the list: fcon registry indexes list",))
 
 
 # -- the delivery ledger -----------------------------------------------------
@@ -773,6 +926,21 @@ def route_not_in_project(name: str, folder: str) -> Problem:
 def project_not_loaded(folder: str, reason: str) -> Problem:
     """The problem when the project in `folder` cannot be loaded; `reason` says why."""
     return Problem(Level.ERROR, f"the project in {folder} cannot be loaded: {reason}.", ("fcon check says more.",))
+
+
+_SET_SIGN_IN_LOCALLY = (
+    "Set the sign-in's settings in fcon.local.toml's [settings.<route>] and its secrets in its [secrets] "
+    "(or as FCON_SECRET_<NAME>), then deliver again."
+)
+
+
+def destination_not_signed_in(route: str, reason: str) -> Problem:
+    """The problem when a route's destination cannot sign in for a local delivery; `reason` says why."""
+    return Problem(
+        Level.ERROR,
+        f"the destination of {route} cannot sign in: {reason}.",
+        (_SET_SIGN_IN_LOCALLY,),
+    )
 
 
 def not_found(what: str) -> Problem:

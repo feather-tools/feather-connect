@@ -4,13 +4,17 @@ The list's counts and last test; a setting's source; a secret's state; which for
 with the version it read; the notice after a change; never a secret's value.
 """
 
+from dataclasses import replace
 from datetime import UTC, datetime
 
+from fcon_sdk.boundary.self_check import CheckLine
 from fcon_server.connection_views import (
     Asked,
+    SignInLine,
     connection_view,
     list_view,
 )
+from fcon_server.connections.sign_in_shown import ShownSignIn
 from fcon_server.connections.viewing import LastTest, ShownConnection, ShownSecret, ShownSetting, Source
 from fcon_server.run_views import Who
 
@@ -240,3 +244,36 @@ def test_an_operator_s_value_without_a_code_default_cannot_be_cleared() -> None:
     required = a_setting("client_id", "trial-client", Source.OPERATOR, 1, has_default=False)
 
     assert connection_view(WHO, a_connection((required,)), Asked()).settings[0].clear is None
+
+
+def test_the_page_says_each_line_of_the_last_test() -> None:
+    lines = (
+        CheckLine("side", "read", "failed", "the ERP refused the key"),
+        CheckLine("stream", "invoices", "not_tried", "the read side could not sign in"),
+        CheckLine("side", "write", "ok"),
+    )
+    shown = a_connection(last_test=LastTest(False, "read side: the ERP refused the key", "user:42", AT, lines))
+
+    assert connection_view(WHO, shown, Asked()).test_lines == (
+        "read side: failed, the ERP refused the key",
+        "stream invoices: not tried, the read side could not sign in",
+        "write side: ok, signed in",
+    )
+
+
+def test_a_connection_never_tested_shows_no_line() -> None:
+    assert connection_view(WHO, a_connection(), Asked()).test_lines == ()
+
+
+def test_the_page_says_where_each_sides_sign_in_stands() -> None:
+    sign_ins = (ShownSignIn("read", "signed_in", AT), ShownSignIn("write", "failed", AT, "the client is not accepted"))
+    shown = replace(a_connection(), sign_ins=sign_ins)
+
+    assert connection_view(WHO, shown, Asked()).sign_ins == (
+        SignInLine("read", "Read side", "signed in until 2026-12-14 09:00:12 UTC"),
+        SignInLine("write", "Write side", "sign-in failed at 2026-12-14 09:00:12 UTC: the client is not accepted"),
+    )
+
+
+def test_a_connection_that_does_not_sign_in_shows_no_sign_in_line() -> None:
+    assert connection_view(WHO, a_connection(), Asked()).sign_ins == ()

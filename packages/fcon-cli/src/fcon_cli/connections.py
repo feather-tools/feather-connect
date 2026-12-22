@@ -6,11 +6,18 @@ needs, and may take `--version`, the version `show` gave, so it applies only if 
 value since. `set-secret` reads the value without echo on a terminal, else as the first line of
 standard input, never from an argument, and never prints it. `test` runs the connector's test of
 a package folder's code (checked against the catalog, as a worker checks it), says ok or why it
-failed, and exits with 1 when it failed. Every refusal is a problem through the error helper.
+failed, and exits with 1 when it failed; `fcon connectors check` runs the same. A connector
+package's connection is tested by its self-check: `test` then prints its lines under the first
+line, a side's, a stream's and an operation's indented ("  read side: ok, signed in"), a
+warning not ("warning: ..."), and `show` prints the last test's lines under its own. A side's
+setting or secret is named `<side>.<name>` (`read.api-key`). For a connection that signs in with
+OAuth2, `show` prints one line per set side, "Sign-in (read side): signed in until <time>", in the
+words of the connection's page (issue 88, UI checklist). Every refusal is a problem through the
+error helper.
 """
 
 import getpass
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -23,9 +30,12 @@ from fcon_cli.services import cli_caller, open_store
 from fcon_cli.settings import DatabaseSettings
 from fcon_cli.table import print_table
 from fcon_cli.worker import checked_code
+from fcon_sdk.boundary.self_check import CheckLine
 from fcon_server.connections.changing import Target, clear_setting, set_secret, set_setting
 from fcon_server.connections.refusals import ConnectionRefusedError
 from fcon_server.connections.sealing import EncryptionKey
+from fcon_server.connections.self_check import line_text
+from fcon_server.connections.sign_in_shown import sign_in_words
 from fcon_server.connections.testing import run_connection_test
 from fcon_server.connections.viewing import (
     LastTest,
@@ -84,6 +94,12 @@ def _last_test(test: LastTest | None) -> str:
     return f"failed {_at(test.tested_at)}: {test.reason}"
 
 
+def _print_lines(lines: Sequence[CheckLine], out: TextIO) -> None:
+    """Prints a self-check's lines on `out`: each side's, stream's and operation's indented, then each warning."""
+    for line in lines:
+        print(line_text(line) if line.part == "warning" else f"  {line_text(line)}", file=out)
+
+
 def _counted(done: int, total: int) -> str:
     """How many of a connection's values are set: "1 of 2 set"."""
     return f"{done} of {total} set"
@@ -134,11 +150,14 @@ def _secret_row(secret: ShownSecret) -> tuple[str, str, str, str]:
 
 
 def show(settings: DatabaseSettings, name: str, out: TextIO) -> None:
-    """Print on `out` the connection `name`, its last test, and each setting and secret with its source and version."""
+    """Print on `out` the connection `name`, its last test, each side's sign-in, and each value with its source and version."""
     with _refusals():
         shown = show_connection(open_store(settings), cli_caller(), name)
     print(_title(shown), file=out)
     print(f"last test: {_last_test(shown.last_test)}", file=out)
+    _print_lines(() if shown.last_test is None else shown.last_test.lines, out)
+    for sign_in in shown.sign_ins:
+        print(f"Sign-in ({sign_in.side} side): {sign_in_words(sign_in, _at)}", file=out)
     rows = [*map(_setting_row, shown.settings), *map(_secret_row, shown.secrets)]
     print_table([SHOW_HEADINGS, *rows], out)
 
@@ -181,19 +200,21 @@ def set_secret_value(
     print(f"set the secret {change.name} of {change.connection}.", file=out)
 
 
-def test(settings: DatabaseSettings, name: str, folder: Path, key: EncryptionKey | None, out: TextIO) -> int:
+def test(  # noqa: PLR0913  # the database's settings, the connection, the folder, the key, the development setting, out
+    settings: DatabaseSettings, name: str, folder: Path, key: EncryptionKey | None, allow_http: bool, out: TextIO
+) -> int:
     """Test the connection `name` with the package's code in `folder`, say on `out` how it went; give the exit code.
 
-    0 when it worked, `TEST_FAILED_EXIT` when it failed. Raises ProblemError when the code is not
-    the recorded version, or no connector of the package that uses the connection has a test.
+    `allow_http` (FCON_SIGN_IN_ALLOW_HTTP) lets a side that signs in with OAuth2 sign in at a plain
+    http token address. 0 when it worked, `TEST_FAILED_EXIT` when it failed. Raises ProblemError
+    when the code is not the recorded version, or no connector of the package that uses the
+    connection has a test.
     """
     store = open_store(settings)
     caller = cli_caller()
     code = checked_code(store, caller.context, folder)
     with _refusals():
-        ending = run_connection_test(store, caller, name, code, key)
-    if ending.outcome == "ok":
-        print(f"ok: {name}", file=out)
-        return 0
-    print(f"failed: {name}: {ending.reason}", file=out)
-    return TEST_FAILED_EXIT
+        ending = run_connection_test(store, caller, name, code, key, allow_http=allow_http)
+    print(f"ok: {name}" if ending.outcome == "ok" else f"failed: {name}: {ending.reason}", file=out)
+    _print_lines(ending.lines, out)
+    return 0 if ending.outcome == "ok" else TEST_FAILED_EXIT

@@ -84,12 +84,14 @@ class VersionRow:
     position: object
     block_count: int
     records_refused: int
+    read_started_at: datetime
     row_version: int
+    closed_through: datetime | None = None  # the latest time the read's blocks said its source closed through
 
 
 VERSION_COLUMNS = """
     id, partition_id, read_id, kind, state, number, commit_number, records_read, added, changed, deleted,
-    unchanged, read_cursor, position, block_count, records_refused, row_version
+    unchanged, read_cursor, position, block_count, records_refused, read_started_at, row_version, closed_through
 """
 
 

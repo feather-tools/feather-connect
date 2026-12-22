@@ -101,3 +101,53 @@ def test_a_read_task_is_left_by_a_worker_hosting_none_of_its_versions(
         claimed = claim(tx, SETTINGS, hosted=[("another-package", "1.0")])
 
     assert claimed is None
+
+
+def add_hosted_seal(store: Store, tenant: Context, flow_id: UUID, partition_id: UUID) -> UUID:
+    """A run of the flow with one hosted seal task of a pushed slice, on version 1.0; the task's id."""
+    with store.transaction(tenant) as tx:
+        run_id = add_run(tx, NewRun(flow_id=flow_id, started_by="backfill"))
+        task_id = add_task(
+            tx, NewTask("seal", flow_id, "1.0", run_id=run_id, partition_id=partition_id, is_hosted=True)
+        )
+    assert task_id is not None
+    return task_id
+
+
+def test_a_hosted_seal_task_is_left_by_a_worker_hosting_none_of_its_versions(
+    store: Store, tenant: Context, flow_id: UUID, new_partition: Callable[[Context], UUID]
+):
+    add_hosted_seal(store, tenant, flow_id, new_partition(tenant))
+
+    with store.transaction(tenant) as tx:
+        claimed = claim(tx, SETTINGS, hosted=[(package_of(store, tenant, flow_id), "2.0")])
+
+    assert claimed is None
+
+
+def test_a_hosted_seal_task_is_claimed_hosted_by_a_worker_hosting_its_version(
+    store: Store, tenant: Context, flow_id: UUID, new_partition: Callable[[Context], UUID]
+):
+    wanted = add_hosted_seal(store, tenant, flow_id, new_partition(tenant))
+
+    with store.transaction(tenant) as tx:
+        claimed = claim(tx, SETTINGS, hosted=[(package_of(store, tenant, flow_id), "1.0")])
+
+    assert claimed is not None
+    assert (claimed.id, claimed.is_hosted) == (wanted, True)
+
+
+def test_a_claim_for_one_tenants_hosted_versions_leaves_another_tenants_task_of_the_same_name(
+    store: Store, tenant: Context, new_tenant: Callable[[], Context], new_flow: Callable[[Context], UUID]
+):
+    """package-switch, design decision 2: two tenants may hold the same package and number with other code."""
+    other = new_tenant()
+    other_flow = new_flow(other)
+    add_deliver(store, other, other_flow, "1.0")
+
+    with store.transaction(tenant) as tx:
+        claimed = claim(
+            tx, SETTINGS, hosted=[(package_of(store, other, other_flow), "1.0")], hosted_tenant=tenant.tenant_id
+        )
+
+    assert claimed is None
