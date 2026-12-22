@@ -28,6 +28,6 @@
 ## 4. Finish
 
 - [ ] 4.1 Review videos recorded and watched by the owner
-- [ ] 4.2 Code review (Codex or another Claude model), findings triaged, at most three rounds
-- [ ] 4.3 PR body lists what was deliberately not handled
+- [x] 4.2 Code review (Codex or another Claude model), findings triaged, at most three rounds
+- [x] 4.3 PR body lists what was deliberately not handled
 - [ ] 4.4 Specs synced and the change archived, as the branch's last commit
