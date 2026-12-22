@@ -62,9 +62,9 @@ def test_no_record_value_is_logged(context: MakeContext, caplog: pytest.LogCaptu
     "given", [[], {"results": "none"}, {"results": [1]}], ids=["a-list", "results-not-a-list", "a-record-not-an-object"]
 )
 def test_related_records_in_the_wrong_shape_fail_naming_the_navigation(context: MakeContext, given: object):
-    ctx = context(lambda _: odata([espresso_machine(to_SalesTax=given)]))
+    ctx = context(lambda _: odata([espresso_machine(to_ProductSalesTax=given)]))
 
-    with pytest.raises(Fail, match="SAP gave a to_SalesTax that is not a list of records"):
+    with pytest.raises(Fail, match="SAP gave a to_ProductSalesTax that is not a list of records"):
         _read(ctx)
 
 

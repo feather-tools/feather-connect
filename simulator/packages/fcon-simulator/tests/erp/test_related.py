@@ -61,9 +61,9 @@ def test_each_sales_area_comes_with_its_sales_status(client: TestClient, signed_
 
 
 def test_the_tax_classification_comes_for_india(client: TestClient, signed_in: dict[str, str]):
-    product = espresso(client, signed_in, "to_SalesTax")
+    product = espresso(client, signed_in, "to_ProductSalesTax")
 
-    tax = product["to_SalesTax"]["results"][0]
+    tax = product["to_ProductSalesTax"]["results"][0]
     assert {name: value for name, value in tax.items() if name != "__metadata"} == {
         "Product": "FG-1001",
         "Country": "IN",
@@ -117,7 +117,7 @@ def test_the_barcode_comes_under_the_unit_of_measure_marked_main(client: TestCli
 
 
 def test_a_list_read_expands_several_related_records_at_once(client: TestClient, signed_in: dict[str, str]):
-    expand = "to_Description,to_SalesDelivery, to_SalesTax,to_ProductUnitsOfMeasure/to_InternationalArticleNumber"
+    expand = "to_Description,to_SalesDelivery, to_ProductSalesTax,to_ProductUnitsOfMeasure/to_InternationalArticleNumber"
 
     answer = client.get(PRODUCTS, params={"$expand": expand}, headers=signed_in)
 
@@ -125,16 +125,16 @@ def test_a_list_read_expands_several_related_records_at_once(client: TestClient,
     assert {name for name in product if name.startswith("to_")} == {
         "to_Description",
         "to_SalesDelivery",
-        "to_SalesTax",
+        "to_ProductSalesTax",
         "to_ProductUnitsOfMeasure",
     }
     assert product["to_SalesDelivery"]["results"][0]["ProductSalesOrg"] == "1000"
 
 
 def test_a_related_record_not_named_is_left_out(client: TestClient, signed_in: dict[str, str]):
-    product = espresso(client, signed_in, "to_SalesTax")
+    product = espresso(client, signed_in, "to_ProductSalesTax")
 
-    assert [name for name in product if name.startswith("to_")] == ["to_SalesTax"]
+    assert [name for name in product if name.startswith("to_")] == ["to_ProductSalesTax"]
 
 
 def test_an_expand_of_another_related_record_is_refused_naming_it(client: TestClient, signed_in: dict[str, str]):
@@ -143,8 +143,8 @@ def test_an_expand_of_another_related_record_is_refused_naming_it(client: TestCl
     assert (answer.status_code, answer.json()["error"]["message"]["value"]) == (
         400,
         (
-            "$expand can only name to_Description, to_ProductUnitsOfMeasure, "
-            "to_ProductUnitsOfMeasure/to_InternationalArticleNumber, to_SalesDelivery, to_SalesTax, not 'to_Plant'."
+            "$expand can only name to_Description, to_ProductSalesTax, to_ProductUnitsOfMeasure, "
+            "to_ProductUnitsOfMeasure/to_InternationalArticleNumber, to_SalesDelivery, not 'to_Plant'."
         ),
     )
 
@@ -192,3 +192,9 @@ def test_a_product_with_no_barcode_has_none_under_its_unit_of_measure():
 )
 def test_the_sales_areas_text_is_read_area_by_area(text: str, areas: list[tuple[str, str, str]]):
     assert sales_areas(text) == areas
+
+
+def test_an_expand_of_the_sales_delivery_s_own_tax_name_is_refused(client: TestClient, signed_in: dict[str, str]):
+    answer = client.get(PRODUCTS, params={"$expand": "to_SalesTax"}, headers=signed_in)
+
+    assert answer.status_code == 400  # A_Product's tax classifications are to_ProductSalesTax

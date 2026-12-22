@@ -15,7 +15,7 @@ from fcon_sdk.values import Deleted
 from .conftest import Call, FakeContext, MakeContext, entity, odata, odata_error, refusal
 
 PRODUCTS = "sap/opu/odata/sap/API_PRODUCT_SRV/A_Product"
-EXPAND = "to_Description,to_SalesDelivery,to_SalesTax,to_ProductUnitsOfMeasure/to_InternationalArticleNumber"
+EXPAND = "to_Description,to_SalesDelivery,to_ProductSalesTax,to_ProductUnitsOfMeasure/to_InternationalArticleNumber"
 CHANGED = "/Date(1766221800000+0000)/"  # 2025-12-20T09:10:00Z
 
 
@@ -50,7 +50,7 @@ def espresso_machine(**changed: object) -> dict[str, object]:
                 "IsMarkedForDeletion": False,
             },
         ),
-        "to_SalesTax": _results({"Country": "IN", "TaxCategory": "JOIG", "TaxClassification": "1"}),
+        "to_ProductSalesTax": _results({"Country": "IN", "TaxCategory": "JOIG", "TaxClassification": "1"}),
         "to_ProductUnitsOfMeasure": _results(
             {
                 "AlternativeUnit": "EA",

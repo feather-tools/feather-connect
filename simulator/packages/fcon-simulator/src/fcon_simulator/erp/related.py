@@ -135,8 +135,8 @@ def product_related(product: Entry, base: str, expand: frozenset[str]) -> dict[s
         built["to_Description"] = {"results": [_description(product, base)]}
     if "to_SalesDelivery" in expand:
         built["to_SalesDelivery"] = {"results": _sales_deliveries(product, base)}
-    if "to_SalesTax" in expand:
-        built["to_SalesTax"] = {"results": [_sales_tax(product, base)]}
+    if "to_ProductSalesTax" in expand:
+        built["to_ProductSalesTax"] = {"results": [_sales_tax(product, base)]}
     if expand & {UNITS, BARCODES}:
         built[UNITS] = {"results": [_unit_of_measure(product, base, BARCODES in expand)]}
     return built
@@ -172,7 +172,7 @@ def condition_record_related(price: Entry, base: str, expand: frozenset[str]) ->
 
 
 PRODUCT_RELATED = Related(
-    frozenset({"to_Description", "to_SalesDelivery", "to_SalesTax", UNITS, BARCODES}), product_related
+    frozenset({"to_Description", "to_SalesDelivery", "to_ProductSalesTax", UNITS, BARCODES}), product_related
 )
 PRICE_RELATED = Related(frozenset({"to_SlsPrcgConditionRecord"}), price_related)
 CONDITION_RECORD_RELATED = Related(frozenset({VALIDITIES}), condition_record_related)

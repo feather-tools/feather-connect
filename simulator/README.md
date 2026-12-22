@@ -81,7 +81,7 @@ layer puts it in front of the ERP (design: `openspec/changes/erp-simulator/`):
   `allow-list-refused` is on, is the integration layer's plain-text 403.
 - A product is served with its related records when `$expand` names them, built from its flat
   entry (issue 124): `to_Description` (English), `to_SalesDelivery` (one per sales area, with its
-  sales status), `to_SalesTax` (India, `JOIG`), `to_ProductUnitsOfMeasure` and, under it,
+  sales status), `to_ProductSalesTax` (India, `JOIG`), `to_ProductUnitsOfMeasure` and, under it,
   `to_ProductUnitsOfMeasure/to_InternationalArticleNumber` (its barcode, marked main). The flat
   fields they come from (`GlobalTradeItemNumber`, `SalesAreas` as `1000/10, 2000/10:02`, a sales
   status after the colon, `TaxClassification`) are not served at the top level. A price has its

@@ -2230,8 +2230,8 @@
         "schema": {
           "type": "string"
         },
-        "example": "to_Description,to_SalesDelivery,to_SalesTax,to_ProductUnitsOfMeasure/to_InternationalArticleNumber",
-        "description": "A comma list of to_Description, to_SalesDelivery, to_SalesTax, to_ProductUnitsOfMeasure and to_ProductUnitsOfMeasure/to_InternationalArticleNumber"
+        "example": "to_Description,to_SalesDelivery,to_ProductSalesTax,to_ProductUnitsOfMeasure/to_InternationalArticleNumber",
+        "description": "A comma list of to_Description, to_SalesDelivery, to_ProductSalesTax, to_ProductUnitsOfMeasure and to_ProductUnitsOfMeasure/to_InternationalArticleNumber"
       },
       "expandPrice": {
         "name": "$expand",
@@ -2317,7 +2317,7 @@
               }
             }
           },
-          "to_SalesTax": {
+          "to_ProductSalesTax": {
             "type": "object",
             "properties": {
               "results": {

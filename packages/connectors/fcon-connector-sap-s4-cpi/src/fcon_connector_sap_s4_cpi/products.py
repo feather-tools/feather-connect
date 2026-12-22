@@ -19,7 +19,7 @@ from fcon_sdk.connectors import Context
 from fcon_sdk.values import Deleted
 
 PATH = "sap/opu/odata/sap/API_PRODUCT_SRV/A_Product"
-EXPAND = "to_Description,to_SalesDelivery,to_SalesTax,to_ProductUnitsOfMeasure/to_InternationalArticleNumber"
+EXPAND = "to_Description,to_SalesDelivery,to_ProductSalesTax,to_ProductUnitsOfMeasure/to_InternationalArticleNumber"
 PRODUCTS = EntitySet(PATH, "Product", expand=EXPAND)
 
 
@@ -57,7 +57,7 @@ class ProductSource(SapSource):
                     "TaxCategory": tax.get("TaxCategory"),
                     "TaxClassification": tax.get("TaxClassification"),
                 }
-                for tax in related(row, "to_SalesTax")
+                for tax in related(row, "to_ProductSalesTax")
             ],
         }
 
