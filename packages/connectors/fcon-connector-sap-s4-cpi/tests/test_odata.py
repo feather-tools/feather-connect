@@ -12,7 +12,7 @@ import pytest
 from fcon_connector_sap_s4_cpi.odata import ODataClient
 from fcon_sdk.changes import Fail
 
-from .conftest import READ_ENTRY, MakeContext, answer_of, entity, odata, odata_error, refusal
+from .conftest import READ_ENTRY, MakeContext, answer_of, odata, odata_error, refusal
 
 PRODUCTS = "sap/opu/odata/sap/API_PRODUCT_SRV/A_Product"
 READING = "reading the products"
@@ -78,12 +78,13 @@ def test_a_query_option_is_sent_encoded_and_read_back_as_given(context: MakeCont
     assert ctx.http.calls[0].query["$filter"] == wanted and " " not in ctx.http.calls[0].url
 
 
-def test_a_key_in_the_path_is_sent_encoded(context: MakeContext):
-    ctx = context(lambda _: entity({"Product": "A B"}))
+def test_an_encoded_slash_in_a_path_fails_before_it_is_sent(context: MakeContext):
+    ctx = context(lambda _: odata([]))
 
-    ODataClient(ctx, READING).entity(f"{PRODUCTS}('A B')", {})
+    with pytest.raises(Fail, match="the package's allow-list does not let GET"):
+        ODataClient(ctx, READING).get(f"{PRODUCTS}%2F..%2F..%2FAPI_BUSINESS_PARTNER%2FA_BusinessPartner")
 
-    assert ctx.http.calls[0].path == f"{PRODUCTS}('A B')" and " " not in ctx.http.calls[0].url
+    assert ctx.http.calls == []
 
 
 def test_the_rows_of_a_query_follow_saps_next_page(context: MakeContext):
@@ -125,30 +126,11 @@ def test_an_answer_that_is_not_odata_json_fails(context: MakeContext, body: obje
         ODataClient(ctx, READING).rows(PRODUCTS, {"$top": "200"})
 
 
-def test_an_entity_is_its_fields(context: MakeContext):
-    ctx = context(lambda _: entity({"Product": "FG-1001"}))
-
-    assert ODataClient(ctx, READING).entity(f"{PRODUCTS}('FG-1001')", {}) == {"Product": "FG-1001"}
-
-
-def test_an_entity_answer_that_is_no_object_fails(context: MakeContext):
-    ctx = context(lambda _: answer_of(200, {"d": [1]}, {"X-Fcon-Source": "sap"}))
-
-    with pytest.raises(Fail, match="the answer to reading the products is not SAP's OData JSON"):
-        ODataClient(ctx, READING).entity(f"{PRODUCTS}('FG-1001')", {})
-
-
-def test_an_entity_sap_does_not_have_is_none(context: MakeContext):
-    ctx = context(lambda _: refusal(404, odata_error("Resource not found for segment 'A_Product'"), "sap"))
-
-    assert ODataClient(ctx, READING).entity(f"{PRODUCTS}('FG-9999')", {}) is None
-
-
 def test_an_integration_layer_not_finding_its_route_is_a_refusal(context: MakeContext):
     ctx = context(lambda _: refusal(404, "no route", "cpi"))
 
     with pytest.raises(Fail, match="SAP Integration Suite refused reading the products: 404 no route"):
-        ODataClient(ctx, READING).entity(f"{PRODUCTS}('FG-1001')", {})
+        ODataClient(ctx, READING).rows(PRODUCTS, {})
 
 
 def test_the_allow_list_refusing_the_call_names_the_integration_layer(context: MakeContext):

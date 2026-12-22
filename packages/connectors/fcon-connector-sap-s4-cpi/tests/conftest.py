@@ -3,8 +3,8 @@
 `FakeWeb` stands for `ctx.http`, the system boundary: each signed-in call is recorded as a
 `Call`, and answered by the test's `answer` function with a `WebAnswer`, as the kit's client
 would give it. The product never imports the simulator; these tests answer as SAP and CPI do.
-`context` makes a `FakeContext` for a side with settings of its own; `odata`, `entity`, `refusal`
-and `odata_error` build the answers.
+`context` makes a `FakeContext` for a side with settings of its own; `odata`, `refusal` and
+`odata_error` build the answers.
 """
 
 import json
@@ -121,11 +121,6 @@ def odata(rows: list[dict[str, object]], next_url: str | None = None) -> WebAnsw
     if next_url is not None:
         found["__next"] = next_url
     return answer_of(200, {"d": found}, {"X-Fcon-Source": "sap"})
-
-
-def entity(row: dict[str, object]) -> WebAnswer:
-    """SAP's answer to a read of one entity by its key: `{"d": {...}}`."""
-    return answer_of(200, {"d": row}, {"X-Fcon-Source": "sap"})
 
 
 def odata_error(message: str) -> dict[str, object]:

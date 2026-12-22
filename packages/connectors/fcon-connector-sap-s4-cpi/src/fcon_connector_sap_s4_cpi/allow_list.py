@@ -1,13 +1,12 @@
 """The package's allow-list: the calls each entry point of the iFlow lets through, and the iFlow version needed (design 4).
 
 `ALLOW_LIST` is read once from `allow_list.toml`, shipped with the package. A call is on an entry
-point's list when its method is an entry's and its path, before any `?`, is the entry's path, or
-that path followed by one key in parentheses (`A_Product('FG-1001')`). The iFlow's own `_info`
-is on every list. The OData client refuses a call off the list before sending it; the iFlow build
+point's list when its method is an entry's and its path, before any `?`, is exactly the entry's
+path: never a key in parentheses, which could hold a path to another API
+(`A_Product('/../../API_BUSINESS_PARTNER/...')`). The iFlow's own `_info` is on every list. The OData client refuses a call off the list before sending it; the iFlow build
 writes the same lists into the iFlow's parameters, so CPI refuses it too.
 """
 
-import re
 import tomllib
 from dataclasses import dataclass
 from importlib.resources import files
@@ -16,9 +15,6 @@ from typing import Literal, cast
 type EntryPoint = Literal["read", "write"]
 
 INFO = "_info"  # the iFlow's account of itself, answered by the iFlow on each entry point
-# One key in parentheses: quoted texts (a quote in one doubled) and other characters, but no
-# parenthesis, slash or stray quote, so nothing can follow the key.
-_KEY = r"\((?:'(?:[^']|'')*'|[^'()/])*\)"
 
 
 @dataclass(frozen=True)
@@ -34,11 +30,7 @@ class AllowList:
         path = path.split("?", 1)[0]
         if path == INFO:
             return True
-        for call in self.read if entry_point == "read" else self.write:
-            allowed_method, allowed_path = call.split(" ", 1)
-            if method == allowed_method and re.fullmatch(re.escape(allowed_path) + f"(?:{_KEY})?", path):
-                return True
-        return False
+        return f"{method} {path}" in (self.read if entry_point == "read" else self.write)
 
 
 def _read() -> AllowList:

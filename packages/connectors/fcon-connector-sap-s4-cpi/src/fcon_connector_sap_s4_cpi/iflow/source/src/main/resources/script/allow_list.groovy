@@ -4,20 +4,14 @@
  * checkCall runs first on each entry point. The Content Modifier "Parameters" before it sets the
  * exchange properties fcon.entryPoint ("read" or "write"), fcon.allowList (the entry point's
  * calls, "METHOD path" separated by ";"), fcon.version and fcon.sapClient. A call to "_info" is
- * answered here with the iFlow's version and allow-list. A call on the list is passed on to
+ * answered here with the iFlow's version and allow-list. A call on the list, its whole path one
+ * of the list's (never a key in parentheses, which could reach another API), is passed on to
  * SAP S/4HANA (fcon.route = "pass"); any other is answered 403. The caller's X-Correlation-Id
  * becomes the message's application id, so the call can be found in the message monitor.
  * markSap marks SAP's answers, refusals included; the iFlow's own answers are marked "cpi".
  */
 import com.sap.gateway.ip.core.customdev.util.Message
 import groovy.json.JsonOutput
-import groovy.transform.Field
-
-import java.util.regex.Pattern
-
-// One key in parentheses after an entity set's path, such as ('FG-1001'): quoted texts (a quote
-// in one doubled) and other characters, but no parenthesis, slash or stray quote.
-@Field final String KEY = /\((?:'(?:[^']|'')*'|[^'()\/])*\)/
 
 Message checkCall(Message message) {
     String entryPoint = message.getProperty("fcon.entryPoint")
@@ -56,7 +50,7 @@ List<String> calls(String spelled) {
 
 boolean allows(String call, String method, String path) {
     String[] parts = call.split(" ", 2)
-    return parts.length == 2 && method == parts[0] && path ==~ (Pattern.quote(parts[1]) + "(?:" + KEY + ")?")
+    return parts.length == 2 && method == parts[0] && path == parts[1]
 }
 
 String withClient(String query, String sapClient) {

@@ -5,8 +5,8 @@ names: `Product`, `ProductType`, `BaseUnit`, `ProductGroup`, `LastChangeDateTime
 `ProductDescription` (in the connection's language, else None; `LastChangeDateTime` None too when
 SAP gives none, for a product not changed since it was made), `GlobalTradeItemNumber` (the
 barcode marked main, else the first, else None), `SalesAreas` (each with its sales status) and
-`SalesTaxes`. A product is fetched by its number (`A_Product('FG-1001')`), one call each; one SAP
-no longer has is `Deleted`.
+`SalesTaxes`. A product is fetched by its number in a filter (`Product eq 'FG-1001'`), never in
+the path, one call each; one SAP no longer has is `Deleted`.
 """
 
 from collections.abc import Iterator, Sequence
@@ -69,11 +69,10 @@ class ProductSource(SapSource):
             records: list[Record] = []
             deletes: list[Deleted] = []
             for key in keys:
-                found = client.entity(f"{PATH}({literal(key)})", {"$expand": EXPAND})
-                if found is None:
+                found = client.rows(PATH, {"$filter": f"Product eq {literal(key)}", "$expand": EXPAND})
+                records += [self.record(ctx, row) for row in found]
+                if not found:
                     deletes.append(Deleted(key))
-                else:
-                    records.append(self.record(ctx, found))
             yield Block(records, deletes=deletes, last=True)
 
 

@@ -110,3 +110,14 @@ def test_the_command_writes_the_archive_where_it_is_told(tmp_path: Path):
     )
 
     assert zipfile.is_zipfile(out) and ran.stdout == f"wrote the iFlow archive {out}\n"
+
+
+def _script(archive: zipfile.ZipFile) -> str:
+    return archive.read("src/main/resources/script/allow_list.groovy").decode()
+
+
+def test_the_iflows_allow_list_check_takes_a_whole_path_alone(archive: zipfile.ZipFile):
+    script = _script(archive)  # CPI's Groovy can't run here: the check is read in its source
+
+    assert "method == parts[0] && path == parts[1]" in script
+    assert "KEY" not in script and "Pattern" not in script

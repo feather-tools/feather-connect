@@ -5,8 +5,8 @@ the products"). A call goes to `<base_url>/http/fcon/<entry point>/<SAP path>` w
 access token (`ctx.http.signed_in`), only when the package's allow-list lets it through (design
 decision 4), with `Accept`, the read's `X-Correlation-Id` (one new UUID per client) and
 `X-Fcon-Source`, the name of the dataset or check reading. `rows` reads one query's rows,
-following SAP's `__next` and refusing more rows than `$top` asked for; `entity` reads one
-entity by its key, None when SAP has none; `get` gives any other answer. A refusal fails as
+following SAP's `__next` and refusing more rows than `$top` asked for; `get` gives any other
+answer. No call names a key in its path: a key goes in a `$filter`. A refusal fails as
 `refusals` says. SAP's answers are outside input: JSON parsed strictly, its shape checked.
 """
 
@@ -17,7 +17,7 @@ from urllib.parse import quote, unquote, urlencode
 from uuid import uuid4
 
 from fcon_connector_sap_s4_cpi.allow_list import ALLOW_LIST, EntryPoint
-from fcon_connector_sap_s4_cpi.refusals import refused, who_answered
+from fcon_connector_sap_s4_cpi.refusals import refused
 from fcon_connector_sap_s4_cpi.settings import SapS4CpiSettings
 from fcon_sdk.boundary.web import WebAnswer
 from fcon_sdk.changes import Fail
@@ -27,8 +27,7 @@ type Row = dict[str, object]
 
 JSON = "application/json"
 SERVICES = "sap/opu/odata/"  # where SAP's OData services are, under the entry point as under SAP's own address
-NOT_FOUND = 404
-_PATH_SAFE = "/()'$,="  # what a path keeps as it is: a key in parentheses, $metadata
+_PATH_SAFE = "/$"  # what a path keeps as it is: its slashes, $metadata
 _QUERY_SAFE = "$',()"  # what a query keeps as it is: the options' names, a quoted literal
 
 
@@ -75,16 +74,6 @@ class ODataClient:
             if not isinstance(next_url, str) or not found.get("results"):
                 return rows
             answer = self.get(*self._next(next_url))
-
-    def entity(self, path: str, query: Mapping[str, str]) -> Row | None:
-        """The entity at `path` (a key in parentheses), or None when SAP has none."""
-        answer = self._sent(path, _encoded({**query, "$format": "json"}), JSON)
-        if answer.status == NOT_FOUND and who_answered(answer) == "sap":
-            return None
-        found = self._data(self._checked(answer))
-        if not isinstance(found, dict):
-            raise self._not_odata()
-        return cast(Row, found)
 
     def get(self, path: str, query: str = "", accept: str = JSON, *, what: str | None = None) -> WebAnswer:
         """The answer to a GET of `path` with the encoded `query`; raises `Fail` when CPI or SAP refused it.

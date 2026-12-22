@@ -13,7 +13,7 @@ from fcon_sdk.changes import Block
 from fcon_sdk.connectors import Context
 from fcon_sdk.values import Deleted
 
-from .conftest import Call, FakeContext, MakeContext, entity, odata, odata_error, refusal
+from .conftest import Call, FakeContext, MakeContext, odata
 
 PRODUCTS = "sap/opu/odata/sap/API_PRODUCT_SRV/A_Product"
 EXPAND = "to_Description,to_SalesDelivery,to_ProductSalesTax,to_ProductUnitsOfMeasure/to_InternationalArticleNumber"
@@ -211,18 +211,18 @@ def test_the_products_are_listed_by_number(context: MakeContext):
 
 
 def _sap_by_number(call: Call):
-    if call.path == f"{PRODUCTS}('FG-1001')":
-        return entity(espresso_machine())
-    return refusal(404, odata_error("Resource not found for segment 'A_Product'"), "sap")
+    found = call.query["$filter"] == "Product eq 'FG-1001'"
+    return odata([espresso_machine()] if found else [])
 
 
-def test_a_product_is_fetched_by_its_number(context: MakeContext):
+def test_a_product_is_fetched_by_its_number_in_a_filter(context: MakeContext):
     ctx = context(_sap_by_number)
 
     [block] = list(package.stream("products", connection="shop-erp").fetch(cast(Context, ctx), ["FG-1001"]))
 
     assert [record["Product"] for record in block.records] == ["FG-1001"]
-    assert ctx.http.calls[0].query["$expand"] == EXPAND
+    [call] = ctx.http.calls
+    assert (call.path, call.query["$filter"], call.query["$expand"]) == (PRODUCTS, "Product eq 'FG-1001'", EXPAND)
 
 
 def test_a_product_sap_no_longer_has_is_deleted(context: MakeContext):
@@ -238,4 +238,13 @@ def test_a_number_with_a_quote_is_fetched_with_the_quote_doubled(context: MakeCo
 
     list(package.stream("products", connection="shop-erp").fetch(cast(Context, ctx), ["O'B"]))
 
-    assert ctx.http.calls[0].path == f"{PRODUCTS}('O''B')"
+    assert ctx.http.calls[0].query["$filter"] == "Product eq 'O''B'"
+
+
+def test_a_key_that_reaches_for_another_api_stays_in_the_filter(context: MakeContext):
+    key = "x')/../../API_BUSINESS_PARTNER/A_BusinessPartner('"
+    ctx = context(_sap_by_number)
+
+    list(package.stream("products", connection="shop-erp").fetch(cast(Context, ctx), [key]))
+
+    assert ctx.http.calls[0].path == PRODUCTS
