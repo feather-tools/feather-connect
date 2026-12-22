@@ -12,8 +12,9 @@ from uuid import UUID
 
 import psycopg
 import pytest
+from psycopg.types.json import Jsonb
 from server_kit import a_delivery
-from switch_kit import installed, operator, switched_on
+from switch_kit import definitions_of, installed, operator, switched_on
 
 from fcon_server.api.environment import Environment
 from fcon_server.api.runs import retry
@@ -21,7 +22,7 @@ from fcon_server.engine.tasks import NewTask, add_task
 from fcon_server.registry.removing import uninstall
 from fcon_server.registry.retries import NotInstalledError
 from fcon_server.store.context import Context
-from fcon_server.store.tables import TASK
+from fcon_server.store.tables import DELIVERY, PARTITION, TASK
 from fcon_server.store.transaction import Store
 
 pytestmark = pytest.mark.database
@@ -61,6 +62,37 @@ def a_failed_delivery(store: Store, context: Context, version: str) -> _Task:
     return task_of(store, context, task_id)
 
 
+ORDERS = {"name": "shop-flows.orders", "key": ["id"]}
+TO_CRM = {"name": "shop-flows.orders-to-crm", "dataset": "shop-flows.orders"}
+_ENTRY = "SELECT id FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND name = %(name)s"
+
+
+def with_route(version: str, *, routes: list[dict[str, object]] | None = None) -> bytes:
+    """shop-flows `version`'s answer: its flow, the dataset shop-flows.orders, and by default its route to a CRM."""
+    return definitions_of(version, datasets=[ORDERS], routes=[TO_CRM] if routes is None else routes)
+
+
+def a_failed_delivery_to_crm(store: Store, context: Context, version: str) -> _Task:
+    """A failed deliver task, on `version`, of a slice of shop-flows.orders by its route to the CRM."""
+    with store.transaction(context) as tx:
+        flow, dataset, route = (
+            tx.fetch_one(_Id, _ENTRY, {"name": name})
+            for name in ("shop-flows.orders-sync", ORDERS["name"], TO_CRM["name"])
+        )
+        assert flow is not None and dataset is not None and route is not None
+        partition = tx.insert(PARTITION, {"dataset_id": dataset.id, "values": Jsonb({}), "values_key": "{}"})
+        values = {"route_id": route.id, "dataset_id": dataset.id, "partition_id": partition["id"], "commit_number": 1}
+        delivery = tx.insert(DELIVERY, values | {"kind": "starting", "content": "state", "state": "waiting"})
+        task_id = add_task(
+            tx, NewTask(kind="deliver", flow_id=flow.id, package_version=version, delivery_id=UUID(str(delivery["id"])))
+        )
+        assert task_id is not None
+        found = tx.fetch_one(_Task, _TASK, {"id": task_id})
+        assert found is not None
+        tx.update(TASK, {"id": task_id}, {"state": "failed"}, found.row_version)
+    return task_of(store, context, task_id)
+
+
 def task_of(store: Store, context: Context, task_id: UUID) -> _Task:
     with store.transaction(context) as tx:
         found = tx.fetch_one(_Task, _TASK, {"id": task_id})
@@ -71,10 +103,10 @@ def task_of(store: Store, context: Context, task_id: UUID) -> _Task:
 @pytest.fixture
 def uninstalled(store: Store, tenant: Context) -> _Task:
     """A failed deliver task of shop-flows 1.2, which was uninstalled once 1.3 was switched on."""
-    installed(store, tenant, "1.2")
+    installed(store, tenant, "1.2", with_route("1.2"))
     switched_on(store, tenant, "1.2")
-    failed = a_failed_delivery(store, tenant, "1.2")
-    installed(store, tenant, "1.3")
+    failed = a_failed_delivery_to_crm(store, tenant, "1.2")
+    installed(store, tenant, "1.3", with_route("1.3"))
     switched_on(store, tenant, "1.3")
     uninstall(store, operator(tenant), "shop-flows", "1.2")
     return failed
@@ -94,6 +126,21 @@ def test_a_retry_asked_to_run_on_the_switched_on_version_runs_there(store: Store
 
     task = task_of(store, tenant, uninstalled.id)
     assert (task.state, task.package_version, shown.state) == ("queued", "1.3", "queued")
+
+
+def test_a_retry_is_not_moved_to_a_switched_on_version_without_its_route(store: Store, tenant: Context):
+    installed(store, tenant, "1.2", with_route("1.2"))
+    switched_on(store, tenant, "1.2")
+    failed = a_failed_delivery_to_crm(store, tenant, "1.2")
+    installed(store, tenant, "1.3", with_route("1.3", routes=[]))
+    switched_on(store, tenant, "1.3")
+    uninstall(store, operator(tenant), "shop-flows", "1.2")
+
+    with pytest.raises(NotInstalledError, match="shop-flows 1.3 has no shop-flows.orders-to-crm") as refused:
+        retry(store, operator(tenant), STAGING, failed.id, failed.row_version, on_switched_on_version=True)
+
+    assert refused.value.fix == "Install shop-flows 1.2 again to retry it."
+    assert task_of(store, tenant, failed.id).state == "failed"
 
 
 def test_a_retry_of_an_installed_version_keeps_it(store: Store, tenant: Context):

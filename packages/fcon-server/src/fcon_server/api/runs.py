@@ -13,7 +13,7 @@ from uuid import UUID
 
 from fcon_server.api.environment import Environment, require_a_reason
 from fcon_server.engine.operators import retry_task
-from fcon_server.registry.retries import task_version, version_to_run
+from fcon_server.registry.retries import check_runs_on, task_version, version_to_run
 from fcon_server.store.errors import NotFoundError
 from fcon_server.store.tables import TASK
 from fcon_server.store.transaction import Store, Transaction
@@ -159,13 +159,16 @@ def retry(  # noqa: PLR0913  # who, where, which task at which version, and wher
     decision 6). Raises `NeedsAReasonError` in a protected environment when the caller's context
     gives no reason (audited), `NotFoundError`, `ChangedBySomeoneElseError` when the task is no
     longer at `row_version`, the engine's `StateMoveError` for a task a retry cannot requeue, and
-    `NotInstalledError` for a task of a version no longer installed, unless asked to move it.
+    `NotInstalledError` for a task of a version no longer installed, unless asked to move it, and
+    then when the version on lacks the flow, route or dataset it needs.
     """
     require(store, caller, Action.RETRY_TASKS)
     require_a_reason(store, caller, environment, (TASK, str(task_id)))
     with store.transaction(caller.context) as tx:
         found = task_version(tx, task_id)
         moved_to = None if found is None else version_to_run(found, on_switched_on_version=on_switched_on_version)
+        if found is not None and moved_to is not None:
+            check_runs_on(tx, task_id, found, moved_to)
         retry_task(tx, task_id, row_version)
         if moved_to is not None:
             tx.update(TASK, {"id": task_id}, {"package_version": moved_to}, row_version + 1)

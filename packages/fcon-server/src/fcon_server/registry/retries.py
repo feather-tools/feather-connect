@@ -4,7 +4,8 @@ A retry keeps the task's version, so a run finishes on the code it started on (R
 the registry holds but no longer installs can't run: the retry is refused, naming it, unless the
 operator chooses to run it on the package's switched-on version, which the task's audit record
 then shows. A version the registry does not hold (a folder recorded by hand in development)
-retries as before. `version_to_run` is the rule; `task_version` reads what it needs, its version locked. For the
+retries as before. `version_to_run` is the rule; `task_version` reads what it needs, its version locked;
+`check_runs_on` refuses a move to a version without the task's flow, route or dataset. For the
 retry service (`fcon_server.api.runs.retry`).
 """
 
@@ -95,3 +96,50 @@ def task_version(tx: Transaction, task_id: UUID) -> TaskVersion | None:
         return found
     tx.fetch_one(_Locked, _LOCK_VERSION, {"package": found.package, "version": found.version})
     return tx.fetch_one(TaskVersion, _TASK_VERSION, {"id": task_id})
+
+
+# The first entry, by name, the task needs that has no definition at the version it would move to:
+# its flow, its delivery's route and its slice's dataset (a deliver or a seal task; #160 review).
+_MISSING_AT = """
+    WITH needed AS (
+        SELECT task.flow_id AS entry_id FROM fcon.task AS task
+        WHERE task.tenant_id = %(tenant_id)s AND task.id = %(id)s
+        UNION
+        SELECT delivery.route_id FROM fcon.task AS task
+        JOIN fcon.delivery AS delivery ON delivery.tenant_id = task.tenant_id AND delivery.id = task.delivery_id
+        WHERE task.tenant_id = %(tenant_id)s AND delivery.tenant_id = %(tenant_id)s AND task.id = %(id)s
+        UNION
+        SELECT slice.dataset_id FROM fcon.task AS task
+        JOIN fcon.partition AS slice ON slice.tenant_id = task.tenant_id AND slice.id = task.partition_id
+        WHERE task.tenant_id = %(tenant_id)s AND slice.tenant_id = %(tenant_id)s AND task.id = %(id)s
+    )
+    SELECT entry.name FROM needed
+    JOIN fcon.catalog_entry AS entry ON entry.tenant_id = %(tenant_id)s AND entry.id = needed.entry_id
+    WHERE NOT EXISTS (
+        SELECT 1 FROM fcon.catalog_definition AS definition
+        JOIN fcon.package_version AS version
+            ON version.tenant_id = definition.tenant_id AND version.id = definition.package_version_id
+        WHERE definition.tenant_id = %(tenant_id)s AND version.tenant_id = %(tenant_id)s
+            AND definition.entry_id = entry.id AND version.package = entry.package AND version.version = %(version)s
+    )
+    ORDER BY entry.name
+    LIMIT 1
+"""
+
+
+@dataclass(frozen=True)
+class _Missing:
+    """An entry the task needs that the version it would move to does not have."""
+
+    name: str
+
+
+def check_runs_on(tx: Transaction, task_id: UUID, task: TaskVersion, moved_to: str) -> None:
+    """Raises `NotInstalledError` when `moved_to` lacks the flow, route or dataset the task `task_id` needs."""
+    missing = tx.fetch_one(_Missing, _MISSING_AT, {"id": task_id, "version": moved_to})
+    if missing is not None:
+        named = f"{task.package} {task.version}"
+        raise NotInstalledError(
+            f"{named} is no longer installed, and {task.package} {moved_to} has no {missing.name}",
+            f"Install {named} again to retry it.",
+        )
