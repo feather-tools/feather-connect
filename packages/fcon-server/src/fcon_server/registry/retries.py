@@ -4,7 +4,7 @@ A retry keeps the task's version, so a run finishes on the code it started on (R
 the registry holds but no longer installs can't run: the retry is refused, naming it, unless the
 operator chooses to run it on the package's switched-on version, which the task's audit record
 then shows. A version the registry does not hold (a folder recorded by hand in development)
-retries as before. `version_to_run` is the rule; `task_version` reads what it needs. For the
+retries as before. `version_to_run` is the rule; `task_version` reads what it needs, its version locked. For the
 retry service (`fcon_server.api.runs.retry`).
 """
 
@@ -67,6 +67,31 @@ _TASK_VERSION = """
 """
 
 
+# The task's registered version, locked so an uninstall waits for the retry, or the retry for it.
+_LOCK_VERSION = """
+    SELECT version.id FROM fcon.published_version AS version
+    JOIN fcon.package AS package ON package.tenant_id = version.tenant_id AND package.id = version.package_id
+    WHERE version.tenant_id = %(tenant_id)s AND package.tenant_id = %(tenant_id)s
+        AND package.name = %(package)s AND version.version = %(version)s
+    FOR SHARE OF version
+"""
+
+
+@dataclass(frozen=True)
+class _Locked:
+    """A registered version, as locking it reads it."""
+
+    id: UUID
+
+
 def task_version(tx: Transaction, task_id: UUID) -> TaskVersion | None:
-    """What `version_to_run` needs of the task `task_id`; None for a task the tenant does not have."""
+    """What `version_to_run` needs of the task `task_id`; None for a task the tenant does not have.
+
+    A registered version is locked, then read again: an uninstall locks it to check that no
+    unfinished task needs it, so the retry either sees the uninstall or is seen by it.
+    """
+    found = tx.fetch_one(TaskVersion, _TASK_VERSION, {"id": task_id})
+    if found is None or not found.is_registered:
+        return found
+    tx.fetch_one(_Locked, _LOCK_VERSION, {"package": found.package, "version": found.version})
     return tx.fetch_one(TaskVersion, _TASK_VERSION, {"id": task_id})

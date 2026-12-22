@@ -5,9 +5,12 @@ the version; asked to, it runs on the package's switched-on version, which the t
 shows. A version the registry does not hold (recorded by hand) retries as before.
 """
 
+import threading
+import time
 from dataclasses import dataclass
 from uuid import UUID
 
+import psycopg
 import pytest
 from server_kit import a_delivery
 from switch_kit import installed, operator, switched_on
@@ -111,3 +114,34 @@ def test_a_retry_of_a_version_the_registry_does_not_hold_is_as_before(store: Sto
     retry(store, operator(tenant), STAGING, failed.id, failed.row_version)
 
     assert task_of(store, tenant, failed.id).package_version == "0.9"
+
+
+def test_a_retry_waits_for_an_uninstall_in_progress_and_is_refused_by_it(
+    store: Store, tenant: Context, database_url: str
+):
+    """An uninstall that has locked its version and not committed yet: the retry must see what it commits."""
+    installed(store, tenant, "1.2")
+    switched_on(store, tenant, "1.2")
+    failed = a_failed_delivery(store, tenant, "1.2")
+    outcome: list[BaseException | None] = []
+
+    def retried() -> None:
+        try:
+            retry(store, operator(tenant), STAGING, failed.id, failed.row_version)
+            outcome.append(None)
+        except NotInstalledError as err:
+            outcome.append(err)
+
+    with psycopg.connect(database_url) as uninstalling:
+        uninstalling.execute(
+            "UPDATE fcon.published_version SET installed_at = NULL WHERE tenant_id = %s AND version = '1.2'",
+            [tenant.tenant_id],
+        )
+        thread = threading.Thread(target=retried)
+        thread.start()
+        time.sleep(0.5)  # the retry, unlocked, would be done by now
+        uninstalling.commit()
+    thread.join(10)
+
+    assert len(outcome) == 1 and isinstance(outcome[0], NotInstalledError)
+    assert task_of(store, tenant, failed.id).state == "failed"
