@@ -105,7 +105,7 @@ def test_each_pool_user_gets_its_folder_set_to_its_mode_then_handed_over(
 
     make_folders(_pool(tmp_path), tmp_path)
 
-    assert chowned == [("fcon-host-1", 20001, 0), ("fcon-host-2", 20002, 0)]
+    assert chowned == [("fcon-host-1", 20001, users.ROOT), ("fcon-host-2", 20002, users.ROOT)]  # root's group
     assert {stat.S_IMODE((tmp_path / name).stat().st_mode) for name in ("fcon-host-1", "fcon-host-2")} == {FOLDER_MODE}
 
 
@@ -119,7 +119,7 @@ def test_a_folder_already_handed_over_is_handed_over_again_as_it_is(
 
     make_folders(_pool(tmp_path)[:1], tmp_path)
 
-    assert chowned == [("fcon-host-1", 20001, 0)]
+    assert chowned == [("fcon-host-1", 20001, users.ROOT)]  # root's group, this test's user here
     assert stat.S_IMODE((tmp_path / "fcon-host-1").stat().st_mode) == 0o700  # its owner's cleaning sets it
 
 

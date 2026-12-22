@@ -11,13 +11,14 @@ import stat
 import sys
 import threading
 from pathlib import Path
+from typing import cast
 
 import pytest
 
 from fcon_sdk.boundary.lockdown import CAP_CHOWN, CAP_KILL, CAP_SETGID, CAP_SETPCAP, CAP_SETUID, HostLimits
 from fcon_server.hosting import isolation
 from fcon_server.hosting.isolation import KEPT_RIGHTS, IsolationRefusedError, check_isolation, prepare_hosts
-from fcon_server.hosting.users import PoolError, PoolUser, Ran
+from fcon_server.hosting.users import HostUsers, PoolError, PoolUser, Ran
 
 LIMITS = HostLimits(memory_mb=4096, processes=256, open_files=1024)
 USERS = (PoolUser("fcon-host-1", 20001, 20001, Path("/var/lib/fcon/hosts/fcon-host-1")),)
@@ -62,14 +63,19 @@ def machine(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
     monkeypatch.setattr(isolation, "find_pool_users", find_pool_users)
     monkeypatch.setattr(isolation, "make_folders", make_folders)
 
-    def clean(_user: PoolUser) -> object:
-        return answers["cleaning"]
+    def clean(_user: PoolUser) -> str | None:
+        return cast(str | None, answers["cleaning"])
 
     def run_as(_user: PoolUser, arguments: list[str], **_options: object) -> object:
         return answers["listing" if arguments[0] == "-c" else "probe"]
 
+    def host_users(users: tuple[PoolUser, ...]) -> HostUsers:
+        """The worker's pool, cleaning and stopping as this machine answers, never as a real user."""
+        return HostUsers(users, clean=clean, stop=lambda _user: None)
+
     monkeypatch.setattr(isolation, "clean", clean)
     monkeypatch.setattr(isolation, "run_as", run_as)
+    monkeypatch.setattr(isolation, "HostUsers", host_users)
     return answers
 
 
