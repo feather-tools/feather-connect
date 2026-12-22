@@ -1,5 +1,6 @@
 """Tests of ERP 1's declaration, starting set and automatic mode (design decisions 1 and 3; task 3.8)."""
 
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -190,22 +191,26 @@ MADE_ORDER = {
 # -- a state file saved before issue 124 -------------------------------------------
 
 
-def reopened_from_before_issue_124(clock: Clock, tmp_path: Path) -> SystemState:
+@pytest.fixture
+def reopened_from_before_issue_124(clock: Clock, tmp_path: Path) -> Iterator[SystemState]:
     """ERP 1 reopened from a state file saved before products had barcodes and prices sales areas."""
     store = Store(str(tmp_path / "simulator.sqlite3"))
     store.put_system("erp-1", "manual", Mix(), 0, 2)
     product: Entry = {"Product": "FG-1001", "ProductType": "FERT", "BaseUnit": "PC", "ProductGroup": "COFFEE",
-               "ProductDescription": "Espresso machine"}  # fmt: skip
+                      "ProductDescription": "Espresso machine"}  # fmt: skip
     store.put_entry("erp-1", "products", "FG-1001", Kept(product, START, 1))
     price: Entry = {"ConditionRecord": "0000001001", "Material": "FG-1001", "ConditionType": "PPR0",
-             "ConditionRateValue": "349.00", "ConditionCurrency": "INR", "ConditionValidityStartDate": "2026-01-01",
-             "ConditionValidityEndDate": "9999-12-31"}  # fmt: skip
+                    "ConditionRateValue": "349.00", "ConditionCurrency": "INR",
+                    "ConditionValidityStartDate": "2026-01-01", "ConditionValidityEndDate": "9999-12-31"}  # fmt: skip
     store.put_entry("erp-1", "prices", "0000001001", Kept(price, START, 2))
-    return SystemState(erp_system({}), clock=clock, store=store)
+    yield SystemState(erp_system({}), clock=clock, store=store)
+    store.close()
 
 
-def test_a_product_saved_before_barcodes_gets_one_from_its_number_in_the_first_sales_area(clock: Clock, tmp_path: Path):
-    product = reopened_from_before_issue_124(clock, tmp_path).entry("products", "FG-1001")
+def test_a_product_saved_before_barcodes_gets_one_from_its_number_in_the_first_sales_area(
+    reopened_from_before_issue_124: SystemState,
+):
+    product = reopened_from_before_issue_124.entry("products", "FG-1001")
 
     assert (product["GlobalTradeItemNumber"], product["SalesAreas"], product["TaxClassification"]) == (
         "8900000010011",
@@ -214,7 +219,7 @@ def test_a_product_saved_before_barcodes_gets_one_from_its_number_in_the_first_s
     )
 
 
-def test_a_price_saved_before_sales_areas_is_in_the_first_sales_area(clock: Clock, tmp_path: Path):
-    price = reopened_from_before_issue_124(clock, tmp_path).entry("prices", "0000001001")
+def test_a_price_saved_before_sales_areas_is_in_the_first_sales_area(reopened_from_before_issue_124: SystemState):
+    price = reopened_from_before_issue_124.entry("prices", "0000001001")
 
     assert (price["SalesOrganization"], price["DistributionChannel"]) == ("1000", "10")
