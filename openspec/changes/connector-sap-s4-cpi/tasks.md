@@ -30,7 +30,7 @@
 - [x] 3.6 The allow-list file and its reading: each entry point's calls and the iFlow version the package needs (design 4)
 - [x] 3.7 The OData client: the read entry point's address, the allow-list check before sending, `X-Correlation-Id` and `X-Fcon-Source`, OData V2 JSON (dates, decimals), key paging and `__next`, who refused and SAP's message cut to 300 characters (design 3, 4, 5)
 - [x] 3.8 The products source: read by change time with the look-back, `list_all`, `fetch`; records as design 2 says
-- [ ] 3.9 The prices source: read by change time, `list_all`, `fetch` by the five-part key, the condition type from the settings, the option `sales_area`; records and key as design 2 says (design 6, 9)
+- [x] 3.9 The prices source: read by change time, `list_all`, `fetch` by the five-part key, the condition type from the settings, the option `sales_area`; records and key as design 2 says (design 6, 9)
 - [ ] 3.10 The self-check: `_info`'s version and allow-list against the package's, then each service's `$metadata` (design 8)
 - [ ] 3.11 The iFlow source (unzipped project, Groovy allow-list check, `_info`, entry points and roles) and the build module writing one zip with each entry point's parameters from the allow-list file (design 7)
 - [ ] 3.12 Logs: a read's start with its correlation id; a failed read names the connection, the stream and who refused, never a token, a secret or a record's value
