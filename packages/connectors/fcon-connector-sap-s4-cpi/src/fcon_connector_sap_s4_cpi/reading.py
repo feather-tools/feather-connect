@@ -81,7 +81,7 @@ class SapSource(Source, ABC):
                 pages = (latest.seen(self.rows(ctx, page)) for page in by_key(client, entity_set))
                 yield from held_blocks(pages, lambda row: self.record(ctx, row), None, after=latest.position)
             else:
-                pages = (self.rows(ctx, page) for page in changed_since(client, entity_set, pos))
+                pages = (self.rows(ctx, page) for page in changed_since(client, entity_set, cast(str, pos)))
                 yield from blocks(pages, lambda row: self.record(ctx, row), pos, at=last_change)
 
     def list_all(self, ctx: Context) -> Iterator[Block]:

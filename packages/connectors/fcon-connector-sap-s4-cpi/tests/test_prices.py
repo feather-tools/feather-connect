@@ -179,7 +179,11 @@ def test_each_query_of_a_read_from_a_position_pages_by_condition_record(context:
 def test_only_the_last_block_of_a_read_is_where_the_read_began(context: MakeContext):
     full = [record_1002(number=f"{each:010d}") for each in range(TOP)]
     rest_of_changed = CHANGED_LATELY + f" and ConditionRecord gt '{TOP - 1:010d}'"
-    pages = {CHANGED_LATELY: full, rest_of_changed: [record_1002(number="0000009999")], CREATED_LATELY: [record_1002()]}
+    pages: dict[str | None, list[dict[str, object]]] = {
+        CHANGED_LATELY: full,
+        rest_of_changed: [record_1002(number="0000009999")],
+        CREATED_LATELY: [record_1002()],
+    }
     ctx = context(_by_filter(pages), name="prices")
 
     found = _read(ctx, TWO_DAYS_AGO)

@@ -2,9 +2,9 @@
 
 A page is one query of `TOP` rows (SAP's next pages followed). A read by change time asks the
 rows changed at or after its start, ordered by change time and key; after a full page whose last
-row changed at `t` with key `k`, it reads the rest of `t` (`eq t and <key> gt 'k'`) until a page
-is not full, then what changed after `t`, so rows sharing one change time never loop. A list asks
-every row by key, then after the last key read. Each query starts with the stream's own clauses.
+row shows the millisecond `t`, it reads every row of `[t, t + 1 ms)` by key, then what changed
+from `t + 1 ms`, so rows sharing one change time, however fine, never loop. A list asks every row
+by key, then after the last key read. Each query starts with the stream's own clauses.
 `blocks` makes a source's blocks of the pages: each at the position the source gives a page (its
 last row's change time, `last_change`, for a read by change time), the last one `last=True`, one
 even for an empty read. `held_blocks` does so for a read not ordered by change: the hub may seal
@@ -15,7 +15,6 @@ read started, and only the last gives the new position (design decision 3c).
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import cast
 
 from fcon_connector_sap_s4_cpi.odata import ODataClient, Row
 from fcon_connector_sap_s4_cpi.values import literal, time_literal, time_of, time_or_none
@@ -25,6 +24,7 @@ from fcon_sdk.values import Position
 TOP = 200  # rows a page asks for
 CHANGE_TIME = "LastChangeDateTime"  # SAP's change time, which each stream is read by
 OVERLAP = timedelta(minutes=10)  # each read by change time starts this long before the last one stopped
+MILLISECOND = timedelta(milliseconds=1)  # the finest time SAP's JSON shows
 
 
 @dataclass(frozen=True)
@@ -46,36 +46,41 @@ class EntitySet:
         return query
 
 
-def changed_since(client: ODataClient, entity_set: EntitySet, pos: Position) -> Iterator[list[Row]]:
-    """The non-empty pages of rows changed since `pos` (an ISO time, None for every row) less `OVERLAP`."""
+def changed_since(client: ODataClient, entity_set: EntitySet, pos: str) -> Iterator[list[Row]]:
+    """The non-empty pages of rows changed since `pos` (an ISO time) less `OVERLAP`, by change time and key.
+
+    SAP keeps times finer than the millisecond it shows, so after a full page whose last row shows
+    the millisecond `t`, the rows of `[t, t + 1 ms)` are read whole by key, then the read goes on
+    from `t + 1 ms`: rows sharing one time never loop (design decision 3c).
+    """
     order = f"{CHANGE_TIME},{entity_set.key_field}"
-    since = None if pos is None else datetime.fromisoformat(cast(str, pos)) - OVERLAP
-    clauses = () if since is None else (f"{CHANGE_TIME} ge {time_literal(since)}",)
+    clauses = (f"{CHANGE_TIME} ge {time_literal(datetime.fromisoformat(pos) - OVERLAP)}",)
     while True:
         page = client.rows(entity_set.path, entity_set.query(clauses, order))
         if page:
             yield page
         if len(page) < TOP:
             return
-        at = time_literal(time_of(page[-1][CHANGE_TIME], CHANGE_TIME))
-        while len(page) == TOP:  # the rest of the last row's change time, by key
-            after = f"{entity_set.key_field} gt {literal(str(page[-1][entity_set.key_field]))}"
-            page = client.rows(entity_set.path, entity_set.query((f"{CHANGE_TIME} eq {at}", after), order))
-            if page:
-                yield page
-        clauses = (f"{CHANGE_TIME} gt {at}",)
+        shown = time_of(page[-1][CHANGE_TIME], CHANGE_TIME)
+        next_millisecond = shown + MILLISECOND
+        yield from by_key(
+            client,
+            entity_set,
+            (f"{CHANGE_TIME} ge {time_literal(shown)}", f"{CHANGE_TIME} lt {time_literal(next_millisecond)}"),
+        )
+        clauses = (f"{CHANGE_TIME} ge {time_literal(next_millisecond)}",)
 
 
-def by_key(client: ODataClient, entity_set: EntitySet) -> Iterator[list[Row]]:
-    """The non-empty pages of every row, by key."""
-    clauses: tuple[str, ...] = ()
+def by_key(client: ODataClient, entity_set: EntitySet, clauses: tuple[str, ...] = ()) -> Iterator[list[Row]]:
+    """The non-empty pages of every row `clauses` asks (every row unless given), by key."""
+    after: tuple[str, ...] = ()
     while True:
-        page = client.rows(entity_set.path, entity_set.query(clauses, entity_set.key_field))
+        page = client.rows(entity_set.path, entity_set.query((*clauses, *after), entity_set.key_field))
         if page:
             yield page
         if len(page) < TOP:
             return
-        clauses = (f"{entity_set.key_field} gt {literal(str(page[-1][entity_set.key_field]))}",)
+        after = (f"{entity_set.key_field} gt {literal(str(page[-1][entity_set.key_field]))}",)
 
 
 def blocks(
