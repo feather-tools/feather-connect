@@ -223,6 +223,95 @@ the sign-in".
 - **What to do:** turn TLS on at the database; for a certificate from a private authority, set
   `tls_mode` to `require` on both sides until the connector takes that authority's certificate;
   only for a database on the same private network, and with a reason, set `disable`.
+### A publish fails because a package index can't be reached
+
+- **What it means:** `fcon publish` was refused with `publish-index`: the server could not reach
+  one of the environment's package indexes to fetch a library the package's lock pins. Nothing
+  of the version was kept; the same command can be run again.
+- **First checks:** `fcon registry indexes list` on the server's machine shows the indexes, in
+  the order they are asked (PyPI's when none is listed). The `fcon.registry` log line of the
+  refusal names the index's address, never its password. Check the server's network route to it,
+  and its proxy settings.
+- **What to do:** fix the route, or the index's address or password (`fcon registry indexes
+  remove`, then `add`), and publish again; or build the file with its libraries (`fcon build
+  --bundle`), which needs no index.
+
+### A publish fails because the registry's quota is used up or the publish rate is reached
+
+- **What it means:** `publish-quota`: the tenant's registry holds as much as its quota allows
+  (10 GB unless set), counting uploads that haven't finished. `publish-rate`: the token or user
+  has tried as many publishes in the last hour as it may (20 unless set), refused and broken-off
+  ones included. A rate reached by a CI token no one expected to publish that often may mean the
+  token leaked.
+- **First checks:** `fcon registry limits` on the server's machine shows the limits. For the
+  rate, the audit log shows who published and when.
+- **What to do:** for the quota, an administrator raises it (`fcon registry limits --quota-gb
+  <n>`); a withdrawn version that is not installed gives back its file's space (`fcon withdraw`). For the rate, wait for the hour
+  to pass or raise it (`--publishes-per-hour <n>`); if the token may have leaked, revoke it
+  (`fcon tokens revoke`) and make a new one.
+
+### An install waits for a worker
+
+- **What it means:** `fcon install` says `waiting for a worker`: no worker of the environment has
+  been heard from in the last 30 seconds, so no one has taken the install. It stays queued and
+  starts as soon as a worker runs; nothing is lost.
+- **First checks:** `fcon workers` (or `fcon status --env <name>`'s live workers). The worker's
+  log names each install it takes (`install request …, try N: …`) under `fcon.worker`.
+- **What to do:** start a worker (any worker installs, whatever it hosts), then run the same
+  `fcon install` again to see the outcome. An install still `installing` after its worker ran it
+  is finished by the scheduler within 30 seconds.
+
+### An install is refused by its load check
+
+- **What it means:** `install-load`: the version's code failed when the worker imported it (the
+  answer gives its last error line), its process crashed three times (killed, out of memory, or
+  past 60 seconds), or what it declares is wrong. `install-environment`: a file or library wheel
+  is missing from the registry or doesn't match its hash, or a library has no wheel for the
+  worker's machine. The version can't be used; the version before it is not touched.
+- **First checks:** the `fcon.registry` log line of the refusal, and the worker's `fcon.worker`
+  lines for the request (each try and its time). Run `fcon test` and `fcon build` on the
+  project at that version: the load check imports the code as they do, without the server's
+  settings.
+- **What to do:** fix the code or the lock, publish a new version, and install that. A refusal
+  caused by the worker's machine (memory, a missing wheel for its processor) is fixed there, and
+  the same version installed again.
+
+### A switch waits, or keeps failing
+
+- **What it means:** `fcon packages --env <name>` shows `switching to <version>`: the version
+  switched on still serves, and no worker has started the target yet (`fcon switch` said
+  `waiting for a worker` when none was heard from). `failed to switch to <version>: <error>`:
+  ten starts failed in total, across workers, and the version before it stays on. Each start
+  is counted with its error; each worker waits 1, 2, 4, 8, then 10 minutes before its next try.
+- **First checks:** the error on `fcon packages`, and the worker's `fcon.worker` lines: "a start
+  of <package> <version> failed (N of the switch's, so far): <error>" or "started <package>
+  <version>: switched on". "its code crashed when it was imported" is the load check's error,
+  as at install.
+- **What to do:** fix the cause (the code, the worker's machine, its free host slots), then
+  `fcon switch <package> --restart --env <name>` to try again from no failed starts, or
+  `fcon switch <package> --cancel --env <name>` to give up; a person's own switch to another
+  version replaces it. A cancel needs `--reason` in production, as a switch does.
+
+### A switch fails with "no free host slot"
+
+- **What it means:** the worker had every host slot (`FCON_WORKER_TASKS`) busy with a task when
+  it tried to start the target. Only a free slot, or one whose idle host it can close, takes a
+  new version; a running task is never stopped for a switch.
+- **First checks:** `fcon workers`: how busy each worker is, and how much work waits. Long reads
+  or deliveries keep slots busy.
+- **What to do:** usually nothing: the next try, after its wait, finds a slot when a task ends.
+  If it keeps failing, start another worker, or raise `FCON_WORKER_TASKS` on one, then
+  `fcon switch <package> --restart`.
+
+### A package runs a withdrawn version
+
+- **What it means:** `fcon packages` flags `running a withdrawn version`: the version switched on
+  was withdrawn (`fcon withdraw` warned so). It keeps serving; no install chooses it again, and
+  no switch goes back to it.
+- **First checks:** why it was withdrawn (the audit record of the withdraw, and its reason).
+- **What to do:** switch to another installed version, or install a fixed one and switch to it:
+  `fcon switch <package> <version> --env <name> --reason "<why>"`. Uninstalling it is refused
+  while it is switched on.
 
 ### Reading the connector packages' log lines
 
@@ -244,7 +333,7 @@ the sign-in".
 Run `fcon workers` (with `docker compose -f deploy/compose.yaml exec worker` before it on one
 machine). A worker shown as gone has been silent for 30 s: look at its logs, and restart it. A
 version listed as one no worker hosts needs a worker started with that package's folder; until
-packages are installed by the product, the setup's worker hosts none. A read that ends with "its
+installed versions are hosted (#68), the setup's worker hosts none, though it installs them. A read that ends with "its
 package crashed" counts against its task; at the third it fails: read the worker's log lines
 naming the task (`package host … said:`) for the package's own output.
 
@@ -257,6 +346,43 @@ deliver`; `--json` gives it under `"waiting"`). What piles up says where to look
   hosts are listed below the count. Deliver tasks also wait, on purpose, behind an earlier
   delivery of their route and slice, while a route is paused, or while another sender holds the
   delivery (a minute, the pause, a lease): `fcon data deliveries <route>` says which.
+
+### A worker refuses to start: "Package hosts can't run isolated on this machine"
+
+- **What it means:** the worker has a pool of host users (`FCON_HOST_USERS`, set by the image),
+  so it runs each package host as one of them, and a step it needs for that failed. It names the
+  step, what it found and what to do. Nothing was written: it never reached the database.
+- **First checks:** run the same steps by hand and read them, one per line, `ok` or `no`:
+  `docker compose -f deploy/compose.yaml run --rm --no-deps worker worker --check-isolation`
+  (docs/deploy.md, "Package hosts kept apart"). `root` or `rights`: the worker's container lost
+  `user: "0:0"` or its `cap_add`. `tasks at once`: `FCON_WORKER_TASKS` is above the pool's size.
+  `folders`: `/var/lib/fcon/hosts` is not root's, or others can write to it. `test host`: the
+  machine or its runtime refuses user switching (a security module, a rootless runtime).
+  `cache`: a pool user can't read `FCON_WORKER_CACHE` (set under root's home, or a folder above it
+  not 0755); leave it unset for `/var/cache/fcon/environments`.
+- **What to do:** fix the step the check names and start the worker again. If the machine can't
+  allow it, decide whether to run hosts unisolated (below), or move the worker to one that can.
+
+### A worker runs its package hosts unisolated
+
+- **What it means:** `FCON_HOSTS_UNISOLATED=on`: hosts run as the worker's own user. Package code
+  can read the worker's database password and other packages' processes and files. `fcon workers`
+  shows the worker as `unisolated`, the audit log has its row's insert with the reason "package
+  hosts run unisolated (FCON_HOSTS_UNISOLATED)", its log warns once at start, and every dashboard
+  page tells an operator "Package code is not isolated: it can read the worker's database
+  password." while it is live.
+- **First checks:** was it on purpose? Run the isolation check above on that machine.
+- **What to do:** when the check passes, remove `FCON_HOSTS_UNISOLATED` and restart the worker;
+  the warning goes once no live worker runs unisolated (30 s after it was last heard from).
+
+### A pool user is not given to another host
+
+The worker's log (`fcon.hosting`) says "pool user fcon-host-<n> is not given to another host: it
+could not be cleaned" and why. Before a pool user serves a new host, and once its host has ended,
+a process run as that user kills every process left under it and empties its folder; one that
+can't be cleaned is kept out until the worker restarts, and the worker has one host slot fewer.
+Restart the worker; if it keeps happening, a package starts processes faster than they are
+killed: find which from the worker's log lines naming the tasks before it.
 
 ### A task's log is missing lines on the dashboard
 

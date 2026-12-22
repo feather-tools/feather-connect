@@ -1,7 +1,8 @@
 """Tests of `fcon test` (pytest in a child process) and `fcon build` (the check, the wheel and the catalog file); design decisions 7 and 8.
 
-One test of each runs the real thing (pytest, `uv build`); the others give the command a runner
-that answers as pytest or uv would, so each exit code is seen.
+One test of `fcon test` runs pytest itself; the others give the command a runner that answers as
+pytest or uv would, so each exit code is seen. The build's package file, and the test that runs
+the real `uv build`, are in test_project_package_file.py.
 """
 
 import json
@@ -91,15 +92,6 @@ def test_without_pytest_the_tests_cannot_run(project: Path, monkeypatch: pytest.
     monkeypatch.setattr("fcon_cli.project.tests_command.importlib.util.find_spec", _nothing)
     report = run_tests(project, [], as_json=False)
     assert [each.code for each in report.findings] == ["pytest-missing"]
-
-
-def test_the_build_writes_the_wheel_and_the_catalog(project: Path, fcon: Fcon) -> None:
-    code, output = fcon("build", "--json")
-    answer = json.loads(output)
-    assert code == 0, output
-    assert answer["files"] == ["dist/shop_flows-0.1.0-py3-none-any.whl", "dist/shop-flows-0.1.0.catalog.json"]
-    catalog = json.loads((project / "dist/shop-flows-0.1.0.catalog.json").read_text(encoding="utf-8"))
-    assert [flow["name"] for flow in catalog["flows"]] == ["shop-flows.orders-sync"]
 
 
 def test_a_failing_check_builds_nothing(project: Path, fcon: Fcon) -> None:

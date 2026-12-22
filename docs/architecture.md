@@ -181,6 +181,26 @@ A host that breaks the protocol ends its task with a lasting error and is stoppe
 ended without saying is classed as the task's doing (out of memory, a signal, the time limit) or
 not (stopped for a lost lease or a stopping worker).
 
+**Hosts kept apart (host-isolation, ADR 0046).** The image makes a fixed pool of host users,
+`fcon-host-1` to `fcon-host-N` (`FCON_HOST_USERS`, 8). A worker with a pool runs as root with
+four rights (`CAP_SETUID`, `CAP_SETGID`, `CAP_CHOWN`, `CAP_KILL`) and starts each host as a free
+pool user, for the host's life: no other group, files private by default, its working and
+temporary folder `/var/lib/fcon/hosts/<user>`, of that user and root's group. The host is started
+as `python -I -m fcon_sdk.boundary <limits>` and, before anything of the package is on its path,
+sets its limits on itself (memory, processes, open files), refuses tracing, sets "no new
+privileges" and an empty set of capabilities (`fcon_sdk.boundary.lockdown`); the load check and a
+connection's test start the same way (`fcon_server.hosting.process.Place`). A pool user is
+cleaned before each host and after it (`fcon_server.hosting.cleaning`): the worker itself kills
+every process left under it, then a short process run as the user empties its folder; the worker
+stops a host by the same kill, and waits on it only with a time limit. A user whose processes
+outlive the kills goes out of service. Built environments are the worker's, read by every host. The worker decides
+its mode once at start (`fcon_server.hosting.isolation.prepare_hosts`): `isolated` after the
+steps `fcon worker --check-isolation` prints all pass, else it refuses to start; `unisolated` on
+purpose (`FCON_HOSTS_UNISOLATED`, hosts as the worker's own user); `development` with no pool. The
+mode is on the worker's row (`fcon.worker.isolation`), in `fcon workers`, in the row's audit record
+when unisolated, and, while a live worker runs unisolated, on every dashboard page an operator or
+above sees. Hosts still reach the network.
+
 **Route transforms run in the host, inside the `deliver` frame** (route-transforms, issue 55).
 The supervisor sends a block's stored changes, one per source key, a delete with the key's last
 stored content and every change with its stored pieces. The host runs the route's record
@@ -206,7 +226,8 @@ lookups from the state the other datasets had when the run started.
 ## Workers
 
 `fcon worker [--package <dir> ...]` runs a worker: it checks each package folder's code is the
-version the catalog recorded, then claims tasks of four kinds (across tenants), at most
+version the catalog recorded, hosts its tenant's installed versions beside those folders (see
+Switching versions without a restart), then claims tasks of four kinds (across tenants), at most
 `FCON_WORKER_TASKS` at once, each on a thread of its own with its lease renewed every 10 s:
 
 | Kind | Runs | Claimed by | Its effect, ended with the task in one transaction |
@@ -224,8 +245,8 @@ turns each ending into the engine's finish, retry, fail or cancel; a crash is co
 task, and a third fails it. A deliver task follows its delivery: the ledger counts the tries,
 and the task ends done, failed or queued again (spending no try) as the delivery's attempt ends.
 A worker writes a heartbeat row (`fcon.worker`) every 10 s; `fcon workers` lists the live
-workers, those silent for 30 s as gone, the waiting work by kind, and the versions waiting reads
-and deliveries need that no live worker hosts.
+workers, how each runs its package hosts, those silent for 30 s as gone, the waiting work by
+kind, and the versions waiting reads and deliveries need that no live worker hosts.
 
 The lines a read's or deliver task's package logs are masked with the task's secrets, logged by
 the worker, and kept in `fcon.task_log_line`, up to 10,000 per task, written in batches of 100,
@@ -327,6 +348,125 @@ flow names what it reads or writes, its key and how change is found when it bind
 only a flow names what it reads. The Postgres package's `table` and `query` streams and its
 `upsert`, `replace_slice` and `append` operations are general.
 
+## The package registry: publishing a package version
+
+A team's flows reach a server as a package version: one file, `<package>-<version>.fcon`, that
+`fcon build` writes (ADR 0045). It is a zip of the project's wheel, `pylock.toml` (every library
+the package uses at one version with its hashes, for Linux on x86-64 and ARM64; the product's
+own packages and what only they need are left out, since a worker's host has them) and
+`manifest.json` (name, version, summary, the flow library's contract version and the catalog).
+`fcon build --bundle` adds the libraries' wheels, for a server that reaches no package index.
+
+`fcon publish <file> --env <name>` streams the file to the server (`PUT
+/api/v1/packages/<package>/<version>`), which keeps it in its **registry**, per tenant, in
+Postgres (`fcon_server.registry`):
+
+- **Storage** behind one small interface (`RegistryStorage`): a file is kept once per tenant,
+  keyed by its SHA-256, in 1 MB chunks written each in a short transaction, marked complete only
+  once what was kept is read back with the right hash. Chunks are never audited; the file's and
+  the version's rows are.
+- **Checks**, in order: the caller's right (an operator or above, or a token that may only
+  publish), the declared length against the file cap, the rate (attempts by the token or user in
+  the last hour), the version number (never reused), the quota's room, the checksum, the zip's
+  directory before it is opened, the manifest and lock (read with caps; the code is never
+  unpacked or run), then each library wheel.
+- **Libraries** come only from the environment's package indexes (`fcon registry indexes`, PyPI
+  when none is listed), asked for the lock's file name and hash through the simple repository
+  API; an address in the lock is ignored, and no page outside an index's own address or on a
+  private network is fetched. A bundled file's libraries are taken from it behind the same hash
+  check. Each wheel is kept once per tenant and linked to every version that uses it.
+- **Limits**, set by an administrator with `fcon registry limits`: a 500 MB file, a 10 GB
+  registry and 20 publishes an hour unless set.
+- **The sweeper** removes versions and files left incomplete for a day, so a publish that broke
+  can simply be run again.
+
+Publishing only keeps a version.
+
+## Installing, withdrawing and uninstalling a version
+
+`fcon install <package> [<version>] --env <name>` (OpenSpec change `package-install`, #67) posts
+to the API, which marks the version installing and adds one row to `fcon.install_request`; any
+worker claims it, across tenants, with a lease, as it claims a connection's test:
+
+```mermaid
+flowchart LR
+  op["fcon install"] -- "POST .../install" --> api["fcon server<br/>install route"]
+  api -- "installing; one request" --> pg[("Postgres")]
+  worker["fcon worker"] -- "claims; reads the file and wheels" --> pg
+  worker -- "unpacks into" --> cache[("FCON_WORKER_CACHE<br/>one folder per file")]
+  worker -- "describe, time limit, 1 MB output" --> check["load check<br/>package code, no secrets"]
+  worker -- "the answer, as bytes" --> pg
+  api -- "checks the answer, records the catalog" --> pg
+```
+
+- **The environment** is a folder of the worker's cache (`FCON_WORKER_CACHE`, default
+  `~/.cache/fcon/environments`, or `/var/cache/fcon/environments` with a pool of host users, which
+  every host must read), named by the package file's SHA-256: the project's wheel and,
+  for each library, the wheel this machine loads, read from the registry with every hash
+  checked again and unpacked as an install into a folder would (no member may leave it; 100,000
+  files and 4 GB at most), built in a temporary folder and renamed into place. No index is asked.
+- **The load check** runs `python -m fcon_server.worker.describe` on the worker's Python with
+  that folder on its path and a host's environment (no `FCON_*` variable), for 60 seconds at
+  most, its output read up to 1 MB. Code that fails on import refuses the install; a crash
+  gives it back, and the third refuses it.
+- **The server** reads the worker's answer as untrusted: JSON within 1 MB and 64 levels, every
+  name under the package's own and no other package's, no flow switched on by its code. It
+  records the catalog as `fcon catalog record` does, every new flow off, and marks the version
+  installed, in one transaction; or refused, naming the check. The install route finishes an
+  answer while it waits (45 seconds); the scheduler's sweep finishes any other.
+- **Withdraw** marks a version withdrawn: no install chooses or installs it. Unless it is
+  installed, its file's bytes are removed (its row stays, as the version names it), and so are
+  those of each library wheel no version with a file uses. **Uninstall** is refused while a task
+  of the version is unfinished; the worker's cache, cleaned at its start and hourly, then drops
+  its environment, as it drops any unused for 7 days. Its catalog, runs, data and audit stay.
+
+An install keeps the version's definitions in the catalog, each tied to its stable entry (a new
+name gets a new entry, out of the code until the version is switched on); the catalog's entries
+stay on the switched-on version.
+
+## Switching versions without a restart
+
+`fcon switch <package> <version> --env <name> [--reason <text>]` (OpenSpec change
+`package-switch`, #68; ADR 0045 point 4) asks for a switch: the API checks the version and
+writes the package's state row (`fcon.package_state`: the switched-on version, the switch's
+target, `switching` or `failed`, its failed starts and last error, at its row version). The
+version switched on serves until a worker has started the target:
+
+```mermaid
+flowchart LR
+  op["fcon switch"] -- "POST .../packages/{p}/switch" --> api["fcon server<br/>checks the version"]
+  api -- "state row: switching to B" --> pg[("Postgres")]
+  worker["fcon worker<br/>every 10 s"] -- "reads the versions to host" --> pg
+  worker -- "builds B, load check, host in a free slot" --> host["host of B"]
+  worker -- "first started: B switched on,<br/>catalog moved, dropped flows' work cancelled" --> pg
+  worker -- "a failed start, with its error" --> pg
+```
+
+- **The checks at switch-on**: the version is installed and not withdrawn; one older than the
+  version switched on has served here before (`first_served_at`); each connection its entries
+  use has every secret and every required setting; no flow of another package that is on waits
+  for a flow the version drops or has off, and no flow it has on waits for one of another
+  package that is off (R2.20). A refusal names the check and its fix, and is audited.
+- **The workers**: every 10 s each worker reads its tenant's installed versions to host (switched
+  on, a switch's target, or used by an unfinished task) and hosts them beside its folders, a
+  folder winning over the registry's version of the same name and number. A target is started
+  when its environment is built, its code passes the load check, and a host of it starts in a
+  free or freed host slot; the heartbeat then reports it. The first worker that starts it takes
+  the switch live in one transaction at the row version it read; a worker that lost the race
+  carries on. A task is claimed only by a worker hosting its version for its tenant.
+- **Retries and failure**: a failed start is counted on the row with its error; each worker waits
+  1, 2, 4, 8, then 10 minutes before its next try; the tenth failed start fails the switch, and
+  the version before it stays on. `fcon switch --cancel` ends a switch in progress or a failed
+  one; `--restart` starts a failed one again from no failed starts.
+- **The catalog follows the switched-on version**: entries move to it; each flow keeps its on or
+  off switch, a new flow starts off, a flow the version no longer has leaves the code and its
+  queued or waiting tasks are cancelled. Runs started keep the version they started on.
+- **Retries of work** run on the version the task names; `fcon retry` of a task whose version is
+  no longer installed is refused unless `--on-switched-on-version` is given.
+- `fcon packages --env <name>` lists each package's switched-on version, its checksum, and the
+  switch in progress or failed; a withdrawn version still switched on is flagged. Withdraw of
+  the switched-on version is allowed and flagged; uninstall of it is refused.
+
 ## The dashboard's Connectors pages
 
 The Connectors list (`/connectors`) and a package's page (`/connectors/<package>/<version>`) are
@@ -383,8 +523,9 @@ a rename only when the code names the old name, and each package version's own c
 definition. Later tables (versions, deliveries) point to the stable entry and to the package
 version that made them. Beside the catalog, an operator's value per entry and setting; the value
 in force is the operator's, else the code's, else the product's default
-(`fcon_server.catalog`). Until packages can be installed, `fcon catalog record <file>` records a
-package version from a file of its definitions, the file the flow library writes from the code
+(`fcon_server.catalog`). An install keeps a version's definitions; switching it on moves the
+entries to it (#68). `fcon catalog record <file>` still records a package version from a file of
+its definitions, the file the flow library writes from the code
 (`fcon_sdk.write_catalog`), with each connector's settings described as JSON Schema.
 
 A connector can name its **connection**, such as `erp-prices` (`fcon_server.connections`).

@@ -27,10 +27,14 @@ from pages.flow_tests import FlowTests
 from pages.project_commands import ProjectCommands
 from pages.readiness import Readiness
 from pages.form_expired_page import FormExpiredPage
+from pages.host_isolation import HostIsolation
 from pages.monitor import Monitor
 from pages.not_found_page import NotFoundPage
 from pages.oauth2_project import OAuth2Project
 from pages.overview_page import OverviewPage
+from pages.package_installing import PackageInstalling
+from pages.package_publishing import PackagePublishing
+from pages.package_switching import PackageSwitching
 from pages.own_product import OwnProduct
 from pages.postgres_project import PostgresProject
 from pages.run_actions import RunActions
@@ -76,6 +80,10 @@ SCREEN_FEATURES = (
     "Events and Readiness",
     "Connector Packages",
     "Postgres Connector",
+    "Package Registry",
+    "Package Install",
+    "Package Switch",
+    "Host Isolation",
 )
 
 
@@ -133,7 +141,13 @@ def before_scenario(context, scenario):
     context.server_log = ServerLog(context.world)
     context.workers = Workers(context.world, context.catalog)
     context.run_monitoring = RunMonitoring(context.world, context.user_commands)
+    context.host_isolation = HostIsolation(context.world, context.workers, context.run_monitoring)
     context.server_commands = ServerCommands(context.world, context.catalog, context.project_commands, context.user_commands)
+    context.package_publishing = PackagePublishing(context.world, context.project_commands, context.server_commands,
+                                                   context.audit_log, context.server_log)  # fmt: skip
+    context.package_installing = PackageInstalling(context.world, context.package_publishing, context.workers,
+                                                   context.audit_log)  # fmt: skip
+    context.package_switching = PackageSwitching(context.world, context.package_installing, context.catalog)
     context.scheduling = Scheduling(context.world, context.catalog, context.workers, context.server_commands)
     context.store_table = StoreTable(context.world, context.catalog, context.workers, context.scheduling)
     # The deliveries project, which the events-and-readiness scenarios extend (pages/events_project.py).
@@ -198,6 +212,12 @@ def after_scenario(context, scenario):
     workers = getattr(context, "workers", None)
     if workers is not None:
         workers.close()  # the scenario's workers, stopped, and its package folders
+    host_isolation = getattr(context, "host_isolation", None)
+    if host_isolation is not None:
+        host_isolation.close()  # the run's worker running its hosts unisolated, stopped
+    package_installing = getattr(context, "package_installing", None)
+    if package_installing is not None:
+        package_installing.close()  # the workers' cache of environments, once they have stopped
     server_commands = getattr(context, "server_commands", None)
     if server_commands is not None:
         server_commands.close()  # the scenario's listener and scratch folder
@@ -216,6 +236,9 @@ def after_scenario(context, scenario):
     postgres_project = getattr(context, "postgres_project", None)
     if postgres_project is not None:
         postgres_project.close()  # the scenario's flow package, and its shop database with its users
+    package_publishing = getattr(context, "package_publishing", None)
+    if package_publishing is not None:
+        package_publishing.close()  # the team's own package index stops, the copies of package files go
     project_commands = getattr(context, "project_commands", None)
     if project_commands is not None:
         project_commands.close()  # the scenario's project folder

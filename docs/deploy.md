@@ -59,9 +59,10 @@ postgresql://fcon_app:<app-password>@pg.example.internal:5432/fcon
 
 - `migrate` runs `fcon db upgrade` once, as the owner user, and stops.
 - `server` runs `fcon server`, as the app user. It starts only when `migrate` succeeded.
-- `worker` runs `fcon worker`, as the app user, from the same image. It needs only the database
-  address, never the secret key. Until packages are installed for it, it hosts none: `fcon
-  workers` shows it live, and lists the versions waiting work needs that no worker hosts.
+- `worker` runs `fcon worker` as the app user of the database, from the same image. It needs only
+  the database address and the encryption key, never the secret key. Until packages are installed
+  for it, it hosts none: `fcon workers` shows it live, and lists the versions waiting work needs
+  that no worker hosts. Its container alone runs as root, to keep package hosts apart (below).
 - `caddy` serves the site over https, with a certificate it gets and renews, and sends plain http
   on to https. It starts when `server` is healthy. Only Caddy opens ports on the machine.
 
@@ -101,6 +102,44 @@ A missing setting stops the command at once, with the name of the setting to set
 
 Check it: `https://connect.example.com/readyz` answers 200, with the status `ready`, once the
 product can use its database.
+
+### Package hosts kept apart
+
+A worker runs each package's code in a process of its own, a *host*. In the image, each running
+host is also its own operating-system user, from a pool the image makes (`fcon-host-1` to
+`fcon-host-8`; `FCON_HOST_USERS` says 8): it holds no special right and can gain none, has its own
+working and temporary folder under `/var/lib/fcon/hosts`, and its limits on memory, processes and
+open files. So one package can read neither another's process or files nor the worker's, whose
+environment holds the database password (ADR 0046, which amends ADR 0015).
+
+For that the `worker` container runs as root, with every capability dropped but `CAP_SETUID`,
+`CAP_SETGID` (start a host as its pool user, with no other group), `CAP_CHOWN` (hand each user
+its folder) and `CAP_KILL` (kill a pool user's processes, to stop its host and before its next),
+and keeps `no-new-privileges`, which governs the programs a host starts, not the
+switch. `init: true` reaps what a stopped host leaves. The server and the upgrade still run as the
+ordinary user `fcon`. Hosts still reach the network.
+
+**Check the machine first.** Some machines or container runtimes forbid switching users (a
+security module such as AppArmor or SELinux, a rootless runtime, some cloud services). Before
+relying on it, run on the machine itself:
+
+```sh
+docker compose -f deploy/compose.yaml run --rm --no-deps worker worker --check-isolation
+```
+
+It runs each step a worker needs (Linux, root, the four rights, the pool's users, at most one
+task at once per pool user, the hosts' folders, a test host started as `fcon-host-1`, then
+`fcon-host-1` reading the cache of environments) and
+prints each as `ok` or `no`. When all pass it ends with "Package hosts can run isolated on this
+machine." and exit code 0; when one fails, with exit code 2, the step, what it found and what to
+do. A worker runs the same steps when it starts, and refuses to start, in the same words, when one
+fails.
+
+**Running hosts unisolated, on purpose.** On a machine that can't allow it, set
+`FCON_HOSTS_UNISOLATED=on` for the worker. Hosts then run as the worker's own user, as before:
+package code can read the worker's database password and other packages' processes and files.
+`fcon workers` shows the worker as `unisolated`, its start is in the audit log, and every
+dashboard page tells an operator so.
 
 ### The first administrator
 
@@ -254,6 +293,13 @@ The same image runs twice per deploy: once for the upgrade, then as the product.
 | `FCON_ENVIRONMENT` | Either | The install's name, shown on every page, such as `production` or `staging`. Default `development`. |
 | `FCON_DATABASE_POOL_SIZE` | Either | The product's connections to the database. Default 5. |
 | `FCON_DATABASE_PREPARE` | Either | `off` behind a connection pooler that cannot keep prepared statements. Default `on`. |
+| `FCON_WORKER_TASKS` | Worker | Tasks a worker runs at once. Default 4; with a pool of host users, at most its size (8), or the worker refuses to start. |
+| `FCON_HOST_USERS` | Worker, set by the image | The number of host users the image makes. Set: hosts run each as a pool user, or the worker refuses to start; unset (a developer's machine): hosts run as the worker's own user. Leave it as the image sets it. |
+| `FCON_HOSTS_UNISOLATED` | Worker | `on` runs hosts as the worker's own user on purpose, where the machine can't keep them apart: package code can then read the worker's database password; shown in `fcon workers` and on every dashboard page, and audited. Default `off`. |
+| `FCON_HOST_MEMORY_MB` | Worker | The address space one host may use, in MB. Default 4096. A host past it ends as out of memory; its task is tried again. |
+| `FCON_HOST_PROCESSES` | Worker | The processes a host's pool user may run at once. Default 256. Set only when hosts run as pool users. |
+| `FCON_HOST_OPEN_FILES` | Worker | The files one host may hold open. Default 1024. |
+| `FCON_WORKER_CACHE` | Worker | The folder of the environments of installed versions, the worker's, read by every host. Default `/var/cache/fcon/environments` with a pool of host users (the image), else `~/.cache/fcon/environments`; every pool user must be able to enter and read it. The one-machine setup keeps it in a volume. |
 
 **Changing the secret key:** set the new one as `FCON_SECRET_KEY` and the old one as
 `FCON_SECRET_KEY_PREVIOUS`, restart, and remove the old one a day later. Signed-in users stay

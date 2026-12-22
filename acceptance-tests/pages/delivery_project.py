@@ -41,6 +41,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from pages.data_commands import day_of, slice_name
+from pages.package_index import DevelopersIndex
 from support import stack
 
 PACKAGE = "shop-orders"
@@ -381,6 +382,7 @@ class DeliveryProject:
         self.world = world
         self.catalog = catalog
         self._parent = None
+        self._index = None  # the developer's package index the project locks from, started at its first build
         self.version = None  # (major, minor, patch) recorded last
         self.routes = [WAREHOUSE]  # the routes of the orders, in order
         self.replaces_slices = False
@@ -411,6 +413,8 @@ class DeliveryProject:
         return folder
 
     def close(self):
+        if self._index is not None:
+            self._index.close()
         if self._parent is not None:
             shutil.rmtree(self._parent, ignore_errors=True)
 
@@ -480,7 +484,13 @@ class DeliveryProject:
         return code
 
     def _build(self):
-        """`fcon build` in the project's folder, as a developer runs it: the catalog file it wrote."""
+        """`fcon build` in the project's folder, as a developer runs it: the catalog file it wrote.
+
+        The build locks the project's libraries, so the project first locks them from the developer's
+        package index (pages/package_index.py), which serves the flow library's placeholder."""
+        if self._index is None:
+            self._index = DevelopersIndex()
+        self._index.lock_from_it(self.folder)
         command = [shutil.which("uv") or "uv", "run", "--project", str(stack.REPO_ROOT), "fcon", "build"]
         done = subprocess.run(  # noqa: S603 - our own uv, our own command
             command, cwd=str(self.folder), env=stack.fcon_environment({"PYTHONIOENCODING": "utf-8"}),

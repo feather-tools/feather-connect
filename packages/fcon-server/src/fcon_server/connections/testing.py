@@ -39,6 +39,7 @@ from fcon_server.connections.sealing import EncryptionKey
 from fcon_server.connections.self_check import SAME_CLIENT_ID, SHARED_CREDENTIALS, shared_credentials, summary
 from fcon_server.connections.sign_in_values import SideSignIn, is_sign_in_stored, read_side_values, side_sign_in
 from fcon_server.connections.tokens import SignInFailed, SignInKit, WaitForSignIn, get_side_token
+from fcon_server.hosting.process import AS_THE_WORKER, HostSetup
 from fcon_server.hosting.session import (
     TEST_TIME_LIMIT_S,
     ConnectionTestEnding,
@@ -119,7 +120,7 @@ def _request(  # noqa: PLR0913  # the store and caller, the connection, its entr
 
 @dataclass(frozen=True)
 class _Test:
-    """One test's inputs: the store and caller, the connection, the package version's code, the sign-in's kit, the time limit.
+    """One test's inputs: the store and caller, the connection, the package version's code, the sign-in's kit, the time limit, how its host starts.
 
     The kit holds the key that opens the connection's secrets and the development setting.
     """
@@ -130,6 +131,7 @@ class _Test:
     code: HostedCode
     kit: SignInKit
     time_limit_s: float
+    setup: HostSetup
 
     @property
     def key(self) -> EncryptionKey | None:
@@ -139,7 +141,7 @@ class _Test:
 
 def _connectors_test(test: _Test, entries: list[tuple[_Entry, Use]]) -> ConnectionTestEnding:
     """The first entry's connector's test that has one; raises `NoTestError` when none has."""
-    host = start_host(test.code)
+    host = start_host(test.code, test.setup)
     try:
         for entry in entries:
             request = _request(test.store, test.caller, test.connection, entry, test.code, test.key)
@@ -215,7 +217,7 @@ def _self_check(test: _Test, connector: dict[str, Any], package: str) -> Connect
     context = test.caller.context
     sides, shared = _sides(test, connector)
     request = SelfCheckRequest(test.code.hosted.package, test.code.contract, package, test.connection, sides)
-    host = start_host(test.code)
+    host = start_host(test.code, test.setup)
     try:
         ending = run_self_check(host.process, request, test.time_limit_s)
     finally:
@@ -244,17 +246,20 @@ def _packaged(entries: list[tuple[_Entry, Use]]) -> tuple[dict[str, Any], str] |
     return None
 
 
-def run_connection_test(  # noqa: PLR0913  # the store and caller, the connection, the code, the key, the time limit, http
+def run_connection_test(  # noqa: PLR0913  # the store and caller, the connection, the code, the key, the time limit, the setup, http
     store: Store,
     caller: Caller,
     connection: str,
     code: HostedCode,
     key: EncryptionKey | None,
     time_limit_s: float = TEST_TIME_LIMIT_S,
+    setup: HostSetup = AS_THE_WORKER,
     *,
     allow_http: bool = False,
 ) -> ConnectionTestEnding:
     """Tests `connection` with the package version's `code`, records the outcome as its last test, and gives it.
+
+    Its host starts as a worker's `setup` says (host-isolation, decision 3).
 
     A connection reached through a connector package is tested by the package's self-check; one
     that signs in with OAuth2 signs in at its token address first, which `allow_http`, the
@@ -267,7 +272,7 @@ def run_connection_test(  # noqa: PLR0913  # the store and caller, the connectio
     entries = _entries_using(store, caller, connection, code)
     if not entries:
         raise NotUsedByPackageError(connection, code.hosted.package, code.hosted.version)
-    test = _Test(store, caller, connection, code, SignInKit(key, allow_http=allow_http), time_limit_s)
+    test = _Test(store, caller, connection, code, SignInKit(key, allow_http=allow_http), time_limit_s, setup)
     packaged = _packaged(entries)
     ending = _connectors_test(test, entries) if packaged is None else _self_check(test, *packaged)
     failed = None if ending.outcome == "ok" else ending.reason or "the test failed without a reason"

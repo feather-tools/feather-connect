@@ -1,10 +1,11 @@
 """The `fcon` command.
 
-The operator commands (`server`, `db`, `users`, `tokens`, `catalog`, `settings`, `connections`, `connectors`, `data`,
-`worker`, `workers`) say every problem they stop for through the error helper (fcon_cli.problems) on stderr, with exit code 2;
-a connection's test that failed ends with 1. The project commands (`new`, `check`, `run`,
-`test`, `build`, fcon_cli.project) and the server commands (`status`, `runs`, `retry`, fcon_cli.server_commands) print
-a report, as text or `--json`, and end with 0, 1 or 2.
+The operator commands (`server`, `db`, `users`, `tokens`, `registry`, `catalog`, `settings`, `connections`,
+`connectors`, `data`, `worker`, `workers`) say every problem they stop for through the error helper (fcon_cli.problems)
+on stderr, with exit code 2; a connection's test that failed ends with 1. The project commands (`new`, `check`, `run`,
+`test`, `build`, fcon_cli.project) and the server commands (`status`, `runs`, `retry`, `holds`, `publish`,
+`install`, `withdraw`, `uninstall`, `switch`, `packages`, fcon_cli.server_commands) print a report, as text or
+`--json`, and end with 0, 1 or 2.
 """
 
 import argparse
@@ -24,6 +25,7 @@ from fcon_cli import deliveries as ledger_commands
 from fcon_cli import delivering, problems, pushing, server_commands
 from fcon_cli import operator_settings as settings_commands
 from fcon_cli import readiness as readiness_commands
+from fcon_cli import registry as registry_commands
 from fcon_cli import tokens as token_commands
 from fcon_cli import users as user_commands
 from fcon_cli import worker as worker_command
@@ -123,6 +125,7 @@ def _parser() -> argparse.ArgumentParser:
     _add_connectors_parser(commands)
     _add_data_commands(commands)
     _add_tokens_parser(commands)
+    registry_commands.add_parsers(commands)
     worker = commands.add_parser("worker", help="run a worker: it runs the work of the package versions it hosts")
     worker.add_argument(
         "--package",
@@ -130,6 +133,11 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         default=[],
         help="a package's folder to host (repeatable); with none, the worker plans and seals but reads nothing",
+    )
+    worker.add_argument(
+        "--check-isolation",
+        action="store_true",
+        help="check whether this machine lets a worker keep its package hosts apart, then stop",
     )
     workers = commands.add_parser("workers", help="list the workers, and the package versions no worker hosts")
     workers.add_argument("--json", action="store_true", help="answer in JSON")
@@ -266,6 +274,11 @@ def _add_tokens_parser(commands: Any) -> None:
     )
     add.add_argument("--personal-data", action="store_true", help="it may see personal data unmasked")
     add.add_argument("--approver", action="store_true", help="it may decide holds, when its user may too")
+    add.add_argument(
+        "--publish",
+        action="store_true",
+        help="it may only publish package versions (a CI's token): an operator or above",
+    )
     add.add_argument("--expires-in-days", type=int, default=90, metavar="N", help="1 to 365 (default 90)")
     tokens_parser.add_parser("list", help="list the tokens, with their user, role, state and expiry; never a token")
     revoke = tokens_parser.add_parser("revoke", help="revoke a token: it stops working at once")
@@ -278,7 +291,13 @@ def _tokens_command(args: argparse.Namespace) -> None:
     match args.tokens_command:
         case "add":
             new = NewToken(
-                args.name, args.user, Role(args.role), args.personal_data, args.expires_in_days, args.approver
+                args.name,
+                args.user,
+                Role(args.role),
+                args.personal_data,
+                args.expires_in_days,
+                args.approver,
+                may_only_publish=args.publish,
             )
             token_commands.add(settings, new, sys.stdout)
         case "list":
@@ -484,6 +503,18 @@ def _database_command(command: str, clock: Clock) -> None:
         show_status(settings, sys.stdout)
 
 
+def _registry_command(args: argparse.Namespace) -> None:
+    """Run the `fcon registry` command in `args` against the database the settings name (package-registry, decision 6)."""
+    registry_commands.run_command(args, sys.stdin, sys.stdout)
+
+
+# The commands an administrator runs on the server's machine: the people, their API tokens, the registry's indexes and limits.
+_ADMINISTRATION_COMMANDS: dict[str, Callable[[argparse.Namespace], None]] = {
+    "users": _users_command,
+    "tokens": _tokens_command,
+    "registry": _registry_command,
+}
+
 # The commands on the catalog's entries: what the code declares, their settings, a waiting flow's periods.
 _CATALOG_COMMANDS: dict[str, Callable[[argparse.Namespace], None]] = {
     "catalog": _catalog_command,
@@ -493,7 +524,7 @@ _CATALOG_COMMANDS: dict[str, Callable[[argparse.Namespace], None]] = {
 
 
 def _operator_command(args: argparse.Namespace, clock: Clock | None) -> int | None:
-    """Runs an operator command: `fcon db`, `users`, `tokens`, `data`, `catalog`, `settings` or `readiness`.
+    """Runs an operator command: `fcon db`, `users`, `tokens`, `registry`, `data`, `catalog`, `settings` or `readiness`.
 
     Or `connections`, `connectors`, `worker` or `workers`. Gives its exit code; None for
     `fcon server`, which `main` starts.
@@ -501,10 +532,8 @@ def _operator_command(args: argparse.Namespace, clock: Clock | None) -> int | No
     match args.command:
         case "db":
             _database_command(args.db_command, clock or SystemClock())
-        case "users":
-            _users_command(args)
-        case "tokens":
-            _tokens_command(args)
+        case "users" | "tokens" | "registry":
+            _ADMINISTRATION_COMMANDS[args.command](args)
         case "data":
             return _data_command(args)
         case "catalog" | "settings" | "readiness":
@@ -513,7 +542,10 @@ def _operator_command(args: argparse.Namespace, clock: Clock | None) -> int | No
             connector_commands.show_list(load_database_settings(os.environ, Path.cwd()), sys.stdout)
         case "connections" | "connectors":
             return _connections_command(args)
+        case "worker" if args.check_isolation:
+            worker_command.show_isolation(load_worker_settings(os.environ, Path.cwd()), sys.stdout)
         case "worker":
+            configure_logging("", sys.stderr)  # without it, only warnings come out
             stop = threading.Event()
             worker_command.stop_on_signals(stop)
             worker_settings = load_worker_settings(os.environ, Path.cwd())

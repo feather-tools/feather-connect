@@ -5,6 +5,7 @@ to stop through the event a stop signal sets.
 """
 
 import logging
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Generator, Iterator
@@ -16,6 +17,7 @@ from uuid import UUID
 
 import psycopg
 import pytest
+from install_kit import a_stored_version, requests_of
 
 from fcon_server.data.partitions import ensure_partition, parse_scheme
 from fcon_server.engine.claims import ClaimedTask
@@ -23,6 +25,8 @@ from fcon_server.engine.errors import LeaseLostError
 from fcon_server.engine.runs import NewRun, add_run, start_run
 from fcon_server.engine.tasks import NewTask, add_task
 from fcon_server.events.inbox import Event, pushed_dataset, store_events
+from fcon_server.registry.installing import InstallAsked, finish_install, install
+from fcon_server.registry.switching import list_packages, switch
 from fcon_server.store.clock import SystemClock
 from fcon_server.store.context import Context, bound
 from fcon_server.store.errors import StoreError
@@ -38,7 +42,8 @@ from fcon_server.worker.supervisor import WorkerSettings, run_worker
 pytestmark = [pytest.mark.database, pytest.mark.usefixtures("empty_queue")]
 
 ORDERS_1 = HostedCode(Hosted("orders", "1.0"), Path("src"), "orders")  # its code never runs: no task is queued
-QUICK = WorkerSettings(beat_every_s=0.05)
+CACHE = Path(tempfile.mkdtemp(prefix="fcon-test-environments-"))  # never the user's own cache, which a worker cleans
+QUICK = WorkerSettings(beat_every_s=0.05, refresh_every_s=0.05, cache=CACHE)
 WITHIN_S = 10
 
 
@@ -478,7 +483,9 @@ def test_a_claim_that_fails_is_tried_again(
     caplog.set_level(logging.WARNING, logger="fcon.worker")
 
     with worker_running(Store(flaky, SystemClock(), new_id), tenant, ORDERS_1):
-        flaky.failures = 3  # the heartbeat, every 50 ms, may take some of them
+        # The install's and the connection test's claims come first, and the heartbeat and the versions
+        # thread may take some of them too: enough that the task's claim fails as well.
+        flaky.failures = 8
         assert wait_for(lambda: "a claim failed, tried again" in caplog.text)
         assert wait_for(lambda: flaky.failures == 0)  # the database is back before the worker stops
 
@@ -657,3 +664,56 @@ def test_a_task_runs_bound_to_its_tenant_for_the_log(store: Store, tenant: Conte
     supervisor._run_task(store, worker, claimed, None, WorkerSettings())  # pyright: ignore[reportPrivateUsage, reportArgumentType]  # no host needed
 
     assert seen == [tenant.tenant_id]
+
+
+# Installs (package-install, design decisions 2 and 8).
+
+
+def test_a_worker_hosting_nothing_answers_an_install_of_any_version(store: Store, tenant: Context, tmp_path: Path):
+    version_id = a_stored_version(store, tenant, tmp_path)
+    install(store, Caller(replace(tenant, actor="user:7"), Role.OPERATOR), InstallAsked("shop-flows", "1.3"))
+
+    with worker_running(store, tenant):
+        assert wait_for(lambda: [each.state for each in requests_of(store, tenant, version_id)] == ["answered"])
+
+    assert finish_install(store, tenant, requests_of(store, tenant, version_id)[0].id)
+
+
+def test_a_starting_worker_removes_an_environment_installed_nowhere(store: Store, tenant: Context, tmp_path: Path):
+    cache = tmp_path / "cache"
+    (cache / ("e" * 64) / "site").mkdir(parents=True)
+
+    with worker_running(store, tenant, settings=replace(QUICK, cache=cache)):
+        assert wait_for(lambda: not (cache / ("e" * 64)).exists())
+
+
+# Hosting installed versions and switching (package-switch, design decisions 2 and 3).
+
+
+def test_a_worker_starts_a_switchs_target_takes_it_live_and_reports_it_hosted(
+    store: Store, tenant: Context, tmp_path: Path
+):
+    version_id = a_stored_version(store, tenant, tmp_path)
+    operator = Caller(replace(tenant, actor="user:7"), Role.OPERATOR)
+    install(store, operator, InstallAsked("shop-flows", "1.3"))
+
+    with worker_running(store, tenant, settings=replace(QUICK, cache=tmp_path / "cache")):
+        assert wait_for(lambda: [each.state for each in requests_of(store, tenant, version_id)] == ["answered"])
+        assert finish_install(store, tenant, requests_of(store, tenant, version_id)[0].id)
+        switch(store, operator, "shop-flows", "1.3")
+
+        assert wait_for(lambda: list_packages(store, operator)[0].live == "1.3")
+        assert wait_for(lambda: [each.hosts for each in listed(store, tenant)] == [(Hosted("shop-flows", "1.3"),)])
+
+
+def test_a_cache_that_cannot_be_cleaned_is_logged_and_the_worker_goes_on(
+    store: Store, tenant: Context, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: Path
+):
+    def refused(*_arguments: object) -> int:
+        raise PermissionError("the folder is in use")
+
+    monkeypatch.setattr(supervisor, "clean_cache", refused)
+
+    supervisor._clean_cache(store, tenant, tmp_path)  # pyright: ignore[reportPrivateUsage]  # it runs once an hour
+
+    assert "the environments' cache was not cleaned, tried again in an hour: the folder is in use" in caplog.text

@@ -6,12 +6,15 @@ workers and the versions no live worker hosts. They act in the tenant `default`.
 """
 
 import json
+import logging
 import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
@@ -19,9 +22,12 @@ from uuid import UUID
 import pytest
 from psycopg.types.json import Jsonb
 
+from fcon_cli import worker as worker_command
+from fcon_cli.settings import DatabaseSettings
 from fcon_server.engine.leader import Leadership
 from fcon_server.engine.runs import NewRun, add_run
 from fcon_server.engine.tasks import NewTask, add_task
+from fcon_server.hosting.process import HostSetup
 from fcon_server.store.clock import FixedClock, SystemClock
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
@@ -33,6 +39,7 @@ from fcon_server.users.rights import Caller, Role
 from fcon_server.worker.code import code_checksum
 from fcon_server.worker.heartbeats import Hosted, start_worker
 from fcon_server.worker.listing import list_workers
+from fcon_server.worker.supervisor import WorkerSettings
 
 pytestmark = pytest.mark.database
 
@@ -94,11 +101,12 @@ def test_the_list_of_workers_as_json_shows_each_worker_and_what_it_hosts(databas
     listing = json.loads(output)
     [worker] = listing["workers"]
     assert code == 0
-    assert (worker["id"], worker["code_version"], worker["hosts"], worker["gone"]) == (
+    assert (worker["id"], worker["code_version"], worker["hosts"], worker["gone"], worker["isolation"]) == (
         str(worker_id),
         "0.0.0",
         [{"package": "orders", "version": "1.0"}],
         False,
+        "development",
     )
 
 
@@ -109,8 +117,8 @@ def test_the_list_of_workers_is_a_table_for_people(database: str, fcon: Fcon):
 
     [heading, row, _, _] = output.splitlines()
     assert code == 0
-    assert heading.split() == ["WORKER", "CODE", "HOSTS", "LAST", "HEARD", "FROM", "STATE"]
-    assert row.split()[:4] == [str(worker_id), "0.0.0", "orders", "1.0"]
+    assert heading.split() == ["WORKER", "CODE", "HOSTS", "ISOLATION", "LAST", "HEARD", "FROM", "STATE"]
+    assert row.split()[:5] == [str(worker_id), "0.0.0", "orders", "1.0", "development"]
     assert row.split()[-1] == "running"
 
 
@@ -193,7 +201,7 @@ def test_a_worker_for_code_other_than_the_recorded_versions_does_not_start(datab
     code, output = fcon("worker", "--package", str(package_folder(tmp_path)))
 
     assert code == 2
-    assert output.startswith("error: the code of orders differs from version 1.0 in the catalog.")
+    assert "error: the code of orders differs from version 1.0 in the catalog." in output
     assert "Record it first" in output
     assert fcon("workers")[1].startswith("no worker is running.\n")
 
@@ -230,6 +238,19 @@ def test_a_worker_runs_listed_until_a_stop_signal_then_ends_well(database: str, 
     assert list_workers(store, viewer).workers == ()
 
 
+def test_a_worker_logs_what_it_does_one_json_object_a_line(database: str, fcon: Fcon, monkeypatch: pytest.MonkeyPatch):
+    """An operator reads from the log how each task ended: with logging not set up, only warnings came out."""
+
+    def one_task(*_arguments: object) -> None:
+        logging.getLogger("fcon.hosting").info("read task 1 ended crashed (out_of_memory)")
+
+    monkeypatch.setattr(worker_command, "run", one_task)
+
+    code, output = fcon("worker")
+
+    assert (code, json.loads(output)["message"]) == (0, "read task 1 ended crashed (out_of_memory)")
+
+
 def test_a_worker_for_code_that_cannot_be_imported_does_not_start(database: str, fcon: Fcon, tmp_path: Path):
     folder = package_folder(tmp_path)
     (folder / "src" / "orders" / "datasets.py").write_text("import no_such_library", encoding="utf-8")
@@ -238,7 +259,7 @@ def test_a_worker_for_code_that_cannot_be_imported_does_not_start(database: str,
     code, output = fcon("worker", "--package", str(folder))
 
     assert code == 2
-    assert output.startswith("error: the code of orders 1.0 cannot be read: ")
+    assert "error: the code of orders 1.0 cannot be read: " in output
     assert "no_such_library" in output
 
 
@@ -251,3 +272,29 @@ def test_a_worker_with_tasks_at_once_that_are_not_a_number_does_not_start(
 
     assert code == 2
     assert output.startswith("error: FCON_WORKER_TASKS is not a number of tasks: many.")
+
+
+def test_a_workers_folders_are_read_as_its_hosts_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    """A production worker, which runs as root, reads a folder's code as a pool user, never as itself."""
+    isolated = HostSetup(mode="isolated")
+    seen: list[HostSetup] = []
+
+    def prepared(settings: WorkerSettings) -> WorkerSettings:
+        return replace(settings, hosts=isolated)
+
+    def checked_code(_store: object, _context: object, _folder: Path, setup: HostSetup) -> None:
+        seen.append(setup)
+
+    def nothing(*_: object) -> None:
+        return None
+
+    monkeypatch.setattr(worker_command, "prepared", prepared)
+    monkeypatch.setattr(worker_command, "open_store", nothing)
+    monkeypatch.setattr(worker_command, "run_worker", nothing)
+    monkeypatch.setattr(worker_command, "checked_code", checked_code)
+
+    worker_command.run(
+        DatabaseSettings("postgresql://unused", "postgresql://unused"), [tmp_path], threading.Event(), WorkerSettings()
+    )
+
+    assert seen == [isolated]

@@ -135,3 +135,19 @@ def test_a_hosted_seal_task_is_claimed_hosted_by_a_worker_hosting_its_version(
 
     assert claimed is not None
     assert (claimed.id, claimed.is_hosted) == (wanted, True)
+
+
+def test_a_claim_for_one_tenants_hosted_versions_leaves_another_tenants_task_of_the_same_name(
+    store: Store, tenant: Context, new_tenant: Callable[[], Context], new_flow: Callable[[Context], UUID]
+):
+    """package-switch, design decision 2: two tenants may hold the same package and number with other code."""
+    other = new_tenant()
+    other_flow = new_flow(other)
+    add_deliver(store, other, other_flow, "1.0")
+
+    with store.transaction(tenant) as tx:
+        claimed = claim(
+            tx, SETTINGS, hosted=[(package_of(store, other, other_flow), "1.0")], hosted_tenant=tenant.tenant_id
+        )
+
+    assert claimed is None

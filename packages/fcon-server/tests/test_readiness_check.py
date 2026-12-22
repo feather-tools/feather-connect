@@ -386,7 +386,8 @@ def test_a_check_scans_the_slices_a_fixed_number_of_times_however_many_periods(
 
     def read_then_counted(tx: Transaction, flow: WaitingFlow, now: datetime) -> FlowFacts:
         facts = read_facts(tx, flow, now)
-        facts.slices = ScanCounted(facts.slices)
+        if flow.flow_id == shop.flow_id:  # a check visits every tenant's flows, those earlier tests left too
+            facts.slices = ScanCounted(facts.slices)
         return facts
 
     monkeypatch.setattr(readiness, "read_facts", read_then_counted)

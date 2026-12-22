@@ -5,6 +5,8 @@ Workers not stopped, each shown as gone once silent for `GONE_AFTER` by the data
 versions that waiting reads, deliveries and hosted seals need and no live worker hosts, so an operator sees
 why that work waits. A task's package is its flow's, from the catalog: a deliver task's flow is
 its route's. And the server scheduling, if one holds the leader lock (scheduler design decision 1).
+Each worker says how it runs its package hosts (host-isolation, decision 7); `hosts_unisolated`
+tells the dashboard's shell whether a live worker runs them unisolated (decision 8).
 """
 
 from collections.abc import Mapping
@@ -31,6 +33,7 @@ class ListedWorker:
     hosts: tuple[Hosted, ...]
     last_heard_at: datetime
     is_gone: bool
+    isolation: str | None = None  # isolated, unisolated or development; None for a worker of an earlier release
 
 
 @dataclass(frozen=True)
@@ -56,10 +59,12 @@ class _Worker:
     hosts: object
     last_heard_at: datetime
     is_gone: bool
+    isolation: str | None
 
 
 _WORKERS = """
-    SELECT id, code_version, hosts, last_heard_at, last_heard_at < statement_timestamp() - %(gone_after)s AS is_gone
+    SELECT id, code_version, hosts, last_heard_at, last_heard_at < statement_timestamp() - %(gone_after)s AS is_gone,
+        isolation
     FROM fcon.worker
     WHERE tenant_id = %(tenant_id)s AND stopped_at IS NULL
     ORDER BY started_at, id
@@ -116,7 +121,35 @@ def list_workers(store: Store, caller: Caller) -> WorkerListing:
         counted = {row.kind: row.count for row in tx.fetch_all(_Waiting, _WAITING, {})}
         scheduler = scheduling(tx)
     workers = (
-        ListedWorker(row.id, row.code_version, _hosted(row.hosts), row.last_heard_at, row.is_gone) for row in rows
+        ListedWorker(row.id, row.code_version, _hosted(row.hosts), row.last_heard_at, row.is_gone, row.isolation)
+        for row in rows
     )
     waiting = {kind: counted.get(kind, 0) for kind in KINDS}
     return WorkerListing(tuple(workers), tuple(unhosted), waiting, scheduler)
+
+
+@dataclass(frozen=True)
+class _Unisolated:
+    """Whether some live worker runs its hosts unisolated."""
+
+    unisolated: bool
+
+
+_UNISOLATED = """
+    SELECT EXISTS (
+        SELECT FROM fcon.worker
+        WHERE tenant_id = %(tenant_id)s AND stopped_at IS NULL AND isolation = 'unisolated'
+            AND last_heard_at >= statement_timestamp() - %(gone_after)s
+    ) AS unisolated
+"""
+
+
+def hosts_unisolated(store: Store, caller: Caller) -> bool:
+    """Whether a live worker of the tenant (heard from within `GONE_AFTER`) runs its package hosts unisolated.
+
+    For an operator or above, who can do something about it (host-isolation, decision 8).
+    """
+    require(store, caller, Action.SEE_HOST_ISOLATION)
+    with store.transaction(caller.context) as tx:
+        found = tx.fetch_one(_Unisolated, _UNISOLATED, {"gone_after": GONE_AFTER})
+    return found is not None and found.unisolated

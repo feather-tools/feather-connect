@@ -24,6 +24,8 @@ from fcon_server.catalog.recording import (
     Renamed,
     SharedWebhookSecretError,
     counted,
+    keep_definitions,
+    move_entries,
     record,
 )
 from fcon_server.store.context import Context
@@ -427,4 +429,19 @@ def test_two_datasets_of_one_version_sharing_a_webhook_secret_are_refused(store:
     with pytest.raises(SharedWebhookSecretError) as refused:
         record(store, developer(tenant), pushed_by_webhook("shop-flows", datasets=("orders", "refunds")))
 
+    assert "shop-flows.orders of shop-flows" in str(refused.value)
+
+
+def test_a_webhook_secret_another_package_brought_into_the_code_since_it_was_kept_is_refused_when_its_entries_move(
+    store: Store, tenant: Context
+):
+    with store.transaction(tenant) as tx:  # both kept while neither is in the code, as two installs keep them
+        shop_flows = keep_definitions(tx, pushed_by_webhook("shop-flows"))
+        refund_flows = keep_definitions(tx, pushed_by_webhook("refund-flows"))
+        move_entries(tx, "shop-flows", shop_flows.version_id)
+
+    with pytest.raises(SharedWebhookSecretError) as refused, store.transaction(tenant) as tx:
+        move_entries(tx, "refund-flows", refund_flows.version_id)
+
+    assert "refund-flows.orders's webhook secret shop_webhook" in str(refused.value)
     assert "shop-flows.orders of shop-flows" in str(refused.value)

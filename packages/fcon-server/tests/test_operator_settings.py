@@ -21,6 +21,7 @@ from fcon_server.catalog.operator_settings import (
     NoSuchEntryError,
     NotInCodeError,
     OperatorValue,
+    WaitsForAnOffFlowError,
     clear_setting,
     effective_settings,
     list_operator_values,
@@ -455,3 +456,55 @@ def test_clearing_an_operators_schedule_gives_each_row_its_codes_schedule_again(
         InForce("schedule (store-01)", "5 * * * *", Layer.CODE),
         InForce("schedule (store-02)", "0 6 * * *", Layer.CODE),
     )
+
+
+# -- a flow waiting for another package's data (R2.20; package-switch, design decision 5) ---------
+
+STOCK = read_definitions(
+    {
+        "package": "stock-flows",
+        "version": "2.0",
+        "flows": [{"name": "stock-flows.stock-feed", "dataset": "stock-flows.stock"}],
+        "datasets": [],
+        "routes": [],
+    }
+)
+WAITING = {
+    "name": "shop-flows.orders-sync",
+    "dataset": ORDERS,
+    "ready": {"datasets": [{"dataset": "stock-flows.stock", "route": None}], "period": "day"},
+}
+
+
+def test_a_flow_waiting_for_an_off_flow_of_another_package_stays_off(
+    clocked: Store, tenant: Context, database_url: str
+):
+    record(clocked, Caller(tenant, Role.DEVELOPER), STOCK)
+    record(clocked, Caller(tenant, Role.DEVELOPER), shop(flows=[WAITING]))
+
+    with pytest.raises(
+        WaitsForAnOffFlowError,
+        match="shop-flows.orders-sync waits for the data of stock-flows.stock-feed, which is off",
+    ):
+        set_setting(clocked, operator(tenant), "shop-flows.orders-sync", "on", "on", protected=False)
+
+    assert [row[2] for row in audit(database_url, tenant, "refused")] == [
+        "shop-flows.orders-sync waits for the data of stock-flows.stock-feed, which is off."
+    ]
+
+
+def test_a_flow_waiting_for_an_on_flow_of_another_package_is_switched_on(clocked: Store, tenant: Context):
+    record(clocked, Caller(tenant, Role.DEVELOPER), STOCK)
+    record(clocked, Caller(tenant, Role.DEVELOPER), shop(flows=[WAITING]))
+    set_setting(clocked, operator(tenant), "stock-flows.stock-feed", "on", "on", protected=False)
+
+    changed = set_setting(clocked, operator(tenant), "shop-flows.orders-sync", "on", "on", protected=False)
+
+    assert changed.value == "on"
+
+
+def test_switching_a_flow_off_is_never_refused_for_what_it_waits_for(clocked: Store, tenant: Context):
+    record(clocked, Caller(tenant, Role.DEVELOPER), STOCK)
+    record(clocked, Caller(tenant, Role.DEVELOPER), shop(flows=[WAITING]))
+
+    assert set_setting(clocked, operator(tenant), "shop-flows.orders-sync", "on", "off", protected=False).value == "off"

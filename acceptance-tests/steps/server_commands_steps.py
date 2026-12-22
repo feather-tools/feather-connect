@@ -40,6 +40,12 @@ def step_token_made(context, token, user, role, environment):
     _server(context).own_token(token, role, user)
 
 
+@given('an administrator has made the publishing token "{token:Name}" for the user "{user:Name}" on "{environment:Name}"')
+def step_publishing_token_made(context, token, user, environment):
+    _server(context).start(environment)
+    _server(context).own_publishing_token(token, user)
+
+
 @given('the administrator has made "{user:Name}" a viewer')
 def step_user_made_viewer(context, user):
     _server(context).make_viewer(user)
@@ -128,6 +134,11 @@ def step_list_runs(context, flow, environment):
     _server(context).runs(environment, flow)
 
 
+@when('the user asks for the latest runs of "{environment:Name}" with that token')
+def step_latest_runs_with_token(context, environment):
+    _server(context).latest_runs(environment)
+
+
 @when("the user retries the failed delivery")
 def step_retry(context):
     _server(context).retry_failed_delivery()
@@ -205,6 +216,11 @@ def step_failed_run_first(context):
 @then("the answer says the delivery is queued to run again")
 def step_queued_again(context):
     _ok(_server(context).queued_again())
+
+
+@then("the command fails, saying the token may only publish")
+def step_only_publish(context):
+    _ok(_server(context).refused_for_only_publishing())
 
 
 @then("the command fails, saying retrying needs an operator")
