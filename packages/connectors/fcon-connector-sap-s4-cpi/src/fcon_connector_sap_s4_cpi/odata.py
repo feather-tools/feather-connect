@@ -133,11 +133,14 @@ class ODataClient:
         return cast(Row, found)
 
     def _next(self, next_url: str) -> tuple[str, str]:
-        """The path and encoded query of SAP's next page, under the entry point; raises `Fail` for one elsewhere."""
+        """The path and encoded query of SAP's next page, under the entry point.
+
+        Raises `Fail` for one elsewhere or off the allow-list, never repeating it: it may hold a key.
+        """
         start = next_url.find(SERVICES)
-        if start < 0:
-            raise Fail(f"SAP gave a next page outside its OData services, {self.what}")
         path, _, query = next_url[start:].partition("?")
+        if start < 0 or not ALLOW_LIST.allows(self.entry_point, "GET", unquote(path)):
+            raise Fail(f"SAP gave a next page outside its OData services, {self.what}")
         return path, query
 
     def _not_odata(self) -> Fail:

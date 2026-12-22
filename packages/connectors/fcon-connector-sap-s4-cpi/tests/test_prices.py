@@ -265,7 +265,7 @@ def test_the_prices_are_listed_by_condition_record(context: MakeContext):
 
 
 def test_a_price_is_fetched_by_its_five_part_key(context: MakeContext):
-    ctx = context(lambda _: odata([validity_2030(ConditionRateValue="1.00")]), name="prices")
+    ctx = context(lambda _: odata([validity_2030(to_SlsPrcgConditionRecord=record_1002())]), name="prices")
 
     [block] = list(_prices().fetch(cast(Context, ctx), [KEY]))
 
@@ -294,13 +294,12 @@ def test_a_fetched_prices_amount_comes_from_its_condition_record(context: MakeCo
     assert ctx.http.calls[0].query["$expand"] == "to_SlsPrcgConditionRecord"
 
 
-def test_without_its_condition_record_a_fetched_prices_amount_is_its_own(context: MakeContext):
-    fetched = validity_2030(ConditionRateValue="1.00", ConditionCurrency="XXX")
-    ctx = context(lambda _: odata([fetched]), name="prices")
+@pytest.mark.parametrize("given", [None, {"__deferred": {"uri": "https://s4.example.internal/more"}}])
+def test_a_price_fetched_without_its_condition_record_fails_so_its_amount_is_kept(context: MakeContext, given: object):
+    ctx = context(lambda _: odata([validity_2030(to_SlsPrcgConditionRecord=given)]), name="prices")
 
-    [block] = list(_prices().fetch(cast(Context, ctx), [KEY]))
-
-    assert (block.records[0]["ConditionRateValue"], block.records[0]["ConditionCurrency"]) == (Decimal("1.00"), "XXX")
+    with pytest.raises(Fail, match="SAP gave to_SlsPrcgConditionRecord in a shape that is not a record"):
+        list(_prices().fetch(cast(Context, ctx), [KEY]))
 
 
 def test_a_price_sap_no_longer_has_is_deleted(context: MakeContext):
@@ -402,6 +401,13 @@ def test_the_division_00_is_a_division_and_makes_a_price_special(context: MakeCo
     ctx = context(lambda _: odata([record_1002(validity_2030(), validity_2030(Division="00"))]), name="prices")
 
     assert [record["PriceKey"] for record in _records(ctx)] == [KEY, f"{KEY}|Division=00"]
+
+
+@pytest.mark.parametrize("name", ["CustomerTaxClassification1", "ProductTaxClassification1"])
+def test_a_tax_classification_of_zero_makes_a_price_special(context: MakeContext, name: str):
+    ctx = context(lambda _: odata([record_1002(validity_2030(), validity_2030(**{name: "0"}))]), name="prices")
+
+    assert [record["PriceKey"] for record in _records(ctx)] == [KEY, f"{KEY}|{name}=0"]
 
 
 def test_a_field_not_spelled_as_saps_makes_no_price_special(context: MakeContext):

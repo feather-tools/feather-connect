@@ -48,6 +48,14 @@ def related(row: Row, navigation: str) -> list[Row]:
     return cast(list[Row], results)
 
 
+def related_one(row: Row, navigation: str) -> Row:
+    """The one record of an expanded navigation; raises `Fail` naming it when SAP left it out or only named its address."""
+    given = row.get(navigation)
+    if not isinstance(given, dict) or "__deferred" in given:
+        raise Fail(f"SAP gave {navigation} in a shape that is not a record")
+    return cast(Row, given)
+
+
 def side_settings(ctx: Context) -> SapS4CpiSettings:
     """The side's settings the hub gave the call: always the package's connection's, for a bound stream."""
     return cast(SapS4CpiSettings, ctx.settings)

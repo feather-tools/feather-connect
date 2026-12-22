@@ -24,11 +24,11 @@ import re
 from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
-from typing import TypeGuard, cast
+from typing import TypeGuard
 
 from fcon_connector_sap_s4_cpi.odata import ODataClient, Row
 from fcon_connector_sap_s4_cpi.paging import OVERLAP, EntitySet, by_key, held_blocks, placed, resumed
-from fcon_connector_sap_s4_cpi.reading import SapSource, related, side_settings
+from fcon_connector_sap_s4_cpi.reading import SapSource, related, related_one, side_settings
 from fcon_connector_sap_s4_cpi.values import day_of, decimal_of, literal
 from fcon_sdk.changes import Block, Record
 from fcon_sdk.connectors import Context
@@ -46,6 +46,7 @@ KEY_PARTS = ("Material", "SalesOrganization", "DistributionChannel", "ConditionT
 START = "ConditionValidityStartDate"
 TIME_ZONE_DAY = timedelta(days=1)  # SAP counts days in its own time zone, at most a day off UTC's
 _SALES_AREA = re.compile(r"([^/]+)/([^/]+)")
+_EMPTY_NUMBER = re.compile(r"0{3,}")
 _ENCODED = re.compile(r"%25|%7C")  # a key's encoded percent and bar
 # What a validity holds that is not what makes a price special: its key's own parts, what describes
 # the record (number, application, processing status, scale base, ETag), and what a price takes
@@ -119,13 +120,12 @@ class PriceSource(SapSource):
         ]
 
     def record(self, ctx: Context, row: Row) -> Record:
-        """SAP's validity as a price record, its amount, quantity and deletion flag from its condition record when SAP gave it.
+        """SAP's validity as a price record, its amount, quantity and deletion flag from its condition record.
 
         The amount is per the quantity (349.00 per 100 PC); the flag is kept as SAP gives it (design decision 3c).
         """
         start = day_of(row.get(START), START)
-        given = row.get(CONDITION_RECORD)
-        condition: Row = {**row, **cast(Row, given)} if isinstance(given, dict) else row
+        condition = related_one(row, CONDITION_RECORD)
         special = special_for(row)
         return {
             "PriceKey": price_key([*(row.get(part) for part in KEY_PARTS), start.isoformat()], special),
@@ -188,22 +188,20 @@ class PriceSource(SapSource):
 def special_for(validity: Row) -> dict[str, str]:
     """What a price is special for: the validity's other filled key fields, by SAP's names, sorted; {} for a general one.
 
-    Filled is a text neither empty nor all zeros, SAP's empty number; but the division `00` is a
-    division. SAP's names start with a capital: its navigations (`to_...`) and anything else do not. A blocked price
+    Filled is a text neither empty nor SAP's empty number, three zeros or more: `0` and `00` are
+    codes, such as the tax classification of an exempt customer, or a division. SAP's names start with a capital: its navigations (`to_...`) and anything else do not. A blocked price
     (`ConditionReleaseStatus`) counts: it is not the general one (design decision 3d).
     """
     return {
         name: value.strip()
         for name, value in sorted(validity.items())
-        if name[:1].isupper() and name not in NOT_SPECIAL and not name.startswith("BPFor") and _filled(value, name)
+        if name[:1].isupper() and name not in NOT_SPECIAL and not name.startswith("BPFor") and _filled(value)
     }
 
 
-def _filled(value: object, name: str) -> TypeGuard[str]:
-    """Whether a validity's field is filled: a text neither empty nor, but for the division, all zeros."""
-    if not isinstance(value, str) or not value.strip():
-        return False
-    return name == "Division" or value.strip().strip("0") != ""
+def _filled(value: object) -> TypeGuard[str]:
+    """Whether a validity's field is filled: a text neither empty nor SAP's empty number (`000000`)."""
+    return isinstance(value, str) and value.strip() != "" and not _EMPTY_NUMBER.fullmatch(value.strip())
 
 
 def price_key(parts: list[object], special: dict[str, str]) -> str:

@@ -107,6 +107,17 @@ def test_a_next_page_outside_saps_odata_services_fails(context: MakeContext):
         ODataClient(ctx, READING).rows(PRODUCTS, {"$top": "200"})
 
 
+def test_a_next_page_off_the_allow_list_fails_without_repeating_it(context: MakeContext):
+    elsewhere = f"https://s4.example.internal/{PRODUCTS}('FG-1001')"
+    ctx = context(lambda _: odata([{"Product": "FG-1001"}], next_url=elsewhere))
+
+    with pytest.raises(Fail) as refused:
+        ODataClient(ctx, READING).rows(PRODUCTS, {"$top": "200"})
+
+    assert refused.value.reason == "SAP gave a next page outside its OData services, reading the products"
+    assert len(ctx.http.calls) == 1
+
+
 def test_an_empty_page_with_a_next_one_is_not_the_end(context: MakeContext):
     pages = {
         None: odata([], next_url=f"https://s4.example.internal/{PRODUCTS}?$skiptoken=1"),

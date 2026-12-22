@@ -159,7 +159,9 @@ answers 502, or 504 when SAP did not answer in time, marked as its own answer.
    `API_PRODUCT_SRV` and `API_SLSPRICINGCONDITIONRECORD_SRV`, nothing more, and deploy its user
    and password in CPI as the user credential `S4_CREDENTIAL` names. Every call reaches SAP as
    this user.
-4. **One CPI technical user with the role `fcon.read`**: create a service instance of Process
+4. **One CPI technical user with the role `fcon.read`**: first create the custom roles `fcon.read`
+   and `fcon.write` (Monitor, Integrations and APIs, User Roles), which a new tenant does not have.
+   Give the client below `fcon.read` alone. Create a service instance of Process
    Integration Runtime (plan `integration-flow`) with the role `fcon.read` and the grant type
    client credentials, and a service key of it. Its `clientid`, `clientsecret` and `tokenurl` are
    the read side's `client_id`, `client_secret` and `token_url`.
@@ -176,7 +178,7 @@ import its archive again, and the connection's test says so until you do.
 - One condition type per connection; set a second connection for another.
 - Scale prices are not read as scales: a price's amount is its condition record's rate, the one
   that applies where no scale level does.
-- A key field counts as filled when it is a text neither empty nor all zeros (SAP's empty number);
+- A key field counts as filled when it is a text neither empty nor three zeros or more (SAP's empty number);
   this rule is still to be confirmed against real data.
 - Plants, storage locations and valuation are not read (R13.19).
 - Products are read as one slice; splitting them by a hash of their number waits for #164.

@@ -129,7 +129,7 @@ price would overwrite the general one. The owner chose to read them all. A price
 `{"ConditionReleaseStatus": "A"}`), empty for a general, released price, and `PriceKey` gains
 `|<Field>=<value>` for each, in the names' order. A general price's key is unchanged. In every part `%` is
 written `%25` and `|` `%7C`, so a key splits one way only. A field counts as filled when it is a
-text neither empty nor all zeros (SAP's empty number), and is not one that describes the record
+text neither empty nor three zeros or more (SAP's empty number), and is not one that describes the record
 rather than its key (its number, dates, application, processing status, scale base, ETag, the
 `BPFor...` copies). `fetch` asks SAP by the key's five first parts and keeps the row whose own key is
 the one asked for. Rejected: a fixed list of extra fields (`Customer`, `PriceListType`): a price
@@ -161,7 +161,8 @@ web client; it takes SAP itself to send it, and it reaches only what the client'
 
 ### 3f. Corrections from the adversarial review, round 2
 
-- The division `00` is a division, not an empty field: a price for it has a key of its own (3d).
+- Only three zeros or more are SAP's empty number (3d): `0` and `00` are codes, such as an exempt
+  customer's tax classification or a division, and a price for one has a key of its own.
   Only names spelled as SAP's, with a capital first, make a price special.
 - A price SAP gives no amount is read without one, as one without a quantity is.
 - A poll that finds nothing keeps the position it brought: the hub now opens the read's own slice
@@ -170,6 +171,15 @@ web client; it takes SAP itself to send it, and it reaches only what the client'
 - After an operator changes the condition type, or a flow a slice's sales area, the prices read
   before stay in the dataset: only a full comparison deletes what is no longer read, and a polled
   dataset has none until #164.
+
+### 3g. Corrections from the adversarial review, round 3
+
+- A price is fetched only with its condition record: SAP leaving it out would otherwise empty the
+  amount of a good price. The fetch fails instead.
+- A next page off the allow-list fails without repeating its path, which may hold a key.
+- The Postgres connector resumes a read by a column of dates at the whole day its look-back
+  reaches: the hub now hands it a real position, and the day before would have been left out.
+- The README has the customer create the roles `fcon.read` and `fcon.write` first.
 
 ### 4. Every call is checked against the package's own allow-list before it is sent
 
