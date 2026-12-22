@@ -31,9 +31,12 @@ type Runner = Callable[..., subprocess.CompletedProcess[str]]
 LAST_LINES = 5  # of uv's output, when the build fails
 # The product's own packages, and the libraries only they need, are pruned: a worker's host runs on the
 # product's Python, which has them, so a publish neither fetches nor carries them (pyarrow alone is ~85 MB).
+# Never in colour: with FORCE_COLOR set (as in CI), uv colours the lock's comment lines, which is not TOML.
 PRODUCT_PACKAGES = ("fcon-sdk", "fcon-cli")
 EXPORT = (
     "export",
+    "--color",
+    "never",
     "--format",
     "pylock.toml",
     "--no-dev",

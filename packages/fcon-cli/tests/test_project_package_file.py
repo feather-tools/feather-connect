@@ -26,8 +26,11 @@ type Fcon = Callable[..., tuple[int, str]]  # the `fcon` fixture (conftest.py)
 type Runner = Callable[..., subprocess.CompletedProcess[str]]
 
 # The product's own packages and what only they need are left out: a worker's host has them already.
+# Never in colour: with FORCE_COLOR set, uv colours the lock's comment lines, which is not TOML.
 EXPORT = [
     "export",
+    "--color",
+    "never",
     "--format",
     "pylock.toml",
     "--no-dev",
