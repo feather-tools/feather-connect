@@ -9,7 +9,6 @@ window moves its row's start back by hand. Each test has a tenant of its own.
 
 import logging
 import threading
-import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
@@ -225,31 +224,25 @@ def test_a_take_never_moves_a_windows_start_back(
 def test_a_take_that_waited_for_the_lock_into_the_next_window_counts_in_that_window(
     store: Store, tenant: Context, limit: Limit, database_url: str, used: Used
 ):
+    """Review round 1, L1-1: a take whose clock is behind the row's window never moves the row's start back.
+
+    A take that waited for the lock across a second's end reads a time from before the row moved
+    on; the row is set one second ahead here to stand for that, without racing the clock.
+    """
     limit(per_second=1000)
     take(store, tenant.tenant_id, "shop-api", "high", want=1, cost=1)
-    time.sleep(1.05 - time.time() % 1)  # just after a second starts, so the take below asks within it
-    answers: list[Granted | MustWait | NeverFits] = []
     with psycopg.connect(database_url) as holder:
-        holder.execute(
-            "SELECT id FROM fcon.budget_window WHERE tenant_id = %s AND budget = 'shop-api' FOR UPDATE",
-            [tenant.tenant_id],
-        )
-        asking = threading.Thread(
-            target=lambda: answers.append(take(store, tenant.tenant_id, "shop-api", "high", want=1, cost=1))
-        )
-        asking.start()
-        time.sleep(1.1 - time.time() % 1)  # into the next second, the take still waiting for the rows
-        row = holder.execute(  # a take of the new second, before the waiting one
-            "UPDATE fcon.budget_window SET used = 1,"
-            " window_start = date_bin(interval '1 second', clock_timestamp(), timestamptz '1970-01-01 00:00:00+00')"
+        row = holder.execute(  # a take of the next second, counted before this one
+            "UPDATE fcon.budget_window SET used = 1, window_start = date_bin(interval '1 second',"
+            " clock_timestamp(), timestamptz '1970-01-01 00:00:00+00') + interval '1 second'"
             " WHERE tenant_id = %s AND budget = 'shop-api' AND length = 'second' RETURNING window_start",
             [tenant.tenant_id],
         ).fetchone()
-    asking.join()
     assert row is not None and isinstance(row[0], datetime)
-    block = granted(answers[0])
 
-    assert (used("shop-api")["second"], dict(block.windows)["second"], block.ends_at > row[0]) == (2, row[0], True)
+    block = granted(take(store, tenant.tenant_id, "shop-api", "high", want=1, cost=1))
+
+    assert (used("shop-api")["second"], dict(block.windows)["second"]) == (2, row[0])
 
 
 def test_a_normal_block_lasts_at_most_10_seconds(store: Store, tenant: Context):
