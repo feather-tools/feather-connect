@@ -35,12 +35,12 @@
 - [x] 3.10 The self-check: `_info`'s version and allow-list against the package's, then each service's `$metadata` (design 8)
 - [x] 3.11 The iFlow source (unzipped project, Groovy allow-list check, `_info`, entry points and roles) and the build module writing one zip with each entry point's parameters from the allow-list file (design 7)
 - [x] 3.12 Logs: a read's start with its correlation id; a failed read names the connection, the stream and who refused, never a token, a secret or a record's value
-- [ ] 3.13 Docs: the package's README (streams and records, the connection, the CPI setup: importing the archive, the technical user with role `fcon.read`, the display-only SAP user; limits; support level; the trademark notice), `docs/architecture.md` (SAP through CPI), `docs/runbook.md` (a refused allow-list, an iFlow older than the package, a sign-in CPI refuses), `docs/requirements.md` § 7 (R13.8, R13.20, R9.3, R13.21), ADR 0047 accepted
+- [x] 3.13 Docs: the package's README (streams and records, the connection, the CPI setup: importing the archive, the technical user with role `fcon.read`, the display-only SAP user; limits; support level; the trademark notice), `docs/architecture.md` (SAP through CPI), `docs/runbook.md` (a refused allow-list, an iFlow older than the package, a sign-in CPI refuses), `docs/requirements.md` § 7 (R13.8, R13.20, R9.3, R13.21), ADR 0047 accepted
 - [ ] 3.14 At sync, the main erp-simulator spec's Purpose updated: several prices per product, sales areas, a product's details, the source header naming who answered
 
 ## 4. Completion
 
-- [ ] 4.1 Run the change's scenarios by name: every one passes, zero pending/undefined steps, HTML report generated; CI runs the full suite
-- [ ] 4.2 Every end-of-change check of the Python column passes (ruff, format, pyright strict, vulture, deptry per package including the new one, pytest with 100% coverage), and the simulator's own checks
-- [ ] 4.3 The review, at most three rounds, its findings triaged; the PR body lists what was deliberately not handled
+- [x] 4.1 Run the change's scenarios by name: every one passes, zero pending/undefined steps, HTML report generated; CI runs the full suite
+- [x] 4.2 Every end-of-change check of the Python column passes (ruff, format, pyright strict, vulture, deptry per package including the new one, pytest with 100% coverage), and the simulator's own checks
+- [x] 4.3 The review, at most three rounds, its findings triaged; the PR body lists what was deliberately not handled
 - [ ] 4.4 The owner watches the review videos; then sync the specs and archive the change as the branch's last commit
