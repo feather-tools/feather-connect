@@ -236,3 +236,31 @@ def test_a_call_limit_says_when_to_try_again(client: TestClient, signed_in: dict
     state.set_scenario("call-limit-reached", Setting(on=True))
 
     assert client.get(PRODUCTS, headers=signed_in).headers["retry-after"] == "60"
+
+
+# -- one entity and the data faults (design decision 2 of simulator-fixes) -------------------
+
+
+def test_one_price_changed_moments_ago_is_not_found_while_rows_are_late(
+    client: TestClient, signed_in: dict[str, str], state: SystemState, clock: Clock
+):
+    state.set_scenario("late-rows", Setting(on=True))
+    clock.advance(60)
+    state.change("prices", "0000001002", {"ConditionRateValue": "135.00"})
+    clock.advance(10)
+
+    answer = client.get(one(PRICES, "0000001002"), headers=signed_in)
+
+    assert (answer.status_code, answer.json()["error"]["message"]["value"]) == (404, "Prices hold no '0000001002'.")
+
+
+def test_one_product_carries_the_added_field(client: TestClient, signed_in: dict[str, str], state: SystemState):
+    state.set_scenario("field-added", Setting(on=True))
+
+    assert "added_field" in client.get(one(PRODUCTS, "FG-1001"), headers=signed_in).json()["d"]
+
+
+def test_one_product_lacks_the_removed_field(client: TestClient, signed_in: dict[str, str], state: SystemState):
+    state.set_scenario("field-removed", Setting(on=True))
+
+    assert "ProductDescription" not in client.get(one(PRODUCTS, "FG-1001"), headers=signed_in).json()["d"]
