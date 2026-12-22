@@ -1,7 +1,8 @@
 """The ERP's `$metadata` of its products and prices services, as a program reads it through an iFlow (issue 124).
 
-A small EDMX document per service naming its entity sets, enough for a connector's self-check to
-see the service answer; it describes no properties. iflows.py passes `GET <service>/$metadata` of
+A small EDMX document per service naming its entity sets and, for each one's type, its properties
+and navigations by name (no data types): enough for a connector's self-check to find every name
+it reads. iflows.py passes `GET <service>/$metadata` of
 the services in METADATA_SERVICES alone, after the sign-in, as the ERP's answer.
 """
 
@@ -9,20 +10,33 @@ import re
 
 from fastapi.responses import Response
 
-from fcon_simulator.erp.odata import PRICE_SET, PRODUCT_SET, SERVICES
+from fcon_simulator.erp.odata import CONDITION_RECORD_SET, PRICE_SET, PRODUCT_SET, SERVICES
 
 METADATA = re.compile(rf"{re.escape(SERVICES)}(?P<service>[A-Za-z0-9_]+)/\$metadata")  # a service's $metadata path
-METADATA_SERVICES = {  # the services whose $metadata passes, and the entity sets each names
-    PRODUCT_SET.service: (
-        PRODUCT_SET.name,
-        "A_ProductDescription",
-        "A_ProductSalesDelivery",
-        "A_ProductSalesTax",
-        "A_ProductUnitsOfMeasure",
-        "A_ProductUnitsOfMeasureEAN",
-    ),
-    PRICE_SET.service: (PRICE_SET.name, "A_SlsPrcgConditionRecord"),
-}
+ENTITY_TYPES = {  # each service's entity sets, and the properties and navigations (to_...) of each one's type
+    PRODUCT_SET.service: {
+        PRODUCT_SET.name: ("Product", "ProductType", "BaseUnit", "ProductGroup", "LastChangeDateTime",
+                           "ProductDescription", "to_Description", "to_SalesDelivery", "to_ProductSalesTax",
+                           "to_ProductUnitsOfMeasure"),
+        "A_ProductDescription": ("Product", "Language", "ProductDescription"),
+        "A_ProductSalesDelivery": ("Product", "ProductSalesOrg", "ProductDistributionChnl", "ProductSalesStatus",
+                                   "IsMarkedForDeletion"),
+        "A_ProductSalesTax": ("Product", "Country", "TaxCategory", "TaxClassification"),
+        "A_ProductUnitsOfMeasure": ("Product", "AlternativeUnit", "QuantityNumerator", "QuantityDenominator",
+                                    "GlobalTradeItemNumber", "to_InternationalArticleNumber"),
+        "A_ProductUnitsOfMeasureEAN": ("Product", "AlternativeUnit", "ConsecutiveNumber", "ProductStandardID",
+                                       "InternationalArticleNumberCat", "IsMainGlobalTradeItemNumber"),
+    },
+    PRICE_SET.service: {
+        PRICE_SET.name: ("ConditionRecord", "ConditionValidityEndDate", "Material", "SalesOrganization",
+                         "DistributionChannel", "ConditionType", "ConditionValidityStartDate", "ConditionRateValue",
+                         "ConditionCurrency", "LastChangeDateTime", "to_SlsPrcgConditionRecord"),
+        CONDITION_RECORD_SET.name: ("ConditionRecord", "ConditionType", "ConditionRateValue", "ConditionCurrency",
+                                    "ConditionQuantity", "ConditionQuantityUnit", "ConditionIsDeleted",
+                                    "CreationDate", "NumberOfDaysSinceLastChange", "to_SlsPrcgCndnRecdValidity"),
+    },
+}  # fmt: skip
+METADATA_SERVICES = {service: tuple(types) for service, types in ENTITY_TYPES.items()}  # whose $metadata passes
 
 
 def metadata_path(service: str) -> str:
@@ -43,6 +57,10 @@ def edmx(service: str) -> str:
 
     Every name in it is one of this module's own, so none needs escaping.
     """
+    entity_types = "".join(
+        f'<EntityType Name="{name}Type">{"".join(_member(member) for member in members)}</EntityType>'
+        for name, members in ENTITY_TYPES[service].items()
+    )
     entity_sets = "".join(
         f'<EntitySet Name="{name}" EntityType="{service}.{name}Type"/>' for name in METADATA_SERVICES[service]
     )
@@ -51,10 +69,16 @@ def edmx(service: str) -> str:
         '<edmx:Edmx Version="1.0" xmlns:edmx="http://schemas.microsoft.com/ado/2007/06/edmx">'
         '<edmx:DataServices xmlns:m="http://schemas.microsoft.com/ado/2007/08/dataservices/metadata"'
         ' m:DataServiceVersion="2.0">'
-        f'<Schema Namespace="{service}" xmlns="http://schemas.microsoft.com/ado/2008/09/edm">'
+        f'<Schema Namespace="{service}" xmlns="http://schemas.microsoft.com/ado/2008/09/edm">{entity_types}'
         f'<EntityContainer Name="{service}_Entities" m:IsDefaultEntityContainer="true">'
         f"{entity_sets}</EntityContainer></Schema></edmx:DataServices></edmx:Edmx>"
     )
+
+
+def _member(name: str) -> str:
+    """One member of an entity type: a navigation (to_...) or a property."""
+    kind = "NavigationProperty" if name.startswith("to_") else "Property"
+    return f'<{kind} Name="{name}"/>'
 
 
 def metadata_answer(service: str) -> Response:

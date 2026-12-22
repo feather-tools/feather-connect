@@ -11,13 +11,23 @@ import pytest
 from fcon_connector_sap_s4_cpi import package
 from fcon_connector_sap_s4_cpi.allow_list import ALLOW_LIST
 from fcon_connector_sap_s4_cpi.checks import check_side
+from fcon_connector_sap_s4_cpi.prices import READS as PRICE_READS
+from fcon_connector_sap_s4_cpi.products import READS as PRODUCT_READS
 from fcon_sdk.boundary.web import WebAnswer
 from fcon_sdk.changes import Fail
 from fcon_sdk.connectors import Context
 
 from .conftest import BASE_URL, Call, FakeContext, MakeContext, answer_of, odata_error, refusal
 
-METADATA = "<edmx:Edmx/>"
+PRODUCT_SERVICE = "sap/opu/odata/sap/API_PRODUCT_SRV/$metadata"
+
+
+def metadata(*names: str) -> str:
+    """An API's `$metadata` naming `names`, as SAP's EDMX names an entity set, a property or a navigation."""
+    return "<edmx:Edmx>" + "".join(f'<Property Name="{name}"/>' for name in names) + "</edmx:Edmx>"
+
+
+METADATA = metadata(*PRODUCT_READS, *PRICE_READS)
 
 
 def info(version: str = "1.0.0", allow_list: list[str] | None = None, entry_point: str = "read") -> WebAnswer:
@@ -127,3 +137,41 @@ def test_the_write_side_reads_the_write_entry_points_account_only(context: MakeC
     _check(ctx)
 
     assert [call.url for call in ctx.http.calls] == [f"{BASE_URL}/http/fcon/write/_info"]
+
+
+def _with_metadata(product: str, prices: str):
+    def answer(call: Call) -> WebAnswer:
+        if call.url.endswith("/_info"):
+            return info()
+        given = product if call.path == PRODUCT_SERVICE else prices
+        return answer_of(200, given, {"Content-Type": "application/xml", "X-Fcon-Source": "sap"})
+
+    return answer
+
+
+def test_an_api_whose_metadata_lacks_what_the_package_reads_fails_naming_it(context: MakeContext):
+    prices = metadata(*(name for name in PRICE_READS if name != "NumberOfDaysSinceLastChange"))
+    ctx = context(_with_metadata(METADATA, prices), name="read-side")
+
+    with pytest.raises(Fail) as failed:
+        _check(ctx)
+
+    assert failed.value.reason == (
+        "SAP's API_SLSPRICINGCONDITIONRECORD_SRV lacks NumberOfDaysSinceLastChange, which this package reads"
+    )
+
+
+def test_every_name_an_apis_metadata_lacks_is_named(context: MakeContext):
+    product = metadata(*(name for name in PRODUCT_READS if name not in ("to_ProductSalesTax", "ProductType")))
+    ctx = context(_with_metadata(product, METADATA), name="read-side")
+
+    with pytest.raises(Fail, match="SAP's API_PRODUCT_SRV lacks ProductType, to_ProductSalesTax, which this package"):
+        _check(ctx)
+
+
+def test_a_name_is_found_only_whole(context: MakeContext):
+    product = metadata(*(name for name in PRODUCT_READS if name != "Product"), "ProductOldID")
+    ctx = context(_with_metadata(product, METADATA), name="read-side")
+
+    with pytest.raises(Fail, match="SAP's API_PRODUCT_SRV lacks Product, which this package reads"):
+        _check(ctx)

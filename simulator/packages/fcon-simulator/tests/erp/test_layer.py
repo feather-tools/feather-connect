@@ -116,6 +116,33 @@ def test_a_services_metadata_names_its_entity_sets(
     assert answer.headers[SOURCE] == "sap"
 
 
+# What the SAP connector reads of each service, as its self-check looks for it in the $metadata.
+PRODUCT_NAMES = (
+    "A_Product", "Product", "ProductType", "BaseUnit", "ProductGroup", "LastChangeDateTime",
+    "to_Description", "Language", "ProductDescription",
+    "to_SalesDelivery", "ProductSalesOrg", "ProductDistributionChnl", "ProductSalesStatus", "IsMarkedForDeletion",
+    "to_ProductSalesTax", "Country", "TaxCategory", "TaxClassification",
+    "to_ProductUnitsOfMeasure", "to_InternationalArticleNumber", "ProductStandardID", "IsMainGlobalTradeItemNumber",
+)  # fmt: skip
+PRICE_NAMES = (
+    "A_SlsPrcgConditionRecord", "ConditionRecord", "ConditionType", "ConditionRateValue", "ConditionCurrency",
+    "ConditionQuantity", "ConditionQuantityUnit", "ConditionIsDeleted", "CreationDate", "NumberOfDaysSinceLastChange",
+    "to_SlsPrcgCndnRecdValidity", "A_SlsPrcgCndnRecdValidity", "Material", "SalesOrganization", "DistributionChannel",
+    "ConditionValidityStartDate", "ConditionValidityEndDate", "to_SlsPrcgConditionRecord",
+)  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("path", "names"), [(PRODUCT_METADATA, PRODUCT_NAMES), (PRICE_METADATA, PRICE_NAMES)], ids=["products", "prices"]
+)
+def test_a_services_metadata_names_everything_the_connector_reads(
+    client: TestClient, signed_in: dict[str, str], path: str, names: tuple[str, ...]
+):
+    text = client.get(path, headers=signed_in).text
+
+    assert [name for name in names if f'Name="{name}"' not in text] == []
+
+
 def test_a_services_metadata_needs_a_sign_in(client: TestClient):
     assert client.get(PRODUCT_METADATA).status_code == 401
 

@@ -32,7 +32,8 @@ from fcon_sdk.connectors import Context
 from fcon_sdk.errors import FlowCodeError
 from fcon_sdk.values import Deleted, Partition, Position
 
-SERVICE = "sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV"
+API = "API_SLSPRICINGCONDITIONRECORD_SRV"  # the service whose $metadata names READS
+SERVICE = f"sap/opu/odata/sap/{API}"
 CONDITION_RECORDS = f"{SERVICE}/A_SlsPrcgConditionRecord"  # what a read and a list ask
 VALIDITIES = f"{SERVICE}/A_SlsPrcgCndnRecdValidity"  # what a fetch asks, by a price's five fields
 CONDITION_RECORD = "to_SlsPrcgConditionRecord"  # a validity's condition record, with its amount and currency
@@ -42,6 +43,12 @@ KEY_PARTS = ("Material", "SalesOrganization", "DistributionChannel", "ConditionT
 START = "ConditionValidityStartDate"
 TIME_ZONE_DAY = timedelta(days=1)  # SAP counts days in its own time zone, at most a day off UTC's
 _SALES_AREA = re.compile(r"([^/]+)/([^/]+)")
+READS = (  # every entity set, navigation and property the stream reads, which the self-check looks for
+    "A_SlsPrcgConditionRecord", "ConditionRecord", "ConditionType", "ConditionRateValue", "ConditionCurrency",
+    "ConditionQuantity", "ConditionQuantityUnit", "ConditionIsDeleted", "CreationDate", DAYS_SINCE_CHANGE,
+    VALIDITIES_OF_RECORD, "A_SlsPrcgCndnRecdValidity", *KEY_PARTS, START, "ConditionValidityEndDate",
+    CONDITION_RECORD,
+)  # fmt: skip
 
 
 class PriceSource(SapSource):

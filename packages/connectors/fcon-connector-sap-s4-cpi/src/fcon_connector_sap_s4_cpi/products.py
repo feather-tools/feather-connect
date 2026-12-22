@@ -22,6 +22,14 @@ from fcon_sdk.values import Deleted
 PATH = "sap/opu/odata/sap/API_PRODUCT_SRV/A_Product"
 EXPAND = "to_Description,to_SalesDelivery,to_ProductSalesTax,to_ProductUnitsOfMeasure/to_InternationalArticleNumber"
 PRODUCTS = EntitySet(PATH, "Product", expand=EXPAND)
+API = "API_PRODUCT_SRV"  # the service whose $metadata names READS
+READS = (  # every entity set, navigation and property the stream reads, which the self-check looks for
+    "A_Product", "Product", "ProductType", "BaseUnit", "ProductGroup", "LastChangeDateTime",
+    "to_Description", "Language", "ProductDescription",
+    "to_SalesDelivery", "ProductSalesOrg", "ProductDistributionChnl", "ProductSalesStatus", "IsMarkedForDeletion",
+    "to_ProductSalesTax", "Country", "TaxCategory", "TaxClassification",
+    "to_ProductUnitsOfMeasure", "to_InternationalArticleNumber", "ProductStandardID", "IsMainGlobalTradeItemNumber",
+)  # fmt: skip
 
 
 class ProductSource(SapSource):

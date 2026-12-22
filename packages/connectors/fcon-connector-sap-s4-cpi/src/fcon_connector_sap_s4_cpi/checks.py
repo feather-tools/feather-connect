@@ -5,13 +5,17 @@ by the name the package host gives its logger (`fcon.flow.read-side`, `fcon.flow
 and asks that entry point's `_info`, the iFlow's account of itself. It fails when the iFlow's
 major version differs from the one the package needs, or is older, and names each of the
 package's calls for that entry point the iFlow's allow-list lacks. On the read side it then reads
-each API's `$metadata`, which changes nothing; a refusal fails as a read's does. The streams are
-tried by the kit (their first block). Raises `Fail` with why, which the test's line shows.
+each API's `$metadata`, which changes nothing; a refusal fails as a read's does, and a document
+that lacks an entity set, navigation or property a stream reads (its `READS`) fails naming each:
+an API's release may lack one, such as the prices' day count (design decision 3c). A plain search
+for `Name="<name>"` is enough; SAP's document is never parsed. The streams are tried by the kit
+(their first block). Raises `Fail` with why, which the test's line shows.
 """
 
 import re
 from typing import cast
 
+from fcon_connector_sap_s4_cpi import prices, products
 from fcon_connector_sap_s4_cpi.allow_list import ALLOW_LIST, INFO, EntryPoint
 from fcon_connector_sap_s4_cpi.odata import ODataClient
 from fcon_sdk.changes import Fail
@@ -21,6 +25,7 @@ METADATA = "/$metadata"
 REIMPORT = "import the archive of this package version"
 UNREADABLE = f"the iFlow's account of itself is not one this package can read: {REIMPORT}"
 _VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+READS = {products.API: products.READS, prices.API: prices.READS}  # what each API must name
 
 
 def check_side(ctx: Context) -> None:
@@ -39,7 +44,10 @@ def check_side(ctx: Context) -> None:
         if call.endswith(METADATA):
             path = call.split(" ", 1)[1]
             service = path.removesuffix(METADATA).rsplit("/", 1)[-1]
-            client.get(path, accept="application/xml", what=f"reading what {service} holds")
+            answer = client.get(path, accept="application/xml", what=f"reading what {service} holds")
+            text = answer.body.decode("utf-8", errors="replace")
+            if missing := [name for name in READS.get(service, ()) if f'Name="{name}"' not in text]:
+                raise Fail(f"SAP's {service} lacks {', '.join(missing)}, which this package reads")
 
 
 def _account(given: object) -> tuple[tuple[int, ...], list[str]]:

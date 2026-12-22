@@ -98,7 +98,7 @@ layer puts it in front of the ERP (design: `openspec/changes/erp-simulator/`):
   each `<METHOD> <path>`. The read list names the reads (products, prices, each service's
   `$metadata`, and the documents posted); the write list the same reads, its changes (PATCH of one
   entity by key) and its posts. `GET <service>/$metadata` of the products and prices services answers a small EDMX
-  document naming their entity sets.
+  document naming their entity sets and each one's properties and navigations.
 - Each answer's `X-Fcon-Source` header says who gave it: `cpi` for the integration layer's own
   (the sign-in, an allow-list refusal, a call not signed in, `_info`), `sap` for the ERP's, its
   refusals included.

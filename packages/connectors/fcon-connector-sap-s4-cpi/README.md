@@ -60,7 +60,8 @@ since SAP's OData can't filter a condition record by its validities' fields.
 
 The property names (`NumberOfDaysSinceLastChange`, `CreationDate`, `ConditionRateValue`,
 `to_SlsPrcgCndnRecdValidity`) are those of SAP's standard API; confirm them against your
-system's `$metadata` of `API_SLSPRICINGCONDITIONRECORD_SRV` before the first read.
+system's `$metadata` of `API_SLSPRICINGCONDITIONRECORD_SRV` before the first read. Testing the
+connection does so, and names any it lacks.
 
 ```python
 from datetime import timedelta
@@ -105,7 +106,10 @@ Only the read side is used in this version: `base_url`, `token_url`, `client_id`
 Testing the connection reads the iFlow's account of itself, `_info`: it fails when the iFlow's
 version is older than the one this package needs, or of another major version, and names each
 call of the package that the iFlow's allow-list lacks. It then reads each API's metadata, which
-changes nothing, and the first page of each stream. The write side says it is not configured.
+changes nothing, and names every entity set, navigation and property the package reads that the
+metadata lacks (such as "SAP's API_SLSPRICINGCONDITIONRECORD_SRV lacks
+NumberOfDaysSinceLastChange, which this package reads": a release may not have the day count),
+then reads the first page of each stream. The write side says it is not configured.
 
 Every call carries `X-Correlation-Id`, one new id per read, which the iFlow keeps as the
 message's application id: search for it in CPI's message monitor to find a failed read. A refused
