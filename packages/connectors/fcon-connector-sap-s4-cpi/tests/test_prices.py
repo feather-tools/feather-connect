@@ -96,6 +96,7 @@ def test_a_price_is_read_with_its_key_amount_currency_and_days(context: MakeCont
             "ConditionQuantityUnit": "PC",
             "ConditionIsDeleted": False,
             "ConditionRecord": "0000001002",
+            "SpecialFor": {},
         },
     )
 
@@ -312,3 +313,134 @@ def test_a_key_not_of_this_streams_prices_is_deleted_without_a_call(context: Mak
     [block] = list(_prices(sales_area="1000/10").fetch(cast(Context, ctx), [key]))
 
     assert (block.deletes, ctx.http.calls) == ((Deleted(key),), [])
+
+
+# -- special prices (design decision 3d) ---------------------------------------------------
+
+FOR_4711 = f"{KEY}|Customer=4711"
+
+
+def _records(ctx: FakeContext) -> list[dict[str, object]]:
+    [block] = _read(ctx)
+    return [dict(record) for record in block.records]
+
+
+def test_a_general_price_is_special_for_nothing(context: MakeContext):
+    ctx = context(lambda _: odata([record_1002()]), name="prices")
+
+    [record] = _records(ctx)
+
+    assert (record["PriceKey"], record["SpecialFor"]) == (KEY, {})
+
+
+def test_a_customers_price_beside_the_general_one_has_a_key_of_its_own(context: MakeContext):
+    customers = validity_2030(Customer="4711")
+    ctx = context(lambda _: odata([record_1002(validity_2030(), customers)]), name="prices")
+
+    records = _records(ctx)
+
+    assert [(record["PriceKey"], record["SpecialFor"]) for record in records] == [
+        (KEY, {}),
+        (FOR_4711, {"Customer": "4711"}),
+    ]
+
+
+def test_a_price_lists_blocked_price_is_special_for_both_in_the_names_order(context: MakeContext):
+    special = validity_2030(PriceListType="02", ConditionReleaseStatus="A")
+    ctx = context(lambda _: odata([record_1002(special)]), name="prices")
+
+    [record] = _records(ctx)
+
+    assert record["SpecialFor"] == {"ConditionReleaseStatus": "A", "PriceListType": "02"}
+    assert record["PriceKey"] == f"{KEY}|ConditionReleaseStatus=A|PriceListType=02"
+
+
+def test_empty_all_zero_descriptive_and_non_text_fields_make_no_price_special(context: MakeContext):
+    plain = validity_2030(
+        Customer="",
+        Supplier="   ",
+        SalesDocument="0000000000",
+        BPForCustomer="4711",
+        ConditionProcessingStatus="X",
+        ConditionApplication="V",
+        ConditionScaleBasisValue="10",
+        ETag="20261222",
+        ConditionIsExclusive=True,
+        to_SlsPrcgCndnRecdSuplmnt={"results": []},
+    )
+    ctx = context(lambda _: odata([record_1002(plain)]), name="prices")
+
+    [record] = _records(ctx)
+
+    assert (record["PriceKey"], record["SpecialFor"]) == (KEY, {})
+
+
+def test_a_price_with_no_material_has_an_empty_first_part(context: MakeContext):
+    ctx = context(lambda _: odata([record_1002(validity_2030(Material=None))]), name="prices")
+
+    [record] = _records(ctx)
+
+    assert record["PriceKey"] == "|1000|10|PPR0|2030-01-01"
+
+
+def test_a_bar_and_a_percent_in_a_material_are_written_encoded(context: MakeContext):
+    ctx = context(lambda _: odata([record_1002(validity_2030(Material="A|B%C"))]), name="prices")
+
+    [record] = _records(ctx)
+
+    assert record["PriceKey"] == "A%7CB%25C|1000|10|PPR0|2030-01-01"
+
+
+def _two_prices_sap(call: Call) -> WebAnswer:
+    """SAP's validities by the five parts: FG-1001's general price and customer 4711's, both from 2030."""
+    material = call.query["$filter"].split("'")[1].replace("''", "'")
+    rows = [
+        validity_2030(Material=material, to_SlsPrcgConditionRecord=record_1002()),
+        validity_2030(Material=material, Customer="4711", to_SlsPrcgConditionRecord=record_1002()),
+    ]
+    return odata(rows)
+
+
+@pytest.mark.parametrize("key", [KEY, FOR_4711], ids=["the-general-price", "the-customers-price"])
+def test_fetching_a_price_gives_that_one_alone(context: MakeContext, key: str):
+    ctx = context(_two_prices_sap, name="prices")
+
+    [block] = list(_prices().fetch(cast(Context, ctx), [key]))
+
+    assert [record["PriceKey"] for record in block.records] == [key]
+
+
+def test_a_special_price_sap_no_longer_has_is_deleted(context: MakeContext):
+    ctx = context(_two_prices_sap, name="prices")
+
+    [block] = list(_prices().fetch(cast(Context, ctx), [f"{KEY}|Customer=9999"]))
+
+    assert (block.records, block.deletes) == ((), (Deleted(f"{KEY}|Customer=9999"),))
+
+
+def test_a_fetch_asks_by_the_five_parts_paged_by_condition_record(context: MakeContext):
+    ctx = context(_two_prices_sap, name="prices")
+
+    list(_prices().fetch(cast(Context, ctx), [FOR_4711]))
+
+    [call] = ctx.http.calls
+    assert call.query["$filter"].endswith("ConditionValidityStartDate eq datetime'2030-01-01T00:00:00'")
+    assert (call.query["$orderby"], call.query["$top"]) == ("ConditionRecord", str(TOP))
+
+
+def test_a_material_with_a_bar_and_a_percent_is_fetched_by_its_key(context: MakeContext):
+    key = "A%7CB%25C|1000|10|PPR0|2030-01-01"
+    ctx = context(_two_prices_sap, name="prices")
+
+    [block] = list(_prices().fetch(cast(Context, ctx), [key]))
+
+    assert ctx.http.calls[0].query["$filter"].startswith("Material eq 'A|B%C' and ")
+    assert [record["PriceKey"] for record in block.records] == [key]
+
+
+def test_a_key_with_a_special_part_not_of_a_name_and_a_value_is_deleted_without_a_call(context: MakeContext):
+    ctx = context(_two_prices_sap, name="prices")
+
+    [block] = list(_prices().fetch(cast(Context, ctx), [f"{KEY}|4711"]))
+
+    assert (block.deletes, ctx.http.calls) == ((Deleted(f"{KEY}|4711"),), [])

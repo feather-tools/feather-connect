@@ -8,8 +8,10 @@ the condition records SAP's day count (`NumberOfDaysSinceLastChange`) says chang
 of the position less the look-back, and those created since the day before it; both page by the
 condition record, and the read's last block is at the time it began (design decisions 3b, 3c). A first read
 and a list ask every condition record of the type. Its key, `PriceKey`, is
-`<Material>|<SalesOrganization>|<DistributionChannel>|<ConditionType>|<start day>`: the business
-key, not the condition record's number, which SAP changes when a price is made again. The option
+`<Material>|<SalesOrganization>|<DistributionChannel>|<ConditionType>|<start day>`, then
+`|<Field>=<value>` for each field a special price is for (`SpecialFor`, a customer's, a price
+list's, a blocked price's; design decision 3d), `%` and `|` encoded: the business key, not the
+condition record's number, which SAP changes when a price is made again. The option
 `sales_area` ("1000/10") keeps one sales area's prices alone, after the read, since OData V2 can't
 filter on a related record, so a flow can give each store its own slice (design decision 9). A
 price is fetched by its key, one filtered read of the validities each; a key of the wrong shape,
@@ -21,7 +23,7 @@ import re
 from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
-from typing import cast
+from typing import TypeGuard, cast
 
 from fcon_connector_sap_s4_cpi.odata import ODataClient, Row
 from fcon_connector_sap_s4_cpi.paging import OVERLAP, EntitySet, by_key, held_blocks
@@ -43,6 +45,18 @@ KEY_PARTS = ("Material", "SalesOrganization", "DistributionChannel", "ConditionT
 START = "ConditionValidityStartDate"
 TIME_ZONE_DAY = timedelta(days=1)  # SAP counts days in its own time zone, at most a day off UTC's
 _SALES_AREA = re.compile(r"([^/]+)/([^/]+)")
+_ENCODED = re.compile(r"%25|%7C")  # a key's encoded percent and bar
+# What a validity holds that is not what makes a price special: its key's own parts, what describes
+# the record (number, application, processing status, scale base, ETag), and what a price takes
+# from its condition record, which a simulated validity may carry flat (design decision 3d).
+NOT_SPECIAL = frozenset(
+    {
+        *KEY_PARTS, START, "ConditionValidityEndDate", "ConditionRecord", "ConditionApplication",
+        "ConditionProcessingStatus", "ConditionScaleBasisValue", "ETag", "__metadata",
+        "ConditionRateValue", "ConditionCurrency", "ConditionQuantity", "ConditionQuantityUnit",
+        "ConditionIsDeleted", "CreationDate", "LastChangeDateTime",
+    }
+)  # fmt: skip
 READS = (  # every entity set, navigation and property the stream reads, which the self-check looks for
     "A_SlsPrcgConditionRecord", "ConditionRecord", "ConditionType", "ConditionRateValue", "ConditionCurrency",
     "ConditionQuantity", "ConditionQuantityUnit", "ConditionIsDeleted", "CreationDate", DAYS_SINCE_CHANGE,
@@ -104,8 +118,9 @@ class PriceSource(SapSource):
         start = day_of(row.get(START), START)
         given = row.get(CONDITION_RECORD)
         condition: Row = {**row, **cast(Row, given)} if isinstance(given, dict) else row
+        special = special_for(row)
         return {
-            "PriceKey": "|".join([*(str(row.get(part)) for part in KEY_PARTS), start.isoformat()]),
+            "PriceKey": price_key([*(row.get(part) for part in KEY_PARTS), start.isoformat()], special),
             **{part: row.get(part) for part in KEY_PARTS},
             START: start,
             "ConditionValidityEndDate": day_of(row.get("ConditionValidityEndDate"), "ConditionValidityEndDate"),
@@ -115,6 +130,7 @@ class PriceSource(SapSource):
             "ConditionQuantityUnit": condition.get("ConditionQuantityUnit"),
             "ConditionIsDeleted": condition.get("ConditionIsDeleted"),
             "ConditionRecord": row.get("ConditionRecord"),
+            "SpecialFor": special,
         }
 
     def fetch(self, ctx: Context, keys: Sequence[str]) -> Iterator[Block]:
@@ -125,31 +141,73 @@ class PriceSource(SapSource):
             deletes: list[Deleted] = []
             for key in keys:
                 found = self._found(ctx, client, key)
-                records += [self.record(ctx, row) for row in found]
+                records += found
                 if not found:
                     deletes.append(Deleted(key))
             yield Block(records, deletes=deletes, last=True)
 
-    def _found(self, ctx: Context, client: ODataClient, key: str) -> list[Row]:
-        """SAP's validities of one key; none, without a call, for a key not of this stream's prices."""
+    def _found(self, ctx: Context, client: ODataClient, key: str) -> list[Record]:
+        """The price of one key: SAP's validities of its five parts, kept when their own key is it.
+
+        None, without a call, for a key not of this stream's prices.
+        """
         clauses = self._key_clauses(ctx, key)
         if clauses is None:
             return []
-        return client.rows(VALIDITIES, {"$filter": " and ".join(clauses), "$expand": CONDITION_RECORD})
+        validities = EntitySet(VALIDITIES, "ConditionRecord", expand=CONDITION_RECORD, filters=tuple(clauses))
+        rows = (row for page in by_key(client, validities) for row in page)
+        return [record for record in (self.record(ctx, row) for row in rows) if record["PriceKey"] == key]
 
     def _key_clauses(self, ctx: Context, key: str) -> list[str] | None:
-        """The `$filter` clauses of a key's five parts; None for one of the wrong shape or not this stream's."""
-        *parts, start = key.split("|")
+        """The `$filter` clauses of a key's five first parts; None for one of the wrong shape or not this stream's."""
+        *parts, start = [_decoded(part) for part in key.split("|")[: len(KEY_PARTS) + 1]]
+        specials = key.split("|")[len(KEY_PARTS) + 1 :]
         try:
             day = date.fromisoformat(start)
         except ValueError:
             return None
         if len(parts) != len(KEY_PARTS) or parts[3] != side_settings(ctx).condition_type:
             return None
+        if any("=" not in each for each in specials):
+            return None
         if self.sales_area is not None and "/".join(parts[1:3]) != self.sales_area:
             return None
         clauses = [f"{field} eq {literal(value)}" for field, value in zip(KEY_PARTS, parts, strict=True)]
         return [*clauses, f"{START} eq datetime'{day.isoformat()}T00:00:00'"]
+
+
+def special_for(validity: Row) -> dict[str, str]:
+    """What a price is special for: the validity's other filled key fields, by SAP's names, sorted; {} for a general one.
+
+    Filled is a text neither empty nor all zeros, SAP's empty number. A blocked price
+    (`ConditionReleaseStatus`) counts: it is not the general one (design decision 3d).
+    """
+    return {
+        name: value.strip()
+        for name, value in sorted(validity.items())
+        if name not in NOT_SPECIAL and not name.startswith(("to_", "BPFor")) and _filled(value)
+    }
+
+
+def _filled(value: object) -> TypeGuard[str]:
+    """Whether a validity's field is filled: a text neither empty nor all zeros."""
+    return isinstance(value, str) and value.strip().strip("0") != ""
+
+
+def price_key(parts: list[object], special: dict[str, str]) -> str:
+    """A price's key: its five parts, then `<Field>=<value>` for each it is special for, `|` between, each encoded."""
+    spelled = [_encoded("" if part is None else str(part)) for part in parts]
+    return "|".join([*spelled, *(f"{_encoded(name)}={_encoded(value)}" for name, value in special.items())])
+
+
+def _encoded(text: str) -> str:
+    """A key's part with `%` written `%25` and `|` `%7C`, so a key splits one way only."""
+    return text.replace("%", "%25").replace("|", "%7C")
+
+
+def _decoded(text: str) -> str:
+    """A key's part as it was before `_encoded`."""
+    return _ENCODED.sub(lambda found: "%" if found.group() == "%25" else "|", text)
 
 
 def _changed_or_made(every: EntitySet, pos: str, now: datetime) -> list[EntitySet]:

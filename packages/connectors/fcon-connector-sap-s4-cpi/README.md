@@ -37,11 +37,17 @@ Records keep SAP's field names, so SAP's documentation says what each field is:
   `ConditionType`, `ConditionValidityStartDate` and `ConditionValidityEndDate` (days),
   `ConditionRateValue` (a decimal), `ConditionCurrency`, `ConditionQuantity` (a decimal, or
   empty) and `ConditionQuantityUnit`, the quantity the amount is for (349.00 per 100 PC),
-  `ConditionIsDeleted` (SAP's deletion flag, as SAP gives it) and `ConditionRecord`: one price per
-  validity of a condition record, the amount, quantity and flag from the condition record. Its
-  key is `<Material>|<SalesOrganization>|<DistributionChannel>|<ConditionType>|<start day>`, such as
-  `FG-1001|1000|10|PPR0|2030-01-01`: the business key, since SAP gives a price a new condition
-  record number when it is made again. Every price is read, however far in the past or future.
+  `ConditionIsDeleted` (SAP's deletion flag, as SAP gives it), `ConditionRecord` and
+  `SpecialFor`: one price per validity of a condition record, the amount, quantity and flag from
+  the condition record. Every price is read, however far in the past or future, special ones
+  included: `SpecialFor` holds the validity's other filled key fields by SAP's names, such as
+  `{"Customer": "4711"}` for a customer's price, `{"PriceListType": "02"}` for a price list's or
+  `{"ConditionReleaseStatus": "A"}` for a blocked one, and is `{}` for the general price. Its key is
+  `<Material>|<SalesOrganization>|<DistributionChannel>|<ConditionType>|<start day>`, such as
+  `FG-1001|1000|10|PPR0|2030-01-01`, then `|<Field>=<value>` for each field it is special for, in
+  the names' order (`FG-1001|1000|10|PPR0|2030-01-01|Customer=4711`); in every part `%` is written
+  `%25` and `|` `%7C`. It is the business key, since SAP gives a price a new condition record
+  number when it is made again.
 
 Reads page by key, 200 rows a page, never by position, so a row SAP adds or changes between pages
 is neither skipped nor read twice. A read by change time that fills a page takes all the rows of
@@ -163,6 +169,10 @@ import its archive again, and the connection's test says so until you do.
 - Prices are found changed by the day, not the minute: each read reads again every price changed
   or made on the days since the last read began, and one day more.
 - One condition type per connection; set a second connection for another.
+- Scale prices are not read as scales: a price's amount is its condition record's rate, the one
+  that applies where no scale level does.
+- A key field counts as filled when it is a text neither empty nor all zeros (SAP's empty number);
+  this rule is still to be confirmed against real data.
 - Plants, storage locations and valuation are not read (R13.19).
 - Products are read as one slice; splitting them by a hash of their number waits for #164.
 - SAP pushes no deletes: a full comparison on a schedule finds what SAP no longer holds.
