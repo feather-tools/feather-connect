@@ -605,13 +605,14 @@ class SystemState:
         deleted = self._deleted[kind]
         deleted.pop(deletion.key, None)  # so the newest is last
         deleted[deletion.key] = deletion
-        if self.store is not None:
-            self.store.put_deletion(self.system.name, kind, deletion.key, deletion.deleted_at)
-        while len(deleted) > MAX_ENTRIES:
-            oldest = next(iter(deleted))
-            del deleted[oldest]
+        with self.changes():  # the deletion and the oldest it pushes out are in the file together, or neither
             if self.store is not None:
-                self.store.forget_deletion(self.system.name, kind, oldest)
+                self.store.put_deletion(self.system.name, kind, deletion.key, deletion.deleted_at)
+            while len(deleted) > MAX_ENTRIES:
+                oldest = next(iter(deleted))
+                del deleted[oldest]
+                if self.store is not None:
+                    self.store.forget_deletion(self.system.name, kind, oldest)
 
     def _kept(self, kind: str, key: str) -> Kept:
         """The entry of `kind` whose key is `key`, as held, or NotFound."""

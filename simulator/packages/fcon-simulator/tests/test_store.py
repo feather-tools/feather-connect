@@ -397,3 +397,21 @@ def test_the_oldest_deletion_past_the_limit_is_dropped_from_the_file(
         state.delete("products", code)
 
     assert list(store.load("shop").deletions["products"]) == ["P-2"]
+
+
+def test_a_deletion_whose_trimming_fails_is_not_in_the_file(
+    shop: SimulatedSystem, store: Store, clock: Clock, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(state_module, "MAX_ENTRIES", 1)
+    state = again(shop, store, clock)
+    state.delete("products", "P-1")
+
+    def fail(*_args: object) -> None:
+        raise RuntimeError("partway")
+
+    monkeypatch.setattr(store, "forget_deletion", fail)
+    with pytest.raises(RuntimeError):
+        state.delete("products", "P-2")
+
+    saved = store.load("shop")
+    assert (list(saved.deletions["products"]), list(saved.entries.get("products", {}))) == (["P-1"], ["P-2"])
