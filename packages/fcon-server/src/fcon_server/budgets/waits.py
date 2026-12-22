@@ -1,9 +1,10 @@
 """Tasks waiting for a budget: parked until a window frees, woken together (call-budgets, design decision 8).
 
 A claimed task whose block has no room is parked waiting for its budget, spending no try, not
-before the end of the first full window. A budget's waiters are woken together, in one statement:
-when calls are given back, when an operator changes its limits, and from the scheduler leader's
-tick for those whose window has ended. The claim's fairness and priority then apply as for any
+before the end of the first full window; or queued at once when calls given back meanwhile make
+room for it. A budget's waiters are woken together, in one statement: when calls given back leave
+room for a call at normal priority, when an operator changes its limits, and from the scheduler
+leader's tick for those whose window has ended. The claim's fairness and priority then apply as for any
 queued task. The engine's own moves: no audit record (ADR 0030).
 """
 
