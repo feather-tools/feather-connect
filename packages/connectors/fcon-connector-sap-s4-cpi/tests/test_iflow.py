@@ -121,3 +121,11 @@ def test_the_iflows_allow_list_check_takes_a_whole_path_alone(archive: zipfile.Z
 
     assert "method == parts[0] && path == parts[1]" in script
     assert "KEY" not in script and "Pattern" not in script
+
+
+def test_the_iflow_drops_every_query_option_sap_reads_itself_before_adding_its_client(archive: zipfile.ZipFile):
+    script = _script(archive)
+
+    assert "kept = (query ?: \"\").split(\"&\").findAll { it && !isSapOption(it) }" in script
+    assert "URLDecoder.decode(name, \"UTF-8\")" in script
+    assert ".toLowerCase(Locale.ROOT).startsWith(\"sap-\")" in script

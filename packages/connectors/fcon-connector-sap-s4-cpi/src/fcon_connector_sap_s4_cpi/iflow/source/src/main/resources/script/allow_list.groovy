@@ -6,7 +6,8 @@
  * calls, "METHOD path" separated by ";"), fcon.version and fcon.sapClient. A call to "_info" is
  * answered here with the iFlow's version and allow-list. A call on the list, its whole path one
  * of the list's (never a key in parentheses, which could reach another API), is passed on to
- * SAP S/4HANA (fcon.route = "pass"); any other is answered 403. The caller's X-Correlation-Id
+ * SAP S/4HANA (fcon.route = "pass") with the caller's query, less any option SAP reads itself
+ * (sap-...), and CPI's sap-client; any other is answered 403. The caller's X-Correlation-Id
  * becomes the message's application id, so the call can be found in the message monitor.
  * markSap marks SAP's answers, refusals included; the iFlow's own answers are marked "cpi".
  */
@@ -53,9 +54,24 @@ boolean allows(String call, String method, String path) {
     return parts.length == 2 && method == parts[0] && path == parts[1]
 }
 
+// The caller's query with CPI's sap-client: every option SAP reads itself (sap-client, sap-user,
+// sap-password, sap-language, ...) the caller sent is dropped first, so only the iFlow sets them.
 String withClient(String query, String sapClient) {
-    String client = "sap-client=" + URLEncoder.encode(sapClient, "UTF-8")
-    return query ? query + "&" + client : client
+    List<String> kept = (query ?: "").split("&").findAll { it && !isSapOption(it) }
+    kept << "sap-client=" + URLEncoder.encode(sapClient, "UTF-8")
+    return kept.join("&")
+}
+
+// Whether a query option's name, URL-decoded, starts with "sap-" in any case; one that can't be
+// decoded is dropped too.
+boolean isSapOption(String option) {
+    String name = option.split("=", 2)[0]
+    try {
+        name = URLDecoder.decode(name, "UTF-8")
+    } catch (IllegalArgumentException ignored) {
+        return true
+    }
+    return name.trim().toLowerCase(Locale.ROOT).startsWith("sap-")
 }
 
 Message answer(Message message, int status, String contentType, String body) {
