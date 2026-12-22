@@ -29,6 +29,7 @@ from fcon_server.dashboard import actions, logs, overview, runs, tasks
 from fcon_server.dashboard.paging import parse_key
 from fcon_server.engine.errors import StateMoveError
 from fcon_server.pages import not_allowed_page, render
+from fcon_server.registry.retries import NotInstalledError
 from fcon_server.store.clock import Clock
 from fcon_server.store.errors import ChangedBySomeoneElseError, NotFoundError
 from fcon_server.store.transaction import Store
@@ -217,6 +218,8 @@ def _act(request: Request, reason: str, work: Callable[[Caller], str], refused: 
         return refused(as_sentence(refusal), 400)
     except StateMoveError as refusal:
         return refused(as_sentence(refusal), 409)
+    except NotInstalledError as refusal:  # a retry of a task whose version was uninstalled
+        return refused(f"{as_sentence(refusal)} {refusal.fix}", 409)
     return RedirectResponse(where, status_code=303)
 
 
