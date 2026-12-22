@@ -35,7 +35,7 @@ FCON_ENVIRONMENT=development FCON_SIMULATOR_SYSTEMS=erp-1,pos-1 FCON_SIMULATOR_D
 | `FCON_SIMULATOR_ALLOWED_HOSTS` | | A comma list of host names it answers at besides `127.0.0.1`, `localhost`, `[::1]` and `FCON_SIMULATOR_HOST` (`simulator` in a test environment). A request to any other host name is refused (400), so a web page cannot reach it through a name that resolves to this machine. |
 | `FCON_SIMULATOR_DATABASE` | `fcon-simulator.sqlite3` | The SQLite file each system's state is kept in, in the folder it starts in unless a path is given. `:memory:` keeps nothing. |
 | `FCON_ENVIRONMENT` | | `production` refuses to start. |
-| `FCON_SIMULATOR_ERP_1_WEBHOOK_URL` | | The hub's webhook address ERP 1 pushes price changes to (`http` or `https` only, with a host and, if it names one, a port from 0 to 65535, else it refuses to start, without showing the address). Unset: nothing is pushed, and each change is an event "not sent: no hub address". |
+| `FCON_SIMULATOR_ERP_1_WEBHOOK_URL` | | The hub's webhook address ERP 1 pushes price changes to (`http` or `https` only, with a host, a port from 1 to 65535 if it names one, and no user name, password, space or control character, else it refuses to start, without showing the address). Unset: nothing is pushed, and each change is an event "not sent: no hub address". |
 
 Each call a system answers is one line on stderr: `simulator <system> <METHOD> <path> <status> <ms>ms`.
 
