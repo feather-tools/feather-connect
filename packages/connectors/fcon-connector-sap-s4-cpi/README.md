@@ -67,6 +67,9 @@ the stream's position on, to the time the read began, so a long read the hub sav
 starts again where it started, not past prices it never read. A sales area is kept after the read,
 since SAP's OData can't filter a condition record by its validities' fields.
 
+When the condition type, the language or the sales area a stream reads is changed, its next read
+reads everything again, since what changed since the last one would miss the rest.
+
 The property names (`NumberOfDaysSinceLastChange`, `CreationDate`, `ConditionRateValue`,
 `to_SlsPrcgCndnRecdValidity`) are those of SAP's standard API; confirm them against your
 system's `$metadata` of `API_SLSPRICINGCONDITIONRECORD_SRV` before the first read. Testing the
@@ -117,7 +120,7 @@ version is older than the one this package needs, or of another major version, a
 call of the package that the iFlow's allow-list lacks. It then reads each API's metadata, which
 changes nothing, and names every entity set, navigation and property the package reads that the
 metadata lacks (such as "SAP's API_SLSPRICINGCONDITIONRECORD_SRV lacks
-NumberOfDaysSinceLastChange, which this package reads": a release may not have the day count),
+A_SlsPrcgConditionRecord.NumberOfDaysSinceLastChange, which this package reads": a release may not have the day count),
 then reads the first page of each stream. The write side says it is not configured.
 
 Every call carries `X-Correlation-Id`, one new id per read, which the iFlow keeps as the
@@ -126,7 +129,8 @@ read says who refused it: "SAP Integration Suite refused reading the products, b
 allow-list does not let the call through", or "SAP refused reading the products: " with SAP's own
 message. A client CPI does not let call the iFlow at all is told which role to give it: "SAP
 Integration Suite refused reading the products: the client may not call the iFlow's read entry
-point, give it the role fcon.read".
+point, give it the role fcon.read". Any other refusal gives its status alone, such as "it answered
+400": the full answer is in CPI's message monitor.
 
 ## The CPI setup
 

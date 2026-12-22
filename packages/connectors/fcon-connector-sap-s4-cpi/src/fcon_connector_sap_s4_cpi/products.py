@@ -23,13 +23,16 @@ PATH = "sap/opu/odata/sap/API_PRODUCT_SRV/A_Product"
 EXPAND = "to_Description,to_SalesDelivery,to_ProductSalesTax,to_ProductUnitsOfMeasure/to_InternationalArticleNumber"
 PRODUCTS = EntitySet(PATH, "Product", expand=EXPAND)
 API = "API_PRODUCT_SRV"  # the service whose $metadata names READS
-READS = (  # every entity set, navigation and property the stream reads, which the self-check looks for
-    "A_Product", "Product", "ProductType", "BaseUnit", "ProductGroup", "LastChangeDateTime",
-    "to_Description", "Language", "ProductDescription",
-    "to_SalesDelivery", "ProductSalesOrg", "ProductDistributionChnl", "ProductSalesStatus", "IsMarkedForDeletion",
-    "to_ProductSalesTax", "Country", "TaxCategory", "TaxClassification",
-    "to_ProductUnitsOfMeasure", "to_InternationalArticleNumber", "ProductStandardID", "IsMainGlobalTradeItemNumber",
-)  # fmt: skip
+READS = {  # every entity set the stream reads, its properties and navigations, which the self-check looks for
+    "A_Product": ("Product", "ProductType", "BaseUnit", "ProductGroup", "LastChangeDateTime", "to_Description",
+                  "to_SalesDelivery", "to_ProductSalesTax", "to_ProductUnitsOfMeasure"),
+    "A_ProductDescription": ("Language", "ProductDescription"),
+    "A_ProductSalesDelivery": ("ProductSalesOrg", "ProductDistributionChnl", "ProductSalesStatus",
+                               "IsMarkedForDeletion"),
+    "A_ProductSalesTax": ("Country", "TaxCategory", "TaxClassification"),
+    "A_ProductUnitsOfMeasure": ("to_InternationalArticleNumber",),
+    "A_ProductUnitsOfMeasureEAN": ("ProductStandardID", "IsMainGlobalTradeItemNumber"),
+}  # fmt: skip
 
 
 class ProductSource(SapSource):
@@ -40,6 +43,10 @@ class ProductSource(SapSource):
     def entity_set(self, ctx: Context) -> EntitySet:
         """`A_Product`, keyed by `Product`, its related records expanded."""
         return PRODUCTS
+
+    def reads(self, ctx: Context) -> str:
+        """The language of the products' names."""
+        return side_settings(ctx).language
 
     def record(self, ctx: Context, row: Row) -> Record:
         """SAP's product as a record, its name in the connection's language."""

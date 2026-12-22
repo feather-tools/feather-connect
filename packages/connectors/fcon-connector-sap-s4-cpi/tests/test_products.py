@@ -11,9 +11,9 @@ from fcon_connector_sap_s4_cpi import package
 from fcon_connector_sap_s4_cpi.paging import TOP
 from fcon_sdk.changes import Block
 from fcon_sdk.connectors import Context
-from fcon_sdk.values import Deleted
+from fcon_sdk.values import Deleted, Position
 
-from .conftest import Call, FakeContext, MakeContext, odata
+from .conftest import NOW, Call, FakeContext, MakeContext, odata
 
 PRODUCTS = "sap/opu/odata/sap/API_PRODUCT_SRV/A_Product"
 EXPAND = "to_Description,to_SalesDelivery,to_ProductSalesTax,to_ProductUnitsOfMeasure/to_InternationalArticleNumber"
@@ -62,6 +62,11 @@ def espresso_machine(**changed: object) -> dict[str, object]:
             }
         ),
     } | changed
+
+
+def _at(time: str, language: str = "EN") -> Position:
+    """A read's position at `time`, for the names' language."""
+    return {"at": time, "of": language}
 
 
 def _read(ctx: FakeContext) -> list[Block]:
@@ -143,9 +148,16 @@ def test_a_product_without_a_barcode_has_none(context: MakeContext):
     assert block.records[0]["GlobalTradeItemNumber"] is None
 
 
-def test_a_product_sap_gave_without_its_related_records_has_none(context: MakeContext):
-    row = {key: value for key, value in espresso_machine().items() if not key.startswith("to_")}
-    ctx = context(lambda _: odata([row]))
+def test_a_product_with_no_related_records_has_none(context: MakeContext):
+    ctx = context(
+        lambda _: odata(
+            [
+                espresso_machine(
+                    to_Description=_results(), to_SalesDelivery=_results(), to_ProductUnitsOfMeasure=_results()
+                )
+            ]
+        )
+    )
 
     [block] = _read(ctx)
 
@@ -179,17 +191,39 @@ def test_a_first_reads_last_block_is_at_the_greatest_change_time_seen(context: M
 
     found = _read(ctx)
 
-    assert [(block.cursor, block.last) for block in found] == [(None, False), ("2025-12-20T09:11:00+00:00", True)]
+    assert [(block.cursor, block.last) for block in found] == [(None, False), (_at("2025-12-20T09:11:00+00:00"), True)]
+
+
+def test_a_first_reads_position_is_never_past_when_it_began(context: MakeContext):
+    while_reading = "/Date(1797757800000+0000)/"  # 2026-12-20T09:10:00Z, ten minutes after the tests' clock
+    ctx = context(lambda _: odata([espresso_machine(LastChangeDateTime=while_reading)]))
+
+    [block] = _read(ctx)
+
+    assert block.cursor == _at(NOW.isoformat())
+
+
+def test_a_read_in_another_language_than_the_last_reads_every_product_again(context: MakeContext):
+    ctx = context(lambda _: odata([espresso_machine()]), language="DE")
+
+    [block] = list(
+        package.stream("products", connection="shop-erp").read(
+            cast(Context, ctx), _at("2025-12-20T09:00:00+00:00", "EN")
+        )
+    )
+
+    assert "$filter" not in ctx.http.calls[0].query
+    assert block.cursor == _at("2025-12-20T09:10:00+00:00", "DE")
 
 
 def test_a_read_from_a_position_is_by_change_time_at_the_last_products(context: MakeContext):
     ctx = context(lambda _: odata([espresso_machine()]))
 
     [block] = list(
-        package.stream("products", connection="shop-erp").read(cast(Context, ctx), "2025-12-20T09:00:00+00:00")
+        package.stream("products", connection="shop-erp").read(cast(Context, ctx), _at("2025-12-20T09:00:00+00:00"))
     )
 
-    assert (block.cursor, block.last) == ("2025-12-20T09:10:00+00:00", True)
+    assert (block.cursor, block.last) == (_at("2025-12-20T09:10:00+00:00"), True)
     assert ctx.http.calls[0].query["$orderby"] == "LastChangeDateTime,Product"
 
 

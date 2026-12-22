@@ -227,8 +227,8 @@ the sign-in".
 
 - **What it means:** "SAP Integration Suite refused reading the products (or prices), because its
   allow-list does not let the call through": the customer's iFlow lacks a call this package
-  version makes, or its role check refused the client. Another status is CPI's own failure (its
-  route to SAP, Cloud Connector).
+  version makes. "the client may not call the iFlow's read entry point": CPI's role check refused
+  it. "it answered <status>" is another failure of CPI's own (its route to SAP, Cloud Connector).
 - **First checks:** the task's log line gives the read's correlation id; find the message with
   that application id in CPI's message monitor. Test the connection: its read side's line names
   the calls the iFlow's allow-list lacks.

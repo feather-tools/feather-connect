@@ -297,7 +297,7 @@
                 </ifl:property>
                 <ifl:property>
                     <key>httpRequestTimeout</key>
-                    <value>60000</value>
+                    <value>25000</value>
                 </ifl:property>
                 <ifl:property>
                     <key>throwExceptionOnFailure</key>
@@ -393,7 +393,7 @@
                 </ifl:property>
                 <ifl:property>
                     <key>httpRequestTimeout</key>
-                    <value>60000</value>
+                    <value>25000</value>
                 </ifl:property>
                 <ifl:property>
                     <key>throwExceptionOnFailure</key>

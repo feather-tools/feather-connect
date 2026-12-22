@@ -14,7 +14,7 @@ import pytest
 from fcon_connector_sap_s4_cpi import package
 from fcon_connector_sap_s4_cpi.paging import TOP
 from fcon_sdk.boundary.web import WebAnswer
-from fcon_sdk.changes import Block
+from fcon_sdk.changes import Block, Fail
 from fcon_sdk.connectors import Context, Source
 from fcon_sdk.errors import FlowCodeError
 from fcon_sdk.values import Deleted, Position
@@ -25,8 +25,9 @@ SERVICE = "sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV"
 RECORDS = f"{SERVICE}/A_SlsPrcgConditionRecord"
 VALIDITIES = f"{SERVICE}/A_SlsPrcgCndnRecdValidity"
 KEY = "FG-1001|1000|10|PPR0|2030-01-01"
-ON_NOW = NOW.isoformat()  # where a read that began at the tests' clock leaves its blocks
-TWO_DAYS_AGO = "2026-12-18T09:00:00+00:00"  # a position: ten minutes before it is still 18 December
+ON_NOW: Position = {"at": NOW.isoformat(), "of": "PPR0"}  # where a read that began at the tests' clock ends
+# A position: ten minutes before it is still 18 December.
+TWO_DAYS_AGO: Position = {"at": "2026-12-18T09:00:00+00:00", "of": "PPR0"}
 CHANGED_LATELY = "ConditionType eq 'PPR0' and NumberOfDaysSinceLastChange ge 0 and NumberOfDaysSinceLastChange le 3"
 CREATED_LATELY = "ConditionType eq 'PPR0' and CreationDate ge datetime'2026-12-17T00:00:00'"
 
@@ -154,7 +155,7 @@ def test_a_read_from_a_position_asks_the_records_changed_then_those_created_sinc
 def test_a_look_back_over_midnight_counts_the_day_before(context: MakeContext):
     ctx = context(lambda _: odata([]), name="prices")
 
-    _read(ctx, "2026-12-20T00:05:00+00:00")
+    _read(ctx, {"at": "2026-12-20T00:05:00+00:00", "of": "PPR0"})
 
     assert [call.query["$filter"] for call in ctx.http.calls] == [
         "ConditionType eq 'PPR0' and NumberOfDaysSinceLastChange ge 0 and NumberOfDaysSinceLastChange le 2",
@@ -212,6 +213,28 @@ def test_an_empty_read_is_one_last_block_where_the_read_began(context: MakeConte
     ctx = context(lambda _: odata([]), name="prices")
 
     assert _read(ctx, TWO_DAYS_AGO) == [Block([], ON_NOW, last=True)]
+
+
+@pytest.mark.parametrize(
+    ("condition_type", "sales_area", "of"), [("ZPR1", None, "ZPR1"), ("PPR0", "1000/10", "PPR0 1000/10")]
+)
+def test_prices_of_another_kind_than_the_last_reads_are_all_read(
+    context: MakeContext, condition_type: str, sales_area: str | None, of: str
+):
+    ctx = context(lambda _: odata([]), name="prices", condition_type=condition_type)
+
+    [block] = _read(ctx, TWO_DAYS_AGO, **({} if sales_area is None else {"sales_area": sales_area}))
+
+    assert [call.query["$filter"] for call in ctx.http.calls] == [f"ConditionType eq '{condition_type}'"]
+    assert block.cursor == {"at": NOW.isoformat(), "of": of}
+
+
+@pytest.mark.parametrize("related", [None, {"results": [], "__next": "https://s4.example.internal/more"}])
+def test_a_condition_record_sap_gave_without_all_its_validities_fails_the_read(context: MakeContext, related: object):
+    ctx = context(lambda _: odata([record_1002() | {"to_SlsPrcgCndnRecdValidity": related}]), name="prices")
+
+    with pytest.raises(Fail, match="to_SlsPrcgCndnRecdValidity"):  # else a comparison would delete its prices
+        _read(ctx)
 
 
 def test_a_sales_areas_prices_are_kept_alone_after_the_read(context: MakeContext):
@@ -381,6 +404,16 @@ def test_a_price_with_no_material_has_an_empty_first_part(context: MakeContext):
     [record] = _records(ctx)
 
     assert record["PriceKey"] == "|1000|10|PPR0|2030-01-01"
+
+
+def test_a_price_with_no_material_is_fetched_whether_sap_keeps_it_empty_or_null(context: MakeContext):
+    row = validity_2030(Material=None) | {"to_SlsPrcgConditionRecord": record_1002()}
+    ctx = context(lambda _: odata([row]), name="prices")
+
+    [block] = list(_prices().fetch(cast(Context, ctx), ["|1000|10|PPR0|2030-01-01"]))
+
+    assert [record["PriceKey"] for record in block.records] == ["|1000|10|PPR0|2030-01-01"]
+    assert "Material" not in ctx.http.calls[0].query["$filter"]
 
 
 def test_a_bar_and_a_percent_in_a_material_are_written_encoded(context: MakeContext):

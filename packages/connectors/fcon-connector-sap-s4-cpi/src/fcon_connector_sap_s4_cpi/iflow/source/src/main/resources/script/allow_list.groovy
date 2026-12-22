@@ -38,6 +38,8 @@ Message checkCall(Message message) {
     message.setProperty("fcon.route", "pass")
     message.setProperty("fcon.path", path)
     message.setProperty("fcon.query", withClient(message.getHeader("CamelHttpQuery", String), message.getProperty("fcon.sapClient") as String))
+    // The HTTP receiver would add these to the address it is given: SAP would get the path twice.
+    ["CamelHttpPath", "CamelHttpQuery", "CamelHttpUri"].each { message.getHeaders().remove(it) }
     return message
 }
 

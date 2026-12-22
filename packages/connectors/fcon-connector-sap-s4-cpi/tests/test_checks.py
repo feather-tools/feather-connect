@@ -4,6 +4,7 @@ Spec: sap-s4-cpi-connector, "Testing the connection checks the iFlow"; design de
 package host runs the check once per set side, its logger named `fcon.flow.<side>-side`.
 """
 
+from collections.abc import Mapping, Sequence
 from typing import cast
 
 import pytest
@@ -22,12 +23,24 @@ from .conftest import BASE_URL, Call, FakeContext, MakeContext, answer_of, odata
 PRODUCT_SERVICE = "sap/opu/odata/sap/API_PRODUCT_SRV/$metadata"
 
 
-def metadata(*names: str) -> str:
-    """An API's `$metadata` naming `names`, as SAP's EDMX names an entity set, a property or a navigation."""
-    return "<edmx:Edmx>" + "".join(f'<Property Name="{name}"/>' for name in names) + "</edmx:Edmx>"
+def metadata(sets: Mapping[str, Sequence[str]]) -> str:
+    """An API's `$metadata` as SAP's EDMX spells it: each entity set, and its type with its properties and navigations."""
+    types = "".join(
+        f'<EntityType Name="{name}Type" sap:label="x">'
+        + "".join(f'<Property Name="{each}" Type="Edm.String"/>' for each in members)
+        + "</EntityType>"
+        for name, members in sets.items()
+    )
+    named = "".join(f'<EntitySet Name="{name}" EntityType="API.{name}Type" sap:label="x"/>' for name in sets)
+    return f"<edmx:Edmx>{types}<EntityContainer>{named}</EntityContainer></edmx:Edmx>"
 
 
-METADATA = metadata(*PRODUCT_READS, *PRICE_READS)
+def without(sets: Mapping[str, Sequence[str]], entity_set: str, *members: str) -> dict[str, Sequence[str]]:
+    """`sets` with `members` gone from the type of `entity_set`."""
+    return {**sets, entity_set: [each for each in sets[entity_set] if each not in members]}
+
+
+METADATA = metadata({**PRODUCT_READS, **PRICE_READS})
 
 
 def info(version: str = "1.0.0", allow_list: list[str] | None = None, entry_point: str = "read") -> WebAnswer:
@@ -150,28 +163,47 @@ def _with_metadata(product: str, prices: str):
 
 
 def test_an_api_whose_metadata_lacks_what_the_package_reads_fails_naming_it(context: MakeContext):
-    prices = metadata(*(name for name in PRICE_READS if name != "NumberOfDaysSinceLastChange"))
+    prices = metadata(without(PRICE_READS, "A_SlsPrcgConditionRecord", "NumberOfDaysSinceLastChange"))
     ctx = context(_with_metadata(METADATA, prices), name="read-side")
 
     with pytest.raises(Fail) as failed:
         _check(ctx)
 
     assert failed.value.reason == (
-        "SAP's API_SLSPRICINGCONDITIONRECORD_SRV lacks NumberOfDaysSinceLastChange, which this package reads"
+        "SAP's API_SLSPRICINGCONDITIONRECORD_SRV lacks A_SlsPrcgConditionRecord.NumberOfDaysSinceLastChange, "
+        "which this package reads"
     )
 
 
 def test_every_name_an_apis_metadata_lacks_is_named(context: MakeContext):
-    product = metadata(*(name for name in PRODUCT_READS if name not in ("to_ProductSalesTax", "ProductType")))
+    product = metadata(without(PRODUCT_READS, "A_Product", "to_ProductSalesTax", "ProductType"))
     ctx = context(_with_metadata(product, METADATA), name="read-side")
 
-    with pytest.raises(Fail, match="SAP's API_PRODUCT_SRV lacks ProductType, to_ProductSalesTax, which this package"):
+    with pytest.raises(Fail, match="lacks A_Product.ProductType, A_Product.to_ProductSalesTax, which this package"):
         _check(ctx)
 
 
 def test_a_name_is_found_only_whole(context: MakeContext):
-    product = metadata(*(name for name in PRODUCT_READS if name != "Product"), "ProductOldID")
+    fewer = without(PRODUCT_READS, "A_Product", "Product")
+    product = metadata({**fewer, "A_Product": [*fewer["A_Product"], "ProductOldID"]})
     ctx = context(_with_metadata(product, METADATA), name="read-side")
 
-    with pytest.raises(Fail, match="SAP's API_PRODUCT_SRV lacks Product, which this package reads"):
+    with pytest.raises(Fail, match="SAP's API_PRODUCT_SRV lacks A_Product.Product, which this package reads"):
+        _check(ctx)
+
+
+def test_a_field_another_entity_set_has_does_not_stand_for_the_one_read(context: MakeContext):
+    fewer = without(PRODUCT_READS, "A_ProductSalesDelivery", "IsMarkedForDeletion")
+    product = metadata({**fewer, "A_Product": [*fewer["A_Product"], "IsMarkedForDeletion"]})
+    ctx = context(_with_metadata(product, METADATA), name="read-side")
+
+    with pytest.raises(Fail, match="lacks A_ProductSalesDelivery.IsMarkedForDeletion, which this package reads"):
+        _check(ctx)
+
+
+def test_an_entity_set_the_metadata_lacks_is_named_alone(context: MakeContext):
+    product = metadata({name: members for name, members in PRODUCT_READS.items() if name != "A_ProductSalesTax"})
+    ctx = context(_with_metadata(product, METADATA), name="read-side")
+
+    with pytest.raises(Fail, match="SAP's API_PRODUCT_SRV lacks A_ProductSalesTax, which this package reads"):
         _check(ctx)

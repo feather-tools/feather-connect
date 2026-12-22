@@ -136,6 +136,29 @@ the one asked for. Rejected: a fixed list of extra fields (`Customer`, `PriceLis
 special for anything else would still collide, unseen. #125's routes choose which prices a store
 gets; `SpecialFor` empty is the general price.
 
+### 3e. Corrections from the adversarial review, round 1
+
+- **The hub never handed a poll its position.** A seal kept the position on the dataset, while the
+  worker reads the slice's, which nothing wrote: every poll of every connector read everything
+  again. A seal now writes each slice's position too (`fcon_server.data.sealing`).
+- **A position says what was read**: `{"at": <time>, "of": <what>}`, where `of` is the condition
+  type (and the sales area, when one is read alone) for prices, and the language for products.
+  When an operator changes one, the next read reads everything: what changed since the last read
+  would miss all that did not.
+- A first read of the products ends no later than when it began: a product changed after the read
+  passed it is then found by the next one.
+- **A part is never taken for the whole**, since a full comparison deletes what a read lacks: a
+  navigation SAP left out or gave in part fails the read; SAP's next page is followed after an
+  empty page too, and one that is no address, or was given before, fails the read.
+- A price with no material (or another empty part) is fetched without asking for that part: SAP
+  may keep it empty or null, and the row's own key settles it.
+- The iFlow removes the caller's `CamelHttpPath`, `CamelHttpQuery` and `CamelHttpUri` once it has
+  built SAP's address, or CPI's receiver would add the path again. It waits 25 s for SAP, less
+  than the hub's 30 s, so its own 504 reaches the hub.
+
+Not handled: a redirect from SAP to another path of the same CPI tenant is followed by the hub's
+web client; it takes SAP itself to send it, and it reaches only what the client's roles allow.
+
 ### 4. Every call is checked against the package's own allow-list before it is sent
 
 The allow-list file (`allow_list.toml`, in the package) names each entry point's calls as a method
@@ -149,7 +172,8 @@ package version would show only as a 403 at the customer's.
 
 The iFlow marks its own answers `X-Fcon-Source: cpi` and SAP's `X-Fcon-Source: sap`. A refusal
 (4xx) fails the read with "SAP Integration Suite refused <what>: <why>" or "SAP refused <what>:
-<SAP's message>", SAP's message read from its OData error object and cut to 300 characters; with
+<SAP's message>", SAP's message read from its OData error object and cut to 300 characters. Any
+other refusal gives its status alone ("it answered 400"): its text may repeat what was sent. With
 no header, an OData error object means SAP, and a 403 is CPI's role check, before the iFlow ran: it
 names the role to give (`fcon.read`). A route failure is the iFlow's own 502 or 504, marked `cpi`. The
 iFlow drops every `sap-*` option of the caller's query and sets `sap-client` itself. 401 is the hub's (`TokenRejected`, #88); 408, 425, 429
@@ -185,7 +209,8 @@ allow-list.
 `check` runs on each set side. On the read side it signs in through the first call, reads
 `/http/fcon/read/_info`, fails when the version's major differs from the package's or is older,
 and fails naming each call of the package's read list that `_info`'s allow-list lacks; then it
-reads `$metadata` of `API_PRODUCT_SRV` and `API_SLSPRICINGCONDITIONRECORD_SRV`. The streams are
+reads `$metadata` of `API_PRODUCT_SRV` and `API_SLSPRICINGCONDITIONRECORD_SRV`, and looks for each
+field in its own entity set's type. The streams are
 tried by the kit's self-check as for any package (their first block). The write side is not set in
 this version, so it reports "write side not configured" (#154). Rejected: checking
 `$metadata` alone: a missing allow-list entry would surface only in a run.

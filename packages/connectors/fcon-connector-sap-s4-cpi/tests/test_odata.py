@@ -107,6 +107,31 @@ def test_a_next_page_outside_saps_odata_services_fails(context: MakeContext):
         ODataClient(ctx, READING).rows(PRODUCTS, {"$top": "200"})
 
 
+def test_an_empty_page_with_a_next_one_is_not_the_end(context: MakeContext):
+    pages = {
+        None: odata([], next_url=f"https://s4.example.internal/{PRODUCTS}?$skiptoken=1"),
+        "1": odata([{"Product": "FG-1002"}]),
+    }
+    ctx = context(lambda call: pages[call.query.get("$skiptoken")])
+
+    assert ODataClient(ctx, READING).rows(PRODUCTS, {"$top": "200"}) == [{"Product": "FG-1002"}]
+
+
+def test_a_next_page_that_is_not_an_address_fails(context: MakeContext):
+    answer = answer_of(200, {"d": {"results": [], "__next": 7}}, {"X-Fcon-Source": "sap"})
+    ctx = context(lambda _: answer)
+
+    with pytest.raises(Fail, match="SAP gave a next page outside its OData services, reading the products"):
+        ODataClient(ctx, READING).rows(PRODUCTS, {"$top": "200"})
+
+
+def test_a_next_page_given_before_fails_so_a_read_ends(context: MakeContext):
+    ctx = context(lambda _: odata([], next_url=f"https://s4.example.internal/{PRODUCTS}?$skiptoken=1"))
+
+    with pytest.raises(Fail, match="SAP gave the same next page twice, reading the products"):
+        ODataClient(ctx, READING).rows(PRODUCTS, {"$top": "200"})
+
+
 def test_a_page_larger_than_asked_fails(context: MakeContext):
     ctx = context(lambda _: odata([{"Product": "FG-1001"}, {"Product": "FG-1002"}]))
 
@@ -129,7 +154,7 @@ def test_an_answer_that_is_not_odata_json_fails(context: MakeContext, body: obje
 def test_an_integration_layer_not_finding_its_route_is_a_refusal(context: MakeContext):
     ctx = context(lambda _: refusal(404, "no route", "cpi"))
 
-    with pytest.raises(Fail, match="SAP Integration Suite refused reading the products: 404 no route"):
+    with pytest.raises(Fail, match="SAP Integration Suite refused reading the products: it answered 404$"):
         ODataClient(ctx, READING).rows(PRODUCTS, {})
 
 
@@ -144,13 +169,13 @@ def test_the_allow_list_refusing_the_call_names_the_integration_layer(context: M
     )
 
 
-def test_another_refusal_by_the_integration_layer_gives_its_status_and_text_cut_to_300(context: MakeContext):
+def test_another_refusal_by_the_integration_layer_gives_its_status_alone(context: MakeContext):
     ctx = context(lambda _: refusal(400, "x" * 400, "cpi"))
 
     with pytest.raises(Fail) as refused:
         ODataClient(ctx, READING).rows(PRODUCTS, {})
 
-    assert refused.value.reason == "SAP Integration Suite refused reading the products: 400 " + "x" * 300
+    assert refused.value.reason == "SAP Integration Suite refused reading the products: it answered 400"
 
 
 def test_saps_refusal_gives_saps_message(context: MakeContext):
@@ -171,10 +196,10 @@ def test_saps_message_is_cut_to_300_characters(context: MakeContext):
     assert refused.value.reason == "SAP refused reading the products: " + "m" * 300
 
 
-def test_saps_refusal_without_an_error_object_gives_its_text(context: MakeContext):
+def test_saps_refusal_without_an_error_object_gives_its_status_alone(context: MakeContext):
     ctx = context(lambda _: refusal(400, "Bad request", "sap"))
 
-    with pytest.raises(Fail, match="SAP refused reading the products: Bad request"):
+    with pytest.raises(Fail, match="SAP refused reading the products: it answered 400$"):
         ODataClient(ctx, READING).rows(PRODUCTS, {})
 
 
@@ -188,7 +213,7 @@ def test_an_unmarked_odata_error_is_saps(context: MakeContext):
 def test_an_unmarked_refusal_without_an_odata_error_is_the_integration_layers(context: MakeContext):
     ctx = context(lambda _: refusal(400, "Bad request", None))
 
-    with pytest.raises(Fail, match="SAP Integration Suite refused reading the products: 400 Bad request"):
+    with pytest.raises(Fail, match="SAP Integration Suite refused reading the products: it answered 400$"):
         ODataClient(ctx, READING).rows(PRODUCTS, {})
 
 

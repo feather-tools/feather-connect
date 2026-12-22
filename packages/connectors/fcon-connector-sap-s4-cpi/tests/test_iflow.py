@@ -5,6 +5,7 @@ run here: the tests check the archive's files, its parameters, and the flow's en
 owner checks once in a CPI sandbox that it imports and runs (design decision 7).
 """
 
+import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -15,6 +16,7 @@ import pytest
 
 from fcon_connector_sap_s4_cpi.allow_list import ALLOW_LIST
 from fcon_connector_sap_s4_cpi.iflow import build
+from fcon_sdk.boundary.web import TIMEOUT_S
 
 IFLOW = "src/main/resources/scenarioflows/integrationflow/fcon.iflw"
 BPMN = "{http://www.omg.org/spec/BPMN/20100524/MODEL}"
@@ -155,3 +157,16 @@ def test_a_failed_route_is_answered_502_or_504_for_a_timeout_marked_as_cpis(arch
 
     assert "Message routeFailed(Message message)" in script
     assert "timedOut(error) ? 504 : 502" in script
+
+
+def test_the_callers_path_is_not_left_for_the_receiver_to_add_again(archive: zipfile.ZipFile):
+    assert '["CamelHttpPath", "CamelHttpQuery", "CamelHttpUri"].each { message.getHeaders().remove(it) }' in _script(
+        archive
+    )
+
+
+def test_the_iflow_gives_up_on_sap_before_the_hub_gives_up_on_the_iflow(archive: zipfile.ZipFile):
+    flow = archive.read("src/main/resources/scenarioflows/integrationflow/fcon.iflw").decode()
+    waits_ms = [int(each) for each in re.findall(r"<key>httpRequestTimeout</key>\s*<value>(\d+)</value>", flow)]
+
+    assert len(waits_ms) == 2 and max(waits_ms) < TIMEOUT_S * 1000  # its 504 reaches the hub, marked as CPI's

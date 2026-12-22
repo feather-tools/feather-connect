@@ -15,6 +15,7 @@ read started, and only the last gives the new position (design decision 3c).
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import cast
 
 from fcon_connector_sap_s4_cpi.odata import ODataClient, Row
 from fcon_connector_sap_s4_cpi.values import literal, time_literal, time_of, time_or_none
@@ -124,12 +125,28 @@ class LatestChange:
                 self.latest = changed
         return page
 
-    def position(self) -> Position:
-        """The greatest change time seen, an ISO time; None when no row had one."""
-        return None if self.latest is None else self.latest.isoformat()
+    def until(self, began: datetime) -> str | None:
+        """The greatest change time seen, but never after the read `began`, as an ISO time; None when no row had one.
+
+        A row the read had passed may change before it ends: the next read finds it, starting before then.
+        """
+        return None if self.latest is None else min(self.latest, began).isoformat()
 
 
-def last_change(page: list[Row]) -> Position:
+def placed(at: str | None, of: str) -> Position:
+    """A stream's position: the ISO time it is read up to, and what was read (`of`: the condition type, the language)."""
+    return None if at is None else {"at": at, "of": of}
+
+
+def resumed(pos: Position, of: str) -> str | None:
+    """The ISO time a read of `of` goes on from; None, to read everything, the first time or when `pos` is of another `of`.
+
+    When an operator changes what a side reads, what changed since the last read misses all that did not.
+    """
+    return cast(str, pos["at"]) if isinstance(pos, dict) and pos.get("of") == of else None
+
+
+def last_change(page: list[Row]) -> str:
     """A page's position in a read by change time: its last row's change time, an ISO time."""
     return time_of(page[-1][CHANGE_TIME], CHANGE_TIME).isoformat()
 

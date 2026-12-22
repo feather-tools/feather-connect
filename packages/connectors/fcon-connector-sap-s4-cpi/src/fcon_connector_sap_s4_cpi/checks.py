@@ -7,12 +7,14 @@ major version differs from the one the package needs, or is older, and names eac
 package's calls for that entry point the iFlow's allow-list lacks. On the read side it then reads
 each API's `$metadata`, which changes nothing; a refusal fails as a read's does, and a document
 that lacks an entity set, navigation or property a stream reads (its `READS`) fails naming each:
-an API's release may lack one, such as the prices' day count (design decision 3c). A plain search
-for `Name="<name>"` is enough; SAP's document is never parsed. The streams are tried by the kit
+an API's release may lack one, such as the prices' day count (design decision 3c). Each property
+and navigation is looked for in its own entity set's type, by plain searches; SAP's document is
+never parsed as XML. The streams are tried by the kit
 (their first block). Raises `Fail` with why, which the test's line shows.
 """
 
 import re
+from collections.abc import Mapping, Sequence
 from typing import cast
 
 from fcon_connector_sap_s4_cpi import prices, products
@@ -46,8 +48,22 @@ def check_side(ctx: Context) -> None:
             service = path.removesuffix(METADATA).rsplit("/", 1)[-1]
             answer = client.get(path, accept="application/xml", what=f"reading what {service} holds")
             text = answer.body.decode("utf-8", errors="replace")
-            if missing := [name for name in READS.get(service, ()) if f'Name="{name}"' not in text]:
+            if missing := _missing(READS.get(service, {}), text):
                 raise Fail(f"SAP's {service} lacks {', '.join(missing)}, which this package reads")
+
+
+def _missing(reads: Mapping[str, Sequence[str]], metadata: str) -> list[str]:
+    """What of `reads` an API's `$metadata` lacks: an entity set (`A_Product`), or a member of one (`A_Product.Product`)."""
+    missing: list[str] = []
+    for entity_set, members in reads.items():
+        named = re.search(rf'<EntitySet\b[^>]*\bName="{entity_set}"[^>]*\bEntityType="[^"]*?(\w+)"', metadata)
+        if named is None:
+            missing.append(entity_set)
+            continue
+        found = re.search(rf'<EntityType\b[^>]*\bName="{named.group(1)}".*?</EntityType>', metadata, re.DOTALL)
+        described = "" if found is None else found.group()
+        missing += [f"{entity_set}.{name}" for name in members if f' Name="{name}"' not in described]
+    return missing
 
 
 def _account(given: object) -> tuple[tuple[int, ...], list[str]]:

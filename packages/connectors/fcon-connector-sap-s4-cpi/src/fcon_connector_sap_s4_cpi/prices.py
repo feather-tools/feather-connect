@@ -27,7 +27,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import TypeGuard, cast
 
 from fcon_connector_sap_s4_cpi.odata import ODataClient, Row
-from fcon_connector_sap_s4_cpi.paging import OVERLAP, EntitySet, by_key, held_blocks
+from fcon_connector_sap_s4_cpi.paging import OVERLAP, EntitySet, by_key, held_blocks, placed, resumed
 from fcon_connector_sap_s4_cpi.reading import SapSource, related, side_settings
 from fcon_connector_sap_s4_cpi.values import day_of, decimal_of, literal
 from fcon_sdk.changes import Block, Record
@@ -58,12 +58,12 @@ NOT_SPECIAL = frozenset(
         "ConditionIsDeleted", "CreationDate", "LastChangeDateTime",
     }
 )  # fmt: skip
-READS = (  # every entity set, navigation and property the stream reads, which the self-check looks for
-    "A_SlsPrcgConditionRecord", "ConditionRecord", "ConditionType", "ConditionRateValue", "ConditionCurrency",
-    "ConditionQuantity", "ConditionQuantityUnit", "ConditionIsDeleted", "CreationDate", DAYS_SINCE_CHANGE,
-    VALIDITIES_OF_RECORD, "A_SlsPrcgCndnRecdValidity", *KEY_PARTS, START, "ConditionValidityEndDate",
-    CONDITION_RECORD,
-)  # fmt: skip
+READS = {  # every entity set the stream reads, its properties and navigations, which the self-check looks for
+    "A_SlsPrcgConditionRecord": ("ConditionRecord", "ConditionType", "ConditionRateValue", "ConditionCurrency",
+                                 "ConditionQuantity", "ConditionQuantityUnit", "ConditionIsDeleted", "CreationDate",
+                                 DAYS_SINCE_CHANGE, VALIDITIES_OF_RECORD),
+    "A_SlsPrcgCndnRecdValidity": ("ConditionRecord", *KEY_PARTS, START, "ConditionValidityEndDate", CONDITION_RECORD),
+}  # fmt: skip
 
 
 class PriceSource(SapSource):
@@ -86,21 +86,28 @@ class PriceSource(SapSource):
         clause = f"ConditionType eq {literal(side_settings(ctx).condition_type)}"
         return EntitySet(CONDITION_RECORDS, "ConditionRecord", expand=VALIDITIES_OF_RECORD, filters=(clause,))
 
+    def reads(self, ctx: Context) -> str:
+        """The connection's condition type, then the sales area read alone: `PPR0`, `PPR0 1000/10`."""
+        condition_type = side_settings(ctx).condition_type
+        return condition_type if self.sales_area is None else f"{condition_type} {self.sales_area}"
+
     def read(self, ctx: Context, pos: Position | None, partition: Partition | None = None) -> Iterator[Block]:
         """The blocks of the prices SAP changed or made since the day of `pos` less ten minutes; every price the first time.
 
         Every block is where the read started but the last, which is at the time the read began
-        (design decision 3c). `partition` is not used: a slice of the prices is
+        (design decision 3c). Every price is read, too, when `pos` is of another condition type or
+        sales area. `partition` is not used: a slice of the prices is
         its own source (design decision 9).
         """
-        now = ctx.clock()
-        began = now.isoformat()
+        now, of = ctx.clock(), self.reads(ctx)
+        since = resumed(pos, of)
+        ended = placed(now.isoformat(), of)
         client = ODataClient(ctx, f"reading {self.what}")
         with self.logged(ctx, client):
             every = self.entity_set(ctx)
-            queries = [every] if pos is None else _changed_or_made(every, cast(str, pos), now)
+            queries = [every] if since is None else _changed_or_made(every, since, now)
             pages = (self.rows(ctx, page) for query in queries for page in by_key(client, query))
-            yield from held_blocks(pages, lambda row: self.record(ctx, row), pos, after=lambda: began)
+            yield from held_blocks(pages, lambda row: self.record(ctx, row), pos, after=lambda: ended)
 
     def rows(self, ctx: Context, page: list[Row]) -> list[Row]:
         """Each validity of the page's condition records, with its condition record; only the stream's sales area's."""
@@ -173,7 +180,8 @@ class PriceSource(SapSource):
             return None
         if self.sales_area is not None and "/".join(parts[1:3]) != self.sales_area:
             return None
-        clauses = [f"{field} eq {literal(value)}" for field, value in zip(KEY_PARTS, parts, strict=True)]
+        # An empty part is not asked: SAP may keep it empty or null, and the row's own key settles it.
+        clauses = [f"{field} eq {literal(value)}" for field, value in zip(KEY_PARTS, parts, strict=True) if value]
         return [*clauses, f"{START} eq datetime'{day.isoformat()}T00:00:00'"]
 
 

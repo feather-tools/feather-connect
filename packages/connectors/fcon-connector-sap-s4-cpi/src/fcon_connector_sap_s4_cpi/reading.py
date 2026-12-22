@@ -23,6 +23,8 @@ from fcon_connector_sap_s4_cpi.paging import (
     held_blocks,
     last_change,
     nowhere,
+    placed,
+    resumed,
 )
 from fcon_connector_sap_s4_cpi.settings import SapS4CpiSettings
 from fcon_sdk.changes import Block, Fail, Record
@@ -31,14 +33,16 @@ from fcon_sdk.values import Partition, Position
 
 
 def related(row: Row, navigation: str) -> list[Row]:
-    """The records of an expanded navigation (`{"results": [...]}`); none when SAP gave none.
+    """The records of an expanded navigation (`{"results": [...]}`), all of them.
 
-    Raises `Fail` naming the navigation when it is not a list of records.
+    Raises `Fail` naming the navigation when SAP left it out, gave only a part of it, or gave
+    something else: taken for none, a full comparison would delete what it holds.
     """
     given = row.get(navigation)
-    if given is None:
-        return []
-    results = cast(Row, given).get("results") if isinstance(given, dict) else None
+    expanded = cast(Row, given) if isinstance(given, dict) else {}
+    if expanded.get("__next") is not None:
+        raise Fail(f"SAP gave only a part of {navigation}")
+    results = expanded.get("results")
     if not isinstance(results, list) or not all(isinstance(each, dict) for each in cast(list[object], results)):
         raise Fail(f"SAP gave a {navigation} that is not a list of records")
     return cast(list[Row], results)
@@ -62,6 +66,10 @@ class SapSource(Source, ABC):
     def record(self, ctx: Context, row: Row) -> Record:
         """SAP's row as the stream's record."""
 
+    @abstractmethod
+    def reads(self, ctx: Context) -> str:
+        """What the side's settings and the stream's options have it read, kept in its position (`paging.resumed`)."""
+
     def rows(self, ctx: Context, page: list[Row]) -> list[Row]:
         """The rows of a page SAP gave, one record each: the page itself, unless the stream's rows hold several."""
         return page
@@ -71,18 +79,25 @@ class SapSource(Source, ABC):
 
         The first time, every record by key, the last block at the greatest change time seen and
         the others at none, since the hub may seal a long read part way (design decision 3c).
+        So too when `pos` is of something else than the stream now reads.
         `partition` is not used: a slice of the prices is its own source (design decision 9).
         """
         client = ODataClient(ctx, f"reading {self.what}")
+        began, of = ctx.clock(), self.reads(ctx)
+        since = resumed(pos, of)
         with self.logged(ctx, client):
             entity_set = self.entity_set(ctx)
-            if pos is None:
+            if since is None:
                 latest = LatestChange()
                 pages = (latest.seen(self.rows(ctx, page)) for page in by_key(client, entity_set))
-                yield from held_blocks(pages, lambda row: self.record(ctx, row), None, after=latest.position)
+                yield from held_blocks(
+                    pages, lambda row: self.record(ctx, row), None, after=lambda: placed(latest.until(began), of)
+                )
             else:
-                pages = (self.rows(ctx, page) for page in changed_since(client, entity_set, cast(str, pos)))
-                yield from blocks(pages, lambda row: self.record(ctx, row), pos, at=last_change)
+                pages = (self.rows(ctx, page) for page in changed_since(client, entity_set, since))
+                yield from blocks(
+                    pages, lambda row: self.record(ctx, row), pos, at=lambda page: placed(last_change(page), of)
+                )
 
     def list_all(self, ctx: Context) -> Iterator[Block]:
         """Every record, by key, for a scheduled full comparison."""

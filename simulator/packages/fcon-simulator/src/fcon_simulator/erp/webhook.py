@@ -139,12 +139,12 @@ def price_key(price: Mapping[str, object]) -> str:
     """A price's business key, as the SAP connector writes it (its design decision 3d).
 
     `<Material>|<SalesOrganization>|<DistributionChannel>|<ConditionType>|<start day>`, then
-    `|Customer=<customer>` for a customer's price; `%` written `%25` and `|` `%7C` in every part.
+    `|Customer=<customer>` for a customer's price (a number of all zeros is SAP's empty one); `%` written `%25` and `|` `%7C` in every part.
     """
     parts = ("Material", "SalesOrganization", "DistributionChannel", "ConditionType", "ConditionValidityStartDate")
     spelled = [_encoded(str(price[part])) for part in parts]
     customer = str(price.get("Customer", ""))
-    return "|".join([*spelled, f"Customer={_encoded(customer)}"] if customer else spelled)
+    return "|".join([*spelled, f"Customer={_encoded(customer)}"] if customer.strip("0") else spelled)
 
 
 def _encoded(text: str) -> str:

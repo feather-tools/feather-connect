@@ -61,9 +61,14 @@ class ODataClient:
         self.correlation_id = str(uuid4())
 
     def rows(self, path: str, query: Mapping[str, str]) -> list[Row]:
-        """The rows of one query of the entity set at `path`, SAP's next pages followed; at most `$top` of them."""
+        """The rows of one query of the entity set at `path`, SAP's next pages followed, after an empty one too; at most `$top`.
+
+        Every page is read or the query fails: a part of the rows taken for all of them would have
+        a full comparison delete the rest.
+        """
         top = int(query.get("$top", "0")) or None
         rows: list[Row] = []
+        followed: set[str] = set()  # the next pages asked for, each once, so a read always ends
         answer = self.get(path, _encoded({**query, "$format": "json"}))
         while True:
             found = self._results(answer)
@@ -71,9 +76,12 @@ class ODataClient:
             if top is not None and len(rows) > top:
                 raise Fail(f"SAP gave more than the {top} rows asked for, {self.what}")
             next_url = found.get("__next")
-            if not isinstance(next_url, str) or not found.get("results"):
+            if next_url is None:
                 return rows
-            answer = self.get(*self._next(next_url))
+            if str(next_url) in followed:
+                raise Fail(f"SAP gave the same next page twice, {self.what}")
+            followed.add(str(next_url))
+            answer = self.get(*self._next(str(next_url)))
 
     def get(self, path: str, query: str = "", accept: str = JSON, *, what: str | None = None) -> WebAnswer:
         """The answer to a GET of `path` with the encoded `query`; raises `Fail` when CPI or SAP refused it.
