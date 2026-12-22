@@ -223,6 +223,35 @@ the sign-in".
 - **What to do:** turn TLS on at the database; for a certificate from a private authority, set
   `tls_mode` to `require` on both sides until the connector takes that authority's certificate;
   only for a database on the same private network, and with a reason, set `disable`.
+### An SAP read fails because SAP Integration Suite refused it
+
+- **What it means:** "SAP Integration Suite refused reading the products (or prices), because its
+  allow-list does not let the call through": the customer's iFlow lacks a call this package
+  version makes, or its role check refused the client. Another status is CPI's own failure (its
+  route to SAP, Cloud Connector).
+- **First checks:** the task's log line gives the read's correlation id; find the message with
+  that application id in CPI's message monitor. Test the connection: its read side's line names
+  the calls the iFlow's allow-list lacks.
+- **What to do:** import the iFlow archive this package version builds
+  (`python -m fcon_connector_sap_s4_cpi.iflow fcon-iflow.zip`) and deploy it; check the technical
+  user has the role `fcon.read`. Never widen the read allow-list by hand.
+
+### An SAP read fails because SAP refused it
+
+- **What it means:** "SAP refused reading the products: <SAP's message>": the iFlow passed the call
+  and SAP answered with an error, such as a missing authorization of the SAP user behind the iFlow.
+- **First checks:** SAP's message in the task's failure; the message in CPI's monitor by the
+  read's correlation id.
+- **What to do:** ask the SAP basis team to give the iFlow's SAP user the display rights the
+  message names (display only, R13.20), then retry.
+
+### An SAP connection test says the iFlow is older than the package needs
+
+- **What it means:** "the iFlow is version <v> and the package needs <need>": the archive deployed
+  in CPI was built by another package version.
+- **What to do:** build the archive with the installed package version and import it into CPI,
+  then test again.
+
 ### A publish fails because a package index can't be reached
 
 - **What it means:** `fcon publish` was refused with `publish-index`: the server could not reach
