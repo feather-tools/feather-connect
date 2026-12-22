@@ -20,6 +20,7 @@ type Entry = dict[str, Value]
 type FieldKind = Literal["text", "integer", "decimal", "date"]
 type Maker = Callable[[random.Random, int], Mapping[str, object]]
 type SeeingMaker = Callable[[random.Random, int, Making], Mapping[str, object]]  # a maker that sees its system
+type Filler = Callable[[Mapping[str, object]], Mapping[str, object]]  # an old saved entry's missing values
 
 MAX_TEXT = 200  # characters in a text value: a simulated system's fields are short
 MAX_DIGITS = 18  # digits in a whole number, so it fits the 64-bit integers outside systems use
@@ -155,6 +156,10 @@ class EntryKind:
     issue 132). Without either, each field makes its own value, and the key is made by its type:
     `<name>-<number>` for text, the next number after those taken for a whole number, else the
     value its field makes.
+
+    `saved_before(values)` gives the values of the fields added to the kind after a state file
+    saved the entry `values` holds, so a file saved before them still loads; None when the kind
+    has always had every field.
     """
 
     name: str
@@ -163,6 +168,7 @@ class EntryKind:
     fields: tuple[Field, ...]
     maker: Maker | None = None
     seeing_maker: SeeingMaker | None = None
+    saved_before: Filler | None = None
 
     def __post_init__(self) -> None:
         """Refuse a kind whose key is not one of its fields, or with two makers: a mistake in the system."""

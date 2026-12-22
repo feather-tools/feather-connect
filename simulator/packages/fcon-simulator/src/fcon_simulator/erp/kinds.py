@@ -6,12 +6,14 @@ its English description, its barcode, its sales areas and its tax classification
 a price (`A_SlsPrcgCndnRecdValidity` in one sales area, its rate and currency flattened in from its
 condition record). Automatic mode's makers number new products and prices after those held, sell a
 new product in FIRST_SALES_AREA with a valid barcode, and price products held there, valid from
-today up to MAX_DAYS_AHEAD days ahead, from the seed.
+today up to MAX_DAYS_AHEAD days ahead, from the seed. An entry a state file saved before issue 124
+gave products their barcode, sales areas and tax, and prices their sales area, takes them as made
+entries do.
 """
 
 import random
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import timedelta
 
 from fcon_simulator.kit import EntryKind, Field, Making, Refusal
@@ -40,6 +42,25 @@ def make_product(rng: random.Random, _number: int, making: Making) -> dict[str, 
         "TaxClassification": "1",
         "ProductDescription": f"{rng.choice(FIRST_WORDS)} {rng.choice(SECOND_WORDS)}",
     }
+
+
+def product_saved_before(values: Mapping[str, object]) -> dict[str, object]:
+    """What a product saved before issue 124 lacks: a barcode made from its number, sold in FIRST_SALES_AREA, taxed fully.
+
+    A product whose key is not FG-<number> gets the barcode of number 0.
+    """
+    found = PRODUCT_NUMBER.fullmatch(str(values.get("Product", "")))
+    number = int(found.group(1)) if found else 0
+    return {
+        "GlobalTradeItemNumber": ean13(f"{BARCODE_PREFIX}{number:08d}"),
+        "SalesAreas": "/".join(FIRST_SALES_AREA),
+        "TaxClassification": "1",
+    }
+
+
+def price_saved_before(_values: Mapping[str, object]) -> dict[str, object]:
+    """What a price saved before issue 124 lacks: its sales area, FIRST_SALES_AREA."""
+    return {"SalesOrganization": FIRST_SALES_AREA[0], "DistributionChannel": FIRST_SALES_AREA[1]}
 
 
 def ean13(twelve_digits: str) -> str:
@@ -91,6 +112,7 @@ PRODUCTS = EntryKind(
         Field("ProductDescription", "Description"),
     ),
     seeing_maker=make_product,
+    saved_before=product_saved_before,
 )
 PRICES = EntryKind(
     name="prices",
@@ -108,4 +130,5 @@ PRICES = EntryKind(
         Field("ConditionValidityEndDate", "Valid to", kind="date"),
     ),
     seeing_maker=make_price,
+    saved_before=price_saved_before,
 )
