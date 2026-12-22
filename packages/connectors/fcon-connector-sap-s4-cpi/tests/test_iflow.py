@@ -1,0 +1,112 @@
+"""The iFlow archive the customer imports into SAP Integration Suite, built from the package's source (design 7).
+
+Spec: sap-s4-cpi-connector, "The package builds the iFlow the customer imports". CPI itself can't
+run here: the tests check the archive's files, its parameters, and the flow's entry points; the
+owner checks once in a CPI sandbox that it imports and runs (design decision 7).
+"""
+
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from fcon_connector_sap_s4_cpi.allow_list import ALLOW_LIST
+from fcon_connector_sap_s4_cpi.iflow import build
+
+IFLOW = "src/main/resources/scenarioflows/integrationflow/fcon.iflw"
+BPMN = "{http://www.omg.org/spec/BPMN/20100524/MODEL}"
+
+
+@pytest.fixture
+def archive(tmp_path: Path) -> zipfile.ZipFile:
+    out = tmp_path / "fcon-iflow.zip"
+    build(out)
+    return zipfile.ZipFile(out)
+
+
+def _parameters(archive: zipfile.ZipFile) -> dict[str, str]:
+    lines = archive.read("src/main/resources/parameters.prop").decode("iso-8859-1").splitlines()
+    return dict(line.split("=", 1) for line in lines if line and not line.startswith("#"))
+
+
+def _properties(element: ET.Element) -> dict[str, str]:
+    return {
+        prop.findtext("key", ""): prop.findtext("value", "")
+        for prop in element.iter("{http:///com.sap.ifl.model/Ifl.xsd}property")
+    }
+
+
+def test_the_archive_holds_the_iflow_project_as_cpi_imports_it(archive: zipfile.ZipFile):
+    assert sorted(archive.namelist()) == [
+        ".project",
+        "META-INF/MANIFEST.MF",
+        "metainfo.prop",
+        "src/main/resources/parameters.prop",
+        "src/main/resources/parameters.propdef",
+        "src/main/resources/scenarioflows/integrationflow/fcon.iflw",
+        "src/main/resources/script/allow_list.groovy",
+    ]
+
+
+def test_the_read_entry_point_lets_through_exactly_the_packages_reads(archive: zipfile.ZipFile):
+    assert _parameters(archive)["READ_ALLOW_LIST"].split(";") == list(ALLOW_LIST.read)
+
+
+def test_the_write_entry_point_lets_nothing_through(archive: zipfile.ZipFile):
+    assert _parameters(archive)["WRITE_ALLOW_LIST"] == ""
+
+
+def test_the_iflow_says_the_version_the_package_needs(archive: zipfile.ZipFile):
+    assert _parameters(archive)["IFLOW_VERSION"] == ALLOW_LIST.iflow_version
+
+
+def test_the_bundles_version_is_the_iflows(archive: zipfile.ZipFile):
+    manifest = archive.read("META-INF/MANIFEST.MF").decode()
+
+    assert f"Bundle-Version: {ALLOW_LIST.iflow_version}" in manifest.splitlines()
+
+
+def test_every_parameter_the_flow_uses_is_defined_and_given(archive: zipfile.ZipFile):
+    flow = archive.read(IFLOW).decode()
+    defined = ET.fromstring(archive.read("src/main/resources/parameters.propdef"))  # noqa: S314  # the package's own file
+
+    used = {name for name in _parameters(archive) if "{{" + name + "}}" in flow}
+    assert used == set(_parameters(archive)) == {each.findtext("name") for each in defined.iter("parameter")}
+
+
+def test_each_entry_point_is_an_https_sender_with_its_own_role(archive: zipfile.ZipFile):
+    flow = ET.fromstring(archive.read(IFLOW))  # noqa: S314  # the package's own file
+    senders = [
+        _properties(each)
+        for each in flow.iter(f"{BPMN}messageFlow")
+        if _properties(each).get("ComponentType") == "HTTPS"
+    ]
+
+    assert sorted((each["urlPath"], each["userRole"]) for each in senders) == [
+        ("/fcon/read/*", "fcon.read"),
+        ("/fcon/write/*", "fcon.write"),
+    ]
+
+
+def test_each_entry_point_calls_sap_through_the_cloud_connector(archive: zipfile.ZipFile):
+    flow = ET.fromstring(archive.read(IFLOW))  # noqa: S314  # the package's own file
+    receivers = [
+        _properties(each)
+        for each in flow.iter(f"{BPMN}messageFlow")
+        if _properties(each).get("ComponentType") == "HTTP"
+    ]
+
+    assert [each["proxyType"] for each in receivers] == ["sapcc", "sapcc"]
+
+
+def test_the_command_writes_the_archive_where_it_is_told(tmp_path: Path):
+    out = tmp_path / "fcon-iflow.zip"
+
+    ran = subprocess.run(
+        [sys.executable, "-m", "fcon_connector_sap_s4_cpi.iflow", str(out)], capture_output=True, text=True, check=True
+    )
+
+    assert zipfile.is_zipfile(out) and ran.stdout == f"wrote the iFlow archive {out}\n"

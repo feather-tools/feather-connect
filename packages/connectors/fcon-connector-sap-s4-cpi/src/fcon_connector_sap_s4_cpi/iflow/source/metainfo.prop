@@ -1,0 +1,2 @@
+#Store metainfo properties
+description=Feather Connect's pass-through to SAP S/4HANA's standard APIs\: a read entry point (role fcon.read) and a write entry point (role fcon.write), each letting through only the calls on its allow-list.

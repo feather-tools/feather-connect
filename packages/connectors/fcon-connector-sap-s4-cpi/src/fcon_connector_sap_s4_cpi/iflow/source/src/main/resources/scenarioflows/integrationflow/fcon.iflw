@@ -1,0 +1,1019 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Feather Connect's iFlow "fcon": one pass-through to SAP S/4HANA's standard APIs with two entry
+  points (ADR 0047). /http/fcon/read/* (role fcon.read) and /http/fcon/write/* (role fcon.write)
+  each set their allow-list (Parameters), check the call against it (allow_list.groovy, checkCall:
+  _info answered, a call off the list answered 403), pass the rest to SAP S/4HANA through the Cloud
+  Connector as SAP's technical user, in the client SAP_CLIENT, and mark SAP's answer (markSap).
+  The allow-lists and the version are externalized parameters the package's build sets.
+-->
+<bpmn2:definitions xmlns:bpmn2="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:ifl="http:///com.sap.ifl.model/Ifl.xsd" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" id="Definitions_1">
+    <bpmn2:collaboration id="Collaboration_1" name="Default Collaboration">
+        <bpmn2:extensionElements>
+            <ifl:property>
+                <key>namespaceMapping</key>
+                <value/>
+            </ifl:property>
+            <ifl:property>
+                <key>httpSessionHandling</key>
+                <value>None</value>
+            </ifl:property>
+            <ifl:property>
+                <key>accessControlMaxAge</key>
+                <value/>
+            </ifl:property>
+            <ifl:property>
+                <key>returnExceptionToSender</key>
+                <value>false</value>
+            </ifl:property>
+            <ifl:property>
+                <key>log</key>
+                <value>All events</value>
+            </ifl:property>
+            <ifl:property>
+                <key>corsEnabled</key>
+                <value>false</value>
+            </ifl:property>
+            <ifl:property>
+                <key>exposedHeaders</key>
+                <value/>
+            </ifl:property>
+            <ifl:property>
+                <key>componentVersion</key>
+                <value>1.2</value>
+            </ifl:property>
+            <ifl:property>
+                <key>allowedHeaderList</key>
+                <value>Accept|Content-Type|If-Match|X-Correlation-Id|X-Fcon-Source</value>
+            </ifl:property>
+            <ifl:property>
+                <key>ServerTrace</key>
+                <value>false</value>
+            </ifl:property>
+            <ifl:property>
+                <key>allowedOrigins</key>
+                <value/>
+            </ifl:property>
+            <ifl:property>
+                <key>accessControlAllowCredentials</key>
+                <value>false</value>
+            </ifl:property>
+            <ifl:property>
+                <key>allowedHeaders</key>
+                <value/>
+            </ifl:property>
+            <ifl:property>
+                <key>allowedMethods</key>
+                <value/>
+            </ifl:property>
+            <ifl:property>
+                <key>cmdVariantUri</key>
+                <value>ctype::IFlowVariant/cname::IFlowConfiguration/version::1.2.4</value>
+            </ifl:property>
+        </bpmn2:extensionElements>
+        <bpmn2:participant id="Participant_Hub" ifl:type="EndpointSender" name="Feather Connect">
+            <bpmn2:extensionElements>
+                <ifl:property>
+                    <key>enableBasicAuthentication</key>
+                    <value>false</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>ifl:type</key>
+                    <value>EndpointSender</value>
+                </ifl:property>
+            </bpmn2:extensionElements>
+        </bpmn2:participant>
+        <bpmn2:participant id="Participant_S4" ifl:type="EndpointRecevier" name="SAP S/4HANA">
+            <bpmn2:extensionElements>
+                <ifl:property>
+                    <key>ifl:type</key>
+                    <value>EndpointRecevier</value>
+                </ifl:property>
+            </bpmn2:extensionElements>
+        </bpmn2:participant>
+        <bpmn2:participant id="Participant_Process_Read" ifl:type="IntegrationProcess" name="Read entry point" processRef="Process_Read">
+            <bpmn2:extensionElements/>
+        </bpmn2:participant>
+        <bpmn2:participant id="Participant_Process_Write" ifl:type="IntegrationProcess" name="Write entry point" processRef="Process_Write">
+            <bpmn2:extensionElements/>
+        </bpmn2:participant>
+        <bpmn2:messageFlow id="MessageFlow_SenderRead" name="HTTPS" sourceRef="Participant_Hub" targetRef="StartEvent_Read">
+            <bpmn2:extensionElements>
+                <ifl:property>
+                    <key>ComponentType</key>
+                    <value>HTTPS</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>Description</key>
+                    <value>The read entry point</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>ComponentNS</key>
+                    <value>sap</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>Name</key>
+                    <value>HTTPS</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>TransportProtocolVersion</key>
+                    <value>1.5.1</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>ComponentSWCVName</key>
+                    <value>external</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>urlPath</key>
+                    <value>/fcon/read/*</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>senderAuthType</key>
+                    <value>RoleBased</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>userRole</key>
+                    <value>fcon.read</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>xsrfProtection</key>
+                    <value>0</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>maximumAttachmentSize</key>
+                    <value>40</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>MessageProtocol</key>
+                    <value>None</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>ComponentSWCVId</key>
+                    <value>1.5.1</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>direction</key>
+                    <value>Sender</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>TransportProtocol</key>
+                    <value>HTTPS</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>cmdVariantUri</key>
+                    <value>ctype::AdapterVariant/cname::sap:HTTPS/tp::HTTPS/mp::None/direction::Sender/version::1.5.1</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>MessageProtocolVersion</key>
+                    <value>1.5.1</value>
+                </ifl:property>
+            </bpmn2:extensionElements>
+        </bpmn2:messageFlow>
+        <bpmn2:messageFlow id="MessageFlow_SenderWrite" name="HTTPS" sourceRef="Participant_Hub" targetRef="StartEvent_Write">
+            <bpmn2:extensionElements>
+                <ifl:property>
+                    <key>ComponentType</key>
+                    <value>HTTPS</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>Description</key>
+                    <value>The write entry point</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>ComponentNS</key>
+                    <value>sap</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>Name</key>
+                    <value>HTTPS</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>TransportProtocolVersion</key>
+                    <value>1.5.1</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>ComponentSWCVName</key>
+                    <value>external</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>urlPath</key>
+                    <value>/fcon/write/*</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>senderAuthType</key>
+                    <value>RoleBased</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>userRole</key>
+                    <value>fcon.write</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>xsrfProtection</key>
+                    <value>0</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>maximumAttachmentSize</key>
+                    <value>40</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>MessageProtocol</key>
+                    <value>None</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>ComponentSWCVId</key>
+                    <value>1.5.1</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>direction</key>
+                    <value>Sender</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>TransportProtocol</key>
+                    <value>HTTPS</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>cmdVariantUri</key>
+                    <value>ctype::AdapterVariant/cname::sap:HTTPS/tp::HTTPS/mp::None/direction::Sender/version::1.5.1</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>MessageProtocolVersion</key>
+                    <value>1.5.1</value>
+                </ifl:property>
+            </bpmn2:extensionElements>
+        </bpmn2:messageFlow>
+        <bpmn2:messageFlow id="MessageFlow_ReceiverRead" name="HTTP" sourceRef="ServiceTask_CallRead" targetRef="Participant_S4">
+            <bpmn2:extensionElements>
+                <ifl:property>
+                    <key>ComponentType</key>
+                    <value>HTTP</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>Description</key>
+                    <value>SAP S/4HANA through the Cloud Connector</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>ComponentNS</key>
+                    <value>sap</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>Name</key>
+                    <value>HTTP</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>TransportProtocolVersion</key>
+                    <value>1.14.0</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>ComponentSWCVName</key>
+                    <value>external</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>httpAddressWithoutQuery</key>
+                    <value>http://{{S4_VIRTUAL_HOST}}:{{S4_VIRTUAL_PORT}}/${property.fcon.path}</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>httpAddressQuery</key>
+                    <value>${property.fcon.query}</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>httpMethod</key>
+                    <value>GET</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>proxyType</key>
+                    <value>sapcc</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>location_id</key>
+                    <value>{{CLOUD_CONNECTOR_LOCATION_ID}}</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>authenticationMethod</key>
+                    <value>Basic</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>credentialName</key>
+                    <value>{{S4_CREDENTIAL}}</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>httpRequestTimeout</key>
+                    <value>60000</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>throwExceptionOnFailure</key>
+                    <value>false</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>requestHeaders</key>
+                    <value>Accept|Content-Type|If-Match|X-Correlation-Id</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>responseHeaders</key>
+                    <value>Content-Type|ETag|sap-message</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>MessageProtocol</key>
+                    <value>None</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>ComponentSWCVId</key>
+                    <value>1.14.0</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>direction</key>
+                    <value>Receiver</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>TransportProtocol</key>
+                    <value>HTTP</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>cmdVariantUri</key>
+                    <value>ctype::AdapterVariant/cname::sap:HTTP/tp::HTTP/mp::None/direction::Receiver/version::1.14.0</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>MessageProtocolVersion</key>
+                    <value>1.14.0</value>
+                </ifl:property>
+            </bpmn2:extensionElements>
+        </bpmn2:messageFlow>
+        <bpmn2:messageFlow id="MessageFlow_ReceiverWrite" name="HTTP" sourceRef="ServiceTask_CallWrite" targetRef="Participant_S4">
+            <bpmn2:extensionElements>
+                <ifl:property>
+                    <key>ComponentType</key>
+                    <value>HTTP</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>Description</key>
+                    <value>SAP S/4HANA through the Cloud Connector</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>ComponentNS</key>
+                    <value>sap</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>Name</key>
+                    <value>HTTP</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>TransportProtocolVersion</key>
+                    <value>1.14.0</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>ComponentSWCVName</key>
+                    <value>external</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>httpAddressWithoutQuery</key>
+                    <value>http://{{S4_VIRTUAL_HOST}}:{{S4_VIRTUAL_PORT}}/${property.fcon.path}</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>httpAddressQuery</key>
+                    <value>${property.fcon.query}</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>httpMethod</key>
+                    <value>${header.CamelHttpMethod}</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>proxyType</key>
+                    <value>sapcc</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>location_id</key>
+                    <value>{{CLOUD_CONNECTOR_LOCATION_ID}}</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>authenticationMethod</key>
+                    <value>Basic</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>credentialName</key>
+                    <value>{{S4_CREDENTIAL}}</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>httpRequestTimeout</key>
+                    <value>60000</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>throwExceptionOnFailure</key>
+                    <value>false</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>requestHeaders</key>
+                    <value>Accept|Content-Type|If-Match|X-Correlation-Id</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>responseHeaders</key>
+                    <value>Content-Type|ETag|sap-message</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>MessageProtocol</key>
+                    <value>None</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>ComponentSWCVId</key>
+                    <value>1.14.0</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>direction</key>
+                    <value>Receiver</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>TransportProtocol</key>
+                    <value>HTTP</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>cmdVariantUri</key>
+                    <value>ctype::AdapterVariant/cname::sap:HTTP/tp::HTTP/mp::None/direction::Receiver/version::1.14.0</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>MessageProtocolVersion</key>
+                    <value>1.14.0</value>
+                </ifl:property>
+            </bpmn2:extensionElements>
+        </bpmn2:messageFlow>
+    </bpmn2:collaboration>
+    <bpmn2:process id="Process_Read" name="Read entry point">
+        <bpmn2:extensionElements>
+                <ifl:property>
+                    <key>transactionTimeout</key>
+                    <value>30</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>componentVersion</key>
+                    <value>1.2</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>cmdVariantUri</key>
+                    <value>ctype::FlowElementVariant/cname::IntegrationProcess/version::1.2.1</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>transactionalHandling</key>
+                    <value>Not Required</value>
+                </ifl:property>
+        </bpmn2:extensionElements>
+        <bpmn2:startEvent id="StartEvent_Read" name="Start">
+            <bpmn2:extensionElements>
+                <ifl:property>
+                    <key>componentVersion</key>
+                    <value>1.0</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>cmdVariantUri</key>
+                    <value>ctype::FlowstepVariant/cname::MessageStartEvent/version::1.0</value>
+                </ifl:property>
+            </bpmn2:extensionElements>
+            <bpmn2:outgoing>SequenceFlow_Read1</bpmn2:outgoing>
+            <bpmn2:messageEventDefinition/>
+        </bpmn2:startEvent>
+        <bpmn2:callActivity id="CallActivity_ParametersRead" name="Parameters">
+            <bpmn2:extensionElements>
+                <ifl:property>
+                    <key>propertyTable</key>
+                    <value>&lt;row&gt;&lt;cell id='Action'&gt;Create&lt;/cell&gt;&lt;cell id='Type'&gt;constant&lt;/cell&gt;&lt;cell id='Value'&gt;read&lt;/cell&gt;&lt;cell id='Default'&gt;&lt;/cell&gt;&lt;cell id='Name'&gt;fcon.entryPoint&lt;/cell&gt;&lt;cell id='Datatype'&gt;java.lang.String&lt;/cell&gt;&lt;/row&gt;&lt;row&gt;&lt;cell id='Action'&gt;Create&lt;/cell&gt;&lt;cell id='Type'&gt;constant&lt;/cell&gt;&lt;cell id='Value'&gt;{{READ_ALLOW_LIST}}&lt;/cell&gt;&lt;cell id='Default'&gt;&lt;/cell&gt;&lt;cell id='Name'&gt;fcon.allowList&lt;/cell&gt;&lt;cell id='Datatype'&gt;java.lang.String&lt;/cell&gt;&lt;/row&gt;&lt;row&gt;&lt;cell id='Action'&gt;Create&lt;/cell&gt;&lt;cell id='Type'&gt;constant&lt;/cell&gt;&lt;cell id='Value'&gt;{{IFLOW_VERSION}}&lt;/cell&gt;&lt;cell id='Default'&gt;&lt;/cell&gt;&lt;cell id='Name'&gt;fcon.version&lt;/cell&gt;&lt;cell id='Datatype'&gt;java.lang.String&lt;/cell&gt;&lt;/row&gt;&lt;row&gt;&lt;cell id='Action'&gt;Create&lt;/cell&gt;&lt;cell id='Type'&gt;constant&lt;/cell&gt;&lt;cell id='Value'&gt;{{SAP_CLIENT}}&lt;/cell&gt;&lt;cell id='Default'&gt;&lt;/cell&gt;&lt;cell id='Name'&gt;fcon.sapClient&lt;/cell&gt;&lt;cell id='Datatype'&gt;java.lang.String&lt;/cell&gt;&lt;/row&gt;</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>headerTable</key>
+                    <value/>
+                </ifl:property>
+                <ifl:property>
+                    <key>componentVersion</key>
+                    <value>1.5</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>activityType</key>
+                    <value>Enricher</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>cmdVariantUri</key>
+                    <value>ctype::FlowstepVariant/cname::Enricher/version::1.5.1</value>
+                </ifl:property>
+            </bpmn2:extensionElements>
+            <bpmn2:incoming>SequenceFlow_Read1</bpmn2:incoming>
+            <bpmn2:outgoing>SequenceFlow_Read2</bpmn2:outgoing>
+        </bpmn2:callActivity>
+        <bpmn2:callActivity id="CallActivity_CheckRead" name="Check the call">
+            <bpmn2:extensionElements>
+                <ifl:property>
+                    <key>scriptFunction</key>
+                    <value>checkCall</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>scriptBundleId</key>
+                    <value/>
+                </ifl:property>
+                <ifl:property>
+                    <key>componentVersion</key>
+                    <value>1.1</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>activityType</key>
+                    <value>Script</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>cmdVariantUri</key>
+                    <value>ctype::FlowstepVariant/cname::GroovyScript/version::1.1.2</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>subActivityType</key>
+                    <value>GroovyScript</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>script</key>
+                    <value>allow_list.groovy</value>
+                </ifl:property>
+            </bpmn2:extensionElements>
+            <bpmn2:incoming>SequenceFlow_Read2</bpmn2:incoming>
+            <bpmn2:outgoing>SequenceFlow_Read3</bpmn2:outgoing>
+        </bpmn2:callActivity>
+        <bpmn2:exclusiveGateway default="SequenceFlow_ReadAnswered" id="ExclusiveGateway_Read" name="Pass on?">
+            <bpmn2:extensionElements>
+                <ifl:property>
+                    <key>componentVersion</key>
+                    <value>1.1</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>activityType</key>
+                    <value>ExclusiveGateway</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>throwException</key>
+                    <value>false</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>cmdVariantUri</key>
+                    <value>ctype::FlowstepVariant/cname::ExclusiveGateway/version::1.1.2</value>
+                </ifl:property>
+            </bpmn2:extensionElements>
+            <bpmn2:incoming>SequenceFlow_Read3</bpmn2:incoming>
+            <bpmn2:outgoing>SequenceFlow_ReadPass</bpmn2:outgoing>
+            <bpmn2:outgoing>SequenceFlow_ReadAnswered</bpmn2:outgoing>
+        </bpmn2:exclusiveGateway>
+        <bpmn2:serviceTask id="ServiceTask_CallRead" name="Call SAP S/4HANA">
+            <bpmn2:extensionElements>
+                <ifl:property>
+                    <key>componentVersion</key>
+                    <value>1.0</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>activityType</key>
+                    <value>ExternalCall</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>cmdVariantUri</key>
+                    <value>ctype::FlowstepVariant/cname::ExternalCall/version::1.0.4</value>
+                </ifl:property>
+            </bpmn2:extensionElements>
+            <bpmn2:incoming>SequenceFlow_ReadPass</bpmn2:incoming>
+            <bpmn2:outgoing>SequenceFlow_Read4</bpmn2:outgoing>
+        </bpmn2:serviceTask>
+        <bpmn2:callActivity id="CallActivity_MarkSapRead" name="Mark SAP's answer">
+            <bpmn2:extensionElements>
+                <ifl:property>
+                    <key>scriptFunction</key>
+                    <value>markSap</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>scriptBundleId</key>
+                    <value/>
+                </ifl:property>
+                <ifl:property>
+                    <key>componentVersion</key>
+                    <value>1.1</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>activityType</key>
+                    <value>Script</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>cmdVariantUri</key>
+                    <value>ctype::FlowstepVariant/cname::GroovyScript/version::1.1.2</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>subActivityType</key>
+                    <value>GroovyScript</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>script</key>
+                    <value>allow_list.groovy</value>
+                </ifl:property>
+            </bpmn2:extensionElements>
+            <bpmn2:incoming>SequenceFlow_Read4</bpmn2:incoming>
+            <bpmn2:outgoing>SequenceFlow_Read5</bpmn2:outgoing>
+        </bpmn2:callActivity>
+        <bpmn2:endEvent id="EndEvent_Read" name="End">
+            <bpmn2:extensionElements>
+                <ifl:property>
+                    <key>componentVersion</key>
+                    <value>1.1</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>cmdVariantUri</key>
+                    <value>ctype::FlowstepVariant/cname::MessageEndEvent/version::1.1.0</value>
+                </ifl:property>
+            </bpmn2:extensionElements>
+            <bpmn2:incoming>SequenceFlow_Read5</bpmn2:incoming>
+            <bpmn2:incoming>SequenceFlow_ReadAnswered</bpmn2:incoming>
+            <bpmn2:messageEventDefinition/>
+        </bpmn2:endEvent>
+        <bpmn2:sequenceFlow id="SequenceFlow_Read1" sourceRef="StartEvent_Read" targetRef="CallActivity_ParametersRead"/>
+        <bpmn2:sequenceFlow id="SequenceFlow_Read2" sourceRef="CallActivity_ParametersRead" targetRef="CallActivity_CheckRead"/>
+        <bpmn2:sequenceFlow id="SequenceFlow_Read3" sourceRef="CallActivity_CheckRead" targetRef="ExclusiveGateway_Read"/>
+        <bpmn2:sequenceFlow id="SequenceFlow_ReadPass" name="On the allow-list" sourceRef="ExclusiveGateway_Read" targetRef="ServiceTask_CallRead">
+            <bpmn2:extensionElements>
+                <ifl:property>
+                    <key>expressionType</key>
+                    <value>NonXML</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>componentVersion</key>
+                    <value>1.0</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>cmdVariantUri</key>
+                    <value>ctype::FlowElementVariant/cname::GatewayRoute/version::1.0.0</value>
+                </ifl:property>
+            </bpmn2:extensionElements>
+            <bpmn2:conditionExpression id="FormalExpression_ReadPass" xsi:type="bpmn2:tFormalExpression"><![CDATA[${property.fcon.route} = 'pass']]></bpmn2:conditionExpression>
+        </bpmn2:sequenceFlow>
+        <bpmn2:sequenceFlow id="SequenceFlow_ReadAnswered" name="Answered by the iFlow" sourceRef="ExclusiveGateway_Read" targetRef="EndEvent_Read">
+            <bpmn2:extensionElements>
+                <ifl:property>
+                    <key>expressionType</key>
+                    <value>NonXML</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>componentVersion</key>
+                    <value>1.0</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>cmdVariantUri</key>
+                    <value>ctype::FlowElementVariant/cname::GatewayRoute/version::1.0.0</value>
+                </ifl:property>
+            </bpmn2:extensionElements>
+        </bpmn2:sequenceFlow>
+        <bpmn2:sequenceFlow id="SequenceFlow_Read4" sourceRef="ServiceTask_CallRead" targetRef="CallActivity_MarkSapRead"/>
+        <bpmn2:sequenceFlow id="SequenceFlow_Read5" sourceRef="CallActivity_MarkSapRead" targetRef="EndEvent_Read"/>
+    </bpmn2:process>
+    <bpmn2:process id="Process_Write" name="Write entry point">
+        <bpmn2:extensionElements>
+                <ifl:property>
+                    <key>transactionTimeout</key>
+                    <value>30</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>componentVersion</key>
+                    <value>1.2</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>cmdVariantUri</key>
+                    <value>ctype::FlowElementVariant/cname::IntegrationProcess/version::1.2.1</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>transactionalHandling</key>
+                    <value>Not Required</value>
+                </ifl:property>
+        </bpmn2:extensionElements>
+        <bpmn2:startEvent id="StartEvent_Write" name="Start">
+            <bpmn2:extensionElements>
+                <ifl:property>
+                    <key>componentVersion</key>
+                    <value>1.0</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>cmdVariantUri</key>
+                    <value>ctype::FlowstepVariant/cname::MessageStartEvent/version::1.0</value>
+                </ifl:property>
+            </bpmn2:extensionElements>
+            <bpmn2:outgoing>SequenceFlow_Write1</bpmn2:outgoing>
+            <bpmn2:messageEventDefinition/>
+        </bpmn2:startEvent>
+        <bpmn2:callActivity id="CallActivity_ParametersWrite" name="Parameters">
+            <bpmn2:extensionElements>
+                <ifl:property>
+                    <key>propertyTable</key>
+                    <value>&lt;row&gt;&lt;cell id='Action'&gt;Create&lt;/cell&gt;&lt;cell id='Type'&gt;constant&lt;/cell&gt;&lt;cell id='Value'&gt;write&lt;/cell&gt;&lt;cell id='Default'&gt;&lt;/cell&gt;&lt;cell id='Name'&gt;fcon.entryPoint&lt;/cell&gt;&lt;cell id='Datatype'&gt;java.lang.String&lt;/cell&gt;&lt;/row&gt;&lt;row&gt;&lt;cell id='Action'&gt;Create&lt;/cell&gt;&lt;cell id='Type'&gt;constant&lt;/cell&gt;&lt;cell id='Value'&gt;{{WRITE_ALLOW_LIST}}&lt;/cell&gt;&lt;cell id='Default'&gt;&lt;/cell&gt;&lt;cell id='Name'&gt;fcon.allowList&lt;/cell&gt;&lt;cell id='Datatype'&gt;java.lang.String&lt;/cell&gt;&lt;/row&gt;&lt;row&gt;&lt;cell id='Action'&gt;Create&lt;/cell&gt;&lt;cell id='Type'&gt;constant&lt;/cell&gt;&lt;cell id='Value'&gt;{{IFLOW_VERSION}}&lt;/cell&gt;&lt;cell id='Default'&gt;&lt;/cell&gt;&lt;cell id='Name'&gt;fcon.version&lt;/cell&gt;&lt;cell id='Datatype'&gt;java.lang.String&lt;/cell&gt;&lt;/row&gt;&lt;row&gt;&lt;cell id='Action'&gt;Create&lt;/cell&gt;&lt;cell id='Type'&gt;constant&lt;/cell&gt;&lt;cell id='Value'&gt;{{SAP_CLIENT}}&lt;/cell&gt;&lt;cell id='Default'&gt;&lt;/cell&gt;&lt;cell id='Name'&gt;fcon.sapClient&lt;/cell&gt;&lt;cell id='Datatype'&gt;java.lang.String&lt;/cell&gt;&lt;/row&gt;</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>headerTable</key>
+                    <value/>
+                </ifl:property>
+                <ifl:property>
+                    <key>componentVersion</key>
+                    <value>1.5</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>activityType</key>
+                    <value>Enricher</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>cmdVariantUri</key>
+                    <value>ctype::FlowstepVariant/cname::Enricher/version::1.5.1</value>
+                </ifl:property>
+            </bpmn2:extensionElements>
+            <bpmn2:incoming>SequenceFlow_Write1</bpmn2:incoming>
+            <bpmn2:outgoing>SequenceFlow_Write2</bpmn2:outgoing>
+        </bpmn2:callActivity>
+        <bpmn2:callActivity id="CallActivity_CheckWrite" name="Check the call">
+            <bpmn2:extensionElements>
+                <ifl:property>
+                    <key>scriptFunction</key>
+                    <value>checkCall</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>scriptBundleId</key>
+                    <value/>
+                </ifl:property>
+                <ifl:property>
+                    <key>componentVersion</key>
+                    <value>1.1</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>activityType</key>
+                    <value>Script</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>cmdVariantUri</key>
+                    <value>ctype::FlowstepVariant/cname::GroovyScript/version::1.1.2</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>subActivityType</key>
+                    <value>GroovyScript</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>script</key>
+                    <value>allow_list.groovy</value>
+                </ifl:property>
+            </bpmn2:extensionElements>
+            <bpmn2:incoming>SequenceFlow_Write2</bpmn2:incoming>
+            <bpmn2:outgoing>SequenceFlow_Write3</bpmn2:outgoing>
+        </bpmn2:callActivity>
+        <bpmn2:exclusiveGateway default="SequenceFlow_WriteAnswered" id="ExclusiveGateway_Write" name="Pass on?">
+            <bpmn2:extensionElements>
+                <ifl:property>
+                    <key>componentVersion</key>
+                    <value>1.1</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>activityType</key>
+                    <value>ExclusiveGateway</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>throwException</key>
+                    <value>false</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>cmdVariantUri</key>
+                    <value>ctype::FlowstepVariant/cname::ExclusiveGateway/version::1.1.2</value>
+                </ifl:property>
+            </bpmn2:extensionElements>
+            <bpmn2:incoming>SequenceFlow_Write3</bpmn2:incoming>
+            <bpmn2:outgoing>SequenceFlow_WritePass</bpmn2:outgoing>
+            <bpmn2:outgoing>SequenceFlow_WriteAnswered</bpmn2:outgoing>
+        </bpmn2:exclusiveGateway>
+        <bpmn2:serviceTask id="ServiceTask_CallWrite" name="Call SAP S/4HANA">
+            <bpmn2:extensionElements>
+                <ifl:property>
+                    <key>componentVersion</key>
+                    <value>1.0</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>activityType</key>
+                    <value>ExternalCall</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>cmdVariantUri</key>
+                    <value>ctype::FlowstepVariant/cname::ExternalCall/version::1.0.4</value>
+                </ifl:property>
+            </bpmn2:extensionElements>
+            <bpmn2:incoming>SequenceFlow_WritePass</bpmn2:incoming>
+            <bpmn2:outgoing>SequenceFlow_Write4</bpmn2:outgoing>
+        </bpmn2:serviceTask>
+        <bpmn2:callActivity id="CallActivity_MarkSapWrite" name="Mark SAP's answer">
+            <bpmn2:extensionElements>
+                <ifl:property>
+                    <key>scriptFunction</key>
+                    <value>markSap</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>scriptBundleId</key>
+                    <value/>
+                </ifl:property>
+                <ifl:property>
+                    <key>componentVersion</key>
+                    <value>1.1</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>activityType</key>
+                    <value>Script</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>cmdVariantUri</key>
+                    <value>ctype::FlowstepVariant/cname::GroovyScript/version::1.1.2</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>subActivityType</key>
+                    <value>GroovyScript</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>script</key>
+                    <value>allow_list.groovy</value>
+                </ifl:property>
+            </bpmn2:extensionElements>
+            <bpmn2:incoming>SequenceFlow_Write4</bpmn2:incoming>
+            <bpmn2:outgoing>SequenceFlow_Write5</bpmn2:outgoing>
+        </bpmn2:callActivity>
+        <bpmn2:endEvent id="EndEvent_Write" name="End">
+            <bpmn2:extensionElements>
+                <ifl:property>
+                    <key>componentVersion</key>
+                    <value>1.1</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>cmdVariantUri</key>
+                    <value>ctype::FlowstepVariant/cname::MessageEndEvent/version::1.1.0</value>
+                </ifl:property>
+            </bpmn2:extensionElements>
+            <bpmn2:incoming>SequenceFlow_Write5</bpmn2:incoming>
+            <bpmn2:incoming>SequenceFlow_WriteAnswered</bpmn2:incoming>
+            <bpmn2:messageEventDefinition/>
+        </bpmn2:endEvent>
+        <bpmn2:sequenceFlow id="SequenceFlow_Write1" sourceRef="StartEvent_Write" targetRef="CallActivity_ParametersWrite"/>
+        <bpmn2:sequenceFlow id="SequenceFlow_Write2" sourceRef="CallActivity_ParametersWrite" targetRef="CallActivity_CheckWrite"/>
+        <bpmn2:sequenceFlow id="SequenceFlow_Write3" sourceRef="CallActivity_CheckWrite" targetRef="ExclusiveGateway_Write"/>
+        <bpmn2:sequenceFlow id="SequenceFlow_WritePass" name="On the allow-list" sourceRef="ExclusiveGateway_Write" targetRef="ServiceTask_CallWrite">
+            <bpmn2:extensionElements>
+                <ifl:property>
+                    <key>expressionType</key>
+                    <value>NonXML</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>componentVersion</key>
+                    <value>1.0</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>cmdVariantUri</key>
+                    <value>ctype::FlowElementVariant/cname::GatewayRoute/version::1.0.0</value>
+                </ifl:property>
+            </bpmn2:extensionElements>
+            <bpmn2:conditionExpression id="FormalExpression_WritePass" xsi:type="bpmn2:tFormalExpression"><![CDATA[${property.fcon.route} = 'pass']]></bpmn2:conditionExpression>
+        </bpmn2:sequenceFlow>
+        <bpmn2:sequenceFlow id="SequenceFlow_WriteAnswered" name="Answered by the iFlow" sourceRef="ExclusiveGateway_Write" targetRef="EndEvent_Write">
+            <bpmn2:extensionElements>
+                <ifl:property>
+                    <key>expressionType</key>
+                    <value>NonXML</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>componentVersion</key>
+                    <value>1.0</value>
+                </ifl:property>
+                <ifl:property>
+                    <key>cmdVariantUri</key>
+                    <value>ctype::FlowElementVariant/cname::GatewayRoute/version::1.0.0</value>
+                </ifl:property>
+            </bpmn2:extensionElements>
+        </bpmn2:sequenceFlow>
+        <bpmn2:sequenceFlow id="SequenceFlow_Write4" sourceRef="ServiceTask_CallWrite" targetRef="CallActivity_MarkSapWrite"/>
+        <bpmn2:sequenceFlow id="SequenceFlow_Write5" sourceRef="CallActivity_MarkSapWrite" targetRef="EndEvent_Write"/>
+    </bpmn2:process>
+    <bpmndi:BPMNDiagram id="BPMNDiagram_1" name="Default Collaboration Diagram">
+        <bpmndi:BPMNPlane bpmnElement="Collaboration_1" id="BPMNPlane_1">
+            <bpmndi:BPMNShape bpmnElement="Participant_Hub" id="BPMNShape_Participant_Hub">
+                <dc:Bounds height="140.0" width="100.0" x="90.0" y="280.0"/>
+            </bpmndi:BPMNShape>
+            <bpmndi:BPMNShape bpmnElement="Participant_S4" id="BPMNShape_Participant_S4">
+                <dc:Bounds height="140.0" width="100.0" x="1250.0" y="280.0"/>
+            </bpmndi:BPMNShape>
+            <bpmndi:BPMNShape bpmnElement="Participant_Process_Read" id="BPMNShape_Participant_Process_Read">
+                <dc:Bounds height="220.0" width="900.0" x="250.0" y="40.0"/>
+            </bpmndi:BPMNShape>
+            <bpmndi:BPMNShape bpmnElement="StartEvent_Read" id="BPMNShape_StartEvent_Read">
+                <dc:Bounds height="32.0" width="32.0" x="290.0" y="134.0"/>
+            </bpmndi:BPMNShape>
+            <bpmndi:BPMNShape bpmnElement="CallActivity_ParametersRead" id="BPMNShape_CallActivity_ParametersRead">
+                <dc:Bounds height="60.0" width="100.0" x="360.0" y="120.0"/>
+            </bpmndi:BPMNShape>
+            <bpmndi:BPMNShape bpmnElement="CallActivity_CheckRead" id="BPMNShape_CallActivity_CheckRead">
+                <dc:Bounds height="60.0" width="100.0" x="500.0" y="120.0"/>
+            </bpmndi:BPMNShape>
+            <bpmndi:BPMNShape bpmnElement="ExclusiveGateway_Read" id="BPMNShape_ExclusiveGateway_Read">
+                <dc:Bounds height="40.0" width="40.0" x="650.0" y="130.0"/>
+            </bpmndi:BPMNShape>
+            <bpmndi:BPMNShape bpmnElement="ServiceTask_CallRead" id="BPMNShape_ServiceTask_CallRead">
+                <dc:Bounds height="60.0" width="100.0" x="740.0" y="120.0"/>
+            </bpmndi:BPMNShape>
+            <bpmndi:BPMNShape bpmnElement="CallActivity_MarkSapRead" id="BPMNShape_CallActivity_MarkSapRead">
+                <dc:Bounds height="60.0" width="100.0" x="880.0" y="120.0"/>
+            </bpmndi:BPMNShape>
+            <bpmndi:BPMNShape bpmnElement="EndEvent_Read" id="BPMNShape_EndEvent_Read">
+                <dc:Bounds height="32.0" width="32.0" x="1060.0" y="134.0"/>
+            </bpmndi:BPMNShape>
+            <bpmndi:BPMNEdge bpmnElement="SequenceFlow_Read1" id="BPMNEdge_SequenceFlow_Read1" sourceElement="BPMNShape_StartEvent_Read" targetElement="BPMNShape_CallActivity_ParametersRead">
+                <di:waypoint x="322.0" xsi:type="dc:Point" y="150.0"/>
+                <di:waypoint x="360.0" xsi:type="dc:Point" y="150.0"/>
+            </bpmndi:BPMNEdge>
+            <bpmndi:BPMNEdge bpmnElement="SequenceFlow_Read2" id="BPMNEdge_SequenceFlow_Read2" sourceElement="BPMNShape_CallActivity_ParametersRead" targetElement="BPMNShape_CallActivity_CheckRead">
+                <di:waypoint x="460.0" xsi:type="dc:Point" y="150.0"/>
+                <di:waypoint x="500.0" xsi:type="dc:Point" y="150.0"/>
+            </bpmndi:BPMNEdge>
+            <bpmndi:BPMNEdge bpmnElement="SequenceFlow_Read3" id="BPMNEdge_SequenceFlow_Read3" sourceElement="BPMNShape_CallActivity_CheckRead" targetElement="BPMNShape_ExclusiveGateway_Read">
+                <di:waypoint x="600.0" xsi:type="dc:Point" y="150.0"/>
+                <di:waypoint x="650.0" xsi:type="dc:Point" y="150.0"/>
+            </bpmndi:BPMNEdge>
+            <bpmndi:BPMNEdge bpmnElement="SequenceFlow_ReadPass" id="BPMNEdge_SequenceFlow_ReadPass" sourceElement="BPMNShape_ExclusiveGateway_Read" targetElement="BPMNShape_ServiceTask_CallRead">
+                <di:waypoint x="690.0" xsi:type="dc:Point" y="150.0"/>
+                <di:waypoint x="740.0" xsi:type="dc:Point" y="150.0"/>
+            </bpmndi:BPMNEdge>
+            <bpmndi:BPMNEdge bpmnElement="SequenceFlow_ReadAnswered" id="BPMNEdge_SequenceFlow_ReadAnswered" sourceElement="BPMNShape_ExclusiveGateway_Read" targetElement="BPMNShape_EndEvent_Read">
+                <di:waypoint x="670.0" xsi:type="dc:Point" y="170.0"/>
+                <di:waypoint x="670.0" xsi:type="dc:Point" y="220.0"/>
+                <di:waypoint x="1076.0" xsi:type="dc:Point" y="220.0"/>
+                <di:waypoint x="1076.0" xsi:type="dc:Point" y="166.0"/>
+            </bpmndi:BPMNEdge>
+            <bpmndi:BPMNEdge bpmnElement="SequenceFlow_Read4" id="BPMNEdge_SequenceFlow_Read4" sourceElement="BPMNShape_ServiceTask_CallRead" targetElement="BPMNShape_CallActivity_MarkSapRead">
+                <di:waypoint x="840.0" xsi:type="dc:Point" y="150.0"/>
+                <di:waypoint x="880.0" xsi:type="dc:Point" y="150.0"/>
+            </bpmndi:BPMNEdge>
+            <bpmndi:BPMNEdge bpmnElement="SequenceFlow_Read5" id="BPMNEdge_SequenceFlow_Read5" sourceElement="BPMNShape_CallActivity_MarkSapRead" targetElement="BPMNShape_EndEvent_Read">
+                <di:waypoint x="980.0" xsi:type="dc:Point" y="150.0"/>
+                <di:waypoint x="1060.0" xsi:type="dc:Point" y="150.0"/>
+            </bpmndi:BPMNEdge>
+            <bpmndi:BPMNEdge bpmnElement="MessageFlow_SenderRead" id="BPMNEdge_MessageFlow_SenderRead" sourceElement="BPMNShape_Participant_Hub" targetElement="BPMNShape_StartEvent_Read">
+                <di:waypoint x="140.0" xsi:type="dc:Point" y="280.0"/>
+                <di:waypoint x="140.0" xsi:type="dc:Point" y="150.0"/>
+                <di:waypoint x="290.0" xsi:type="dc:Point" y="150.0"/>
+            </bpmndi:BPMNEdge>
+            <bpmndi:BPMNEdge bpmnElement="MessageFlow_ReceiverRead" id="BPMNEdge_MessageFlow_ReceiverRead" sourceElement="BPMNShape_ServiceTask_CallRead" targetElement="BPMNShape_Participant_S4">
+                <di:waypoint x="790.0" xsi:type="dc:Point" y="180.0"/>
+                <di:waypoint x="790.0" xsi:type="dc:Point" y="330.0"/>
+                <di:waypoint x="1250.0" xsi:type="dc:Point" y="330.0"/>
+            </bpmndi:BPMNEdge>
+            <bpmndi:BPMNShape bpmnElement="Participant_Process_Write" id="BPMNShape_Participant_Process_Write">
+                <dc:Bounds height="220.0" width="900.0" x="250.0" y="460.0"/>
+            </bpmndi:BPMNShape>
+            <bpmndi:BPMNShape bpmnElement="StartEvent_Write" id="BPMNShape_StartEvent_Write">
+                <dc:Bounds height="32.0" width="32.0" x="290.0" y="554.0"/>
+            </bpmndi:BPMNShape>
+            <bpmndi:BPMNShape bpmnElement="CallActivity_ParametersWrite" id="BPMNShape_CallActivity_ParametersWrite">
+                <dc:Bounds height="60.0" width="100.0" x="360.0" y="540.0"/>
+            </bpmndi:BPMNShape>
+            <bpmndi:BPMNShape bpmnElement="CallActivity_CheckWrite" id="BPMNShape_CallActivity_CheckWrite">
+                <dc:Bounds height="60.0" width="100.0" x="500.0" y="540.0"/>
+            </bpmndi:BPMNShape>
+            <bpmndi:BPMNShape bpmnElement="ExclusiveGateway_Write" id="BPMNShape_ExclusiveGateway_Write">
+                <dc:Bounds height="40.0" width="40.0" x="650.0" y="550.0"/>
+            </bpmndi:BPMNShape>
+            <bpmndi:BPMNShape bpmnElement="ServiceTask_CallWrite" id="BPMNShape_ServiceTask_CallWrite">
+                <dc:Bounds height="60.0" width="100.0" x="740.0" y="540.0"/>
+            </bpmndi:BPMNShape>
+            <bpmndi:BPMNShape bpmnElement="CallActivity_MarkSapWrite" id="BPMNShape_CallActivity_MarkSapWrite">
+                <dc:Bounds height="60.0" width="100.0" x="880.0" y="540.0"/>
+            </bpmndi:BPMNShape>
+            <bpmndi:BPMNShape bpmnElement="EndEvent_Write" id="BPMNShape_EndEvent_Write">
+                <dc:Bounds height="32.0" width="32.0" x="1060.0" y="554.0"/>
+            </bpmndi:BPMNShape>
+            <bpmndi:BPMNEdge bpmnElement="SequenceFlow_Write1" id="BPMNEdge_SequenceFlow_Write1" sourceElement="BPMNShape_StartEvent_Write" targetElement="BPMNShape_CallActivity_ParametersWrite">
+                <di:waypoint x="322.0" xsi:type="dc:Point" y="570.0"/>
+                <di:waypoint x="360.0" xsi:type="dc:Point" y="570.0"/>
+            </bpmndi:BPMNEdge>
+            <bpmndi:BPMNEdge bpmnElement="SequenceFlow_Write2" id="BPMNEdge_SequenceFlow_Write2" sourceElement="BPMNShape_CallActivity_ParametersWrite" targetElement="BPMNShape_CallActivity_CheckWrite">
+                <di:waypoint x="460.0" xsi:type="dc:Point" y="570.0"/>
+                <di:waypoint x="500.0" xsi:type="dc:Point" y="570.0"/>
+            </bpmndi:BPMNEdge>
+            <bpmndi:BPMNEdge bpmnElement="SequenceFlow_Write3" id="BPMNEdge_SequenceFlow_Write3" sourceElement="BPMNShape_CallActivity_CheckWrite" targetElement="BPMNShape_ExclusiveGateway_Write">
+                <di:waypoint x="600.0" xsi:type="dc:Point" y="570.0"/>
+                <di:waypoint x="650.0" xsi:type="dc:Point" y="570.0"/>
+            </bpmndi:BPMNEdge>
+            <bpmndi:BPMNEdge bpmnElement="SequenceFlow_WritePass" id="BPMNEdge_SequenceFlow_WritePass" sourceElement="BPMNShape_ExclusiveGateway_Write" targetElement="BPMNShape_ServiceTask_CallWrite">
+                <di:waypoint x="690.0" xsi:type="dc:Point" y="570.0"/>
+                <di:waypoint x="740.0" xsi:type="dc:Point" y="570.0"/>
+            </bpmndi:BPMNEdge>
+            <bpmndi:BPMNEdge bpmnElement="SequenceFlow_WriteAnswered" id="BPMNEdge_SequenceFlow_WriteAnswered" sourceElement="BPMNShape_ExclusiveGateway_Write" targetElement="BPMNShape_EndEvent_Write">
+                <di:waypoint x="670.0" xsi:type="dc:Point" y="590.0"/>
+                <di:waypoint x="670.0" xsi:type="dc:Point" y="640.0"/>
+                <di:waypoint x="1076.0" xsi:type="dc:Point" y="640.0"/>
+                <di:waypoint x="1076.0" xsi:type="dc:Point" y="586.0"/>
+            </bpmndi:BPMNEdge>
+            <bpmndi:BPMNEdge bpmnElement="SequenceFlow_Write4" id="BPMNEdge_SequenceFlow_Write4" sourceElement="BPMNShape_ServiceTask_CallWrite" targetElement="BPMNShape_CallActivity_MarkSapWrite">
+                <di:waypoint x="840.0" xsi:type="dc:Point" y="570.0"/>
+                <di:waypoint x="880.0" xsi:type="dc:Point" y="570.0"/>
+            </bpmndi:BPMNEdge>
+            <bpmndi:BPMNEdge bpmnElement="SequenceFlow_Write5" id="BPMNEdge_SequenceFlow_Write5" sourceElement="BPMNShape_CallActivity_MarkSapWrite" targetElement="BPMNShape_EndEvent_Write">
+                <di:waypoint x="980.0" xsi:type="dc:Point" y="570.0"/>
+                <di:waypoint x="1060.0" xsi:type="dc:Point" y="570.0"/>
+            </bpmndi:BPMNEdge>
+            <bpmndi:BPMNEdge bpmnElement="MessageFlow_SenderWrite" id="BPMNEdge_MessageFlow_SenderWrite" sourceElement="BPMNShape_Participant_Hub" targetElement="BPMNShape_StartEvent_Write">
+                <di:waypoint x="140.0" xsi:type="dc:Point" y="420.0"/>
+                <di:waypoint x="140.0" xsi:type="dc:Point" y="570.0"/>
+                <di:waypoint x="290.0" xsi:type="dc:Point" y="570.0"/>
+            </bpmndi:BPMNEdge>
+            <bpmndi:BPMNEdge bpmnElement="MessageFlow_ReceiverWrite" id="BPMNEdge_MessageFlow_ReceiverWrite" sourceElement="BPMNShape_ServiceTask_CallWrite" targetElement="BPMNShape_Participant_S4">
+                <di:waypoint x="790.0" xsi:type="dc:Point" y="540.0"/>
+                <di:waypoint x="790.0" xsi:type="dc:Point" y="370.0"/>
+                <di:waypoint x="1250.0" xsi:type="dc:Point" y="370.0"/>
+            </bpmndi:BPMNEdge>
+        </bpmndi:BPMNPlane>
+    </bpmndi:BPMNDiagram>
+</bpmn2:definitions>

@@ -1,0 +1,21 @@
+Manifest-Version: 1.0
+Bundle-ManifestVersion: 2
+Bundle-Name: fcon
+Bundle-SymbolicName: fcon; singleton:=true
+Bundle-Version: 1.0.0
+SAP-BundleType: IntegrationFlow
+SAP-NodeType: IFLMAP
+SAP-RuntimeProfile: iflmap
+Import-Package: com.sap.esb.application.services.cxf.interceptor,com.sap
+ .esb.security,com.sap.it.op.agent.api,com.sap.it.op.agent.collector.cam
+ el,com.sap.it.op.agent.collector.cxf,com.sap.it.op.agent.mpl,javax.jms,
+ javax.jws,javax.wsdl,javax.xml.bind.annotation,javax.xml.namespace,java
+ x.xml.ws,org.apache.camel;version="2.8",org.apache.camel.builder;versio
+ n="2.8",org.apache.camel.builder.xml;version="2.8",org.apache.camel.com
+ ponent.cxf,org.apache.camel.model;version="2.8",org.apache.camel.proces
+ sor;version="2.8",org.apache.camel.processor.aggregate;version="2.8",or
+ g.apache.camel.spring.spi;version="2.8",org.apache.commons.logging,org.
+ osgi.service.blueprint;version="[1.0.0,2.0.0)"
+Origin-Bundle-Name: fcon
+Origin-Bundle-SymbolicName: fcon
+
