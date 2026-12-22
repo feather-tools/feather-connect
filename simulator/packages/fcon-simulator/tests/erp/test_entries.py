@@ -60,6 +60,7 @@ def espresso_price(record: str, sales_organization: str, condition_type: str, am
         "Material": "FG-1001",
         "SalesOrganization": sales_organization,
         "DistributionChannel": "10",
+        "Customer": "",
         "ConditionType": condition_type,
         "ConditionRateValue": amount,
         "ConditionCurrency": "INR",
@@ -222,4 +223,4 @@ def test_a_product_saved_before_barcodes_gets_one_from_its_number_in_the_first_s
 def test_a_price_saved_before_sales_areas_is_in_the_first_sales_area(reopened_from_before_issue_124: SystemState):
     price = reopened_from_before_issue_124.entry("prices", "0000001001")
 
-    assert (price["SalesOrganization"], price["DistributionChannel"]) == ("1000", "10")
+    assert (price["SalesOrganization"], price["DistributionChannel"], price["Customer"]) == ("1000", "10", "")

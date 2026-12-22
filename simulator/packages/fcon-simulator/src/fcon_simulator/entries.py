@@ -80,12 +80,16 @@ class Making:
 
 @dataclass(frozen=True)
 class Field:
-    """One field of a kind of entry: its name in JSON, its label on the page, and what it holds."""
+    """One field of a kind of entry: its name in JSON, its label on the page, and what it holds.
+
+    An `optional` text field may be empty, and an entry given without it has it empty.
+    """
 
     name: str
     label: str
     kind: FieldKind = "text"
     places: int = 2  # a decimal's places
+    optional: bool = False
 
     def parse(self, value: object) -> Value:
         """The value in its canonical form, or a Refusal saying why it cannot be kept."""
@@ -102,7 +106,7 @@ class Field:
         if not isinstance(value, str):
             raise Refusal(f"{self.label} must be text.", self.name)
         text = value.strip()
-        if not text:
+        if not text and not self.optional:
             raise Refusal(f"{self.label} must not be empty.", self.name)
         if len(text) > MAX_TEXT:
             raise Refusal(f"{self.label} must be at most {MAX_TEXT} characters.", self.name)
@@ -200,6 +204,8 @@ class EntryKind:
         A key of "." or ".." is refused: in an entry's address a browser resolves it away.
         """
         entry = {name: self.field(name).parse(value) for name, value in values.items()}
+        if not partial:
+            entry |= {field.name: "" for field in self.fields if field.optional and field.name not in entry}
         if str(entry.get(self.key)) in DOT_SEGMENTS:
             raise Refusal(f"{self.field(self.key).label} cannot be '.' or '..'.", self.key)
         missing = [field.name for field in self.fields if field.name not in entry]

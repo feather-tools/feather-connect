@@ -85,7 +85,8 @@ layer puts it in front of the ERP (design: `openspec/changes/erp-simulator/`):
   `to_ProductUnitsOfMeasure/to_InternationalArticleNumber` (its barcode, marked main). The flat
   fields they come from (`GlobalTradeItemNumber`, `SalesAreas` as `1000/10, 2000/10:02`, a sales
   status after the colon, `TaxClassification`) are not served at the top level. A price has its
-  `SalesOrganization` and `DistributionChannel`, and `$expand=to_SlsPrcgConditionRecord` gives its
+  `SalesOrganization` and `DistributionChannel`, and `Customer` (empty for the general price, a
+  customer's number for that customer's own price, filterable), and `$expand=to_SlsPrcgConditionRecord` gives its
   condition record (rate and currency).
 - A price's condition record, `A_SlsPrcgConditionRecord` (key `ConditionRecord`), has its
   `ConditionType`, `ConditionRateValue`, `ConditionCurrency` and `CreationDate` (the day the price
@@ -123,7 +124,8 @@ layer puts it in front of the ERP (design: `openspec/changes/erp-simulator/`):
   pushed to `FCON_SIMULATOR_ERP_1_WEBHOOK_URL` in the background: one `POST` of the hub's event
   `{"id", "key", "time", "source": "erp-1", "type": "price.changed"}`, the key
   `<Material>|<SalesOrganization>|<DistributionChannel>|<ConditionType>|<start day>`
-  (`FG-1001|1000|10|PPR0|2026-01-01`), with `X-Fcon-Source: erp-1`, signed with
+  (`FG-1001|1000|10|PPR0|2026-01-01`), then `|Customer=<customer>` for a customer's price, `%`
+  written `%25` and `|` `%7C` in every part, with `X-Fcon-Source: erp-1`, signed with
   `FCON_SIMULATOR_ERP_1_WEBHOOK_SECRET` when it is set, a 5-second timeout and no retry;
   each push, and the hub's answer, is shown on its Sent tab, in the table "Events sent to the hub", and at
   `GET /api/systems/erp-1/events`. A deleted price pushes nothing.

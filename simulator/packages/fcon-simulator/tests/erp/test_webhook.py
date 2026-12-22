@@ -92,6 +92,21 @@ def test_each_push_has_an_id_of_its_own(pushing: SystemState, hub: FakeHub):
     assert len(set(ids)) == 2 and all(isinstance(one, str) and one for one in ids)
 
 
+def test_a_customers_price_is_pushed_with_its_customer_in_its_key(pushing: SystemState, hub: FakeHub):
+    pushing.change("prices", "0000001001", {"Customer": "4711"})
+
+    events_within(pushing, 1)
+    assert hub.pushes[0][1]["key"] == "FG-1001|1000|10|PPR0|2026-01-01|Customer=4711"
+
+
+def test_a_bar_and_a_percent_in_a_pushed_key_are_encoded(pushing: SystemState, hub: FakeHub):
+    pushing.add("prices", {**pushing.entry("prices", "0000001001"), "ConditionRecord": "0000001009",
+                           "Material": "A|B%C"})  # fmt: skip
+
+    events_within(pushing, 1)
+    assert hub.pushes[0][1]["key"] == "A%7CB%25C|1000|10|PPR0|2026-01-01"
+
+
 def test_a_push_names_the_price_by_its_sales_area_and_condition_type(pushing: SystemState, hub: FakeHub):
     pushing.change("prices", "0000001008", {"ConditionRateValue": "331.00"})
 

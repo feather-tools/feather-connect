@@ -149,6 +149,7 @@ CONDITION_RECORD_SET = EntitySet(  # each price's condition record: its amount, 
             "Material",
             "SalesOrganization",
             "DistributionChannel",
+            "Customer",
             "ConditionValidityStartDate",
             "ConditionValidityEndDate",
         }

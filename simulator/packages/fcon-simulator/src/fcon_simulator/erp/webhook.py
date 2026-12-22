@@ -136,9 +136,20 @@ class Webhook:
 
 
 def price_key(price: Mapping[str, object]) -> str:
-    """A price's business key: `<Material>|<SalesOrganization>|<DistributionChannel>|<ConditionType>|<start day>`."""
+    """A price's business key, as the SAP connector writes it (its design decision 3d).
+
+    `<Material>|<SalesOrganization>|<DistributionChannel>|<ConditionType>|<start day>`, then
+    `|Customer=<customer>` for a customer's price; `%` written `%25` and `|` `%7C` in every part.
+    """
     parts = ("Material", "SalesOrganization", "DistributionChannel", "ConditionType", "ConditionValidityStartDate")
-    return "|".join(str(price[part]) for part in parts)
+    spelled = [_encoded(str(price[part])) for part in parts]
+    customer = str(price.get("Customer", ""))
+    return "|".join([*spelled, f"Customer={_encoded(customer)}"] if customer else spelled)
+
+
+def _encoded(text: str) -> str:
+    """A key's part with `%` written `%25` and `|` `%7C`."""
+    return text.replace("%", "%25").replace("|", "%7C")
 
 
 def _body(change: Change, price: Mapping[str, object]) -> dict[str, object]:

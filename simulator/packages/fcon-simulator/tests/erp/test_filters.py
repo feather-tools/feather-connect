@@ -44,6 +44,18 @@ def test_comparisons_joined_by_and_must_all_hold(client: TestClient, signed_in: 
     assert keys(client, signed_in, PRICES, filter=where) == ["0000001007"]
 
 
+def test_a_price_is_found_by_its_customer(client: TestClient, signed_in: dict[str, str], state: SystemState):
+    state.add("prices", {**state.entry("prices", "0000001001"), "ConditionRecord": "0000001009", "Customer": "4711"})
+
+    assert keys(client, signed_in, PRICES, filter="Customer eq '4711'") == ["0000001009"]
+
+
+def test_a_price_added_without_a_customer_is_for_none(state: SystemState):
+    price = {name: value for name, value in state.entry("prices", "0000001001").items() if name != "Customer"}
+
+    assert state.add("prices", {**price, "ConditionRecord": "0000001009"})["Customer"] == ""
+
+
 def test_ge_takes_the_key_given_too(client: TestClient, signed_in: dict[str, str]):
     assert keys(client, signed_in, PRODUCTS, filter="Product ge 'FG-1004'") == ["FG-1004", "FG-1005"]
 

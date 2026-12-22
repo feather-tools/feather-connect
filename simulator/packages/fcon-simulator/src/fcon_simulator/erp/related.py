@@ -173,7 +173,7 @@ def condition_record_related(price: Entry, base: str, expand: frozenset[str]) ->
         "ConditionValidityEndDate": odata_date(ends),
         **{
             name: price.get(name, "")
-            for name in ("Material", "SalesOrganization", "DistributionChannel", "ConditionType")
+            for name in ("Material", "SalesOrganization", "DistributionChannel", "ConditionType", "Customer")
         },
         "ConditionValidityStartDate": odata_date(str(price.get("ConditionValidityStartDate", ""))),
     }

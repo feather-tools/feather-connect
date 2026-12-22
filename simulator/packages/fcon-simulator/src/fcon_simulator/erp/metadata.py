@@ -29,7 +29,7 @@ ENTITY_TYPES = {  # each service's entity sets, and the properties and navigatio
     },
     PRICE_SET.service: {
         PRICE_SET.name: ("ConditionRecord", "ConditionValidityEndDate", "Material", "SalesOrganization",
-                         "DistributionChannel", "ConditionType", "ConditionValidityStartDate", "ConditionRateValue",
+                         "DistributionChannel", "Customer", "ConditionType", "ConditionValidityStartDate", "ConditionRateValue",
                          "ConditionCurrency", "LastChangeDateTime", "to_SlsPrcgConditionRecord"),
         CONDITION_RECORD_SET.name: ("ConditionRecord", "ConditionType", "ConditionRateValue", "ConditionCurrency",
                                     "ConditionQuantity", "ConditionQuantityUnit", "ConditionIsDeleted",

@@ -62,6 +62,7 @@ def test_a_condition_records_validity_comes_with_it_when_asked(client: TestClien
         "SalesOrganization": "1000",
         "DistributionChannel": "10",
         "ConditionType": "PPR0",
+        "Customer": "",
         "ConditionValidityStartDate": "/Date(1767225600000)/",  # 2026-01-01
     }
 
@@ -105,3 +106,12 @@ def test_a_condition_record_has_no_change_time_to_filter_on(client: TestClient, 
         400,
         "Prices have no field 'LastChangeDateTime' to filter on.",
     )
+
+
+def test_a_customers_price_has_its_customer_on_its_validity(client: TestClient, state: SystemState):
+    state.add("prices", {**state.entry("prices", "0000001001"), "ConditionRecord": "0000001009", "Customer": "4711"})
+    signed_in = sign_in(client)
+
+    answer = client.get(one(RECORDS, "0000001009"), params={"$expand": "to_SlsPrcgCndnRecdValidity"}, headers=signed_in)
+
+    assert answer.json()["d"]["to_SlsPrcgCndnRecdValidity"]["results"][0]["Customer"] == "4711"

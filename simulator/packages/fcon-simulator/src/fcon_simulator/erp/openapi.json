@@ -2358,6 +2358,10 @@
           "DistributionChannel": {
             "type": "string"
           },
+          "Customer": {
+            "type": "string",
+            "description": "The customer a special price is for; empty for the general price"
+          },
           "ConditionType": {
             "type": "string"
           },
@@ -2899,6 +2903,10 @@
                     },
                     "DistributionChannel": {
                       "type": "string"
+                    },
+                    "Customer": {
+                      "type": "string",
+                      "description": "The customer a special price is for; empty for the general price"
                     },
                     "ConditionType": {
                       "type": "string"

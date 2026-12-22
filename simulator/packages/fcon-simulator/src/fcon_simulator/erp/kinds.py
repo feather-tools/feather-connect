@@ -3,8 +3,8 @@
 Each kind is one of the ERP's OData V2 entity sets flattened to one kind of entry, its fields named as
 the ERP names them: a product (`A_Product`, with flat fields its related records are built from:
 its English description, its barcode, its sales areas and its tax classification, related.py) and
-a price (`A_SlsPrcgCndnRecdValidity` in one sales area, its rate and currency flattened in from its
-condition record). Automatic mode's makers number new products and prices after those held, sell a
+a price (`A_SlsPrcgCndnRecdValidity` in one sales area, for every customer or one, its rate and
+currency flattened in from its condition record). Automatic mode's makers number new products and prices after those held, sell a
 new product in FIRST_SALES_AREA with a valid barcode, and price products held there, valid from
 today up to MAX_DAYS_AHEAD days ahead, from the seed. An entry a state file saved before issue 124
 gave products their barcode, sales areas and tax, and prices their sales area, takes them as made
@@ -83,6 +83,7 @@ def make_price(rng: random.Random, _number: int, making: Making) -> dict[str, ob
         "Material": rng.choice(products),
         "SalesOrganization": FIRST_SALES_AREA[0],
         "DistributionChannel": FIRST_SALES_AREA[1],
+        "Customer": "",
         "ConditionType": "PPR0",
         "ConditionRateValue": f"{rng.randint(500, 99_900) / 100:.2f}",
         "ConditionCurrency": "INR",
@@ -123,6 +124,7 @@ PRICES = EntryKind(
         Field("Material", "Product"),
         Field("SalesOrganization", "Sales organisation"),
         Field("DistributionChannel", "Distribution channel"),
+        Field("Customer", "Customer", optional=True),  # a customer's own price; empty for the general one
         Field("ConditionType", "Condition type"),
         Field("ConditionRateValue", "Amount", kind="decimal"),
         Field("ConditionCurrency", "Currency"),
