@@ -14,7 +14,7 @@ is one line in the log, and the timer goes on.
 import asyncio
 import logging
 
-from fcon_simulator.entries import EntryKind, Refusal
+from fcon_simulator.entries import Entry, EntryKind, Refusal
 from fcon_simulator.scenarios import BURST_OF_EVENTS, KEYS_REWRITTEN
 from fcon_simulator.state import SystemState
 
@@ -38,9 +38,8 @@ def _add(state: SystemState, kind: EntryKind, count: int) -> None:
     for _ in range(count):
         if state.is_full(kind.name):
             return
-        try:
-            entry = kind.make(state.rng, state.next_number(), state.keys(kind.name), state.making())
-        except Refusal:
+        entry = _made(state, kind, state.keys(kind.name))
+        if entry is None:
             return
         if str(entry[kind.key]) not in state.keys(kind.name):
             state.add(kind.name, entry)
@@ -58,15 +57,22 @@ def _change(state: SystemState, kind: EntryKind, count: int) -> None:
         if not keys or not changeable:
             return
         key = state.rng.choice(keys)
-        try:
-            made = kind.make(state.rng, state.next_number(), keys, state.making())
-        except Refusal:
+        made = _made(state, kind, keys)
+        if made is None:
             return
         field = state.rng.choice(changeable)
         if state.hits(KEYS_REWRITTEN):
             state.rewrite_key(kind.name, key, {field: made[field], kind.key: made[kind.key]})
         else:
             state.change(kind.name, key, {field: made[field]})
+
+
+def _made(state: SystemState, kind: EntryKind, keys: list[str]) -> Entry | None:
+    """A new entry of `kind` from its maker, numbered next; None when the maker refuses to make one now."""
+    try:
+        return kind.make(state.rng, state.next_number(), keys, state.making())
+    except Refusal:
+        return None
 
 
 def _delete(state: SystemState, kind: EntryKind, count: int) -> None:
