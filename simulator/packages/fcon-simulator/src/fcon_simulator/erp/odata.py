@@ -3,8 +3,9 @@
 Its entity sets (products, prices, and the documents a program posts: sales orders and material
 documents, each with its items), each entity with `__metadata` and its change time, dates as
 `/Date(ms)/`, versions (the ETag), keys in a path, the ERP's error object, and the query options
-a read takes (`$expand` of a document's items). Holds no state: it reads each entry, its change
-time, its revision and a document's items from the system's state.
+a read takes: `$filter` and `$orderby` (parsed by filters.py), `$expand` of a document's items or
+of the related records built from a flat entry (related.py, issue 124). Holds no state: it reads
+each entry, its change time, its revision and a document's items from the system's state.
 """
 
 import re

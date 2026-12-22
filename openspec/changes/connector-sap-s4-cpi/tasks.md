@@ -17,14 +17,14 @@
 - [ ] 2.9 sap-s4-cpi-connector: the connection's test checks the iFlow; an older iFlow is named
 - [ ] 2.10 sap-s4-cpi-connector: the package builds the iFlow archive
 - [x] 2.11 erp-simulator: a product's details; each price's sales area; a read after a key
-- [ ] 2.12 erp-simulator: an iFlow says its version and allow-list, the old iFlow 0.9.0; the ERP's refusal marked as the ERP's
-- [ ] 2.13 erp-simulator: a price push is a signed event the hub's receiver takes (the modified scenario)
+- [x] 2.12 erp-simulator: an iFlow says its version and allow-list, the old iFlow 0.9.0; the ERP's refusal marked as the ERP's
+- [x] 2.13 erp-simulator: a price push is a signed event the hub's receiver takes (the modified scenario)
 
 ## 3. What no scenario drives — each arrives with the inner test that needs it
 
-- [ ] 3.1 ERP 1: product entries gain barcode, sales areas and tax, served as SAP's related records by `$expand` (nested `to_ProductUnitsOfMeasure/to_InternationalArticleNumber` included); price entries gain sales organisation and distribution channel; the starting set's new prices (FG-1001 in 2000/10, a ZPR1 price); the OpenAPI description (design 10)
-- [ ] 3.2 ERP 1: `$filter` as a conjunction of `eq`, `gt`, `ge` on a kind's fields and the change time; `$orderby`; `_info` on each iFlow; `X-Fcon-Source: cpi` or `sap` on each answer; the failure scenarios `old-iflow` and `erp-refuses-products` (design 10)
-- [ ] 3.3 ERP 1: the push as a hub event `{id, key, time, source, type}`, signed with `FCON_SIMULATOR_ERP_1_WEBHOOK_SECRET` when set (design 6, 10)
+- [x] 3.1 ERP 1: product entries gain barcode, sales areas and tax, served as SAP's related records by `$expand` (nested `to_ProductUnitsOfMeasure/to_InternationalArticleNumber` included); price entries gain sales organisation and distribution channel; the starting set's new prices (FG-1001 in 2000/10, a ZPR1 price); the OpenAPI description (design 10)
+- [x] 3.2 ERP 1: `$filter` as a conjunction of `eq`, `gt`, `ge` on a kind's fields and the change time; `$orderby`; `_info` on each iFlow; `X-Fcon-Source: cpi` or `sap` on each answer; the failure scenarios `old-iflow` and `erp-refuses-products` (design 10)
+- [x] 3.3 ERP 1: the push as a hub event `{id, key, time, source, type}`, signed with `FCON_SIMULATOR_ERP_1_WEBHOOK_SECRET` when set (design 6, 10)
 - [x] 3.4 The package's workspace member `packages/connectors/fcon-connector-sap-s4-cpi`: `pyproject.toml` (depends on fcon-sdk only), the `fcon.connectors` entry point, the package object with its capabilities and `sign_in=OAuth2(grant="client_credentials", ...)`; the root `pyproject.toml` runs and measures its tests; the import contract still holds
 - [x] 3.5 The connection's settings: base address, token address, client id, sealed client secret, language (`EN`), condition type (`PPR0`) (design 1)
 - [x] 3.6 The allow-list file and its reading: each entry point's calls and the iFlow version the package needs (design 4)
