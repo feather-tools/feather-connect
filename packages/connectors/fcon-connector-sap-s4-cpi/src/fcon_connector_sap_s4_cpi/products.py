@@ -2,7 +2,8 @@
 
 Read from `API_PRODUCT_SRV`'s `A_Product`, its related records expanded, and kept in SAP's
 names: `Product`, `ProductType`, `BaseUnit`, `ProductGroup`, `LastChangeDateTime`,
-`ProductDescription` (in the connection's language, else None), `GlobalTradeItemNumber` (the
+`ProductDescription` (in the connection's language, else None; `LastChangeDateTime` None too when
+SAP gives none, for a product not changed since it was made), `GlobalTradeItemNumber` (the
 barcode marked main, else the first, else None), `SalesAreas` (each with its sales status) and
 `SalesTaxes`. A product is fetched by its number (`A_Product('FG-1001')`), one call each; one SAP
 no longer has is `Deleted`.
@@ -13,7 +14,7 @@ from collections.abc import Iterator, Sequence
 from fcon_connector_sap_s4_cpi.odata import ODataClient, Row
 from fcon_connector_sap_s4_cpi.paging import CHANGE_TIME, EntitySet
 from fcon_connector_sap_s4_cpi.reading import SapSource, related, side_settings
-from fcon_connector_sap_s4_cpi.values import literal, time_of
+from fcon_connector_sap_s4_cpi.values import literal, time_or_none
 from fcon_sdk.changes import Block, Record
 from fcon_sdk.connectors import Context
 from fcon_sdk.values import Deleted
@@ -39,7 +40,7 @@ class ProductSource(SapSource):
             "ProductType": row.get("ProductType"),
             "BaseUnit": row.get("BaseUnit"),
             "ProductGroup": row.get("ProductGroup"),
-            CHANGE_TIME: time_of(row.get(CHANGE_TIME), CHANGE_TIME),
+            CHANGE_TIME: time_or_none(row.get(CHANGE_TIME), CHANGE_TIME),
             "ProductDescription": _name(row, side_settings(ctx).language),
             "GlobalTradeItemNumber": _barcode(row),
             "SalesAreas": [

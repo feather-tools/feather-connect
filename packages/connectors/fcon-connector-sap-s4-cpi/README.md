@@ -13,7 +13,7 @@ simulated iFlow; what it offers may still change.
 
 Streams (the read side). The products are read by SAP's change time, `LastChangeDateTime`,
 starting ten minutes before the last read stopped, so a change committed late in SAP is still
-read. SAP keeps no change time on a price, so the prices are read by the condition record's day
+read; the first read lists them all by number, and goes on from the latest change time it saw. SAP keeps no change time on a price, so the prices are read by the condition record's day
 count instead (see [How prices are read](#how-prices-are-read)). Each stream can also be listed in
 full, for a scheduled comparison that finds what SAP no longer holds, and read by key, for a
 price SAP pushes.
@@ -26,7 +26,7 @@ price SAP pushes.
 Records keep SAP's field names, so SAP's documentation says what each field is:
 
 - **A product**: `Product`, `ProductType`, `BaseUnit`, `ProductGroup`, `LastChangeDateTime` (a
-  time in UTC), `ProductDescription` (its name in the connection's language, else empty),
+  time in UTC, empty for a product SAP has not changed since it was made), `ProductDescription` (its name in the connection's language, else empty),
   `GlobalTradeItemNumber` (the barcode marked main, else the first, else empty), `SalesAreas` (a
   list of `SalesOrganization`, `DistributionChannel`, `ProductSalesStatus` and
   `IsMarkedForDeletion`) and `SalesTaxes` (a list of `Country`, `TaxCategory` and

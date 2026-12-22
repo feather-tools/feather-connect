@@ -14,7 +14,16 @@ from contextlib import contextmanager
 from typing import cast
 
 from fcon_connector_sap_s4_cpi.odata import ODataClient, Row
-from fcon_connector_sap_s4_cpi.paging import EntitySet, blocks, by_key, changed_since, last_change, nowhere
+from fcon_connector_sap_s4_cpi.paging import (
+    EntitySet,
+    LatestChange,
+    blocks,
+    by_key,
+    changed_since,
+    held_blocks,
+    last_change,
+    nowhere,
+)
 from fcon_connector_sap_s4_cpi.settings import SapS4CpiSettings
 from fcon_sdk.changes import Block, Fail, Record
 from fcon_sdk.connectors import Context, Source
@@ -58,14 +67,22 @@ class SapSource(Source, ABC):
         return page
 
     def read(self, ctx: Context, pos: Position | None, partition: Partition | None = None) -> Iterator[Block]:
-        """The blocks of what SAP changed since `pos` less ten minutes, every record the first time.
+        """The blocks of what SAP changed since `pos` less ten minutes, each at its last row's change time.
 
+        The first time, every record by key, the last block at the greatest change time seen and
+        the others at none, since the hub may seal a long read part way (design decision 3c).
         `partition` is not used: a slice of the prices is its own source (design decision 9).
         """
         client = ODataClient(ctx, f"reading {self.what}")
         with self.logged(ctx, client):
-            pages = (self.rows(ctx, page) for page in changed_since(client, self.entity_set(ctx), pos))
-            yield from blocks(pages, lambda row: self.record(ctx, row), pos, at=last_change)
+            entity_set = self.entity_set(ctx)
+            if pos is None:
+                latest = LatestChange()
+                pages = (latest.seen(self.rows(ctx, page)) for page in by_key(client, entity_set))
+                yield from held_blocks(pages, lambda row: self.record(ctx, row), None, after=latest.position)
+            else:
+                pages = (self.rows(ctx, page) for page in changed_since(client, entity_set, pos))
+                yield from blocks(pages, lambda row: self.record(ctx, row), pos, at=last_change)
 
     def list_all(self, ctx: Context) -> Iterator[Block]:
         """Every record, by key, for a scheduled full comparison."""

@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from typing import cast
 
 from fcon_connector_sap_s4_cpi import package
+from fcon_connector_sap_s4_cpi.paging import TOP
 from fcon_sdk.changes import Block
 from fcon_sdk.connectors import Context
 from fcon_sdk.values import Deleted
@@ -152,12 +153,52 @@ def test_a_product_sap_gave_without_its_related_records_has_none(context: MakeCo
     assert (record["ProductDescription"], record["GlobalTradeItemNumber"], record["SalesAreas"]) == (None, None, [])
 
 
-def test_a_read_is_at_the_last_products_change_time(context: MakeContext):
-    ctx = context(lambda _: odata([espresso_machine()]))
+def test_a_product_sap_gives_no_change_time_has_none(context: MakeContext):
+    ctx = context(lambda _: odata([espresso_machine(LastChangeDateTime=None)]))
 
     [block] = _read(ctx)
 
+    assert block.records[0]["LastChangeDateTime"] is None
+
+
+def test_a_first_read_asks_every_product_by_number(context: MakeContext):
+    ctx = context(lambda _: odata([]))
+
+    _read(ctx)
+
+    [call] = ctx.http.calls
+    assert ("$filter" in call.query, call.query["$orderby"]) == (False, "Product")
+
+
+def test_a_first_reads_last_block_is_at_the_greatest_change_time_seen(context: MakeContext):
+    later = "/Date(1766221860000+0000)/"  # 2025-12-20T09:11:00Z, on the first page
+    first = [espresso_machine(Product=f"P-{each:04d}", LastChangeDateTime=CHANGED) for each in range(TOP)]
+    first[5] = espresso_machine(Product="P-0005", LastChangeDateTime=later)
+    pages = {None: first, f"Product gt 'P-{TOP - 1:04d}'": [espresso_machine(Product="P-9999")]}
+    ctx = context(lambda call: odata(pages[call.query.get("$filter")]))
+
+    found = _read(ctx)
+
+    assert [(block.cursor, block.last) for block in found] == [(None, False), ("2025-12-20T09:11:00+00:00", True)]
+
+
+def test_a_read_from_a_position_is_by_change_time_at_the_last_products(context: MakeContext):
+    ctx = context(lambda _: odata([espresso_machine()]))
+
+    [block] = list(
+        package.stream("products", connection="shop-erp").read(cast(Context, ctx), "2025-12-20T09:00:00+00:00")
+    )
+
     assert (block.cursor, block.last) == ("2025-12-20T09:10:00+00:00", True)
+    assert ctx.http.calls[0].query["$orderby"] == "LastChangeDateTime,Product"
+
+
+def test_a_first_read_of_products_with_no_change_time_has_no_position(context: MakeContext):
+    ctx = context(lambda _: odata([espresso_machine(LastChangeDateTime=None)]))
+
+    [block] = _read(ctx)
+
+    assert (block.cursor, block.last) == (None, True)
 
 
 def test_the_products_are_listed_by_number(context: MakeContext):

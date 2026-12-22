@@ -18,7 +18,7 @@ from datetime import datetime, timedelta
 from typing import cast
 
 from fcon_connector_sap_s4_cpi.odata import ODataClient, Row
-from fcon_connector_sap_s4_cpi.values import literal, time_literal, time_of
+from fcon_connector_sap_s4_cpi.values import literal, time_literal, time_of, time_or_none
 from fcon_sdk.changes import Block, Record
 from fcon_sdk.values import Position
 
@@ -103,6 +103,25 @@ def held_blocks(
             yield Block([record(row) for row in held], before, last=False)
         held = page
     yield Block([record(row) for row in held], after(), last=True)
+
+
+class LatestChange:
+    """The greatest change time among the rows seen, a first read's new position: none until a row has one."""
+
+    def __init__(self) -> None:
+        self.latest: datetime | None = None
+
+    def seen(self, page: list[Row]) -> list[Row]:
+        """The page, its rows' change times noted."""
+        for row in page:
+            changed = time_or_none(row.get(CHANGE_TIME), CHANGE_TIME)
+            if changed is not None and (self.latest is None or changed > self.latest):
+                self.latest = changed
+        return page
+
+    def position(self) -> Position:
+        """The greatest change time seen, an ISO time; None when no row had one."""
+        return None if self.latest is None else self.latest.isoformat()
 
 
 def last_change(page: list[Row]) -> Position:

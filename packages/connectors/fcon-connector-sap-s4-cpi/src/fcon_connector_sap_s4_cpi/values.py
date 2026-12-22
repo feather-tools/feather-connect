@@ -45,6 +45,11 @@ def time_of(value: object, field: str) -> datetime:
     return moment
 
 
+def time_or_none(value: object, field: str) -> datetime | None:
+    """The moment an OData change time names, or None when SAP gave none (null); raises `Fail` as `time_of` does."""
+    return None if value is None else time_of(value, field)
+
+
 def decimal_of(value: object, field: str) -> Decimal:
     """The decimal SAP's text spells; raises `Fail` naming `field` for a value that is not a finite decimal."""
     try:
