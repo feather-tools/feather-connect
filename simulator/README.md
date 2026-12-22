@@ -35,7 +35,7 @@ FCON_ENVIRONMENT=development FCON_SIMULATOR_SYSTEMS=erp-1,pos-1 FCON_SIMULATOR_D
 | `FCON_SIMULATOR_ALLOWED_HOSTS` | | A comma list of host names it answers at besides `127.0.0.1`, `localhost`, `[::1]` and `FCON_SIMULATOR_HOST` (`simulator` in a test environment). A request to any other host name is refused (400), so a web page cannot reach it through a name that resolves to this machine. |
 | `FCON_SIMULATOR_DATABASE` | `fcon-simulator.sqlite3` | The SQLite file each system's state is kept in, in the folder it starts in unless a path is given. `:memory:` keeps nothing. |
 | `FCON_ENVIRONMENT` | | `production` refuses to start. |
-| `FCON_SIMULATOR_ERP_1_WEBHOOK_URL` | | The hub's webhook address ERP 1 pushes price changes to (`http` or `https` only, with a host, a port from 1 to 65535 if it names one, and no user name, password, space or control character, else it refuses to start, without showing the address). Unset: nothing is pushed, and each change is an event "not sent: no hub address". |
+| `FCON_SIMULATOR_ERP_1_WEBHOOK_URL` | | The hub's webhook address ERP 1 pushes price changes to (`http` or `https` only, with a host, a port from 1 to 65535 if it names one, and no user name, password, space, control character or non-ASCII path, else it refuses to start, without showing the address). Unset: nothing is pushed, and each change is an event "not sent: no hub address". |
 
 Each call a system answers is one line on stderr: `simulator <system> <METHOD> <path> <status> <ms>ms`.
 
@@ -236,9 +236,10 @@ A simulated system's module writes:
    program sends; raising `Refusal` answers 422 (`NotFound` 404, `AlreadyThere` 409). A route may
    be `async def` or plain `def` (FastAPI runs those on a thread pool): every read and change of
    the state holds its lock, and a step of several reads and changes may hold `state.lock` too.
-   A step of several changes that must be kept whole (a document and its items) also holds
-   `state.changes()`: one transaction of the state file, so a simulator that stops half way keeps
-   none of it. It undoes only the file, never what the state holds in memory, so make every check
+   A step of several changes that must be kept whole (a document and its items) holds
+   `state.changes()` instead: the lock and one transaction of the state file, taken in that order
+   (never take `state.lock` inside it), so a simulator that stops half way keeps none of it. It
+   undoes only the file, never what the state holds in memory, so make every check
    (a material that exists, room for the items) before entering it.
 4. **Its own failure scenarios** (optional): `Scenario(name, label, answer)`. With an `answer`, every
    call is answered with it while the scenario is on; without one, its routes ask

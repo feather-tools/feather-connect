@@ -2,7 +2,7 @@
 
 The hub's address is the setting FCON_SIMULATOR_ERP_1_WEBHOOK_URL, read once at start and
 never from a call, the page or the control API (Threats); it must be a usable http or https address
-(a host, a port from 1 to 65535 if it names one, no user name, password, space or control character),
+(a host, a port from 1 to 65535 if it names one, no user name, password, space, control character or non-ASCII path),
 else the simulator refuses to start. A change listener on prices hands each push to the system's
 background thread, so a slow hub holds up nothing; each push is an event with the hub's answer.
 A deleted price, or a product, pushes nothing. No signature and no retry until #58 settles them.
@@ -51,7 +51,7 @@ def hub_address(environ: Mapping[str, str]) -> str | None:
     if not _is_usable(address):
         raise SettingsError(  # the address itself is not echoed: it may hold a secret
             f"{SETTING} is not a usable http or https address: it needs a host, a port from 1 to 65535 if it names"
-            " one, and no user name, password, space or control character.",
+            " one, and no user name, password, space, control character or non-ASCII path.",
             "Set it to the hub's webhook address, such as http://127.0.0.1:8080/webhooks/erp-1, or unset it.",
         )
     return address
@@ -61,8 +61,9 @@ def _is_usable(address: str) -> bool:
     """Whether `address` is an http or https address urllib can send to.
 
     That is: a host, a port from 1 to 65535 if it names one, no user name or password (urllib would
-    read them as the host) and no space or control character (http.client would refuse it only at
-    the first push).
+    read them as the host), no space or control character, and no non-ASCII character in its path
+    or query (http.client would refuse those only at the first push; a non-ASCII host is sent in
+    its ASCII form).
     """
     try:
         parts = urlsplit(address)
@@ -75,6 +76,7 @@ def _is_usable(address: str) -> bool:
         and port != 0  # None when it names no port
         and parts.username is None
         and not SPACE_OR_CONTROL.search(address)
+        and (parts.path + parts.query).isascii()
     )
 
 

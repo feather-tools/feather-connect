@@ -20,7 +20,7 @@ from shop_system import START, Clock
 from fcon_simulator import background
 from fcon_simulator.command import run
 from fcon_simulator.erp import erp_system, system
-from fcon_simulator.erp.webhook import post_json
+from fcon_simulator.erp.webhook import hub_address, post_json
 from fcon_simulator.kit import Event, SettingsError, SystemState
 
 HUB = "http://127.0.0.1:9/webhooks/erp-1"  # never called: the tests' sender stands in for it
@@ -28,7 +28,7 @@ SETTING = "FCON_SIMULATOR_ERP_1_WEBHOOK_URL"
 WAIT_S = 5.0
 REFUSAL = (
     f"error: {SETTING} is not a usable http or https address: it needs a host, a port from 1 to 65535 if it names"
-    " one, and no user name, password, space or control character."
+    " one, and no user name, password, space, control character or non-ASCII path."
 )
 
 
@@ -152,6 +152,7 @@ def test_a_push_past_the_waiting_limit_is_an_event_not_sent(pushing: SystemState
         "http://hub:8080/x\nHost: elsewhere",
         "http://hub:0/events",
         "http://user:pw@hub/events",
+        "http://hub:8080/p\u00e4?token=x",
     ],
     ids=[
         "file",
@@ -165,6 +166,7 @@ def test_a_push_past_the_waiting_limit_is_an_event_not_sent(pushing: SystemState
         "newline-inside",
         "port-zero",
         "user-and-password",
+        "non-ascii-path",
     ],
 )
 def test_an_address_that_is_not_a_usable_http_or_https_address_refuses_the_start(address: str):
@@ -285,3 +287,10 @@ def test_the_sender_says_when_the_hub_answer_cannot_be_read():
         address = f"http://127.0.0.1:{listening.getsockname()[1]}/webhooks/erp-1"
 
         assert post_json(address, b"{}", {}) == "failed: the hub's answer cannot be read"
+
+
+def test_a_non_ascii_host_is_a_usable_address():
+    assert (
+        hub_address({SETTING: "http://h\u00fcb.example:8080/webhooks/erp-1"})
+        == "http://h\u00fcb.example:8080/webhooks/erp-1"
+    )

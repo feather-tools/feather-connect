@@ -699,3 +699,14 @@ def test_a_system_that_serves_deletions_keeps_the_newest_of_each_kind(
 @pytest.mark.parametrize("system", ["erp-1", "pos-1"])
 def test_erp_1_and_pos_1_serve_no_deletions(system: str):
     assert installed_systems()[system].serves_deletions is False
+
+
+def test_a_step_of_several_changes_holds_the_lock_before_the_file(state: SystemState):
+    """changes() takes the state's lock itself, so a plug-in can't take the file's first (design 5)."""
+    taken: list[bool] = []
+    with state.changes():
+        other = threading.Thread(target=lambda: taken.append(state.lock.acquire(blocking=False)))
+        other.start()
+        other.join()
+
+    assert taken == [False]

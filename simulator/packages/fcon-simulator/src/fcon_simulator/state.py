@@ -18,8 +18,8 @@ import logging
 import random
 import threading
 from collections import Counter, deque
-from collections.abc import Callable, Mapping
-from contextlib import AbstractContextManager, nullcontext
+from collections.abc import Callable, Generator, Mapping
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Literal
@@ -571,15 +571,19 @@ class SystemState:
         self._revisions += 1
         return Kept(entry, changed_at, self._revisions)
 
-    def changes(self) -> AbstractContextManager[None]:
-        """One transaction of the state file, for a step of several changes (none without a file).
+    @contextmanager
+    def changes(self) -> Generator[None]:
+        """One transaction of the state file, under the lock, for a step of several changes (no file, no transaction).
 
         Every write made inside, the state's own included, is in the file whole or not at all; it
-        may be nested. A plug-in's step of several changes (a document and its items) holds it,
-        with the lock, so a simulator that stops half way leaves none of it in the file. Only the
-        file is undone, never what is held in memory, so a step makes every check before it enters.
+        may be nested. A plug-in's step of several changes (a document and its items) holds it, so
+        a simulator that stops half way leaves none of it in the file. It takes the lock before the
+        file's own, the order every step of the kit keeps, so a plug-in cannot take them the other
+        way round. Only the file is undone, never what is held in memory, so a step makes every
+        check before it enters.
         """
-        return nullcontext() if self.store is None else self.store.changes()
+        with self.lock, nullcontext() if self.store is None else self.store.changes():
+            yield
 
     def _save_system(self) -> None:
         """Write the mode, the mix and the count made to the state file."""
