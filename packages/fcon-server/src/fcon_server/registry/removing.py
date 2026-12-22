@@ -113,6 +113,21 @@ _UNUSED_LIBRARIES = """
     ORDER BY library.sha256
     FOR UPDATE OF library
 """
+# Of those, the ones still unlinked, read in a statement of its own once they are locked: a row
+# the lock waited for is checked again against the statement's first view, which misses a link a
+# publish committed meanwhile (#160 review, finding 11).
+_STILL_UNUSED = """
+    SELECT library.sha256 FROM fcon.package_library AS library
+    WHERE library.tenant_id = %(tenant_id)s AND library.sha256 = ANY(%(sha256s)s::text[])
+        AND NOT EXISTS (
+            SELECT FROM fcon.published_version_library AS link
+            JOIN fcon.published_version AS version ON version.tenant_id = link.tenant_id AND version.id = link.version_id
+            JOIN fcon.stored_file AS kept ON kept.tenant_id = version.tenant_id AND kept.sha256 = version.checksum
+            WHERE link.tenant_id = %(tenant_id)s AND version.tenant_id = %(tenant_id)s AND kept.tenant_id = %(tenant_id)s
+                AND link.library_sha256 = library.sha256 AND kept.is_complete
+        )
+    ORDER BY library.sha256
+"""
 
 
 def _locked(tx: Transaction, action: VersionAction, package: str, version: str) -> _Version:
@@ -138,7 +153,8 @@ def _remove_bytes(tx: Transaction, row: _Version) -> tuple[bool, int]:
     under_way = tx.fetch_one(_Count, _PUBLISHES_UNDER_WAY)
     if under_way is not None and under_way.count:
         return file_removed, 0
-    unused = tx.fetch_all(_Sha256, _UNUSED_LIBRARIES)
+    locked = [each.sha256 for each in tx.fetch_all(_Sha256, _UNUSED_LIBRARIES)]
+    unused = tx.fetch_all(_Sha256, _STILL_UNUSED, {"sha256s": locked})
     return file_removed, sum(empty_file(tx, each.sha256) for each in unused)
 
 

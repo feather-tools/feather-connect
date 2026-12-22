@@ -6,6 +6,8 @@ its catalog and its file, unless it is withdrawn; unfinished work keeps it insta
 registry's rows are written through the store as a publish leaves them (`install_kit`).
 """
 
+import threading
+import time
 from dataclasses import replace
 from uuid import UUID
 
@@ -110,6 +112,35 @@ def test_no_library_loses_its_bytes_while_a_publish_is_under_way(store: Store, t
     a_version(store, tenant, "1.5", state="incomplete")
 
     assert withdraw(store, operator(tenant), "shop-flows", "1.3").libraries_removed == 0
+    assert is_whole(database_url, tenant, library)
+
+
+def test_a_library_a_publish_links_while_the_withdraw_waits_for_it_keeps_its_bytes(
+    store: Store, tenant: Context, database_url: str
+):
+    """A publish finishing holds the library and links it; the withdraw waiting on it must see that link."""
+    withdrawn_id = a_version(store, tenant, "1.3")
+    library = a_library(store, tenant, withdrawn_id)
+    finishing_id = a_version(store, tenant, "1.4")
+    outcome: list[Removed] = []
+
+    with psycopg.connect(database_url) as finishing:
+        finishing.execute(
+            "SELECT 1 FROM fcon.package_library WHERE tenant_id = %s AND sha256 = %s FOR SHARE",
+            [tenant.tenant_id, library],
+        )
+        finishing.execute(
+            "INSERT INTO fcon.published_version_library (tenant_id, version_id, library_sha256, created_at, created_by)"
+            " VALUES (%s, %s, %s, now(), 'token:ci-publish')",
+            [tenant.tenant_id, finishing_id, library],
+        )
+        thread = threading.Thread(target=lambda: outcome.append(withdraw(store, operator(tenant), "shop-flows", "1.3")))
+        thread.start()
+        time.sleep(0.5)  # the withdraw waits for the library's lock
+        finishing.commit()
+    thread.join(10)
+
+    assert outcome[0].libraries_removed == 0
     assert is_whole(database_url, tenant, library)
 
 

@@ -19,6 +19,7 @@ import zipfile
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import psycopg
 import pytest
@@ -36,6 +37,7 @@ from registry_kit import (
 
 from fcon_sdk.package_file import Manifest
 from fcon_server.connections.sealing import EncryptionKey, new_key_text
+from fcon_server.registry import publishing
 from fcon_server.registry.administration import LimitsChange, NewIndex, add_index, set_limits
 from fcon_server.registry.checks import check_address, check_described
 from fcon_server.registry.indexes import Fetching, index_opener
@@ -404,6 +406,38 @@ def test_a_library_kept_already_is_linked_not_fetched_again(
     )
 
     assert ([library.source for library in published.libraries], team_index.asked) == (["kept"], [])
+
+
+@pytest.mark.database
+def test_a_library_emptied_by_a_withdraw_before_it_is_linked_refuses_the_publish(
+    registry: Registry,
+    tenant: Context,
+    team_index: Index,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    database_url: str,
+):
+    """A withdraw committed between this publish finding the library kept and linking it: never link it emptied."""
+    only_index(registry.store, tenant, team_index.url)
+    team_index.offer(TIDY_DATES)
+    publish(registry, operator(tenant), upload_of(a_package_file(tmp_path / "13", libraries=[TIDY_DATES])))
+    finish = publishing._Attempt._finish  # pyright: ignore[reportPrivateUsage]  # the step the race comes before
+
+    def withdrawn_first(attempt: Any, version: Any, manifest: Any) -> None:
+        with registry.store.transaction(tenant) as tx:
+            empty_file(tx, TIDY_DATES.wheel.sha256)
+        finish(attempt, version, manifest)
+
+    monkeypatch.setattr(publishing._Attempt, "_finish", withdrawn_first)  # pyright: ignore[reportPrivateUsage]
+
+    refused = refused_with(
+        registry,
+        operator(tenant),
+        upload_of(a_package_file(tmp_path / "14", version="1.4", libraries=[TIDY_DATES]), "1.4"),
+    )
+
+    assert (refused.check, refused.fix) == ("lock", "Publish it again.")
+    assert [each[0] for each in versions(database_url, tenant)] == ["1.3"]
 
 
 @pytest.mark.database

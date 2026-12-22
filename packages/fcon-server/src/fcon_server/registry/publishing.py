@@ -75,6 +75,7 @@ logger = logging.getLogger("fcon.registry")
 
 INCOMPLETE, PUBLISHED = "incomplete", "published"
 _REBUILD = "Build the package file again with fcon build, then publish it."
+_AGAIN = "Publish it again."
 _BUNDLE = "build the file with its libraries: fcon build --bundle"
 # What zipfile raises for a file it can't read, named one by one (ruff BLE): a bad name's
 # UnicodeDecodeError is a ValueError, and a short or failing read an OSError or EOFError.
@@ -188,6 +189,9 @@ _LIBRARY_KEPT = """
     WHERE library.tenant_id = %(tenant_id)s AND file.tenant_id = %(tenant_id)s AND library.sha256 = %(sha256)s
         AND file.is_complete
 """
+# The same, locked as it is linked: a withdraw or uninstall empties a library only under its lock
+# (`fcon_server.registry.removing`), so one emptied since `_keep` found it is seen here (#160 review).
+_LIBRARY_STILL_KEPT = _LIBRARY_KEPT + " FOR SHARE OF library"
 
 
 class _Attempt:
@@ -296,7 +300,7 @@ class _Attempt:
             raise PublishRefusedError(
                 "checksum",
                 f"the file that arrived has {stored.size} bytes, not the {upload.length} declared",
-                "Publish it again.",
+                _AGAIN,
             )
 
     def _check_room(self) -> None:
@@ -393,9 +397,16 @@ class _Attempt:
         return self._indexes
 
     def _finish(self, version: _Row, manifest: Manifest) -> None:
-        """Links the libraries and marks the version published with its summary and contract, in one short transaction."""
+        """Links the libraries and marks the version published with its summary and contract, in one short transaction.
+
+        Raises `PublishRefusedError` ("lock") for a library a withdraw or uninstall emptied meanwhile.
+        """
         with self._store.transaction(self._context) as tx:
             for sha256 in sorted(set(self._kept)):
+                if tx.fetch_one(_Found, _LIBRARY_STILL_KEPT, {"sha256": sha256}) is None:
+                    raise PublishRefusedError(
+                        "lock", f"the library wheel {sha256} was removed while this version was published", _AGAIN
+                    )
                 tx.insert_if_absent(PUBLISHED_VERSION_LIBRARY, {"version_id": version.id, "library_sha256": sha256})
             values = {"state": PUBLISHED, "summary": manifest.summary, "contract": manifest.contract}
             tx.update(PUBLISHED_VERSION, {"id": version.id}, values | {"published_at": tx.now()}, version.row_version)
