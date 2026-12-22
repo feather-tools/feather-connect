@@ -10,6 +10,7 @@ from typing import cast
 import pytest
 
 from fcon_connector_sap_s4_cpi import package
+from fcon_connector_sap_s4_cpi.products import ProductSource
 from fcon_sdk.changes import Block, Fail
 from fcon_sdk.connectors import Context
 
@@ -65,3 +66,14 @@ def test_related_records_in_the_wrong_shape_fail_naming_the_navigation(context: 
 
     with pytest.raises(Fail, match="SAP gave a to_SalesTax that is not a list of records"):
         _read(ctx)
+
+
+def test_a_stream_the_connections_test_tries_logs_the_connection_being_tested(
+    context: MakeContext, caplog: pytest.LogCaptureFixture
+):
+    ctx = context(lambda _: odata([]), name="stream-products")
+    caplog.set_level(logging.INFO, "fcon.flow.stream-products")
+
+    list(ProductSource().read(cast(Context, ctx), None))
+
+    assert caplog.messages[0].startswith("reading the products through the connection being tested, correlation id ")

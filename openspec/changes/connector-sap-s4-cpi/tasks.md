@@ -31,7 +31,7 @@
 - [x] 3.7 The OData client: the read entry point's address, the allow-list check before sending, `X-Correlation-Id` and `X-Fcon-Source`, OData V2 JSON (dates, decimals), key paging and `__next`, who refused and SAP's message cut to 300 characters (design 3, 4, 5)
 - [x] 3.8 The products source: read by change time with the look-back, `list_all`, `fetch`; records as design 2 says
 - [x] 3.9 The prices source: read by change time, `list_all`, `fetch` by the five-part key, the condition type from the settings, the option `sales_area`; records and key as design 2 says (design 6, 9)
-- [ ] 3.10 The self-check: `_info`'s version and allow-list against the package's, then each service's `$metadata` (design 8)
+- [x] 3.10 The self-check: `_info`'s version and allow-list against the package's, then each service's `$metadata` (design 8)
 - [ ] 3.11 The iFlow source (unzipped project, Groovy allow-list check, `_info`, entry points and roles) and the build module writing one zip with each entry point's parameters from the allow-list file (design 7)
 - [ ] 3.12 Logs: a read's start with its correlation id; a failed read names the connection, the stream and who refused, never a token, a secret or a record's value
 - [ ] 3.13 Docs: the package's README (streams and records, the connection, the CPI setup: importing the archive, the technical user with role `fcon.read`, the display-only SAP user; limits; support level; the trademark notice), `docs/architecture.md` (SAP through CPI), `docs/runbook.md` (a refused allow-list, an iFlow older than the package, a sign-in CPI refuses), `docs/requirements.md` § 7 (R13.8, R13.20, R9.3, R13.21), ADR 0047 accepted

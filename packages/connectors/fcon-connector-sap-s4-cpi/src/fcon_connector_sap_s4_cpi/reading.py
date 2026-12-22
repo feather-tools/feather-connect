@@ -72,15 +72,19 @@ class SapSource(Source, ABC):
 
     @contextmanager
     def logged(self, ctx: Context, client: ODataClient) -> Generator[None]:
-        """Logs the start of the client's read with its correlation id, and its failure with why."""
-        ctx.log.info("%s through %s, correlation id %s", client.what, self.connection, client.correlation_id)
+        """Logs the start of the client's read with its correlation id, and its failure with why.
+
+        A source the connection's test makes is bound to no connection: it reads through the one tested.
+        """
+        connection = self.connection or "the connection being tested"
+        ctx.log.info("%s through %s, correlation id %s", client.what, connection, client.correlation_id)
         try:
             yield
         except Fail as err:
             ctx.log.warning(
                 "%s through %s failed, correlation id %s: %s",
                 client.what,
-                self.connection,
+                connection,
                 client.correlation_id,
                 err.reason,
             )

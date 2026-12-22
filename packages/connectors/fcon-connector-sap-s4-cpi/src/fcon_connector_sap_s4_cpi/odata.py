@@ -86,9 +86,12 @@ class ODataClient:
             raise self._not_odata()
         return cast(Row, found)
 
-    def get(self, path: str, query: str = "", accept: str = JSON) -> WebAnswer:
-        """The answer to a GET of `path` with the encoded `query`; raises `Fail` when CPI or SAP refused it."""
-        return self._checked(self._sent(path, query, accept))
+    def get(self, path: str, query: str = "", accept: str = JSON, *, what: str | None = None) -> WebAnswer:
+        """The answer to a GET of `path` with the encoded `query`; raises `Fail` when CPI or SAP refused it.
+
+        `what` names this call in a refusal's reason, when it is not the client's `what`.
+        """
+        return self._checked(self._sent(path, query, accept), what)
 
     def json(self, answer: WebAnswer) -> object:
         """The answer's body as JSON, parsed strictly; raises `Fail` for one that is not."""
@@ -111,10 +114,10 @@ class ODataClient:
         }
         return self._ctx.http.signed_in("GET", f"{url}?{query}" if query else url, headers=headers)
 
-    def _checked(self, answer: WebAnswer) -> WebAnswer:
-        """The answer, when it is not a refusal; raises `Fail` saying who refused."""
+    def _checked(self, answer: WebAnswer, what: str | None = None) -> WebAnswer:
+        """The answer, when it is not a refusal; raises `Fail` saying who refused `what` (else the client's)."""
         if not 200 <= answer.status < 300:  # the success statuses
-            raise refused(answer, self.what)
+            raise refused(answer, what or self.what)
         return answer
 
     def _data(self, answer: WebAnswer) -> object:

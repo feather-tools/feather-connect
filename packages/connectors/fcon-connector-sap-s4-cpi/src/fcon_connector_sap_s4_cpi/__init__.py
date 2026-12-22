@@ -6,12 +6,14 @@
 0044). Every call goes through the customer's one iFlow, `fcon`: a read to its read entry point,
 checked first against the package's allow-list (design decisions 1 and 4). The streams
 "products" and "prices" are read by SAP's change time, less ten minutes, listed in full, and
-fetched by key; "prices" may be read one sales area at a time (design decision 9). Depends only
+fetched by key; "prices" may be read one sales area at a time (design decision 9). Testing the
+connection checks the iFlow's version and allow-list, then each API's metadata (design decision 8). Depends only
 on the connector kit: never on the server, the command line, another connector or a flow (R13.16).
 """
 
 from datetime import timedelta
 
+from fcon_connector_sap_s4_cpi.checks import check_side
 from fcon_connector_sap_s4_cpi.prices import PriceSource
 from fcon_connector_sap_s4_cpi.products import ProductSource
 from fcon_connector_sap_s4_cpi.settings import SapS4CpiSettings
@@ -29,6 +31,7 @@ package = ConnectorPackage(
         Stream("products", ProductSource, key="Product", change=CHANGED),
         Stream("prices", PriceSource, key="PriceKey", change=CHANGED, overridable=("sales_area",)),
     ),
+    check=check_side,
     sign_in=OAuth2(
         grant="client_credentials",
         token_url="token_url",  # noqa: S106  # the names of the connection's fields, not their values
