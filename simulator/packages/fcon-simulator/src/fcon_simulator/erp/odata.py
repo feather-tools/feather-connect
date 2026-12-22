@@ -1,8 +1,9 @@
 """the ERP's OData V2 JSON, as ERP 1 answers and reads it (design decisions 2 and 10, A2 to A4, A9, A10).
 
-Its entity sets (products, prices, and the documents a program posts: sales orders and material
-documents, each with its items), each entity with `__metadata` and its change time, dates as
-`/Date(ms)/`, versions (the ETag), keys in a path, the ERP's error object, and the query options
+Its entity sets (products, prices and their condition records, and the documents a program posts:
+sales orders and material documents, each with its items), each entity with `__metadata` and its
+change time (a condition record its creation day instead, and SAP's day count to filter on),
+dates as `/Date(ms)/` (dates.py), versions (the ETag), keys in a path, the ERP's error object, and the query options
 a read takes: `$filter` and `$orderby` (parsed by filters.py), `$expand` of a document's items or
 of the related records built from a flat entry (related.py, issue 124). Holds no state: it reads
 each entry, its change time, its revision and a document's items from the system's state.
@@ -11,20 +12,24 @@ each entry, its change time, its revision and a document's items from the system
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime
 
 from fastapi.responses import JSONResponse
 
+from fcon_simulator.erp.creation import created_at
+from fcon_simulator.erp.dates import odata_date, odata_time
 from fcon_simulator.erp.documents import MATERIAL_DOCUMENT_ITEMS, MATERIAL_DOCUMENTS, SALES_ORDER_ITEMS, SALES_ORDERS
 from fcon_simulator.erp.filters import Comparison, FilterError, ValueKind, parse_filter, parse_order
 from fcon_simulator.erp.kinds import PRICES, PRODUCTS
-from fcon_simulator.erp.related import PRICE_RELATED, PRODUCT_RELATED, Related
+from fcon_simulator.erp.related import CONDITION_RECORD_RELATED, PRICE_RELATED, PRODUCT_RELATED, Related
 from fcon_simulator.kit import Entry, EntryKind, NotFound, SystemState
 
 SERVICES = "sap/opu/odata/sap/"  # where the ERP's OData V2 services are, under each iFlow
 CHANGE_TIME = "LastChangeDateTime"  # the change time each entity carries, kept by the simulator
+CREATION_DATE = "CreationDate"  # a condition record's creation day, which it carries instead
+DAYS_SINCE_CHANGE = "NumberOfDaysSinceLastChange"  # SAP's day count on a condition record, to filter on only
+NEVER_CHANGED = -1  # the day count of a condition record never changed since it was made
 MAX_PAGE = 10_000  # the largest $top and $skip taken (design.md, Threats: limits on input)
-EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 PAGE_NUMBER = re.compile(r"[0-9]{1,6}")
 LIST_OPTIONS = frozenset({"$format", "$filter", "$orderby", "$top", "$skip", "$inlinecount", "$select", "$expand"})
 ENTITY_OPTIONS = frozenset({"$format", "$select", "$expand"})
@@ -73,7 +78,9 @@ class EntitySet:
     year and number); else the kind's key alone. `items` are a document's items: a set with items
     is posted (`POST`), one without is changed (`PATCH`). `related` are the related records built
     from its flat entries (related.py), and `hidden` the fields of its kind kept only to build
-    them from (a product's barcode): never served at the top level.
+    them from (a product's barcode): never served at the top level. A set without `change_time`
+    (SAP's condition record) carries its creation day instead of its change time, and a filter may
+    ask its day count (DAYS_SINCE_CHANGE).
     """
 
     service: str
@@ -83,13 +90,16 @@ class EntitySet:
     items: ItemSet | None = None
     related: Related | None = None
     hidden: frozenset[str] = frozenset()
+    change_time: bool = True
 
     @property
     def compared(self) -> dict[str, ValueKind]:
-        """The fields a filter or an order may name, by kind: its served fields and the change time."""
+        """The fields a filter or an order may name, by kind: its served fields and the change time (or day count)."""
         served: dict[str, ValueKind] = {
             field.name: field.kind for field in self.kind.fields if field.name not in self.hidden
         }
+        if not self.change_time:
+            return {**served, CREATION_DATE: "date", DAYS_SINCE_CHANGE: "integer"}
         return {**served, CHANGE_TIME: "time"}
 
     @property
@@ -123,6 +133,22 @@ PRODUCT_SET = EntitySet(
     hidden=frozenset({"GlobalTradeItemNumber", "SalesAreas", "TaxClassification"}),
 )
 PRICE_SET = EntitySet("API_SLSPRICINGCONDITIONRECORD_SRV", "A_SlsPrcgCndnRecdValidity", PRICES, related=PRICE_RELATED)
+CONDITION_RECORD_SET = EntitySet(  # each price's condition record: its amount, its validity under it
+    "API_SLSPRICINGCONDITIONRECORD_SRV",
+    "A_SlsPrcgConditionRecord",
+    PRICES,
+    related=CONDITION_RECORD_RELATED,
+    hidden=frozenset(
+        {
+            "Material",
+            "SalesOrganization",
+            "DistributionChannel",
+            "ConditionValidityStartDate",
+            "ConditionValidityEndDate",
+        }
+    ),
+    change_time=False,
+)
 SALES_ORDER_SET = EntitySet(
     "API_SALES_ORDER_SRV",
     "A_SalesOrder",
@@ -142,23 +168,9 @@ MATERIAL_DOCUMENT_SET = EntitySet(
     ),
 )
 ENTITY_SETS = {
-    entity_set.path: entity_set for entity_set in (PRODUCT_SET, PRICE_SET, SALES_ORDER_SET, MATERIAL_DOCUMENT_SET)
+    entity_set.path: entity_set
+    for entity_set in (PRODUCT_SET, PRICE_SET, CONDITION_RECORD_SET, SALES_ORDER_SET, MATERIAL_DOCUMENT_SET)
 }
-
-
-def milliseconds(moment: datetime) -> int:
-    """Milliseconds since 1970 in UTC, as OData V2 writes a time."""
-    return (moment - EPOCH) // timedelta(milliseconds=1)
-
-
-def odata_date(day: str) -> str:
-    """An ISO day ("2030-01-01") as an `Edm.DateTime`: `/Date(<ms>)/` at midnight UTC."""
-    return f"/Date({milliseconds(datetime.combine(date.fromisoformat(day), time(), UTC))})/"
-
-
-def odata_time(moment: datetime) -> str:
-    """A time as an `Edm.DateTimeOffset`: `/Date(<ms>+0000)/`."""
-    return f"/Date({milliseconds(moment)}+0000)/"
 
 
 def version(revision: int, changed_at: datetime) -> str:
@@ -214,11 +226,12 @@ def _named_key(literal: str) -> dict[str, str] | None:
 
 @dataclass(frozen=True)
 class Held:
-    """An entry as ERP 1 holds it: its values, when it last changed, its revision."""
+    """An entry as ERP 1 holds it: its values, when it last changed, its revision, when it was made."""
 
     entry: Entry
     changed_at: datetime
     revision: int
+    created_at: datetime
 
     @property
     def version(self) -> str:
@@ -230,7 +243,9 @@ def held(state: SystemState, kind: EntryKind, key: str) -> Held:
     """The entry of `kind` whose key is `key`, as held, or an ODataError (404) when it is not held."""
     with state.lock:
         try:
-            return Held(state.entry(kind.name, key), state.changed_at(kind.name, key), state.revision(kind.name, key))
+            changed_at = state.changed_at(kind.name, key)
+            made = created_at(state, kind.name, key, changed_at)
+            return Held(state.entry(kind.name, key), changed_at, state.revision(kind.name, key), made)
         except NotFound as missing:
             raise ODataError(404, str(missing)) from None
 
@@ -261,7 +276,21 @@ def items_of(entity_set: EntitySet, entry: Entry, by_document: Mapping[tuple[str
 def served_as_held(state: SystemState, kind: EntryKind, served: Entry) -> Held:
     """An entry of `kind` as a read serves it (with the data faults on), with its change time and revision."""
     key = str(served[kind.key])
-    return Held(served, state.changed_at(kind.name, key), state.revision(kind.name, key))
+    changed_at = state.changed_at(kind.name, key)
+    return Held(served, changed_at, state.revision(kind.name, key), created_at(state, kind.name, key, changed_at))
+
+
+def compared_values(entity_set: EntitySet, one: Held, today: date) -> dict[str, object]:
+    """An entity's fields as a filter and an order see them: as held, and its change time, or its creation day and day count.
+
+    The day count is SAP's: NEVER_CHANGED for an entity not changed since it was made, else the
+    whole days in UTC from its last change to `today`.
+    """
+    if entity_set.change_time:
+        return {**one.entry, CHANGE_TIME: one.changed_at}
+    changed_on = one.changed_at.astimezone(UTC).date()
+    days = NEVER_CHANGED if one.changed_at == one.created_at else (today - changed_on).days
+    return {**one.entry, CREATION_DATE: one.created_at.astimezone(UTC).date().isoformat(), DAYS_SINCE_CHANGE: days}
 
 
 @dataclass(frozen=True)
@@ -306,7 +335,10 @@ def entity(
         for name, value in entry.items()
         if name not in entity_set.hidden
     }
-    values[CHANGE_TIME] = odata_time(changed_at)
+    if entity_set.change_time:
+        values[CHANGE_TIME] = odata_time(changed_at)
+    else:
+        values[CREATION_DATE] = odata_date(held.created_at.astimezone(UTC).date().isoformat())
     if entity_set.items is not None and items is not None:
         values[entity_set.items.navigation] = {
             "results": [item_entity(entity_set.service, entity_set.items, item, base) for item in items]
@@ -400,7 +432,7 @@ def _select(options: Mapping[str, str], entity_set: EntitySet) -> frozenset[str]
         return None
     kind = entity_set.kind
     names = frozenset(name.strip() for name in text.split(",") if name.strip())
-    known = {field.name for field in kind.fields if field.name not in entity_set.hidden} | {CHANGE_TIME}
+    known = set(entity_set.compared) - {DAYS_SINCE_CHANGE}
     known |= {path.split("/")[0] for path in entity_set.expansions}
     unknown = sorted(names - known)
     if unknown:

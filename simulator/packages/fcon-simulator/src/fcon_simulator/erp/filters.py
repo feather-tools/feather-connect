@@ -1,7 +1,8 @@
 """ERP 1's `$filter` and `$orderby`: which entities a list read takes, and in what order (issue 124, design decision 10).
 
-A filter is comparisons (`eq`, `gt`, `ge`) joined by `and`, each a field and a literal: `'text'`
-(a quote in it doubled) for a text or a number field, `datetimeoffset'<ISO>'` or `datetime'<ISO>'`
+A filter is comparisons (`eq`, `gt`, `ge`, `lt`, `le`) joined by `and`, each a field and a literal:
+`'text'` (a quote in it doubled) for a text or a number field, a whole number bare or quoted for
+a whole-number field (SAP's day count, `NumberOfDaysSinceLastChange ge 0`), `datetimeoffset'<ISO>'` or `datetime'<ISO>'`
 for a date field (compared by its day) or the change time (compared to the millisecond, as the ERP
 shows it, so a program paging by change time and key misses no entity). An order is a comma list
 of fields, each optionally `asc`. odata.py parses the options with these and turns a FilterError
@@ -26,12 +27,15 @@ COMPARISON = re.compile(  # a field, an operator, and a literal: quoted, a time,
 )
 AND = re.compile(r"and\s+")
 QUOTED = re.compile(r"'((?:[^']|'')*)'")
+WHOLE_NUMBER = re.compile(r"-?[0-9]{1,9}")  # a whole number written bare
 TIME = re.compile(r"(?:datetimeoffset|datetime)'([^']*)'")
 ORDER_PART = re.compile(r"(?P<field>[A-Za-z_][A-Za-z0-9_]*)(?:\s+asc)?")
 OPERATORS: dict[str, Callable[[Comparable, Comparable], bool]] = {
     "eq": operator.eq,
     "gt": operator.gt,
     "ge": operator.ge,
+    "lt": operator.lt,
+    "le": operator.le,
 }
 GRAMMAR = "The filter must be comparisons joined by and, such as Product gt 'FG-1001', not {rest!r}."
 
@@ -97,7 +101,7 @@ def _comparison(found: re.Match[str], kinds: Mapping[str, ValueKind], label: str
     if field not in kinds:
         raise FilterError(f"{label} have no field {field!r} to filter on.")
     if operator_name not in OPERATORS:
-        raise FilterError(f"The filter's comparisons are eq, gt and ge, not {operator_name!r}.")
+        raise FilterError(f"The filter's comparisons are eq, gt, ge, lt and le, not {operator_name!r}.")
     kind = kinds[field]
     return Comparison(field, operator_name, kind, _literal(field, kind, literal))
 
@@ -112,7 +116,8 @@ def _literal(field: str, kind: ValueKind, literal: str) -> Comparable:
         if quoted is None:
             raise FilterError(f"{field} is compared with a quoted text, such as 'FG-1001', not {literal!r}.")
         return quoted.group(1).replace("''", "'")
-    number = None if quoted is None else _number(quoted.group(1))
+    bare = kind == "integer" and WHOLE_NUMBER.fullmatch(literal) is not None  # Edm.Int32 is written bare
+    number = _number(literal) if bare else None if quoted is None else _number(quoted.group(1))
     if number is None:
         raise FilterError(f"{field} is compared with a number in quotes, such as '349.00', not {literal!r}.")
     return number

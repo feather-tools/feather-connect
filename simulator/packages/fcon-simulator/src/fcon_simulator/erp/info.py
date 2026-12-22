@@ -1,7 +1,7 @@
 """Each iFlow's allow-list, the one definition of what it lets through, and its description of itself (issue 124).
 
 `ALLOW_LISTS` names each iFlow's calls, `<METHOD> <path>` under the iFlow: the read iFlow GETs of
-the products, the prices, the documents posted and the products' and prices' `$metadata`; the
+the products, the prices and their condition records, the documents posted and the products' and prices' `$metadata`; the
 write iFlow the same GETs, a change (PATCH) of one product or price by its key, and a document
 posted (POST). iflows.py lets through exactly these, a GET of an entity set's list or of one of its
 entities by key; `GET /http/fcon/<iflow>/_info`, which the integration layer answers (design
@@ -10,7 +10,13 @@ so a connector's self-check can be seen naming an iFlow older than its package.
 """
 
 from fcon_simulator.erp.metadata import metadata_path
-from fcon_simulator.erp.odata import MATERIAL_DOCUMENT_SET, PRICE_SET, PRODUCT_SET, SALES_ORDER_SET
+from fcon_simulator.erp.odata import (
+    CONDITION_RECORD_SET,
+    MATERIAL_DOCUMENT_SET,
+    PRICE_SET,
+    PRODUCT_SET,
+    SALES_ORDER_SET,
+)
 from fcon_simulator.kit import Scenario
 
 INFO = "_info"  # its path under each iFlow
@@ -21,6 +27,7 @@ READ_CALLS = (  # the connector's reads first, then the documents a program post
     f"GET {PRODUCT_SET.path}",
     f"GET {metadata_path(PRODUCT_SET.service)}",
     f"GET {PRICE_SET.path}",
+    f"GET {CONDITION_RECORD_SET.path}",
     f"GET {metadata_path(PRICE_SET.service)}",
     f"GET {SALES_ORDER_SET.path}",
     f"GET {MATERIAL_DOCUMENT_SET.path}",

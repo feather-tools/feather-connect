@@ -16,22 +16,23 @@ import re
 import weakref
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC
 from typing import Literal
 from urllib.parse import parse_qs
 
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse, PlainTextResponse
 
+from fcon_simulator.erp.creation import listen as listen_for_creations
 from fcon_simulator.erp.filters import passes, sort_key
 from fcon_simulator.erp.info import ALLOW_LISTS, INFO, OLD_IFLOW, iflow_info
 from fcon_simulator.erp.metadata import metadata_answer, metadata_service
 from fcon_simulator.erp.odata import (
-    CHANGE_TIME,
     ENTITY_SETS,
     PRODUCT_SET,
     EntitySet,
-    Held,
     ODataError,
+    compared_values,
     entity,
     entity_query,
     held_at,
@@ -104,6 +105,7 @@ def answered_by(answerer: Answerer, answer: Response) -> Response:
 def routes(state: SystemState) -> APIRouter:
     """ERP 1's own API on `state`, with the state's sign-ins: every app built on it shares them."""
     sign_ins = sign_ins_of(state)
+    listen_for_creations(state)
     router = APIRouter()
 
     @router.post("/oauth/token")
@@ -233,21 +235,17 @@ def _items(
     return items_by_document(state, entity_set.items)
 
 
-def _fields(one: Held) -> dict[str, object]:
-    """An entity's fields as a filter and an order see them: as held, and its change time."""
-    return {**one.entry, CHANGE_TIME: one.changed_at}
-
-
 def _read_list(state: SystemState, entity_set: EntitySet, options: dict[str, str], base: str) -> JSONResponse:
     """The entities of `entity_set` the filter passes, in the order asked (else by key); every match unless $top says fewer."""
     query = list_query(options, entity_set)
     kind = entity_set.kind
     with state.lock:
+        today = state.clock().astimezone(UTC).date()
         served = [served_as_held(state, kind, entry) for entry in state.served(kind.name)]
-        chosen = [one for one in served if passes(query.where, _fields(one))]
+        chosen = [one for one in served if passes(query.where, compared_values(entity_set, one, today))]
         if query.order:
             in_order = sort_key(query.order, entity_set.compared)
-            chosen.sort(key=lambda one: in_order(_fields(one)))
+            chosen.sort(key=lambda one: in_order(compared_values(entity_set, one, today)))
         items = _items(state, entity_set, query.expand)
         matches = [
             entity(entity_set, one, base, query, None if items is None else items_of(entity_set, one.entry, items))

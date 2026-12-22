@@ -136,7 +136,7 @@ def test_a_filter_on_a_field_a_served_entry_lacks_matches_nothing(
 @pytest.mark.parametrize(
     ("option", "value", "says"),
     [
-        ("filter", "Product lt 'FG-1003'", "The filter's comparisons are eq, gt and ge, not 'lt'."),
+        ("filter", "Product ne 'FG-1003'", "The filter's comparisons are eq, gt, ge, lt and le, not 'ne'."),
         ("filter", "Product eq 'FG-1001' or Product eq 'FG-1002'",
          "The filter must be comparisons joined by and, such as Product gt 'FG-1001', not \"or Product eq 'FG-1002'\"."),
         ("filter", "Product eq", "The filter must be comparisons joined by and, such as Product gt 'FG-1001', not 'Product eq'."),

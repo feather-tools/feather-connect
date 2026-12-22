@@ -3,7 +3,7 @@
   "info": {
     "title": "ERP 1",
     "version": "1",
-    "description": "A simulated ERP behind an integration layer: a sign-in, a read and a write integration flow (iFlow) before its products, prices, sales orders and material documents, answered in OData V2 JSON. Products and prices are read and changed; sales orders and material documents are read and posted with their items. A list takes $filter (comparisons eq, gt and ge joined by and) and $orderby; a product's details (description, sales areas, tax, barcode) and a price's condition record come with $expand. Every call but the sign-in carries the bearer token. A GET through either iFlow with X-CSRF-Token: Fetch also answers the security token a change or a post needs. Each iFlow describes itself at _info: its version and its allow-list. A call the iFlow's allow-list does not pass is refused 403 in plain text. Each answer's X-Fcon-Source header says who gave it: cpi for the integration layer, sap for the ERP."
+    "description": "A simulated ERP behind an integration layer: a sign-in, a read and a write integration flow (iFlow) before its products, prices, sales orders and material documents, answered in OData V2 JSON. Products and prices are read and changed; sales orders and material documents are read and posted with their items. A list takes $filter (comparisons eq, gt, ge, lt and le joined by and) and $orderby; a product's details (description, sales areas, tax, barcode) and a price's condition record come with $expand; a price's condition record is also read on its own, with its creation day and its validity. Every call but the sign-in carries the bearer token. A GET through either iFlow with X-CSRF-Token: Fetch also answers the security token a change or a post needs. Each iFlow describes itself at _info: its version and its allow-list. A call the iFlow's allow-list does not pass is refused 403 in plain text. Each answer's X-Fcon-Source header says who gave it: cpi for the integration layer, sap for the ERP."
   },
   "servers": [
     {
@@ -806,6 +806,314 @@
             "$ref": "#/components/responses/Error"
           },
           "401": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/http/fcon/read/sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgConditionRecord": {
+      "get": {
+        "operationId": "read_condition_records",
+        "summary": "Read the prices' condition records, those changed or made since a day with $filter, a page with $top and $skip; with X-CSRF-Token: Fetch, the security token too",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/csrfFetch"
+          },
+          {
+            "$ref": "#/components/parameters/filter"
+          },
+          {
+            "$ref": "#/components/parameters/orderby"
+          },
+          {
+            "$ref": "#/components/parameters/top"
+          },
+          {
+            "$ref": "#/components/parameters/skip"
+          },
+          {
+            "$ref": "#/components/parameters/inlinecount"
+          },
+          {
+            "$ref": "#/components/parameters/select"
+          },
+          {
+            "$ref": "#/components/parameters/format"
+          },
+          {
+            "$ref": "#/components/parameters/expandConditionRecord"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The condition records",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "d": {
+                      "type": "object",
+                      "properties": {
+                        "results": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/ConditionRecord"
+                          }
+                        },
+                        "__count": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "headers": {
+              "X-CSRF-Token": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/http/fcon/read/sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgConditionRecord('{ConditionRecord}')": {
+      "get": {
+        "operationId": "read_one_condition_record",
+        "summary": "Read one price's condition record and its version (ETag); with X-CSRF-Token: Fetch, the security token too",
+        "parameters": [
+          {
+            "name": "ConditionRecord",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/csrfFetch"
+          },
+          {
+            "$ref": "#/components/parameters/select"
+          },
+          {
+            "$ref": "#/components/parameters/format"
+          },
+          {
+            "$ref": "#/components/parameters/expandConditionRecord"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One condition record; its version in ETag",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-CSRF-Token": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "d": {
+                      "$ref": "#/components/schemas/ConditionRecord"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/http/fcon/write/sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgConditionRecord": {
+      "get": {
+        "operationId": "fetch_token_condition_records",
+        "summary": "Read the prices' condition records through the write iFlow; with X-CSRF-Token: Fetch, get the security token a change or a post needs",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/csrfFetch"
+          },
+          {
+            "$ref": "#/components/parameters/filter"
+          },
+          {
+            "$ref": "#/components/parameters/orderby"
+          },
+          {
+            "$ref": "#/components/parameters/top"
+          },
+          {
+            "$ref": "#/components/parameters/skip"
+          },
+          {
+            "$ref": "#/components/parameters/inlinecount"
+          },
+          {
+            "$ref": "#/components/parameters/select"
+          },
+          {
+            "$ref": "#/components/parameters/format"
+          },
+          {
+            "$ref": "#/components/parameters/expandConditionRecord"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The condition records",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "d": {
+                      "type": "object",
+                      "properties": {
+                        "results": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/ConditionRecord"
+                          }
+                        },
+                        "__count": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "headers": {
+              "X-CSRF-Token": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    },
+    "/http/fcon/write/sap/opu/odata/sap/API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgConditionRecord('{ConditionRecord}')": {
+      "get": {
+        "operationId": "fetch_token_one_condition_record",
+        "summary": "Read one price's condition record through the write iFlow; with X-CSRF-Token: Fetch, get the security token a change or a post needs",
+        "parameters": [
+          {
+            "name": "ConditionRecord",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/csrfFetch"
+          },
+          {
+            "$ref": "#/components/parameters/select"
+          },
+          {
+            "$ref": "#/components/parameters/format"
+          },
+          {
+            "$ref": "#/components/parameters/expandConditionRecord"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One condition record; its version in ETag",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-CSRF-Token": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "d": {
+                      "$ref": "#/components/schemas/ConditionRecord"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "400": {
             "$ref": "#/components/responses/Error"
           }
         }
@@ -1832,7 +2140,7 @@
           "type": "string"
         },
         "example": "Product gt 'FG-1003' and LastChangeDateTime ge datetimeoffset'2027-01-31T08:00:00Z'",
-        "description": "Comparisons (eq, gt, ge) joined by and, on the set's fields and LastChangeDateTime: 'text' (quotes doubled), datetimeoffset'<ISO>' or datetime'<ISO>' (a date field by its day, the change time to the millisecond)"
+        "description": "Comparisons (eq, gt, ge, lt, le) joined by and, on the set's fields and LastChangeDateTime (a condition record: CreationDate and NumberOfDaysSinceLastChange, -1 for a price never changed): 'text' (quotes doubled), a whole number, datetimeoffset'<ISO>' or datetime'<ISO>' (a date field by its day, the change time to the millisecond)"
       },
       "top": {
         "name": "$top",
@@ -1932,6 +2240,14 @@
           "const": "to_SlsPrcgConditionRecord"
         },
         "description": "The price's condition record: its rate and currency"
+      },
+      "expandConditionRecord": {
+        "name": "$expand",
+        "in": "query",
+        "schema": {
+          "const": "to_SlsPrcgCndnRecdValidity"
+        },
+        "description": "The condition record's validity: its product, sales area and days"
       }
     },
     "responses": {
@@ -2499,6 +2815,77 @@
             "items": {
               "type": "string",
               "example": "GET sap/opu/odata/sap/API_PRODUCT_SRV/A_Product"
+            }
+          }
+        }
+      },
+      "ConditionRecord": {
+        "type": "object",
+        "properties": {
+          "ConditionRecord": {
+            "type": "string",
+            "description": "Ten digits"
+          },
+          "ConditionType": {
+            "type": "string"
+          },
+          "ConditionRateValue": {
+            "type": "string",
+            "description": "The amount, as a decimal"
+          },
+          "ConditionCurrency": {
+            "type": "string"
+          },
+          "CreationDate": {
+            "type": "string",
+            "description": "/Date(<ms>)/: the day the price was made"
+          },
+          "to_SlsPrcgCndnRecdValidity": {
+            "type": "object",
+            "properties": {
+              "results": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "__metadata": {
+                      "type": "object",
+                      "properties": {
+                        "uri": {
+                          "type": "string"
+                        },
+                        "type": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "ConditionRecord": {
+                      "type": "string"
+                    },
+                    "ConditionValidityEndDate": {
+                      "type": "string",
+                      "description": "/Date(<ms>)/"
+                    },
+                    "Material": {
+                      "type": "string",
+                      "description": "The product priced"
+                    },
+                    "SalesOrganization": {
+                      "type": "string"
+                    },
+                    "DistributionChannel": {
+                      "type": "string"
+                    },
+                    "ConditionType": {
+                      "type": "string"
+                    },
+                    "ConditionValidityStartDate": {
+                      "type": "string",
+                      "description": "/Date(<ms>)/"
+                    }
+                  }
+                }
+              }
             }
           }
         }

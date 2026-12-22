@@ -3,7 +3,7 @@
 ERP 1 keeps flat entries (kinds.py, so the control page edits them as any kind); a read that
 expands a navigation gets SAP's related records built from them: a product's description in
 English, its sales areas with their sales status, its tax classification for India, and its unit
-of measure with its barcode; a price's condition record. odata.py calls these builders as it
+of measure with its barcode; a price's condition record; a condition record's validity. odata.py calls these builders as it
 writes an entity; they hold no state and read nothing but the entry they are given.
 """
 
@@ -11,6 +11,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import NamedTuple
 
+from fcon_simulator.erp.dates import odata_date
 from fcon_simulator.kit import Entry
 
 PRODUCT_SERVICE = "API_PRODUCT_SRV"
@@ -20,6 +21,7 @@ TAX_COUNTRY, TAX_CATEGORY = "IN", "JOIG"  # where a product's tax classification
 BARCODE_CATEGORY = "HE"  # the ERP's category of an EAN-13 barcode
 UNITS = "to_ProductUnitsOfMeasure"
 BARCODES = f"{UNITS}/to_InternationalArticleNumber"  # a unit of measure's barcodes, named under it
+VALIDITIES = "to_SlsPrcgCndnRecdValidity"  # a condition record's validities
 
 type Builder = Callable[[Entry, str, frozenset[str]], dict[str, object]]
 
@@ -150,7 +152,27 @@ def price_related(price: Entry, base: str, expand: frozenset[str]) -> dict[str, 
     return {"to_SlsPrcgConditionRecord": {"__metadata": metadata, "ConditionRecord": record, **fields}}
 
 
+def condition_record_related(price: Entry, base: str, expand: frozenset[str]) -> dict[str, object]:
+    """A condition record's one validity, when `expand` names it: the price's product, sales area and days."""
+    if VALIDITIES not in expand:
+        return {}
+    record, ends = price.get("ConditionRecord", ""), str(price.get("ConditionValidityEndDate", ""))
+    key_text = f"ConditionRecord={_quoted(record)},ConditionValidityEndDate=datetime'{ends}T00:00:00'"
+    validity = {
+        "__metadata": _metadata(base, PRICE_SERVICE, "A_SlsPrcgCndnRecdValidity", key_text),
+        "ConditionRecord": record,
+        "ConditionValidityEndDate": odata_date(ends),
+        **{
+            name: price.get(name, "")
+            for name in ("Material", "SalesOrganization", "DistributionChannel", "ConditionType")
+        },
+        "ConditionValidityStartDate": odata_date(str(price.get("ConditionValidityStartDate", ""))),
+    }
+    return {VALIDITIES: {"results": [validity]}}
+
+
 PRODUCT_RELATED = Related(
     frozenset({"to_Description", "to_SalesDelivery", "to_SalesTax", UNITS, BARCODES}), product_related
 )
 PRICE_RELATED = Related(frozenset({"to_SlsPrcgConditionRecord"}), price_related)
+CONDITION_RECORD_RELATED = Related(frozenset({VALIDITIES}), condition_record_related)

@@ -69,11 +69,12 @@ layer puts it in front of the ERP (design: `openspec/changes/erp-simulator/`):
 - `POST oauth/token`: OAuth 2.0 client credentials (any client id and secret, in basic auth) give
   a bearer token valid an hour; every other call answers 401 without one.
 - `http/fcon/read/` and `http/fcon/write/`, the read and the write iFlow, before
-  `API_PRODUCT_SRV/A_Product` and `API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgCndnRecdValidity`:
+  `API_PRODUCT_SRV/A_Product`, `API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgCndnRecdValidity` and
+  `API_SLSPRICINGCONDITIONRECORD_SRV/A_SlsPrcgConditionRecord`:
   OData V2 JSON lists and single entities (`('<key>')`), with `$filter`, `$orderby`, `$top`,
   `$skip`, `$inlinecount`, `$select`, `$expand` and `$format=json`; any other option is refused
-  (400). `$filter` is comparisons (`eq`, `gt`, `ge`) joined by `and`, on the set's fields and
-  `LastChangeDateTime`, with `'text'` (quotes doubled), `datetimeoffset'<ISO>'` or
+  (400). `$filter` is comparisons (`eq`, `gt`, `ge`, `lt`, `le`) joined by `and`, on the set's
+  fields and `LastChangeDateTime`, with `'text'` (quotes doubled), a whole number, `datetimeoffset'<ISO>'` or
   `datetime'<ISO>'` (a date field compared by its day, the change time to the millisecond), so a
   program reads page by page after a key (`Product gt 'FG-1003'`); `$orderby` is a comma list of
   those fields (`LastChangeDateTime,Product`), ascending. Anything else, or any call while
@@ -86,6 +87,12 @@ layer puts it in front of the ERP (design: `openspec/changes/erp-simulator/`):
   status after the colon, `TaxClassification`) are not served at the top level. A price has its
   `SalesOrganization` and `DistributionChannel`, and `$expand=to_SlsPrcgConditionRecord` gives its
   condition record (rate and currency).
+- A price's condition record, `A_SlsPrcgConditionRecord` (key `ConditionRecord`), has its
+  `ConditionType`, `ConditionRateValue`, `ConditionCurrency` and `CreationDate` (the day the price
+  was made), no change time; `$expand=to_SlsPrcgCndnRecdValidity` gives its validity (product,
+  sales area, days). A filter may also ask SAP's day count, `NumberOfDaysSinceLastChange`: -1 for
+  a price never changed since it was made, else the whole days in UTC from its last change to
+  today (`NumberOfDaysSinceLastChange ge 0 and NumberOfDaysSinceLastChange le 3`).
 - `GET http/fcon/<iflow>/_info`, signed in, is the iFlow's description of itself:
   `{"version": "1.0.0", "entry_point", "allow_list"}`: exactly the calls the iFlow lets through,
   each `<METHOD> <path>`. The read list names the reads (products, prices, each service's

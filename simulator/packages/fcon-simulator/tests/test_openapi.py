@@ -91,7 +91,7 @@ def test_a_systems_description_names_every_call_it_answers_and_no_other(name: st
 def test_the_erps_catch_all_is_listed_call_by_call() -> None:
     calls = iflow_calls()
 
-    assert len(calls) == 26  # four sets read in two iFlows, whole and one; two changed, two posted; _info, $metadata
+    assert len(calls) == 30  # five sets read in two iFlows, whole and one; two changed, two posted; _info, $metadata
     assert ("GET", "/http/fcon/read/_info") in calls
     assert ("GET", "/http/fcon/write/sap/opu/odata/sap/API_PRODUCT_SRV/$metadata") in calls
     assert ("PATCH", "/http/fcon/write/sap/opu/odata/sap/API_PRODUCT_SRV/A_Product('{Product}')") in calls
@@ -166,7 +166,7 @@ def test_each_erp_get_takes_the_security_token_fetch_and_answers_the_token() -> 
     paths = cast("dict[str, dict[str, Any]]", description(erp_system({}))["paths"])
     gets = [item["get"] for path, item in paths.items() if "get" in item and not path.endswith("/_info")]
 
-    assert len(gets) == 20
+    assert len(gets) == 24
     for get in gets:
         assert {"$ref": "#/components/parameters/csrfFetch"} in get["parameters"], get["operationId"]
         assert "X-CSRF-Token" in get["responses"]["200"]["headers"], get["operationId"]
