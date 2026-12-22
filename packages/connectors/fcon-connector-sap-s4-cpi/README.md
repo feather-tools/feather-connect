@@ -1,1 +1,143 @@
 # fcon-connector-sap-s4-cpi
+
+Feather Connect's connector for SAP S/4HANA through SAP Integration Suite (CPI), shown as
+"Connector for SAP S/4HANA through SAP Integration Suite (CPI)": it reads products and selling
+prices from SAP S/4HANA's standard APIs, through one integration flow (an iFlow) in your SAP
+Integration Suite (issue #124, R13.8, ADR 0047). A flow package binds it through the
+`fcon.connectors` entry point (ADR 0041). This version only reads; writes come with #154.
+
+**Support level: alpha.** It is built and tested against a simulated SAP S/4HANA behind a
+simulated iFlow; what it offers may still change.
+
+## What it supports
+
+Streams (the read side). Each is read by SAP's change time, `LastChangeDateTime`, starting ten
+minutes before the last read stopped, so a change committed late in SAP is still read. Each can
+also be listed in full, for a scheduled comparison that finds what SAP no longer holds, and read
+by key, for a price SAP pushes.
+
+| Stream | Key | The flow may set | Reads |
+|---|---|---|---|
+| `products` | `Product` | nothing | `API_PRODUCT_SRV`, `A_Product`, its related records expanded |
+| `prices` | `PriceKey` | `sales_area`, such as `"1000/10"` (every sales area unless set) | `API_SLSPRICINGCONDITIONRECORD_SRV`, `A_SlsPrcgCndnRecdValidity`, of the connection's condition type |
+
+Records keep SAP's field names, so SAP's documentation says what each field is:
+
+- **A product**: `Product`, `ProductType`, `BaseUnit`, `ProductGroup`, `LastChangeDateTime` (a
+  time in UTC), `ProductDescription` (its name in the connection's language, else empty),
+  `GlobalTradeItemNumber` (the barcode marked main, else the first, else empty), `SalesAreas` (a
+  list of `SalesOrganization`, `DistributionChannel`, `ProductSalesStatus` and
+  `IsMarkedForDeletion`) and `SalesTaxes` (a list of `Country`, `TaxCategory` and
+  `TaxClassification`).
+- **A price**: `PriceKey`, `Material`, `SalesOrganization`, `DistributionChannel`,
+  `ConditionType`, `ConditionValidityStartDate` and `ConditionValidityEndDate` (days),
+  `ConditionRateValue` (a decimal), `ConditionCurrency`, `ConditionRecord` and
+  `LastChangeDateTime`. Its key is
+  `<Material>|<SalesOrganization>|<DistributionChannel>|<ConditionType>|<start day>`, such as
+  `FG-1001|1000|10|PPR0|2030-01-01`: the business key, since SAP gives a price a new condition
+  record number when it is made again. Every price is read, however far in the past or future.
+
+Reads page by key, 200 rows a page, never by position, so a row SAP adds or changes between pages
+is neither skipped nor read twice.
+
+```python
+from datetime import timedelta
+
+import fcon_sdk as fc
+from fcon_connector_sap_s4_cpi import package as sap
+
+products = fc.Dataset("products", sap.stream("products", connection="shop-erp"))
+store_prices = fc.Dataset(
+    "store-prices",
+    fc.Slices(
+        "store",
+        [
+            fc.Slice("north", source=sap.stream("prices", connection="shop-erp", sales_area="1000/10")),
+            fc.Slice("south", source=sap.stream("prices", connection="shop-erp", sales_area="2000/10")),
+        ],
+    ),
+    key="PriceKey",  # a table of slices names its key and change, as the stream's
+    change=fc.Cursor("LastChangeDateTime", overlap=timedelta(minutes=10)),
+)
+```
+
+A price SAP pushes to the hub's webhook receiver names its key; the hub reads that price at once
+(#58). SAP pushes no deletes: compare the prices and products in full on a schedule to find what
+SAP no longer holds.
+
+## The connection
+
+Only the read side is used in this version: `base_url`, `token_url`, `client_id`, the secret
+`client_secret`, `language` (`EN` unless set) and `condition_type` (`PPR0` unless set).
+
+- `base_url` is your CPI runtime's address, such as
+  `https://<tenant>.it-cpi<region>.cfapps.<landscape>.hana.ondemand.com`. The connector adds the
+  iFlow's entry point (`/http/fcon/read`) itself, so a side can't be pointed at the other's.
+- `token_url`, `client_id` and `client_secret` are the client details of the CPI service key of
+  the technical user below; `token_url` is the key's `tokenurl` (ending `/oauth/token`). The hub
+  signs in with client credentials and sends the access token only to `base_url` (ADR 0044); the
+  package's code never sees the secret.
+- `language` is the language a product's name is read in, as SAP spells it (`EN`, `DE`).
+- `condition_type` is the selling prices' condition type.
+
+Testing the connection reads the iFlow's account of itself, `_info`: it fails when the iFlow's
+version is older than the one this package needs, or of another major version, and names each
+call of the package that the iFlow's allow-list lacks. It then reads each API's metadata, which
+changes nothing, and the first page of each stream. The write side says it is not configured.
+
+Every call carries `X-Correlation-Id`, one new id per read, which the iFlow keeps as the
+message's application id: search for it in CPI's message monitor to find a failed read. A refused
+read says who refused it: "SAP Integration Suite refused reading the products, because its
+allow-list does not let the call through", or "SAP refused reading the products: " with SAP's own
+message.
+
+## The CPI setup
+
+The iFlow passes each call on to SAP's standard APIs unchanged and refuses any call off its
+allow-list. It has two entry points, each with its own allow-list and role: `/http/fcon/read/*`
+(role `fcon.read`) and `/http/fcon/write/*` (role `fcon.write`), whose allow-list is empty in this
+version.
+
+1. **Build the archive** with the version of this package your flows use:
+
+   ```
+   uv run python -m fcon_connector_sap_s4_cpi.iflow fcon-iflow.zip
+   ```
+
+   Its read allow-list holds exactly the calls the package makes (its source is
+   `fcon_connector_sap_s4_cpi/allow_list.toml`).
+2. **Import it** into a package of your SAP Integration Suite (Design, Integrations and APIs,
+   Import), and configure its parameters: `S4_VIRTUAL_HOST` and `S4_VIRTUAL_PORT` (SAP
+   S/4HANA's virtual host and port in your Cloud Connector), `CLOUD_CONNECTOR_LOCATION_ID` (empty
+   for the subaccount's only Cloud Connector), `S4_CREDENTIAL` (the user credential below) and
+   `SAP_CLIENT`. Leave `IFLOW_VERSION`, `READ_ALLOW_LIST` and `WRITE_ALLOW_LIST` as the build set
+   them. Deploy it.
+3. **One SAP user, display only**: create a technical user in SAP S/4HANA with display rights on
+   `API_PRODUCT_SRV` and `API_SLSPRICINGCONDITIONRECORD_SRV`, nothing more, and deploy its user
+   and password in CPI as the user credential `S4_CREDENTIAL` names. Every call reaches SAP as
+   this user.
+4. **One CPI technical user with the role `fcon.read`**: create a service instance of Process
+   Integration Runtime (plan `integration-flow`) with the role `fcon.read` and the grant type
+   client credentials, and a service key of it. Its `clientid`, `clientsecret` and `tokenurl` are
+   the read side's `client_id`, `client_secret` and `token_url`.
+5. **Test the connection** in Feather Connect.
+
+A new version of this package that changes its calls comes with a new iFlow version: build and
+import its archive again, and the connection's test says so until you do.
+
+## Limits
+
+- Reads only: no writes until #154; the write entry point lets nothing through.
+- Prices are paged by their condition record number (`ConditionRecord`) and their change time.
+  This assumes one validity per condition record, as SAP keeps them for selling prices; a
+  condition record with several validities that fall across a page boundary could have one of
+  them read late or, in a full list, missed.
+- One condition type per connection; set a second connection for another.
+- Plants, storage locations and valuation are not read (R13.19).
+- Products are read as one slice; splitting them by a hash of their number waits for #164.
+- SAP pushes no deletes: a full comparison on a schedule finds what SAP no longer holds.
+- The iFlow is checked by its tests here and imported once into a CPI sandbox; this package does
+  not ship the iFlow's deployment.
+
+SAP, SAP S/4HANA and SAP Integration Suite are trademarks or registered trademarks of SAP SE in
+Germany and other countries. Feather Connect is not affiliated with, certified or endorsed by SAP SE.

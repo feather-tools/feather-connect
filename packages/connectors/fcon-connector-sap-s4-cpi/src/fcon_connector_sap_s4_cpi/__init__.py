@@ -11,16 +11,15 @@ connection checks the iFlow's version and allow-list, then each API's metadata (
 on the connector kit: never on the server, the command line, another connector or a flow (R13.16).
 """
 
-from datetime import timedelta
-
 from fcon_connector_sap_s4_cpi.checks import check_side
+from fcon_connector_sap_s4_cpi.paging import CHANGE_TIME, OVERLAP
 from fcon_connector_sap_s4_cpi.prices import PriceSource
 from fcon_connector_sap_s4_cpi.products import ProductSource
 from fcon_connector_sap_s4_cpi.settings import SapS4CpiSettings
 from fcon_sdk.change_detection import Cursor
 from fcon_sdk.kit import Capabilities, ConnectorPackage, OAuth2, Stream
 
-CHANGED = Cursor("LastChangeDateTime", timedelta(minutes=10))  # SAP's change time, read again over ten minutes
+CHANGED = Cursor(CHANGE_TIME, OVERLAP)  # SAP's change time, read again over ten minutes
 
 package = ConnectorPackage(
     name="fcon-connector-sap-s4-cpi",
