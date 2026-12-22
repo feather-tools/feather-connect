@@ -8,7 +8,8 @@ openspec/changes/erp-simulator, design decisions 3, 5, 7 and 8, and
 
 Routes, under /api/systems/erp-1 (the kit's control API, simulator/README.md):
 `GET` (its whole state: `serves.products`, `serves.prices`, entries in the kit's form, decimals as
-"349.00", dates as "2026-01-01"), `PUT mode`, `POST automatic/rounds`, `PUT scenarios/<scenario>`, `POST entries/products`,
+"349.00", dates as "2026-01-01"), `PUT mode`, `POST automatic/rounds`, `PUT scenarios/<scenario>`, `POST entries/products` and
+`DELETE entries/products/<product>`,
 `PUT entries/prices/<condition record>`, `GET events` (`{"events": [{"at", "event", "key",
 "answer"}]}`, newest first) and `GET calls` (each call with `"headers": {"X-Fcon-Source": ...}`).
 The whole state also holds the sales orders and material documents posted (`serves.sales-orders`,
@@ -147,6 +148,11 @@ class ErpControlApi:
         """Adds the product `number` ("FG#100") described as `name`, with the starting set's other fields."""
         self._send("POST", ENTRIES_PATH % PRODUCTS, {PRODUCT: number, DESCRIPTION: name, **NEW_PRODUCT})
 
+    def delete_every_product(self):
+        """Deletes every product ERP 1 holds (their prices stay)."""
+        for product in self.state()["serves"][PRODUCTS]:
+            self._send("DELETE", ENTRIES_PATH % PRODUCTS + "/" + quote(product[PRODUCT], safe=""))
+
     def change_price(self, record, amount):
         """Changes the price `record` to `amount` ("359.00")."""
         self._send("PUT", PRICE_PATH % quote(record, safe=""), {AMOUNT: amount})
@@ -164,6 +170,14 @@ class ErpControlApi:
         self.noted_prices = {price[RECORD] for price in self.prices()}
         self._send("PUT", MODE_PATH, {"mode": "manual", "adds": adds, "changes": 0, "deletes": 0})
         self._send("POST", ROUNDS_PATH, {"rounds": rounds})
+
+    def make_round(self, adds, changes, deletes):
+        """Notes the prices held, then makes one round of automatic changes now, adding
+        `adds`, changing `changes` and deleting `deletes` entries of each kind.
+        """
+        self.noted_prices = {price[RECORD] for price in self.prices()}
+        self._send("PUT", MODE_PATH, {"mode": "manual", "adds": adds, "changes": changes, "deletes": deletes})
+        self._send("POST", ROUNDS_PATH, {"rounds": 1})
 
     # -- what it shows ------------------------------------------------------------
 

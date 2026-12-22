@@ -166,6 +166,12 @@ def step_test_has_added_product(context, product, name):
     context.erp_api.add_product(product, name)
 
 
+@given("a test has deleted every product of ERP 1")
+def step_test_has_deleted_every_product(context):
+    _start(context)
+    context.erp_api.delete_every_product()
+
+
 @when("a test changes the {name}'s price from {old:Amount} to {new:Amount} rupees")
 def step_test_changes_price(context, name, old, new):
     record = context.erp_api.price_record_of(context.erp_api.product_named(name), old)
@@ -187,6 +193,14 @@ def step_test_has_switched_on(context, scenario):
 def step_test_makes_rounds(context, rounds, adds):
     context.erp_rounds_from = _today_utc()
     context.erp_api.make_rounds_adding(rounds, adds)
+
+
+@when(
+    "a test makes a round of automatic changes that adds {adds:d} entry of each kind, changes {changes:d} "
+    "and deletes {deletes:d} of each kind"
+)
+def step_test_makes_round(context, adds, changes, deletes):
+    context.erp_api.make_round(adds, changes, deletes)
 
 
 # -- a program, signing in and reading ------------------------------------------------
@@ -352,6 +366,22 @@ def step_new_prices_start_within(context, count, days):
         earliest,
         latest,
         outside,
+    )
+
+
+@then("a program reading the prices gets {fewer:d} prices fewer than before, none of them new")
+def step_fewer_prices_none_new(context, fewer):
+    answer = _program_signed_in(context).read_prices()
+    assert answer.status == OK, "the prices could not be read: %r" % answer
+    records = [price.get(RECORD) for price in answer.results()]
+    before = context.erp_api.noted_prices
+    new = [record for record in records if record not in before]
+    assert not new, "expected no new price, the program got %r among %r" % (new, records)
+    assert len(records) == len(before) - fewer, "expected %d prices (%d before), the program got %d: %r" % (
+        len(before) - fewer,
+        len(before),
+        len(records),
+        records,
     )
 
 
