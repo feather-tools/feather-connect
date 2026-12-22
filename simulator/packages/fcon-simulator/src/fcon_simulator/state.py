@@ -576,7 +576,8 @@ class SystemState:
 
         Every write made inside, the state's own included, is in the file whole or not at all; it
         may be nested. A plug-in's step of several changes (a document and its items) holds it,
-        with the lock, so a simulator that stops half way leaves none of it in the file.
+        with the lock, so a simulator that stops half way leaves none of it in the file. Only the
+        file is undone, never what is held in memory, so a step makes every check before it enters.
         """
         return nullcontext() if self.store is None else self.store.changes()
 

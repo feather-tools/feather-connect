@@ -238,7 +238,8 @@ A simulated system's module writes:
    the state holds its lock, and a step of several reads and changes may hold `state.lock` too.
    A step of several changes that must be kept whole (a document and its items) also holds
    `state.changes()`: one transaction of the state file, so a simulator that stops half way keeps
-   none of it.
+   none of it. It undoes only the file, never what the state holds in memory, so make every check
+   (a material that exists, room for the items) before entering it.
 4. **Its own failure scenarios** (optional): `Scenario(name, label, answer)`. With an `answer`, every
    call is answered with it while the scenario is on; without one, its routes ask
    `state.hits(name)` and act (a stale ETag on a conditional write, say).
