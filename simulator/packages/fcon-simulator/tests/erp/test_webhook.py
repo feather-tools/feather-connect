@@ -134,7 +134,19 @@ def test_a_push_past_the_waiting_limit_is_an_event_not_sent(pushing: SystemState
     assert pushing.events()[0].answer == "not sent: too many waiting"
 
 
-@pytest.mark.parametrize("address", ["file:///etc/passwd", "ftp://hub.example/x", "http://", "hub.example/webhooks"])
+@pytest.mark.parametrize(
+    "address",
+    [
+        "file:///etc/passwd",
+        "ftp://hub.example/x",
+        "http://",
+        "hub.example/webhooks",
+        "http://hub:invalid/events",
+        "http://hub:70000/events",
+        "http://[hub/events",
+    ],
+    ids=["file", "ftp", "no-host", "no-scheme", "port-not-a-number", "port-out-of-range", "unclosed-bracket"],
+)
 def test_an_address_that_is_not_http_or_https_refuses_the_start(address: str):
     with pytest.raises(SettingsError) as refused:
         erp_system({SETTING: address})
