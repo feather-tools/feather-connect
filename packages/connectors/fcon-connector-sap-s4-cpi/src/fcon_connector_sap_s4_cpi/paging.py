@@ -1,0 +1,99 @@
+"""Key paging: how a stream reads what changed, and lists everything, page by page, never by `$skip` (design 3).
+
+A page is one query of `TOP` rows (SAP's next pages followed). A read by change time asks the
+rows changed at or after its start, ordered by change time and key; after a full page whose last
+row changed at `t` with key `k`, it reads the rest of `t` (`eq t and <key> gt 'k'`) until a page
+is not full, then what changed after `t`, so rows sharing one change time never loop. A list asks
+every row by key, then after the last key read. Each query starts with the stream's own clauses.
+`blocks` makes a source's blocks of the pages: each at its last row's change time, the last one
+`last=True`, one even for an empty read.
+"""
+
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import cast
+
+from fcon_connector_sap_s4_cpi.odata import ODataClient, Row
+from fcon_connector_sap_s4_cpi.values import literal, time_literal, time_of
+from fcon_sdk.changes import Block, Record
+from fcon_sdk.values import Position
+
+TOP = 200  # rows a page asks for
+CHANGE_TIME = "LastChangeDateTime"  # SAP's change time, which each stream is read by
+OVERLAP = timedelta(minutes=10)  # each read by change time starts this long before the last one stopped
+
+
+@dataclass(frozen=True)
+class EntitySet:
+    """What a stream reads: the entity set's path, its key field, what it expands, its own `$filter` clauses."""
+
+    path: str
+    key_field: str
+    expand: str = ""
+    filters: tuple[str, ...] = ()
+
+    def query(self, clauses: tuple[str, ...], order: str) -> dict[str, str]:
+        """The query options of one page: `TOP` rows, the stream's clauses and `clauses`, ordered by `order`."""
+        query = {"$top": str(TOP), "$orderby": order}
+        if wanted := " and ".join((*self.filters, *clauses)):
+            query["$filter"] = wanted
+        if self.expand:
+            query["$expand"] = self.expand
+        return query
+
+
+def changed_since(client: ODataClient, entity_set: EntitySet, pos: Position) -> Iterator[list[Row]]:
+    """The non-empty pages of rows changed since `pos` (an ISO time, None for every row) less `OVERLAP`."""
+    order = f"{CHANGE_TIME},{entity_set.key_field}"
+    since = None if pos is None else datetime.fromisoformat(cast(str, pos)) - OVERLAP
+    clauses = () if since is None else (f"{CHANGE_TIME} ge {time_literal(since)}",)
+    while True:
+        page = client.rows(entity_set.path, entity_set.query(clauses, order))
+        if page:
+            yield page
+        if len(page) < TOP:
+            return
+        at = time_literal(time_of(page[-1][CHANGE_TIME], CHANGE_TIME))
+        while len(page) == TOP:  # the rest of the last row's change time, by key
+            after = f"{entity_set.key_field} gt {literal(str(page[-1][entity_set.key_field]))}"
+            page = client.rows(entity_set.path, entity_set.query((f"{CHANGE_TIME} eq {at}", after), order))
+            if page:
+                yield page
+        clauses = (f"{CHANGE_TIME} gt {at}",)
+
+
+def by_key(client: ODataClient, entity_set: EntitySet) -> Iterator[list[Row]]:
+    """The non-empty pages of every row, by key."""
+    clauses: tuple[str, ...] = ()
+    while True:
+        page = client.rows(entity_set.path, entity_set.query(clauses, entity_set.key_field))
+        if page:
+            yield page
+        if len(page) < TOP:
+            return
+        clauses = (f"{entity_set.key_field} gt {literal(str(page[-1][entity_set.key_field]))}",)
+
+
+def blocks(
+    pages: Iterator[list[Row]], record: Callable[[Row], Record], pos: Position, *, positioned: bool
+) -> Iterator[Block]:
+    """A block of records per page, the last `last=True`; one last block at `pos` for no page.
+
+    A `positioned` block is at its last row's change time, an ISO time; any other at none.
+    """
+    held: list[Row] | None = None
+    for page in pages:
+        if held is not None:
+            yield _block(held, record, positioned=positioned, last=False)
+        held = page
+    if held is None:
+        yield Block([], pos, last=True)
+    else:
+        yield _block(held, record, positioned=positioned, last=True)
+
+
+def _block(page: list[Row], record: Callable[[Row], Record], *, positioned: bool, last: bool) -> Block:
+    """The page's records as a block, at its last row's change time when `positioned`."""
+    at = time_of(page[-1][CHANGE_TIME], CHANGE_TIME).isoformat() if positioned else None
+    return Block([record(row) for row in page], at, last=last)
