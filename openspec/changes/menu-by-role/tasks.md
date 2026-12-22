@@ -17,6 +17,6 @@ Skipped: `acceptance-tests/` already exists.
 - [x] 3.1 `docs/requirements.md` § 7: R10.2 names #114 (convention 18)
 - [x] 3.2 Run the full suite: every scenario passes, zero pending/undefined steps, HTML report generated
 - [x] 3.3 The end-of-change checks are clean (`outside-in-tdd` § Reconcile, Python column): ruff, pyright strict, 100% inner coverage, vulture, deptry per package
-- [ ] 3.4 `openspec validate menu-by-role --type change` passes (without `--strict`, whose scenario check cannot read fenced Gherkin)
+- [x] 3.4 `openspec validate menu-by-role --type change` passes (without `--strict`, whose scenario check cannot read fenced Gherkin)
 - [ ] 3.5 The independent verifier checks issue #114's checklist against the real UI at 1280 px, with keyboard use and the accessibility check (the UI route)
 - [ ] 3.6 Review videos recorded and watched by the owner; specs synced and the change archived as the branch's last commit
