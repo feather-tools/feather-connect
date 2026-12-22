@@ -10,7 +10,6 @@ do it for real.
 
 import io
 import os
-import resource
 import secrets
 import subprocess
 import sys
@@ -249,6 +248,8 @@ def test_a_host_locks_itself_down_with_its_limits_before_its_package_is_on_its_p
 
 @pytest.mark.skipif(sys.platform == "win32", reason="limits are POSIX's")
 def test_a_load_check_sets_its_limits_before_it_imports_the_package(tmp_path: Path) -> None:
+    import resource  # POSIX only: at the top it stops the tests' collection on Windows
+
     seen = tmp_path / "seen.txt"
     module = f"orders_{secrets.token_hex(3)}"
     (tmp_path / "site" / module).mkdir(parents=True)
