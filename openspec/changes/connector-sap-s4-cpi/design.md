@@ -81,8 +81,8 @@ paging).
 
 ### 3b. Prices are found changed by SAP's day count, on the condition record (review round 1)
 
-SAP's validity entity has no change time, and the pricing API's condition record offers its
-changes through the virtual filter `NumberOfDaysSinceLastChange` (0 for today, -1 for a record
+SAP's validity entity has no change time. The condition record shows one (`LastChangeDateTime`,
+which may be null), but SAP's documentation points to another way to ask what changed: the virtual filter `NumberOfDaysSinceLastChange` (0 for today, -1 for a record
 never changed since it was created) and its `CreationDate`. So the stream "prices" reads
 `A_SlsPrcgConditionRecord` with `$expand=to_SlsPrcgCndnRecdValidity`, one price per validity:
 a read from a position asks, in two queries, `ConditionType eq '<type>' and
