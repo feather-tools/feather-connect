@@ -271,6 +271,18 @@ def test_a_rename_from_another_package_is_refused():
     )
 
 
+def test_two_items_renamed_from_one_name_are_refused():
+    """Both would continue one entry: the install would fail to record the second, and stay installing."""
+    data = shop(
+        datasets=[
+            {"name": "shop-flows.sales", "renamed_from": "shop-flows.orders"},
+            {"name": "shop-flows.sales-orders", "renamed_from": "shop-flows.orders"},
+        ]
+    )
+
+    assert refusal(data).what == "shop-flows.sales and shop-flows.sales-orders are both renamed from shop-flows.orders"
+
+
 def test_a_rename_whose_old_name_is_still_declared_is_refused():
     data = shop(
         datasets=[

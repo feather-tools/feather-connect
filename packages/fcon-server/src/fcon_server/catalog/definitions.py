@@ -243,7 +243,7 @@ def _connector_packages(top: JsonObject) -> tuple[JsonObject, ...]:
 
 
 def _check_names(definitions: list[Definition]) -> None:
-    """Refuses a name declared twice, and a rename whose old name this version still declares."""
+    """Refuses a name declared twice, a rename whose old name this version still declares, and two renamed from one name."""
     declared: set[str] = set()
     for each in definitions:
         if each.name in declared:
@@ -256,6 +256,16 @@ def _check_names(definitions: list[Definition]) -> None:
             raise NotDefinitionsError(
                 f"{each.name} is renamed from {each.renamed_from}, which this version still declares",
                 "Declare the old name no more, or leave out renamed_from.",
+            )
+    continuing: dict[str, str] = {}  # an old name, and the first item renamed from it
+    for each in definitions:
+        if each.renamed_from is None:
+            continue
+        first = continuing.setdefault(each.renamed_from, each.name)
+        if first != each.name:
+            raise NotDefinitionsError(
+                f"{first} and {each.name} are both renamed from {each.renamed_from}",
+                "Give renamed_from to the one item that continues the old name.",
             )
 
 
