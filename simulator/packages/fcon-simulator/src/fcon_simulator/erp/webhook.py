@@ -58,9 +58,12 @@ def hub_address(environ: Mapping[str, str]) -> str | None:
 
 
 def _is_usable(address: str) -> bool:
-    """Whether `address` is an http or https address urllib can send to: a host, a port from 1 to 65535
-    if it names one, no user name or password (urllib would read them as the host) and no space or
-    control character (http.client would refuse it only at the first push)."""
+    """Whether `address` is an http or https address urllib can send to.
+
+    That is: a host, a port from 1 to 65535 if it names one, no user name or password (urllib would
+    read them as the host) and no space or control character (http.client would refuse it only at
+    the first push).
+    """
     try:
         parts = urlsplit(address)
         port = parts.port  # read here, since urlsplit reads it only when asked: not a number, or above 65535, raises
@@ -102,7 +105,7 @@ def post_json(url: str, body: bytes, headers: Mapping[str, str]) -> str:
             return _status(refused.code)
     except OSError as error:  # the hub not reached or not answering: the reason, which holds no path or query
         return f"failed: {error}"
-    except (ValueError, http.client.InvalidURL):  # their text quotes the address
+    except ValueError, http.client.InvalidURL:  # their text quotes the address
         return CANNOT_USE_ADDRESS
     except http.client.HTTPException:  # an answer that is not HTTP; recorded, so it never reaches the log
         return UNREADABLE_ANSWER

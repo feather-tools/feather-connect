@@ -172,8 +172,7 @@ def test_an_address_that_is_not_a_usable_http_or_https_address_refuses_the_start
         erp_system({SETTING: address})
 
     assert refused.value.text() == (
-        f"{REFUSAL}\n"
-        "  Set it to the hub's webhook address, such as http://127.0.0.1:8080/webhooks/erp-1, or unset it."
+        f"{REFUSAL}\n  Set it to the hub's webhook address, such as http://127.0.0.1:8080/webhooks/erp-1, or unset it."
     )
 
 
