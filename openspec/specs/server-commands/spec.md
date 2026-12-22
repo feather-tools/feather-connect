@@ -230,3 +230,14 @@ And an administrator has made the token "ops" for the operator "lee", who is not
 When the user approves the hold on version 1 with that token, saying "checked the totals"
 Then the command fails, saying deciding holds needs the right to decide holds
 ```
+
+### Requirement: A token that may only publish
+The system SHALL let an administrator make, for a user who may publish, a token that may publish package versions and do nothing else, so a CI secret that leaks can't change what runs or read any data.
+
+#### Scenario: A publishing token is refused everything else
+
+```gherkin
+Given an administrator has made the publishing token "ci-publish" for the user "build-bot" on "staging"
+When the user asks for the latest runs of "staging" with that token
+Then the command fails, saying the token may only publish
+```
