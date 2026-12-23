@@ -125,7 +125,7 @@ Then the tills have no items of store 12
 ```
 
 ### Requirement: A rule holds the changes it matches
-The system SHALL hold each change that matches a rule of its route, with the rule and the values that matched, and send the others.
+The system SHALL hold each change that matches a rule of its route, with the rule and the values that matched, and send the others. A rule that compares a value lets go a record that is new at the destination and a change that doesn't send that value; it holds a change of a record the destination has when its value there can't be known.
 
 #### Scenario: A price that doubles waits and a small change goes
 
@@ -157,14 +157,15 @@ Examples:
   | any update                 | item 1001 of store 12 changes to 101.00         | 1001 | it "would be updated"                    |
 ```
 
-#### Scenario: A price with nothing to compare it with waits
+#### Scenario: A new item has no earlier price, so it goes
 
 ```gherkin
 Given a dataset of prices, split by store, delivered to the route "tills"
 And the tills hold 200 items of store 12, item 1001 among them at 100.00
 And the route "tills" holds a price that moves more than 30%
 When item 1300 is added to store 12 at 45.00 and the prices are delivered
-Then item 1300 waits for approval on "tills", because its "price has no earlier value to compare with"
+Then the tills have item 1300 at 45.00
+And nothing waits for approval on "tills"
 ```
 
 ### Requirement: A rule says how much waits
