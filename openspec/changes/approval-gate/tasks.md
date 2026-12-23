@@ -22,8 +22,8 @@
 
 - [x] 3.1 The migration (adds only): `kept_change_block`; the rule, group, change id and kept place of a waiting record; a delivery's verdict and its counts by rule; the content `kept`
 - [x] 3.2 `fcon_sdk.core.gate`: the rule grammar, what each rule matches, the mass-delete limits, what is stricter; no database, no clock
-- [ ] 3.3 The flow library: `Route(approval=…)`, `@route.needs_approval`, their lines in the catalog; `fcon check` refuses a rule on a field that isn't a number
-- [ ] 3.4 The settings: the mode, the limits and the `approval-rule.<name>` settings; old values still taken; a required rule only stricter; a changed policy has waiting and failed deliveries judged again, none moved to held at once
+- [x] 3.3 The flow library: `Route(approval=…)`, `@route.needs_approval`, their lines in the catalog; `fcon check` refuses a rule on a field that isn't a number
+- [x] 3.4 The settings: the mode, the limits and the `approval-rule.<name>` settings; old values still taken; a required rule only stricter; a changed policy has waiting and failed deliveries judged again, none moved to held at once
 - [ ] 3.5 The host: the `shape` frame, unmasked, with each piece's absent fields; the `deliver` frame with ready pieces; the `current` frame; all checked as untrusted; the deletes of a destination that skips them dropped (#146)
 - [ ] 3.6 `Destination.current`, its test kit check, and the Postgres connector's; the last value sent, read from the ledger
 - [ ] 3.7 The deliver task: the full pass and its kept verdict, judging a block, holds committed before the write, a resumed attempt, a crash between the two; a whole delivery moved from applying to held, and its attempt and task ended; a hold made before this version kept and held once more; no catch-up for a held attempt; the listing's reason
