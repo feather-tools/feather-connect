@@ -95,6 +95,10 @@ builds the product's wheels from this repository and serves them as a flat packa
 `127.0.0.1`; the template's `pyproject.toml` names that index for the product's packages only
 (`explicit`, so no other index can serve a package of that name); `fcon build --bundle` puts the
 connector packages, and every other library, into the package file, so the server needs no index.
+Tried on 23-Dec-2026: `uv lock` resolves them from a folder of wheels served on 127.0.0.1, and the
+exported lock gives each its http address, which `--bundle` downloads. The copy's dev group holds
+the test kit only, not `fcon-cli`: uv applies an index source to direct dependencies only, so
+`fcon-cli`'s own `fcon-server` would not resolve, and `fcon test` runs with `fcon`'s Python anyway.
 
 Rejected: publishing the product's packages to PyPI now (a release decision of the owner's, with
 names to claim and a release process; this change should not wait for it); path sources (above);
