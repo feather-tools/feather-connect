@@ -27,6 +27,7 @@ from server_kit import Ledger, an_order
 
 from fcon_sdk.changes import Change
 from fcon_sdk.core.keys import change_id
+from fcon_server.delivery import set_aside
 from fcon_server.delivery.gate import REJECTED_BEFORE
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store
@@ -140,3 +141,14 @@ def test_the_set_aside_row_of_a_record_sent_again_is_replaced_once_it_waits_behi
     deliver_all(orders, shop)
 
     assert (len(waiting(orders)), set_aside_rows(orders)) == (2, [("refused", "replaced")])
+
+
+def test_a_record_sent_again_is_left_retrying_while_only_another_of_its_delivery_waits(route: NewRoute):
+    shop, prices_out = Shop(refuses={"1001"}), route({"approval": "never"})
+    deliver(prices_out, shop, an_order(1001))
+    resend_all(prices_out)
+    resent = prices_out.deliveries()[-1]
+
+    prices_out.run(lambda tx: set_aside.replace_retried(tx, resent, {"1002"}))
+
+    assert set_aside_rows(prices_out) == [("refused", "retrying")]

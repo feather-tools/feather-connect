@@ -57,3 +57,12 @@ def test_the_later_versions_of_a_slice_are_behind_its_whole_delivery_that_waits(
     orders.seal(an_order(1001, day="2026-10-19"))
 
     assert shown(orders) == (3, {"1001": 2, "1002": 0})
+
+
+def test_only_a_later_versions_own_changes_are_behind_each_record_once(route: NewRoute):
+    shop, orders = Shop(), route({"approval": "every-delivery"})
+    deliver(orders, shop, *prices(o1001="2.00", o1002="2.00"))
+    twice = [*prices(o1001="3.00", o1002="2.00"), *prices(o1001="4.00")]  # 1002 is as it was
+    orders.seal(*twice, block_size=1)
+
+    assert shown(orders) == (1, {"1001": 1, "1002": 0})

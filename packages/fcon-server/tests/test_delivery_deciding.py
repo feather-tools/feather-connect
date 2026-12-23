@@ -8,6 +8,7 @@ import threading
 from dataclasses import dataclass, replace
 from uuid import UUID
 
+import psycopg
 import pytest
 from gate_kit import (
     DAY,
@@ -20,6 +21,7 @@ from gate_kit import (
     deliver,
     deliver_all,
     judged,
+    kept_changes,
     new_route,
     prices,
     reject,
@@ -320,3 +322,18 @@ def test_a_whole_delivery_that_deletes_needs_a_reason(route: NewRoute):
 
     with pytest.raises(DecisionNeedsReasonError, match="needs a reason"):
         decide(orders, hold_id, reason=None)
+
+
+def test_a_whole_delivery_that_may_delete_unseen_needs_a_reason(route: NewRoute, database_url: str):
+    shop, orders = Shop(), route(OVER_TWO, write_mode="replace_slice")
+    first = deliver(orders, shop, an_order(1001), an_order(1002))
+    with psycopg.connect(database_url) as connection:  # so what the slice has is not known
+        connection.execute("DELETE FROM fcon.delivery_answer WHERE delivery_id = %s", [first])
+    deliver(orders, shop, an_order(1001, amount="12.00"), slices=DAY)
+    [hold_id] = waiting_holds(orders)
+    assert [change.op for change in kept_changes(orders)] == ["upsert"]
+
+    with pytest.raises(DecisionNeedsReasonError, match="needs a reason"):
+        decide(orders, hold_id, reason=None)
+
+    assert decide(orders, hold_id, reason="counted at the shop").state == "approved"

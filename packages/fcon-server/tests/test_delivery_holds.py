@@ -527,12 +527,24 @@ def test_the_stale_overwrite_guard_applies_to_a_replay(warehouse: Ledger):
     assert warehouse.run(lambda tx: sending.is_guarded(tx, warehouse.read(replay))) is True
 
 
-def test_a_hold_of_no_delivery_is_closed_by_its_decision_alone(warehouse: Ledger):
-    def shape_change(tx: Transaction) -> UUID:
-        values = {"kind": "shape_change", "dataset_id": warehouse.dataset_id, "state": "waiting"}
-        return UUID(str(tx.insert(HOLD, values)["id"]))
+def shape_change_held(route: Ledger) -> UUID:
+    """A hold of the dataset's change of shape, which names no route and no delivery."""
+    values = {"kind": "shape_change", "dataset_id": route.dataset_id, "state": "waiting"}
+    return UUID(str(route.run(lambda tx: tx.insert(HOLD, values))["id"]))
 
-    hold_id = warehouse.run(shape_change)
+
+def test_a_hold_of_no_route_is_listed_and_waits_too_long_after_a_day(warehouse: Ledger):
+    hold_id = shape_change_held(warehouse)
+    before = waiting_too_long(warehouse)
+    older = """UPDATE fcon.hold SET created_at = created_at - interval '25 hours'
+        WHERE tenant_id = %(tenant_id)s AND id = %(id)s"""
+    warehouse.run(lambda tx: tx.execute(older, {"id": hold_id}))
+
+    assert (before, waiting_too_long(warehouse)) == (False, True)
+
+
+def test_a_hold_of_no_delivery_is_closed_by_its_decision_alone(warehouse: Ledger):
+    hold_id = shape_change_held(warehouse)
 
     assert deciding.decide(warehouse.store, approver(warehouse), hold_id, approve=True, reason="fine") == Decided(
         hold_id, "approved", None
