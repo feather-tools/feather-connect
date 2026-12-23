@@ -259,6 +259,57 @@ fcon registry limits [--file-mb 500] [--quota-gb 10] [--publishes-per-hour 20]
   all after. A file's size is in MB and the quota in GB (decimal), each a whole number from 1 to
   1,000,000. The defaults: 500 MB a file, 10 GB in all, 20 publishes an hour per token or user.
 
+## Holds: what waits for approval
+
+A route's approval gate sends normal changes at once and keeps unusual ones waiting for a person
+(issue #171). A hold is what waits: some records of a delivery, a group of them, or a whole
+delivery. Deciding needs the approver right on the user and on the token.
+
+```
+fcon holds --env <name>                                        the holds, waiting ones first
+fcon holds show <hold> --env <name> [--from <place>]           a page of what the hold would change
+fcon holds approve <hold> --env <name> [--rule <name>] [--key <key>]... [--as-shown <row version>] [--reason <text>]
+fcon holds reject <hold> --env <name> [--rule <name>] [--key <key>]... [--as-shown <row version>] --reason <text>
+```
+
+- `show` lists each waiting change: its key, the change, what the destination has now (`THERE NOW`)
+  and how that is known (`current_is`: `read` from the destination, `last sent` by this route, or
+  `not known`), what would be sent (`WOULD BE`), how many later changes wait behind it, the rule
+  that holds it and why. A token or user without the personal-data right sees keys and rules only:
+  no values, and `why` is the rule's own text, such as `price moves over 30%`.
+- `show` gives 200 changes a page. A longer hold ends with the command for its next page,
+  `--from <place>`; with `--json`, the place is `hold.next`, null on the last page.
+- `show` ends with the commands that decide the hold as it was shown: `--as-shown <row version>`.
+  With it, a hold that changed since (a change joined it while its delivery was still judged) is
+  refused as changed, and nothing is decided. Without it, what waits now is decided.
+- `--rule` decides only what that rule holds, and `--key`, given once or more, only those records.
+  Without either, all of the hold. A hold of a whole delivery is decided whole.
+- A reason is needed to reject, to approve a delete or anything the mass-delete guard held (a
+  slice's replacement included), and for every decision in a protected environment.
+- An approval sends what was shown, as it was kept, not the source's newer value. Just before the
+  write the destination is read again, where it can be: a value changed since waits again, with
+  the new value and the reason "changed at the destination since it was approved"; one already as
+  it would be is recorded as already current and not sent. A rejected record is set aside; sent
+  again, it waits again.
+
+The route's settings decide what waits (`fcon settings set <route> <setting> <value>`):
+
+| Setting | Values | Default |
+|---|---|---|
+| `approval` | `exceptions` (what a rule or the mass-delete guard matches), `every-record`, `every-delivery`, `by-group`, `never`, `watch` (count matches, hold nothing) | `exceptions` |
+| `approval-group` | `slice`, or a field's name | `slice` |
+| `mass-delete-number`, `mass-delete-share` | a count, a share such as `10%`, or `none` | 100, 10% |
+| `mass-delete-when` | `either` limit, or `both` | `either` |
+| `mass-delete-least` | fewer deletes than this never count | 10 |
+| `approval-rule.<name>` | one rule: `price moves over 30%`, `price moves over 5.00`, `price below 1.00`, `price above 9999`, `unit changes`, `any new`, `any update`, `any delete`, `flow code` (the flow's own precondition), or `off`; each may end `, hold group` or `, hold delivery` | none |
+| `hold-alert-after` | how long a hold waits before it is marked waiting too long | `1d` |
+
+**A route with no approval setting now holds a mass delete**: the default `exceptions` mode
+has the mass-delete guard. Set `approval` to `never` to send everything, as before. A rule or a
+limit the flow requires can only be made stricter, never looser, and the stricter of the flow's
+and the operator's applies. A route that replaces whole slices waits whole whatever matches:
+leaving a held record out of a slice's replacement would delete it at the destination.
+
 ## A protected environment
 
 A server started with `FCON_PROTECTED=on` needs a reason for every change made through the API:

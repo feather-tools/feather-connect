@@ -652,8 +652,24 @@ Around the ledger:
   a later change updates that record there. An operator can correct one.
 - **Set-aside records**: a record the destination refused is set aside while the rest go on, to
   be sent again or dismissed; a newer version of the key replaces it.
-- **Holds**: a route with approval holds a delivery, or one record, until a person with the
-  approver right (on the user and on the token) approves or rejects it (`fcon holds`).
+- **The approval gate** (issue #171, ADR 0049): a judged block crosses to the package host twice.
+  A `shape` frame has the route's transforms run, writing nothing, and gives the pieces that would
+  be written and what the flow's own precondition said of each; where a rule compares, a `current`
+  frame asks the destination what it has (`Destination.current`), else the route's last sent value
+  is read from the answers. The worker judges the pieces (`fcon_sdk.core.gate_judging`, so package
+  code can't skip an operator's limit), commits what waits, then sends the rest in a `deliver`
+  frame marked `ready`. What needs the whole delivery (a mass delete, a rule that holds its group
+  or the delivery, a route that replaces slices) is shaped once in full before the first write,
+  and its verdict kept with a fingerprint of the policy. A delivery that can't trip the gate keeps
+  one frame a block.
+- **Holds**: what waits is a hold, of records, of a group, or of a whole delivery, until a person
+  with the approver right (on the user and on the token) approves or rejects it, whole or in part
+  (`fcon holds`). Each waiting change is kept as it would be sent, with what the destination had,
+  in zstd Parquet blocks (`kept_change_block`, written in bulk and never audited, ADR 0049); an
+  approval sends that copy, in the original order, after reading the destination once more: a
+  value changed there since waits again. Later changes of a waiting record or group wait behind
+  it (`waiting_record`, `earlier`), and a delivery waiting whole holds back its slice's later ones.
+  The in-memory engine and `fcon data deliver` apply the same gate.
 - **Parent before child**: a route that names a parent route keeps a child record waiting until
   its parent's key has reached the destination, then releases it in a `released` delivery; after
   the route's `parent-wait-limit` it is set aside.

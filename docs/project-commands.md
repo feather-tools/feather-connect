@@ -34,6 +34,35 @@ there, a value for a setting that is a `Secret`, and an address with a password.
 secret's value comes from the environment variable `FCON_SECRET_<NAME>` (the name upper-cased,
 `-` as `_`), else from `fcon.local.toml`'s `[secrets]`.
 
+## Approval in a flow
+
+A route says what waits for a person (issue #171; the operator's side is in
+`docs/server-commands.md` § Holds):
+
+```python
+from fcon_sdk import Approval, MassDelete, Rule
+
+prices = Route(Tills(), approval=Approval(
+    rules={"price-moves": "price moves over 30%", "no-free-items": Rule("price below 1.00", required=True)},
+    mass_delete=MassDelete(number=50, required=True),
+))
+
+@prices.needs_approval(hold="delivery")
+def clearance_items(change):
+    return change.record is not None and change.record.get("clearance") is True
+```
+
+Each becomes a route setting an operator can change; one marked `required` can only be made
+stricter. `fcon check` refuses a rule about a number (`moves over`, `below`, `above`) on a field the
+dataset's shape says is not a number (`rule-not-on-a-number`), and a rule it can't read (`bad-rule`,
+`bad-approval-mode`, `bad-mass-delete`).
+
+`fcon run`, a flow's test and `fcon data deliver` apply the same gate: what waits is in the result's
+`holds(route)` (and `held` in the counts). A test decides it with the engine's
+`approve(flow, route, *keys)` and `reject(flow, route, *keys, reason=...)`; the next run sends what
+was approved, as it was shown. In a test an approval needs no reason, and the deletes the dataset's
+`delete_cap` stopped can't be approved, as that limit is not the route's.
+
 ## Exit codes
 
 | Code | Meaning |
