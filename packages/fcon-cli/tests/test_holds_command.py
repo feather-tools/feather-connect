@@ -160,6 +160,102 @@ def test_an_approver_decides_part_of_a_hold(
     assert f"the hold {hold['id']} is approved." in the_last
 
 
+# As it was shown.
+
+
+def commands_in(shown: str) -> list[list[str]]:
+    """The commands a shown hold ends with, each as the arguments of `fcon`."""
+    ending = [line.split() for line in shown.splitlines()[-2:]]
+    assert all(words[0] == "fcon" for words in ending), shown
+    return [words[1:] for words in ending]
+
+
+@pytest.fixture
+def growing(store: Store) -> tuple[Ledger, Callable[[], None]]:
+    """A route with order 1001 waiting while its delivery is still judged, and what makes order 1002 join its hold."""
+    dataset_id, routes = a_catalog(store, DEFAULT, {"tills": {"settings": {"batch-size": "1"}}})
+    route = Ledger(store, DEFAULT, dataset_id, routes["tills"])
+    attempt = route.started(route.seal(an_order(1001), an_order(1002)))
+
+    def take_out(block: int) -> None:
+        [change] = route.run(lambda tx: sending.block_changes(tx, attempt, block)).changes
+        route.take_out(attempt, ToHold(kept_of(change, rule="low")), block=block)
+
+    take_out(0)
+    return route, lambda: take_out(1)
+
+
+@pytest.mark.usefixtures("staging")
+def test_a_shown_hold_ends_with_the_commands_that_decide_it_as_shown(
+    fcon: Fcon, orders_held: Ledger, make_token: Callable[..., str], monkeypatch: pytest.MonkeyPatch
+):
+    approver(make_token, monkeypatch)
+    hold = hold_of(fcon, orders_held)
+
+    _, as_json = fcon("holds", "show", hold["id"], "--env", "staging", "--json")
+    _, output = fcon("holds", "show", hold["id"], "--env", "staging")
+
+    as_shown = ["--env", "staging", "--as-shown", str(json.loads(as_json)["hold"]["row_version"])]
+    assert commands_in(output) == [
+        ["holds", "approve", hold["id"], *as_shown],
+        ["holds", "reject", hold["id"], *as_shown, "--reason", "<why>"],
+    ]
+
+
+@pytest.mark.usefixtures("staging")
+def test_a_hold_that_did_not_change_is_decided_by_the_command_shown(
+    fcon: Fcon, orders_held: Ledger, make_token: Callable[..., str], monkeypatch: pytest.MonkeyPatch
+):
+    approver(make_token, monkeypatch)
+    hold = hold_of(fcon, orders_held)
+    _, shown = fcon("holds", "show", hold["id"], "--env", "staging")
+
+    code, output = fcon(*commands_in(shown)[0])
+
+    assert code == 0 and f"the hold {hold['id']} is approved." in output
+
+
+@pytest.mark.usefixtures("staging")
+@pytest.mark.parametrize("decision", [0, 1], ids=["approve", "reject"])
+def test_a_hold_a_change_joined_since_it_was_shown_is_not_decided(
+    fcon: Fcon,
+    growing: tuple[Ledger, Callable[[], None]],
+    make_token: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+    decision: int,
+):
+    approver(make_token, monkeypatch)
+    route, another_joins = growing
+    hold = hold_of(fcon, route)
+    _, shown = fcon("holds", "show", hold["id"], "--env", "staging")
+    another_joins()
+
+    code, output = fcon(*commands_in(shown)[decision])
+
+    assert code != 0 and "changed-by-someone-else" in output
+    assert "it changed since it was shown" in output and f"fcon holds show {hold['id']} --env staging" in output
+    _, now = fcon("holds", "show", hold["id"], "--env", "staging", "--json")
+    waits = json.loads(now)["hold"]
+    assert (waits["state"], [each["key"] for each in waits["changes"]]) == ("waiting", ["1001", "1002"])
+
+
+@pytest.mark.usefixtures("staging")
+def test_without_the_version_shown_what_waits_now_is_decided(
+    fcon: Fcon,
+    growing: tuple[Ledger, Callable[[], None]],
+    make_token: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    approver(make_token, monkeypatch)
+    route, another_joins = growing
+    hold = hold_of(fcon, route)
+    another_joins()
+
+    code, output = fcon("holds", "approve", hold["id"], "--env", "staging")
+
+    assert code == 0 and f"the hold {hold['id']} is approved." in output
+
+
 @pytest.mark.usefixtures("staging")
 def test_a_token_without_the_right_cannot_decide(
     fcon: Fcon, held: Ledger, make_token: Callable[..., str], monkeypatch: pytest.MonkeyPatch
@@ -219,6 +315,7 @@ def test_a_hold_shown_as_text_lists_its_changes(
 
     assert code == 0 and "1001" in output and "upsert" in output
     assert "nothing of it waits" in decided
+    assert "--as-shown" not in decided
 
 
 @pytest.mark.usefixtures("staging")
