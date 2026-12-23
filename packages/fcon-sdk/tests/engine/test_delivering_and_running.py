@@ -263,7 +263,9 @@ def test_a_transforms_delete_is_not_sent_to_a_destination_that_skips_deletes() -
     source.put(_order(1001, updated_at=2))
     flow = _flow(source, crm)
     flow.route("crm").transform(_delete_it)
-    assert engine.run(flow, sources={"orders": source}).received("crm") == []
+    result = engine.run(flow, sources={"orders": source})
+    assert result.received("crm") == []
+    assert [(each.key, each.op, each.status) for each in result.ledger("crm")] == [("1001", "delete", "skipped")]
 
 
 def test_a_routes_transform_shapes_what_that_route_takes_only() -> None:
