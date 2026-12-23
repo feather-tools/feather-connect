@@ -94,7 +94,7 @@ writes, recorded as whoever looked).
 
 ### 5. The words for a state come from the service, for the page and the command
 
-`registry.switching.state_words` gives a package's state in words, and
+`registry.state_words` gives a package's state in words, and
 `worker.listing.unhosted_words` the line for a version no worker hosts. `fcon packages`,
 `fcon workers` and the pages print them. The page cuts a failed switch's error to one line in the
 list and shows it whole on the package's page.
