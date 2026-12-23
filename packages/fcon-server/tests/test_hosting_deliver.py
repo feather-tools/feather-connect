@@ -17,6 +17,7 @@ import uuid
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import timedelta
+from decimal import Decimal
 from pathlib import Path
 from uuid import UUID
 
@@ -35,7 +36,7 @@ from fcon_server.engine.settings import default_settings
 from fcon_server.engine.tasks import NewTask, add_task
 from fcon_server.hosting import session
 from fcon_server.hosting.process import Crash, HostProcess, start_host
-from fcon_server.hosting.session import DeliverEnding, DeliverRequest, PackageLog, run_deliver
+from fcon_server.hosting.session import DeliverEnding, DeliverRequest, PackageLog, run_deliver, run_ready
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store
 
@@ -55,6 +56,10 @@ class WarehouseSettings(fc.Settings):
 class Warehouse(fc.Destination):
     repeat_safe = "update_by_key"
     settings = WarehouseSettings
+    # DELETES
+
+    def reverse(self, ctx, block):
+        return fc.Outcomes.all_applied(block)
 
     def write(self, ctx, block):
         ctx.log.info("writing with %s", ctx.settings.token.reveal())
@@ -85,10 +90,11 @@ class Package:
     folder: Path
     module: str = ""
 
-    def write(self, body: str = "", adding: str = "") -> None:
-        """The module: the warehouse with `body` in its `write`, and `adding` after its flow."""
+    def write(self, body: str = "", adding: str = "", keeps_deleted: bool = False) -> None:
+        """The module: the warehouse with `body` in its `write`, and `adding` after its flow; or one that skips deletes."""
         self.module = f"shop_flows_{uuid.uuid4().hex}"
         code = WAREHOUSE.replace("        # BODY", "\n".join(" " * 8 + line for line in body.splitlines())) + adding
+        code = code.replace("# DELETES", 'deletes = "skip"' if keeps_deleted else "")
         (self.folder / f"{self.module}.py").write_text(code, encoding="utf-8")
 
     def request(self, **changes: object) -> DeliverRequest:
@@ -141,6 +147,25 @@ class TestARealHost:
             SentPiece("1#0", "upsert", "1", {"order_id": 1}),
             SentPiece("2#0", "delete", "2", None),
         )
+
+    def test_the_deletes_a_destination_skips_come_back_named(
+        self, host: HostProcess, package: Package, claimed: ClaimedTask
+    ) -> None:
+        package.write(keeps_deleted=True)
+
+        ending = run_deliver(host, claimed, package.request(), BLOCK)
+
+        assert ([piece.change_id for piece in ending.pieces], ending.undeleted) == (["1#0"], ("2",))
+
+    def test_a_reverse_of_a_piece_sent_under_another_key_is_answered(
+        self, host: HostProcess, package: Package, claimed: ClaimedTask
+    ) -> None:
+        package.write()
+        sent = replace(BLOCK, changes=(Change("1#0", "upsert", "W-1", {"order_id": 1}, "d-1:0:1"),))
+
+        ending = run_deliver(host, claimed, package.request(reverse=True), sent)
+
+        assert (ending.outcome, ending.outcomes["1#0"].status) == ("done", "applied")
 
     def test_the_host_delivers_one_block_after_another(
         self, host: HostProcess, package: Package, claimed: ClaimedTask
@@ -216,6 +241,7 @@ BOTH = (
 
 SKIPPED_NINE = "9"  # a source key, listed as skipped, of a change the block does not have
 SKIPPED_ONE = "1"
+LOOKUP: tuple[dict[str, object], bytes] = ({"type": "lookup", "dataset": "customers", "keys": ["c1"]}, b"")
 
 
 class TestAHostThatBreaksTheRules:
@@ -253,8 +279,17 @@ class TestAHostThatBreaksTheRules:
             ((BOTH[0],), "the source key 2 was neither answered nor skipped"),
             ((*BOTH, SKIPPED_NINE), "the skipped key 9 is not one the block has"),
             ((*BOTH, SKIPPED_ONE), "the source key 1 was answered and skipped"),
+            ((BOTH[0], "2", "2"), "the source key 2 was skipped twice"),
         ],
-        ids=["unknown-key", "twice", "status", "unanswered", "skipped-unknown", "answered-and-skipped"],
+        ids=[
+            "unknown-key",
+            "twice",
+            "status",
+            "unanswered",
+            "skipped-unknown",
+            "answered-and-skipped",
+            "skipped-twice",
+        ],
     )
     def test_outcomes_that_do_not_answer_the_block_break_the_protocol(
         self, claimed: ClaimedTask, package: Package, answers: tuple[CrossingOutcome | str, ...], reason: str
@@ -266,6 +301,23 @@ class TestAHostThatBreaksTheRules:
 
         assert (ending.outcome, ending.reason) == ("lasting", f"the package host broke the protocol: {reason}")
         assert host.stopped_for == "protocol"
+
+    @pytest.mark.parametrize(
+        ("undeleted", "reason"),
+        [
+            (("2", "9"), "the skipped key 9 is not one the block has"),
+            (("1", "2"), "the source key 1 was answered and skipped"),
+        ],
+        ids=["unknown", "answered"],
+    )
+    def test_deletes_said_skipped_that_do_not_fit_the_block_break_the_protocol(
+        self, claimed: ClaimedTask, package: Package, undeleted: tuple[str, ...], reason: str
+    ) -> None:
+        host = ScriptedHost(outcomes(BOTH[0], undeleted=undeleted))
+
+        ending = run_deliver(host, claimed, package.request(), BLOCK)
+
+        assert ending.reason == f"the package host broke the protocol: {reason}"
 
     @pytest.mark.parametrize(
         ("frame", "reason"),
@@ -333,6 +385,94 @@ class TestAHostThatBreaksTheRules:
         assert run_deliver(ScriptedHost(broken=True), claimed, package.request(), BLOCK).outcome == "crashed"
 
 
+# -- pieces ready to be written (approval-gate, decision 1) --------------------------------------------
+
+READY = replace(
+    BLOCK,
+    changes=(
+        Change("1#1", "upsert", "1-B", {"price": Decimal("9.50"), "note": f"for {TOKEN}"}, "first-idem-1"),
+        Change("1#0", "upsert", "1-A", {"line": 1}, "first-idem-0"),
+    ),
+)
+WRITTEN = (CrossingOutcome("1#1", "applied", key="1-B"), CrossingOutcome("1#0", "applied", key="1-A"))
+NOT_TRANSFORMED = """
+@flow.route("warehouse").transform
+def broken(change, ctx):
+    raise TypeError("a ready piece is never transformed")
+"""
+
+
+class TestReadyPieces:
+    def test_they_are_written_as_they_are(self, host: HostProcess, package: Package, claimed: ClaimedTask) -> None:
+        seen = "[(c.change_id, c.key, c.idem_key, sorted(c.record)) for c in block.changes]"
+        package.write(f"raise fc.Fail(str({seen}))", adding=NOT_TRANSFORMED)
+
+        ending = run_ready(host, claimed, package.request(), READY)
+
+        assert ending.reason == str(
+            [("1#1", "1-B", "first-idem-1", ["note", "price"]), ("1#0", "1-A", "first-idem-0", ["line"])]
+        )
+
+    def test_their_outcomes_come_back_by_change(
+        self, host: HostProcess, package: Package, claimed: ClaimedTask
+    ) -> None:
+        package.write()
+
+        ending = run_ready(host, claimed, package.request(), READY)
+
+        assert ending.outcomes == Outcomes(
+            {"1#1": Outcome("applied", dest_id="W-1-B"), "1#0": Outcome("applied", dest_id="W-1-A")}
+        )
+
+    def test_an_emptied_slice_is_sent_as_one_empty_complete_block(
+        self, host: HostProcess, package: Package, claimed: ClaimedTask
+    ) -> None:
+        package.write("raise fc.Fail(f'{block.kind} {len(block.changes)}')")
+
+        ending = run_ready(host, claimed, package.request(), replace(BLOCK, kind="complete", changes=()))
+
+        assert ending.reason == "complete 0"
+
+    def test_the_pieces_given_back_are_those_sent_masked_whatever_the_host_says_of_them(
+        self, claimed: ClaimedTask, package: Package
+    ) -> None:
+        forged = replace(WRITTEN[1], op="delete", key="another", record={"line": 99})
+
+        ending = run_ready(ScriptedHost(outcomes(WRITTEN[0], forged)), claimed, package.request(), READY)
+
+        assert ending.pieces == (
+            SentPiece("1#1", "upsert", "1-B", {"price": "9.50", "note": "for ****"}),
+            SentPiece("1#0", "upsert", "1-A", {"line": 1}),
+        )
+
+    @pytest.mark.parametrize(
+        ("frame", "reason"),
+        [
+            (outcomes(WRITTEN[0]), "the piece 1#0 was not answered"),
+            (outcomes(*WRITTEN, CrossingOutcome("1#2", "applied", key="1")), "the piece 1#2 is not one the block has"),
+            (outcomes(*WRITTEN, WRITTEN[0]), "the piece 1#1 was answered twice"),
+            (outcomes(WRITTEN[0], replace(WRITTEN[1], status="lost")), "a piece cannot be lost"),
+            (outcomes(*WRITTEN, skipped=("1",)), "a block sent as it is has nothing to skip"),
+            (outcomes(*WRITTEN, undeleted=("1",)), "a block sent as it is has nothing to skip"),
+        ],
+        ids=["unanswered", "unknown", "twice", "status", "skipped", "undeleted"],
+    )
+    def test_an_answer_that_does_not_fit_the_pieces_breaks_the_protocol(
+        self, claimed: ClaimedTask, package: Package, frame: tuple[dict[str, object], bytes], reason: str
+    ) -> None:
+        host = ScriptedHost(frame)
+
+        ending = run_ready(host, claimed, package.request(), READY)
+
+        assert (ending.outcome, ending.reason) == ("lasting", f"the package host broke the protocol: {reason}")
+        assert host.stopped_for == "protocol"
+
+    def test_a_lookup_breaks_the_protocol(self, claimed: ClaimedTask, package: Package) -> None:
+        ending = run_ready(ScriptedHost(LOOKUP), claimed, package.request(), READY)
+
+        assert ending.reason == "the package host broke the protocol: the host sent lookup"
+
+
 def test_the_cap_on_a_packages_log_lines_counts_across_a_tasks_blocks(
     claimed: ClaimedTask, package: Package, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -361,7 +501,6 @@ def add_name(change, ctx):
     customer = ctx.lookup("customers").get("c1")
     return replace(change, record={**change.record, "customer": customer["name"]})
 """
-LOOKUP: tuple[dict[str, object], bytes] = ({"type": "lookup", "dataset": "customers", "keys": ["c1"]}, b"")
 
 
 class Customers:
