@@ -8,8 +8,8 @@
 - [x] 2.2 project-commands: the copy is the developer's own package, its check listing its flows under the folder's name
 - [x] 2.3 project-commands: a misspelt template is named with the templates there are, and nothing is written
 - [x] 2.4 project-commands: a folder holding a project is left as it was
-- [ ] 2.5 sap-product-feed-template: the Espresso machine reaches the shop's database with its till barcode and its prices
-- [ ] 2.6 sap-product-feed-template: one customer's price stays out of the shop's database
+- [x] 2.5 sap-product-feed-template: the Espresso machine reaches the shop's database with its till barcode and its prices
+- [x] 2.6 sap-product-feed-template: one customer's price stays out of the shop's database
 
 ## 3. What no scenario drives — each arrives with the inner test that needs it
 
