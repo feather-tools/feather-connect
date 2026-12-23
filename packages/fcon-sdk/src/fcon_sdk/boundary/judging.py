@@ -2,7 +2,8 @@
 
 The supervisor asks with a `shape` frame, whose body is a block of source changes as a `deliver`
 frame's is, and the host answers `shaped`: an Arrow IPC stream of the pieces the route's transforms
-made, encoded as changes are (`delivering`), then one row per source key that was sent nothing,
+made, encoded as changes are (`delivering`) beside the names of the route's preconditions that say
+a person must approve each (`_fcon_preconditions`, a JSON list), then one row per source key that was sent nothing,
 named in `_fcon_skipped_key` when the transforms skipped it or in `_fcon_undeleted_key` when the
 destination skips its delete, every other column null. A `current` frame's answer has one row per
 change the destination could say something of: its change id beside the destination's record, or no
@@ -17,6 +18,7 @@ whether they answer the block asked about is the supervisor's check.
 # pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false, reportUnknownVariableType=false
 # pyright: reportUnknownArgumentType=false
 
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
@@ -25,12 +27,18 @@ import pyarrow as pa
 from fcon_sdk.boundary.blocks import DECODED_CAP, arrow_stream, read_table, rows_of
 from fcon_sdk.boundary.delivering import CHANGE_COLUMNS, CHANGE_ID, change_columns, change_in, unsent_key
 from fcon_sdk.boundary.frames import ProtocolError
-from fcon_sdk.boundary.records import ABSENT, record_columns, record_in
+from fcon_sdk.boundary.records import ABSENT, names_in, record_columns, record_in
 from fcon_sdk.changes import Change, Record
 
 SKIPPED_KEY = "_fcon_skipped_key"
 UNDELETED_KEY = "_fcon_undeleted_key"
-_SHAPED_COLUMNS = {**CHANGE_COLUMNS, SKIPPED_KEY: pa.string(), UNDELETED_KEY: pa.string()}
+PRECONDITIONS = "_fcon_preconditions"
+_SHAPED_COLUMNS = {
+    **CHANGE_COLUMNS,
+    PRECONDITIONS: pa.string(),
+    SKIPPED_KEY: pa.string(),
+    UNDELETED_KEY: pa.string(),
+}
 _CURRENT_COLUMNS = {CHANGE_ID: pa.string(), ABSENT: pa.string()}
 
 
@@ -39,12 +47,15 @@ class ShapedBlock:
     """What a route makes of a block's source changes: the pieces as they would be written, and the source keys sent nothing.
 
     The route's transforms `skipped` some keys; the destination skips the deletes of the
-    `undeleted`. The pieces may hold the task's secrets, so they are left out when it is printed.
+    `undeleted`. `preconditions` names, by change id, the route's own that say a person must approve
+    a piece; a piece none of them holds is left out of it. The pieces may hold the task's secrets,
+    so they are left out when it is printed.
     """
 
     pieces: tuple[Change, ...] = field(repr=False)
     skipped: tuple[str, ...] = ()
     undeleted: tuple[str, ...] = ()
+    preconditions: Mapping[str, frozenset[str]] = field(default_factory=dict[str, frozenset[str]])
 
 
 def encode_shaped(shaped: ShapedBlock) -> bytes:
@@ -58,7 +69,11 @@ def encode_shaped(shaped: ShapedBlock) -> bytes:
         SKIPPED_KEY: pa.array(skipped + [None] * len(undeleted), pa.string()),
         UNDELETED_KEY: pa.array([None] * len(skipped) + undeleted, pa.string()),
     }
-    columns = change_columns(shaped.pieces)
+    held = [json.dumps(sorted(shaped.preconditions.get(piece.change_id, ()))) for piece in shaped.pieces]
+    columns = [
+        *change_columns(shaped.pieces),
+        (pa.field(PRECONDITIONS, pa.string()), pa.array(held, pa.string())),
+    ]
     pieces = pa.Table.from_arrays([array for _, array in columns], schema=pa.schema([field for field, _ in columns]))
     # Each table lacks the other's columns, which are null in its rows.
     whole = pa.concat_tables([pieces, pa.table(unsent)], promote_options="default")
@@ -77,13 +92,23 @@ def decode_shaped(data: bytes, cap: int = DECODED_CAP) -> ShapedBlock:
     pieces: list[Change] = []
     skipped: list[str] = []
     undeleted: list[str] = []
+    preconditions: dict[str, frozenset[str]] = {}
     for row in rows_of(table):
         unsent = unsent_key(row, SKIPPED_KEY, UNDELETED_KEY)
         if unsent is None:
             pieces.append(change_in(row, fields))
+            if held_by := _preconditions(row[PRECONDITIONS]):
+                preconditions[pieces[-1].change_id] = held_by
         else:
             (skipped if unsent.is_skipped else undeleted).append(unsent.key)
-    return ShapedBlock(tuple(pieces), tuple(skipped), tuple(undeleted))
+    return ShapedBlock(tuple(pieces), tuple(skipped), tuple(undeleted), preconditions)
+
+
+def _preconditions(text: str | None) -> frozenset[str]:
+    """The preconditions that hold a piece, from its row; raises `ProtocolError` for a row that lists none, not even an empty list."""
+    if text is None:
+        raise ProtocolError(f"a piece crossed without its {PRECONDITIONS}")
+    return names_in(text, "a piece's preconditions")
 
 
 def encode_current(records: Mapping[str, Record | None]) -> bytes:

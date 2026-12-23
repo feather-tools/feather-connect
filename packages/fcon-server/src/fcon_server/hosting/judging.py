@@ -11,7 +11,7 @@ masked here. What a host says is checked in full, as it may be a package's code 
 """
 
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field, replace
 
 from fcon_sdk.boundary.delivering import encode_changes
@@ -65,11 +65,13 @@ def _checked_piece(piece: Change, source: Change, block_key: str, pieces_of_key:
     return replace(piece, dest_ids=source.dest_ids, maybe_sent=source.maybe_sent)
 
 
-def _checked_shape(block: ChangeBlock, shaped: ShapedBlock) -> ShapedBlock:
+def _checked_shape(block: ChangeBlock, shaped: ShapedBlock, preconditions: Collection[str]) -> ShapedBlock:
     """The shaped block, when each piece is of a source key the block holds, once, and every other key is said to be sent nothing.
 
-    Raises `ProtocolError` otherwise.
+    Raises `ProtocolError` otherwise, and for a piece held by a precondition not among those asked.
     """
+    if {name for names in shaped.preconditions.values() for name in names} - set(preconditions):
+        raise ProtocolError("a piece names a precondition it was not asked about")
     sources = {change.key: change for change in block.changes}
     counts = Counter(key_of(piece.change_id) for piece in shaped.pieces)
     seen: set[str] = set()
@@ -91,6 +93,8 @@ def run_shape(  # noqa: PLR0913  # as `session.run_deliver`
     claimed: ClaimedTask,
     request: DeliverRequest,
     block: ChangeBlock,
+    *,
+    preconditions: Collection[str],
     package_log: PackageLog | None = None,
     lookups: Lookups | None = None,
 ) -> ShapedBlock | DeliverEnding:
@@ -98,7 +102,9 @@ def run_shape(  # noqa: PLR0913  # as `session.run_deliver`
 
     Each piece keeps its change id, key and idempotency key when it is sent later, at once or once
     approved. A field it doesn't have is absent from its record, never None. **Not masked**: see
-    this file's description. `package_log` and `lookups` are the task's and the delivery's, as for
+    this file's description. `preconditions` are the names of the route's own rules in force (a
+    policy's `FlowCode` rules), each asked of every piece; one switched off is left out, so it is
+    never run. One that raises ends the block as a transform's error does. `package_log` and `lookups` are the task's and the delivery's, as for
     `session.run_deliver`. Gives the ending, never "done", when the host can't answer, or answers
     with pieces that don't fit the block.
     """
@@ -107,9 +113,11 @@ def run_shape(  # noqa: PLR0913  # as `session.run_deliver`
         """The block's pieces, checked, from the frame that answers with them."""
         if frame.type != "shaped":
             return None
-        return _checked_shape(block, decode_shaped(frame.body, DECODED_PER_BODY * request.block_cap))
+        shaped = decode_shaped(frame.body, DECODED_PER_BODY * request.block_cap)
+        return _checked_shape(block, shaped, preconditions)
 
-    question = BlockQuestion("shape", block_fields(request, block), encode_changes(block.changes), read)
+    asked = block_fields(request, block) | {"preconditions": sorted(preconditions)}
+    question = BlockQuestion("shape", asked, encode_changes(block.changes), read)
     return ask_host(host, claimed, request, question, package_log, lookups)
 
 

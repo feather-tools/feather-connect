@@ -142,6 +142,22 @@ def lasting(reason: str) -> DeliverEnding:
 
 
 class TestShapingInARealHost:
+    def test_a_package_that_brings_an_older_flow_library_is_hosted_with_the_servers(
+        self, written: str, claimed: ClaimedTask, tmp_path: Path
+    ) -> None:
+        older = tmp_path / "fcon_sdk"  # as a library of the package's could: a host knowing none of these frames
+        (older / "boundary").mkdir(parents=True)
+        for module in ("__init__", "boundary/__init__", "boundary/host", "boundary/judging"):
+            (older / f"{module}.py").write_text("raise ImportError('the older flow library')\n", encoding="utf-8")
+
+        host = start_host([str(tmp_path)])
+        try:
+            shaped = run_shape(host, claimed, request(written), BLOCK, preconditions=(), lookups=Units())
+        finally:
+            host.close()
+
+        assert isinstance(shaped, ShapedBlock)
+
     def test_the_pieces_come_back_as_they_would_be_written(
         self, host: HostProcess, written: str, claimed: ClaimedTask
     ) -> None:

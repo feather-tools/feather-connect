@@ -65,6 +65,7 @@ from fcon_sdk.contract import check_contract
 from fcon_sdk.core.current_values import current_values
 from fcon_sdk.core.keys import record_key
 from fcon_sdk.core.partitions import slice_values, values_key
+from fcon_sdk.core.preconditions import declared, saying_yes
 from fcon_sdk.core.route_pieces import RoutePieces, RouteShaping, shaped
 from fcon_sdk.core.sending import outcomes_of
 from fcon_sdk.declarations import Dataset, Route
@@ -134,7 +135,8 @@ class DeliverTask:
 
     The block's changes come in the frame's body; the header describes the block: its delivery,
     number, slice, kind and key, and whether it goes as it is: pieces `ready` to be written, or the
-    pieces of a delivery being reversed.
+    pieces of a delivery being reversed. A `shape` task names the `preconditions` of the route to ask
+    of each piece: those that count now, so not one an operator switched off.
     """
 
     package: str
@@ -151,6 +153,7 @@ class DeliverTask:
     block_key: str
     reverse: bool
     ready: bool = False
+    preconditions: tuple[str, ...] = ()
     sign_in: JsonValue = None  # a connection that signs in: its scheme and base origin (`web.SignIn`)
 
     @classmethod
@@ -171,6 +174,7 @@ class DeliverTask:
             block_key=cast(str, header["block_key"]),
             reverse=header.get("reverse") is True,
             ready=header.get("ready") is True,
+            preconditions=tuple(cast(list[str], header.get("preconditions") or [])),
             sign_in=header.get("sign_in"),
         )
 
@@ -491,14 +495,18 @@ def _crossing(encoded: Callable[[], bytes], block_cap: int) -> bytes:
 def _run_shape(task: DeliverTask, body: bytes, wire: Wire) -> _Answer:
     """Shapes the block's source changes by the route's transforms, writing nothing, and gives the `shaped` frame, or `end`.
 
-    The pieces are not masked: they are sent later as they are. Raises as `_run_deliver`.
+    Each piece goes with the names of the route's preconditions, of those asked for, that say a
+    person must approve it. The pieces are not masked: they are sent later as they are. Raises as
+    `_run_deliver`.
     """
     block = task.block(body)
 
-    def shape(_: Route, shaping: RouteShaping, ctx: HostContext) -> tuple[str, bytes]:
-        """The block's pieces, and the source keys sent nothing."""
+    def shape(route: Route, shaping: RouteShaping, ctx: HostContext) -> tuple[str, bytes]:
+        """The block's pieces, what holds each, and the source keys sent nothing."""
+        preconditions = declared(route, task.preconditions)
         made = shaped(block, shaping, ctx)
-        answer = ShapedBlock(made.sent, made.skipped, made.undeleted)
+        held = {piece.change_id: saying_yes(preconditions, piece, ctx) for piece in made.sent}
+        answer = ShapedBlock(made.sent, made.skipped, made.undeleted, held)
         return "shaped", _crossing(lambda: encode_shaped(answer), task.block_cap)
 
     return _on_the_route(task, wire, shape)

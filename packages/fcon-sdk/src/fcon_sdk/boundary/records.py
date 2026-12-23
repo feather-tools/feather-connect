@@ -40,14 +40,14 @@ def record_columns(records: Sequence[Record | None]) -> list[tuple[Any, Any]]:
     return [*columns, (pa.field(ABSENT, pa.string()), pa.array(absent, pa.string()))]
 
 
-def _absent(text: str) -> frozenset[str]:
-    """The fields a record's row says it lacks; raises `ProtocolError` for anything but a JSON list of names."""
+def names_in(text: str, what: str) -> frozenset[str]:
+    """The names a hub column lists as JSON text; raises `ProtocolError`, naming `what`, for anything but a list of names."""
     try:
         names = json.loads(text)
     except ValueError, RecursionError:
         names = None
     if not isinstance(names, list) or not all(isinstance(name, str) for name in cast(list[object], names)):
-        raise ProtocolError("a record's absent fields are not a list of names")
+        raise ProtocolError(f"{what} are not a list of names")
     return frozenset(cast(list[str], names))
 
 
@@ -57,7 +57,7 @@ def record_in(row: Mapping[str, Any], fields: Mapping[str, Any]) -> dict[str, ob
     Raises `ProtocolError` for absent fields that don't fit the row: not a list of names, one the
     block has no column of, or one that holds a value.
     """
-    absent = frozenset(fields) if row[ABSENT] is None else _absent(row[ABSENT])
+    absent = frozenset(fields) if row[ABSENT] is None else names_in(row[ABSENT], "a record's absent fields")
     if not absent <= fields.keys():
         raise ProtocolError("a record's absent field is not one of the block's")
     if any(row[name] is not None for name in absent):
