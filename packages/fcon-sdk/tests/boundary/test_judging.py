@@ -56,6 +56,7 @@ def shaped_columns(**changed: Any) -> dict[str, Any]:
         "_fcon_absent": ["[]"],
         "_fcon_skipped_key": [None],
         "_fcon_undeleted_key": [None],
+        "_fcon_preconditions": ["[]"],
     }
     return columns | changed
 
@@ -77,6 +78,12 @@ class TestAShapedBlockCrossing:
 
         assert decode_shaped(encode_shaped(shaped)) == shaped
 
+    def test_the_preconditions_that_hold_a_piece_cross_beside_it(self) -> None:
+        held = {"1001#1": frozenset({"clearance-items", "big-orders"})}
+        shaped = ShapedBlock((FIRST_LINE, SECOND_LINE), skipped=("1003",), preconditions=held)
+
+        assert decode_shaped(encode_shaped(shaped)) == shaped
+
     def test_nothing_at_all_crosses(self) -> None:
         assert decode_shaped(encode_shaped(ShapedBlock(()))) == ShapedBlock(())
 
@@ -90,8 +97,17 @@ class TestAShapedBlockCrossing:
             ({"_fcon_skipped_key": ["1"]}, "a skipped key crossed with a piece"),
             ({"_fcon_absent": ['["price"]']}, "a record's absent field is not one of the block's"),
             ({"_fcon_extra": ["x"]}, "the block's column _fcon_extra is the hub's own"),
+            ({"_fcon_preconditions": ["[1]"]}, "a piece's preconditions are not a list of names"),
+            ({"_fcon_preconditions": [None]}, "a piece crossed without its _fcon_preconditions"),
         ],
-        ids=["operation", "skipped-with-a-piece", "absent-unknown", "another-column"],
+        ids=[
+            "operation",
+            "skipped-with-a-piece",
+            "absent-unknown",
+            "another-column",
+            "preconditions-not-names",
+            "no-preconditions",
+        ],
     )
     def test_a_piece_no_host_sends_is_refused(self, changed: dict[str, Any], reason: str) -> None:
         with pytest.raises(ProtocolError, match=reason):

@@ -94,9 +94,9 @@ def package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> WritePackage:
     """Writes the tills' package under a name of its own and gives the name."""
     monkeypatch.syspath_prepend(str(tmp_path))  # pyright: ignore[reportUnknownMemberType]  # pytest leaves its type open
 
-    def write(*, current: str = "", deletes: str = "apply") -> str:
+    def write(*, current: str = "", deletes: str = "apply", adding: str = "") -> str:
         name = f"price_flows_{uuid.uuid4().hex}"
-        code = TILLS.replace("# DELETES", f'deletes = "{deletes}"').replace("    # CURRENT\n", current)
+        code = TILLS.replace("# DELETES", f'deletes = "{deletes}"').replace("    # CURRENT\n", current) + adding
         (tmp_path / f"{name}.py").write_text(textwrap.dedent(code), encoding="utf-8")
         return name
 
@@ -182,6 +182,48 @@ class TestShaping:
 
         assert end.header["outcome"] == "lasting"
         assert "bytes is over the cap of 300" in str(end.header["reason"])
+
+
+PRECONDITIONS = """
+@route.needs_approval
+def boxed(change):
+    return "box" in change.record
+
+@route.needs_approval
+def dear(change):
+    if change.record["price"] > 90:
+        raise TypeError("too dear to tell, " + change.record["note"])
+    return False
+"""
+
+
+class TestPreconditions:
+    def test_each_piece_is_named_with_those_that_hold_it(self, package: WritePackage) -> None:
+        module = package(adding=PRECONDITIONS)
+
+        (answer,) = ask("shape", module, priced("1", box=6), preconditions=["boxed"])
+
+        assert decode_shaped(answer.body).preconditions == {"1#1": frozenset({"boxed"})}
+
+    def test_none_is_run_that_was_not_asked_for(self, package: WritePackage) -> None:
+        (answer,) = ask("shape", package(adding=PRECONDITIONS), priced("1", box=6))
+
+        assert decode_shaped(answer.body).preconditions == {}
+
+    def test_one_that_raises_ends_the_block_its_secret_masked(self, package: WritePackage) -> None:
+        dear = priced("1", noted=True, price=100)
+
+        log, end = ask("shape", package(adding=PRECONDITIONS), dear, preconditions=["dear"])
+
+        assert log.header["message"] == "the precondition dear failed with TypeError"
+        assert (end.type, end.header["outcome"]) == ("end", "lasting")
+        assert "too dear to tell, by ****" in str(end.header["reason"])
+
+    def test_one_the_route_does_not_have_ends_the_block_lasting(self, package: WritePackage) -> None:
+        (end,) = ask("shape", package(), priced("1"), preconditions=["boxed"])
+
+        assert end.header["outcome"] == "lasting"
+        assert str(end.header["reason"]).startswith("precondition-not-declared: ")
 
 
 class TestCurrentValues:

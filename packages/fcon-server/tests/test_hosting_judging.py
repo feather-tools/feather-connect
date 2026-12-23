@@ -64,6 +64,14 @@ def shaped(change, ctx):
     if "broken" in change.record:
         raise TypeError("no price near " + secret)
     return fc.Skip if "hidden" in change.record else change
+
+@flow.route("tills").needs_approval
+def by_the_piece(change):
+    return change.record["unit"] == "piece"
+
+@flow.route("tills").needs_approval
+def never_asked(change):
+    raise AssertionError("a precondition switched off is never run")
 """
 
 CURRENT = """def current(self, ctx, changes):
@@ -137,16 +145,17 @@ class TestShapingInARealHost:
     def test_the_pieces_come_back_as_they_would_be_written(
         self, host: HostProcess, written: str, claimed: ClaimedTask
     ) -> None:
-        shaped = run_shape(host, claimed, request(written), BLOCK, lookups=Units())
+        shaped = run_shape(host, claimed, request(written), BLOCK, preconditions={"by-the-piece"}, lookups=Units())
 
         piece = replace(PRICED, record={"sku": "1", "price": Decimal("9.50"), "unit": "piece", "by": TOKEN})
-        assert shaped == ShapedBlock((piece,), skipped=("2",), undeleted=("3",))
+        held = {"1#0": frozenset({"by-the-piece"})}
+        assert shaped == ShapedBlock((piece,), skipped=("2",), undeleted=("3",), preconditions=held)
 
     def test_a_line_the_transforms_log_is_logged_masked(
         self, host: HostProcess, written: str, claimed: ClaimedTask, caplog: pytest.LogCaptureFixture
     ) -> None:
         with caplog.at_level(logging.INFO, logger="fcon.hosting"):
-            run_shape(host, claimed, request(written), BLOCK, lookups=Units())
+            run_shape(host, claimed, request(written), BLOCK, preconditions=(), lookups=Units())
 
         assert "unit of 1 with ****" in caplog.text
         assert TOKEN not in caplog.text
@@ -156,7 +165,7 @@ class TestShapingInARealHost:
     ) -> None:
         block = replace(BLOCK, changes=(change("1", {"broken": True}),))
 
-        ending = run_shape(host, claimed, request(written), block)
+        ending = run_shape(host, claimed, request(written), block, preconditions=())
 
         assert isinstance(ending, DeliverEnding) and ending.outcome == "lasting"
         assert "no price near ****" in str(ending.reason)
@@ -175,7 +184,7 @@ class TestAShapedAnswerIsChecked:
     def test_the_frame_asks_about_the_block_and_marks_nothing_to_send(self, claimed: ClaimedTask) -> None:
         host = shaped_answer(PRICED, **REST)
 
-        run_shape(host, claimed, request(), BLOCK)
+        run_shape(host, claimed, request(), BLOCK, preconditions=())
 
         (sent,) = host.told()
         assert (sent.type, sent.header["block_key"], sent.header.get("ready")) == ("shape", BLOCK_KEY, None)
@@ -203,7 +212,7 @@ class TestAShapedAnswerIsChecked:
     ) -> None:
         host = shaped_answer(*pieces, **unsent)
 
-        ending = run_shape(host, claimed, request(), BLOCK)
+        ending = run_shape(host, claimed, request(), BLOCK, preconditions=())
 
         assert isinstance(ending, DeliverEnding)
         assert (ending.outcome, host.stopped_for) == ("lasting", "protocol")
@@ -212,7 +221,7 @@ class TestAShapedAnswerIsChecked:
     def test_what_the_hub_knows_of_a_change_is_never_the_hosts_word(self, claimed: ClaimedTask) -> None:
         forged = replace(PRICED, dest_ids={"1#0": "T-999"}, maybe_sent=False)
 
-        shaped = run_shape(shaped_answer(forged, **REST), claimed, request(), BLOCK)
+        shaped = run_shape(shaped_answer(forged, **REST), claimed, request(), BLOCK, preconditions=())
 
         assert isinstance(shaped, ShapedBlock)
         assert shaped.pieces == (PRICED,)
@@ -221,7 +230,9 @@ class TestAShapedAnswerIsChecked:
         sent_before = replace(DELETED, dest_ids={"3#0": "T-1", "3#4": "T-2"})
         last = replace(sent_before, change_id="3#4", idem_key=idem_key(BLOCK_KEY, "3#4"))
 
-        shaped = run_shape(shaped_answer(last), claimed, request(), replace(BLOCK, changes=(sent_before,)))
+        block = replace(BLOCK, changes=(sent_before,))
+
+        shaped = run_shape(shaped_answer(last), claimed, request(), block, preconditions=())
 
         assert shaped == ShapedBlock((last,))
 
@@ -237,17 +248,25 @@ class TestAShapedAnswerIsChecked:
     def test_another_frame_breaks_the_protocol(
         self, claimed: ClaimedTask, frame: tuple[dict[str, object], bytes], reason: str
     ) -> None:
-        assert run_shape(ScriptedHost(frame), claimed, request(), BLOCK) == lasting(reason)
+        assert run_shape(ScriptedHost(frame), claimed, request(), BLOCK, preconditions=()) == lasting(reason)
+
+    def test_a_precondition_that_was_not_asked_breaks_the_protocol(self, claimed: ClaimedTask) -> None:
+        said = ShapedBlock((PRICED,), **REST, preconditions={"1#0": frozenset({"by-the-piece", "made-up"})})
+        host = ScriptedHost(({"type": "shaped"}, encode_shaped(said)))
+
+        ending = run_shape(host, claimed, request(), BLOCK, preconditions={"by-the-piece"})
+
+        assert ending == lasting("a piece names a precondition it was not asked about")
 
     def test_a_secret_in_what_the_host_got_wrong_is_masked(self, claimed: ClaimedTask) -> None:
-        ending = run_shape(shaped_answer(change(TOKEN, {})), claimed, request(), BLOCK)
+        ending = run_shape(shaped_answer(change(TOKEN, {})), claimed, request(), BLOCK, preconditions=())
 
         assert ending == lasting("the piece ****#0 is of a key the block does not have")
 
     def test_a_block_larger_than_its_cap_once_read_breaks_the_protocol(self, claimed: ClaimedTask) -> None:
         many = tuple(replace(PRICED, change_id=f"1#{n}", record={"note": "x" * 400}) for n in range(40))
 
-        ending = run_shape(shaped_answer(*many), claimed, request(block_cap=1_000), BLOCK)
+        ending = run_shape(shaped_answer(*many), claimed, request(block_cap=1_000), BLOCK, preconditions=())
 
         assert isinstance(ending, DeliverEnding) and "over the cap of 1000" in str(ending.reason)
 
