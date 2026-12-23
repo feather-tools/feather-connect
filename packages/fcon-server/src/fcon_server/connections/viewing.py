@@ -21,6 +21,7 @@ from fcon_server.connections.named import (
     NamedConnection,
     Schema,
     as_text,
+    coming_connections,
     named_connections,
     settable_connections,
 )
@@ -85,7 +86,7 @@ class LastTest:
 class ShownConnection:
     """A connection: what uses it, whether the code still names it, its settings and secrets by name, its last test.
 
-    One with `users` that is not `is_in_code` is named only by an installed version not switched on.
+    One with `users` that is not `is_in_code` is named only by an installed version never switched on yet.
     `is_testing` says a test asked for on its page is not done yet (run-actions, design decision 4).
     """
 
@@ -219,7 +220,12 @@ def _secret(name: str, row: _SecretRow | None) -> ShownSecret:
     return ShownSecret(name, True, row.updated_by, row.updated_at, row.row_version)
 
 
-def _shown(name: str, named: NamedConnection | None, stored: _Stored, *, is_in_code: bool = True) -> ShownConnection:
+def _to_set(settable: NamedConnection | None, coming: frozenset[str]) -> NamedConnection | None:
+    """The connection as an installed version names it; with what will use it only while that version has never served."""
+    return settable if settable is None or settable.name in coming else replace(settable, users=())
+
+
+def _shown(name: str, named: NamedConnection | None, stored: _Stored, is_in_code: bool) -> ShownConnection:
     """The connection `name` as shown: from the fields of what names it, else from what is stored."""
     test = stored.last_test
     last_test = (
@@ -243,11 +249,11 @@ def list_connections(store: Store, caller: Caller) -> list[ShownConnection]:
     require(store, caller, Action.SEE_CONNECTIONS)
     with store.transaction(caller.context) as tx:
         named = named_connections(tx)
-        installed = settable_connections(tx)
+        settable, coming = settable_connections(tx), coming_connections(tx)
         stored = _stored(tx, None)
     names = set(named) | {name for name, values in stored.items() if values.has_values}
     return [
-        _shown(name, named.get(name) or installed.get(name), stored.get(name, _Stored()), is_in_code=name in named)
+        _shown(name, named.get(name) or _to_set(settable.get(name), coming), stored.get(name, _Stored()), name in named)
         for name in sorted(names)
     ]
 
@@ -266,12 +272,14 @@ def show_connection(store: Store, caller: Caller, name: str) -> ShownConnection:
     """
     require(store, caller, Action.SEE_CONNECTIONS)
     with store.transaction(caller.context) as tx:
-        named = settable_connections(tx).get(name)
         is_in_code = name in named_connections(tx)
+        named = settable_connections(tx).get(name)
+        if not is_in_code:
+            named = _to_set(named, coming_connections(tx))
         stored = _stored(tx, name).get(name, _Stored())
         testing = is_testing(tx, name)
         signs_in = named is not None and _signs_in(named)
         sign_ins = side_sign_ins(tx, name, stored.sides_set()) if signs_in else ()
     if named is None and not stored.has_values:
         raise NoSuchConnectionError(name)
-    return replace(_shown(name, named, stored, is_in_code=is_in_code), is_testing=testing, sign_ins=sign_ins)
+    return replace(_shown(name, named, stored, is_in_code), is_testing=testing, sign_ins=sign_ins)

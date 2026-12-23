@@ -113,7 +113,7 @@ _LISTED = """
 """
 # The version a page's form sends back. Each failed start adds one to both, and every other write
 # puts `failed_starts` back to 0, so it moves with each change but a failed start.
-READ_VERSION: LiteralString = """
+_READ_VERSION: LiteralString = """
     SELECT state.row_version - state.failed_starts AS read_version FROM fcon.package_state AS state
     JOIN fcon.package AS package ON package.tenant_id = state.tenant_id AND package.id = state.package_id
     WHERE state.tenant_id = %(tenant_id)s AND package.tenant_id = %(tenant_id)s AND package.name = %(package)s
@@ -174,7 +174,7 @@ def read_version_of(tx: Transaction, package: str) -> int:
     Read it before what the page shows: a switch moved in between is then refused at this version,
     never overwritten unseen.
     """
-    found = tx.fetch_one(_ReadVersion, READ_VERSION, {"package": package})
+    found = tx.fetch_one(_ReadVersion, _READ_VERSION, {"package": package})
     return 0 if found is None else found.read_version
 
 
@@ -269,7 +269,7 @@ def _log(caller: Caller, what: str, shown: PackageShown) -> None:
 def _refuse_moved(state: _State, read_version: int | None) -> None:
     """Refuses to act on a state row someone else wrote since it was read at `read_version`; None acts on what is there.
 
-    `read_version` is as `READ_VERSION` reads it: a worker's failed start is no one's change, so it
+    `read_version` is as `read_version_of` reads it: a worker's failed start is no one's change, so it
     refuses nothing. A package never switched is read at 0; `_locked_state` has just made its row, at 1.
     """
     if read_version is not None and state.row_version - state.failed_starts != (read_version or 1):
@@ -327,18 +327,21 @@ class SwitchRead:
     target: str
 
 
-def _cancelled(tx: Transaction, package: str, read: SwitchRead | None) -> PackageShown:
-    """Cancels the package's switch in `tx`; one the page showed that is gone, its target not on, is cancelled already."""
+def _cancelled(tx: Transaction, package: str, read: SwitchRead | None) -> tuple[str, PackageShown]:
+    """Cancels the package's switch in `tx`: what it did, for the log, and the package then.
+
+    One the page showed that is gone, its target not on, is cancelled already.
+    """
     state = _locked_state_of(tx, package)
     if state.state == NONE and read is not None:
         if state.live == read.target:  # it took effect meanwhile
             raise ChangedBySomeoneElseError
-        return _shown(tx, package)
+        return "already cancelled, switch", _shown(tx, package)
     if state.state == NONE:
         raise _refused("no-switch", f"{package} has no switch in progress", "fcon packages shows each package.")
     _refuse_moved(state, None if read is None else read.read_version)
     _no_switch(tx, state)
-    return _shown(tx, package)
+    return "switch cancelled", _shown(tx, package)
 
 
 def cancel_switch(store: Store, caller: Caller, package: str, *, read: SwitchRead | None = None) -> PackageShown:
@@ -352,11 +355,11 @@ def cancel_switch(store: Store, caller: Caller, package: str, *, read: SwitchRea
     require(store, caller, Action.SWITCH_VERSIONS)
     try:
         with store.transaction(caller.context) as tx:
-            shown = _cancelled(tx, package, read)
+            done, shown = _cancelled(tx, package, read)
     except VersionActionRefusedError as refused:
         _audit_refusal(store, caller, package, refused)
         raise
-    _log(caller, "switch cancelled", shown)
+    _log(caller, done, shown)
     return shown
 
 

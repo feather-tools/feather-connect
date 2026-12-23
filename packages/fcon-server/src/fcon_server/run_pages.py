@@ -78,8 +78,10 @@ def who_of(request: Request) -> views.Who:
 def with_reason(caller: Caller, reason: str) -> Caller:
     """The caller with the reason typed in its context, for the change's audit record.
 
-    Answers 400 for a reason the API would refuse, which the form's own field can't send.
+    A tab typed is a space. Answers 400 for a reason the API would refuse, which the form's own
+    field can't send.
     """
+    reason = reason.replace("\t", " ")
     if not is_plain_text(reason, LONGEST_REASON):
         raise HTTPException(400)
     return replace(caller, context=replace(caller.context, reason=reason))
