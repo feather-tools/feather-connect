@@ -85,23 +85,6 @@ def test_two_routes_of_one_policy_have_one_fingerprint(tills: Tills):
     assert flows.policy.fingerprint == operators.policy.fingerprint != tills().policy.fingerprint
 
 
-@pytest.mark.parametrize(
-    ("mode", "holds"),
-    [
-        ("every-delivery", True),
-        ("always", True),
-        ("every-record", True),  # the whole delivery until the worker holds each record
-        ("per-record", True),
-        ("exceptions", False),
-        ("by-group", False),
-        ("watch", False),
-        ("never", False),
-    ],
-)
-def test_a_delivery_is_held_as_it_is_made_in_these_modes_only(tills: Tills, mode: str, holds: bool):
-    assert tills({"approval": mode}).needs_approval is holds
-
-
 def test_a_setting_is_the_operators_else_the_flows_else_the_products(tills: Tills):
     route = tills({"tries": "2"}, settings={"tries": "3", "batch-size": "10"})
 

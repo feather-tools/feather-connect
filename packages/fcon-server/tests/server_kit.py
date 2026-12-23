@@ -5,7 +5,8 @@ name now that a task's delivery is a foreign key (delivery-ledger).
 `a_catalog`: a dataset by day of its own, its flow and the flow's routes, recorded in a package version of their own.
 `a_pushed_catalog`: a dataset fed by events, of its own, and the flows reading it (events-and-readiness).
 `Ledger`: one route of such a dataset, with what the ledger's tests do to it: seal records, start
-a delivery, apply it whole, move it, read it.
+a delivery, apply it whole, hold it whole or some of its records for approval, move it, read it.
+`kept_of`: a change as it is kept while it waits for approval.
 `ScriptedHost`: a package host that sends frames written ahead, for a session's tests of a host
 that breaks the rules.
 """
@@ -13,7 +14,7 @@ that breaks the rules.
 import io
 import secrets
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import IO
 from uuid import UUID
 
@@ -21,14 +22,18 @@ from psycopg.types.json import Jsonb
 
 from fcon_sdk.boundary.frames import Frame, read_frame, write_frame
 from fcon_sdk.boundary.secrets import Redactor
+from fcon_sdk.core.gate_judging import EVERY_DELIVERY, Verdict
 from fcon_sdk.core.partitions import Field, Scheme, Values
 from fcon_server.data.reading import ReadSettings, start_read
 from fcon_server.data.versions import Dataset
-from fcon_server.delivery import ledger, order, recording, sending
+from fcon_server.delivery import holding, ledger, order, recording, sending
+from fcon_server.delivery.holding import ToHold
+from fcon_server.delivery.kept import KeptChange, NewKeptBlock
 from fcon_server.delivery.order import BeingDelivered, Paused, Started, WaitingBehind
+from fcon_server.delivery.verdicts import KeptVerdict
 from fcon_server.hosting.process import Crash, StopReason, crash_of
 from fcon_server.store.context import Context
-from fcon_server.store.tables import CATALOG_DEFINITION, CATALOG_ENTRY, DELIVERY, PACKAGE_VERSION, PARTITION
+from fcon_server.store.tables import CATALOG_DEFINITION, CATALOG_ENTRY, DELIVERY, HOLD, PACKAGE_VERSION, PARTITION
 from fcon_server.store.transaction import Store, Transaction
 
 BY_DAY = Scheme((Field("day", "day", "ordered_at"),))
@@ -182,6 +187,21 @@ class _Id:
     id: UUID
 
 
+def kept_of(change: sending.Change, **values: object) -> KeptChange:
+    """The change as the gate keeps it while it waits, sent as it came unless `values` say otherwise."""
+    kept: dict[str, object] = {
+        "change_id": change.change_id,
+        "key": change.key,
+        "op": change.op,
+        "sent_key": change.sent_key or change.key,
+        "record": change.fields or None,
+        "commit_number": change.commit_number,
+        "block_number": change.block_number,
+        "row_index": change.row_index,
+    }
+    return KeptChange(**{**kept, **values})  # pyright: ignore[reportArgumentType]  # the test's own values
+
+
 @dataclass
 class Ledger:
     """A route of a dataset by day of its own, and what the ledger's tests do to it."""
@@ -253,6 +273,51 @@ class Ledger:
 
         self.run(send)
         return attempt
+
+    def hold_whole(self, delivery_id: UUID, verdict: Verdict | None = None) -> Started:
+        """Starts the delivery and holds it whole, its changes kept as they came; gives the attempt that held it."""
+        attempt = self.started(delivery_id)
+        judged = KeptVerdict(verdict or Verdict(is_whole=True, why=EVERY_DELIVERY), "the-policy")
+
+        def hold(tx: Transaction) -> None:
+            numbers = [block.number for block in sending.blocks_to_send(tx, attempt)]
+            changes = {number: sending.block_changes(tx, attempt, number).changes for number in numbers}
+            blocks = [NewKeptBlock.of(number, [kept_of(each) for each in found]) for number, found in changes.items()]
+            holding.hold_whole(tx, attempt, blocks, judged)
+
+        self.run(hold)
+        return attempt
+
+    def hold_unseen(self, delivery_id: UUID) -> None:
+        """Holds the delivery whole as a version before the approval gate did, as it was made: nothing of it is kept."""
+
+        def hold(tx: Transaction) -> None:
+            ledger.move(tx, ledger.read(tx, delivery_id, held=True), "held")
+            values = {"kind": "delivery", "route_id": self.route_id, "dataset_id": self.dataset_id}
+            tx.insert(HOLD, {**values, "delivery_id": delivery_id, "state": "waiting"})
+
+        self.run(hold)
+
+    def take_out(self, attempt: Started, *held: ToHold, block: int = 0, per_group: bool = False) -> None:
+        """Takes these changes of the delivery's block, of its version, out to wait for approval."""
+        version_id = self.read(attempt.delivery_id).version_id
+        of_version = [replace(each, change=replace(each.change, version_id=version_id)) for each in held]
+        self.run(lambda tx: holding.take_out(tx, attempt, block, of_version, per_group=per_group))
+
+    def finish_without(self, attempt: Started, *keys: str) -> None:
+        """Sends the attempt's blocks as applied but for the changes of these keys, and finishes the delivery."""
+
+        def send(tx: Transaction) -> None:
+            for block in sending.blocks_to_send(tx, attempt):
+                changes = [
+                    each for each in sending.block_changes(tx, attempt, block.number).changes if each.key not in keys
+                ]
+                recording.block_done(
+                    tx, attempt, block.number, [recording.Answer.to(each, "applied") for each in changes]
+                )
+            recording.finish(tx, attempt)
+
+        self.run(send)
 
     def run[T](self, work: Callable[[Transaction], T]) -> T:
         """Runs `work` in a transaction of the tenant's own and gives what it gives."""

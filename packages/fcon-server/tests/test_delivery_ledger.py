@@ -34,7 +34,6 @@ ALLOWED = {
     ("failed", "skipped"),
     ("held", "waiting"),
     ("held", "skipped"),
-    ("held", "superseded"),
     ("applied", "reversing"),
     ("reversing", "reversed"),
     ("reversing", "reversing"),
@@ -192,21 +191,11 @@ def hold_states(warehouse: Ledger, delivery_id: UUID) -> list[tuple[str, str | N
 
 
 @pytest.mark.database
-def test_a_held_delivery_skipped_withdraws_its_hold(warehouse: Ledger, set_setting: SetSetting):
-    set_setting(warehouse.tenant, warehouse.route_id, "approval", "always")
+def test_a_held_delivery_skipped_withdraws_its_hold(warehouse: Ledger):
     delivery_id = warehouse.seal(an_order(1001))
+    warehouse.hold_whole(delivery_id)
 
     warehouse.move(delivery_id, "skipped")
-
-    assert hold_states(warehouse, delivery_id) == [("withdrawn", "system:fcon-ledger")]
-
-
-@pytest.mark.database
-def test_a_held_delivery_superseded_withdraws_its_hold(warehouse: Ledger, set_setting: SetSetting):
-    set_setting(warehouse.tenant, warehouse.route_id, "approval", "always")
-    delivery_id = warehouse.seal(an_order(1001))
-
-    warehouse.move(delivery_id, "superseded")
 
     assert hold_states(warehouse, delivery_id) == [("withdrawn", "system:fcon-ledger")]
 

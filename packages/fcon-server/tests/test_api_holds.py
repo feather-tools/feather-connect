@@ -1,7 +1,6 @@
 """Holds through the API: an approver lists them, approves and rejects one with a reason (delivery-ledger, #36).
 
-The API's requests work in the tenant `default`; each test's route needs approval, so its one
-delivery is held.
+The API's requests work in the tenant `default`; each test's route has one delivery, held whole.
 """
 
 from collections.abc import Callable
@@ -24,10 +23,10 @@ type MakeToken = Callable[..., str]
 
 @pytest.fixture
 def held(store: Store) -> Ledger:
-    """A route needing approval, its one delivery held."""
-    dataset_id, routes = a_catalog(store, DEFAULT, {"warehouse": {"settings": {"approval": "always"}}})
+    """A route whose one delivery is held whole."""
+    dataset_id, routes = a_catalog(store, DEFAULT, {"warehouse": {}})
     route = Ledger(store, DEFAULT, dataset_id, routes["warehouse"])
-    route.seal(an_order(1001))
+    route.hold_whole(route.seal(an_order(1001)))
     return route
 
 
