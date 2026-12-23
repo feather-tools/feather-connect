@@ -14,15 +14,18 @@ from dataclasses import dataclass, field
 
 from fcon_sdk.boundary.web import SignIn
 from fcon_sdk.connectors import Destination, Source
+from fcon_sdk.core.gate_policy import policy_in_force
 from fcon_sdk.core.route_pieces import RouteShaping
 from fcon_sdk.declarations import Dataset, Flow, Route
 from fcon_sdk.engine.clock import ControlledClock
 from fcon_sdk.engine.context import Datasets, RunContext, context_for, pinned
-from fcon_sdk.engine.delivering import RetryPolicy, RouteReport, Sending, add_deliveries, deliver_route
+from fcon_sdk.engine.delivering import add_deliveries, deliver_route
 from fcon_sdk.engine.reading import Readers, read_dataset
 from fcon_sdk.engine.results import Counts, DeliveryView, RunResult
+from fcon_sdk.engine.route_work import RetryPolicy, RouteReport, Sending
 from fcon_sdk.engine.sealing import SealOutcome, seal
 from fcon_sdk.engine.store import RouteId, Store
+from fcon_sdk.engine.waiting import holds_of
 from fcon_sdk.errors import FlowCodeError
 from fcon_sdk.values import Partition
 
@@ -123,7 +126,7 @@ class MemoryEngine:
             read_failure=sealed.failure,
             by_route_received={name: report.received for name, report in reports.items()},
             by_route_set_aside={name: [*read.set_aside, *report.set_aside] for name, report in reports.items()},
-            by_route_holds={name: self.store.holds.get((flow.name, name), []) for name in reports},
+            by_route_holds={name: holds_of(self.store, (flow.name, name)) for name in reports},
             by_route_ledger={name: report.ledger for name, report in reports.items()},
             by_route_deliveries={name: self._views((flow.name, name)) for name in reports},
         )
@@ -167,12 +170,17 @@ class MemoryEngine:
         report = RouteReport()
         destination, ctx = writer
         shaping = RouteShaping.of(route, destination, flow.dataset.key_field)
-        deliver_route(Sending(self.store, route_id, shaping, destination, ctx, self.clock, self.settings.retry, report))
+        approval = policy_in_force(route.approval_settings, {}, route.approval_required)
+        retry = self.settings.retry
+        work = Sending(self.store, route_id, route, shaping, approval, destination, ctx, self.clock, retry, report)
+        deliver_route(work)
         return report
 
     def _views(self, route_id: RouteId) -> list[DeliveryView]:
         """The route's deliveries as the result shows them."""
         return [
-            DeliveryView(each.id, each.version.partition_key, each.version.number, each.state, each.reason)
+            DeliveryView(
+                each.id, each.version.partition_key, each.version.number, each.state, each.reason, dict(each.matched)
+            )
             for each in self.store.deliveries.get(route_id, [])
         ]

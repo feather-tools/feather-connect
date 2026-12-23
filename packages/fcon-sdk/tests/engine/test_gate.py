@@ -45,10 +45,10 @@ class Shop:
         """One run of the flow."""
         return self.engine.run(self.flow)
 
-    def change(self, item: int, price: str, **more: object) -> None:
+    def change(self, item: int, price: str, *, store: int = 12, **more: object) -> None:
         """The item has this price at the source from now on, changed after all before it."""
         self._changed += 1
-        self.source.put(_item(item, price, changed=self._changed, **more))
+        self.source.put(_item(item, price, store=store, changed=self._changed, **more))
 
 
 def _route(approval: fc.Approval | None = None, tills: MemoryDestination | None = None) -> fc.Route:

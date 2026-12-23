@@ -3,74 +3,33 @@
 Each new version gets a delivery per route. A route's deliveries go strictly in order within a
 slice: one waits while an earlier one of its slice is not done (`fcon_sdk.core.order.may_start`).
 A delivery sends its version's sealed blocks one to one (a `replace_slice` route gets the slice's
-complete records instead, pinned when the delivery is made); each upsert and delete goes through
-the route's record and table transforms with its key's stored pieces (`fcon_sdk.core.route_pieces`), and each piece
-gets the idempotency key of its delivery, block and `change_id` (`fcon_sdk.core.keys`).
+complete records instead, pinned when the delivery is made). The route's approval gate (`gate`)
+gives what of a block goes now, each piece as the route's transforms made it, with the idempotency
+key of its delivery, block and `change_id`; what waits for a person stays in the store.
 `maybe_sent`, the `find()` calls and a missing outcome follow `fcon_sdk.core.sending`. `Retry` and other errors are passing:
 the engine waits on its clock and tries again, up to the policy's tries; `Fail` and a programming
 error fail the delivery at once; a crash (`Killed`) spends no try, and three fail the delivery.
 """
 
 import traceback
-from collections.abc import Iterable
-from dataclasses import dataclass, field, replace
+from collections.abc import Callable, Iterable
+from dataclasses import replace
 from datetime import timedelta
+from functools import partial
 
 from fcon_sdk.changes import Change, ChangeBlock, Fail, Outcome, Outcomes, Retry
-from fcon_sdk.connectors import Context, Destination
 from fcon_sdk.core.keys import block_key, change_id, idem_key
 from fcon_sdk.core.order import may_start
-from fcon_sdk.core.route_pieces import RoutePieces, RouteShaping, block_pieces
 from fcon_sdk.core.sending import find_before_write, is_maybe_sent, outcomes_or_retry
 from fcon_sdk.declarations import Route
-from fcon_sdk.engine.clock import ControlledClock
 from fcon_sdk.engine.context import Killed
+from fcon_sdk.engine.gate import CannotReadError, Gate, ToSend
 from fcon_sdk.engine.results import LedgerEntry, SetAside
+from fcon_sdk.engine.route_work import Sending
 from fcon_sdk.engine.store import Delivery, Entry, RouteId, Store, Version
 
 PROGRAMMING_ERRORS = (TypeError, KeyError, AttributeError, NameError)  # lasting errors of the block (#49 round 2)
 CRASHES_THAT_FAIL = 3  # host crashes caused by the task before it fails (#42 point 6)
-
-
-@dataclass(frozen=True)
-class RetryPolicy:
-    """How a delivery retries: its tries, the first wait (doubled each time) and the cap on a destination's own wait.
-
-    Issue 42's defaults: six tries over about half an hour; not randomised here (design decision 4).
-    """
-
-    tries: int = 6
-    first_wait: timedelta = timedelta(minutes=1)
-    longest_asked_wait: timedelta = timedelta(hours=1)
-
-    def wait(self, tries_spent: int, asked: timedelta | None) -> timedelta:
-        """The wait before the next try: the destination's, capped, else the first wait doubled for each try spent."""
-        if asked is not None:
-            return min(asked, self.longest_asked_wait)
-        return self.first_wait * 2 ** (tries_spent - 1)
-
-
-@dataclass
-class RouteReport:
-    """What one run did on one route: the changes its destination took, the records set aside, the ledger."""
-
-    received: list[Change] = field(default_factory=list[Change])
-    set_aside: list[SetAside] = field(default_factory=list[SetAside])
-    ledger: list[LedgerEntry] = field(default_factory=list[LedgerEntry])
-
-
-@dataclass(frozen=True)
-class Sending:
-    """Everything one route's sending needs in one run: the store, the route, how it shapes, its destination and `ctx`, the clock."""
-
-    store: Store
-    route_id: RouteId
-    shaping: RouteShaping
-    destination: Destination
-    ctx: Context
-    clock: ControlledClock
-    policy: RetryPolicy
-    report: RouteReport
 
 
 def _complete_blocks(store: Store, version: Version, block_size: int) -> tuple[tuple[Entry, ...], ...]:
@@ -98,24 +57,6 @@ def add_deliveries(store: Store, route_id: RouteId, route: Route, versions: Iter
             blocks=_complete_blocks(store, version, block_size) if complete else version.blocks,
         )
         store.deliveries.setdefault(route_id, []).append(delivery)
-
-
-def _pieces(sending: Sending, entries: Iterable[Entry], key: str, maybe_sent: bool) -> RoutePieces:
-    """What the route makes of the block's changes, given with their keys and the destination ids known.
-
-    Each entry, with its key's stored pieces, goes through the route's record and table transforms
-    (`fcon_sdk.core.route_pieces.block_pieces`), which may change it, leave it out, split an
-    upsert into pieces, or delete every stored piece with `Delete()`; a stored piece the record no
-    longer makes stays. A delete reaches them with the key's last stored content; a key the route
-    never received has no pieces to delete. A destination that skips deletes gets none, a
-    transform's `Delete()` included; the pieces' `undeleted` names the keys of those.
-    """
-    sources: list[Change] = []
-    for entry in entries:
-        pieces = dict(sending.store.pieces(sending.route_id, entry.key))
-        piece = change_id(entry.key)
-        sources.append(Change(piece, entry.op, entry.key, entry.record, idem_key(key, piece), pieces, maybe_sent))
-    return block_pieces(sources, sending.shaping, sending.ctx, key)
 
 
 def _entry(sending: Sending, delivery: Delivery, block: ChangeBlock, change: Change) -> LedgerEntry:
@@ -155,10 +96,16 @@ def _record(sending: Sending, delivery: Delivery, block: ChangeBlock, outcomes: 
             sending.report.set_aside.append(SetAside(change.key, reason, sending.route_id[1]))
         elif change.op == "delete":
             pieces.pop(change.change_id, None)
-            sending.report.received.append(change)
+            _take(sending, delivery, change)
         else:
             pieces[change.change_id] = outcome.dest_id or pieces.get(change.change_id)
-            sending.report.received.append(change)
+            _take(sending, delivery, change)
+
+
+def _take(sending: Sending, delivery: Delivery, change: Change) -> None:
+    """Keeps that the destination took the change: for the run's report, and as what it has now."""
+    sending.report.received.append(change)
+    sending.store.took(delivery, change)
 
 
 def _end_attempt(sending: Sending, delivery: Delivery, block: ChangeBlock, reason: str, *, failed: bool) -> None:
@@ -172,12 +119,12 @@ def _end_attempt(sending: Sending, delivery: Delivery, block: ChangeBlock, reaso
 def _passing(sending: Sending, delivery: Delivery, block: ChangeBlock, reason: str, asked: timedelta | None) -> None:
     """A passing error: spends a try, then waits on the clock, or fails the delivery after the last try."""
     delivery.tries += 1
-    last = delivery.tries >= sending.policy.tries
+    last = delivery.tries >= sending.retry.tries
     _end_attempt(
         sending, delivery, block, f"gave up after {delivery.tries} tries: {reason}" if last else reason, failed=last
     )
     if not last:
-        sending.clock.wait(sending.policy.wait(delivery.tries, asked))
+        sending.clock.wait(sending.retry.wait(delivery.tries, asked))
 
 
 def _programming_error(err: Exception) -> str:
@@ -216,34 +163,54 @@ def _attempt(sending: Sending, delivery: Delivery, block: ChangeBlock) -> bool:
     return True
 
 
+def _asked[T](sending: Sending, delivery: Delivery, ask: Callable[[], T]) -> T | None:
+    """What the approval gate answers, asked again while the destination can't be read; None once the delivery has failed.
+
+    An error of the route's transforms or preconditions fails it at once, before anything is sent.
+    """
+    while delivery.state == "applying":
+        try:
+            return ask()
+        except PROGRAMMING_ERRORS as err:
+            delivery.state, delivery.reason = "failed", _programming_error(err)
+        except CannotReadError as err:
+            nothing = ChangeBlock(delivery.id, 0, delivery.version.partition, delivery.kind, delivery.id, ())
+            _passing(sending, delivery, nothing, err.reason, err.after)
+    return None
+
+
 def _send(sending: Sending, delivery: Delivery) -> None:
-    """Sends each block in turn, retrying it until its outcomes are recorded or the delivery fails."""
+    """Sends what of each block need not wait for a person, in turn, unless the delivery waits as a whole."""
     delivery.state = "applying"
-    for block_no, entries in enumerate(delivery.blocks):
-        key = block_key(delivery.id, block_no)
-        while delivery.state == "applying":
-            # A block's outcomes end its attempts, so an earlier attempt that started never completed them.
-            maybe_sent = is_maybe_sent(block_no in delivery.started, previous_outcomes_complete=False)
-            try:
-                made = _pieces(sending, entries, key, maybe_sent)
-            except PROGRAMMING_ERRORS as err:  # a route transform's error, before anything is sent
-                delivery.state, delivery.reason = "failed", _programming_error(err)
-                return
-            block = ChangeBlock(delivery.id, block_no, delivery.version.partition, delivery.kind, key, made.sent)
-            if _attempt(sending, delivery, block):
-                for undeleted in made.undeleted:
-                    piece = change_id(undeleted)
-                    skip = _entry(
-                        sending, delivery, block, Change(piece, "delete", undeleted, None, idem_key(key, piece))
-                    )
-                    sending.report.ledger.append(
-                        replace(skip, status="skipped", reason="the destination skips deletes")
-                    )
-                break
-        if delivery.state != "applying":
+    gate = Gate(sending, delivery)
+    if _asked(sending, delivery, gate.waits_whole) is not False:
+        return
+    for block_no in range(len(delivery.blocks)):
+        to_send = _asked(sending, delivery, partial(gate.block, block_no))
+        if to_send is None or not _send_block(sending, delivery, block_no, to_send):
             return
-    delivery.state = "applied"
-    delivery.reason = None
+    sending.store.applied(delivery)
+
+
+def _send_block(sending: Sending, delivery: Delivery, block_no: int, to_send: ToSend) -> bool:
+    """Sends one block, retrying it until its outcomes are recorded; false when the delivery failed instead."""
+    key = block_key(delivery.id, block_no)
+    while delivery.state == "applying":
+        # A block's outcomes end its attempts, so an earlier attempt that started never completed them.
+        maybe_sent = is_maybe_sent(block_no in delivery.started, previous_outcomes_complete=False)
+        changes = tuple(replace(piece, maybe_sent=maybe_sent) for piece in to_send.pieces)
+        block = ChangeBlock(delivery.id, block_no, delivery.version.partition, delivery.kind, key, changes)
+        if _attempt(sending, delivery, block):
+            sending.report.ledger += [_skipped(sending, delivery, block, each) for each in to_send.undeleted]
+            return True
+    return False
+
+
+def _skipped(sending: Sending, delivery: Delivery, block: ChangeBlock, key: str) -> LedgerEntry:
+    """The ledger entry of a delete the destination skips."""
+    piece = change_id(key)
+    entry = _entry(sending, delivery, block, Change(piece, "delete", key, None, idem_key(block.block_key, piece)))
+    return replace(entry, status="skipped", reason="the destination skips deletes")
 
 
 def deliver_route(sending: Sending) -> None:
