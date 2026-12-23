@@ -9,7 +9,11 @@ Pure rules: never reads a database or the clock, and never logs, since a reason 
 import re
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Literal, cast
+from enum import Enum
+from fractions import Fraction
+from typing import Literal, assert_never, cast
+
+from fcon_sdk.changes import Op, Record
 
 type Scope = Literal["change", "group", "delivery"]
 """How much waits when a rule matches: the change, its whole group, or the whole delivery."""
@@ -160,3 +164,178 @@ def _read_scoped(rule: str, scope: Scope) -> Rule | None:
     if found := _CHANGES.fullmatch(rule):
         return Changes(found["field"], scope=scope)
     return None
+
+
+class NoRecord(Enum):
+    """What the hub knows of a record at the destination when it has none to compare a change with."""
+
+    NOT_THERE = "not there"  # the destination says it lacks it, or the route never sent it
+    NOT_KNOWN = "not known"  # it is there, but nothing says what it holds
+
+
+@dataclass(frozen=True)
+class Piece:
+    """A change as the route would send it, beside what the destination has now, as far as known.
+
+    `record` holds only the fields the change sends. `preconditions` names the route's own
+    preconditions that said a person must approve it.
+    """
+
+    op: Op
+    record: Record | None
+    current: Record | NoRecord
+    preconditions: frozenset[str] = frozenset()
+
+
+def why_held(name: str, rule: Rule, piece: Piece) -> str | None:
+    """Why the rule, named `name` on its route, holds the piece, as the approver reads it; None when it does not.
+
+    The reason holds the record's own values, so it is record data. A rule about a number holds a
+    change whose field is no number, or is missing, and never raises for one.
+    """
+    match rule:
+        case Off():
+            return None
+        case FlowCode():
+            return "the flow's code says a person must approve it" if name in piece.preconditions else None
+        case AnyOf():
+            return _SENT_REASONS[rule.what] if rule.what == _sent(piece) else None
+        case Moves() | OutOfBounds() | Changes() if piece.op == "delete":
+            return None  # what a delete carries is the record's last content, not a value to send
+        case Moves():
+            return _why_moves(rule, piece)
+        case OutOfBounds():
+            return _why_out_of_bounds(rule, piece)
+        case Changes():
+            return _why_changes(rule, piece)
+        case _:  # pragma: no cover - every rule is above
+            assert_never(rule)
+
+
+_SENT_REASONS: dict[Sent, str] = {
+    "new": "is new at the destination",
+    "update": "would be updated",
+    "delete": "would be deleted",
+}
+
+
+def _sent(piece: Piece) -> Sent:
+    """What the piece does at the destination; a record there whose content is not known is updated."""
+    if piece.op == "delete":
+        return "delete"
+    return "new" if piece.current is NoRecord.NOT_THERE else "update"
+
+
+_MISSING = object()  # a field a record does not have, which is not one holding None
+
+
+def _earlier(piece: Piece, field: str) -> object:
+    """What the field holds at the destination, or `_MISSING` when no record, or no such field, is known there."""
+    return _MISSING if isinstance(piece.current, NoRecord) else piece.current.get(field, _MISSING)
+
+
+def _why_moves(rule: Moves, piece: Piece) -> str | None:
+    """Why a number that moves too far waits: how far it moves, or that there is no number to tell it from."""
+    value, earlier = (piece.record or {}).get(rule.field), _earlier(piece, rule.field)
+    new = _number(value)
+    if new is None:
+        return _why_no_number(rule.field, value)
+    if earlier is _MISSING or earlier is None:
+        return f"{rule.field} has no earlier value to compare with"
+    old = _number(earlier)
+    if old is None:
+        return f"{rule.field} was {_shown(earlier)}, not a number"
+    # As fractions, since a Decimal sum is rounded to 28 digits. From zero, any move is over every percentage.
+    moved, over = abs(Fraction(new) - Fraction(old)), Fraction(rule.over)
+    if moved <= (over * abs(Fraction(old)) / 100 if rule.is_percent else over):
+        return None
+    return f"{rule.field} moves from {_shown(earlier)} to {_shown(value)}, more than {rule.limit_text}"
+
+
+def _why_out_of_bounds(rule: OutOfBounds, piece: Piece) -> str | None:
+    """Why a number past its limit waits, or a value that is no number."""
+    value = (piece.record or {}).get(rule.field)
+    number = _number(value)
+    if number is None:
+        return _why_no_number(rule.field, value)
+    is_past = number < rule.limit if rule.side == "below" else number > rule.limit
+    return f"{rule.field} is {_shown(value)}, {rule.side} {_number_text(rule.limit)}" if is_past else None
+
+
+def _why_changes(rule: Changes, piece: Piece) -> str | None:
+    """Why a field with a new value waits; one the piece does not send stays as it is at the destination."""
+    value, earlier = (piece.record or {}).get(rule.field, _MISSING), _earlier(piece, rule.field)
+    if value is _MISSING:
+        return None
+    if earlier is _MISSING:
+        return f"{rule.field} has no earlier value to compare with"
+    return None if _is_same(earlier, value) else f"{rule.field} changes from {_shown(earlier)} to {_shown(value)}"
+
+
+def _why_no_number(field: str, value: object) -> str:
+    """Why a change waits whose field, under a rule about numbers, holds none."""
+    return f"{field} has no value to compare" if value is None else f"{field} is {_shown(value)}, not a number"
+
+
+_NUMBER_AS_TEXT = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d{1,4})?", re.ASCII)
+# A number with more digits than this, before or after its point, is none a flow sends; reckoning
+# exactly with one such as 1e999999999 would take all the memory there is.
+_MOST_DIGITS = 1000
+
+
+def _number(value: object) -> Decimal | None:
+    """The number a field holds, exactly, or None when it holds none the gate can reckon with.
+
+    A float is the number its shortest spelling shows, as people see it (0.1, not its binary
+    0.1000000000000000055). A text counts when it spells a plain number; one with thousands
+    separators, true or false, NaN and infinity do not.
+    """
+    match value:
+        case Decimal():
+            number = value
+        case bool():
+            return None
+        case int() if value.bit_length() < 4 * _MOST_DIGITS:
+            number = Decimal(value)
+        case float():
+            number = Decimal(repr(value))
+        case str() if _NUMBER_AS_TEXT.fullmatch(value.strip()):
+            number = Decimal(value.strip())
+        case _:
+            return None
+    return number if _is_reckonable(number) else None
+
+
+def _is_reckonable(number: Decimal) -> bool:
+    """Whether the number is finite and no longer than `_MOST_DIGITS` on either side of its point."""
+    exponent = number.as_tuple().exponent
+    return isinstance(exponent, int) and exponent >= -_MOST_DIGITS and number.adjusted() <= _MOST_DIGITS
+
+
+def _shown(value: object) -> str:
+    """A value as a reason shows it: a number in plain digits with its own places, a text as it is."""
+    match value:
+        case None:
+            return "nothing"
+        case "":
+            return "an empty text"
+        case bool():
+            return str(value).lower()
+        case Decimal() if _is_reckonable(value):
+            return f"{value:f}"
+        case int() if value.bit_length() >= 4 * _MOST_DIGITS:  # Python refuses to spell a longer one
+            return "a whole number too long to show"
+        case _:
+            return str(value)
+
+
+def _is_same(earlier: object, value: object) -> bool:
+    """Whether two values are the same whatever their types: 100 and 100.00 are, the texts 007 and 7 are not."""
+    if isinstance(earlier, str) and isinstance(value, str):
+        return earlier == value
+    numbers = _number(earlier), _number(value)
+    if None not in numbers:
+        return numbers[0] == numbers[1]
+    if isinstance(earlier, Decimal | float) or isinstance(value, Decimal | float):
+        return str(earlier) == str(value)  # NaN is not equal to itself, and comparing a signalling one raises
+    return earlier == value

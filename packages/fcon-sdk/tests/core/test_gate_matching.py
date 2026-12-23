@@ -139,7 +139,7 @@ def test_a_move_from_a_negative_number_is_a_share_of_its_size():
         ("1e999999999999", "1e999999999999"),
         (Decimal("1e-999999999999"), "1E-999999999999"),
         (Decimal("0e999999999999"), "0E+999999999999"),
-        (10**5000, "a whole number too long to show"),
+        pytest.param(10**5000, "a whole number too long to show", id="5001 digits"),
     ],
 )
 @pytest.mark.parametrize("rule", ["price moves over 30%", "price below 1.00", "price above 9999"])
