@@ -43,6 +43,7 @@ from uuid import UUID
 
 from fcon_sdk.core.partitions import Values
 from fcon_server import budgets
+from fcon_server.budgets.windows import hold
 from fcon_server.catalog.known_settings import length_of
 from fcon_server.connections.for_tasks import TaskValues
 from fcon_server.connections.named import of_slice
@@ -367,6 +368,8 @@ def _end_unsealed(
             else:
                 release_events(tx, partition_id, claimed.claim_token)
             rejection = rejection_of(tx, task, handed) if ending.outcome == TOKEN_REJECTED else None
+            if ending.waited is not None:  # its budget's windows before the next seal's row: a limit change's order
+                hold(tx, ending.waited.budget)
             next_seal = _next_seal(tx, partition_id)
             if _would_queue_again(ending, rejection) and next_seal is not None:
                 finish_cancelled(tx, claimed)  # the slice's next seal takes its events, as the sweeper does
