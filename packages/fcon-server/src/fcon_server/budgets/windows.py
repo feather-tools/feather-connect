@@ -12,9 +12,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from fcon_server.budgets.rules import LENGTHS, SECONDS, Length, Limits, Priority, full_windows
+from fcon_server.store.ids import new_id
 from fcon_server.store.transaction import Transaction
 
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)  # windows are aligned to it (design decision 3)
+BUDGETS = "system:budgets"  # who the window rows' changes are by
 
 
 @dataclass(frozen=True)
@@ -102,3 +104,38 @@ def has_room(tx: Transaction, budget: str, priority: Priority, calls: int) -> bo
     windows = hold(tx, budget)
     used: dict[Length, int] = {window.length: window.used_now for window in windows}
     return not full_windows(read_limits(tx, budget), priority, used, calls=calls)
+
+
+# Each counted window gets its row the first time, its start by the database's clock (date_bin, aligned
+# to the epoch); a row there already is left as it is. Inserted in the order given, the lock order.
+_ADD_WINDOWS = """
+    INSERT INTO fcon.budget_window
+        (tenant_id, id, budget, length, window_start, used, created_at, created_by, updated_at, updated_by, row_version)
+    SELECT given.tenant_id, given.id, %(budget)s, given.length, given.start, 0, %(now)s, %(by)s, %(now)s, %(by)s, 1
+    FROM (
+        SELECT %(tenant_id)s::text AS tenant_id, length, id, place,
+            date_bin(
+                CASE length WHEN 'second' THEN interval '1 second' WHEN 'minute' THEN interval '1 minute'
+                    WHEN 'hour' THEN interval '1 hour' ELSE interval '1 day' END,
+                statement_timestamp(), %(epoch)s
+            ) AS start
+        FROM unnest(%(lengths)s::text[], %(ids)s::uuid[]) WITH ORDINALITY AS listed (length, id, place)
+    ) AS given
+    WHERE given.tenant_id = %(tenant_id)s
+    ORDER BY given.place
+    ON CONFLICT (tenant_id, budget, length) DO NOTHING
+"""
+
+
+def made_and_held(tx: Transaction, budget: str) -> list[Window]:
+    """The budget's rows of every length, made when missing, held shortest first.
+
+    Every length has a row, limited or not, so the rows a take holds never grow while it holds
+    them: a row made after others were held would break the lock order. A change of limits makes
+    them too, so a budget never used yet still has rows for it and a take to lock in turn
+    (adversarial round 4: else a take and the change missed each other, and the wake was lost).
+    """
+    params = {"budget": budget, "lengths": list(LENGTHS), "epoch": EPOCH}
+    ids = [new_id() for _ in LENGTHS]
+    tx.execute(_ADD_WINDOWS, params | {"ids": ids, "now": tx.now(), "by": BUDGETS})
+    return hold(tx, budget)

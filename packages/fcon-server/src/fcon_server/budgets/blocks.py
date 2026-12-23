@@ -16,7 +16,6 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from fcon_server.budgets.rules import (
-    LENGTHS,
     PARKED_LENGTHS,
     Length,
     Limits,
@@ -31,14 +30,12 @@ from fcon_server.budgets.rules import (
     room_left,
 )
 from fcon_server.budgets.waits import wake
-from fcon_server.budgets.windows import EPOCH, Window, has_room, hold, read_limits
+from fcon_server.budgets.windows import BUDGETS, Window, has_room, hold, made_and_held, read_limits
 from fcon_server.store.context import Context
 from fcon_server.store.ids import new_id
 from fcon_server.store.transaction import Store, Transaction
 
 logger = logging.getLogger("fcon.budgets")
-
-BUDGETS = "system:budgets"  # who the window rows' changes are by
 
 
 @dataclass(frozen=True)
@@ -107,26 +104,6 @@ class NeverFits:
     reason: str
 
 
-# Each counted window gets its row the first time, its start by the database's clock (date_bin, aligned
-# to the epoch); a row there already is left as it is. Inserted in the order given, the lock order.
-_ADD_WINDOWS = """
-    INSERT INTO fcon.budget_window
-        (tenant_id, id, budget, length, window_start, used, created_at, created_by, updated_at, updated_by, row_version)
-    SELECT given.tenant_id, given.id, %(budget)s, given.length, given.start, 0, %(now)s, %(by)s, %(now)s, %(by)s, 1
-    FROM (
-        SELECT %(tenant_id)s::text AS tenant_id, length, id, place,
-            date_bin(
-                CASE length WHEN 'second' THEN interval '1 second' WHEN 'minute' THEN interval '1 minute'
-                    WHEN 'hour' THEN interval '1 hour' ELSE interval '1 day' END,
-                statement_timestamp(), %(epoch)s
-            ) AS start
-        FROM unnest(%(lengths)s::text[], %(ids)s::uuid[]) WITH ORDINALITY AS listed (length, id, place)
-    ) AS given
-    WHERE given.tenant_id = %(tenant_id)s
-    ORDER BY given.place
-    ON CONFLICT (tenant_id, budget, length) DO NOTHING
-"""
-
 # The block counted in the windows the take checked: a row of a window that has passed starts afresh;
 # a start is never moved back.
 _COUNT = """
@@ -152,18 +129,6 @@ _GIVE_BACK = """
 def _context(tenant_id: str) -> Context:
     """The budget service's context in the tenant `tenant_id`, which the claimed task gave."""
     return Context(tenant_id=tenant_id, actor=BUDGETS, request_id=f"budgets-{new_id()}")
-
-
-def _locked_windows(tx: Transaction, budget: str) -> list[Window]:
-    """The budget's rows of every length, made when missing, held shortest first.
-
-    Every length has a row, limited or not, so the rows a take holds never grow while it holds
-    them: a row made after others were held would break the lock order.
-    """
-    params = {"budget": budget, "lengths": list(LENGTHS), "epoch": EPOCH}
-    ids = [new_id() for _ in LENGTHS]
-    tx.execute(_ADD_WINDOWS, params | {"ids": ids, "now": tx.now(), "by": BUDGETS})
-    return hold(tx, budget)
 
 
 def _must_wait(  # noqa: PLR0913  # the budget, its limits and windows, which are full, and the block asked for
@@ -217,7 +182,7 @@ def take(  # noqa: PLR0913  # the store, whose budget, its priority, and the two
     if want < 1 or cost < 1:
         raise ValueError(f"a take asks for at least one call, counted as at least one: want {want}, cost {cost}")
     with store.transaction(_context(tenant_id)) as tx:
-        held = _locked_windows(tx, budget)  # before the limits, so a change to them that this waited for is seen
+        held = made_and_held(tx, budget)  # before the limits, so a change to them that this waited for is seen
         limits = read_limits(tx, budget)
         reason = never_fits(limits, budget, priority, cost=cost)
         if reason is not None:

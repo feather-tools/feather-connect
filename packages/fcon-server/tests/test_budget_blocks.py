@@ -42,7 +42,7 @@ def limit(store: Store, tenant: Context) -> Limit:
 def used(database_url: str, tenant: Context) -> Used:
     """The calls each window of a budget of the tenant has used, by length; a window with none counted is left out.
 
-    Every length has a row once a take has run (`blocks._locked_windows`), limited or not.
+    Every length has a row once a take has run (`windows.made_and_held`), limited or not.
     """
 
     def read(budget: str) -> dict[str, int]:
