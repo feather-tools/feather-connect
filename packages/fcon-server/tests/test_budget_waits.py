@@ -17,6 +17,10 @@ from uuid import UUID
 import pytest
 from server_kit import a_delivery
 
+import threading
+
+import psycopg
+
 from fcon_server.budgets.blocks import Granted, MustWait, NeverFits, give_back, take
 from fcon_server.budgets.rules import Limits, Priority
 from fcon_server.budgets.waits import park, wake, wake_due
@@ -444,3 +448,35 @@ def test_a_wake_is_logged_with_how_many_it_woke(
         wake(tx, "shop-api")
 
     assert f"tenant {tenant.tenant_id}: budget shop-api: 2 waiting tasks woken" in caplog.text
+
+
+def test_a_cancel_committed_while_the_park_looks_is_not_lost(
+    store: Store, tenant: Context, flow_id: UUID, database_url: str
+):
+    """Adversarial round 1, L1-6: the park reads the cancel flag with the task's row locked, so a cancel it waited for counts."""
+    filled(store, tenant)
+    claimed = claimed_read(store, tenant, flow_id)
+    ended: list[str] = []
+    with psycopg.connect(database_url) as operator:  # an operator's cancel, not committed yet
+        operator.execute(
+            "UPDATE fcon.task SET is_cancel_requested = true WHERE tenant_id = %s AND id = %s",
+            [tenant.tenant_id, claimed.id],
+        )
+
+        def parks() -> None:
+            with store.transaction(tenant) as tx:
+                ended.append(park(tx, claimed, "shop-api", LATER))
+
+        parker = threading.Thread(target=parks)
+        parker.start()
+        for _ in range(100):  # until the park waits for the task's row
+            row = operator.execute(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+            ).fetchone()
+            if row is not None and int(str(row[0])) > 0:
+                break
+            threading.Event().wait(0.05)
+        operator.commit()
+    parker.join()
+
+    assert ended == ["cancelled"]

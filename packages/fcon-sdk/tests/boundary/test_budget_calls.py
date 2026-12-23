@@ -173,6 +173,20 @@ class TestTheBlockOfCalls:
         assert slept == [pytest.approx(0.3)]
         assert api.answered == 1
 
+    def test_a_refused_replacement_block_leaves_nothing_of_the_old_one_to_spend(
+        self, api: _Api, steady: SteadyClock
+    ) -> None:
+        """Adversarial round 1, L1-2: the supervisor gave the old block's calls back when it was asked again."""
+        supervisor = Supervisor(Grant(2, 10.0), BudgetWait("shop-api", MIDNIGHT), Grant(50, 10.0))
+        client = WebClient(asker=supervisor)
+        client.request("GET", url(api))  # one of two spent
+        with pytest.raises(BudgetWait):
+            client.request("GET", url(api), cost=2)  # asks again: the one left is given back, and the ask refused
+
+        client.request("GET", url(api))
+
+        assert len(supervisor.asked) == 3
+
     def test_a_call_that_costs_nothing_never_asks(self, api: _Api, steady: SteadyClock) -> None:
         supervisor = Supervisor()
 

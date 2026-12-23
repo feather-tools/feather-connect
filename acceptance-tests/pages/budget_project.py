@@ -53,7 +53,7 @@ FLOWS = {ORDERS: "orders-copy", RETURNS: "returns-copy"}
 STOCK_FLOW, STOCK_ROUTE = "stock-sync", "stock"
 RECORDS_CALLS = 3  # the calls a read makes when the words name none
 STOCK_CHANGES = 6  # the stock changes "stock-sync" sends when the words name none
-PRIORITY_SETTING, HIGH = "call-priority", "high"
+PRIORITY_SETTING, HIGH = "priority", "high"  # the words' name; catalog_commands maps it to call-priority
 MIDNIGHT = "00:00"  # the time a day's window frees, in UTC, as the run's page shows it
 
 # What work that could never finish fails saying (design decision 7): its one call, and the window.

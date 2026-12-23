@@ -172,14 +172,19 @@ def test_a_move_to_reversing_counts_tries_from_the_next_attempt(warehouse: Ledge
 
 
 @pytest.mark.database
-def test_an_applying_delivery_whose_task_waits_for_its_budget_goes_back_to_waiting_with_fresh_tries(warehouse: Ledger):
+def test_an_applying_delivery_whose_task_waits_for_its_budget_goes_back_to_waiting_keeping_its_tries(warehouse: Ledger):
+    """Adversarial round 1, L1-7 (convention 19): fresh tries at every budget wait would retry a failing delivery for ever."""
     delivery_id = warehouse.seal(an_order(1001))
+    tries_from = row_of(warehouse, delivery_id).tries_from_attempt
     attempt = warehouse.started(delivery_id)
     warehouse.run(lambda tx: recording.fail(tx, attempt, "passing", "waiting for budget shop-api", chargeable=False))
 
     warehouse.run(lambda tx: ledger.wait_for_budget(tx, ledger.read(tx, delivery_id, held=True)))
 
-    assert (warehouse.read(delivery_id).state, row_of(warehouse, delivery_id).tries_from_attempt) == ("waiting", 2)
+    assert (warehouse.read(delivery_id).state, row_of(warehouse, delivery_id).tries_from_attempt) == (
+        "waiting",
+        tries_from,
+    )
 
 
 @pytest.mark.database

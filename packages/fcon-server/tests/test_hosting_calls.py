@@ -86,6 +86,55 @@ class TestWorkThatCouldNeverFinish:
         assert "wait" in calls.answer(ask(calls=0))
 
 
+class TestAReportOfCallsSpent:
+    def test_a_count_reported_wrong_gives_nothing_back(self) -> None:
+        """Adversarial round 1, L1-8: calls spent but not reported must never be given back for another worker."""
+        service = Service([Granted(a_block(10))])
+        calls = Calls(service)
+        calls.answer(ask())
+
+        calls.settle_reported(None)
+
+        assert (service.given_back, calls.block) == ([], None)
+
+    def test_a_count_reported_gives_back_what_was_not_spent(self) -> None:
+        service = Service([Granted(a_block(10))])
+        calls = Calls(service)
+        calls.answer(ask())
+
+        calls.settle_reported(4)
+
+        assert [unused for _, unused in service.given_back] == [6]
+
+
+class TestAShortWait:
+    """A wait of a second or two is waited in place, so a page or a block under way is not replayed."""
+
+    def test_a_short_wait_is_slept_through_and_the_take_tried_again(self) -> None:
+        slept: list[float] = []
+        service = Service([MustWait("shop-api", MIDNIGHT, "second", waits_s=0.4), Granted(a_block(3))])
+
+        answer = Calls(service, sleep=slept.append).answer(ask())
+
+        assert (answer, slept) == ({"granted": 3, "for_s": 10.0}, [0.4])
+
+    def test_a_long_wait_is_answered_at_once(self) -> None:
+        slept: list[float] = []
+        service = Service([MustWait("shop-api", MIDNIGHT, "day", waits_s=3600.0)])
+
+        answer = Calls(service, sleep=slept.append).answer(ask())
+
+        assert ("wait" in answer, slept) == (True, [])
+
+    def test_short_waits_that_keep_finding_no_room_end_as_a_wait(self) -> None:
+        short = MustWait("shop-api", MIDNIGHT, "second", waits_s=0.4)
+        slept: list[float] = []
+
+        answer = Calls(Service([short] * 4), sleep=slept.append).answer(ask())
+
+        assert ("wait" in answer, len(slept)) == (True, 3)
+
+
 class TestGivingBack:
     def test_asking_again_gives_back_what_the_block_did_not_spend(self) -> None:
         first, second = a_block(10), a_block(10)

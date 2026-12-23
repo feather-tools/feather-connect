@@ -404,3 +404,16 @@ def test_a_call_that_never_fits_is_logged(
         f"tenant {tenant.tenant_id}: budget shop-api: a call never fits:"
         " one call counts as 20 and shop-api allows 10 a second"
     ) in caplog.text
+
+
+def test_a_take_with_room_for_the_call_but_not_a_whole_block_gets_what_is_left(
+    store: Store, tenant: Context, limit: Limit, used: Used
+):
+    """Adversarial round 1, L1-1: else a batch sized to fit its window could never finish its last call."""
+    limit(per_day=25)
+    for _ in range(12):  # blocks of two calls: a tenth of 25
+        take(store, tenant.tenant_id, "shop-api", "high", want=50, cost=1)
+
+    block = granted(take(store, tenant.tenant_id, "shop-api", "high", want=50, cost=1))
+
+    assert (block.calls, used("shop-api")["day"]) == (1, 25)

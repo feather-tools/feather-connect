@@ -591,6 +591,22 @@ class TestABudgetedDelivery:
         shop.deliver(retried)
         assert (shop.task(retried.id).state, shop.delivery_state(delivery_id)) == ("done", "applied")
 
+    def test_a_reverse_bigger_than_its_window_fails_as_never_fitting_instead_of_replaying(self, shop: Shop):
+        """Adversarial round 1, L1-3 (convention 19): a reverse resends every block after a wait, so it keeps no progress."""
+        shop.limits(per_day=2)
+        delivery_id = shop.seal_levels(1, 2, 3, 4)
+        for _day in range(2):  # applied in blocks of two, a day each
+            shop.deliver(shop.claim(["deliver"]))
+            shop.next_day()
+        with shop.store.transaction(shop.tenant) as tx:
+            ledger.move(tx, ledger.read(tx, delivery_id), "reversing")
+        claimed = shop.claim(["deliver"])
+
+        shop.deliver(claimed)
+
+        assert shop.task(claimed.id).state == "failed"
+        assert shop.task_error(claimed.id) == "never fits budget shop-api (2 calls per day): raise the limit or retry"
+
     def test_raising_the_limit_sends_the_block_again_and_the_delivery_is_applied(self, shop: Shop):
         shop.limits(per_day=2)
         delivery_id = shop.seal_levels(1, 2, 3)
