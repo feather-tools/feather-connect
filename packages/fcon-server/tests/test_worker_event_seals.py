@@ -1754,6 +1754,40 @@ def test_a_seal_waiting_for_its_budget_gives_its_events_back_untried_and_waits_i
     assert open_seal_tasks(shop) == 0  # the slice's one open seal is the one waiting
 
 
+@dataclass(frozen=True)
+class HandedWait:
+    state: str
+    waits_for_budget: str | None
+    not_before: datetime
+    budget_waits_without_progress: int
+
+
+_OPEN_SEAL = """
+    SELECT state, waits_for_budget, not_before, budget_waits_without_progress FROM fcon.task
+    WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND state IN ('queued', 'waiting')
+"""
+
+
+def test_a_seal_waiting_for_its_budget_while_its_slices_next_seal_is_queued_hands_that_seal_its_wait(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+):
+    """Adversarial round 3, L1-4: else each next seal runs into the full budget at once, unseen, for ever."""
+    monkeypatch.setattr("fcon_server.hosting.session.run_read", waiting_for_its_budget)
+    with shop.store.transaction(shop.tenant) as tx:
+        tx.insert(BUDGET, {"name": "shop-api", "per_day": 1})
+    take(shop.store, shop.tenant.tenant_id, "shop-api", "high", want=1, cost=1)
+    shop.push("orders", an_order("evt-1", "paid"))
+    task = shop.claimed()
+    shop.push_only("orders", an_order("evt-2", "paid"))  # its slice's next seal task is queued
+
+    shop.sealed(task)
+
+    with shop.store.transaction(shop.tenant) as tx:
+        handed = tx.fetch_all(HandedWait, _OPEN_SEAL, {})
+    assert task_state(shop, task.id) == "cancelled"
+    assert handed == [HandedWait("waiting", "shop-api", NEW_YEAR, 1)]
+
+
 def test_a_seal_whose_budget_allows_few_calls_claims_only_what_one_window_can_fetch(
     shop: Shop, monkeypatch: pytest.MonkeyPatch
 ):
