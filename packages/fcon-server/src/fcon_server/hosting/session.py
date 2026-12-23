@@ -776,8 +776,8 @@ def _checked_outcomes(
     return answered, tuple(pieces)
 
 
-def _deliver_fields(request: DeliverRequest, block: ChangeBlock) -> dict[str, object]:
-    """The `deliver` frame's fields: the request's, and the block's description."""
+def block_fields(request: DeliverRequest, block: ChangeBlock) -> dict[str, object]:
+    """The fields of a frame about a block: the request's, and the block's description."""
     return {
         "package": request.package,
         "contract": request.contract,
@@ -796,10 +796,29 @@ def _deliver_fields(request: DeliverRequest, block: ChangeBlock) -> dict[str, ob
     }
 
 
-def _block_answer(
-    host: Host, request: DeliverRequest, block: ChangeBlock, package_log: PackageLog, lookups: Lookups | None
-) -> DeliverEnding:
-    """Answers the host's log lines and lookups until it answers the block.
+@dataclass(frozen=True)
+class BlockQuestion[Answer]:
+    """What a host is asked about one block, in one frame, and how its answer is read.
+
+    `kind` is the frame's type, `fields` its header's others, and `body` the block's changes.
+    `read` gives the answer a frame holds, or None for a frame of a type that is no answer; it
+    raises `ProtocolError` for an answer that doesn't fit the block.
+    """
+
+    kind: str
+    fields: Mapping[str, object]
+    body: bytes = field(repr=False)
+    read: Callable[[Frame, Redactor], Answer | None]
+
+
+def _answer[Answer](
+    host: Host,
+    request: DeliverRequest,
+    question: BlockQuestion[Answer],
+    package_log: PackageLog,
+    lookups: Lookups | None,
+) -> Answer | DeliverEnding:
+    """Answers the host's log lines and lookups until it answers the question, or says why it can't.
 
     Raises `ProtocolError` for anything else it sends (a lookup too, without `lookups`), and
     `_Lasting` for a lookup's answer over the block cap.
@@ -811,9 +830,6 @@ def _block_answer(
             case "lookup" if lookups is not None:
                 kind, body, fields = lookup_answer(lookups, frame, request.block_cap)
                 write_frame(host.outgoing, {"type": kind, **fields}, body, request.block_cap)
-            case "outcomes":
-                outcomes, pieces = _checked_outcomes(block, frame.body, request.block_cap, package_log.redactor)
-                return DeliverEnding("done", outcomes, pieces)
             case "end":
                 ends = _BLOCK_ENDS | (_SIGNED_IN_ENDS if request.sign_in is not None else frozenset[str]())
                 said = _said_end(frame, ends, "block", package_log.redactor)
@@ -823,8 +839,44 @@ def _block_answer(
             case "crash":
                 return DeliverEnding("crashed", crash=host.ended())
             case other:
-                raise ProtocolError(f"the host sent {other}")
+                answer = question.read(frame, package_log.redactor)
+                if answer is None:
+                    raise ProtocolError(f"the host sent {other}")
+                return answer
     return DeliverEnding("crashed", crash=host.ended())
+
+
+def ask_host[Answer](  # noqa: PLR0913  # the question and its task, and what logs and answers the host's lines and lookups
+    host: Host,
+    claimed: ClaimedTask,
+    request: DeliverRequest,
+    question: BlockQuestion[Answer],
+    package_log: PackageLog | None = None,
+    lookups: Lookups | None = None,
+) -> Answer | DeliverEnding:
+    """Asks the host about a block of the claimed deliver task and gives its answer, or the ending that says why there is none.
+
+    `package_log` logs the package's lines; give the task's one for each frame, so its cap counts
+    across them. Without one, the frame gets its own. `lookups` answers the route's transforms'
+    lookups; without it, a lookup breaks the protocol. A host that breaks the protocol is stopped
+    and the block ends lasting, as it does for a lookup's answer over the block cap; one that went
+    has crashed. How long the host may take is the caller's to hold it to (`hosts.stopped_past`).
+    An ending's reason is cut and masked of the request's secrets.
+    """
+    redactor = Redactor(request.secrets.values())
+    host.redactor = host.redactor.joined(request.secrets.values())
+    try:
+        write_frame(host.outgoing, {"type": question.kind, **question.fields}, question.body, request.block_cap)
+        return _answer(host, request, question, package_log or PackageLog(claimed, redactor), lookups)
+    except _Lasting as err:
+        host.stop("protocol")  # it waits for an answer that will not come
+        return DeliverEnding("lasting", reason=_storable(redactor.text(str(err))))
+    except ProtocolError as err:
+        host.stop("protocol")
+        reason = _storable(redactor.text(f"the package host broke the protocol: {err}"))
+        return DeliverEnding("lasting", reason=reason)
+    except OSError:  # the host went while the supervisor was talking to it (a broken pipe; on Windows, errno 22)
+        return DeliverEnding("crashed", crash=host.ended())
 
 
 def run_deliver(  # noqa: PLR0913  # the block and its task, and what logs and answers the host's lines and lookups
@@ -835,38 +887,23 @@ def run_deliver(  # noqa: PLR0913  # the block and its task, and what logs and a
     package_log: PackageLog | None = None,
     lookups: Lookups | None = None,
 ) -> DeliverEnding:
-    """Sends one block of the claimed deliver task through `host`, and gives how it ended.
-
-    `package_log` logs the package's lines; give the task's one for each of its blocks, so its
-    cap counts across them. Without one, the block gets its own. `lookups` answers the route's
-    transforms' lookups, the delivery's pinned ones; without it, a lookup breaks the protocol.
-    A lookup's answer over the block cap ends the block lasting, the host stopped.
+    """Sends one block of the claimed deliver task through `host`, and gives how it ended (`ask_host`).
 
     The block goes in one `deliver` frame; the host answers with the destination's outcomes,
-    each piece's source key checked against the block's, or an `end` saying why it could not. A host that
-    breaks the protocol is stopped and the block ends lasting; one that went has crashed. Reasons
-    and destination ids are cut and masked of the request's secrets.
+    each piece's source key checked against the block's, or an `end` saying why it could not.
+    `lookups` are the delivery's pinned ones. Reasons and destination ids are cut and masked of the
+    request's secrets.
     """
-    redactor = Redactor(request.secrets.values())
-    host.redactor = host.redactor.joined(request.secrets.values())
-    try:
-        write_frame(
-            host.outgoing,
-            {"type": "deliver", **_deliver_fields(request, block)},
-            encode_changes(block.changes),
-            request.block_cap,
-        )
-        ending = _block_answer(host, request, block, package_log or PackageLog(claimed, redactor), lookups)
-    except _Lasting as err:
-        host.stop("protocol")  # it waits for an answer that will not come
-        ending = DeliverEnding("lasting", reason=_storable(redactor.text(str(err))))
-    except ProtocolError as err:
-        host.stop("protocol")
-        reason = _storable(redactor.text(f"the package host broke the protocol: {err}"))
-        ending = DeliverEnding("lasting", reason=reason)
-    except OSError:  # the host went while the supervisor was talking to it (a broken pipe; on Windows, errno 22)
-        ending = DeliverEnding("crashed", crash=host.ended())
-    return ending
+
+    def read(frame: Frame, redactor: Redactor) -> DeliverEnding | None:
+        """The block's outcomes, checked, from the frame that answers it."""
+        if frame.type != "outcomes":
+            return None
+        outcomes, pieces = _checked_outcomes(block, frame.body, request.block_cap, redactor)
+        return DeliverEnding("done", outcomes, pieces)
+
+    question = BlockQuestion("deliver", block_fields(request, block), encode_changes(block.changes), read)
+    return ask_host(host, claimed, request, question, package_log, lookups)
 
 
 TEST_TIME_LIMIT_S = 60.0  # a connection's test: past it the host is stopped (connection-secrets decision 6)

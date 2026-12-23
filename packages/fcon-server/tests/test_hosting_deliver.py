@@ -194,13 +194,16 @@ class TestARealHost:
         assert (ending.outcome, ending.crash.kind, ending.crash.caused_by_task) == ("crashed", "time_limit", True)
 
 
-def outcomes(*answers: CrossingOutcome, skipped: tuple[str, ...] = ()) -> tuple[dict[str, object], bytes]:
-    """An `outcomes` frame of these answers and skipped source keys, written as a host would, whatever they say."""
+def outcomes(
+    *answers: CrossingOutcome, skipped: tuple[str, ...] = (), undeleted: tuple[str, ...] = ()
+) -> tuple[dict[str, object], bytes]:
+    """An `outcomes` frame of these answers and source keys sent nothing, written as a host would, whatever they say."""
     names = ("change_id", "status", "dest_id", "reason", "op", "key")
     columns: dict[str, list[str | None]] = {name: [getattr(each, name) for each in answers] for name in names}
     columns["record"] = [None if each.record is None else json.dumps(each.record) for each in answers]
-    columns = {name: values + [None] * len(skipped) for name, values in columns.items()}
-    columns["skipped_key"] = [None] * len(answers) + list(skipped)
+    columns = {name: values + [None] * len(skipped + undeleted) for name, values in columns.items()}
+    columns["skipped_key"] = [None] * len(answers) + list(skipped) + [None] * len(undeleted)
+    columns["undeleted_key"] = [None] * len(answers + skipped) + list(undeleted)
     fields = [pa.field(name, pa.string()) for name in columns]
     return {"type": "outcomes"}, arrow_stream(fields, [pa.array(values, pa.string()) for values in columns.values()])
 

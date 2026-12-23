@@ -220,15 +220,14 @@ def unsent_key(row: Mapping[str, Any], skipped: str, undeleted: str) -> UnsentKe
 
     Raises `ProtocolError` for a row that names one in both, or beside a piece.
     """
-    skipped_key, undeleted_key = row[skipped], row[undeleted]
-    if skipped_key is None and undeleted_key is None:
+    named = [column for column in (skipped, undeleted) if row[column] is not None]
+    if not named:
         return None
-    if skipped_key is not None and undeleted_key is not None:
+    if len(named) > 1:
         raise ProtocolError("a source key crossed as skipped and as not deleted")
-    if any(value is not None for name, value in row.items() if name not in (skipped, undeleted)):
+    if any(value is not None for name, value in row.items() if name not in named):
         raise ProtocolError("a skipped key crossed with a piece")
-    is_skipped = skipped_key is not None
-    return UnsentKey(skipped_key if is_skipped else undeleted_key, is_skipped)
+    return UnsentKey(row[named[0]], is_skipped=named == [skipped])
 
 
 def _outcome(row: Mapping[str, Any]) -> CrossingOutcome:
