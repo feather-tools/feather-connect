@@ -82,17 +82,28 @@ def one[R](tx: Transaction, row: type[R], query: LiteralString, row_id: object) 
     return found
 
 
-# Straight into the table, never through the store's helpers: those would copy the block into the audit log.
-KEEP_BLOCK = """
-    INSERT INTO fcon.kept_change_block (tenant_id, id, created_at, created_by, delivery_id, block_number, row_count, data)
-    VALUES (%(tenant_id)s, %(id)s, %(stamped_at)s, %(stamped_by)s, %(delivery_id)s, 0, 2, 'PAR1')
+# Set-based, never through the store's helpers: those would copy the block into the audit log.
+KEPT_ROWS = """
+    CREATE TEMPORARY TABLE new_kept (
+        tenant_id text NOT NULL, id uuid NOT NULL, delivery_id uuid NOT NULL, block_number integer NOT NULL,
+        row_count integer NOT NULL, data bytea NOT NULL
+    ) ON COMMIT DROP
+"""
+KEEP = """
+    INSERT INTO fcon.kept_change_block
+        (tenant_id, id, created_at, created_by, delivery_id, block_number, row_count, data)
+    SELECT k.tenant_id, k.id, %(stamped_at)s, %(stamped_by)s, k.delivery_id, k.block_number, k.row_count, k.data
+    FROM pg_temp.new_kept k WHERE k.tenant_id = %(tenant_id)s
 """
 
 
 def keep_block(tx: Transaction, delivery_id: UUID) -> UUID:
     """Adds a block of the delivery's kept changes; gives its id."""
     block_id = new_id()
-    tx.execute(KEEP_BLOCK, {"id": block_id, "delivery_id": delivery_id, **tx.stamp()})
+    tx.execute(KEPT_ROWS)
+    columns = ["id", "delivery_id", "block_number", "row_count", "data"]
+    tx.copy_rows("new_kept", columns, [(block_id, delivery_id, 0, 2, b"PAR1")])
+    tx.execute(KEEP, tx.stamp())
     return block_id
 
 

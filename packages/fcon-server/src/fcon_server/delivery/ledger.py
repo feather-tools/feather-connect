@@ -27,7 +27,7 @@ from fcon_server.store.tables import DELIVERY, HOLD
 from fcon_server.store.transaction import Transaction
 
 type DeliveryKind = Literal["live", "starting", "catch_up", "moved_out", "replay", "released"]
-type Content = Literal["changes", "state", "records"]
+type Content = Literal["changes", "state", "records", "kept"]
 type DeliveryState = Literal[
     "waiting", "applying", "applied", "failed", "held", "skipped", "superseded", "reversing", "reversed", "lost"
 ]

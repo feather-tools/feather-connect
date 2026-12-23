@@ -79,6 +79,9 @@ CROSS_REFERENCE = Table("fcon.cross_reference", key=("tenant_id", "id"), changes
 HOLD = Table("fcon.hold", key=("tenant_id", "id"), changes=True)
 SET_ASIDE_RECORD = Table("fcon.set_aside_record", key=("tenant_id", "id"), changes=True)
 WAITING_RECORD = Table("fcon.waiting_record", key=("tenant_id", "id"), changes=True)
+# The changes waiting for approval, as they would be sent (approval-gate; ADR 0048): written and
+# deleted set-based, never through the store's helpers, whose audit record would hold the records.
+KEPT_CHANGE_BLOCK = Table("fcon.kept_change_block", key=("tenant_id", "id"), changes=False)
 DELIVERY_LEDGER = (
     ROUTE_START,
     DELIVERY,
@@ -89,6 +92,7 @@ DELIVERY_LEDGER = (
     HOLD,
     SET_ASIDE_RECORD,
     WAITING_RECORD,
+    KEPT_CHANGE_BLOCK,
 )
 
 # A lookup pin (route-transforms, design decision 4): the commit of a dataset a delivery's or a read's
