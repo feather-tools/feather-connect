@@ -348,7 +348,22 @@ def test_any_match_holds_a_replacement_whole():
 def test_a_replacement_waits_when_what_it_replaces_is_not_known():
     found = verdict(policy(), sent(2000, 1), Holdings(None), replaces=True)
 
-    assert found == Verdict(is_whole=True, why=NOT_KNOWN_HOW_MANY)
+    assert found == Verdict(is_whole=True, why=NOT_KNOWN_HOW_MANY, mass_delete=NOT_KNOWN_HOW_MANY)
+
+
+@pytest.mark.parametrize(
+    ("settings", "pieces"),
+    [({"approval": "every-delivery"}, {}), (MOVES, {"2000": DOUBLED})],
+    ids=["every delivery", "a rule matched"],
+)
+def test_a_replacement_held_for_another_reason_still_says_its_deletes_are_not_known(
+    settings: dict[str, str], pieces: Mapping[str, Record]
+):
+    found = verdict(
+        policy(**settings), {key: piece(record) for key, record in pieces.items()}, Holdings(None), replaces=True
+    )
+
+    assert (found.is_whole, found.mass_delete) == (True, NOT_KNOWN_HOW_MANY)
 
 
 def test_a_replacement_goes_unknown_when_no_mass_delete_is_held():

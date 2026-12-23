@@ -291,18 +291,17 @@ class Tally:
             if limits_say and holdings.count is not None
             else None
         )
-        why = self._why_whole(mass_delete if limits_hold else None, holdings, limits_hold=limits_hold)
+        if holdings.count is None and limits_hold and policy.limits.ways():
+            # Said whatever else holds it, so an approver must give a reason (Codex review, round 1).
+            mass_delete = NOT_KNOWN_HOW_MANY
+        why = self._why_whole(mass_delete if limits_hold else None)
         return Verdict(why is not None, why, mass_delete, self._groups)
 
-    def _why_whole(self, mass_delete: str | None, holdings: Holdings, *, limits_hold: bool) -> str | None:
+    def _why_whole(self, mass_delete: str | None) -> str | None:
         """Why the delivery waits as one, in words that hold no record's value; None when it does not."""
         waits_anyway = _holds_every_delivery(self._policy)
         if mass_delete is not None and (self._replaces_slices or waits_anyway):
             return mass_delete
         if self._whole_by is not None:
             return f"a change matches the rule {self._whole_by}"
-        if waits_anyway:
-            return EVERY_DELIVERY
-        if holdings.count is None and limits_hold and self._policy.limits.ways():
-            return NOT_KNOWN_HOW_MANY
-        return None
+        return EVERY_DELIVERY if waits_anyway else None
