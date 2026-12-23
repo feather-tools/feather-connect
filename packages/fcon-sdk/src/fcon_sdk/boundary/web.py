@@ -44,6 +44,7 @@ _REJECTED = 401  # the system turned the access token down
 TIMEOUT_S = 30.0
 BLOCK_CALLS = 50  # the calls a block asks for, the most the supervisor grants (call-budgets, design decision 5)
 CALLS_MARGIN_S = 0.5  # a block's calls are dropped this long before the supervisor said they end
+UNUSABLE_GRANTS = 3  # grants ending before they can be used that a call waits out before it fails (convention 19)
 
 
 @dataclass(frozen=True)
@@ -198,8 +199,9 @@ class WebClient:
 
         A new block replaces what was left: the supervisor gives back what a block did not spend.
         A block granted with less time left than the margin is waited out, until its window ends,
-        and asked for again, so no call is paid from a window that has ended. Called with the
-        lock held.
+        and asked for again, so no call is paid from a window that has ended; after
+        `UNUSABLE_GRANTS` such waits the call fails, `BudgetNeverFits`, rather than wait for ever.
+        Called with the lock held.
         """
         asker = self._asker
         if asker is None or cost == 0:
@@ -208,9 +210,16 @@ class WebClient:
             self._calls_left = 0
         if cost > self._calls_left:
             self._take_block(asker, Ask(max(cost, BLOCK_CALLS), cost, self._taken_calls()))
-        while monotonic() >= self._calls_end_at:  # granted too near its window's end to use: wait for the next
+        for _ in range(UNUSABLE_GRANTS):  # granted too near its window's end to use: wait for the next
+            if monotonic() < self._calls_end_at:
+                break
             sleep(max(0.0, self._calls_end_at + CALLS_MARGIN_S - monotonic()))
             self._take_block(asker, Ask(max(cost, BLOCK_CALLS), cost, self._taken_calls()))
+        if monotonic() >= self._calls_end_at:
+            raise BudgetNeverFits(
+                f"{UNUSABLE_GRANTS + 1} grants of calls in a row ended before a call could use them: this worker "
+                "reaches its supervisor too slowly; check the worker's machine, then retry"
+            )
         self._calls_left -= cost
 
     def _take_block(self, asker: CallsAsker, ask: Ask) -> None:

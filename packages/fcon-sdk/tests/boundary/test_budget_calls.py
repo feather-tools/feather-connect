@@ -177,7 +177,11 @@ class TestTheBlockOfCalls:
         self, api: _Api, steady: SteadyClock, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Convention 19: a worker too slow to reach its supervisor never waits out grants for ever."""
-        monkeypatch.setattr("fcon_sdk.boundary.web.sleep", lambda seconds: setattr(steady, "now", steady.now + seconds))
+
+        def sleep(seconds: float) -> None:
+            steady.now += seconds
+
+        monkeypatch.setattr("fcon_sdk.boundary.web.sleep", sleep)
         supervisor = Supervisor(*[Grant(50, 0.3)] * 4)
 
         with pytest.raises(BudgetNeverFits, match="ended before a call could use them"):
