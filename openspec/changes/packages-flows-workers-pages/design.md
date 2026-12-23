@@ -46,12 +46,17 @@ action would then never differ, and #114's menu needs the page's own action).
 
 ### 2. A form names the row version its page read, and the services check it
 
-`switch` and `cancel_switch` take the version of the package's state row that was read, 0 before its
-first switch (the page's Try again is a switch to the same version, which a failed switch takes); `set_setting` and `clear_setting` the version of the operator's
-value, 0 when there has never been one. Another version raises `ChangedBySomeoneElseError`, shown
+`switch` and `cancel_switch` take the version of the package's state that was read, 0 before its
+first switch (the page's Try again is a switch to the same version, which a failed switch takes; so
+`restart_switch` takes none). It is the state row's version less its failed starts
+(`switching.read_version_of`): a worker counting a failed start is no one's change, and refuses no
+press. `set_setting` and `clear_setting` take the version of the operator's value, 0 when there has
+never been one, and the kind of entry, a flow, so that a dataset's or a route's name posted by hand
+is not found. Another version raises `ChangedBySomeoneElseError`, shown
 as "changed by someone else since it was read" (409). The commands pass none and act on what they
 find, as before. What was asked for already is no conflict and writes nothing: a switch to the
-version already on its way, a setting set to the value it has.
+version already on its way, a setting set to the value it has, a cancel of a switch that is gone.
+A cancel sends the switch's target too: when that version was switched on meanwhile, it is refused.
 
 So a second press changes nothing, with scripts on or off. A switch asked for again no longer
 starts its count of failed starts from 0, for the command line too; `--restart` does that.
@@ -68,6 +73,9 @@ is added, one only in the switched-on version is dropped. Each problem carries w
 connection, a flow or the package), which the page links to; the command line keeps its commands.
 The press runs the checks again, on locked rows.
 
+A connection's page shows the fields an installed version names too, before its switch
+(`settable_connections`, which the changes already took): it is where a missing secret is set.
+
 Rejected: confirming in the version's row (no room for the flows and the problems, and the page
 refreshes itself during an install); a dialog (needs scripts).
 
@@ -75,9 +83,10 @@ refreshes itself during an install); a dialog (needs scripts).
 
 The form's route queues the install and answers with a redirect; after the answer is sent, it waits
 for the worker as the API's route does (`wait_for_install`, at most 45 seconds) and finishes the
-install. The sweeper still finishes one whose server stopped meanwhile, or that took longer. The
-page refreshes itself every 5 seconds while an install or a switch is in progress, by a `meta`
-refresh, as a connection's page does while it tests.
+install, for four installs at once at most. The sweeper finishes the others, and one whose server
+stopped meanwhile or that took longer. The page refreshes itself every 5 seconds while an install or
+a switch is in progress, by a `meta` refresh, as a connection's page does while it tests; not while
+it answers a refusal or has a Reason field, which a refresh would take away.
 
 Rejected: waiting before answering (up to 45 seconds of a blank page); leaving it to the sweeper
 alone (up to 30 seconds more of "installing"); finishing it when the page is read (a read that
@@ -98,6 +107,8 @@ The list of flows reads each flow's newest run. A migration adds the index
 `run_flow_created_at` on tenant, flow, start and id; without it the database would walk every
 flow's runs to find the last one of a flow that rarely runs.
 
+`run_flow_id` (tenant, flow) is then a prefix of it; it stays, since a migration here only adds.
+
 Rejected: the last run kept on the flow's row (a write more for every run, and a second truth).
 
 ## Threats (security-baseline)
@@ -116,10 +127,10 @@ Rejected: the last run kept on the flow's row (a write more for every run, and a
 
 ## Risks / Trade-offs
 
-- A worker counting a failed start moves the state row, so a Cancel pressed on a page read just
-  before is refused once and shown again. The page refreshes itself every 5 seconds meanwhile.
-- Each install pressed keeps one of the server's threads for up to 45 seconds, as each
-  `fcon install` does.
+- An install pressed keeps one of the server's threads for up to 45 seconds, as each
+  `fcon install` does; the pages keep four at most, so that they always answer.
+- A page left open while an install or a switch is in progress counts as use every 5 seconds, so
+  the session does not end for idleness meanwhile; its longest life still ends it.
 - Until #114, a viewer sees the items Packages and Flows and is refused, as with Connections.
 
 ## Migration Plan
