@@ -7,8 +7,8 @@ A task whose work names no budget has none. Each test has a tenant and a package
 """
 
 import secrets
-from dataclasses import dataclass
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 

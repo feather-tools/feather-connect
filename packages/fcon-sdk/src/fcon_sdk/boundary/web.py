@@ -1,7 +1,7 @@
 """The shared web client, `ctx.http`: how every connector calls a web API, counted for the budgets (R13.10, R13.2; #42 point 7).
 
 Built on the standard library, so a package needs nothing more. Each call adds its declared cost
-to a count the host reports with the next block (`take_calls`), whether or not it succeeds, since
+to a count the host reports with the next block (`CallMeter`), whether or not it succeeds, since
 the other system counted it too. An answer that may change on its own is a passing error,
 raised as `Retry` (#42 point 4): a timeout, a refused connection, 408, 425, 429 and 5xx, with the
 wait the other system asked for in `Retry-After`. Every other answer, 4xx included, is returned
@@ -177,14 +177,41 @@ class _WithinOrigin(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+class CallMeter:
+    """The cost of the calls one task's web client made since the host last reported them, safe across threads.
+
+    The host keeps it (on its `Wire`) and reports what it takes with each block, ask and end; the
+    package's `ctx.http` has no way to take or reset it (adversarial round 2: a connector that could
+    would report its calls unspent and have them given back).
+    """
+
+    def __init__(self) -> None:
+        self._calls = 0
+        self._lock = threading.Lock()
+
+    def add(self, cost: int) -> None:
+        """Counts a call of `cost`."""
+        with self._lock:
+            self._calls += cost
+
+    def take(self) -> int:
+        """The cost counted since the last time this was asked, counted from 0 again."""
+        with self._lock:
+            calls, self._calls = self._calls, 0
+        return calls
+
+
 class WebClient:
     """The client one task's connector calls web APIs through; it counts each call's cost and signs in when it can.
 
-    `asker`, given only for a task with a budget, is how it asks the supervisor for calls.
+    `asker`, given only for a task with a budget, is how it asks the supervisor for calls; `meter`
+    counts what each call cost, for the host to report (a fresh one when none is given).
     """
 
-    def __init__(self, sign_in: SignIn | None = None, asker: CallsAsker | None = None) -> None:
-        self._calls = 0
+    def __init__(
+        self, sign_in: SignIn | None = None, asker: CallsAsker | None = None, meter: CallMeter | None = None
+    ) -> None:
+        self._meter = CallMeter() if meter is None else meter
         self._sign_in = sign_in
         self._signed_opener = None if sign_in is None else urllib.request.build_opener(_WithinOrigin(sign_in.origin))
         self._asker = asker
@@ -209,12 +236,12 @@ class WebClient:
         if monotonic() >= self._calls_end_at:
             self._calls_left = 0
         if cost > self._calls_left:
-            self._take_block(asker, Ask(max(cost, BLOCK_CALLS), cost, self._taken_calls()))
+            self._take_block(asker, Ask(max(cost, BLOCK_CALLS), cost, self._meter.take()))
         for _ in range(UNUSABLE_GRANTS):  # granted too near its window's end to use: wait for the next
             if monotonic() < self._calls_end_at:
                 break
             sleep(max(0.0, self._calls_end_at + CALLS_MARGIN_S - monotonic()))
-            self._take_block(asker, Ask(max(cost, BLOCK_CALLS), cost, self._taken_calls()))
+            self._take_block(asker, Ask(max(cost, BLOCK_CALLS), cost, self._meter.take()))
         if monotonic() >= self._calls_end_at:
             raise BudgetNeverFits(
                 f"{UNUSABLE_GRANTS + 1} grants of calls in a row ended before a call could use them: this worker "
@@ -231,16 +258,6 @@ class WebClient:
             raise ProtocolError(f"the supervisor granted {grant.calls} calls to a call costing {ask.cost}")
         self._calls_left = grant.calls
         self._calls_end_at = asked_at + grant.for_s - CALLS_MARGIN_S
-
-    def take_calls(self) -> int:
-        """The cost of the calls made since the last time this was asked, counted from 0 again."""
-        with self._lock:
-            return self._taken_calls()
-
-    def _taken_calls(self) -> int:
-        """`take_calls`, with the lock held."""
-        calls, self._calls = self._calls, 0
-        return calls
 
     def request(  # noqa: PLR0913  # the parts of a call, each with a default; all but the first two by name
         self,
@@ -310,7 +327,7 @@ class WebClient:
             raise ValueError(f"a call's cost is a whole number of 0 or more, not {cost!r}")
         with self._lock:
             self._pay(cost)
-            self._calls += cost
+            self._meter.add(cost)
         return urllib.request.Request(url, data=body, headers=dict(headers or {}), method=method)  # noqa: S310  # http and https only, checked above
 
     @staticmethod

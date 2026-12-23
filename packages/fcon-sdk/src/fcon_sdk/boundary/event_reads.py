@@ -203,7 +203,7 @@ def _sent(
             failed=answer.failed,
             last=number == blocks,
             read=len(answer.records),
-            calls=ctx.http.take_calls(),
+            calls=wire.meter.take(),
             **closing(answer.closed_through),
         )
         reply = wire.receive()

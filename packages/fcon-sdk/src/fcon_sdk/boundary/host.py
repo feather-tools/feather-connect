@@ -257,7 +257,7 @@ def _read(task: ReadTask, dataset: Dataset, ctx: HostContext, wire: Wire) -> dic
             body, skipped = _block_body(task, dataset, block, ctx, wire.redactor)
             if len(body) > task.block_cap:
                 raise Fail(f"a block of {len(body)} bytes is over the cap of {task.block_cap}: yield smaller blocks")
-            calls = ctx.http.take_calls()
+            calls = wire.meter.take()
             wire.send(
                 "block",
                 body,
@@ -346,7 +346,7 @@ def _run_read(task: ReadTask, wire: Wire) -> dict[str, object] | None:
         raise
     except (Exception, BudgetStop) as err:  # noqa: BLE001  # every error of the package's, and a budget's stop, classed as `ended` says
         ending = ended(err, "the source asked to try again")
-    return None if ending is None else ending | {"calls": http.take_calls()}
+    return None if ending is None else ending | {"calls": wire.meter.take()}
 
 
 def _route(task: DeliverTask) -> tuple[Route, RouteShaping]:
@@ -465,11 +465,11 @@ def _run_deliver(task: DeliverTask, body: bytes, wire: Wire) -> tuple[str, bytes
     except ProtocolError, MemoryError:  # a broken wire, or no memory left, ends the host (never an `end` frame)
         raise
     except (Exception, BudgetStop) as err:  # noqa: BLE001  # every error of the package's, and a budget's stop, classed as `ended` says
-        return "end", b"", ended(err, "the destination asked to try again") | {"calls": http.take_calls()}
+        return "end", b"", ended(err, "the destination asked to try again") | {"calls": wire.meter.take()}
     pieces = _masked_pieces(wire.redactor, sent.changes)
     skipped = skipped_keys(block, sent)  # keys the supervisor sent: echoed as they came, to be matched
     answer = encode_outcomes(pieces, _masked_outcomes(wire.redactor, outcomes), skipped)
-    return "outcomes", answer, {"calls": http.take_calls()}
+    return "outcomes", answer, {"calls": wire.meter.take()}
 
 
 def _run(frame: Frame, wire: Wire) -> tuple[str, bytes, dict[str, object]] | None:

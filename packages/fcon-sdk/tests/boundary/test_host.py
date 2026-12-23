@@ -21,7 +21,7 @@ from fcon_sdk.boundary.delivering import CrossingOutcome, decode_outcomes, encod
 from fcon_sdk.boundary.frames import Frame, ProtocolError, read_frame, write_frame
 from fcon_sdk.boundary.host import OUT_OF_MEMORY_EXIT, serve
 from fcon_sdk.boundary.secrets import Redactor, secrets_for_task
-from fcon_sdk.boundary.web import WebClient
+from fcon_sdk.boundary.web import CallMeter, WebClient
 from fcon_sdk.changes import Change, Retry
 from fcon_sdk.values import JsonValue
 
@@ -589,14 +589,15 @@ def web_api() -> Iterator[str]:
 
 class TestTheSharedWebClient:
     def test_an_answer_comes_back_and_its_cost_is_counted(self, web_api: str) -> None:
-        client = WebClient()
+        meter = CallMeter()
+        client = WebClient(meter=meter)
 
         answer = client.request("GET", f"{web_api}/status/200", cost=3)
         client.request("GET", f"{web_api}/status/404")
 
         assert (answer.status, answer.body) == (200, b"answer")
-        assert client.take_calls() == 4
-        assert client.take_calls() == 0
+        assert meter.take() == 4
+        assert meter.take() == 0
 
     def test_a_client_error_that_wont_change_is_returned(self, web_api: str) -> None:
         assert WebClient().request("GET", f"{web_api}/status/404").status == 404

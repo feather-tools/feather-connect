@@ -18,7 +18,7 @@ import pytest
 
 from fcon_sdk.boundary.context import Wire, ask_calls
 from fcon_sdk.boundary.frames import ProtocolError, read_frame, write_frame
-from fcon_sdk.boundary.web import Ask, BudgetNeverFits, BudgetStop, BudgetWait, Grant, WebClient
+from fcon_sdk.boundary.web import Ask, BudgetNeverFits, BudgetStop, BudgetWait, CallMeter, Grant, WebClient
 from fcon_sdk.values import JsonValue
 
 MIDNIGHT = datetime(2026, 12, 22, tzinfo=UTC)
@@ -99,13 +99,14 @@ class TestTheBlockOfCalls:
         self, api: _Api, steady: SteadyClock
     ) -> None:
         supervisor = Supervisor(Grant(50, 10.0), Grant(50, 10.0))
-        client = WebClient(asker=supervisor)
+        meter = CallMeter()
+        client = WebClient(asker=supervisor, meter=meter)
 
         for _ in range(51):
             client.request("GET", url(api))
 
         assert supervisor.asked == [Ask(50, cost=1, calls=0), Ask(50, cost=1, calls=50)]
-        assert (client.take_calls(), api.answered) == (1, 51)
+        assert (meter.take(), api.answered) == (1, 51)
 
     def test_a_call_costing_more_than_a_block_asks_for_its_cost(self, api: _Api, steady: SteadyClock) -> None:
         supervisor = Supervisor(Grant(80, 10.0))
@@ -131,16 +132,17 @@ class TestTheBlockOfCalls:
         self, api: _Api, steady: SteadyClock
     ) -> None:
         supervisor = Supervisor(Grant(5, 10.0), Grant(5, 10.0))
-        client = WebClient(asker=supervisor)
+        meter = CallMeter()
+        client = WebClient(asker=supervisor, meter=meter)
         client.request("GET", url(api))
         client.request("GET", url(api))
-        assert client.take_calls() == 2  # reported with a block, say
+        assert meter.take() == 2  # reported with a block, say
         client.request("GET", url(api), cost=2)
 
         client.request("GET", url(api), cost=3)
 
         assert supervisor.asked[-1] == Ask(50, cost=3, calls=2)
-        assert client.take_calls() == 3
+        assert meter.take() == 3
 
     def test_the_calls_left_end_half_a_second_before_the_supervisor_said(self, api: _Api, steady: SteadyClock) -> None:
         supervisor = Supervisor(Grant(50, 10.0), Grant(50, 10.0))
@@ -221,13 +223,14 @@ class TestTheBlockOfCalls:
     def test_a_wait_is_raised_in_the_call_which_is_neither_made_nor_counted(
         self, api: _Api, steady: SteadyClock
     ) -> None:
-        client = WebClient(asker=Supervisor(BudgetWait("shop-api", MIDNIGHT)))
+        meter = CallMeter()
+        client = WebClient(asker=Supervisor(BudgetWait("shop-api", MIDNIGHT)), meter=meter)
 
         with pytest.raises(BudgetWait) as waited:
             client.request("GET", url(api))
 
         assert (waited.value.budget, waited.value.until) == ("shop-api", MIDNIGHT)
-        assert (client.take_calls(), api.answered) == (0, 0)
+        assert (meter.take(), api.answered) == (0, 0)
 
     def test_a_never_is_raised_in_the_call_with_its_reason(self, api: _Api, steady: SteadyClock) -> None:
         refused = BudgetNeverFits("one call of 20 is over shop-api's 10 a second")
@@ -249,11 +252,12 @@ class TestTheBlockOfCalls:
             careless_read()
 
     def test_without_an_asker_a_call_asks_nothing_and_is_counted_as_ever(self, api: _Api) -> None:
-        client = WebClient()
+        meter = CallMeter()
+        client = WebClient(meter=meter)
 
         client.request("GET", url(api), cost=500)
 
-        assert client.take_calls() == 500
+        assert meter.take() == 500
 
 
 class _SlowSupervisor:
@@ -279,7 +283,8 @@ class _SlowSupervisor:
 class TestCallsFromManyThreads:
     def test_they_ask_one_at_a_time_and_each_call_is_paid_for(self, api: _Api) -> None:
         supervisor = _SlowSupervisor()
-        client = WebClient(asker=supervisor)
+        meter = CallMeter()
+        client = WebClient(asker=supervisor, meter=meter)
 
         def five_calls() -> None:
             for _ in range(5):
@@ -291,7 +296,7 @@ class TestCallsFromManyThreads:
         for thread in threads:
             thread.join()
 
-        reported = sum(ask.calls for ask in supervisor.asked) + client.take_calls()
+        reported = sum(ask.calls for ask in supervisor.asked) + meter.take()
         assert (supervisor.most_at_once, len(supervisor.asked), reported) == (1, 15, 15)
 
 
