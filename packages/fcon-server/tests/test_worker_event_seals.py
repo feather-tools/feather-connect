@@ -1841,6 +1841,28 @@ def test_a_seal_whose_budget_allows_few_calls_claims_only_what_one_window_can_fe
     assert [each.message for each in lines] == ["split to fit budget shop-api: 2 calls per day; 2 events in this seal"]
 
 
+def test_a_seal_whose_events_all_fit_its_window_says_nothing_of_a_split(shop: Shop, monkeypatch: pytest.MonkeyPatch):
+    """Adversarial round 7, L2-5: a claim that reached its cap with nothing left was not cut."""
+
+    def two_calls_a_day(*_: object) -> BatchLimit:
+        return BatchLimit("shop-api", 2, "day")
+
+    monkeypatch.setattr("fcon_server.worker.event_seals.budgets.batch_limit", two_calls_a_day)
+    shop.set_setting(shop.tenant, shop.entry("fetched"), "fetch-batch-size", "1")
+    shop.holds({"1001": {"order_id": 1001, "status": "paid"}})
+
+    task = shop.push_and_seal("fetched", *[Event(f"evt-{n}", key="1001") for n in (1, 2)])  # exactly the cap
+
+    with shop.store.transaction(shop.tenant) as tx:
+        lines = tx.fetch_all(
+            Message,
+            "SELECT message FROM fcon.task_log_line WHERE tenant_id = %(tenant_id)s AND task_id = %(id)s"
+            " AND logger = 'fcon.budgets'",
+            {"id": task.id},
+        )
+    assert lines == []
+
+
 @dataclass(frozen=True)
 class Message:
     message: str
