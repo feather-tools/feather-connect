@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: An operator installs a version from the package's page
-The system SHALL let an operator install a published version from its package's page, and show there whether it is being installed, waits for a worker, is installed, or was refused and what to do.
+The system SHALL let an operator install a published version from its package's page, and keep that page up to date by itself until the version is installed, or refused with what to do; an install that waits for a worker says so.
 
 #### Scenario: The page shows the version installed
 
@@ -12,7 +12,8 @@ Given the developer has published "shop-flows 1.3" to "staging"
 And a worker is running for "staging"
 And an operator is signed in to the dashboard of "staging"
 When the operator installs "1.3" from the page of the package "shop-flows"
-Then the page then shows "shop-flows 1.3" as installed, without a reload
+Then the page then shows "shop-flows 1.3" as installed, without the operator doing anything more
+And the audit log records the install of "shop-flows 1.3" by the operator
 ```
 
 #### Scenario: The page says an install waits for a worker
@@ -41,6 +42,6 @@ Then the page then shows "shop-flows 1.3" as refused, with the code's error and 
 Given the developer has published "shop-flows 1.3" to "staging"
 And no worker is running for "staging"
 And an operator is signed in to the dashboard of "staging"
-When the operator double-clicks Install for "1.3" on the page of the package "shop-flows"
+When the operator double-clicks to install "1.3" on the page of the package "shop-flows"
 Then one install of "shop-flows 1.3" is queued
 ```

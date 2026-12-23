@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: The Flows pages are an operator's
-The system SHALL show the Flows pages only to an operator or anyone above, and refuse a viewer who opens one.
+The system SHALL show the Flows pages only to an operator or anyone above, and refuse a viewer who opens or posts to one.
 
 #### Scenario: A viewer is refused the Flows page
 
@@ -12,10 +12,11 @@ Given "shop-flows 1.0" has been recorded, its flow "shop-flows.daily" with the s
 And a viewer is signed in to the dashboard
 When the viewer opens the Flows page
 Then the viewer is refused the page
+And a change of "shop-flows.daily" the viewer sends is refused
 ```
 
 ### Requirement: The Flows page shows each flow's switch, schedule and last run
-The system SHALL list, on the Flows page, each flow with its package, whether it is on, its schedule in force and where that came from, and its last run.
+The system SHALL list, on the Flows page, each flow with its package, whether it is on, its schedule in force and where that came from, and its last run, as the command line gives them.
 
 #### Scenario: A flow that has never run, on its code's schedule
 
@@ -26,8 +27,19 @@ When the operator opens the Flows page
 Then it lists "shop-flows.daily" of "shop-flows 1.0", off, with the schedule "every 15m" from the code, never run
 ```
 
+#### Scenario: A flow that ran, on the operator's schedule
+
+```gherkin
+Given "shop-flows 1.0" has been recorded, its flow "shop-flows.daily" with the schedule "every 15m"
+And the operator has set the schedule of "shop-flows.daily" to "every 1h" and switched it on
+And a run of "shop-flows.daily" has succeeded
+And an operator is signed in to the dashboard
+When the operator opens the Flows page
+Then it lists "shop-flows.daily" of "shop-flows 1.0", on, with the schedule "every 1h" from the operator, its last run succeeded
+```
+
 ### Requirement: An operator switches a flow on or off on the pages
-The system SHALL let an operator switch a flow on or off with one press, on the Flows page or on the flow's page.
+The system SHALL let an operator switch a flow on or off with one press, on the Flows page or on the flow's page, after giving a reason where the environment needs one.
 
 #### Scenario: Switched on in the list, off on its page
 
@@ -64,15 +76,17 @@ When the operator goes back to the code's schedule of "shop-flows.daily" on its 
 Then the page of the flow shows the schedule "every 15m" from the code
 ```
 
-#### Scenario: A schedule in words is refused on the page
+#### Scenario: The schedule is read in another time zone
 
 ```gherkin
 Given "shop-flows 1.0" has been recorded, its flow "shop-flows.daily" with the schedule "every 15m"
 And an operator is signed in to the dashboard
-When the operator changes the schedule of "shop-flows.daily" on its page to "every morning"
-Then the page of the flow says what a schedule is
-And the page of the flow shows the schedule "every 15m" from the code
+When the operator changes the time zone of "shop-flows.daily" on its page to "Europe/Paris"
+Then the page of the flow shows the time zone "Europe/Paris" from the operator, with who and when
 ```
+
+### Requirement: A flow's change made since the page was read is refused
+The system SHALL refuse a change of a flow sent from a page read before someone else changed the same setting, say so, and show the value in force.
 
 #### Scenario: The second of two operators' schedules is refused
 
