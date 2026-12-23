@@ -4,6 +4,8 @@ The flows added, dropped, renamed and staying, each on or off after the switch; 
 check the version fails, with where it is fixed; and nothing written, whatever is asked.
 """
 
+from collections.abc import Callable
+
 import psycopg
 import pytest
 from install_kit import a_version
@@ -64,6 +66,13 @@ def test_the_version_read_is_the_one_a_confirmation_sends(store: Store, tenant: 
     installed(store, tenant, "1.3")
 
     assert preview(store, tenant).read_version == state_of(store, tenant).row_version
+
+
+def test_another_tenant_s_package_is_not_found(store: Store, tenant: Context, new_tenant: Callable[[], Context]):
+    installed(store, tenant, "1.3")
+
+    with pytest.raises(NotFoundError):
+        preview(store, new_tenant())
 
 
 def test_a_version_not_installed_names_the_problem(store: Store, tenant: Context):

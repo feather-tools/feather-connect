@@ -23,9 +23,18 @@ from fcon_server.connections.named import named_connections, settable_connection
 from fcon_server.connections.refusals import NoSuchConnectionError
 from fcon_server.connections.sealing import EncryptionKey
 from fcon_server.registry import switching
+from fcon_server.registry.going_live import count_failed_start, take_live
 from fcon_server.registry.install_refusals import VersionActionRefusedError
 from fcon_server.registry.removing import uninstall, withdraw
-from fcon_server.registry.switching import PackageShown, cancel_switch, list_packages, restart_switch, switch
+from fcon_server.registry.switching import (
+    PackageShown,
+    SwitchRead,
+    cancel_switch,
+    list_packages,
+    read_version_of,
+    restart_switch,
+    switch,
+)
 from fcon_server.store.context import Context
 from fcon_server.store.errors import ChangedBySomeoneElseError
 from fcon_server.store.tables import CONNECTION_SECRET, PACKAGE_STATE
@@ -54,6 +63,12 @@ def refused(database_url: str, context: Context) -> list[object]:
             "SELECT reason FROM fcon.audit WHERE tenant_id = %s AND action = 'refused'", [context.tenant_id]
         ).fetchall()
     return [row[0] for row in rows]
+
+
+def read_of(store: Store, context: Context) -> int:
+    """The version of the package's state a page's form sends back."""
+    with store.transaction(context) as tx:
+        return read_version_of(tx, "shop-flows")
 
 
 # Asking for a switch.
@@ -396,7 +411,7 @@ def test_a_switch_at_the_version_read_goes_through(store: Store, tenant: Context
     installed(store, tenant, "1.3")
 
     first = switch(store, operator(tenant), "shop-flows", "1.2", read_version=0)
-    then = switch(store, operator(tenant), "shop-flows", "1.3", read_version=state_of(store, tenant).row_version)
+    then = switch(store, operator(tenant), "shop-flows", "1.3", read_version=read_of(store, tenant))
 
     assert (first.target, then.target) == ("1.2", "1.3")
 
@@ -429,24 +444,58 @@ def test_a_switch_to_the_version_on_its_way_changes_nothing(store: Store, tenant
 def test_a_cancel_pressed_twice_cancels_once(store: Store, tenant: Context):
     installed(store, tenant, "1.3")
     switch(store, operator(tenant), "shop-flows", "1.3")
-    read = state_of(store, tenant).row_version
-    cancel_switch(store, operator(tenant), "shop-flows", read_version=read)
+    seen = SwitchRead(read_of(store, tenant), "1.3")
+    cancel_switch(store, operator(tenant), "shop-flows", read=seen)
 
-    with pytest.raises(VersionActionRefusedError, match="shop-flows has no switch in progress"):
-        cancel_switch(store, operator(tenant), "shop-flows", read_version=read)
+    shown = cancel_switch(store, operator(tenant), "shop-flows", read=seen)
 
-    assert state_of(store, tenant).row_version == read + 1
+    assert shown.state == "none"
+    assert state_of(store, tenant).row_version == seen.read_version + 1
+
+
+def test_a_cancel_of_a_switch_that_took_effect_meanwhile_is_refused(store: Store, tenant: Context):
+    installed(store, tenant, "1.3")
+    switch(store, operator(tenant), "shop-flows", "1.3")
+    seen = SwitchRead(read_of(store, tenant), "1.3")
+    state = state_of(store, tenant)
+    assert state.target_version_id is not None and take_live(store, tenant, state.package_id, state.target_version_id)
+
+    with pytest.raises(ChangedBySomeoneElseError):
+        cancel_switch(store, operator(tenant), "shop-flows", read=seen)
+
+
+def test_a_start_that_failed_since_it_was_read_refuses_no_cancel(store: Store, tenant: Context):
+    """A worker's count is no one's change: the switch is still the one the page showed."""
+    target = installed(store, tenant, "1.3")
+    switch(store, operator(tenant), "shop-flows", "1.3")
+    seen = SwitchRead(read_of(store, tenant), "1.3")
+    for _ in range(2):
+        count_failed_start(store, tenant, state_of(store, tenant).package_id, target, "no free host slot")
+
+    assert cancel_switch(store, operator(tenant), "shop-flows", read=seen).state == "none"
+
+
+def test_a_switch_someone_else_made_after_a_failed_start_refuses_one_read_before(store: Store, tenant: Context):
+    target = installed(store, tenant, "1.3")
+    installed(store, tenant, "1.4")
+    switch(store, operator(tenant), "shop-flows", "1.3")
+    read = read_of(store, tenant)
+    count_failed_start(store, tenant, state_of(store, tenant).package_id, target, "no free host slot")
+    cancel_switch(store, operator(tenant), "shop-flows")
+
+    with pytest.raises(ChangedBySomeoneElseError):
+        switch(store, operator(tenant), "shop-flows", "1.4", read_version=read)
 
 
 def test_a_cancel_of_a_switch_someone_else_changed_is_refused(store: Store, tenant: Context):
     installed(store, tenant, "1.3")
     installed(store, tenant, "1.4")
     switch(store, operator(tenant), "shop-flows", "1.3")
-    read = state_of(store, tenant).row_version
+    read = read_of(store, tenant)
     switch(store, operator(tenant), "shop-flows", "1.4")
 
     with pytest.raises(ChangedBySomeoneElseError):
-        cancel_switch(store, operator(tenant), "shop-flows", read_version=read)
+        cancel_switch(store, operator(tenant), "shop-flows", read=SwitchRead(read, "1.3"))
 
     assert state_of(store, tenant).state == "switching"
 
@@ -457,7 +506,7 @@ def test_a_failed_switch_asked_for_again_starts_its_count_again(store: Store, te
     switch(store, operator(tenant), "shop-flows", "1.3")
     failed(store, tenant)
 
-    shown = switch(store, operator(tenant), "shop-flows", "1.3", read_version=state_of(store, tenant).row_version)
+    shown = switch(store, operator(tenant), "shop-flows", "1.3", read_version=read_of(store, tenant))
 
     assert (shown.state, shown.failed_starts, shown.last_error) == ("switching", 0, None)
 
@@ -466,7 +515,7 @@ def test_a_failed_switch_that_failed_again_since_it_was_read_is_not_started(stor
     installed(store, tenant, "1.3")
     switch(store, operator(tenant), "shop-flows", "1.3")
     failed(store, tenant)
-    read = state_of(store, tenant).row_version
+    read = read_of(store, tenant)
     restart_switch(store, operator(tenant), "shop-flows")
     failed(store, tenant, "its code crashed")
 

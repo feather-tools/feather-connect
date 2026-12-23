@@ -12,6 +12,7 @@ from uuid import UUID
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from install_kit import a_version
 from pages_kit import Site, a_site, alert_of, fact, form_of, page, press, row, signed_in, soup, words
 from switch_kit import STOCK, WAITING, definitions_of, installed, switched_on
 
@@ -31,7 +32,7 @@ CHANGED = "Someone else changed the flow since it was read: here it is as it is 
 
 @pytest.fixture
 def site(empty_database_url: str) -> Site:
-    """shop-flows 1.0: `daily`, every 15 minutes in the code, and `sales`, over a table of two stores."""
+    """shop-flows 1.0: `daily`, every 15 minutes in the code, and `sales`, over a table of two stores; a dataset, a route."""
     site = a_site(empty_database_url)
     stores = [{"values": {"store": "store-01"}, "schedule": "5 * * * *"}, {"values": {"store": "store-02"}}]
     data = {
@@ -41,6 +42,8 @@ def site(empty_database_url: str) -> Site:
             {"name": DAILY, "settings": {"schedule": "every 15m"}},
             {"name": SALES, "slices": stores, "settings": {"schedule": "0 6 * * *", "time-zone": "Europe/Paris"}},
         ],
+        "datasets": [{"name": "shop-flows.orders", "key": ["id"]}],
+        "routes": [{"name": "shop-flows.to-till", "dataset": "shop-flows.orders"}],
     }
     record(site.store, site.as_role(Role.DEVELOPER), read_definitions(data))
     return site
@@ -92,10 +95,19 @@ def test_a_flow_s_last_run_leads_to_it(site: Site, client: TestClient):
     assert row(listed, DAILY)[5].endswith("UTC queued")
     assert fact(shown, "Last run").endswith("UTC queued")
     assert [link["href"] for link in shown.select(".facts a")] == [
-        "/packages/shop-flows",
         f"/runs/{run_id}",
         f"/runs?flow={DAILY}",
     ]
+
+
+def test_a_flow_s_package_leads_to_its_page_once_it_is_published(site: Site, client: TestClient):
+    """Definitions may be recorded without publishing the package; it has no page then."""
+    before = [page(client, path).select("a[href='/packages/shop-flows']") for path in ("/flows", FLOW)]
+    a_version(site.store, site.context, "1.0")
+
+    after = [len(page(client, path).select("a[href='/packages/shop-flows']")) for path in ("/flows", FLOW)]
+
+    assert (before, after) == ([[], []], [2, 1])
 
 
 def test_with_no_flow_the_page_says_so(empty_database_url: str):
@@ -197,6 +209,23 @@ def test_a_switch_to_neither_on_nor_off_is_refused(site: Site, client: TestClien
     assert (answer.status_code, writes(site)) == (422, 0)
 
 
+@pytest.mark.parametrize("name", ["shop-flows.orders", "shop-flows.to-till"], ids=["dataset", "route"])
+@pytest.mark.parametrize(
+    ("path", "fields"),
+    [("switch", {"to": "off"}), ("settings/schedule", {"change": "set", "value": "every 1h"})],
+    ids=["switch", "schedule"],
+)
+def test_what_is_no_flow_is_not_found_and_not_changed(
+    site: Site, client: TestClient, name: str, path: str, fields: dict[str, str]
+):
+    token = form_of(page(client, FLOW), f"Switch on {DAILY}").select_one("input[name=csrf_token]")
+    assert token is not None
+
+    answer = client.post(f"/flows/{name}/{path}", data={"csrf_token": str(token["value"]), "version": "0", **fields})
+
+    assert (answer.status_code, writes(site)) == (404, 0)
+
+
 # -- the settings ------------------------------------------------------------------------------
 
 
@@ -214,6 +243,17 @@ def test_each_row_of_a_table_shows_its_schedule(client: TestClient):
 
     assert row(shown, "schedule (store-01)") == ["schedule (store-01)", "5 * * * *", "code", ""]
     assert row(shown, "schedule (store-02)")[1] == "0 6 * * *"
+
+
+def test_an_operator_s_schedule_for_every_row_says_what_it_stands_over(site: Site, client: TestClient):
+    edit = page(client, f"/flows/{SALES}?edit=schedule")
+    assert words(edit, "#edit-hint")[0].endswith("It takes the place of each row's own.")
+
+    press(client, edit, "Save", value="every 1h")
+
+    shown = page(client, f"/flows/{SALES}")
+    assert row(shown, "schedule (store-01)")[1] == "every 1h The code's own: 5 * * * *"
+    assert row(shown, "schedule (store-02)")[1] == "every 1h"
 
 
 def test_a_schedule_is_set_then_the_code_s_used_again(site: Site, client: TestClient):

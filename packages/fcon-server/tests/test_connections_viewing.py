@@ -25,6 +25,7 @@ from connections_kit import (
     till_shop,
     viewer,
 )
+from switch_kit import definitions_of, installed
 
 from fcon_sdk.boundary.self_check import CheckLine
 from fcon_server.catalog.recording import record
@@ -66,6 +67,29 @@ def recorded(clocked: Store, tenant: Context) -> Context:
 
 def setting(shown: ShownConnection, name: str) -> ShownSetting:
     return next(each for each in shown.settings if each.setting == name)
+
+
+def test_a_connection_only_an_installed_version_names_is_shown_to_set_before_the_switch(
+    clocked: Store, recorded: Context
+):
+    """Its switch refuses a connection without its values, so its page is there first."""
+    source = {
+        "class": "shop.Till",
+        "described": {},
+        "settings_schema": {"properties": {"api_key": {"x-fcon-secret": "api-key"}}},
+        "connection": "till-new",
+    }
+    datasets = [{"name": "till-flows.sales", "key": ["id"], "source": source}]
+    definitions = definitions_of("2.0", package="till-flows", datasets=datasets)
+    installed(clocked, recorded, "2.0", definitions, package="till-flows")
+
+    before = show_connection(clocked, operator(recorded), "till-new")
+    set_secret(clocked, operator(recorded), Target("till-new", "api-key"), SECRET_VALUE, key=KEY)
+    listed = {each.name: each for each in list_connections(clocked, operator(recorded))}
+
+    assert (before.used_by, before.is_in_code) == ("till-flows.sales, not switched on yet", False)
+    assert [(each.secret, each.is_set) for each in before.secrets] == [("api-key", False)]
+    assert (listed["till-new"].used_by, listed["till-new"].secrets_set) == (before.used_by, 1)
 
 
 # -- the list ---------------------------------------------------------------

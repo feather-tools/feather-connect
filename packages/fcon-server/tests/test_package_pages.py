@@ -7,19 +7,23 @@ overwritten. No worker runs here, so an install and a switch wait for one.
 """
 
 from collections.abc import Iterator
+from threading import BoundedSemaphore
 
 import pytest
 from fastapi.testclient import TestClient
 from install_kit import a_version, answered, requests_of
 from pages_kit import Site, a_site, alert_of, fact, form_of, page, press, row, signed_in, soup, words
+from starlette.types import Message, Receive, Scope, Send
 from switch_kit import STOCK, WAITING, definitions_of, installed, operator, state_of, switch_on_flow, switched_on
 
 import fcon_sdk as fc
-from fcon_server import package_views
+from fcon_server import package_pages, package_views
 from fcon_server.registry import package_versions
+from fcon_server.registry.going_live import count_failed_start
 from fcon_server.registry.installing import InstallAsked, finish_install, install
 from fcon_server.registry.removing import withdraw
 from fcon_server.registry.switching import switch
+from fcon_server.store.errors import StoreError
 from fcon_server.store.tables import PACKAGE_STATE
 from fcon_server.worker.heartbeats import start_worker
 
@@ -61,17 +65,20 @@ def failed(site: Site, error: str = "no free host slot") -> None:
 
 def test_the_packages_show_what_is_on_and_their_state(site: Site, client: TestClient):
     a_version(site.store, site.context, "2.0", package="till-flows")
-    failed(site, "its code crashed when it was imported:\n<b>Traceback</b>")
+    failed(site, "its code <b>crashed</b> when it was imported:\nTraceback")
 
     shown = page(client, "/packages")
 
     assert row(shown, "shop-flows") == [
         "shop-flows",
         "1.2",
-        "failed to switch to 1.3 its code crashed when it was imported:",
+        "failed to switch to 1.3 its code <b>crashed</b> when it was imported:",
     ]
     assert row(shown, "till-flows") == ["till-flows", "none", ""]
     assert words(shown, ".sidebar [aria-current=page]") == ["Packages"]
+    one = page(client, PACKAGE)
+    assert "its code <b>crashed</b> when it was imported: Traceback." in words(one, ".switching p")[0]
+    assert (shown.select("main b"), one.select("main b")) == ([], [])
 
 
 def test_a_switched_on_version_withdrawn_since_is_flagged(site: Site, client: TestClient):
@@ -91,6 +98,12 @@ def test_a_long_error_is_cut_in_the_list():
     assert package_views.one_line("") == ""
 
 
+def test_a_traceback_is_named_by_its_last_line_in_the_list():
+    error = "Traceback (most recent call last):\n  File \"flows.py\", line 1\nKeyError: 'shop'\n"
+
+    assert package_views.one_line(error) == "KeyError: 'shop'"
+
+
 @pytest.mark.parametrize("path", ["/packages", PACKAGE, CONFIRM], ids=["list", "package", "confirmation"])
 def test_a_viewer_is_refused_the_pages(site: Site, path: str):
     with signed_in(site, "vera") as viewer:
@@ -105,7 +118,7 @@ def test_a_viewer_is_refused_the_pages(site: Site, path: str):
     [
         (f"{PACKAGE}/versions/1.3/install", {}),
         (CONFIRM, {"version": "2"}),
-        (f"{PACKAGE}/cancel-switch", {"version": "2"}),
+        (f"{PACKAGE}/cancel-switch", {"version": "2", "target": "1.3"}),
     ],
     ids=["install", "switch", "cancel"],
 )
@@ -218,6 +231,81 @@ def test_an_install_is_finished_once_its_answer_is_sent(
     press(client, page(client, PACKAGE), "Install 1.4")
 
     assert row(page(client, PACKAGE), "1.4")[1] == "installed"
+
+
+def test_an_install_s_answer_does_not_wait_for_the_worker(site: Site, monkeypatch: pytest.MonkeyPatch):
+    a_version(site.store, site.context, "1.4")
+    happened: list[str] = []
+
+    def waited(*_: object) -> None:
+        happened.append("waited")
+
+    monkeypatch.setattr("fcon_server.package_pages.wait_for_install", waited)
+    with signed_in(site) as client:
+        shown = page(client, PACKAGE)
+        app = client.app
+
+        async def noting(scope: Scope, receive: Receive, send: Send) -> None:
+            """The app, noting when an answer has been sent."""
+
+            async def sent(message: Message) -> None:
+                await send(message)
+                if message["type"] == "http.response.body" and not message.get("more_body"):
+                    happened.append("answered")
+
+            await app(scope, receive, sent)
+
+        with TestClient(noting, follow_redirects=False, cookies=client.cookies) as listened:
+            press(listened, shown, "Install 1.4")
+
+    assert happened == ["answered", "waited"]
+
+
+def test_an_install_past_the_most_waited_for_is_left_to_the_sweeper(
+    site: Site, client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    a_version(site.store, site.context, "1.4")
+    monkeypatch.setattr("fcon_server.package_pages._waiting", BoundedSemaphore(1))
+    waited: list[str] = []
+
+    def noted(*_: object) -> None:
+        waited.append("waited")
+
+    monkeypatch.setattr("fcon_server.package_pages.wait_for_install", noted)
+    shown = page(client, PACKAGE)
+    with package_pages._waiting:  # pyright: ignore[reportPrivateUsage]  # another install is waited for
+        assert press(client, shown, "Install 1.4").status_code == 303
+
+    assert (waited, row(page(client, PACKAGE), "1.4")[1]) == ([], "installing")
+
+
+def test_an_install_the_database_stops_is_logged(
+    site: Site, client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    a_version(site.store, site.context, "1.4")
+
+    def stopped(*_: object) -> None:
+        raise StoreError
+
+    monkeypatch.setattr("fcon_server.package_pages.wait_for_install", stopped)
+
+    assert press(client, page(client, PACKAGE), "Install 1.4").status_code == 303
+    assert "the install of shop-flows 1.4 was not waited for" in caplog.text
+
+
+def test_an_install_among_older_versions_comes_back_to_them(
+    site: Site, client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(package_versions, "PAGE", 1)
+    a_version(site.store, site.context, "1.4")
+    a_version(site.store, site.context, "1.5")
+    [older] = [str(each["href"]) for each in page(client, PACKAGE).select(".paging a")]
+    shown = page(client, older)
+
+    answer = press(client, shown, "Install 1.4")
+
+    assert answer.headers["location"] == older
+    assert row(page(client, older), "1.4")[1] == "installing"
 
 
 def test_a_refused_install_says_why_and_what_to_do(site: Site, client: TestClient):
@@ -390,6 +478,16 @@ def test_what_stops_a_switch_leads_to_where_it_is_fixed(site: Site, client: Test
         "/flows/stock-flows.stock-feed",
     ]
     assert (words(shown, "main > p"), words(shown, "main .actions button")) == (["1.2 stays switched on."], [])
+    assert client.get("/connections/shop-api?secret=api-key").status_code == 200
+
+
+def test_what_stops_a_switch_leaves_another_in_progress(site: Site, client: TestClient):
+    a_version(site.store, site.context, "1.4")
+    switch(site.store, operator(site.context), "shop-flows", "1.3")
+
+    shown = page(client, f"{PACKAGE}/versions/1.4/switch")
+
+    assert words(shown, "main > p") == ["1.2 stays switched on, and the switch to 1.3 stays as it is."]
 
 
 def test_a_version_not_ready_by_the_time_it_is_confirmed_is_refused(site: Site, client: TestClient):
@@ -445,12 +543,27 @@ def test_a_failed_first_switch_says_only_why(empty_database_url: str):
         assert words(page(client, PACKAGE), ".switching p") == ["Failed to switch to 1.3: no free host slot."]
 
 
-def test_a_cancel_pressed_twice_says_there_is_no_switch(site: Site, client: TestClient):
+def test_a_cancel_pressed_twice_cancels_once(site: Site, client: TestClient):
     switch(site.store, operator(site.context), "shop-flows", "1.3")
     shown = page(client, PACKAGE)
     press(client, shown, "Cancel the switch")
 
-    assert alert_of(press(client, shown, "Cancel the switch")) == (409, "shop-flows has no switch in progress.")
+    assert press(client, shown, "Cancel the switch").status_code == 303
+    assert [each for each in site.audited("fcon.published_version") if each[1] == "refused"] == []
+
+
+def test_a_switch_that_keeps_failing_says_how_often_and_why(site: Site, client: TestClient):
+    switch(site.store, operator(site.context), "shop-flows", "1.3")
+    before = page(client, PACKAGE)
+    state = state_of(site.store, site.context)
+    assert state.target_version_id is not None
+    for _ in range(2):
+        count_failed_start(site.store, site.context, state.package_id, state.target_version_id, "no free host slot")
+
+    [said] = words(page(client, PACKAGE), ".switching p")
+
+    assert said.endswith("2 of 10 starts failed, the last: no free host slot.")
+    assert press(client, before, "Cancel the switch").status_code == 303  # a failed start is no one's change
 
 
 # -- a protected environment -------------------------------------------------------------------
@@ -467,6 +580,14 @@ def test_a_protected_environment_asks_why(site: Site):
         assert press(client, shown, "Switch to 1.3", reason="the new stock feed").status_code == 303
 
     assert site.audited("fcon.package_state")[-1][1:] == ("update", "the new stock feed")
+
+
+@pytest.mark.parametrize("reason", ["x" * 501, "a\x00b", "two\nlines"], ids=["long", "nul", "lines"])
+def test_a_reason_the_api_would_refuse_is_refused(site: Site, reason: str):
+    with signed_in(site, protected=True) as client:
+        assert press(client, page(client, CONFIRM), "Switch to 1.3", reason=reason).status_code == 400
+
+    assert state_of(site.store, site.context).state == "none"
 
 
 def test_a_page_asking_a_reason_does_not_refresh_it_away(site: Site):

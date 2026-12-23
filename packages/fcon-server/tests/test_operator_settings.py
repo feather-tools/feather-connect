@@ -5,6 +5,7 @@ only to one of its type, only on an entry the code still declares, and, in a pro
 environment, only with a reason; every change and every refusal is audited.
 """
 
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -467,6 +468,32 @@ def test_another_tenants_values_are_not_listed(clocked: Store, recorded: Context
     set_setting(clocked, operator(recorded), ORDERS, "look-back", "3d", protected=False)
 
     assert list_operator_values(clocked, viewer(new_tenant())) == []
+
+
+def test_a_change_while_a_switch_moves_the_entry_s_version_is_made_after_it(
+    clocked: Store, recorded: Context, database_url: str
+):
+    """The entry is held, then read: read as it is held, it is missed once its version moves."""
+    record(clocked, Caller(recorded, Role.DEVELOPER), shop("1.1"))
+    move = (
+        "UPDATE fcon.catalog_entry SET package_version_id = (SELECT id FROM fcon.package_version"
+        " WHERE tenant_id = %(tenant)s AND version = '1.0') WHERE tenant_id = %(tenant)s AND name = %(name)s"
+    )
+    waiting = "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()"
+    with (
+        ThreadPoolExecutor(1) as threads,
+        psycopg.connect(database_url) as moving,
+        psycopg.connect(database_url, autocommit=True) as watching,
+    ):
+        moving.execute(move, {"tenant": recorded.tenant_id, "name": ORDERS})
+        change = threads.submit(
+            set_setting, clocked, operator(recorded), ORDERS, "look-back", "3d", protected=False, read_version=0
+        )
+        while watching.execute(waiting).fetchone() == (0,) and not change.done():
+            time.sleep(0.01)
+        moving.commit()
+
+        assert not change.result(timeout=10).already
 
 
 # -- a flow over a table of slices: each row's schedule in force (#94, design decision 5) -----------------
