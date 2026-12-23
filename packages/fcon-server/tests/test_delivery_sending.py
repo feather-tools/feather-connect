@@ -9,7 +9,7 @@ which every service checks.
 import logging
 import time
 from collections.abc import Callable, Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from uuid import UUID
 
@@ -377,6 +377,16 @@ def test_a_state_delivery_keeps_its_block_count_from_its_first_attempt(whole_sli
         )
     )
     assert found == BlockCount(2)
+
+
+def test_a_slice_left_with_no_records_is_replaced_by_one_empty_block(whole_slices: Ledger):
+    emptied = replace(whole_slices, allows_empty=True)
+    emptied.apply(emptied.seal(an_order(1001)))
+
+    attempt = emptied.started(emptied.seal(slices=[{"day": "2026-10-18"}]))
+
+    assert emptied.run(lambda tx: sending.blocks_to_send(tx, attempt)) == [BlockToSend(0, maybe_sent=False)]
+    assert emptied.run(lambda tx: sending.block_changes(tx, attempt, 0)).changes == []
 
 
 def test_a_state_deliverys_slice_is_read_once_per_attempt(whole_slices: Ledger, monkeypatch: pytest.MonkeyPatch):

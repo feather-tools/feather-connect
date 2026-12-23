@@ -210,11 +210,12 @@ class Ledger:
     tenant: Context
     dataset_id: UUID
     route_id: UUID
+    allows_empty: bool = False  # whether a complete read may leave a slice with no records
 
     @property
     def dataset(self) -> Dataset:
         """The dataset as a read knows it."""
-        return Dataset(self.dataset_id, "order_id", BY_DAY)
+        return Dataset(self.dataset_id, "order_id", BY_DAY, allows_empty=self.allows_empty)
 
     def read_in(self, *records: dict[str, object], slices: list[Values] | None = None, block_size: int = 1000) -> None:
         """Reads and seals the records into the dataset, `block_size` to a records block."""
