@@ -210,8 +210,9 @@ _TIME_LIMIT = Setting("time-limit", _LENGTH_OF_TIME, "1h")
 _BATCH_SIZE = Setting("batch-size", Count(least=1), "5000")
 _PAUSED_UNTIL = Setting("paused-until", Moment(optional=True), NONE)
 _ALERT_AFTER_FAILURES = Setting("alert-after-failures", Count(least=1), "1")
-# What a budget's reserved share is kept for (call-budgets, design decision 4); a route without one takes its flow's.
-_PRIORITY = Setting("priority", Choice(options=("high", "normal")), "normal")
+# Whether work may use a budget's reserved share (call-budgets, design decision 4); a route without one takes its flow's.
+# Named apart from a route's `priority` in code, which orders its work (the owner, 23-Dec-2026).
+_PRIORITY = Setting("call-priority", Choice(options=("high", "normal")), "normal")
 
 SETTINGS: dict[Kind, tuple[Setting, ...]] = {
     Kind.FLOW: (

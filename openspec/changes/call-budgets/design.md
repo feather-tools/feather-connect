@@ -33,7 +33,7 @@ flowchart LR
 **Goals:** budgets named on datasets and routes; operator limits per window and a reserved share;
 blocks taken against every window at once; the host asking for calls mid-block; waits for reads,
 deliveries and event fetches that resume where they stopped; waking waiters together; the
-estimate and the one-call check of R6.12; the `priority` setting; `fcon budgets`.
+estimate and the one-call check of R6.12; the `call-priority` setting; `fcon budgets`.
 
 **Non-Goals:** the budgets page (R7.7) and budget use on the overview (R7.1), M1.1; changing a
 budget for a while (R8.7); a record's cost and previews (R13.2's second half, R8.8); the
@@ -93,14 +93,17 @@ Rejected: rolling windows (a row per call, which #42 rejected as a hot table); a
 time zone (another setting; noted for the owner, since some systems reset their daily limit at
 their own midnight).
 
-### 4. Priority: a `priority` setting, high or normal
+### 4. Priority: a `call-priority` setting, high or normal
 
-One line each in the flow's and the route's settings: `priority`, `high` or `normal`, default
+One line each in the flow's and the route's settings: `call-priority`, `high` or `normal`, default
 `normal`, given in the code's definitions or by an operator. A route with no value of its own
 takes its flow's. A read or seal task takes its flow's priority; a deliver task its route's. High
 may take a window's whole limit; normal only the limit minus the reserved share (rounded up: 10
 calls with 30% reserved leaves 7). The engine's `low` priority (backfills, later) counts as
 normal.
+
+Named `call-priority`, apart from the route's `priority` in code, which orders its work (the
+owner, 23-Dec-2026).
 
 Rejected: priority in code only (#31 point 2 makes it an operator setting too); a third budget
 level for `low` (#42 names two).

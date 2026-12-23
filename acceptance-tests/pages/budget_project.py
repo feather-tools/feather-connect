@@ -17,7 +17,7 @@ each dataset's plan, since the host that runs it starts with an empty environmen
   route "stock", which writes through "shop-api" (`Route(budget=)`), one call a change, with the
   change's idempotency key;
 - each flow is normal priority unless the words make it high: then the operator sets the flow's
-  `priority` setting to `high` with `fcon settings set` once the package is recorded.
+  `call-priority` setting to `high` with `fcon settings set` once the package is recorded.
 
 The engine runs as an operator runs it: the environment's server (pages/server_commands.py; its
 scheduler leader wakes work waiting for a budget whose window has passed) and one worker, or two
@@ -54,7 +54,7 @@ FLOWS = {ORDERS: "orders-copy", RETURNS: "returns-copy"}
 STOCK_FLOW, STOCK_ROUTE = "stock-sync", "stock"
 RECORDS_CALLS = 3  # the calls a read makes when the words name none
 STOCK_CHANGES = 6  # the stock changes "stock-sync" sends when the words name none
-PRIORITY_SETTING, HIGH = "priority", "high"
+PRIORITY_SETTING, HIGH = "call-priority", "high"
 MIDNIGHT = "00:00"  # the time a day's window frees, in UTC, as the run's page shows it
 
 # What a read that could never fit fails saying (design decision 7): its estimate or its one call, and the window.

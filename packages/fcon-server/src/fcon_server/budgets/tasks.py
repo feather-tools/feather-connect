@@ -2,7 +2,7 @@
 
 A read task and an event seal (a seal run in its package's host) count against the budget their
 flow's dataset names; a deliver task against the one its route names; a plan or batch seal makes
-no call. A read or seal takes its flow's `priority` in force; a deliver task its route's, else its
+no call. A read or seal takes its flow's `call-priority` in force; a deliver task its route's, else its
 flow's. In force is the operator's value, else the code's, else the default, normal. Read from
 each entry's current definition, as the claimed task's connection is.
 """
@@ -38,8 +38,8 @@ _TASK_BUDGET = """
         END AS name,
         coalesce(
             CASE WHEN task.kind = 'deliver'
-                THEN coalesce(route_operator.value, route_code.definition -> 'settings' ->> 'priority') END,
-            flow_operator.value, flow_code.definition -> 'settings' ->> 'priority', 'normal'
+                THEN coalesce(route_operator.value, route_code.definition -> 'settings' ->> 'call-priority') END,
+            flow_operator.value, flow_code.definition -> 'settings' ->> 'call-priority', 'normal'
         ) AS priority
     FROM fcon.task AS task
     JOIN fcon.catalog_entry AS flow ON flow.tenant_id = %(tenant_id)s AND flow.id = task.flow_id
@@ -48,7 +48,7 @@ _TASK_BUDGET = """
             AND flow_code.entry_id = flow.id
     LEFT JOIN fcon.operator_setting AS flow_operator
         ON flow_operator.tenant_id = %(tenant_id)s AND flow_operator.entry_id = flow.id
-            AND flow_operator.setting = 'priority' AND flow_operator.value IS NOT NULL
+            AND flow_operator.setting = 'call-priority' AND flow_operator.value IS NOT NULL
     LEFT JOIN fcon.catalog_entry AS dataset
         ON dataset.tenant_id = %(tenant_id)s AND dataset.kind = 'dataset'
             AND dataset.name = flow_code.definition ->> 'dataset'
@@ -62,7 +62,7 @@ _TASK_BUDGET = """
             AND route_code.entry_id = route.id
     LEFT JOIN fcon.operator_setting AS route_operator
         ON route_operator.tenant_id = %(tenant_id)s AND route_operator.entry_id = route.id
-            AND route_operator.setting = 'priority' AND route_operator.value IS NOT NULL
+            AND route_operator.setting = 'call-priority' AND route_operator.value IS NOT NULL
     WHERE task.tenant_id = %(tenant_id)s AND task.id = %(id)s
 """
 

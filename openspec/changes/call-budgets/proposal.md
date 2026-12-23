@@ -28,7 +28,7 @@ naming the budget, instead of waiting for ever.
   `fcon budgets` lists each budget with what its windows have used; `fcon budgets clear`. A
   budget with no limits limits nothing. Windows are fixed and counted by the database's clock,
   in UTC.
-- **Priority** (point 7, point 8; decision 4): a `priority` setting, high or normal, on flows and
+- **Priority** (point 7, point 8; decision 4): a `call-priority` setting, high or normal, on flows and
   routes, given in the code's definitions or by an operator. High-priority work may use the
   whole limit; other work only the limit minus the reserved share.
 - **Calls handed out in small blocks** (point 7, round 1 fix 5, rounds 2 and 3; decisions 5, 6):
@@ -72,7 +72,7 @@ None.
 - Code: `fcon_server.budgets` (new: limits, windows, blocks, waits and wakes),
   `fcon_server.worker` and `fcon_server.hosting` (the host asks for calls; the task waits),
   `fcon_server.engine` (the task's budget and priority; the leader's tick wakes waiters),
-  `fcon_server.catalog` (the `priority` setting), `fcon_server.api` (budget routes),
+  `fcon_server.catalog` (the `call-priority` setting), `fcon_server.api` (budget routes),
   `fcon_sdk` (`Route(budget=)`, `Source.estimate_calls`, the web client's calls),
   `fcon_cli` (`fcon budgets`), the run's page.
 - Database: one expand-only migration: the budget and budget window tables, and the task's

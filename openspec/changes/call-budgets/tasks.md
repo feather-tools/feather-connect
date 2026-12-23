@@ -17,7 +17,7 @@
 ## 3. What no scenario drives — each arrives with the inner test that needs it
 
 - [x] 3.1 The SDK: `Route(budget=)` checked as a name and recorded in the catalog; `Source.estimate_calls` (default None) (design 1, 7)
-- [x] 3.2 The `priority` setting on flows and routes, a route without one taking its flow's (design 4)
+- [x] 3.2 The `call-priority` setting on flows and routes, a route without one taking its flow's (design 4)
 - [x] 3.3 The migration (only adds): `fcon.budget`, `fcon.budget_window`, `fcon.task.waits_for_budget` (design 2, 3, 8)
 - [x] 3.4 The budget service: limits (set, clear, list with use, audited, protected needs a reason), take a block against every window at once with the reserved share, give back to the same window, the never-fits check, park and wake, the lock order (design 2, 3, 5, 7, 8)
 - [x] 3.5 The wire: the task's budget in the read, deliver and event frames; `calls` asks and answers; the web client's block with its lifetime; the wait and never raised as `BaseException`; the host's `waiting` ending; the estimate sent first (design 6, 7)

@@ -240,7 +240,7 @@ hour and day and a reserved share for high-priority work (`fcon.budget`, audited
 service** (`fcon_server.budgets`) counts each budget's windows in `fcon.budget_window`, one row
 per budget and window length, fixed windows in UTC by the database's clock, written by the
 service alone without an audit record (ADR 0048). A task's budget and priority come from the
-catalog when it is claimed (its dataset or route, its flow's or route's `priority` setting),
+catalog when it is claimed (its dataset or route, its flow's or route's `call-priority` setting),
 never from its host.
 
 ```mermaid

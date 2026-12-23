@@ -1,7 +1,7 @@
 """The budget a task counts its calls against, and the priority it takes them at (call-budgets design decisions 1 and 4).
 
 A read task, and an event seal, count against the budget its flow's dataset names; a deliver task
-against the one its route names. A read or seal takes its flow's `priority` in force; a deliver
+against the one its route names. A read or seal takes its flow's `call-priority` in force; a deliver
 task its route's, else its flow's: an operator's value over the code's, over the default, normal.
 A task whose work names no budget has none. Each test has a tenant and a package of its own.
 """
@@ -155,14 +155,14 @@ def test_a_plan_task_has_no_budget(store: Store, tenant: Context):
 
 
 def test_a_read_takes_its_flows_priority_in_the_code(store: Store, tenant: Context):
-    shop = Shop(store, tenant, dataset={"budget": "shop-api"}, flow={"settings": {"priority": "high"}})
+    shop = Shop(store, tenant, dataset={"budget": "shop-api"}, flow={"settings": {"call-priority": "high"}})
 
     assert shop.budget_of(shop.task("read")) == TaskBudget("shop-api", "high")
 
 
 def test_an_operators_priority_comes_before_the_codes(store: Store, tenant: Context):
-    shop = Shop(store, tenant, dataset={"budget": "shop-api"}, flow={"settings": {"priority": "high"}})
-    shop.operator_sets(shop.flow_id, "priority", "normal")
+    shop = Shop(store, tenant, dataset={"budget": "shop-api"}, flow={"settings": {"call-priority": "high"}})
+    shop.operator_sets(shop.flow_id, "call-priority", "normal")
 
     assert shop.budget_of(shop.task("read")) == TaskBudget("shop-api", "normal")
 
@@ -171,27 +171,27 @@ def test_a_deliver_task_takes_its_routes_priority(store: Store, tenant: Context)
     shop = Shop(
         store,
         tenant,
-        flow={"settings": {"priority": "normal"}},
-        route={"budget": "stock-api", "settings": {"priority": "high"}},
+        flow={"settings": {"call-priority": "normal"}},
+        route={"budget": "stock-api", "settings": {"call-priority": "high"}},
     )
 
     assert shop.budget_of(shop.task("deliver")) == TaskBudget("stock-api", "high")
 
 
 def test_a_deliver_task_whose_route_has_no_priority_takes_its_flows(store: Store, tenant: Context):
-    shop = Shop(store, tenant, flow={"settings": {"priority": "high"}}, route={"budget": "stock-api"})
+    shop = Shop(store, tenant, flow={"settings": {"call-priority": "high"}}, route={"budget": "stock-api"})
 
     assert shop.budget_of(shop.task("deliver")) == TaskBudget("stock-api", "high")
 
 
 def test_an_operators_route_priority_comes_before_its_flows(store: Store, tenant: Context):
-    shop = Shop(store, tenant, flow={"settings": {"priority": "high"}}, route={"budget": "stock-api"})
-    shop.operator_sets(shop.route_id, "priority", "normal")
+    shop = Shop(store, tenant, flow={"settings": {"call-priority": "high"}}, route={"budget": "stock-api"})
+    shop.operator_sets(shop.route_id, "call-priority", "normal")
 
     assert shop.budget_of(shop.task("deliver")) == TaskBudget("stock-api", "normal")
 
 
 def test_a_read_leaves_its_routes_priority_aside(store: Store, tenant: Context):
-    shop = Shop(store, tenant, dataset={"budget": "shop-api"}, route={"settings": {"priority": "high"}})
+    shop = Shop(store, tenant, dataset={"budget": "shop-api"}, route={"settings": {"call-priority": "high"}})
 
     assert shop.budget_of(shop.task("read")) == TaskBudget("shop-api", "normal")
