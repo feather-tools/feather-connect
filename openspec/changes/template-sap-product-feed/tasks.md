@@ -19,8 +19,8 @@
 - [ ] 3.4 The template's flows: `products` polled by SAP's change time, `prices` as a table of slices per sales area (1000/10, 2000/10), both flows `every 15m`; the routes `products-to-postgres` and `prices-to-postgres` (`upsert` by `product` and `price_key`) with their transforms: the till barcode, general prices only, each validity a row (design 3)
 - [ ] 3.5 The template's tests with simulated SAP records: written by key (no second row after a change), the till barcode picked (main of the base unit; else the base unit's first; else none), a special price left out, every validity of a general price sent, a slice per sales area, the schedules; they pass in a copy under `fcon test`
 - [ ] 3.6 The template's SQL: the tables `products` and `prices`, keyed for the upsert, and the note to run the Postgres package's record of changes beside them
-- [ ] 3.7 `scripts/product_index.py`: builds the product's wheels (fcon-sdk, fcon-cli, fcon-server, the connector packages) from the checkout and serves them as a flat package index on 127.0.0.1; its inner tests (design 4)
-- [ ] 3.8 The CI job: for each template in `packages/templates/`, `fcon new --template` into a fresh folder, then `fcon check` and `fcon test` there
+- [x] 3.7 `scripts/product_index.py`: builds the product's wheels (fcon-sdk, fcon-cli, fcon-server, the connector packages) from the checkout and serves them as a flat package index on 127.0.0.1; its inner tests (design 4)
+- [x] 3.8 The CI job: for each template in `packages/templates/`, `fcon new --template` into a fresh folder, then `fcon check` and `fcon test` there
 - [ ] 3.9 The template's README, the trial guide: start the simulator and the local index, copy, `fcon check`, `fcon test`, make the tables, `fcon run`, look at the tables; then `fcon build --bundle`, publish, install, switch, start a worker, set the connections, watch the dashboard and the tables; what differs on a second machine. Every step run on a clean copy in `D:\AS-WS1\Trials\sap-product-feed\`, and fixed until it works
 - [ ] 3.10 Docs: `docs/project-commands.md` (`--template`), `docs/requirements.md` § 7 (R1.7, R13.11, R13.18, R13.19 as they apply)
 
