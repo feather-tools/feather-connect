@@ -237,6 +237,9 @@ def test_the_installed_sap_product_feed_becomes_the_folders_own_package(
         "dist/demo_feed-0.1.0.tar.gz",
         "build/lib/flows.py",
         "src/demo_feed.egg-info/PKG-INFO",
+        ".env",
+        ".env.local",
+        "src/demo_feed/.env.production",
     ],
 )
 def test_a_developers_own_files_in_the_template_are_not_copied(demo: Path, folder: Path, left_out: str) -> None:
@@ -244,6 +247,12 @@ def test_a_developers_own_files_in_the_template_are_not_copied(demo: Path, folde
     (demo / left_out).write_text("secret = 1\n", encoding="utf-8")
     report = from_template(folder, "demo-feed", None, {"demo-feed": demo})
     assert report.data["files"] == DEMO_FILES
+
+
+def test_an_example_environment_file_is_copied(demo: Path, folder: Path) -> None:
+    (demo / ".env.example").write_text("FCON_DATABASE_URL=\n", encoding="utf-8")
+    report = from_template(folder, "demo-feed", None, {"demo-feed": demo})
+    assert ".env.example" in report.data["files"]
 
 
 @pytest.fixture
