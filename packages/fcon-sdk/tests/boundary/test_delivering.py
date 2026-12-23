@@ -146,6 +146,7 @@ def outcome_columns(**changed: Any) -> dict[str, Any]:
         "key": pa.array(["1"], pa.string()),
         "record": pa.array(['{"order_id": 1}'], pa.string()),
         "skipped_key": pa.array([None], pa.string()),
+        "undeleted_key": pa.array([None], pa.string()),
     }
     return columns | changed
 
@@ -171,6 +172,18 @@ class TestOutcomesCrossing:
         outcomes = Outcomes({"1001#1": Outcome("applied", dest_id="W-1")})
 
         assert decode_outcomes(encode_outcomes([LINE], outcomes, skipped=["1003"])).skipped == ["1003"]
+
+    def test_a_source_key_whose_delete_the_destination_skips_crosses_apart_from_the_skipped(self) -> None:
+        answer = decode_outcomes(encode_outcomes([], Outcomes(), skipped=["1003"], undeleted=["1004"]))
+
+        assert (answer.skipped, answer.undeleted) == (["1003"], ["1004"])
+
+    def test_a_key_said_both_skipped_and_not_deleted_is_refused(self) -> None:
+        nothing = {name: pa.array([None], pa.string()) for name in outcome_columns()}
+        columns = nothing | {name: pa.array(["1"], pa.string()) for name in ("skipped_key", "undeleted_key")}
+
+        with pytest.raises(ProtocolError, match="a source key crossed as skipped and as not deleted"):
+            decode_outcomes(arrow_stream(pa.table(columns)))
 
     def test_a_skipped_key_crossing_with_a_piece_is_refused(self) -> None:
         with pytest.raises(ProtocolError, match="a skipped key crossed with a piece"):
