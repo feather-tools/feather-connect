@@ -14,7 +14,7 @@ from server_kit import Ledger, a_catalog, an_order
 from fcon_sdk.boundary.delivering import SentPiece
 from fcon_sdk.boundary.judging import ShapedBlock
 from fcon_sdk.boundary.secrets import Redactor
-from fcon_sdk.changes import Change, ChangeBlock, Outcomes, Record
+from fcon_sdk.changes import Change, ChangeBlock, Outcome, Outcomes, Record
 from fcon_sdk.core.keys import idem_key
 from fcon_server.delivery import gate, holds, kept, order, outgoing, recording, sending
 from fcon_server.delivery.gate import Gate
@@ -50,6 +50,7 @@ class Shop:
     cannot_read: bool = False
     skips_deletes: bool = False
     says_yes_to: frozenset[str] = frozenset()  # the keys the route's own preconditions say a person must approve
+    refuses: set[str] = field(default_factory=set[str])  # the keys it takes no change of
     shaped: int = 0
     asked: list[frozenset[str]] = field(default_factory=list[frozenset[str]])
     written: list[ChangeBlock] = field(default_factory=list[ChangeBlock])
@@ -73,7 +74,9 @@ class Shop:
     def write(self, block: ChangeBlock) -> Written:
         self.written.append(block)
         pieces = [SentPiece(each.change_id, each.op, each.key, each.record) for each in block.changes]
-        return Written(pieces, Outcomes.all_applied(block))
+        outcomes = Outcomes.all_applied(block)
+        outcomes.update({each.change_id: Outcome("refused") for each in block.changes if each.key in self.refuses})
+        return Written(pieces, outcomes)
 
     @property
     def got(self) -> list[tuple[str, str]]:

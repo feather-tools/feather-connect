@@ -165,6 +165,22 @@ def test_a_waiting_record_kept_in_a_block_names_its_row(store: Store, tenant: Co
     assert broken_rule(refused.value) == "waiting_record_kept_row"
 
 
+def test_a_record_waiting_behind_an_earlier_change_names_no_hold(store: Store, tenant: Context, held: Held):
+    kept_nowhere = {"hold_id": None, "change_id": None, "rule": None, "kept_block_id": None, "kept_row": None}
+    with store.transaction(tenant) as tx:
+        assert tx.insert(WAITING_RECORD, held.record(waits_for="earlier", **kept_nowhere))
+
+
+@pytest.mark.parametrize("waits_for", ["approval", "parent"])
+def test_a_record_waiting_for_an_approval_or_a_parent_names_it(
+    store: Store, tenant: Context, held: Held, waits_for: str
+):
+    with pytest.raises(StoreError) as refused, store.transaction(tenant) as tx:
+        tx.insert(WAITING_RECORD, held.record(waits_for=waits_for, hold_id=None))
+
+    assert broken_rule(refused.value) == "waiting_record_waits_for_what"
+
+
 def test_a_change_of_a_delivery_waits_once(store: Store, tenant: Context, held: Held):
     with store.transaction(tenant) as tx:
         tx.insert(WAITING_RECORD, held.record())

@@ -177,6 +177,22 @@ def test_a_released_child_is_sent_from_its_version(family: Family):
     assert family.child.read(released.id).state == "applied"
 
 
+def test_a_record_sent_again_can_wait_for_its_parent_and_still_goes(family: Family):
+    first = child_waiting(family)
+    family.child.run(lambda tx: recording.block_done(tx, first, 0, []))
+    family.child.run(lambda tx: recording.finish(tx, first))
+    family.child.run(lambda tx: parents.release_children(tx, family.parent.route_id, ["1001"]))
+    again = family.child.started(family.child.deliveries()[-1])
+
+    assert split(family.child, again) == []
+    family.child.run(lambda tx: recording.block_done(tx, again, 0, []))
+    family.child.run(lambda tx: recording.finish(tx, again))
+    family.parent.apply(family.parent.deliveries()[0])
+    last = family.child.started(family.child.deliveries()[-1])
+
+    assert split(family.child, last) == ["1001"]
+
+
 def test_release_ready_children_releases_those_whose_parent_is_there(family: Family):
     child_waiting(family)
     parent_delivery = family.parent.deliveries()[0]

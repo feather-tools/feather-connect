@@ -25,6 +25,7 @@ from fcon_sdk.core.gate_judging import (
     judges_pieces,
     needs_current,
     needs_whole,
+    waiting_group,
 )
 from fcon_sdk.core.gate_policy import Policy, Required, policy_in_force
 
@@ -367,3 +368,24 @@ def test_a_verdict_reads_back_as_it_was_kept():
     kept = Verdict(is_whole=True, why="w", mass_delete="m", groups={"9f86": "low"})
 
     assert Verdict.from_json(kept.as_json()) == kept
+
+
+# A group that waits already.
+
+
+@pytest.mark.parametrize(
+    ("said", "department", "is_behind"),
+    [
+        (policy(approval="by-group", approval_group="department"), "dairy", True),
+        (policy(approval="never", approval_group="department"), "dairy", True),
+        (policy(approval="by-group", approval_group="department"), "bakery", False),
+        (policy(approval="by-group"), "dairy", False),
+    ],
+    ids=["its-group", "whatever-the-mode", "another-group", "groups-are-slices"],
+)
+def test_a_piece_of_a_group_that_waits_names_it(said: Policy, department: str, is_behind: bool):
+    dairy = group_digest("dairy")
+
+    found = waiting_group(said, piece({"department": department}), {dairy, group_digest("meat")})
+
+    assert found == (dairy if is_behind else None)
