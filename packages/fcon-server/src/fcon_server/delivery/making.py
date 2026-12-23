@@ -5,7 +5,8 @@ lock, so a route being added is either seen by this seal or starts from a commit
 it. Each version stored gets one `live` delivery per route in the code and on (a paused route
 included), `ON CONFLICT DO NOTHING` on (route, version). A route that replaces whole slices gets
 the slice's state, and the state of each slice a record moved out of (`moved_out`). Under the
-route's `approval: always` (or `per-record`, whole until #92) each delivery is made held, with its hold. Under
+route's `approval: every-delivery` (or `every-record`, whole until the worker judges it, #171) each delivery is made
+held, with its hold. Under
 `supersede-automatically: on` a version that holds everything (a complete one, or a state)
 supersedes the route's failed deliveries of its slice, and its delivery is switched to the state.
 

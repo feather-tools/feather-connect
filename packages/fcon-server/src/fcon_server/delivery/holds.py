@@ -10,8 +10,7 @@ the hold's row and closes it as approved or rejected, saying who and why; then:
   "rejected".
 
 `hold_records` takes records out of a delivery for per-record approval (the route's `approval`
-setting `per-record`): one records hold per delivery. `hold_waiting` holds a route's waiting and
-failed deliveries when its approval is switched to `always` while they wait.
+setting `every-record`): one records hold per delivery.
 """
 
 from collections.abc import Sequence
@@ -250,25 +249,6 @@ def hold_records(tx: Transaction, attempt: Started, changes: Sequence[Change]) -
         now.row_version,
     )
     return hold_id
-
-
-_TO_HOLD = (
-    "SELECT"
-    + ledger.DELIVERY_COLUMNS
-    + """FROM fcon.delivery
-    WHERE tenant_id = %(tenant_id)s AND route_id = %(route_id)s AND state IN ('waiting', 'failed') ORDER BY id"""
-)
-
-
-def hold_waiting(tx: Transaction, route_id: UUID) -> int:
-    """Holds the route's waiting and failed deliveries, each with its hold: its approval became `always`; gives how many."""
-    found = tx.fetch_all(ledger.Delivery, _TO_HOLD, {"route_id": route_id})
-    lock_slices(tx, [(delivery.route_id, delivery.partition_id) for delivery in found])
-    for delivery in found:
-        ledger.move(tx, ledger.read(tx, delivery.id, held=True), "held")
-        values = {"kind": "delivery", "route_id": route_id, "dataset_id": delivery.dataset_id, "state": "waiting"}
-        tx.insert(HOLD, {**values, "delivery_id": delivery.id})
-    return len(found)
 
 
 @dataclass(frozen=True)

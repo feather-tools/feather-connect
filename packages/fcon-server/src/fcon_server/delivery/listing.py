@@ -203,7 +203,7 @@ _STARTS = """
 """
 
 
-NO_LONGER_HELD = "approval no longer required"  # a held delivery's reason once its route's approval is no longer always
+NO_LONGER_HELD = "approval no longer required"  # a held delivery's reason once its route no longer holds every delivery
 
 
 def deliveries(tx: Transaction, name: str) -> RouteDeliveries:

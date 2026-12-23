@@ -93,7 +93,7 @@ def test_show_gives_who_changed_an_operators_value_and_when(database: str, capsy
 
     lines = run(capsys, "show", ORDERS)[1].splitlines()
 
-    assert re.fullmatch(r"SETTING {19}VALUE  SET BY    CHANGED {28}NOTE", lines[1])
+    assert re.fullmatch(r"SETTING {19}VALUE  SET BY    CHANGED +NOTE", lines[1])
     assert re.fullmatch(
         r"look-back {17}3d {5}operator  system:cli, \d{4}-\d\d-\d\d \d\d:\d\d UTC  the code's is 1d", lines[2]
     )

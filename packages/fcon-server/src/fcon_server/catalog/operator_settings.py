@@ -11,6 +11,9 @@ and setting: set to a value of the setting's type, cleared to null, never delete
   an unknown name, a name no longer in the code) is audited as `refused`, in a transaction of its
   own, and nothing else is written (R10.4).
 - Seeing needs the right to see settings; setting and clearing, the right to change them.
+- What a route's flow requires of its approval can be set stricter only, and the stricter of the
+  flow's and the operator's is in force (`fcon_server.catalog.approval_settings`). Changing its
+  approval moves no delivery: each is judged by the policy in force when it is tried.
 - A route whose `on` goes from off to on, by a set or a clear, restarts from its dataset's
   current state in the same transaction (`fcon_server.delivery.starting`, ADR 0034).
 - A flow is switched on only while every flow of another package producing data it waits for
@@ -19,17 +22,17 @@ and setting: set to a value of the setting's type, cleared to null, never delete
 For `fcon settings` now, and the dashboard later.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
 from typing import Any, LiteralString
 from uuid import UUID
 
+from fcon_sdk.core.gate_policy import RULE, Required
+from fcon_server.catalog.approval_settings import RouteApproval, applied_lines, refuse_what_cannot_apply
 from fcon_server.catalog.known_settings import Kind, Setting, SettingRefusedError, check, setting_named, settings_of
 from fcon_server.catalog.waiting import flows_in_code, unready
-from fcon_server.delivery.holds import hold_waiting
-from fcon_server.delivery.routes import HOLDING
 from fcon_server.delivery.starting import start_route
 from fcon_server.store.tables import OPERATOR_SETTING
 from fcon_server.store.transaction import Store, Transaction
@@ -46,19 +49,28 @@ class Layer(StrEnum):
 
 @dataclass(frozen=True)
 class InForce:
-    """One setting's value in force, where it comes from, and, for an operator's, who set it and when."""
+    """One setting's value in force, where it comes from, and, for an operator's, who set it and when.
+
+    `code` is the code's own value under an operator's. `is_required` says the flow requires this
+    or stricter; `too_loose` is an operator's value a newer version of the flow overrules.
+    """
 
     setting: str
     value: str
     layer: Layer
     changed_by: str | None = None
     changed_at: datetime | None = None
+    code: str | None = None
+    is_required: bool = False
+    too_loose: str | None = None
 
 
 @dataclass(frozen=True)
 class EntrySettings:
     """An entry, the package version it is from, and every setting of its kind in force, in the list's order.
 
+    A route's approval rules come last, by name. `waits_whole` says that whatever waits on the
+    route makes its whole delivery wait, since it replaces whole slices (approval-gate, decision 4).
     For an entry no longer in the code, `version` is the last that declared it. A flow over a
     table of slices gives each row's schedule in force too, as `schedule (<row>)` (#94).
     """
@@ -70,6 +82,7 @@ class EntrySettings:
     is_in_code: bool
     settings: tuple[InForce, ...]
     slices: tuple[InForce, ...] = ()
+    waits_whole: bool = False
 
 
 @dataclass(frozen=True)
@@ -146,6 +159,8 @@ class _Entry:
     is_in_code: bool
     code: dict[str, Any]
     slices: list[dict[str, Any]] | None
+    required: dict[str, Any] | None
+    write_mode: str | None
 
 
 @dataclass(frozen=True)
@@ -172,7 +187,8 @@ class _Listed:
 
 _ENTRY = """
     SELECT e.id, e.kind, e.name, e.package, v.version, e.is_in_code,
-        COALESCE(d.definition -> 'settings', '{}'::jsonb) AS code, d.definition -> 'slices' AS slices
+        COALESCE(d.definition -> 'settings', '{}'::jsonb) AS code, d.definition -> 'slices' AS slices,
+        d.definition -> 'approval_required' AS required, d.definition ->> 'write_mode' AS write_mode
     FROM fcon.catalog_entry e
     JOIN fcon.package_version v ON v.tenant_id = e.tenant_id AND v.id = e.package_version_id
     JOIN fcon.catalog_definition d
@@ -220,11 +236,38 @@ def _below_the_operator(entry: _Entry, setting: Setting) -> InForce:
     return InForce(setting.name, setting.default, Layer.DEFAULT)
 
 
-def _in_force(entry: _Entry, setting: Setting, value: _Value | None) -> InForce:
-    """The value in force of one setting, given the operator's value, if any."""
+def _in_force(entry: _Entry, setting: Setting, value: _Value | None, required: Mapping[str, str]) -> InForce:
+    """The value in force of one setting, given the operator's value, if any.
+
+    `required` holds what applies of the settings the flow requires: its own, or a stricter one.
+    """
+    below = replace(_below_the_operator(entry, setting), is_required=setting.name in required)
     if value is None or value.value is None:
-        return _below_the_operator(entry, setting)
-    return InForce(setting.name, value.value, Layer.OPERATOR, value.updated_by, value.updated_at)
+        return below
+    applies = required.get(setting.name, value.value)
+    if applies == below.value != value.value:
+        return replace(below, too_loose=value.value)
+    code = below.value if below.layer is Layer.CODE else None
+    return replace(
+        below,
+        value=applies,
+        layer=Layer.OPERATOR,
+        changed_by=value.updated_by,
+        changed_at=value.updated_at,
+        code=code,
+    )
+
+
+def _approval(entry: _Entry, values: Mapping[str, _Value]) -> RouteApproval:
+    """What the entry's flow and its operator say of approval; nothing, for an entry that is no route."""
+    flow = {setting: str(value) for setting, value in entry.code.items()}
+    operator = {setting: value.value for setting, value in values.items() if value.value is not None}
+    return RouteApproval(flow, operator, Required.from_json(entry.required))
+
+
+def _operators_values(tx: Transaction, entry: _Entry) -> dict[str, _Value]:
+    """The operator's values of the entry, by setting, those cleared left out."""
+    return {value.setting: value for value in tx.fetch_all(_Value, _VALUES, {"entry_id": entry.id})}
 
 
 def effective_settings(store: Store, caller: Caller, name: str) -> EntrySettings:
@@ -235,12 +278,24 @@ def effective_settings(store: Store, caller: Caller, name: str) -> EntrySettings
     require(store, caller, Action.SEE_SETTINGS)
     with store.transaction(caller.context) as tx:
         entry = _entry(tx, name)
-        values = {value.setting: value for value in tx.fetch_all(_Value, _VALUES, {"entry_id": entry.id})}
+        values = _operators_values(tx, entry)
     kind = Kind(entry.kind)
-    settings = tuple(_in_force(entry, setting, values.get(setting.name)) for setting in settings_of(kind))
+    rules = sorted(setting for setting in {*entry.code, *values} if setting.startswith(RULE))
+    known = (*settings_of(kind), *(setting_named(kind, rule) for rule in rules))
+    required = applied_lines(_approval(entry, values))
+    settings = tuple(_in_force(entry, setting, values.get(setting.name), required) for setting in known)
     schedule = next((each for each in settings if each.setting == "schedule"), None)
     slices = () if schedule is None else _rows_in_force(entry, schedule)
-    return EntrySettings(entry.name, kind, entry.package, entry.version, entry.is_in_code, settings, slices)
+    return EntrySettings(
+        entry.name,
+        kind,
+        entry.package,
+        entry.version,
+        entry.is_in_code,
+        settings,
+        slices,
+        waits_whole=entry.write_mode == "replace_slice",
+    )
 
 
 def _rows_in_force(entry: _Entry, flows: InForce) -> tuple[InForce, ...]:
@@ -327,30 +382,24 @@ def _set(tx: Transaction, change: _Change, typed: str) -> Changed:
     value = check(Kind(entry.kind), setting, typed)
     if not entry.is_in_code:
         raise NotInCodeError(name)
+    if entry.kind == Kind.ROUTE:
+        refuse_what_cannot_apply(_approval(entry, _operators_values(tx, entry)), setting, value)
     row = _held_value(tx, entry, setting)
     if row is not None and row.value == value:
         return Changed(name, setting, value, already=True)
     _refuse_without_a_reason(change)
     if entry.kind == Kind.FLOW and setting == "on" and value == "on":
         _refuse_waiting_for_off_flows(tx, name)
-    before = _in_force(entry, setting_named(Kind(entry.kind), setting), row).value
+    before = _in_force(entry, setting_named(Kind(entry.kind), setting), row, {}).value
     _write(tx, entry, row, setting, value)
     _follow_switch(tx, entry, setting, before, value)
     return Changed(name, setting, value, already=False)
 
 
 def _follow_switch(tx: Transaction, entry: _Entry, setting: str, before: str, after: str) -> None:
-    """Does what a route's switch changes at once.
-
-    Its `on` going off → on restarts it from its dataset's current state (ADR 0034); its
-    `approval` becoming `always` (or `per-record`, #92) holds its waiting and failed deliveries (round 10).
-    """
-    if entry.kind != Kind.ROUTE or before == after:
-        return
-    if entry.is_in_code and setting == "on" and (before, after) == ("off", "on"):
+    """Restarts a route from its dataset's current state when its `on` goes from off to on (ADR 0034)."""
+    if entry.kind == Kind.ROUTE and entry.is_in_code and setting == "on" and (before, after) == ("off", "on"):
         start_route(tx, entry.id, "restarted")
-    if setting == "approval" and after in HOLDING and before not in HOLDING:
-        hold_waiting(tx, entry.id)
 
 
 def set_setting(  # noqa: PLR0913  # who, which entry, which setting, the value, and the environment: all needed

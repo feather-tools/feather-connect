@@ -15,6 +15,8 @@ from fcon_cli.problems import ProblemError
 from fcon_cli.services import cli_caller, open_store
 from fcon_cli.settings import DatabaseSettings
 from fcon_cli.table import print_table
+from fcon_sdk.core.gate_policy import MODE
+from fcon_server.catalog.approval_settings import LooserThanRequiredError
 from fcon_server.catalog.known_settings import BadValueError, DecidedByCodeError, UnknownSettingError
 from fcon_server.catalog.operator_settings import (
     EntrySettings,
@@ -30,9 +32,10 @@ from fcon_server.catalog.operator_settings import (
     set_setting,
 )
 
-SHOW_HEADINGS = ("SETTING", "VALUE", "SET BY", "CHANGED")
+SHOW_HEADINGS = ("SETTING", "VALUE", "SET BY", "CHANGED", "NOTE")
 LIST_HEADINGS = ("NAME", "SETTING", "VALUE", "NOTE")
 NO_LONGER_IN_THE_CODE = "no longer in the code"
+WAITS_WHOLE = "the whole delivery waits when anything in it must: the route replaces whole slices"
 
 
 @contextmanager
@@ -48,6 +51,8 @@ def _refusals(name: str) -> Generator[None]:
         raise ProblemError(problems.no_such_setting(err.kind, err.setting)) from None
     except BadValueError as err:
         raise ProblemError(problems.bad_setting_value(err.value, err.setting, err.expected)) from None
+    except LooserThanRequiredError as err:
+        raise ProblemError(problems.looser_than_required(str(err))) from None
     except NotInCodeError as err:
         raise ProblemError(problems.not_in_code(str(err))) from None
     except NeedsAReasonError as err:
@@ -71,8 +76,19 @@ def _changed(value: InForce) -> str:
     return f"{value.changed_by}, {value.changed_at.astimezone(UTC):%Y-%m-%d %H:%M} UTC"
 
 
+def _note(value: InForce, *, waits_whole: bool) -> str:
+    """What else to know of a value: the code's under an operator's, that the code requires it, that a route waits whole."""
+    notes = (
+        WAITS_WHOLE if waits_whole and value.setting == MODE else "",
+        "required by the code" if value.is_required else "",
+        f"the code's is {value.code}" if value.code is not None else "",
+        f"the operator's, {value.too_loose}, is looser" if value.too_loose is not None else "",
+    )
+    return "; ".join(note for note in notes if note)
+
+
 def show(settings: DatabaseSettings, name: str, out: TextIO) -> None:
-    """Print on `out` the entry `name` and every setting of its kind in force, who set it, and when.
+    """Print on `out` the entry `name` and every setting of its kind in force, who set it, when, and what else to know.
 
     A flow over a table of slices also gives each row's schedule in force, as `schedule (<row>)`.
     """
@@ -80,7 +96,8 @@ def show(settings: DatabaseSettings, name: str, out: TextIO) -> None:
         shown = effective_settings(open_store(settings), cli_caller(), name)
     print(_title(shown), file=out)
     rows = [
-        (value.setting, value.value, value.layer.value, _changed(value)) for value in (*shown.settings, *shown.slices)
+        (value.setting, value.value, value.layer.value, _changed(value), _note(value, waits_whole=shown.waits_whole))
+        for value in (*shown.settings, *shown.slices)
     ]
     print_table([SHOW_HEADINGS, *rows], out)
 
