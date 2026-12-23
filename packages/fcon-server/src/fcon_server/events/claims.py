@@ -119,7 +119,7 @@ def claim_events(
 
 @dataclass(frozen=True)
 class _Left:
-    """Whether the slice has waiting events no claim holds."""
+    """Whether the slice has events ready to claim that no claim holds."""
 
     is_left: bool
 
@@ -128,13 +128,14 @@ _LEFT = """
     SELECT EXISTS (
         SELECT FROM fcon.inbox_event
         WHERE tenant_id = %(tenant_id)s AND partition_id = %(partition_id)s AND state = 'waiting'
+            AND (not_before IS NULL OR not_before <= statement_timestamp())
             AND (event_claim_token IS NULL OR claim_expires_at < statement_timestamp())
     ) AS is_left
 """
 
 
 def has_events_left(tx: Transaction, partition_id: UUID) -> bool:
-    """Whether the slice has waiting events no claim holds: what a claim cut short left for the next seal."""
+    """Whether the slice has events ready to claim that no claim holds: what a claim cut short left for the next seal."""
     found = tx.fetch_one(_Left, _LEFT, {"partition_id": partition_id})
     return found is not None and found.is_left
 
