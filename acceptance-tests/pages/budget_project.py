@@ -445,14 +445,16 @@ class BudgetProject:
         """Why the read did not fail at its first try, saying one call counts as `cost` and what the budget allows."""
         return self.failed_at_first_try(task_id, COUNTS_AS % cost, ALLOWS % (budget, limit, length))
 
-    def one_read_waits_until_midnight(self, budget):
-        """Why, of the reads started, not exactly one is waiting for `budget` until 00:00 UTC and the others done."""
+    def short_reads_wait_until_midnight(self, budget):
+        """Why, of the reads started, not every one that is not done is waiting for `budget` until 00:00 UTC, with one waiting at least.
+
+        Which reads finish depends on how the two workers' calls interleave: both may end short.
+        """
         tasks = [self.task(task_id) for _dataset, task_id, _run in self.reads]
-        waiting = [task for task in tasks if task.until_midnight(budget)]
-        done = [task for task in tasks if task.state == DONE]
-        if len(waiting) == 1 and len(done) == len(tasks) - 1:
+        short = [task for task in tasks if task.state != DONE]
+        if short and all(task.until_midnight(budget) for task in short):
             return None
-        return "the reads are %r, not one waiting for %s until 00:00 UTC and the rest done" % (tasks, budget)
+        return "the reads are %r, not every read short of its calls waiting for %s until 00:00 UTC" % (tasks, budget)
 
     def delivery_waits_until_midnight(self, budget):
         """Why the delivery to "stock" is not waiting, its task waiting for `budget` until 00:00 UTC, if it is not."""

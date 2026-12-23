@@ -233,9 +233,9 @@ def step_read_waiting_until_midnight(context, budget):
     _ok(context.budget_project.waits_until_midnight(context.budget_project.last_read(), budget))
 
 
-@then('the read still short of its calls is waiting for "{budget:BText}" until 00:00 UTC')
-def step_one_read_waiting(context, budget):
-    _ok(context.budget_project.one_read_waits_until_midnight(budget))
+@then('every read still short of its calls is waiting for "{budget:BText}" until 00:00 UTC')
+def step_short_reads_waiting(context, budget):
+    _ok(context.budget_project.short_reads_wait_until_midnight(budget))
 
 
 @then('the run\'s page shows the read waiting for budget "{budget:BText}" until 00:00 UTC')

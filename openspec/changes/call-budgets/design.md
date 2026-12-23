@@ -209,7 +209,7 @@ and its bound:
 | A task waiting for its budget | Visible: "waiting for budget shop-api until 14:05" on the run's page and in `fcon runs`. Woken by calls given back that leave room at normal priority, by a limit's change, and by the leader's tick once its window ends (every 5 s; with no `fcon server`, nothing wakes it, as nothing schedules: the runbook's entry) |
 | A wait of 2 s or less (a second's window) | Waited in place by the supervisor, up to 3 times, then parked as above; nothing is replayed |
 | Work replaying the same calls after each wait (a block larger than a window, a page needing more than a window, a listing or a seal that starts over, a reverse) | The supervisor counts the calls spent since the last progress a wait keeps (a read's block written, a delivery's block done); when they and the next call are more than the fewest calls any window it would be parked for allows, it answers never: the work fails lasting, "never fits budget shop-api (1,000 calls per hour): raise the limit or retry". A retry after the limit is raised carries on |
-| A delivery failing between budget waits | A budget wait keeps the delivery's tries, so its tries run out as usual (round 1, finding 7; this changes 46.md's choice 6) |
+| A delivery failing between budget waits | A budget wait keeps the delivery's tries, so its tries run out as usual (round 1, finding 7; this changes 46.md's choice 8: the owner, 23-Dec-2026, under convention 19) |
 | One call over every window | Fails at its first try (decision 7) |
 | Grants arriving too late to use | The host waits each out until its window ends, at most 3 times, then fails the call: "this worker reaches its supervisor too slowly" |
 | A read cancelled while it waits | Its read is cleaned up by the slice's next read, even while its run is open (a day's run) |
@@ -218,7 +218,15 @@ and its bound:
 
 ## Threats
 
-Budgets touch work across workers and outside input (the host's asks); `security-baseline`:
+Budgets touch work across workers and outside input (the host's asks); `security-baseline`.
+
+**Budgets limit calls for a buggy package; they are not a wall against a hostile one** (the owner,
+23-Dec-2026). Package code runs in the host's process, so a hostile package can open its own
+sockets, or reach into the web client's private parts (adversarial round 3, L1-1), and no budget
+can stop it. That protection comes from host isolation (ADR 0046) and the egress rules. What a
+budget guards against is a correct or careless package passing the other system's limits: every
+call through the shared web client is paid for, redirects included, and a client is closed when
+its task ends.
 
 - **A package host asking for calls it shouldn't** (a buggy or hostile package): the supervisor
   takes blocks only for the claimed task's own budget, read from the catalog, never from the
@@ -245,6 +253,7 @@ Budgets touch work across workers and outside input (the host's asks); `security
 
 ## Migration Plan
 
-One expand-only migration: `fcon.budget` and `fcon.budget_window`, and the optional
-`fcon.task.waits_for_budget` (convention 15). The previous release ignores all three. Undo: clear
+One expand-only migration: `fcon.budget` and `fcon.budget_window`, the optional
+`fcon.task.waits_for_budget` and `fcon.task.budget_waits_without_progress`, defaulting to 0
+(convention 15). The previous release ignores all four. Undo: clear
 every budget's limits (`fcon budgets clear`), which limits nothing again; the rows stay.

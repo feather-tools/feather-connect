@@ -50,7 +50,7 @@ Given "shop-api" allows 20 calls a day
 And the dataset "orders" and the dataset "returns" both read through "shop-api", 15 calls each
 When two workers read both datasets at once
 Then the shop has answered 20 calls today, not one more
-And the read still short of its calls is waiting for "shop-api" until 00:00 UTC
+And every read still short of its calls is waiting for "shop-api" until 00:00 UTC
 ```
 
 #### Scenario: A limit a second and a limit a day hold together
