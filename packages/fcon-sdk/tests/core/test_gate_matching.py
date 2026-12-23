@@ -1,7 +1,7 @@
 """What each approval rule matches, and the reason it gives (`fcon_sdk.core.gate`; spec: approvals)."""
 
 import random
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 
 import pytest
@@ -224,3 +224,40 @@ def test_a_move_is_held_exactly_when_it_is_over_its_percentage():
         held = moved(Decimal(new) / 100, Decimal(earlier) / 100, f"price moves over {percent}%")
 
         assert (held is not None) == (abs(new - earlier) * 100 > percent * abs(earlier)), (earlier, new, percent)
+
+
+NINE = datetime(2026, 10, 18, 9, 0, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("earlier", "new"),
+    [
+        ("2026-10-18", date(2026, 10, 18)),
+        (date(2026, 10, 18), "2026-10-18"),
+        ("2026-10-18 09:00:00+00:00", NINE),
+        ("2026-10-18T11:00:00+02:00", NINE),
+        (NINE, datetime(2026, 10, 18, 9, 0)),  # a time without its zone means UTC
+        (NINE.replace(hour=0), date(2026, 10, 18)),
+        ({"net": "1.50", "tax": [2]}, {"net": Decimal("1.5"), "tax": [Decimal("2.0")]}),
+    ],
+    ids=["date-as-text", "text-as-date", "time-as-text", "another-zone", "no-zone", "midnight", "nested"],
+)
+def test_a_value_the_destination_or_the_ledger_keeps_in_another_type_is_no_change(earlier: object, new: object):
+    assert reason("unit changes", an_upsert({"unit": new}, {"unit": earlier})) is None
+
+
+@pytest.mark.parametrize(
+    ("earlier", "new"),
+    [
+        ("2026-10-17", date(2026, 10, 18)),
+        ("soon", date(2026, 10, 18)),
+        (20261018, date(2026, 10, 18)),
+        ({"net": 1}, {"net": 2}),
+        ({"net": 1}, {"gross": 1}),
+        ([1], [1, 1]),
+        ({"net": 1}, [1]),
+    ],
+    ids=["another-day", "not-a-date", "a-number", "nested", "another-name", "longer", "another-kind"],
+)
+def test_another_date_or_nested_value_is_a_change(earlier: object, new: object):
+    assert reason("unit changes", an_upsert({"unit": new}, {"unit": earlier})) is not None
