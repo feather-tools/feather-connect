@@ -3,8 +3,8 @@
 Each route reads through `fcon_server.dashboard` in the signed-in user's tenant, builds its view
 (`fcon_server.run_views`) and renders its template. An id that is not one, or a run or task the
 tenant has not, answers the not-found page (design decision 7). Every route sits behind the gate.
-`store_of`, `caller_of` and `who_of` are what every dashboard route reads from its request; the
-Connections pages (`fcon_server.connection_pages`) read them too.
+`store_of`, `caller_of`, `environment_of` and `who_of` are what every dashboard route reads from
+its request; the other pages' modules (`connection_pages`, `package_pages`, …) read them too.
 
 The run actions' forms (run-actions, design decision 2; `actions_router`) call
 `fcon_server.dashboard.actions` and `fcon_server.api.runs.retry` with the reason typed. One that
@@ -60,7 +60,7 @@ def _clock(request: Request) -> Clock:
     return cast(Clock, request.app.state.clock)
 
 
-def _environment(request: Request) -> Environment:
+def environment_of(request: Request) -> Environment:
     """The environment the server runs as: its name, and whether every change needs a reason."""
     return cast(Environment, request.app.state.environment)
 
@@ -68,7 +68,7 @@ def _environment(request: Request) -> Environment:
 def who_of(request: Request) -> views.Who:
     """Who is signed in, and where, as the header shows it; and, for an operator or above, whether package hosts run unisolated."""
     signed_in = _signed_in(request)
-    environment = _environment(request)
+    environment = environment_of(request)
     who = views.Who(environment.name, signed_in.display_name or signed_in.name, signed_in.role, environment.protected)
     if who.may(Action.SEE_HOST_ISOLATION) and hosts_unisolated(store_of(request), caller_of(request)):
         return replace(who, unisolated=True)
@@ -233,7 +233,7 @@ def actions_router() -> APIRouter:
 
         def work(caller: Caller) -> str:
             """Starts the runs and gives the page that shows them."""
-            started = actions.run_now(store_of(request), caller, _environment(request), flow)
+            started = actions.run_now(store_of(request), caller, environment_of(request), flow)
             if len(started) == 1:
                 return views.run_path(started[0])
             return views.address(views.RUNS_PATH, ((views.FLOW_FIELD, flow),))
@@ -249,7 +249,7 @@ def actions_router() -> APIRouter:
 
         def work(caller: Caller) -> str:
             """Cancels the run and gives its page."""
-            actions.cancel(store_of(request), caller, _environment(request), run, version)
+            actions.cancel(store_of(request), caller, environment_of(request), run, version)
             return views.run_path(run)
 
         return _act(request, reason, work, lambda text, status: _run_page(request, run, text, status), "run")
@@ -268,7 +268,7 @@ def actions_router() -> APIRouter:
         def work(caller: Caller) -> str:
             """Retries the task, once it is found to be the run's, and gives its page."""
             tasks.task_detail(store_of(request), caller, run, task)
-            api_runs.retry(store_of(request), caller, _environment(request), task, version)
+            api_runs.retry(store_of(request), caller, environment_of(request), task, version)
             return views.task_path(run, task)
 
         def refused(text: str, status: int) -> Response:

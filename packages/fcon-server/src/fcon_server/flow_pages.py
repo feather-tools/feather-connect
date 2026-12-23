@@ -12,14 +12,13 @@ not changed here.
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Annotated, Literal, cast
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import RedirectResponse, Response
 from starlette.exceptions import HTTPException
 
 from fcon_server import flow_views as views
-from fcon_server.api.environment import Environment
 from fcon_server.catalog.flows import list_flows, show_flow
 from fcon_server.catalog.known_settings import BadValueError
 from fcon_server.catalog.operator_settings import (
@@ -31,7 +30,15 @@ from fcon_server.catalog.operator_settings import (
     set_setting,
 )
 from fcon_server.pages import not_allowed_page, render
-from fcon_server.run_pages import CHANGED_SINCE_READ, as_sentence, caller_of, store_of, who_of, with_reason
+from fcon_server.run_pages import (
+    CHANGED_SINCE_READ,
+    as_sentence,
+    caller_of,
+    environment_of,
+    store_of,
+    who_of,
+    with_reason,
+)
 from fcon_server.run_views import FLOWS_PATH, address
 from fcon_server.store.errors import ChangedBySomeoneElseError, NotFoundError
 from fcon_server.users.rights import NotAllowedError
@@ -39,11 +46,6 @@ from fcon_server.users.rights import NotAllowedError
 FLOW_PATH = FLOWS_PATH + "/{name}"
 
 type _Refused = Callable[[str, int], Response]
-
-
-def _is_protected(request: Request) -> bool:
-    """Whether every change in the environment the server runs as needs a reason."""
-    return cast(Environment, request.app.state.environment).protected
 
 
 def _flows_page(request: Request, changed: str = "", alert: str | None = None, status_code: int = 200) -> Response:
@@ -106,7 +108,7 @@ class _Pressed:
 def _written(request: Request, name: str, setting: str, pressed: _Pressed) -> None:
     """Sets or clears the flow's setting as the caller, for the reason typed, at the version its page read."""
     store, caller = store_of(request), with_reason(caller_of(request), pressed.reason)
-    protected = _is_protected(request)
+    protected = environment_of(request).protected
     if pressed.value is None:
         clear_setting(store, caller, name, setting, protected=protected, read_version=pressed.version)
     else:

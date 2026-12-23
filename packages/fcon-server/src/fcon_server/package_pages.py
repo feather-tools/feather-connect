@@ -13,7 +13,7 @@ sweeper finishes one this leaves.
 """
 
 from collections.abc import Callable
-from typing import Annotated, cast
+from typing import Annotated
 
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import RedirectResponse, Response
@@ -21,7 +21,7 @@ from starlette.background import BackgroundTask
 from starlette.exceptions import HTTPException
 
 from fcon_server import package_views as views
-from fcon_server.api.environment import Environment, NeedsAReasonError, require_a_reason
+from fcon_server.api.environment import NeedsAReasonError, require_a_reason
 from fcon_server.dashboard.paging import parse_key
 from fcon_server.pages import not_allowed_page, render
 from fcon_server.registry.install_refusals import VersionActionRefusedError
@@ -29,7 +29,15 @@ from fcon_server.registry.installing import InstallAsked, install, wait_for_inst
 from fcon_server.registry.package_versions import package_page
 from fcon_server.registry.switch_preview import preview_switch
 from fcon_server.registry.switching import cancel_switch, list_packages, switch
-from fcon_server.run_pages import CHANGED_SINCE_READ, as_sentence, caller_of, store_of, who_of, with_reason
+from fcon_server.run_pages import (
+    CHANGED_SINCE_READ,
+    as_sentence,
+    caller_of,
+    environment_of,
+    store_of,
+    who_of,
+    with_reason,
+)
 from fcon_server.run_views import BEFORE_FIELD, PACKAGES_PATH
 from fcon_server.store.errors import ChangedBySomeoneElseError, NotFoundError
 from fcon_server.store.tables import PACKAGE_STATE
@@ -39,11 +47,6 @@ PACKAGE_PATH = PACKAGES_PATH + "/{package}"
 VERSION_PATH = PACKAGE_PATH + "/versions/{version}"
 
 type _Refused = Callable[[str, int], Response]
-
-
-def _environment(request: Request) -> Environment:
-    """The environment the server runs as."""
-    return cast(Environment, request.app.state.environment)
 
 
 def _packages_page(request: Request) -> Response:
@@ -105,7 +108,7 @@ def _switching(request: Request, package: str, reason: str) -> Caller:
     """The caller with the reason typed, once it may switch the package here; raises the refusal otherwise."""
     store, caller = store_of(request), with_reason(caller_of(request), reason)
     require(store, caller, Action.SWITCH_VERSIONS)
-    require_a_reason(store, caller, _environment(request), (PACKAGE_STATE, package))
+    require_a_reason(store, caller, environment_of(request), (PACKAGE_STATE, package))
     return caller
 
 
