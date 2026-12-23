@@ -98,6 +98,14 @@ def test_a_name_the_copy_cannot_change_stops_it_before_anything_is_written(tmp_p
     assert list(folder.iterdir()) == []
 
 
+@pytest.mark.parametrize("package", ["class", "async"])
+def test_a_package_whose_module_is_a_python_keyword_stops_the_copy(demo: Path, folder: Path, package: str) -> None:
+    with pytest.raises(UsedWronglyError) as refused:
+        from_template(folder, "demo-feed", package, {"demo-feed": demo})
+    assert refused.value.finding.code == "bad-package-name"
+    assert list(folder.iterdir()) == []
+
+
 def test_an_unknown_template_is_named_with_the_templates_there_are(demo: Path, folder: Path) -> None:
     with pytest.raises(UsedWronglyError) as refused:
         from_template(folder, "demo-fed", None, {"demo-feed": demo, "other-feed": demo})

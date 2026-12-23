@@ -8,6 +8,7 @@ the connector kit's checks. Names are catalog names, so no file lands outside th
 file that exists stops the command before anything is written.
 """
 
+import keyword
 import re
 from importlib import resources
 from pathlib import Path
@@ -41,14 +42,18 @@ def _checked(kind: str, name: str) -> str:
 
 
 def package_name(folder: Path, package: str | None) -> str:
-    """A new project's package name: `package`, else the folder's; `UsedWronglyError` when it cannot name a package."""
+    """A new project's package name: `package`, else the folder's; `UsedWronglyError` when it cannot name a package.
+
+    A name whose module would be a Python keyword (`class`) cannot: the module could not be imported.
+    """
     name = package or folder.name
-    if not _PACKAGE.fullmatch(name):
+    if not _PACKAGE.fullmatch(name) or keyword.iskeyword(name.replace("-", "_")):
         raise UsedWronglyError(
             "bad-package-name",
             "fcon new",
             f"{name!r} cannot name a package",
-            "Give the package a name with --package: a letter, then up to 63 of a-z, 0-9 and -, such as shop-flows.",
+            "Give the package a name with --package: a letter, then up to 63 of a-z, 0-9 and -, such as shop-flows; "
+            "not a word of Python, such as class.",
         )
     return name
 
