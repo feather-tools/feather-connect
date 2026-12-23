@@ -158,5 +158,7 @@ def test_the_installed_sap_product_feed_becomes_the_folders_own_package(
     assert answer["package"] == "shop-feed"
     assert "src/shop_feed/flows.py" in answer["files"]
     assert 'name = "shop-feed"' in (folder / "pyproject.toml").read_text(encoding="utf-8")
-    still_named = [path for path in folder.rglob("*") if path.is_file() and "sap_product_feed" in path.read_text("utf-8")]
+    still_named = [
+        path for path in folder.rglob("*") if path.is_file() and "sap_product_feed" in path.read_text("utf-8")
+    ]
     assert still_named == []
