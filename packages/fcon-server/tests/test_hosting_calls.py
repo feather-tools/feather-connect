@@ -62,8 +62,8 @@ class TestWorkThatCouldNeverFinish:
 
     REASON = "never fits budget shop-api (3 calls per day): raise the limit or retry"
 
-    def wait(self) -> MustWait:
-        return MustWait("shop-api", MIDNIGHT, "day", most_calls=3, most_window="day")
+    def wait(self, window_start: datetime = TODAY) -> MustWait:
+        return MustWait("shop-api", MIDNIGHT, "day", most_calls=3, most_window="day", most_window_start=window_start)
 
     def test_a_wait_after_spending_a_whole_window_since_its_last_progress_is_answered_never(self) -> None:
         calls = Calls(Service([Granted(a_block(3)), self.wait()]))
@@ -76,6 +76,13 @@ class TestWorkThatCouldNeverFinish:
         calls.answer(ask())
 
         assert calls.answer(ask(calls=2)) == {"wait": "shop-api", "until": "2026-12-22T00:00:00+00:00"}
+
+    def test_calls_spent_in_an_earlier_window_than_the_one_full_now_stay_a_wait(self) -> None:
+        """Adversarial round 5, L1-4: calls that spread over two windows may fit after a wait; the waits count stops the rest."""
+        calls = Calls(Service([Granted(a_block(3)), self.wait(window_start=MIDNIGHT)]))
+        calls.answer(ask())
+
+        assert "wait" in calls.answer(ask(calls=3))
 
     def test_calls_spent_before_the_last_progress_count_for_nothing(self) -> None:
         calls = Calls(Service([Granted(a_block(3)), self.wait()]))
