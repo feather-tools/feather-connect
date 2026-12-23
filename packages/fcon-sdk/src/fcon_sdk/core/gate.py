@@ -217,8 +217,10 @@ class Piece:
 def why_held(name: str, rule: Rule, piece: Piece) -> str | None:
     """Why the rule, named `name` on its route, holds the piece, as the approver reads it; None when it does not.
 
-    The reason holds the record's own values, so it is record data. A rule about a number holds a
-    change whose field is no number, or is missing, and never raises for one.
+    The reason holds the record's own values, so it is record data. A rule about a field lets go a
+    change that doesn't send it, and one that compares lets go a record new at the destination: there
+    is nothing to compare (owner, 23-Dec-2026). A rule about a number holds a change whose field is
+    sent empty or is no number, and never raises for one.
     """
     match rule:
         case Off():
@@ -229,6 +231,10 @@ def why_held(name: str, rule: Rule, piece: Piece) -> str | None:
             return _SENT_REASONS[rule.what] if rule.what == _sent(piece) else None
         case Moves() | OutOfBounds() | Changes() if piece.op == "delete":
             return None  # what a delete carries is the record's last content, not a value to send
+        case Moves() | OutOfBounds() | Changes() if rule.field not in (piece.record or {}):
+            return None  # the destination keeps the value it has
+        case Moves() | Changes() if piece.current is NoRecord.NOT_THERE:
+            return None  # `any new` is the rule for new records
         case Moves():
             return _why_moves(rule, piece)
         case OutOfBounds():
@@ -290,10 +296,8 @@ def _why_out_of_bounds(rule: OutOfBounds, piece: Piece) -> str | None:
 
 
 def _why_changes(rule: Changes, piece: Piece) -> str | None:
-    """Why a field with a new value waits; one the piece does not send stays as it is at the destination."""
-    value, earlier = (piece.record or {}).get(rule.field, _MISSING), _earlier(piece, rule.field)
-    if value is _MISSING:
-        return None
+    """Why a field with a new value waits, or one whose value at the destination is not known."""
+    value, earlier = (piece.record or {}).get(rule.field), _earlier(piece, rule.field)
     if earlier is _MISSING:
         return f"{rule.field} has no earlier value to compare with"
     return None if _is_same(earlier, value) else f"{rule.field} changes from {_shown(earlier)} to {_shown(value)}"
