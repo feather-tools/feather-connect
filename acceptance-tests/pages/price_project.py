@@ -27,7 +27,7 @@ from pages import delivery_project as dp
 PRICES = "prices"
 PRICES_FLOW = "prices-out"
 TILLS = "tills"
-ITEM, STORE, PRICE = "item", "store", "price"
+ITEM, STORE, PRICE, DEPARTMENT = "item", "store", "price", "department"
 OTHER_PRICE = "50.00"  # the price of an item the scenario names no price for
 HELD_FILE = "tills.json"  # {"12": {"1001": {"item": 1001, "price": "100.00", ...}}}
 RECEIVED_FILE = "received.jsonl"  # one line per change sent: {"op": "upsert", "item": "1001", "price": "110.00"}
@@ -129,7 +129,7 @@ class ItemPrice:
 
     def json_line(self):
         """The item as one JSON object, its price a number with two decimals (json.dumps would print 100.0)."""
-        others = {"item": self.item, "store": self.store, "unit": self.unit, "department": self.department,
+        others = {"item": self.item, "store": self.store, "unit": self.unit, DEPARTMENT: self.department,
                   "for_sale": self.for_sale, "clearance": self.clearance}  # fmt: skip
         return '%s, "price": %s}' % (json.dumps(others)[:-1], self.price)
 
@@ -148,6 +148,7 @@ class PriceProject(dp.DeliveryProject):
         self.stores = {}  # store -> item -> ItemPrice, as the source has them now
         self._changed_stores = set()  # the stores changed at the source since the last read
         self.removed = []  # the items the scenario took away last
+        self._received_before = 0  # how many changes the tills had been sent when note_received was called
 
     # -- the code ------------------------------------------------------------------
 
@@ -188,6 +189,15 @@ class PriceProject(dp.DeliveryProject):
         """The source has `count` items of the store, numbered from `first_item`, those in `prices` at that price."""
         for item in range(first_item, first_item + count):
             self._put(ItemPrice(item, store, (prices or {}).get(item, OTHER_PRICE)))
+
+    def has_item(self, item):
+        """Whether the source has the item, in any store."""
+        return any(item in items for items in self.stores.values())
+
+    def items_of_department(self, department):
+        """The items of the department the source has, every store's, by number."""
+        return sorted(item for items in self.stores.values() for item, price in items.items()
+                      if price.department == department)  # fmt: skip
 
     def store_of(self, item):
         """The store the source has the item in."""
@@ -236,6 +246,13 @@ class PriceProject(dp.DeliveryProject):
         self.read_changed_stores()
         self.deliveries.ended_well(self.deliveries.deliver(TILLS))
 
+    def stock_tills(self, store, count, first_item, prices=None):
+        """As setup: `count` items of the store, numbered from `first_item`, read, delivered and at the tills."""
+        self.stock(store, count, first_item, prices)
+        self.deliver()
+        held = self.items_held(store)
+        assert held == count, "the tills have %d items of store %d, not %d" % (held, store, count)
+
     # -- what the tills hold --------------------------------------------------------------
 
     def _held(self):
@@ -263,3 +280,16 @@ class PriceProject(dp.DeliveryProject):
         path = self.warehouse / RECEIVED_FILE
         lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
         return [json.loads(line) for line in lines if line.strip()]
+
+    def note_received(self):
+        """What the tills are sent from now on is what `received_since` gives."""
+        self._received_before = len(self.received())
+
+    def received_since(self):
+        """Every change the tills were sent since `note_received`, in order."""
+        return self.received()[self._received_before :]
+
+    def prices_received_since(self, item):
+        """The item's prices the tills were sent since `note_received`, in order; None for a delete."""
+        return [None if change[PRICE] is None else Decimal(change[PRICE])
+                for change in self.received_since() if change[ITEM] == str(item)]  # fmt: skip

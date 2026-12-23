@@ -49,11 +49,7 @@ def _give_prices(context, route, **options):
 
 def _stock(context, store, count, prices):
     """The tills hold `count` items of the store, those in `prices` at that price: read and delivered, as setup."""
-    project = context.price_project
-    project.stock(store, count, FIRST_ITEM, prices)
-    project.deliver()
-    assert project.items_held(store) == count, "the tills have %d items of store %d, not %d" % (
-        project.items_held(store), store, count)  # fmt: skip
+    context.price_project.stock_tills(store, count, FIRST_ITEM, prices)
     for item, price in prices.items():
         _has_price(context, item, price)
 
