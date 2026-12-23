@@ -7,6 +7,7 @@ A task whose work names no budget has none. Each test has a tenant and a package
 """
 
 import secrets
+from dataclasses import dataclass
 from collections.abc import Mapping
 from typing import Any
 from uuid import UUID
@@ -101,6 +102,33 @@ class Shop:
             task_id = add_task(tx, new)
         assert task_id is not None
         return task_id
+
+    def goes_live_without_budgets(self) -> None:
+        """Version 2.0 of the package goes live: the same entries, naming no budget."""
+        with self.store.transaction(self.tenant) as tx:
+            package = tx.fetch_one(
+                _Package,
+                "SELECT package FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+                {"id": self.flow_id},
+            )
+            assert package is not None
+            version = tx.insert(PACKAGE_VERSION, {"package": package.package, "version": "2.0", "checksum": "1" * 64})[
+                "id"
+            ]
+            for entry_id in (self.dataset_id, self.flow_id, self.route_id):
+                tx.insert(
+                    CATALOG_DEFINITION,
+                    {
+                        "package_version_id": version,
+                        "entry_id": entry_id,
+                        "name": "same",
+                        "definition": Jsonb({"name": "same"}),
+                    },
+                )
+                tx.execute(
+                    "UPDATE fcon.catalog_entry SET package_version_id = %(version)s WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+                    {"version": version, "id": entry_id},
+                )
 
     def budget_of(self, task_id: UUID) -> TaskBudget | None:
         with self.store.transaction(self.tenant) as tx:
@@ -232,3 +260,17 @@ def test_a_task_whose_work_names_no_budget_plans_any_batch(store: Store, tenant:
     _limits(store, tenant, per_hour=10)
 
     assert _batch_limit(shop, shop.task("deliver")) is None
+
+
+@dataclass(frozen=True)
+class _Package:
+    package: str
+
+
+def test_a_tasks_budget_is_its_pinned_versions_not_the_live_ones(store: Store, tenant: Context):
+    """Adversarial round 2, L1-4: the task runs its own version's code, so it counts against that code's budget."""
+    shop = Shop(store, tenant, route={"budget": "shop-api"})
+    task_id = shop.task("deliver")  # pinned at 1.0
+    shop.goes_live_without_budgets()
+
+    assert shop.budget_of(task_id) == TaskBudget("shop-api", "normal")

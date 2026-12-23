@@ -65,6 +65,15 @@ class TestWorkThatCouldNeverFinish:
     def wait(self) -> MustWait:
         return MustWait("shop-api", MIDNIGHT, "day", most_calls=3, most_window="day")
 
+    def test_the_check_is_against_the_longest_window_its_calls_could_spread_over(self) -> None:
+        """Adversarial round 2, L1-9: calls since progress may spread over many minutes, never over more than a day."""
+        calls = Calls(
+            Service([Granted(a_block(3)), MustWait("shop-api", MIDNIGHT, "day", most_calls=3, most_window="day")])
+        )
+        calls.answer(ask())
+
+        assert "wait" in calls.answer(ask(calls=2))
+
     def test_a_wait_after_spending_a_whole_window_since_its_last_progress_is_answered_never(self) -> None:
         calls = Calls(Service([Granted(a_block(3)), self.wait()]))
         calls.answer(ask())
@@ -107,6 +116,19 @@ class TestAReportOfCallsSpent:
         assert [unused for _, unused in service.given_back] == [6]
 
 
+class TestAMalformedReport:
+    def test_a_count_reported_wrong_with_a_block_gives_nothing_back_at_the_end(self) -> None:
+        """Adversarial round 2, L1-2: an unknown count mid-read makes the block's spending unknown for good."""
+        service = Service([Granted(a_block(10))])
+        calls = Calls(service)
+        calls.answer(ask())
+        calls.count_reported("10")
+
+        calls.settle_reported(0)
+
+        assert service.given_back == []
+
+
 class TestAShortWait:
     """A wait of a second or two is waited in place, so a page or a block under way is not replayed."""
 
@@ -133,6 +155,41 @@ class TestAShortWait:
         answer = Calls(Service([short] * 4), sleep=slept.append).answer(ask())
 
         assert ("wait" in answer, len(slept)) == (True, 3)
+
+
+class TestWaitsWithoutProgress:
+    """Convention 19 (adversarial round 2): a task that keeps waiting without progress is stopped, however it loses its turn."""
+
+    REASON = (
+        "made no progress through budget shop-api in 3 waits: other work takes its calls, or each try replays "
+        "the same calls; raise the limit, give this work a reserved share, or retry"
+    )
+
+    def test_a_fourth_wait_without_progress_is_answered_never(self) -> None:
+        calls = Calls(Service([MustWait("shop-api", MIDNIGHT)]), waits_without_progress=3)
+
+        assert calls.answer(ask()) == {"never": self.REASON}
+
+    def test_a_task_that_made_progress_this_time_waits_as_usual(self) -> None:
+        calls = Calls(Service([MustWait("shop-api", MIDNIGHT)]), waits_without_progress=3)
+        calls.progressed()
+
+        assert "wait" in calls.answer(ask())
+        assert calls.waiting().progressed is True
+
+    def test_a_wait_says_whether_the_task_made_progress_since_it_was_claimed(self) -> None:
+        calls = Calls(Service([MustWait("shop-api", MIDNIGHT)]), waits_without_progress=1)
+        calls.answer(ask())
+
+        assert calls.waiting().progressed is False
+
+
+class TestTheCostCeiling:
+    def test_a_call_costing_more_than_a_million_is_asked_for_like_any_other(self) -> None:
+        """Adversarial round 2, L2-14: a limit may be up to a billion calls, so a call may cost as much."""
+        service = Service([Granted(a_block(2_000_000))])
+
+        assert Calls(service).answer(ask(want=2_000_000, cost=2_000_000))["granted"] == 2_000_000
 
 
 class TestGivingBack:

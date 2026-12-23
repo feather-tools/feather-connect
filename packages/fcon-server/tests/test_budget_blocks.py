@@ -310,12 +310,13 @@ def test_a_block_ends_when_it_stops_lasting(store: Store, tenant: Context, datab
     assert block.ends_at - timedelta(seconds=block.lasts_s) <= datetime.now(UTC)
 
 
-def test_a_high_block_lasts_until_its_shortest_window_ends(store: Store, tenant: Context, limit: Limit):
+def test_a_high_block_ends_with_its_shortest_window_or_after_10_seconds(store: Store, tenant: Context, limit: Limit):
     limit(per_minute=100)
 
     block = granted(take(store, tenant.tenant_id, "shop-api", "high", want=1, cost=1))
 
-    assert block.ends_at == dict(block.windows)["minute"] + timedelta(minutes=1)
+    assert block.ends_at <= dict(block.windows)["minute"] + timedelta(minutes=1)
+    assert block.lasts_s <= 10.0
 
 
 def test_one_tenants_calls_are_not_anothers(
@@ -422,3 +423,16 @@ def test_a_take_with_room_for_the_call_but_not_a_whole_block_gets_what_is_left(
     block = granted(take(store, tenant.tenant_id, "shop-api", "high", want=50, cost=1))
 
     assert (block.calls, used("shop-api")["day"]) == (1, 25)
+
+
+def test_a_wait_names_the_calls_the_asking_call_needs_so_the_park_looks_for_room_for_them(
+    store: Store, tenant: Context, limit: Limit
+):
+    """Adversarial round 2, L2-11: a take grants what is left that pays for the call, so the park looks for that."""
+    limit(per_day=100)
+    for _ in range(10):
+        take(store, tenant.tenant_id, "shop-api", "high", want=10, cost=1)
+
+    answer = take(store, tenant.tenant_id, "shop-api", "high", want=10, cost=3)
+
+    assert isinstance(answer, MustWait) and answer.calls == 3

@@ -203,6 +203,10 @@ class TestTheBlockOfCalls:
 
         assert len(supervisor.asked) == 3
 
+    def test_the_package_has_no_public_way_to_reset_the_calls_counted(self) -> None:
+        """Adversarial round 2, L1-1: a connector calling it would report nothing spent, and get its calls back."""
+        assert not hasattr(WebClient(), "take_calls")
+
     def test_a_call_that_costs_nothing_never_asks(self, api: _Api, steady: SteadyClock) -> None:
         supervisor = Supervisor()
 

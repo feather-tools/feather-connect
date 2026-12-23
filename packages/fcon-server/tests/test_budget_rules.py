@@ -88,8 +88,9 @@ def test_a_normal_block_lasts_at_most_10_seconds():
     assert block_lasts_s("normal", to_shortest_end_s=55.0) == 10.0
 
 
-def test_a_high_block_lasts_until_its_shortest_window_ends():
-    assert block_lasts_s("high", to_shortest_end_s=55.0) == 55.0
+def test_a_high_block_lasts_at_most_10_seconds_too():
+    """Adversarial round 2, L1-3: else a block taken before a limit was set outlives it, for up to a day."""
+    assert block_lasts_s("high", to_shortest_end_s=55.0) == 10.0
 
 
 def test_a_normal_block_ends_with_a_window_that_ends_sooner():
