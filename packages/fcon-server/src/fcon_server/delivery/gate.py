@@ -4,7 +4,7 @@ Every sender asks `judged` once its attempt has started. Nothing to judge gives 
 goes in one go, as without a gate. Else the answer is "held", the delivery kept whole and waiting,
 or a `Gate`, whose `send` shapes each block, judges its pieces, commits what waits and only then
 has the rest written. What an approver let go is sent by the same `send`, as it was kept, never
-shaped or judged again. Where a verdict needs the whole delivery, it is shaped once in full first,
+shaped or judged again, but only over the value the approver saw (`approved`): else it waits once more. Where a verdict needs the whole delivery, it is shaped once in full first,
 and shaped again to be sent, so no more than a block of it is ever in memory.
 
 How the route's package is reached is the sender's: a `gate_host.GateHost`. What is decided is
@@ -16,11 +16,14 @@ import logging
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from itertools import count
 from typing import Literal, cast
+from uuid import UUID
 
 from fcon_sdk.boundary.judging import ShapedBlock
 from fcon_sdk.changes import Change, ChangeBlock, Outcomes, Record
 from fcon_sdk.core.gate import NoRecord, Piece
+from fcon_sdk.core.gate_approved import CHANGED_SINCE
 from fcon_sdk.core.gate_judging import (
     EVERY_DELIVERY,
     MASS_DELETE,
@@ -37,7 +40,19 @@ from fcon_sdk.core.gate_judging import (
 )
 from fcon_sdk.core.gate_policy import BY_SLICE, MOST_RECORDS, Policy
 from fcon_sdk.core.keys import change_id, key_of
-from fcon_server.delivery import behind, holding, holdings, ledger, outgoing, parents, recording, sending, verdicts
+from fcon_server.delivery import (
+    behind,
+    holding,
+    holdings,
+    kept,
+    ledger,
+    outgoing,
+    parents,
+    recording,
+    sending,
+    verdicts,
+)
+from fcon_server.delivery.approved import ReadAgain, read_again
 from fcon_server.delivery.gate_host import CannotReadError, GateHost, Written
 from fcon_server.delivery.holding import ToHold
 from fcon_server.delivery.holdings import SliceHoldings
@@ -140,13 +155,13 @@ def judged(
         found = route(tx, delivery.route_id)
         approval = "as kept" if delivery.content == "kept" else verdicts.approval_of(tx, delivery)
         gate = Gate(store, context, attempt, host, found, delivery)
-        if approval == "as kept":
-            return gate
         gate.taken_out = sending.taken_out(tx, delivery.id)
         may_follow = behind.may_follow(tx, delivery)
         gate.waiting_groups = behind.waiting_groups(tx, delivery) if may_follow else {}
         may_leave_out = bool(gate.taken_out) or may_follow
-        is_judged = gate.needs_whole(tx) or judges_pieces(found.policy) or may_leave_out
+        is_judged = approval == "none" and (gate.needs_whole(tx) or judges_pieces(found.policy) or may_leave_out)
+    if approval == "as kept":
+        return "held" if delivery.content != "kept" and gate.waits_again(on_held) else gate
     if approval == "not seen":
         gate.hold_whole(gate.count(), on_held, because=NOT_SEEN)
         return "held"
@@ -173,6 +188,7 @@ class Gate:
         self._holdings: SliceHoldings | None = None
         self.taken_out: set[str] = set()  # the change ids an earlier attempt took out
         self.waiting_groups: dict[str, int] = {}  # the slice's groups that wait, each with the commit it waits from
+        self._already: set[str] = set()  # what the destination has already of a delivery approved as one
         self.is_whole_needed = False
         self.verdict = Verdict()
 
@@ -281,6 +297,42 @@ class Gate:
         ]
         return [self._kept(read, each) for each in held] + undeleted
 
+    def waits_again(self, on_held: Callable[[Transaction], None]) -> bool:
+        """Holds a delivery approved as one once more when a value of it changed since; nothing of it goes then."""
+        numbers = self._numbers()
+        changed: dict[str, KeptChange] = {}
+        for number in numbers:
+            again = self._read_again(self._read(BlockToSend(number, maybe_sent=False)))
+            self._already |= again.already
+            changed |= again.changed
+        if changed:
+            self._hold_again(numbers, changed, on_held)
+        return bool(changed)
+
+    def _hold_again(
+        self, numbers: Sequence[int], changed: Mapping[str, KeptChange], on_held: Callable[[Transaction], None]
+    ) -> None:
+        """Keeps what is still to send of the approved delivery as it was, but for what changed, and holds it once more."""
+        with self._store.transaction(self._context) as tx:
+            first_removal = sending.block_count(tx, self._attempt)
+            blocks = [self._kept_again(tx, number, changed) for number in numbers]
+            for number in count(first_removal):  # what its slice would lose, in blocks of their own after the others
+                removals = self._kept_again(tx, number, changed)
+                if not removals.row_count:
+                    break
+                blocks.append(removals)
+            was = verdicts.kept_verdict(tx, self._delivery.id)
+            verdict = Verdict(is_whole=True) if was is None else was.verdict
+            again = KeptVerdict(replace(verdict, why=CHANGED_SINCE), self._policy.fingerprint)
+            holding.hold_whole(tx, self._attempt, blocks, again)
+            on_held(tx)
+        _log.info("%s waits whole again, %d change(s) of it: %s", self._named(), len(changed), CHANGED_SINCE)
+
+    def _kept_again(self, tx: Transaction, number: int, changed: Mapping[str, KeptChange]) -> NewKeptBlock:
+        """The delivery's kept block `number` as it is kept once more."""
+        found = [each for block in kept.of_whole_delivery(tx, self._delivery.id, number) for each in block.changes]
+        return NewKeptBlock.of(number, [changed.get(each.change_id, each) for each in found])
+
     def _removals(self, counted: _Counted, verdict: Verdict, first: int) -> list[NewKeptBlock]:
         """The records the slice's replacement leaves out, in blocks of their own from number `first`: shown, never sent."""
         size = self._attempt.block_size
@@ -320,8 +372,7 @@ class Gate:
         looked = self._look_at(block)
         read = looked.read
         if read.of.is_ready:
-            undeleted = [outgoing.undeleted_answer(change) for change in read.of.undeleted]
-            self._write(read, block, read.block.changes, [], undeleted)
+            self._send_approved(block, read)
             return
         pieces = self._judge_all(looked, self.verdict)
         # A slice's replacement goes whole or waits whole, and this one goes.
@@ -335,6 +386,33 @@ class Gate:
         answers += [outgoing.undeleted_answer(change) for change in _of_keys(read.changes, looked.shaped.undeleted)]
         to_hold = [self._to_hold(read, each) for each in held]
         self._write(read, block, tuple(each.piece for each in going), to_hold, answers, said)
+
+    def _send_approved(self, block: BlockToSend, read: _Read) -> None:
+        """Sends what an approver let go of a block, but for what changed since, which waits again, and what is there already.
+
+        A delivery approved as one was compared as a whole before its first write.
+        """
+        again = self._read_again(read) if self._delivery.content == "kept" else ReadAgain(frozenset(self._already))
+        # A slice's replacement is written whole: a record left out would be removed.
+        already = frozenset[str]() if self._route.replaces_slices else again.already
+        stays = {*already, *again.changed, *self.taken_out}
+        by_id = {change.change_id: change for change in read.changes}
+        answers = [_already_there(change) for change in read.changes if change.change_id in already]
+        answers += [outgoing.undeleted_answer(change) for change in read.of.undeleted]
+        approved = read.of.approved or {}
+        to_hold = [
+            ToHold(kept_again, approved[each].group, origin_delivery_id=_origin_of(by_id[each]))
+            for each, kept_again in again.changed.items()
+        ]
+        going = tuple(each for each in read.block.changes if each.change_id not in stays)
+        self._write(read, block, going, to_hold, answers)
+
+    def _read_again(self, read: _Read) -> ReadAgain:
+        """What the block's approved changes, those that wait again already aside, meet at the destination now."""
+        approved = {each: kept_as.change for each, kept_as in (read.of.approved or {}).items()}
+        left = tuple(each for each in read.block.changes if each.change_id not in self.taken_out)
+        with self._kept_alive():
+            return read_again(self._host, replace(read.block, changes=left), approved)
 
     def _write(  # noqa: PLR0913  # the block, what goes of it, what waits, and what is only recorded
         self,
@@ -363,7 +441,7 @@ class Gate:
             replaced = read.of.replaced
             if recording.block_done(tx, self._attempt, block.number, given, replaced_before=replaced, mask=mask):
                 verdicts.add_matched(tx, self._delivery.id, matched or Counter())
-        if not read.of.is_ready:
+        if to_hold or not read.of.is_ready:
             self._log_block(block.number, len(going), to_hold)
 
     def _log_block(self, number: int, going: int, held: Sequence[ToHold]) -> None:
@@ -513,8 +591,7 @@ class Gate:
     def _to_hold(self, read: _Read, held: _JudgedPiece) -> ToHold:
         """The piece as it is held, with where its record first came from."""
         [source] = _of_keys(read.changes, [key_of(held.piece.change_id)])
-        origin_id = None if source.origin is None else source.origin.delivery_id
-        return ToHold(self._kept(read, held), held.said.group, held.said.matched, origin_id)
+        return ToHold(self._kept(read, held), held.said.group, held.said.matched, _origin_of(source))
 
     def _kept(self, read: _Read, held: _JudgedPiece) -> KeptChange:
         """The piece as it is kept, with what the approver is shown."""
@@ -545,6 +622,16 @@ def _as_piece(piece: Change, shaped: ShapedBlock, known: Mapping[str, _Known]) -
     """The piece as the policy judges it."""
     current = known.get(piece.change_id, _NOT_KNOWN).as_current
     return Piece(piece.op, piece.record, current, shaped.preconditions.get(piece.change_id, frozenset()))
+
+
+def _origin_of(source: sending.Change) -> UUID | None:
+    """The delivery the source change's record first came in, when it was released into this one."""
+    return None if source.origin is None else source.origin.delivery_id
+
+
+def _already_there(change: sending.Change) -> Answer:
+    """The answer to an approved change the destination has already: nothing was sent."""
+    return replace(Answer.to(change, "already_current"), sent_key=change.sent_key)
 
 
 def _of_keys(changes: Sequence[sending.Change], keys: Sequence[str]) -> list[sending.Change]:

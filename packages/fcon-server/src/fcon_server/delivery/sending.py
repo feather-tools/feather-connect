@@ -31,7 +31,7 @@ route's time limit.
 import json
 import logging
 import threading
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -236,18 +236,31 @@ class Change:
 
 
 @dataclass(frozen=True)
+class Approved:
+    """A change an approver let go, as it was kept, and the digest of the group it waited with, if one."""
+
+    change: KeptChange
+    group: str | None = None
+
+
+@dataclass(frozen=True)
 class BlockOfChanges:
     """A block's changes to send, and how many were left out because the route holds them newer.
 
-    `is_ready` says they are pieces an approver let go, written as they are; `undeleted` are then
-    the deletes the destination skips, which the ledger records.
+    Where an approver let them go, they are pieces written as they are: `approved` has each as it was
+    kept, by its change id, and `undeleted` are the deletes the destination skips, which the ledger records.
     """
 
     number: int
     changes: list[Change]
     replaced: int
-    is_ready: bool = False
+    approved: Mapping[str, Approved] | None = None
     undeleted: tuple[Change, ...] = ()
+
+    @property
+    def is_ready(self) -> bool:
+        """Whether an approver let its changes go: they are never shaped or judged again."""
+        return self.approved is not None
 
 
 @dataclass(frozen=True)
@@ -287,12 +300,14 @@ def block_changes(tx: Transaction, attempt: Started, block: int) -> BlockOfChang
     delivery = running_delivery(tx, attempt)
     approved = None if delivery.state == "reversing" else _approved_changes(tx, delivery, block, attempt)
     changes = _source_changes(tx, delivery, block, attempt) if approved is None else approved.changes
-    undeleted = () if approved is None else approved.undeleted
     newer: set[str] = set()
     if is_guarded(tx, delivery):
         newer = held_newer(tx, delivery.route_id, [(change.change_id, change.commit_number) for change in changes])
     going = [change for change in changes if change.change_id not in newer]
-    return BlockOfChanges(block, going, len(changes) - len(going), approved is not None, undeleted)
+    left_out = len(changes) - len(going)
+    if approved is None:
+        return BlockOfChanges(block, going, left_out)
+    return BlockOfChanges(block, going, left_out, approved.kept, approved.undeleted)
 
 
 def _source_changes(tx: Transaction, delivery: Delivery, block: int, attempt: Started) -> list[Change]:
@@ -309,17 +324,18 @@ def _source_changes(tx: Transaction, delivery: Delivery, block: int, attempt: St
 
 
 @dataclass(frozen=True)
-class _Approved:
-    """The kept changes of a block an approver let go: those to send, and the deletes its destination skips."""
+class _ApprovedBlock:
+    """The kept changes of a block an approver let go: those to send, each as it was kept, and the deletes its destination skips."""
 
     changes: list[Change]
+    kept: dict[str, Approved]
     undeleted: tuple[Change, ...] = ()
 
 
-def _approved_changes(tx: Transaction, delivery: Delivery, block: int, attempt: Started) -> _Approved | None:
+def _approved_changes(tx: Transaction, delivery: Delivery, block: int, attempt: Started) -> _ApprovedBlock | None:
     """The block's changes as they were kept, when an approver let them go; None for a delivery nobody had to approve."""
     if delivery.content == "kept":
-        return _Approved(_released_kept_changes(tx, delivery, block, attempt.block_size))
+        return _released_kept_changes(tx, delivery, block, attempt.block_size)
     if "is approved" not in attempt.cache:  # it can't change while the attempt runs: only a held delivery is decided
         attempt.cache["is approved"] = verdicts.approval_of(tx, delivery) == "as kept"
     if not attempt.cache["is approved"]:
@@ -329,7 +345,8 @@ def _approved_changes(tx: Transaction, delivery: Delivery, block: int, attempt: 
         role: [_as_change(each, Origin(each.version_id, delivery.id)) for each in found if each.role == role]
         for role in ("sent", "undeleted")
     }
-    return _Approved(changes["sent"], tuple(changes["undeleted"]))
+    as_kept = {each.change_id: Approved(each) for each in found if each.role == "sent"}
+    return _ApprovedBlock(changes["sent"], as_kept, tuple(changes["undeleted"]))
 
 
 def _as_change(change: KeptChange, origin: Origin) -> Change:
@@ -346,11 +363,12 @@ class _ReleasedKept:
     kept_block_id: UUID
     kept_row: int
     from_delivery_id: UUID
+    group_digest: str | None
 
 
 # In the order they would have gone: of the delivery each was taken out of, its block, and the row in it.
 _RELEASED_KEPT = """
-    SELECT w.kept_block_id, w.kept_row, coalesce(w.origin_delivery_id, w.delivery_id) AS from_delivery_id
+    SELECT w.kept_block_id, w.kept_row, coalesce(w.origin_delivery_id, w.delivery_id) AS from_delivery_id, w.group_digest
     FROM fcon.waiting_record w
     JOIN fcon.kept_change_block k ON k.tenant_id = %(tenant_id)s AND k.id = w.kept_block_id
     JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = w.delivery_id
@@ -364,12 +382,13 @@ def _released_kept(tx: Transaction, delivery: Delivery) -> list[_ReleasedKept]:
     return tx.fetch_all(_ReleasedKept, _RELEASED_KEPT, {"delivery_id": delivery.id})
 
 
-def _released_kept_changes(tx: Transaction, delivery: Delivery, block: int, size: int) -> list[Change]:
+def _released_kept_changes(tx: Transaction, delivery: Delivery, block: int, size: int) -> _ApprovedBlock:
     """The kept changes in the released delivery's block `block` of `size` changes."""
     rows = _released_kept(tx, delivery)[block * size : (block + 1) * size]
     blocks = kept.read(tx, {row.kept_block_id for row in rows})
-    changes = [(row, blocks[row.kept_block_id][row.kept_row]) for row in rows]
-    return [_as_change(change, Origin(change.version_id, row.from_delivery_id)) for row, change in changes]
+    found = [(row, blocks[row.kept_block_id][row.kept_row]) for row in rows]
+    changes = [_as_change(change, Origin(change.version_id, row.from_delivery_id)) for row, change in found]
+    return _ApprovedBlock(changes, {change.change_id: Approved(change, row.group_digest) for row, change in found})
 
 
 @dataclass(frozen=True)
