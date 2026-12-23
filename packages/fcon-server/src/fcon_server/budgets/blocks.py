@@ -2,9 +2,11 @@
 
 The supervisor takes a block when its task's host asks for calls, and gives the unused calls back
 when the task ends, waits or asks again. A take checks and counts every window at once, in one
-short transaction of its own: the day's window always, the others while they are limited. Rows
-are locked in the order tenant, budget, length, so two takes never deadlock; a row whose window
-has passed is counted afresh. The window rows are written here alone, stamped `system:budgets`,
+short transaction of its own: the day's window always, the others while they are limited. Every
+length has a row, made the first time, so the rows held never grow mid-take; they are locked in
+the order tenant, budget, length before the limits are read, so two takes never deadlock and a
+take sees a change to the limits that it waited for. A row whose window has passed is counted
+afresh. The window rows are written here alone, stamped `system:budgets`,
 without an audit record. Times are the database's clock's (ADR 0029).
 """
 
@@ -13,6 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from fcon_server.budgets.rules import (
+    LENGTHS,
     Length,
     Priority,
     block_lasts_s,
@@ -124,12 +127,16 @@ def _context(tenant_id: str) -> Context:
     return Context(tenant_id=tenant_id, actor=BUDGETS, request_id=f"budgets-{new_id()}")
 
 
-def _locked_windows(tx: Transaction, budget: str, lengths: tuple[Length, ...]) -> list[Window]:
-    """The budget's rows of `lengths`, made when missing, held shortest first."""
-    params = {"budget": budget, "lengths": list(lengths), "epoch": EPOCH}
-    ids = [new_id() for _ in lengths]
+def _locked_windows(tx: Transaction, budget: str) -> list[Window]:
+    """The budget's rows of every length, made when missing, held shortest first.
+
+    Every length has a row, limited or not, so the rows a take holds never grow while it holds
+    them: a row made after others were held would break the lock order.
+    """
+    params = {"budget": budget, "lengths": list(LENGTHS), "epoch": EPOCH}
+    ids = [new_id() for _ in LENGTHS]
     tx.execute(_ADD_WINDOWS, params | {"ids": ids, "now": tx.now(), "by": BUDGETS})
-    return hold(tx, budget, lengths)
+    return hold(tx, budget)
 
 
 def _must_wait(
@@ -173,12 +180,14 @@ def take(  # noqa: PLR0913  # the store, whose budget, its priority, and the two
     if want < 1 or cost < 1:
         raise ValueError(f"a take asks for at least one call, counted as at least one: want {want}, cost {cost}")
     with store.transaction(_context(tenant_id)) as tx:
+        held = _locked_windows(tx, budget)  # before the limits, so a change to them that this waited for is seen
         limits = read_limits(tx, budget)
         reason = never_fits(limits, budget, priority, cost=cost)
         if reason is not None:
             logger.warning("tenant %s: budget %s: a call never fits: %s", tenant_id, budget, reason)
             return NeverFits(budget, reason)
-        windows = _locked_windows(tx, budget, counted_lengths(limits))
+        counted = counted_lengths(limits)
+        windows = [window for window in held if window.length in counted]
         calls = block_size(limits, want=want, cost=cost)
         used: dict[Length, int] = {window.length: window.used_now for window in windows}
         full = full_windows(limits, priority, used, calls=calls)

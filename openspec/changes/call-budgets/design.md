@@ -81,7 +81,10 @@ time is read once the rows are locked, in the next statement, and a start is nev
 so a take that waited for the rows across a window's end counts in the window it got them in
 (review round 1). Every
 budget counts its day window whether or not it has a limit, so `fcon budgets` shows the calls
-used today; the other windows exist only while limited. Rows are written by the budget service
+used today; the other windows are counted only while limited, but each has its row from the
+budget's first take, so the rows a take holds never grow mid-take. A take holds them before it
+reads the limits, so one that waited behind an operator's change counts against the new limits
+(review, Codex round 1). Rows are written by the budget service
 alone, without an audit record (ADR 0048). Rows are locked in the order tenant, budget, length,
 so two takes never deadlock; a give-back and a park lock all of the budget's rows, in that order,
 before anything else.

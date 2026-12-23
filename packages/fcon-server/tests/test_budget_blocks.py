@@ -39,7 +39,10 @@ def limit(store: Store, tenant: Context) -> Limit:
 
 @pytest.fixture
 def used(database_url: str, tenant: Context) -> Used:
-    """The calls each window of a budget of the tenant has used, by length."""
+    """The calls each window of a budget of the tenant has used, by length; a window with none counted is left out.
+
+    Every length has a row once a take has run (`blocks._locked_windows`), limited or not.
+    """
 
     def read(budget: str) -> dict[str, int]:
         with psycopg.connect(database_url) as connection:
@@ -47,7 +50,7 @@ def used(database_url: str, tenant: Context) -> Used:
                 "SELECT length, used FROM fcon.budget_window WHERE tenant_id = %s AND budget = %s",
                 [tenant.tenant_id, budget],
             ).fetchall()
-        return {str(length): int(str(count)) for length, count in rows}
+        return {str(length): int(str(count)) for length, count in rows if int(str(count)) > 0}
 
     return read
 
