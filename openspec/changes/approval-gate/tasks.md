@@ -6,9 +6,9 @@
 
 - [x] 2.1 approvals: normal changes and a few deletes go at once
 - [x] 2.2 approvals: a mass delete waits while the rest goes; fewer than ten never count; the operator's limits (steps written, failing)
-- [x] 2.3 approvals: a route that replaces a slice waits whole, for a mass delete, for items its transform leaves out and for one matching record; a newer delivery supersedes the one waiting; an emptied slice is cleared (steps written, failing)
+- [x] 2.3 approvals: a route that replaces a slice waits whole, for a mass delete, for items its transform leaves out and for one matching record; an emptied slice is cleared (steps written, failing)
 - [ ] 2.4 approvals: a rule holds what it matches, for each kind of rule; nothing to compare with; a rule that holds the whole delivery
-- [ ] 2.5 approvals: a waiting change does not stop later ones; a newer change replaces the one waiting, one the route leaves out included
+- [ ] 2.5 approvals: only what follows a waiting change waits behind it: the same item, a waiting department, a corrected price list; what waited behind goes next, after an approval and after a rejection
 - [ ] 2.6 approvals: approving sends what was shown, a split record's lines included; rejecting leaves the destination as it was; a rejected record sent again waits again
 - [ ] 2.13 approvals: approved changes go in their original order; a value changed at the destination is asked about again, and one already there is not sent
 - [ ] 2.7 approvals: the destination's own value, and the last value sent
@@ -27,6 +27,7 @@
 - [ ] 3.5 The host: the `shape` frame, unmasked, with each piece's absent fields; the `deliver` frame with ready pieces; the `current` frame; all checked as untrusted; the deletes of a destination that skips them dropped (#146)
 - [ ] 3.6 `Destination.current`, its test kit check, and the Postgres connector's; the last value sent, read from the ledger
 - [ ] 3.7 The deliver task: the full pass and its kept verdict, judging a block, holds committed before the write, a resumed attempt, a crash between the two; a whole delivery moved from applying to held, and its attempt and task ended; a hold made before this version kept and held once more; no catch-up for a held attempt; the listing's reason
+- [ ] 3.14 What waits behind: the changes of a waiting key or group taken out, released once the one in front is decided, the newest of each key; the ledger's move from held to superseded taken out again
 - [ ] 3.8 Kept changes: written in blocks, sent untransformed on approval, deleted only once rejected, replaced or in an ended delivery (a paused and a retried one included); one holding a secret set aside, or its delivery failed on a route that replaces slices
 - [ ] 3.13 The value read again just before an approved write: as seen, already there, changed, unreadable; a whole delivery sent back to wait
 - [ ] 3.9 Deciding by rule or by key at the hold's row version; two approvers at once; another tenant's hold
