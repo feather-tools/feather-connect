@@ -14,12 +14,13 @@ from behave import given, register_type, then, when
 from pages.approvals import BY_GROUP, EVERY_RECORD, NEVER
 from pages.delivery_project import LEDGER
 from pages.order_ledger_project import LINE
-from pages.price_project import DEPARTMENT, TILLS
+from pages.price_project import DEPARTMENT, ITEM, TILLS
 
 STORE = 12  # the store of an item the words name no store for
 FIRST_ITEM = 1001  # the number of the first item of its list
 EARLIER_PRICE = "100.00"  # what the tills have before the change that waits
 DAIRY_ITEMS = 3  # the items of the department whose changes wait
+HELD_PRICE = "200.00"  # a price that waits, where the words name none
 PERCENT = 30  # how far a price may move where the words name no rule
 RATE, LATER_RATE = "0.80", "0.90"  # euros for one unit of the source's prices: when the change is held, and since
 SMALL_STORE, MASS_DELETE = 20, 12  # a store's items, and enough of them deleted at once to wait for approval
@@ -38,7 +39,13 @@ def _price(text):
     return text
 
 
-register_type(QText=_text, TillPrice=_price)
+@parse.with_pattern(r"\d+(?:, \d+)* and \d+")
+def _items(text):
+    """Items as a scenario writes them, in its order: '1003, 1001 and 1002'."""
+    return [int(number) for number in text.replace(" and ", ", ").split(", ")]
+
+
+register_type(QText=_text, TillPrice=_price, ItemNumbers=_items)
 
 
 def _ok(problem):
@@ -164,6 +171,38 @@ def step_delete_was_rejected(context, item, store):
     context.rejected_item = str(item)
 
 
+@given('a dataset of prices, split by store, delivered to the route "{route:QText}", whose values the hub can read')
+def step_prices_to_readable_tills(context, route):
+    assert route == TILLS, "the project's prices go to %r, not %r" % (TILLS, route)
+    context.price_project.give_prices(readable=True)
+
+
+@given("item {item:d} of store {store:d} waits for approval, at {now:TillPrice} now and at {price:TillPrice} if "
+       "approved")  # fmt: skip
+def step_item_waits_over_price(context, item, store, now, price):
+    context.approvals.hold_price_moves(TILLS, PERCENT)
+    context.price_project.stock_tills(store, 1, item, {item: now})
+    context.price_project.note_received()
+    _change_price(context, item, price)
+    _ok(context.approvals.price_waits_over(TILLS, str(item), now, price))
+
+
+@given("the store has changed item {item:d} to {price:TillPrice} at its tills")
+def step_changed_at_tills(context, item, price):
+    context.price_project.change_at_tills(context.price_project.store_of(item), item, price)
+
+
+@given("items {items:ItemNumbers} of store {store:d} changed in that order, and wait for approval")
+def step_items_wait_in_order(context, items, store):
+    """Each change is read and delivered on its own, so the order they came in is not the order of their numbers."""
+    context.approvals.hold_price_moves(TILLS, PERCENT)
+    context.price_project.stock_tills(store, len(items), min(items), dict.fromkeys(items, EARLIER_PRICE))
+    context.price_project.note_received()
+    for item in items:
+        _change_price(context, item, HELD_PRICE)
+    _ok(context.approvals.records_waiting(TILLS, [str(item) for item in items]))
+
+
 # -- later changes, and decisions ------------------------------------------------------------
 
 
@@ -191,6 +230,12 @@ def step_rejects_change(context, price, reason):
 @when("an approver approves it and the prices are delivered")
 def step_approves(context):
     context.approvals.approve(TILLS)
+    context.price_project.deliver()
+
+
+@when("an approver approves them all and the prices are delivered")
+def step_approves_all(context):
+    context.approvals.approve_all(TILLS)
     context.price_project.deliver()
 
 
@@ -240,6 +285,18 @@ def step_tills_have_item_in_euros(context, item, price):
     assert held == Decimal(price), "the tills have item %d at %s euros, not at %s" % (item, held, price)
 
 
+@then("the tills received items {items:ItemNumbers} in that order")
+def step_tills_received_items(context, items):
+    received = [change[ITEM] for change in context.price_project.received_since()]
+    assert received == [str(item) for item in items], "the tills received %r" % received
+
+
+@then("nothing is sent for item {item:d}")
+def step_nothing_sent(context, item):
+    received = context.price_project.prices_received_since(item)
+    assert not received, "the tills received item %d at %r" % (item, received)
+
+
 @then('"{route:QText}" has the lines "{first:QText}" and "{second:QText}"')
 def step_ledger_has_lines(context, route, first, second):
     assert route == LEDGER, "the orders go to %r, not %r" % (LEDGER, route)
@@ -258,6 +315,12 @@ def step_deletes_still_wait(context, count, route):
 @then("item {item:d} still waits for approval at {price:TillPrice}, with {count:d} later change behind it")
 def step_item_still_waits(context, item, price, count):
     _ok(context.approvals.price_waits(TILLS, str(item), price, behind=count))
+
+
+@then('item {item:d} waits for approval on "{route:QText}" again, at {now:TillPrice} now and at {price:TillPrice} if '
+      "approved")  # fmt: skip
+def step_item_waits_again(context, item, route, now, price):
+    _ok(context.approvals.price_waits_over(route, str(item), now, price))
 
 
 @then('the hold of "{department:QText}" has {count:d} later change behind it')

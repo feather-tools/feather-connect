@@ -182,6 +182,14 @@ class Approvals:
         """The approver rejects the one hold waiting on the route, saying why."""
         self._decided(self.only_hold(route), dc.REJECT, reason)
 
+    def approve_all(self, route):
+        """The approver approves every hold waiting on the route, the newest first, so that the order the
+        changes are then sent in is never just the order they were approved in."""
+        holds = self.waiting_holds(route)  # oldest first, as `fcon holds` lists them
+        assert holds, "no hold waits on %s" % route
+        for hold in reversed(holds):
+            self._decided(hold, dc.APPROVE, None)
+
     def _decided(self, hold, decision, reason):
         """The decision taken on the hold; fails when it is refused."""
         answer = self.decide(hold, decision, reason)
@@ -212,6 +220,22 @@ class Approvals:
         if [(change.key, change.why) for change in changes] == [(key, reason)]:
             return None
         return "expected only record %s waiting on %s because %r: %r" % (key, route, reason, changes)
+
+    def records_waiting(self, route, keys):
+        """Why not exactly one change of each of those records waits on the route, if so."""
+        changes = self.changes_waiting(route)
+        if sorted(change.key for change in changes) == sorted(keys):
+            return None
+        return "expected records %r waiting on %s: %r" % (keys, route, changes)
+
+    def price_waits_over(self, route, key, now, price):
+        """Why not exactly one change waits on the route, the record's from the price `now` to `price`, if so."""
+        changes = self.changes_waiting(route)
+        waiting = [(change.key, change.price_now(), change.price_if_approved()) for change in changes]
+        if waiting == [(key, Decimal(now), Decimal(price))]:
+            return None
+        return "expected only record %s waiting on %s, at %s now and at %s if approved: %r" % (
+            key, route, now, price, changes)  # fmt: skip
 
     def price_waits(self, route, key, price, behind=0):
         """Why not exactly one change waits on the route, the record's to that price with `behind` later ones, if so."""

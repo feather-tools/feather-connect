@@ -10,7 +10,7 @@
 - [x] 2.4 approvals: a rule holds what it matches, for each kind of rule; nothing to compare with; a rule that holds the whole delivery (steps written, failing)
 - [x] 2.5 approvals: only what follows a waiting change waits behind it: the same item, a waiting department, a corrected price list; what waited behind goes next, after an approval and after a rejection (steps written, failing)
 - [x] 2.6 approvals: approving sends what was shown, a split record's lines included; rejecting leaves the destination as it was; a rejected record sent again waits again (steps written, failing)
-- [ ] 2.13 approvals: approved changes go in their original order; a value changed at the destination is asked about again, and one already there is not sent
+- [x] 2.13 approvals: approved changes go in their original order; a value changed at the destination is asked about again, and one already there is not sent (steps written, failing)
 - [ ] 2.7 approvals: the destination's own value, and the last value sent
 - [ ] 2.8 approvals: the designer's precondition, in a test of the flow; switched off by the operator
 - [ ] 2.9 approvals: the operator's override and its reset; a required rule, and a new version that asks for more
