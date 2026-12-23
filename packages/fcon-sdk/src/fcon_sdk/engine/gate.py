@@ -64,8 +64,10 @@ class Gate:
         self._verdict = Verdict()
         self._shaped: dict[int, _Shaped] = {}
         # What waited before this delivery: what it takes out itself holds back nothing else of it.
-        waiting = self._store.waiting.get(sending.route_id, [])
-        behind = self._store.behind.get(sending.route_id, [])
+        # A slice's replacement leaves out nothing, or it would be removed.
+        leaves_out = not sending.replaces_slices
+        waiting = self._store.waiting.get(sending.route_id, []) if leaves_out else []
+        behind = self._store.behind.get(sending.route_id, []) if leaves_out else []
         self._waiting_keys = {each.key for each in waiting} | {each.entry.key for each in behind}
         self._slice_key = delivery.version.partition_key  # a group is of its slice
         self._waiting_groups = {each.kept.group for each in waiting if each.slice_key == self._slice_key} - {None}
