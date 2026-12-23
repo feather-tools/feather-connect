@@ -85,6 +85,12 @@ def add_parsers(commands: Any) -> None:
     holds.add_argument("hold", nargs="?", type=UUID, help="the hold's id, as fcon holds shows it")
     holds.add_argument("--rule", metavar="NAME", help="decide only what this rule holds, as fcon holds show names it")
     holds.add_argument("--key", action="append", metavar="KEY", help="decide only this record; may be given again")
+    holds.add_argument(
+        "--as-shown",
+        type=int,
+        metavar="VERSION",
+        help="decide it only as fcon holds show showed it, at the row version it gave: refused if it changed since",
+    )
     holds.add_argument("--reason", help="why (needed to reject, to approve a delete, and in a protected environment)")
     publishing = commands.add_parser(
         "publish", help="publish a package file to an environment's registry (an operator's or a publishing token)"
@@ -169,7 +175,8 @@ def _listed_holds(env: Environment) -> list[Json]:
 def holds(env: Environment, report: Report, decision: str | None, hold: UUID | None, asked: Json) -> None:
     """`fcon holds`: the holds, waiting ones first; or one shown, or approved or rejected, whole or in part.
 
-    `asked` is what a decision says besides: its `rule`, `keys` and `reason`.
+    `asked` is what a decision says besides: its `rule`, `keys` and `reason`, and the `row_version` the
+    hold was shown at, None to decide what waits now.
     """
     if decision is None:
         listed = _listed_holds(env)
@@ -189,10 +196,7 @@ def holds(env: Environment, report: Report, decision: str | None, hold: UUID | N
             "hold-decision-incomplete", f"fcon holds {decision}", "a decision needs the hold's id",
             f"Run: fcon holds {decision} <hold id> --env {env.name}",
         )  # fmt: skip
-    # At the row version read now: one changed or decided meanwhile is not decided unseen.
-    found = next((each for each in _listed_holds(env) if each["id"] == str(hold)), None)
-    row_version = 0 if found is None else found["row_version"]  # one not listed: the server says so
-    decided = call(env, "POST", f"/api/v1/holds/{quote(str(hold))}/{decision}", {"row_version": row_version, **asked})
+    decided = _decide(env, decision, hold, asked)
     report.data = {"hold": decided}
     left = decided.get("left")
     report.closing = (
@@ -202,13 +206,30 @@ def holds(env: Environment, report: Report, decision: str | None, hold: UUID | N
     )
 
 
+def _decide(env: Environment, decision: str, hold: UUID, asked: Json) -> Json:
+    """The server's answer to the decision, made at the row version the hold was shown at, else at the one it has now."""
+    as_shown = asked["row_version"] is not None
+    if not as_shown:
+        found = next((each for each in _listed_holds(env) if each["id"] == str(hold)), None)
+        asked = {**asked, "row_version": 0 if found is None else found["row_version"]}  # not listed: the server says so
+    try:
+        return call(env, "POST", f"/api/v1/holds/{quote(str(hold))}/{decision}", asked)
+    except UsedWronglyError as err:
+        if not as_shown or err.finding.code != "changed-by-someone-else":
+            raise
+        raise UsedWronglyError(
+            err.finding.code, err.finding.where, "it changed since it was shown, so nothing was decided",
+            f"Look at it again, then decide: fcon holds show {hold} --env {env.name}",
+        ) from None  # fmt: skip
+
+
 def _hold_state(hold: Json) -> str:
     """The hold's state as the list says it, one nobody decided in time marked."""
     return "waiting too long" if hold["waiting_too_long"] else hold["state"]
 
 
 def _show_hold(env: Environment, report: Report, hold: UUID | None) -> None:
-    """`fcon holds show`: what the hold would change, a line for each change still waiting."""
+    """`fcon holds show`: what the hold would change, a line for each change still waiting, then how to decide just that."""
     if hold is None:
         raise UsedWronglyError(
             "hold-not-named", "fcon holds show", "showing a hold needs its id",
@@ -233,6 +254,13 @@ def _show_hold(env: Environment, report: Report, hold: UUID | None) -> None:
     behind = f", {shown['behind']} later one(s) behind" if shown["behind"] else ""
     waits = f"{len(rows)} change(s) wait{behind}" if rows else "nothing of it waits"
     report.closing = f"the hold {hold} is {shown['state']}: {waits}."
+    if shown["state"] == "waiting":
+        as_shown = f"{hold} --env {env.name} --as-shown {shown['row_version']}"
+        report.closing += (
+            f" To decide it as shown here:\n"
+            f"  fcon holds approve {as_shown}\n"
+            f"  fcon holds reject {as_shown} --reason <why>"
+        )
 
 
 def _as_text(record: Json | None) -> str:
@@ -265,7 +293,9 @@ def _run(args: argparse.Namespace, env: Environment, report: Report, cwd: Path) 
         case "runs":
             runs(env, report, args.flow, args.limit)
         case "holds":
-            asked: Json = {"rule": args.rule, "keys": args.key or [], "reason": args.reason}
+            asked: Json = {
+                "rule": args.rule, "keys": args.key or [], "reason": args.reason, "row_version": args.as_shown,
+            }  # fmt: skip
             holds(env, report, args.decision, args.hold, asked)
         case "publish":
             package, version = publish(env, report, cwd / args.file, str(args.file))
