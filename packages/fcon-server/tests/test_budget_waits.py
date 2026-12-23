@@ -175,6 +175,14 @@ def test_a_park_after_progress_counts_its_waits_from_none_again(store: Store, te
     assert waits_of(store, tenant, task_id) == 0
 
 
+def test_a_park_waits_no_longer_than_the_window_full_now(store: Store, tenant: Context, flow_id: UUID):
+    """Adversarial round 5, L2-6: a limit changed since the take may leave a sooner window full, not the one it named."""
+    task_id = parked(store, tenant, flow_id)  # the take named 2099; the day's one call is used, so the day is full
+
+    tomorrow = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    assert read(store, tenant, task_id).not_before == tomorrow
+
+
 def test_a_task_whose_claim_was_lost_is_not_parked(store: Store, tenant: Context, flow_id: UUID):
     claimed = claimed_task(store, tenant, flow_id)
     lost = replace(claimed, claim_token=new_id())
