@@ -134,15 +134,17 @@ def test_a_parked_task_spends_no_try(store: Store, tenant: Context, flow_id: UUI
     assert (row.tries_spent, row.claim_count) == (0, 0)
 
 
-def parked_again(store: Store, tenant: Context, *, progressed: bool) -> None:
-    """Wakes the waiting task, claims it again and parks it again, having `progressed` or not since the claim."""
+def parked_again(
+    store: Store, tenant: Context, *, progressed: bool, until: datetime = LATER + timedelta(days=1)
+) -> None:
+    """Wakes the waiting task, claims it again and parks it again until `until`, having `progressed` or not since the claim."""
     with store.transaction(tenant) as tx:
         wake(tx, "shop-api")
     with store.transaction(tenant) as tx:
         claimed = claim(tx, SETTINGS)
     assert claimed is not None
     with store.transaction(tenant) as tx:
-        park(tx, claimed, "shop-api", LATER, progressed=progressed)
+        park(tx, claimed, "shop-api", until, progressed=progressed)
 
 
 def waits_of(store: Store, tenant: Context, task_id: UUID) -> int:
@@ -156,6 +158,14 @@ def test_each_park_without_progress_counts_one_more_wait_across_claims(store: St
     parked_again(store, tenant, progressed=False)
 
     assert waits_of(store, tenant, task_id) == 2
+
+
+def test_a_park_for_the_same_window_again_is_not_counted_again(store: Store, tenant: Context, flow_id: UUID):
+    """Adversarial round 3, L2-7: calls given back that leave too little room wake it; that wait is the same one."""
+    task_id = parked(store, tenant, flow_id)
+    parked_again(store, tenant, progressed=False, until=LATER)
+
+    assert waits_of(store, tenant, task_id) == 1
 
 
 def test_a_park_after_progress_counts_its_waits_from_none_again(store: Store, tenant: Context, flow_id: UUID):
