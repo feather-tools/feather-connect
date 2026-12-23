@@ -416,6 +416,22 @@ def test_a_later_change_of_a_waiting_group_waits_behind_it() -> None:
     assert [(each.key, each.behind) for each in result.holds("tills")] == [("1001", 1)]
 
 
+def test_a_change_behind_another_is_kept_when_the_rest_of_its_delivery_waits_whole() -> None:
+    rules = {"price-moves": "price moves over 30%", "no-free-items": "price below 1.00, hold delivery"}
+    shop = Shop(_route(fc.Approval(rules=rules)))
+    shop.run()
+    shop.change(1001, "200.00")
+    shop.run()
+    shop.change(1001, "120.00")
+    shop.change(1002, "0.00")
+    assert [(each.key, each.behind) for each in shop.run().holds("tills")] == [("1002", 0), ("1001", 1)]
+    shop.engine.reject(shop.flow, "tills", reason="mistyped")
+    result = shop.run()
+    assert [(each.key, (each.record or {}).get("price")) for each in result.received("tills")] == [
+        ("1001", Decimal("120.00"))
+    ]
+
+
 def test_a_group_of_another_slice_does_not_wait_behind() -> None:
     approval = fc.Approval(mode="by-group", group="department")
     shop = Shop(_route(approval), _item(1001, department="dairy"))
@@ -671,7 +687,7 @@ def test_a_change_behind_is_judged_like_any_other() -> None:
     )
 
 
-def test_a_change_behind_waits_until_every_piece_in_front_is_decided() -> None:
+def test_a_change_behind_a_split_record_waits_behind_each_of_its_pieces() -> None:
     shop = Shop(_route(fc.Approval(mode="by-group", group="size")), _item(1001))
 
     @shop.flow.route("tills").transform
@@ -748,4 +764,4 @@ def test_deletes_held_as_the_dataset_was_read_cannot_be_decided_here() -> None:
     assert [each.key for each in engine.run(flow).holds("tills")] == ["1002"]
     with pytest.raises(fc.FlowCodeError) as refused:
         engine.approve(flow, "tills", "1002")
-    assert refused.value.code == "nothing-waits"
+    assert refused.value.code == "held-when-read"

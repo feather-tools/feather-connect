@@ -4,16 +4,14 @@ A delivery is judged as a worker judges one, by the same rules (`fcon_sdk.core.g
 the policy its flow gives the route; there is no operator here. `Gate.waits_whole` first decides
 what needs the whole delivery and holds it when it waits as one; `Gate.block` then gives what of a
 block goes, and puts what waits in the store, with the later changes of what already waits behind
-it. Each block is shaped once, when it is first asked for, so a retry sends what was judged.
+it. Each block is shaped once, when it is first asked for, so a retry sends what was judged. What a
+test decides of what waits is `deciding`'s, and sending what it let go `approved`'s.
 """
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import timedelta
 
-from fcon_sdk.changes import Change, Record, Retry
-from fcon_sdk.connectors import implements
-from fcon_sdk.core.current_values import current_values
+from fcon_sdk.changes import Change
 from fcon_sdk.core.gate import NoRecord, Piece
 from fcon_sdk.core.gate_judging import (
     EVERY_DELIVERY,
@@ -24,37 +22,21 @@ from fcon_sdk.core.gate_judging import (
     Verdict,
     asks,
     can_be_mass_delete,
-    group_of,
     judge,
     needs_current,
     needs_whole,
+    waiting_group,
 )
 from fcon_sdk.core.gate_policy import MOST_RECORDS
 from fcon_sdk.core.keys import block_key, change_id, idem_key, key_of
 from fcon_sdk.core.preconditions import declared, saying_yes
 from fcon_sdk.core.route_pieces import block_pieces
-from fcon_sdk.engine.results import CurrentIs, Hold
-from fcon_sdk.engine.route_work import Sending
+from fcon_sdk.engine.known import Known, known, last_sent, shown
+from fcon_sdk.engine.results import Hold
+from fcon_sdk.engine.route_work import Sending, ToSend
 from fcon_sdk.engine.store import Behind, Delivery, Entry, Kept, KeptBlock, TakenOut
 
 EVERY_CHANGE = "every change needs approval"
-
-
-class CannotReadError(Exception):
-    """The destination could not be asked what it has: a passing error, with the wait it asked for, if it did."""
-
-    def __init__(self, reason: str, after: timedelta | None = None) -> None:
-        super().__init__(reason)
-        self.reason = reason
-        self.after = after
-
-
-@dataclass(frozen=True)
-class _Known:
-    """What the destination has of a piece, None when it lacks it, and how that is known."""
-
-    record: Record | None
-    current_is: CurrentIs
 
 
 @dataclass(frozen=True)
@@ -67,16 +49,8 @@ class _Shaped:
     pieces: tuple[Change, ...]
     undeleted: tuple[str, ...]
     judged_as: Mapping[str, Piece]
-    known: Mapping[str, _Known]
+    known: Mapping[str, Known]
     behind: tuple[Behind, ...]
-
-
-@dataclass(frozen=True)
-class ToSend:
-    """What of a block goes now: its pieces, and the source keys whose delete the destination skips."""
-
-    pieces: tuple[Change, ...]
-    undeleted: tuple[str, ...]
 
 
 class Gate:
@@ -93,7 +67,8 @@ class Gate:
         waiting = self._store.waiting.get(sending.route_id, [])
         behind = self._store.behind.get(sending.route_id, [])
         self._waiting_keys = {each.key for each in waiting} | {each.entry.key for each in behind}
-        self._waiting_groups = {each.kept.group for each in waiting} - {None}
+        self._slice_key = delivery.version.partition_key  # a group is of its slice
+        self._waiting_groups = {each.kept.group for each in waiting if each.slice_key == self._slice_key} - {None}
 
     # The whole delivery, before its first write.
 
@@ -122,7 +97,7 @@ class Gate:
     def _pieces_there(self) -> dict[str, list[str]]:
         """What the destination has of the slice, as far as the route sent it: the change ids of each source key's pieces."""
         pieces: dict[str, list[str]] = {}
-        for each in self._store.sent_to(self._sending.route_id, self._delivery.version.partition_key):
+        for each in self._store.sent_to(self._sending.route_id, self._slice_key):
             pieces.setdefault(key_of(each), []).append(each)
         return pieces
 
@@ -140,12 +115,27 @@ class Gate:
         rule = None if verdict.mass_delete is None else MASS_DELETE
         why = verdict.mass_delete or verdict.why or EVERY_DELIVERY
         delivery.removed = tuple(
-            Hold(key_of(each), "delete", why, rule, each, current=self._last_sent(each).record, current_is="last sent")
+            Hold(
+                key_of(each),
+                "delete",
+                why,
+                rule,
+                each,
+                current=last_sent(self._sending, self._slice_key, each).record,
+                current_is="last sent",
+            )
             for each in removed
         )
+        for each in blocks:
+            self._put_behind(each)
         delivery.state, delivery.reason = "held", verdict.why
 
     # One block.
+
+    @property
+    def block_count(self) -> int:
+        """How many blocks the delivery has."""
+        return len(self._delivery.blocks)
 
     def block(self, number: int) -> ToSend:
         """What of the block goes now; the rest is put to wait.
@@ -155,11 +145,14 @@ class Gate:
         shaped = self._shape(number)
         said = self._judge(shaped)
         waits = {} if self._sending.replaces_slices else {each: judged for each, judged in said.items() if judged.waits}
-        route_id = self._sending.route_id
         taken = [TakenOut(each, self._delivery) for each in self._kept(shaped, waits)]
-        self._store.waiting.setdefault(route_id, []).extend(taken)
-        self._store.behind.setdefault(route_id, []).extend(shaped.behind)
+        self._store.waiting.setdefault(self._sending.route_id, []).extend(taken)
+        self._put_behind(shaped)
         return ToSend(tuple(each for each in shaped.pieces if each.change_id not in waits), shaped.undeleted)
+
+    def _put_behind(self, shaped: _Shaped) -> None:
+        """Puts the block's changes that follow a waiting one behind it."""
+        self._store.behind.setdefault(self._sending.route_id, []).extend(shaped.behind)
 
     def _shape(self, number: int) -> _Shaped:
         """What the route makes of the block, without the changes that follow a waiting one.
@@ -174,15 +167,17 @@ class Gate:
         sources = [self._source(entry, key) for entry in entries if entry.key not in behind]
         made = block_pieces(sources, self._sending.shaping, self._sending.ctx, key)
         compares = needs_current(self._policy) or bool(self._waiting_groups)
-        known = self._known(made.sent) if compares else {}
-        judged_as = self._as_judged(made.sent, known)
+        there = known(self._sending, self._slice_key, made.sent) if compares else {}
+        judged_as = self._as_judged(made.sent, there)
         if self._waiting_groups:
-            groups = {each: group_of(self._policy, piece) for each, piece in judged_as.items()}
-            late = {key_of(each): group for each, group in groups.items() if group in self._waiting_groups}
+            groups = {
+                each: waiting_group(self._policy, piece, self._waiting_groups) for each, piece in judged_as.items()
+            }
+            late = {key_of(each): group for each, group in groups.items() if group is not None}
             behind |= {each.key: Behind(each, self._delivery, late[each.key]) for each in entries if each.key in late}
         pieces = tuple(each for each in made.sent if key_of(each.change_id) not in behind)
         judged_as = {each.change_id: judged_as[each.change_id] for each in pieces}
-        self._shaped[number] = _Shaped(pieces, made.undeleted, judged_as, known, tuple(behind.values()))
+        self._shaped[number] = _Shaped(pieces, made.undeleted, judged_as, there, tuple(behind.values()))
         return self._shaped[number]
 
     def _source(self, entry: Entry, key: str) -> Change:
@@ -191,15 +186,15 @@ class Gate:
         piece = change_id(entry.key)
         return Change(piece, entry.op, entry.key, entry.record, idem_key(key, piece), pieces)
 
-    def _as_judged(self, pieces: Sequence[Change], known: Mapping[str, _Known]) -> dict[str, Piece]:
+    def _as_judged(self, pieces: Sequence[Change], there: Mapping[str, Known]) -> dict[str, Piece]:
         """Each piece as the policy judges it: beside what the destination has, with what the flow's preconditions say."""
         preconditions = declared(self._sending.route, sorted(asks(self._policy)))
         judged_as: dict[str, Piece] = {}
         for each in pieces:
-            current = known[each.change_id].record if each.change_id in known else NoRecord.NOT_KNOWN
+            current = there[each.change_id].record if each.change_id in there else NoRecord.NOT_KNOWN
             said = saying_yes(preconditions, each, self._sending.ctx)
-            there = NoRecord.NOT_THERE if current is None else current
-            judged_as[each.change_id] = Piece(each.op, each.record, there, said)
+            compared = NoRecord.NOT_THERE if current is None else current
+            judged_as[each.change_id] = Piece(each.op, each.record, compared, said)
         return judged_as
 
     def _judge(self, shaped: _Shaped) -> dict[str, Judged]:
@@ -215,10 +210,10 @@ class Gate:
     def _kept(self, shaped: _Shaped, waits: Mapping[str, Judged]) -> list[Kept]:
         """The block's pieces that wait, as they would be sent, each with what an approver is shown of it."""
         pieces = [each for each in shaped.pieces if each.change_id in waits]
-        known = shaped.known or self._shown(pieces)
+        there = shaped.known or shown(self._sending, self._slice_key, pieces)
         kept: list[Kept] = []
         for each in pieces:
-            judged, there = waits[each.change_id], known[each.change_id]
+            judged, has = waits[each.change_id], there[each.change_id]
             hold = Hold(
                 key_of(each.change_id),
                 each.op,
@@ -226,8 +221,8 @@ class Gate:
                 judged.rule,
                 each.change_id,
                 each.record,
-                there.record,
-                there.current_is,
+                has.record,
+                has.current_is,
             )
             kept.append(Kept(each, hold, judged.group))
         return kept
@@ -239,38 +234,3 @@ class Gate:
         if self._verdict.is_whole:
             return self._verdict.why or EVERY_DELIVERY
         return EVERY_CHANGE if judged.rule is None else f"its group waits, by the rule {judged.rule}"
-
-    # What the destination has.
-
-    def _known(self, pieces: Sequence[Change]) -> dict[str, _Known]:
-        """What the destination has of each piece: read from it, else what the route last sent it.
-
-        Raises `CannotReadError` when it could not be read.
-        """
-        destination = self._sending.destination
-        read: Mapping[str, Record | None] = {}
-        if pieces and implements(destination, "current"):
-            try:
-                read = current_values(destination, self._sending.ctx, pieces)
-            except Retry as err:
-                raise CannotReadError(err.reason or "the destination could not be read", err.after) from None
-            except Exception as err:
-                raise CannotReadError(f"{type(err).__name__}: {err}") from err
-        return {
-            each.change_id: _Known(read[each.change_id], "read")
-            if each.change_id in read
-            else self._last_sent(each.change_id)
-            for each in pieces
-        }
-
-    def _shown(self, pieces: Sequence[Change]) -> dict[str, _Known]:
-        """What the destination has of pieces no rule compared with it, so an approver sees it; when it can't be read, what was last sent."""
-        try:
-            return self._known(pieces)
-        except CannotReadError:
-            return {each.change_id: self._last_sent(each.change_id) for each in pieces}
-
-    def _last_sent(self, change: str) -> _Known:
-        """What the route last sent of the piece; None when it sent none, or deleted it since."""
-        slice_key = self._delivery.version.partition_key
-        return _Known(self._store.last_sent(self._sending.route_id, slice_key, change), "last sent")

@@ -14,8 +14,7 @@ from dataclasses import dataclass, field
 from itertools import count
 
 from fcon_sdk.changes import BlockKind, Change, Op, Record
-from fcon_sdk.core.keys import key_of
-from fcon_sdk.engine.results import Hold
+from fcon_sdk.engine.results import Hold, SetAside
 from fcon_sdk.values import Deleted, Partition, Position
 
 type RouteId = tuple[str, str]
@@ -62,6 +61,11 @@ class Kept:
     hold: Hold
     group: str | None = None
 
+    @property
+    def change_id(self) -> str:
+        """The piece's change id."""
+        return self.piece.change_id
+
 
 @dataclass(frozen=True)
 class KeptBlock:
@@ -79,7 +83,8 @@ class Delivery:
     `started` holds the blocks an attempt began (the "block started" mark), so a later attempt of a
     block with no recorded outcomes marks its changes maybe sent. One that waits for a person as a
     whole is `held`, its blocks `kept` as they would be sent, with the records its slice would lose
-    `removed`. `matched` counts its changes by the rule they matched. `taken` is what the
+    `removed`; once an approver lets it go, what was kept is what it sends. One made of what was
+    taken out of another names it as `released_from`. `matched` counts its changes by the rule they matched. `taken` is what the
     destination took of a complete delivery so far.
     """
 
@@ -99,6 +104,17 @@ class Delivery:
     removed: tuple[Hold, ...] = ()
     matched: Counter[str] = field(default_factory=Counter[str])
     taken: dict[str, Record] = field(default_factory=dict[str, Record])
+    released_from: str | None = None
+
+    @property
+    def shown(self) -> list[Hold]:
+        """What an approver is shown of a delivery that waits whole: its changes, and the records its slice would lose."""
+        return [*(each.hold for block in self.kept or () for each in block.pieces), *self.removed]
+
+    @property
+    def keys(self) -> set[str]:
+        """The source records' keys of what it shows."""
+        return {each.key for each in self.shown}
 
 
 @dataclass(frozen=True)
@@ -111,7 +127,12 @@ class TakenOut:
     @property
     def key(self) -> str:
         """Its source record's key."""
-        return key_of(self.kept.piece.change_id)
+        return self.kept.hold.key
+
+    @property
+    def slice_key(self) -> str:
+        """The slice it was sent for."""
+        return self.of.version.partition_key
 
 
 @dataclass(frozen=True)
@@ -121,6 +142,11 @@ class Behind:
     entry: Entry
     of: Delivery
     group: str | None = None
+
+    @property
+    def slice_key(self) -> str:
+        """The slice it was sent for."""
+        return self.of.version.partition_key
 
 
 @dataclass
@@ -151,6 +177,7 @@ class Store:
     )
     waiting: dict[RouteId, list[TakenOut]] = field(default_factory=dict[RouteId, list[TakenOut]])
     behind: dict[RouteId, list[Behind]] = field(default_factory=dict[RouteId, list[Behind]])
+    rejected: dict[RouteId, list[SetAside]] = field(default_factory=dict[RouteId, list[SetAside]])
     sent: dict[RouteId, dict[str, dict[str, Record]]] = field(
         default_factory=dict[RouteId, dict[str, dict[str, Record]]]
     )

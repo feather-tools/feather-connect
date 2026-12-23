@@ -63,3 +63,12 @@ class Sending:
     def replaces_slices(self) -> bool:
         """Whether each delivery replaces its slice whole."""
         return self.route.write_mode == "replace_slice"
+
+
+@dataclass(frozen=True)
+class ToSend:
+    """What of a block goes now: its pieces, the source keys whose delete the destination skips, and what it already has."""
+
+    pieces: tuple[Change, ...]
+    undeleted: tuple[str, ...] = ()
+    already_there: tuple[Change, ...] = ()

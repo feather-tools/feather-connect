@@ -28,8 +28,7 @@ def _whole(store: Store, delivery: Delivery) -> list[Hold]:
         for block in each.version.blocks
         for entry in block
     ]
-    kept = [each.hold for block in delivery.kept or () for each in block.pieces]
-    return [replace(each, behind=len(later)) for each in (*kept, *delivery.removed)]
+    return [replace(each, behind=len(later)) for each in delivery.shown]
 
 
 def _taken(store: Store, route: RouteId, waits: TakenOut) -> Hold:
@@ -38,6 +37,7 @@ def _taken(store: Store, route: RouteId, waits: TakenOut) -> Hold:
     behind = [
         each
         for each in store.behind.get(route, [])
-        if each.entry.key == waits.key or (group is not None and each.group == group)
+        if each.entry.key == waits.key
+        or (group is not None and (each.slice_key, each.group) == (waits.slice_key, group))
     ]
     return replace(waits.kept.hold, behind=len(behind))

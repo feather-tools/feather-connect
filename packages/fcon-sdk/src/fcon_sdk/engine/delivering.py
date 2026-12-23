@@ -22,10 +22,12 @@ from fcon_sdk.core.keys import block_key, change_id, idem_key
 from fcon_sdk.core.order import may_start
 from fcon_sdk.core.sending import find_before_write, is_maybe_sent, outcomes_or_retry
 from fcon_sdk.declarations import Route
+from fcon_sdk.engine.approved import Approved
 from fcon_sdk.engine.context import Killed
-from fcon_sdk.engine.gate import CannotReadError, Gate, ToSend
+from fcon_sdk.engine.gate import Gate
+from fcon_sdk.engine.known import CannotReadError
 from fcon_sdk.engine.results import LedgerEntry, SetAside
-from fcon_sdk.engine.route_work import Sending
+from fcon_sdk.engine.route_work import Sending, ToSend
 from fcon_sdk.engine.store import Delivery, Entry, RouteId, Store, Version
 
 PROGRAMMING_ERRORS = (TypeError, KeyError, AttributeError, NameError)  # lasting errors of the block (#49 round 2)
@@ -182,10 +184,10 @@ def _asked[T](sending: Sending, delivery: Delivery, ask: Callable[[], T]) -> T |
 def _send(sending: Sending, delivery: Delivery) -> None:
     """Sends what of each block need not wait for a person, in turn, unless the delivery waits as a whole."""
     delivery.state = "applying"
-    gate = Gate(sending, delivery)
+    gate = Gate(sending, delivery) if delivery.kept is None else Approved(sending, delivery, delivery.kept)
     if _asked(sending, delivery, gate.waits_whole) is not False:
         return
-    for block_no in range(len(delivery.blocks)):
+    for block_no in range(gate.block_count):
         to_send = _asked(sending, delivery, partial(gate.block, block_no))
         if to_send is None or not _send_block(sending, delivery, block_no, to_send):
             return
@@ -202,6 +204,10 @@ def _send_block(sending: Sending, delivery: Delivery, block_no: int, to_send: To
         block = ChangeBlock(delivery.id, block_no, delivery.version.partition, delivery.kind, key, changes)
         if _attempt(sending, delivery, block):
             sending.report.ledger += [_skipped(sending, delivery, block, each) for each in to_send.undeleted]
+            for each in to_send.already_there:
+                entry = _entry(sending, delivery, block, each)
+                sending.report.ledger.append(replace(entry, status="already_current"))
+                sending.store.took(delivery, each)
             return True
     return False
 
