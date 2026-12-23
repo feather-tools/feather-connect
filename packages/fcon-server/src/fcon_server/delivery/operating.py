@@ -151,9 +151,11 @@ def supersede(tx: Transaction, failed_id: UUID, by_id: UUID) -> None:
 
     Raises `OperationRefusedError` for one of another route or slice, one not later, one held or
     that will send nothing (skipped, superseded, reversed, lost), or one whose version holds only
-    changes ("version N holds only changes").
+    changes ("version N holds only changes"). Raises `StateMoveError` for one that is not failed.
     """
     failed = _locked(tx, failed_id)
+    if failed.state == "held":  # the gate alone supersedes one: by hand, it would pass by the approver
+        raise ledger.StateMoveError("a delivery cannot move from held to superseded")
     by = ledger.read(tx, by_id, held=True)
     if (by.route_id, by.partition_id) != (failed.route_id, failed.partition_id):
         raise OperationRefusedError("a delivery is superseded only by one of its route and slice")

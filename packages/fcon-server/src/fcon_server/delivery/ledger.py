@@ -1,5 +1,9 @@
 """A delivery's row and its moves: round 3's state machine of issue 31, and nothing else (design decision 5).
 
+The approval gate added two moves to that round's table: from applying to held, a delivery kept
+to wait for an approver before anything of it was sent, and from held to superseded, one a newer
+delivery of a route replacing whole slices makes needless (approval-gate, design decisions 3 and 4).
+
 `move` checks every move against the table and writes it through `tx.update` at the row version
 read, so a racing move gets "changed by someone else" (convention 13). Retry, skip, supersede,
 hold, approve, reverse and loss are each one move of this table; the services that decide them
@@ -32,13 +36,14 @@ type DeliveryState = Literal[
     "waiting", "applying", "applied", "failed", "held", "skipped", "superseded", "reversing", "reversed", "lost"
 ]
 
-# Round 3's table, and round 4's two moves out of reversing (again, or given up); any state but
-# lost may also move to lost (its version is lost).
+# Round 3's table, round 4's two moves out of reversing (again, or given up), and the approval gate's
+# two, into held from applying and out of it to superseded; any state but lost may also move to lost
+# (its version is lost).
 _MOVES: dict[str, frozenset[str]] = {
     "waiting": frozenset({"applying", "held", "skipped"}),
-    "applying": frozenset({"applied", "failed"}),
+    "applying": frozenset({"applied", "failed", "held"}),
     "failed": frozenset({"waiting", "held", "superseded", "skipped"}),
-    "held": frozenset({"waiting", "skipped"}),
+    "held": frozenset({"waiting", "skipped", "superseded"}),
     "applied": frozenset({"reversing"}),
     "reversing": frozenset({"reversed", "reversing", "applied"}),
 }
@@ -74,11 +79,11 @@ class Delivery:
 
 
 class StateMoveError(Exception):
-    """A delivery asked to move between two states round 3's table does not join."""
+    """A delivery asked to move between two states the table of moves does not join."""
 
 
 def can_move(from_state: DeliveryState, to: DeliveryState) -> bool:
-    """Whether round 3's table joins the two states."""
+    """Whether the table of moves joins the two states."""
     return to in _MOVES.get(from_state, frozenset()) or (to == "lost" and from_state != "lost")
 
 
@@ -104,7 +109,7 @@ def read(tx: Transaction, delivery_id: UUID, *, held: bool = False) -> Delivery:
 def move(tx: Transaction, delivery: Delivery, to: DeliveryState, values: Mapping[str, object] | None = None) -> int:
     """Moves the delivery to `to` with `values`, at the row version read, and gives the row's new version.
 
-    Raises `StateMoveError` for a move round 3's table does not allow, and the store's
+    Raises `StateMoveError` for a move the table does not allow, and the store's
     `ChangedBySomeoneElseError` when the row moved since it was read.
     """
     if not can_move(delivery.state, to):
