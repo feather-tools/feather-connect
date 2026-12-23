@@ -5,7 +5,8 @@ module holds a complete project in its folder `project/` (change template-sap-pr
 design decisions 1 and 2). The copy writes every file of it into the folder and makes it the
 developer's own: the template's module folder (`src/sap_product_feed`) takes the new module's
 name, the template's module name is replaced in every text file, and its package name in
-`pyproject.toml`. The template's names are read from its own `pyproject.toml`, never assumed.
+`pyproject.toml`, checked by reading the file back. The template's names are read from its own
+`pyproject.toml`, never assumed.
 """
 
 import re
@@ -87,11 +88,33 @@ def _copied(path: PurePosixPath, content: bytes, old: Names, new: Names) -> str 
         text = content.decode("utf-8")
     except UnicodeDecodeError:
         return content
-    text = text.replace("\r\n", "\n").replace(old.module, new.module)
+    text = text.replace("\r\n", "\n")
     if path == PurePosixPath(PYPROJECT):
-        named = re.compile(rf'^name = "{re.escape(old.package)}"$', re.MULTILINE)
-        text = named.sub(f'name = "{new.package}"', text, count=1)
-    return text
+        return _renamed_pyproject(text, old, new)
+    return text.replace(old.module, new.module)
+
+
+def _renamed_pyproject(text: str, old: Names, new: Names) -> str:
+    """The template's pyproject.toml naming the `new` package, the `old` module replaced elsewhere; else `UsedWronglyError`.
+
+    The name's line is set apart from the module's replacement, which would otherwise change a
+    name equal to the module's (`demo`) before it is found. The file's other text is kept.
+    """
+    line = re.compile(rf"^(name\s*=\s*)([\"']){re.escape(old.package)}\2", re.MULTILINE).search(text)
+    if line is None:
+        renamed = text.replace(old.module, new.module)
+    else:
+        named = f"{line[1]}{line[2]}{new.package}{line[2]}"
+        renamed = text[: line.start()].replace(old.module, new.module) + named
+        renamed += text[line.end() :].replace(old.module, new.module)
+    if tomllib.loads(renamed).get("project", {}).get("name") != new.package:
+        raise UsedWronglyError(
+            "template-name",
+            PYPROJECT,
+            f"the template's {PYPROJECT} writes its package name in a way fcon new cannot change",
+            f'Ask the template\'s authors to write it on a line of its own, as name = "{old.package}".',
+        )
+    return renamed
 
 
 def _refuse_in_the_way(start: Path, target: PurePosixPath) -> None:

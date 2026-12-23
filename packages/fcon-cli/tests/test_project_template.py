@@ -5,6 +5,7 @@ the tests through the command line use the templates installed beside `fcon`.
 """
 
 import json
+import tomllib
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
@@ -20,18 +21,28 @@ DEMO_PYPROJECT = '[project]\nname = "demo-feed"\nversion = "0.1.0"\ndependencies
 DEMO_FLOWS = '"""The flows of demo_feed."""\n\nfrom demo_feed import helpers\n'
 
 
+def template(root: Path, pyproject: str, module: str) -> Path:
+    """The project of a template under `root`, whose pyproject.toml is `pyproject` and whose module is `module`."""
+    project = root / "templates" / module / "project"
+    (project / "src" / module).mkdir(parents=True)
+    (project / "tests").mkdir()
+    (project / "pyproject.toml").write_text(pyproject, encoding="utf-8")
+    (project / "fcon.toml").write_text("contract = 1\n", encoding="utf-8")
+    (project / "src" / module / "__init__.py").write_text(f'"""{module}."""\n', encoding="utf-8")
+    (project / "src" / module / "flows.py").write_text(DEMO_FLOWS.replace("demo_feed", module), encoding="utf-8")
+    (project / "tests/test_flows.py").write_text(f"from {module}.flows import helpers\n", encoding="utf-8")
+    return project
+
+
+def copied_name(folder: Path) -> str:
+    """The package name the copy's pyproject.toml declares."""
+    return tomllib.loads((folder / "pyproject.toml").read_text(encoding="utf-8"))["project"]["name"]
+
+
 @pytest.fixture
 def demo(tmp_path: Path) -> Path:
     """The project of the template `demo-feed`: its package `demo-feed`, its module `demo_feed`."""
-    project = tmp_path / "templates" / "demo-feed" / "project"
-    (project / "src/demo_feed").mkdir(parents=True)
-    (project / "tests").mkdir()
-    (project / "pyproject.toml").write_text(DEMO_PYPROJECT, encoding="utf-8")
-    (project / "fcon.toml").write_text("contract = 1\n", encoding="utf-8")
-    (project / "src/demo_feed/__init__.py").write_text('"""demo_feed."""\n', encoding="utf-8")
-    (project / "src/demo_feed/flows.py").write_text(DEMO_FLOWS, encoding="utf-8")
-    (project / "tests/test_flows.py").write_text("from demo_feed.flows import helpers\n", encoding="utf-8")
-    return project
+    return template(tmp_path, DEMO_PYPROJECT, "demo_feed")
 
 
 @pytest.fixture
@@ -51,6 +62,28 @@ def test_the_copy_is_named_after_its_folder(demo: Path, folder: Path) -> None:
     )
     assert (folder / "tests/test_flows.py").read_text(encoding="utf-8") == "from shop_feed.flows import helpers\n"
     assert not (folder / "src/demo_feed").exists()
+
+
+def test_a_template_whose_package_name_is_its_module_name_is_renamed(tmp_path: Path, folder: Path) -> None:
+    plain = template(tmp_path, '[project]\nname = "demo"\nversion = "0.1.0"\n', "demo")
+    report = from_template(folder, "demo", None, {"demo": plain})
+    assert report.data["package"] == "shop-feed"
+    assert copied_name(folder) == "shop-feed"
+
+
+def test_a_name_in_single_quotes_is_renamed(tmp_path: Path, folder: Path) -> None:
+    quoted = template(tmp_path, "[project]\nname='demo-feed'  # the template\nversion = '0.1.0'\n", "demo_feed")
+    from_template(folder, "demo-feed", None, {"demo-feed": quoted})
+    assert copied_name(folder) == "shop-feed"
+    assert "  # the template\n" in (folder / "pyproject.toml").read_text(encoding="utf-8")
+
+
+def test_a_name_the_copy_cannot_change_stops_it_before_anything_is_written(tmp_path: Path, folder: Path) -> None:
+    literal = template(tmp_path, '[project]\nname = """demo-feed"""\nversion = "0.1.0"\n', "demo_feed")
+    with pytest.raises(UsedWronglyError) as refused:
+        from_template(folder, "demo-feed", None, {"demo-feed": literal})
+    assert refused.value.finding.code == "template-name"
+    assert list(folder.iterdir()) == []
 
 
 def test_an_unknown_template_is_named_with_the_templates_there_are(demo: Path, folder: Path) -> None:
