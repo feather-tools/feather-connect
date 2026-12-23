@@ -236,6 +236,11 @@ delete), and `behind` how many later changes wait behind it, every one counted. 
 data gets no values: `current`, `current_is` and `record` are null, and `why` is the rule's own text, such as
 `price moves over 30%`.
 
+A hold can grow while its delivery is still judged, so `show` also gives the hold's `row_version`, and its text ends
+with the commands that decide the hold as it was shown, `--as-shown <row_version>` included. With it, a hold that
+changed since is refused as changed, and nothing is decided; without it, what waits now is decided. The approval
+pages always send it.
+
 ## Threats
 
 - **An approver without the personal-data right** reads records through a hold: `show` gives them keys
