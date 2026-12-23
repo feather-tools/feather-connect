@@ -21,6 +21,15 @@ DEMO_PYPROJECT = '[project]\nname = "demo-feed"\nversion = "0.1.0"\ndependencies
 DEMO_FLOWS = '"""The flows of demo_feed."""\n\nfrom demo_feed import helpers\n'
 
 
+DEMO_FILES = [
+    "fcon.toml",
+    "pyproject.toml",
+    "src/shop_feed/__init__.py",
+    "src/shop_feed/flows.py",
+    "tests/test_flows.py",
+]
+
+
 def template(root: Path, pyproject: str, module: str) -> Path:
     """The project of a template under `root`, whose pyproject.toml is `pyproject` and whose module is `module`."""
     project = root / "templates" / module / "project"
@@ -204,3 +213,23 @@ def test_the_installed_sap_product_feed_becomes_the_folders_own_package(
         path for path in folder.rglob("*") if path.is_file() and "sap_product_feed" in path.read_text("utf-8")
     ]
     assert still_named == []
+
+
+@pytest.mark.parametrize(
+    "left_out",
+    [
+        "fcon.local.toml",
+        "src/demo_feed/fcon.local.toml",
+        ".venv/pyvenv.cfg",
+        ".pytest_cache/README.md",
+        ".ruff_cache/CACHEDIR.TAG",
+        "dist/demo_feed-0.1.0.tar.gz",
+        "build/lib/flows.py",
+        "src/demo_feed.egg-info/PKG-INFO",
+    ],
+)
+def test_a_developers_own_files_in_the_template_are_not_copied(demo: Path, folder: Path, left_out: str) -> None:
+    (demo / left_out).parent.mkdir(parents=True, exist_ok=True)
+    (demo / left_out).write_text("secret = 1\n", encoding="utf-8")
+    report = from_template(folder, "demo-feed", None, {"demo-feed": demo})
+    assert sorted(report.data["files"]) == DEMO_FILES

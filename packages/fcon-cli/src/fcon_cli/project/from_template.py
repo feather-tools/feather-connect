@@ -24,6 +24,10 @@ from fcon_cli.project.new import package_name
 
 TEMPLATE_GROUP = "fcon.templates"  # the entry point group a template package names its module under
 TEMPLATE_PROJECT = "project"  # the folder of a template's module that holds its project
+# The workspace installs a template editable, so a copy reads its folder in the checkout, where a
+# developer may have run it in place: their secrets and what the tools generated stay out of a copy.
+LEFT_OUT = {LOCAL_FILE, ".venv", ".pytest_cache", ".ruff_cache", "__pycache__", "dist", "build"}
+LEFT_OUT_ENDINGS = (".pyc", ".egg-info")
 
 
 @dataclass(frozen=True)
@@ -71,10 +75,10 @@ def _refuse_a_project(start: Path) -> None:
 
 
 def _files(folder: Traversable, at: PurePosixPath) -> Iterator[tuple[PurePosixPath, Traversable]]:
-    """Every file under `folder` but compiled Python, by its path relative to the template's project."""
+    """Every file under `folder` but those `LEFT_OUT`, by its path relative to the template's project."""
     for entry in sorted(folder.iterdir(), key=lambda each: each.name):
         path = at / entry.name
-        if entry.name == "__pycache__" or entry.name.endswith(".pyc"):
+        if entry.name in LEFT_OUT or entry.name.endswith(LEFT_OUT_ENDINGS):
             continue
         if entry.is_dir():
             yield from _files(entry, path)
