@@ -437,6 +437,7 @@ class _Session:
         self.calls = calls
         # Whether a wait keeps the blocks written: a plain read's, yes; an event seal's or a listing's start over.
         self.resumes = request.events is None and request.fetch is None and not request.list_all
+        self.position = request.position  # where a try after a wait would start: moved on by each block's cursor
         if calls is not None:
             self.outcomes |= _BUDGETED_ENDS
 
@@ -495,8 +496,10 @@ class _Session:
         reported = _count(frame.header.get("calls"))
         if self.calls is not None:
             self.calls.count_reported(frame.header.get("calls"))
-            if self.resumes:  # a read that waits from here carries on after this block (convention 19)
-                self.calls.progressed()
+            if self.resumes and cursor is not None and cursor != self.position:  # a try after a wait starts here
+                self.calls.progressed()  # a block with no cursor, or the same one, would be read again: no progress
+        if cursor is not None:
+            self.position = cursor
         self.done = replace(
             self.done,
             blocks=self.done.blocks + 1,
