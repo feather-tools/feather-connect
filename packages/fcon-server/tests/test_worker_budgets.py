@@ -29,7 +29,7 @@ from fcon_server.data.versions import Dataset
 from fcon_server.delivery import ledger
 from fcon_server.engine.claims import ClaimedTask, claim
 from fcon_server.engine.errors import LeaseLostError
-from fcon_server.engine.operators import retry_task
+from fcon_server.engine.operators import cancel_task, retry_task
 from fcon_server.engine.runs import NewRun, add_run, start_run
 from fcon_server.engine.settings import default_settings
 from fcon_server.engine.tasks import NewTask, add_task
@@ -444,6 +444,21 @@ class TestABudgetedRead:
         assert sorted(shop.api.called) == sorted(
             f"GET /orders/{page}{part}" for page in (1, 2, 3) for part in ("", "/details")
         )
+
+    def test_cancelled_while_waiting_its_read_lock_goes_to_the_slices_next_read(self, shop: Shop):
+        """Convention 19: else the slice's reads retry behind a read nobody will finish until its run ends."""
+        shop.limits(per_day=4)
+        waiting = shop.claimed_read()
+        shop.read(waiting)
+        with shop.store.transaction(shop.tenant) as tx:  # its run stays open, as a day's run does
+            add_task(tx, NewTask("plan", shop.entry("orders-copy"), "1.0", run_id=waiting.run_id))
+            cancel_task(tx, waiting.id, shop.row_version(waiting.id))
+        shop.limits(per_day=100)
+        claimed = shop.claimed_read()
+
+        shop.read(claimed)
+
+        assert (shop.task(claimed.id).state, shop.open_versions(waiting.id)) == ("done", [])
 
     def test_whose_one_call_never_fits_fails_at_its_first_try_without_a_call(self, shop: Shop):
         shop.limits(per_second=10)
