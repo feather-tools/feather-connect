@@ -942,6 +942,33 @@ def test_a_reclaimed_task_cleans_up_its_earlier_read_and_takes_its_events_again(
     )
 
 
+@dataclass(frozen=True)
+class _SliceKey:
+    partition_id: UUID
+    key: str
+
+
+def test_a_claim_cut_short_by_a_budget_takes_the_earliest_stored_events_first(shop: Shop):
+    """Adversarial round 6, L1-3: by key first, a key sorting late waits for ever while earlier keys keep coming."""
+    for order_id in range(9020, 9000, -1):  # stored highest key first, each in a push of its own
+        shop.push("orders", Event(f"evt-{order_id}", record={"order_id": order_id, "status": "paid"}))
+    with shop.store.transaction(shop.tenant) as tx:
+        stored = tx.fetch_all(
+            _SliceKey,
+            "SELECT partition_id, key FROM fcon.inbox_event WHERE tenant_id = %(tenant_id)s ORDER BY created_at",
+            {},
+        )
+    by_slice: dict[UUID, list[str]] = {}
+    for each in stored:
+        by_slice.setdefault(each.partition_id, []).append(each.key)
+    slice_id, keys = next((slice_id, keys) for slice_id, keys in by_slice.items() if len(keys) > 1)
+
+    with shop.store.transaction(shop.tenant) as tx:
+        claimed = claim_events(tx, slice_id, new_id(), timedelta(minutes=5), most=1)
+
+    assert [each.key for each in claimed] == [keys[0]]  # the first stored, though its key sorts last
+
+
 def test_a_reclaimed_task_takes_back_the_events_its_earlier_attempt_claimed(
     shop: Shop, force_task: Callable[..., None]
 ):
