@@ -381,13 +381,13 @@ def _released_again(tx: Transaction, route: Ledger) -> UUID:
     """The route's one delivery skipped, and its record sent again as a parent's arrival would release it."""
     [delivery_id] = [each.id for each in tx.fetch_all(Id, _OF_ROUTE, {"id": route.route_id})]
     delivery = ledger.read(tx, delivery_id)
-    where = {"block_number": 0, "row_index": 0, "key": "1001", "waits_for": "parent", "state": "waiting"}
+    where = {"block_number": 1, "row_index": 0, "key": "1001", "waits_for": "parent", "state": "waiting"}
     parent = {"parent_key": "1", "parent_route_id": route.route_id}
     ids = {"route_id": route.route_id, "delivery_id": delivery_id, "version_id": delivery.version_id}
     values = {**ids, **where, **parent}
     row = tx.insert(WAITING_RECORD, values)
     operating.skip(tx, delivery_id, "sent again")
-    record = holds.Waiting(UUID(str(row["id"])), route.route_id, delivery_id, delivery.version_id, 0, 0, "1001", 1, 1)
+    record = holds.Waiting(UUID(str(row["id"])), route.route_id, delivery_id, delivery.version_id, 1, 0, "1001", 1, 1)
     made = holds.release(tx, route.dataset_id, delivery.partition_id, [record], "records")
     assert made is not None
     return made
