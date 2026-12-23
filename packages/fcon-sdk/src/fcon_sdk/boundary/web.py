@@ -241,7 +241,7 @@ class WebClient:
         """Refuses: a copy would carry its own count of the block's calls left, and spend them twice (round 5)."""
         raise TypeError("a task's web client is not copied: call through ctx.http itself")
 
-    def __deepcopy__(self, memo: dict[int, object]) -> WebClient:
+    def __deepcopy__(self, _memo: dict[int, object]) -> WebClient:
         """Refuses, as `__copy__` does."""
         return self.__copy__()
 
