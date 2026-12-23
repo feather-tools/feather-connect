@@ -35,13 +35,15 @@ class AskedVersion:
 class Problem:
     """One switch-on check that failed: what is wrong, and what to do, as the command line says it.
 
-    `connection`, or `flow` (one in the code now), is where it is fixed, when it is on one of them.
+    `connection`, or `flow` (one in the code now), is where it is fixed, when it is on one of them;
+    `is_command` when what to do is a command, which a page says its own way.
     """
 
     problem: str
     fix: str
     connection: str | None = None
     flow: str | None = None
+    is_command: bool = False
 
 
 @dataclass(frozen=True)
@@ -103,6 +105,7 @@ def _value_problems(tx: Transaction, version_id: UUID) -> list[Problem]:
             each.problem(),
             f"Set it: fcon connections {'set-secret' if each.is_secret else 'set'} {each.connection} {each.name}.",
             connection=each.connection,
+            is_command=True,
         )
         for each in missing
     ]
@@ -139,7 +142,9 @@ def problems_of(tx: Transaction, row: AskedVersion, live: str | None) -> list[Pr
     problems: list[Problem] = []
     kept = tx.fetch_one(_Id, _KEPT_VERSION, {"package": row.package, "version": row.version})
     if row.installed_at is None or kept is None:
-        problems.append(Problem(f"{named} is not installed", f"Install it first: fcon install {named}."))
+        problems.append(
+            Problem(f"{named} is not installed", f"Install it first: fcon install {named}.", is_command=True)
+        )
     if row.state == "withdrawn":
         problems.append(
             Problem(f"{named} is withdrawn", "Publish a new version with the fix, install it, then switch to that.")

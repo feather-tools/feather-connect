@@ -1,0 +1,31 @@
+{#- The Workers page: the versions no worker hosts, the workers, and the waiting work (running-work). -#}
+{% extends "app.html" %}
+{% block content %}
+{% for line in view.unhosted %}<p class="alert" role="alert">{{ line }}</p>
+{% endfor %}
+{% if view.lines %}
+<table class="compact">
+<caption class="visually-hidden">Workers</caption>
+<thead><tr><th scope="col">Worker</th><th scope="col">State</th><th scope="col">Code</th><th scope="col">Hosts</th>{% if view.shows_isolation %}<th scope="col">Isolation</th>{% endif %}<th scope="col">Last heard from</th></tr></thead>
+<tbody>
+{% for line in view.lines %}
+<tr>
+<th scope="row"><code>{{ line.id }}</code></th>
+<td><span class="badge {{ line.badge }}">{{ line.state }}</span></td>
+<td>{{ line.code_version }}</td>
+<td>{% for each in line.hosts %}{{ each }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td>
+{% if view.shows_isolation %}<td>{{ line.isolation }}</td>{% endif %}
+<td>{{ line.last_heard_at }}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}
+<p>{{ view.empty }}</p>
+{% endif %}
+<h2>Waiting work</h2>
+<dl class="facts">
+{% for fact in view.waiting %}<div><dt>{{ fact.name }}</dt><dd>{{ fact.value }}</dd></div>
+{% endfor %}
+</dl>
+{% endblock %}

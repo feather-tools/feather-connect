@@ -11,7 +11,7 @@ from datetime import datetime
 from uuid import UUID
 
 from fcon_server.dashboard.paging import Key
-from fcon_server.registry.switching import PackageShown, read_package
+from fcon_server.registry.switching import PackageShown, is_without_worker, read_package
 from fcon_server.store.errors import NotFoundError
 from fcon_server.store.transaction import Store
 from fcon_server.users.names import names_of
@@ -45,7 +45,7 @@ class PackagePage:
     """A package, a page of its versions, and the key of the next, older page; None when there is none.
 
     `read_version` is its state row's version, 0 before its first switch; `installing` the
-    versions being installed, on this page or not.
+    versions being installed, on this page or not, waiting for a worker while `is_without_worker`.
     """
 
     package: PackageShown
@@ -53,6 +53,7 @@ class PackagePage:
     versions: tuple[VersionRow, ...]
     older: Key | None
     installing: tuple[str, ...]
+    is_without_worker: bool
 
 
 @dataclass(frozen=True)
@@ -123,9 +124,15 @@ def package_page(store: Store, caller: Caller, package: str, before: Key | None 
             raise NotFoundError
         rows = tx.fetch_all(VersionRow, _VERSIONS, params)
         installing = tx.fetch_all(_Number, _INSTALLING, {"package": package})
+        without_worker = is_without_worker(tx)
         names = names_of(tx, [row.published_by for row in rows])
     versions = tuple(replace(row, published_by=names[row.published_by]) for row in rows[:PAGE])
     older = Key(versions[-1].published_at, versions[-1].id) if len(rows) > PAGE else None
     return PackagePage(
-        shown, 0 if state is None else state.row_version, versions, older, tuple(each.version for each in installing)
+        shown,
+        0 if state is None else state.row_version,
+        versions,
+        older,
+        tuple(each.version for each in installing),
+        without_worker,
     )

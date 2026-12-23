@@ -558,3 +558,89 @@ table.compact {
   color: var(--muted);
   font-weight: 600;
 }
+
+/* The Packages, Flows and Workers pages: a line under a value, a row's one action at its right,
+   and actions side by side. */
+
+.detail {
+  display: block;
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.875rem;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+.detail.problem {
+  color: var(--bad-text);
+}
+
+.badge.is-on {
+  background: var(--tint);
+  color: var(--tint-text);
+}
+
+a.button {
+  display: inline-block;
+  border-radius: 0.375rem;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+button.outline {
+  background: var(--surface);
+  color: var(--accent);
+  border: 1px solid var(--field-border);
+}
+
+.row-actions {
+  text-align: right;
+}
+
+.row-actions form {
+  display: inline-block;
+}
+
+.row-actions button,
+.row-actions a.button,
+.changes .action button {
+  margin: 0;
+  padding: 0.25rem 0.625rem;
+  font-size: 0.875rem;
+  white-space: nowrap;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.75rem 1rem;
+  margin: 0 0 1rem;
+}
+
+.actions button {
+  margin: 0;
+}
+
+.switching .alert,
+.switching .notice {
+  margin-bottom: 0.5rem;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.alert ol {
+  margin: 0;
+  padding-left: 1.25rem;
+}
+
+.alert ol a {
+  color: inherit;
+}
+
+.alert strong {
+  display: block;
+  margin-bottom: 0.25rem;
+}

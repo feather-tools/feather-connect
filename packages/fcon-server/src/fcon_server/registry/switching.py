@@ -151,13 +151,18 @@ def _locked_state_of(tx: Transaction, package: str) -> _State:
     return _locked_state(tx, found.id)
 
 
+def is_without_worker(tx: Transaction) -> bool:
+    """Whether no worker of the tenant is running, so an install or a switch waits for one."""
+    live = tx.fetch_one(_Count, _LIVE_WORKERS, {"gone_after": GONE_AFTER})
+    return live is None or live.count == 0
+
+
 def read_package(tx: Transaction, package: str) -> PackageShown | None:
     """The package as it is now in `tx`, saying whether a switch in progress waits for a worker; None when there is none."""
     shown = tx.fetch_one(PackageShown, _ONE, {"package": package})
     if shown is None or shown.state != SWITCHING:
         return shown
-    live = tx.fetch_one(_Count, _LIVE_WORKERS, {"gone_after": GONE_AFTER})
-    return replace(shown, waiting_for_worker=live is not None and live.count == 0)
+    return replace(shown, waiting_for_worker=is_without_worker(tx))
 
 
 def _shown(tx: Transaction, package: str, *, already: bool = False) -> PackageShown:

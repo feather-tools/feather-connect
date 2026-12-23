@@ -39,7 +39,8 @@ class SwitchPreview:
     """A switch asked for: what serves now, what each flow becomes, and what stops it.
 
     `already`: the version is on, or on its way, and nothing is left to confirm. `read_version`
-    is the package's state row's version, 0 before its first switch.
+    is the package's state row's version, 0 before its first switch. `replaces` is the version of
+    a switch in progress or failed that this one would take the place of.
     """
 
     package: str
@@ -49,6 +50,7 @@ class SwitchPreview:
     read_version: int
     flows: tuple[FlowChange, ...]
     problems: tuple[Problem, ...]
+    replaces: str | None = None
 
 
 @dataclass(frozen=True)
@@ -132,4 +134,5 @@ def preview_switch(store: Store, caller: Caller, package: str, version: str) -> 
             0 if state is None else state.row_version,
             () if already else _flows(tx, row),
             () if already else tuple(problems_of(tx, row, now.live)),
+            None if already or now.target == version else now.target,
         )
