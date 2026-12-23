@@ -105,6 +105,18 @@ def step_tills_hold_clearance_item(context, count, store, item, price):
     assert held == (count, Decimal(price)), "the tills have %d items, item %d at %s" % (held[0], item, held[1])
 
 
+@given("the tills hold item {first:d} of store {store:d} and item {second:d} of store {other:d}, each at "
+       "{price:TillPrice}")  # fmt: skip
+def step_tills_hold_two_stores(context, first, store, second, other, price):  # noqa: PLR0913 - the words' parts
+    _stock_items(context, {first: (store, price), second: (other, price)})
+
+
+@given("the tills hold the dairy item {dairy:d} and the bakery item {bakery:d} of store {store:d}, each at "
+       "{price:TillPrice}")  # fmt: skip
+def step_tills_hold_two_departments(context, dairy, bakery, store, price):
+    _stock_items(context, {dairy: (store, price), bakery: (store, price)}, {dairy: "dairy", bakery: "bakery"})
+
+
 # -- the operator's own ------------------------------------------------------------------------
 
 
@@ -150,15 +162,85 @@ def step_no_approval(context, route):
     context.approvals.set_mode(route, rules.NEVER)
 
 
+@given('the operator has set "{route:QText}" to approve every record')
+def step_approves_every_record(context, route):
+    context.approvals.set_mode(route, rules.EVERY_RECORD)
+
+
+@given('the operator has set "{route:QText}" to approve by slice')
+def step_approves_by_slice(context, route):
+    context.approvals.by_group(route, rules.SLICE)
+
+
+@given('the operator has set "{route:QText}" to approve by department')
+def step_approves_by_department(context, route):
+    context.approvals.by_group(route, DEPARTMENT)
+
+
+@given('the route "{route:QText}" only watches for a price that moves more than {percent:d}%')
+def step_route_only_watches(context, route, percent):
+    context.approvals.hold_price_moves(route, percent)
+    context.approvals.set_mode(route, rules.WATCH)
+
+
 # -- the prices change ---------------------------------------------------------------------------
+
+
+@when("every item of store {store:d} is deleted at the source and the prices are delivered")
+def step_every_item_deleted(context, store):
+    context.price_project.delete_items(store, len(context.price_project.stores[store]))
+    context.price_project.deliver()
+
+
+@when("items {first:d} and {second:d} of store {store:d} change to {price:TillPrice} and the prices are delivered")
+def step_items_of_store_change(context, first, second, store, price):
+    for item in (first, second):
+        context.price_project.change_item(store, item, price=price)
+    context.price_project.deliver()
+
+
+@when("items {first:d} and {second:d} change to {price:TillPrice} and the prices are delivered")
+def step_items_change(context, first, second, price):
+    project = context.price_project
+    for item in (first, second):
+        project.change_item(project.store_of(item), item, price=price)
+    project.deliver()
 
 
 # -- part of what waits is approved -----------------------------------------------------------------
 
 
+@when("an approver approves item {item:d} only, and the prices are delivered")
+def step_approves_item(context, item):
+    context.approvals.approve_record(TILLS, str(item))
+    context.price_project.deliver()
+
+
+@when("an approver approves the hold of store {store:d}, and the prices are delivered")
+def step_approves_store(context, store):
+    context.approvals.approve_group(TILLS, STORE, store)
+    context.price_project.deliver()
+
+
+@when('an approver approves the hold of the department "{department:QText}", and the prices are delivered')
+def step_approves_department(context, department):
+    context.approvals.approve_group(TILLS, DEPARTMENT, department)
+    context.price_project.deliver()
+
+
+@then('item {item:d} still waits for approval on "{route:QText}"')
+def step_item_still_waits(context, item, route):
+    _ok(context.approvals.records_waiting(route, [str(item)]))
+
+
 @then("the hold says {price:TillPrice} is the last value sent")
 def step_hold_says_last_sent(context, price):
     _ok(context.approvals.last_value_sent(TILLS, price))
+
+
+@then("the delivery says {count:d} change would have waited")
+def step_would_have_waited(context, count):
+    _ok(context.approvals.would_have_waited(TILLS, rules.PRICE_MOVES, count))
 
 
 # -- the developer's test of the flow (pages/flow_tests.py) --------------------------------------------
