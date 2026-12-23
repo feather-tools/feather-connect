@@ -6,6 +6,7 @@ more than it has left asks for a block, and a wait or a never is raised in the c
 package code cannot catch. The asker speaks `calls` frames over the host's wire.
 """
 
+import copy
 import io
 import threading
 import time
@@ -232,6 +233,11 @@ class TestTheBlockOfCalls:
         with pytest.raises(Fail, match="this web client's task has ended"):
             client.request("GET", url(api))
         assert api.answered == 1
+
+    def test_a_client_cannot_be_copied_so_its_grant_is_never_spent_twice(self) -> None:
+        """Adversarial round 5, L3-2: a copy would carry its own count of the calls left."""
+        with pytest.raises(TypeError, match="a task's web client is not copied"):
+            copy.copy(WebClient())
 
     def test_a_call_that_costs_nothing_never_asks(self, api: _Api, steady: SteadyClock) -> None:
         supervisor = Supervisor()
