@@ -536,8 +536,8 @@ def _run_deliver(task: DeliverTask, body: bytes, wire: Wire) -> _Answer:
     The block's source changes go through the route's transforms first (`shaped`). Pieces marked
     ready (approval-gate, decision 1), and those the ledger recorded, for a reverse, are sent as
     they come, never transformed again nor a delete left out. The outcomes answer each piece sent,
-    beside the piece itself, masked, then name the source keys sent nothing. Raises `ProtocolError` for a body
-    the hub never sends, and `MemoryError`.
+    beside the piece itself, masked, then name the source keys sent nothing. Raises `ProtocolError`
+    for a body the hub never sends, and `MemoryError`.
     """
     block = task.block(body)
 

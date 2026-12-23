@@ -6,10 +6,11 @@ stored content, or no record), beside the hub's columns: `_fcon_change_id`, `_fc
 `_fcon_key`, `_fcon_idem` (its idempotency key), `_fcon_known` (the destination's ids of the key's
 pieces, JSON text) and `_fcon_maybe_sent`. The outcomes are an Arrow IPC stream of one row per
 piece the host sent after the route's transforms (route-transforms decision 1): its `change_id`,
-`status`, `dest_id` and `reason`, and the piece's `op`, `key` and `record` (JSON text), so the ledger keeps the exact payload; then one
-row per source key that was sent nothing, every other column null: named in `skipped_key` when the
-route's transforms skipped it, in `undeleted_key` when the destination skips its delete (#146). Both are validated fully when read, as a crossing block is (`blocks`);
-whether the outcomes answer the block is the supervisor's check.
+`status`, `dest_id` and `reason`, and the piece's `op`, `key` and `record` (JSON text), so the
+ledger keeps the exact payload; then one row per source key that was sent nothing, every other
+column null: named in `skipped_key` when the route's transforms skipped it, in `undeleted_key` when
+the destination skips its delete (#146). Both are validated fully when read, as a crossing block is
+(`blocks`); whether the outcomes answer the block is the supervisor's check.
 """
 
 # pyarrow ships no type information, so pyright cannot follow its calls; the tests check every way in and out.

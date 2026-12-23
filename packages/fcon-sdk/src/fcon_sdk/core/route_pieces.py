@@ -144,9 +144,9 @@ def route_pieces(change: Change, transforms: Sequence[Transform], ctx: Context, 
 def block_pieces(changes: Sequence[Change], shaping: RouteShaping, ctx: Context, block: str) -> RoutePieces:
     """What the route makes of a block's source changes, in their order, the block's idempotency key being `block`.
 
-    Each change goes through the record transforms, except a delete the destination skips, then the block's upserts through the table
-    transforms at once, then each change's pieces are numbered, or its stored pieces deleted
-    (`numbered_pieces`). Logs on `ctx.log` how many stored pieces the transforms' `Delete()`
+    Each change goes through the record transforms, except a delete the destination skips, then the
+    block's upserts through the table transforms at once, then each change's pieces are numbered, or
+    its stored pieces deleted (`numbered_pieces`). Logs on `ctx.log` how many stored pieces the transforms' `Delete()`
     deletes, when any, by count only. Raises `TypeError`, a programming error that fails the
     delivery, for what either kind of transform must not return.
     """
