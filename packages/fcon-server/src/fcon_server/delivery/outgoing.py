@@ -4,21 +4,24 @@ The deliver task on a worker and `fcon data deliver` both send a delivery's bloc
 makes the SDK's `ChangeBlock` of a block's changes: its key, its slice, its kind, and each change
 with its idempotency key and the destination's ids of the key's pieces the route holds.
 `answers` turns the destination's outcome for each piece the route's transforms made into the
-ledger's `Answer`, with the piece's key and record as sent.
+ledger's `Answer`, with the piece's key and record as sent; `undeleted_answer` is the one to a
+delete the destination skips, so the ledger says it (#146).
 """
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from fcon_sdk.boundary.delivering import SentPiece
 from fcon_sdk.changes import BlockKind, Change, ChangeBlock, Outcomes
-from fcon_sdk.core.keys import block_key, idem_key, key_of
+from fcon_sdk.core.keys import block_key, change_id, idem_key, key_of
 from fcon_sdk.values import Partition
 from fcon_server.delivery import sending
 from fcon_server.delivery.ledger import Delivery
 from fcon_server.delivery.recording import Answer
 from fcon_server.store.transaction import Transaction
+
+DELETES_SKIPPED = "the destination skips deletes"  # as the in-memory engine says it
 
 
 @dataclass(frozen=True)
@@ -82,12 +85,15 @@ def answers(changes: Sequence[sending.Change], pieces: Sequence[SentPiece], outc
     """The answer to each piece sent, as the destination gave it, where its source change's record is.
 
     A piece's source change is the one of its change id's key (the supervisor checked the block
-    holds it); the answer keeps that key, for the cross-reference, and the key and record sent.
+    holds it); the answer keeps that key, for the cross-reference, and the key and record sent. A
+    piece an approver let go is a change of its own, kept with its own place.
     """
     by_key = {change.key: change for change in changes}
+    by_change_id = {change.change_id: change for change in changes}
     found: list[Answer] = []
     for piece in pieces:
-        source, outcome = by_key[key_of(piece.change_id)], outcomes[piece.change_id]
+        source = by_change_id.get(piece.change_id) or by_key[key_of(piece.change_id)]
+        outcome = outcomes[piece.change_id]
         where = (source.block_number, source.row_index, source.commit_number, source.origin)
         found.append(
             Answer(
@@ -103,3 +109,15 @@ def answers(changes: Sequence[sending.Change], pieces: Sequence[SentPiece], outc
             )
         )
     return found
+
+
+def undeleted_answer(source: sending.Change) -> Answer:
+    """The answer to the delete of a record at a destination that skips deletes: nothing was sent, as the ledger then says."""
+    skipped = Answer.to(replace(source, op="delete"), "skipped", reason=DELETES_SKIPPED)
+    return replace(skipped, change_id=change_id(source.key), payload=None)
+
+
+def undeleted_answers(changes: Sequence[sending.Change], keys: Sequence[str]) -> list[Answer]:
+    """The answers to the deletes of these source keys, which the destination skips."""
+    by_key = {change.key: change for change in changes}
+    return [undeleted_answer(by_key[key]) for key in keys]

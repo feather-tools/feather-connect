@@ -468,6 +468,22 @@ def is_guarded(tx: Transaction, delivery: Delivery) -> bool:
     return not (delivery.content == "state" and route(tx, delivery.route_id).replaces_slices)
 
 
+def block_count(tx: Transaction, attempt: Started) -> int:
+    """How many blocks the delivery sends in all, those done already too."""
+    return _block_count(tx, running_delivery(tx, attempt), attempt)
+
+
+def count_changes(tx: Transaction, attempt: Started, *, deletes_only: bool) -> int:
+    """How many changes the delivery carries before the route's transforms, or how many of them are deletes."""
+    delivery = running_delivery(tx, attempt)
+    if delivery.content == "changes":
+        changes = _all_changes(tx, delivery, attempt)
+        return sum(change.op == "delete" for change in changes) if deletes_only else len(changes)
+    if delivery.content == "state":  # what the slice has, never a delete
+        return 0 if deletes_only else len(state_of(tx, delivery, attempt.cache))
+    return len(_released(tx, delivery))  # each may be one: read as it is sent
+
+
 def _block_count(tx: Transaction, delivery: Delivery, attempt: Started) -> int:
     """How many blocks the delivery sends; a state's, as its first attempt kept it."""
     if delivery.content == "changes":

@@ -33,6 +33,7 @@ class Route:
     the name its definition gives. `can_reverse` says whether its destination implements
     `reverse`, as the catalog records it (false when it says nothing). A child route names its
     parent route and the field of its records holding the parent's key (`parent_route`, `link_field`).
+    `has_transforms` says its flow shapes what it sends, so any record of it may become a delete.
     """
 
     id: UUID
@@ -46,6 +47,7 @@ class Route:
     approval_required: dict[str, object] | None = None
     parent_route: str | None = None
     link_field: str | None = None
+    has_transforms: bool = False
 
     def setting(self, name: str) -> str:
         """The value in force of the route's setting `name`."""
@@ -81,7 +83,9 @@ _ROUTES = """
         coalesce((d.definition -> 'destination' ->> 'can_reverse')::boolean, false) AS can_reverse,
         COALESCE(d.definition -> 'settings', '{}'::jsonb) AS code, COALESCE(o.chosen, '{}'::jsonb) AS operator,
         d.definition -> 'approval_required' AS approval_required,
-        d.definition -> 'parent' ->> 'route' AS parent_route, d.definition -> 'parent' ->> 'link_field' AS link_field
+        d.definition -> 'parent' ->> 'route' AS parent_route, d.definition -> 'parent' ->> 'link_field' AS link_field,
+        coalesce(d.definition -> 'transforms', '[]') <> '[]' OR coalesce(d.definition -> 'table_transforms', '[]') <> '[]'
+            AS has_transforms
     FROM fcon.catalog_entry e
     JOIN fcon.catalog_definition d
         ON d.tenant_id = e.tenant_id AND d.package_version_id = e.package_version_id AND d.entry_id = e.id

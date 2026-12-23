@@ -110,8 +110,9 @@ def _taken_out(tx: Transaction, delivery_id: UUID) -> set[tuple[int, int]]:
 def split_children(tx: Transaction, attempt: Started, changes: Sequence[Change]) -> list[Change]:
     """The changes of a child block whose parent reached the parent route; the rest wait for it.
 
-    For a route with no parent every change goes. A record an earlier attempt took out is not taken
-    out twice. Checked as every sender's service is.
+    For a route with no parent every change goes. A record taken out before, by an earlier attempt or
+    as the delivery was judged, is neither taken out twice nor sent: it goes in the delivery its
+    parent releases, even when that parent came meanwhile. Checked as every sender's service is.
     """
     delivery = running_delivery(tx, attempt)
     found = route(tx, delivery.route_id)
@@ -121,12 +122,11 @@ def split_children(tx: Transaction, attempt: Started, changes: Sequence[Change])
     linked = [(change, _parent_key(change, found.link_field)) for change in changes]
     keys = _lock_keys(tx, parent.id, [key for _, key in linked if key is not None])
     present = _present(tx, parent.id, keys)
+    taken_out = _taken_out(tx, delivery.id)
+    linked = [(change, key) for change, key in linked if (change.block_number, change.row_index) not in taken_out]
     going = [change for change, key in linked if key is None or key in present]
     waiting = [(change, key) for change, key in linked if key is not None and key not in present]
-    taken_out = _taken_out(tx, delivery.id)
-    for change, key in [
-        (change, key) for change, key in waiting if (change.block_number, change.row_index) not in taken_out
-    ]:
+    for change, key in waiting:
         tx.insert(
             WAITING_RECORD,
             {

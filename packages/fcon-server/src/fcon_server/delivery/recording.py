@@ -161,6 +161,18 @@ def block_done(  # noqa: PLR0913  # the count left out and the masker are option
     return True
 
 
+def set_aside_unsent(tx: Transaction, attempt: Started, answers: Sequence[Answer]) -> None:
+    """Sets the records of these refused answers aside and counts them, for a delivery that waits whole without them.
+
+    Checked as every sender's service is.
+    """
+    if not answers:
+        return
+    delivery = running_delivery(tx, attempt)
+    not_kept = sum(not _set_aside(tx, delivery, answer) for answer in answers)
+    _add_counts(tx, delivery, list(answers), 0, not_kept)
+
+
 def _commit(delivery: Delivery, answer: Answer) -> int:
     """The commit of the answer's record: its own when it carries one, else the delivery's."""
     return delivery.commit_number if answer.commit_number is None else answer.commit_number
