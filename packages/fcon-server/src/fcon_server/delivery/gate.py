@@ -58,11 +58,13 @@ from fcon_server.delivery.order import Started
 from fcon_server.delivery.recording import Answer
 from fcon_server.delivery.routes import route
 from fcon_server.delivery.sending import BlockToSend
+from fcon_server.delivery.set_aside import rejected_keys
 from fcon_server.delivery.verdicts import KeptVerdict
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store, Transaction
 
 HOLDS_A_SECRET = "it needs approval and holds a secret of the connection, so it can't be kept to wait"  # noqa: S105  # a reason
+REJECTED_BEFORE = "was rejected before, and sent again"
 NOT_SEEN = "it was approved before its changes could be shown"
 
 
@@ -138,7 +140,8 @@ def judged(
         gate = Gate(blocks)
         may_follow = behind.may_follow(tx, delivery)
         gate.waiting_groups = behind.waiting_groups(tx, delivery) if may_follow else {}
-        may_leave_out = bool(blocks.taken_out) or may_follow
+        gate.rejected_before = rejected_keys(tx, delivery.id)
+        may_leave_out = bool(blocks.taken_out or gate.rejected_before) or may_follow
         is_judged = approval == "none" and (gate.needs_whole(tx) or judges_pieces(found.policy) or may_leave_out)
     if approval == "as kept":
         approved = Approved(blocks)
@@ -163,6 +166,7 @@ class Gate:
         self._policy: Policy = blocks.route.policy
         self._holdings: SliceHoldings | None = None
         self.waiting_groups: dict[str, int] = {}  # the slice's groups that wait, each with the commit it waits from
+        self.rejected_before: set[str] = set()  # the keys of what was rejected, which the delivery sends again
         self.is_whole_needed = False
         self.verdict = Verdict()
 
@@ -377,17 +381,20 @@ class Gate:
         return [
             _JudgedPiece(
                 piece,
-                judge(
-                    self._policy,
-                    verdict,
-                    _as_piece(piece, looked.shaped, looked.known),
-                    clears_absent=self._route.replaces_slices,
-                ),
+                self._said_of(looked, piece, verdict),
                 looked.known.get(piece.change_id, _NOT_KNOWN),
             )
             for piece in looked.shaped.pieces
             if piece.change_id not in self._blocks.taken_out
         ]
+
+    def _said_of(self, looked: _Looked, piece: Change, verdict: Verdict) -> Judged:
+        """What the policy says of the piece; one of a record rejected before waits whatever it says, for that reason."""
+        judged_as = _as_piece(piece, looked.shaped, looked.known)
+        said = judge(self._policy, verdict, judged_as, clears_absent=self._route.replaces_slices)
+        if key_of(piece.change_id) not in self.rejected_before:
+            return said
+        return replace(said, waits=True, line=REJECTED_BEFORE, why=REJECTED_BEFORE)
 
     def _with_what_is_there(self, read: ReadBlock, held: list[_JudgedPiece]) -> list[_JudgedPiece]:
         """The pieces that wait with what the destination has, so the approver sees it whatever held them.

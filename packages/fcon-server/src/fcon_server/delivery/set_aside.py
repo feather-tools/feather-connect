@@ -7,6 +7,7 @@ older; an older one leaves the row and counts as replaced (round 12). A `release
 again (of it and an open row of its key since, the older is replaced); the waiting records it carried are set aside ("skipped"), or replaced when a restart skips it.
 """
 
+from collections.abc import Collection
 from dataclasses import asdict, dataclass
 from uuid import UUID
 
@@ -98,6 +99,35 @@ _RETRYING = """
     WHERE s.tenant_id = %(tenant_id)s AND s.released_delivery_id = %(delivery_id)s AND s.state = 'retrying'
     ORDER BY s.id FOR UPDATE OF s
 """
+
+
+def replace_retried(tx: Transaction, delivery_id: UUID, keys: Collection[str]) -> None:
+    """Closes as replaced the set-aside records of these keys that the released delivery sends again: each now waits.
+
+    What becomes of the waiting record says the rest, so none is left retrying (approval-gate, decision 7).
+    """
+    for row in tx.fetch_all(_Retrying, _RETRYING, {"delivery_id": delivery_id}):
+        if row.key in keys:
+            tx.update(SET_ASIDE_RECORD, {"id": row.id}, {"state": "replaced"}, row.row_version)
+
+
+@dataclass(frozen=True)
+class _Key:
+    """A record's key."""
+
+    key: str
+
+
+_REJECTED = """
+    SELECT key FROM fcon.set_aside_record
+    WHERE tenant_id = %(tenant_id)s AND released_delivery_id = %(delivery_id)s AND state = 'retrying'
+        AND reason_kind = 'rejected'
+"""
+
+
+def rejected_keys(tx: Transaction, delivery_id: UUID) -> set[str]:
+    """The keys of the records an approver rejected before that the released delivery sends again."""
+    return {row.key for row in tx.fetch_all(_Key, _REJECTED, {"delivery_id": delivery_id})}
 
 
 @dataclass(frozen=True)

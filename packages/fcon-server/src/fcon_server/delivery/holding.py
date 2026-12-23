@@ -20,6 +20,7 @@ from fcon_server.delivery.kept import KeptChange, NewKeptBlock
 from fcon_server.delivery.ledger import Delivery
 from fcon_server.delivery.order import Started
 from fcon_server.delivery.sending import check_running, running_delivery, taken_out
+from fcon_server.delivery.set_aside import replace_retried
 from fcon_server.delivery.verdicts import KeptVerdict
 from fcon_server.store.tables import DELIVERY, DELIVERY_ATTEMPT, HOLD, WAITING_RECORD
 from fcon_server.store.transaction import Transaction
@@ -119,6 +120,7 @@ def take_out(tx: Transaction, attempt: Started, block: int, held: Sequence[ToHol
                 "kept_row": row,
             },
         )
+    replace_retried(tx, delivery.id, {each.change.key for each in fresh})
     now = tx.fetch_one(_Count, _COUNT, {"id": delivery.id})
     if now is None:  # pragma: no cover - the delivery is locked by this transaction
         raise LookupError(delivery.id)

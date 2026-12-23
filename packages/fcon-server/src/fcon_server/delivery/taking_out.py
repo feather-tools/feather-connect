@@ -13,6 +13,7 @@ from uuid import UUID
 
 from fcon_server.delivery.ledger import Delivery
 from fcon_server.delivery.sending import Change
+from fcon_server.delivery.set_aside import replace_retried
 from fcon_server.store.tables import DELIVERY, WAITING_RECORD
 from fcon_server.store.transaction import Transaction
 
@@ -73,6 +74,7 @@ def take_out(
         }
         ids = {"route_id": delivery.route_id, "delivery_id": delivery.id, "key": change.key}
         tx.insert(WAITING_RECORD, {**ids, **where, "waits_for": waits_for, "state": "waiting", **values})
+    replace_retried(tx, delivery.id, {change.key for change, _ in records})
     now = tx.fetch_one(_Counts, _COUNTS, {"id": delivery.id})
     if now is None:  # pragma: no cover - the delivery is locked by this transaction
         raise LookupError(delivery.id)

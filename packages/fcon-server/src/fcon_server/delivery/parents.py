@@ -232,17 +232,38 @@ def release_ready_children(tx: Transaction, route_id: UUID) -> list[UUID]:
     return _release(tx, tx.fetch_all(_Child, _READY, {**params, "keys": sorted(present)}))
 
 
+# Not while the parent waits for approval, or was approved and is not sent yet: by itself, or somewhere in
+# a delivery that waits as one, or behind it, which no row says.
+_PARENT_NOT_ON_ITS_WAY = """
+        AND NOT EXISTS (
+            SELECT FROM fcon.waiting_record p
+            LEFT JOIN fcon.delivery r ON r.tenant_id = %(tenant_id)s AND r.id = p.released_delivery_id
+            WHERE p.tenant_id = %(tenant_id)s AND p.route_id = w.parent_route_id AND p.key = w.parent_key
+                AND p.waits_for IN ('approval', 'earlier')
+                AND (p.state = 'waiting' OR (p.state = 'released' AND r.state IN ('waiting', 'applying'))))
+        AND NOT EXISTS (
+            SELECT FROM fcon.delivery h
+            WHERE h.tenant_id = %(tenant_id)s AND h.route_id = w.parent_route_id AND (h.state = 'held'
+                OR (h.state IN ('waiting', 'applying') AND EXISTS (
+                    SELECT FROM fcon.hold o
+                    WHERE o.tenant_id = %(tenant_id)s AND o.delivery_id = h.id AND o.kind = 'delivery'))))
+"""
 _EXPIRED = (
     "SELECT"
     + _CHILD_COLUMNS
     + """WHERE w.tenant_id = %(tenant_id)s AND w.route_id = %(route_id)s AND w.waits_for = 'parent'
-        AND w.state = 'waiting' AND w.created_at < statement_timestamp() - %(limit)s
-    ORDER BY w.id FOR UPDATE OF w"""
+        AND w.state = 'waiting' AND w.created_at < statement_timestamp() - %(limit)s"""
+    + _PARENT_NOT_ON_ITS_WAY
+    + """    ORDER BY w.id FOR UPDATE OF w"""
 )
 
 
 def expire_waiting_children(tx: Transaction, route_id: UUID) -> int:
-    """Sets aside as "parent missing" the route's children waiting longer than its `parent-wait-limit`; gives how many."""
+    """Sets aside as "parent missing" the route's children waiting longer than its `parent-wait-limit`; gives how many.
+
+    A child whose parent waits for approval keeps waiting for it (approval-gate, decision 7); while a
+    whole delivery of the parent route waits, so does every child, since the parent may be in it.
+    """
     limit = route(tx, route_id).length("parent-wait-limit")
     expired = tx.fetch_all(_Child, _EXPIRED, {"route_id": route_id, "limit": limit})
     for child in expired:
