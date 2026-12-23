@@ -1,13 +1,13 @@
 ## 1. First-time setup — `acceptance-tests/` exists; only what this change adds
 
-- [ ] 1.1 A scenario project that starts a project from a template in an empty folder of the scenario's own (`fcon new --template <name>`), checks it, runs its tests and its flows with `fcon run`, its settings pointing at ERP 1 and the shop's database: the copy's local settings file and the shop's tables made with the copy's SQL (pages/template_project.py, building on pages/project_commands.py, pages/sap_project.py and pages/shop_database.py)
+- [x] 1.1 A scenario project that starts a project from a template in an empty folder of the scenario's own (`fcon new --template <name>`), checks it, runs its tests and its flows with `fcon run`, its settings pointing at ERP 1 and the shop's database: the copy's local settings file and the shop's tables made with the copy's SQL (pages/template_project.py, building on pages/project_commands.py, pages/sap_project.py and pages/shop_database.py)
 
 ## 2. Step definitions — one task per group of pending steps; each = fails for the right reason → implement → passes → commit
 
-- [ ] 2.1 project-commands: a project started from the template passes its tests at once
-- [ ] 2.2 project-commands: the copy is the developer's own package, its check listing its flows under the folder's name
-- [ ] 2.3 project-commands: a misspelt template is named with the templates there are, and nothing is written
-- [ ] 2.4 project-commands: a folder holding a project is left as it was
+- [x] 2.1 project-commands: a project started from the template passes its tests at once
+- [x] 2.2 project-commands: the copy is the developer's own package, its check listing its flows under the folder's name
+- [x] 2.3 project-commands: a misspelt template is named with the templates there are, and nothing is written
+- [x] 2.4 project-commands: a folder holding a project is left as it was
 - [ ] 2.5 sap-product-feed-template: the Espresso machine reaches the shop's database with its till barcode and its prices
 - [ ] 2.6 sap-product-feed-template: one customer's price stays out of the shop's database
 
