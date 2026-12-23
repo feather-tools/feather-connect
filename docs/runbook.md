@@ -410,11 +410,22 @@ is shown, not failed: the run's page and `fcon runs` say "waiting for budget sho
 
 ### Work fails as never fitting its budget
 
-A read, a delivery or an event fetch fails at its first try, lasting, when one of its calls costs
-more than the budget's shortest window could ever allow: "one call counts as 20 and shop-api
-allows 10 a second" ("at normal priority" when the reserved share is what leaves too little). It
-made no call. Work that only needs more calls than a window allows is never failed: it waits for
-the next window and carries on.
+Work never waits for a budget for ever (convention 19). It fails, lasting, saying so:
+
+- "one call counts as 20 and shop-api allows 10 a second" ("at normal priority" when the reserved
+  share is what leaves too little): one call costs more than the budget's shortest window could
+  ever allow. It fails at its first try and made no call.
+- "never fits budget shop-api (1,000 calls per hour): raise the limit or retry": since its last
+  step a wait keeps (a read's block written, a delivery's block done), the work has spent all a
+  window allows, so after a wait it would replay the same calls and stop at the same point, every
+  window. Typical causes: a limit lowered after a delivery cut its blocks, a source that makes
+  more calls per block than a window allows, a reverse or a pushed dataset's comparison (which
+  start over after a wait) bigger than a window.
+- "grants of calls in a row ended before a call could use them": the worker reaches its
+  supervisor too slowly for a per-second budget; check the worker's machine and network.
+
+Work that only needs more calls than a window allows, across several blocks, is never failed:
+it waits for the next window and carries on.
 
 - **What to do:** raise the limit it names, if the other system allows it, or make the flow or
   route high priority (`call-priority`) when the budget keeps a reserved share; or have the

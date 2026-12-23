@@ -112,8 +112,10 @@ level for `low` (#42 names two).
 
 A block is the calls granted to one task at a time: `min(50, wanted)` raised to the asking
 call's cost, and at most a tenth of the smallest limited window's limit (at least one call). It
-is granted only if every window has room for the whole block at the task's priority; it adds to
-each window's used count in the same statement. A block carries each window's start (its id)
+is granted when every window has room for the whole block at the task's priority, or, when a
+window has room only for less, what is left as long as it pays for the asking call (adversarial
+round 1: else a batch that fits its window could never make its last call); it adds to each
+window's used count in the same statement. A block carries each window's start (its id)
 and ends at the end of the shortest window it was checked against, or, for normal priority, 10
 seconds after it was taken if that comes first (rounds 2 and 3). The supervisor keeps the
 block; when the task ends, waits or asks again, the unused calls are given back, subtracted only
@@ -194,6 +196,23 @@ follow-up, M1.1).
 
 Rejected: failing such a batch as never fitting (the owner chose to split); keeping the outcomes
 already sent across a wait (a ledger change).
+
+### 10. Nothing waits or replays for ever (convention 19)
+
+The owner's rule (23-Dec-2026): work that can't make progress is stopped with a lasting failure or
+a visible state that says what is wrong and what to do. Every wait, wake and resume of a budget,
+and its bound:
+
+| Case | Bound |
+|---|---|
+| A task waiting for its budget | Visible: "waiting for budget shop-api until 14:05" on the run's page and in `fcon runs`. Woken by calls given back that leave room at normal priority, by a limit's change, and by the leader's tick once its window ends (every 5 s; with no `fcon server`, nothing wakes it, as nothing schedules: the runbook's entry) |
+| A wait of 2 s or less (a second's window) | Waited in place by the supervisor, up to 3 times, then parked as above; nothing is replayed |
+| Work replaying the same calls after each wait (a block larger than a window, a page needing more than a window, a listing or a seal that starts over, a reverse) | The supervisor counts the calls spent since the last progress a wait keeps (a read's block written, a delivery's block done); when they and the next call are more than the fewest calls any window it would be parked for allows, it answers never: the work fails lasting, "never fits budget shop-api (1,000 calls per hour): raise the limit or retry". A retry after the limit is raised carries on |
+| A delivery failing between budget waits | A budget wait keeps the delivery's tries, so its tries run out as usual (round 1, finding 7; this changes 46.md's choice 6) |
+| One call over every window | Fails at its first try (decision 7) |
+| Grants arriving too late to use | The host waits each out until its window ends, at most 3 times, then fails the call: "this worker reaches its supervisor too slowly" |
+| A read cancelled while it waits | Its read is cleaned up by the slice's next read, even while its run is open (a day's run) |
+| High-priority work whose window keeps filling with other high-priority work | Woken at each window's end and competes for calls fairly; visible as waiting with the time, and the runbook says to give it a reserved share. Not endless by construction: it gets every window's first chance after the tick |
 
 ## Threats
 
