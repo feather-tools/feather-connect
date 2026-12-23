@@ -762,6 +762,16 @@ class TestADelivery:
 
         assert outcomes[1].dest_id == "changes d-1:0 {'day': '2026-10-18'} in upsert {'order_id': 2}"
 
+    def test_a_field_a_change_does_not_have_reaches_the_destination_absent(self, package: WritePackage) -> None:
+        changes = [
+            Change("4#0", "upsert", "4", {"order_id": 4}, "k4"),
+            Change("5#0", "upsert", "5", {"note": "x"}, "k5"),
+        ]
+
+        outcomes = answered(host(deliver_task(package(WAREHOUSE), changes)))
+
+        assert [str(each.dest_id).split(" upsert ")[1] for each in outcomes] == ["{'order_id': 4}", "{'note': 'x'}"]
+
     def test_a_reason_holding_a_secret_crosses_masked(self, package: WritePackage) -> None:
         assert answered(host(deliver_task(package(WAREHOUSE))))[2].reason == "no stock with ****"
 
