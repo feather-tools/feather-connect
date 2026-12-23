@@ -64,7 +64,7 @@ from fcon_server.data import lookups
 from fcon_server.data.lookups import DatasetLookup, PinnedLookups
 from fcon_server.data.snapshot import SnapshotError
 from fcon_server.delivery import gate, ledger, listing, operating, order, outgoing, parents, recording, sending
-from fcon_server.delivery.gate import CannotReadError, Written
+from fcon_server.delivery.gate_host import CannotReadError, Written
 from fcon_server.delivery.ledger import Delivery, DeliveryState, StateMoveError
 from fcon_server.delivery.order import LEASE, Started
 from fcon_server.delivery.recording import ErrorKind
@@ -256,7 +256,7 @@ def _start(store: Store, context: Context, delivery_id: UUID, out: TextIO) -> ob
 
 @dataclass(frozen=True)
 class InProcess:
-    """The route's package, called in this process, as the approval gate asks it: a `fcon_server.delivery.gate.GateHost`."""
+    """The route's package, called in this process, as the approval gate asks it: a `fcon_server.delivery.gate_host.GateHost`."""
 
     sender: Sender
     pinned: PinnedLookups

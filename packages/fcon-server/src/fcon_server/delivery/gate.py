@@ -7,7 +7,7 @@ has the rest written. What an approver let go is sent by the same `send`, as it 
 shaped or judged again. Where a verdict needs the whole delivery, it is shaped once in full first,
 and shaped again to be sent, so no more than a block of it is ever in memory.
 
-How the route's package is reached is the sender's: a `GateHost`. What is decided is
+How the route's package is reached is the sender's: a `gate_host.GateHost`. What is decided is
 `fcon_sdk.core.gate_judging`'s, how it is held `holding`'s. Its log, `fcon.approvals`, has counts and
 rules' names, never a key or a value.
 """
@@ -16,12 +16,9 @@ import logging
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import timedelta
-from typing import Literal, Protocol, cast
+from typing import Literal, cast
 
-from fcon_sdk.boundary.delivering import SentPiece
 from fcon_sdk.boundary.judging import ShapedBlock
-from fcon_sdk.boundary.secrets import Redactor
 from fcon_sdk.changes import Change, ChangeBlock, Outcomes, Record
 from fcon_sdk.core.gate import NoRecord, Piece
 from fcon_sdk.core.gate_judging import (
@@ -40,6 +37,7 @@ from fcon_sdk.core.gate_judging import (
 from fcon_sdk.core.gate_policy import BY_SLICE, MOST_RECORDS, Policy
 from fcon_sdk.core.keys import change_id, key_of
 from fcon_server.delivery import holding, holdings, ledger, outgoing, parents, recording, sending, verdicts
+from fcon_server.delivery.gate_host import CannotReadError, GateHost, Written
 from fcon_server.delivery.holding import ToHold
 from fcon_server.delivery.holdings import SliceHoldings
 from fcon_server.delivery.kept import KeptChange, KnownFrom, NewKeptBlock
@@ -59,52 +57,8 @@ HOLDS_A_SECRET = "it needs approval and holds a secret of the connection, so it 
 NOT_SEEN = "it was approved before its changes could be shown"
 
 
-class CannotReadError(Exception):
-    """The destination could not be asked what it has now: a passing error, after which the host still works.
-
-    `retry_after` is the wait the destination asked for, if it did.
-    """
-
-    def __init__(self, reason: str, retry_after: timedelta | None = None) -> None:
-        super().__init__(reason)
-        self.reason = reason
-        self.retry_after = retry_after
-
-
 class CannotKeepError(Exception):
     """A slice's replacement needs approval but holds a secret, which is never stored: the delivery fails, lasting."""
-
-
-@dataclass(frozen=True)
-class Written:
-    """What became of a block written: its pieces as the ledger keeps them, their secrets masked, and the outcomes."""
-
-    pieces: Sequence[SentPiece]
-    outcomes: Outcomes
-
-
-class GateHost(Protocol):
-    """How a sender reaches the route's package for one delivery; what it can't answer it raises, as the sender ends it."""
-
-    @property
-    def mask(self) -> Redactor:
-        """What masks the connection's secrets."""
-        ...
-
-    def shape(self, block: ChangeBlock, preconditions: frozenset[str]) -> ShapedBlock:
-        """The pieces the route's transforms make of the block, not masked, and which of `preconditions` hold each."""
-        ...
-
-    def current(self, block: ChangeBlock) -> Mapping[str, Record | None] | None:
-        """What the destination has of the block's pieces, by change id, not masked; None when it can't be asked at all.
-
-        One it lacks is None, one it can't say is left out. Raises `CannotReadError` when the read failed.
-        """
-        ...
-
-    def write(self, block: ChangeBlock) -> Written:
-        """Writes the block's pieces as they are."""
-        ...
 
 
 @dataclass(frozen=True)
@@ -141,14 +95,14 @@ class _Read:
 
 @dataclass(frozen=True)
 class _JudgedPiece:
-    """A piece that waits, what the policy says of it and what the destination has."""
+    """A piece, what the policy says of it and what the destination has."""
 
     piece: Change
     said: Judged
     known: _Known
 
 
-@dataclass
+@dataclass(frozen=True)
 class _Counted:
     """What judging a whole delivery found: the verdict, and what the destination has of the slice that its replacement removes."""
 
@@ -357,8 +311,9 @@ class Gate:
         shaped = self._shape(read)
         pieces = self._judge_all(read, shaped, self.verdict)
         # A slice's replacement goes whole or waits whole, and this one goes.
-        waits = [each for each in pieces if each.said.waits and not self._route.replaces_slices]
-        going = [each for each in pieces if each not in waits]
+        holds = not self._route.replaces_slices
+        waits = [each for each in pieces if holds and each.said.waits]
+        going = [each for each in pieces if not (holds and each.said.waits)]
         held, secret = self._apart(waits)
         held = self._with_what_is_there(read, held)
         said = Counter(rule for each in going for rule in each.said.matched)

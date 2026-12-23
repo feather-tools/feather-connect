@@ -24,7 +24,8 @@ from fcon_sdk.changes import Change, ChangeBlock, Outcomes, Record
 from fcon_sdk.core.keys import change_id, idem_key
 from fcon_server.data.blocks import decode_records
 from fcon_server.delivery import gate, holds, kept, ledger, operating, outgoing, recording, sending, starting
-from fcon_server.delivery.gate import CannotKeepError, CannotReadError, Gate, Written
+from fcon_server.delivery.gate import CannotKeepError, Gate
+from fcon_server.delivery.gate_host import CannotReadError, Written
 from fcon_server.delivery.kept import KeptChange
 from fcon_server.delivery.order import Started
 from fcon_server.store.context import Context

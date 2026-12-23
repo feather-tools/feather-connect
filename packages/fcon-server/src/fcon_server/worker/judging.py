@@ -13,7 +13,7 @@ from fcon_sdk.boundary.judging import ShapedBlock
 from fcon_sdk.boundary.secrets import Redactor
 from fcon_sdk.changes import ChangeBlock, Record
 from fcon_server.data.lookups import PinnedLookups
-from fcon_server.delivery.gate import CannotReadError, Written
+from fcon_server.delivery.gate_host import CannotReadError, Written
 from fcon_server.engine.claims import ClaimedTask
 from fcon_server.hosting import judging, session
 from fcon_server.hosting.judging import CurrentValues
@@ -31,7 +31,7 @@ class UnansweredError(Exception):
 
 @dataclass(frozen=True)
 class HostAsked:
-    """The host of one attempt, as the gate asks it: a `fcon_server.delivery.gate.GateHost`."""
+    """The host of one attempt, as the gate asks it: a `fcon_server.delivery.gate_host.GateHost`."""
 
     host: Host
     claimed: ClaimedTask

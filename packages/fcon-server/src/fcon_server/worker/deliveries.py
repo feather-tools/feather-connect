@@ -47,7 +47,8 @@ from fcon_server.data import lookups
 from fcon_server.data.lookups import PinnedLookups
 from fcon_server.data.snapshot import SnapshotError
 from fcon_server.delivery import gate, ledger, operating, order, outgoing, parents, recording, sending
-from fcon_server.delivery.gate import CannotKeepError, CannotReadError
+from fcon_server.delivery.gate import CannotKeepError
+from fcon_server.delivery.gate_host import CannotReadError
 from fcon_server.delivery.ledger import StateMoveError
 from fcon_server.delivery.order import BeingDelivered, Paused, Started, WaitingBehind
 from fcon_server.delivery.recording import ErrorKind
