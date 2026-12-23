@@ -103,8 +103,9 @@ the test kit only, not `fcon-cli`: uv applies an index source to direct dependen
 Rejected: publishing the product's packages to PyPI now (a release decision of the owner's, with
 names to claim and a release process; this change should not wait for it); path sources (above);
 asking the developer to install the connectors into `src/` as the acceptance suite does (the lock
-and the server would not know them). **For the owner to agree**; when releases publish the
-packages, the template's index lines and the script go.
+and the server would not know them). The owner agreed (23-Dec-2026): the local index now, PyPI as
+its own chore, #170 (M1.1), which drops the template's index lines and the script. The template
+keeps the index to those lines alone, so that move changes one file.
 
 ### 5. The local run and the README use the repository's `fcon`
 

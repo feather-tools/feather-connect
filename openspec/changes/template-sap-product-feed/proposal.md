@@ -42,7 +42,7 @@ template can't silently stop working.
 - **Until releases publish the product's libraries**, a developer's copy gets the flow library and
   the connector packages from a package index on their own machine that serves wheels built from
   this repository; `fcon build --bundle` then carries the connector packages to the server
-  (design decision 4: a question for the owner).
+  (design decision 4; owner, 23-Dec-2026: PyPI follows in #170).
 
 Not in this change (#169): the Zakya route, approval gates, the nightly comparison and deletes,
 products split by hash, pushes, the trial against a CPI test tenant. #59 keeps the five generic
