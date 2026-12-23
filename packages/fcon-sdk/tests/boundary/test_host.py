@@ -429,6 +429,21 @@ class TestHowAReadEnds:
         assert "ConnectionError: refused for ****" in str(end["reason"])
         assert TOKEN not in str(end)
 
+    def test_a_block_that_cannot_be_sent_still_reports_the_calls_made_for_it(
+        self, package: WritePackage, web_api: str
+    ) -> None:
+        """Adversarial round 7, L1-1: else its end reports none, and the supervisor gives back calls already made."""
+        module = package(f"""
+            import fcon_sdk as fc
+            class Shop(fc.Source):
+                def read(self, ctx, pos, partition=None):
+                    ctx.http.request("GET", "{web_api}/status/200")
+                    yield fc.Block([{{"order_id": 1}}], last=object())
+            orders = fc.Dataset("orders", source=Shop(), key="order_id", change=fc.Full())
+        """)
+
+        assert ending(host(read_task(module)))["calls"] == 1
+
     def test_fail_is_lasting(self, package: WritePackage) -> None:
         end = ending(host(read_task(package(failing_source('fc.Fail("the table is gone")')))))
 
