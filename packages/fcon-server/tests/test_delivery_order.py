@@ -133,10 +133,11 @@ def test_a_most_above_the_batch_size_cuts_nothing(route: Route):
     assert route.start(delivery_id, most_block_size=9000) == Started(delivery_id, 1, 5000)
 
 
-def test_a_later_start_keeps_the_first_starts_block_size_whatever_it_is_allowed(route: Route):
+def test_a_later_start_keeps_the_first_starts_block_size_whatever_it_is_allowed(route: Route, database_url: str):
     """A block's number is part of its changes' idempotency keys."""
     delivery_id = route.seal(an_order(1001))
     route.start(delivery_id, most_block_size=1000)
+    end_lease(database_url, delivery_id)  # the first attempt ends, so a second may start
 
     assert route.start(delivery_id, most_block_size=10) == Started(delivery_id, 2, 1000)
 
