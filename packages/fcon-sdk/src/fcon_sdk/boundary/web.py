@@ -179,10 +179,9 @@ class _CountedRedirects(urllib.request.HTTPRedirectHandler):
         """The request to follow the redirect with, paid for; raises `Fail` when it leaves the origin, `BudgetStop` when unpaid."""
         if self._origin is not None and origin_of(newurl) != self._origin:
             raise _elsewhere(newurl)
-        followed = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if followed is not None:
-            fp.read()  # the redirect's own body first, so the call is paid for just before it is made
-            self._pay()  # (adversarial round 4: paid earlier, it could land in the next window on an old grant)
+        followed = super().redirect_request(req, fp, code, msg, headers, newurl)  # a redirect not followed raises
+        fp.read()  # the redirect's own body first, so the call is paid for just before it is made
+        self._pay()  # (adversarial round 4: paid earlier, it could land in the next window on an old grant)
         return followed
 
 

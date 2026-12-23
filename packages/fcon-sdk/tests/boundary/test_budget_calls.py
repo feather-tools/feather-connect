@@ -238,6 +238,8 @@ class TestTheBlockOfCalls:
         """Adversarial round 5, L3-2: a copy would carry its own count of the calls left."""
         with pytest.raises(TypeError, match="a task's web client is not copied"):
             copy.copy(WebClient())
+        with pytest.raises(TypeError, match="a task's web client is not copied"):
+            copy.deepcopy(WebClient())
 
     def test_a_call_that_costs_nothing_never_asks(self, api: _Api, steady: SteadyClock) -> None:
         supervisor = Supervisor()

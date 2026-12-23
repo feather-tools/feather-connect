@@ -22,7 +22,7 @@ from server_kit import a_delivery
 from fcon_server.budgets.blocks import Granted, MustWait, NeverFits, give_back, take
 from fcon_server.budgets.rules import Limits, Priority
 from fcon_server.budgets.tasks import budget_waits
-from fcon_server.budgets.waits import park, wake, wake_due
+from fcon_server.budgets.waits import hand_on, park, wake, wake_due
 from fcon_server.budgets.windows import read_limits
 from fcon_server.engine.claims import ClaimedTask, claim
 from fcon_server.engine.errors import LeaseLostError
@@ -529,3 +529,26 @@ def test_a_cancel_committed_while_the_park_looks_is_not_lost(
     parker.join()
 
     assert ended == ["cancelled"]
+
+
+def test_a_wait_handed_on_while_the_budget_has_room_queues_the_task_at_once(
+    store: Store, tenant: Context, flow_id: UUID
+):
+    """Calls given back since the take: the task taking over the wait would else wait for nothing."""
+    ran = claimed_task(store, tenant, flow_id)
+    with store.transaction(tenant) as tx:
+        add_task(tx, NewTask(kind="deliver", flow_id=flow_id, package_version="1.0.0", delivery_id=a_delivery(tx)))
+    with store.transaction(tenant) as tx:
+        next_id = claim(tx, SETTINGS)
+    assert next_id is not None
+    with store.transaction(tenant) as tx:  # back to queued, as a slice's next seal would be
+        tx.execute(
+            "UPDATE fcon.task SET state = 'queued', claim_token = NULL WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+            {"id": next_id.id},
+        )
+
+    with store.transaction(tenant) as tx:
+        hand_on(tx, ran, next_id.id, MustWait("shop-api", LATER))
+
+    row = read(store, tenant, next_id.id)
+    assert (row.state, row.waits_for_budget) == ("queued", None)

@@ -205,11 +205,9 @@ def _listed(tx: Transaction, name: str | None) -> list[ListedBudget]:
 
 
 def _shown(tx: Transaction, name: str) -> ListedBudget:
-    """The budget `name` as the list shows it, whether or not anything names it or it has a row."""
-    found = _listed(tx, name)
-    if found:
-        return found[0]
-    return ListedBudget(name, None, None, None, None, 0, is_named_in_code=False, windows=())
+    """The budget `name` as the list shows it: just set or cleared, so it has its window rows at least."""
+    (found,) = _listed(tx, name)
+    return found
 
 
 def list_budgets(store: Store, caller: Caller) -> list[ListedBudget]:

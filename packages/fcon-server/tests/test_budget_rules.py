@@ -7,6 +7,7 @@ it lasts, and when a call or a read could never fit.
 import pytest
 
 from fcon_server.budgets.rules import (
+    PARKED_LENGTHS,
     Limits,
     block_lasts_s,
     block_size,
@@ -14,6 +15,7 @@ from fcon_server.budgets.rules import (
     counted_lengths,
     full_windows,
     leaves_nothing_for_normal,
+    longest_allowance,
     never_fits,
     smallest_allowance,
 )
@@ -146,3 +148,8 @@ def test_a_budget_without_limits_has_no_smallest_allowance():
 
 def test_calls_over_a_window_read_as_people_say_them():
     assert (calls_per(1000, "hour"), calls_per(1, "day")) == ("1,000 calls per hour", "1 call per day")
+
+
+def test_limits_only_a_second_long_give_no_most_for_work_that_parks():
+    """A wait of a second is waited in place, never parked, so no parked window bounds the work."""
+    assert longest_allowance(Limits(per_second=5), "normal", PARKED_LENGTHS) is None
