@@ -110,12 +110,23 @@ def claim_events(
     whose fetch a budget limits (call-budgets, design decision 9); the slice's next seal takes the rest.
     """
     params = {"partition_id": partition_id, "token": token, "expiry": expiry, "seal_at": min(SEAL_AT, most)}
-    claimed = in_claim_order(tx.fetch_all(ClaimedEvent, _CLAIM, params | {"now": tx.now(), "engine": ENGINE}))
-    count = fitting(claimed)
-    if count < len(claimed):
-        let_go = [each.id for each in claimed[count:]]
-        tx.execute(_LET_GO, {"ids": let_go, "token": token, "now": tx.now(), "engine": ENGINE})
-    return claimed[:count]
+    kept, let_go = cut_to_fit(tx.fetch_all(ClaimedEvent, _CLAIM, params | {"now": tx.now(), "engine": ENGINE}))
+    if let_go:
+        ids = [each.id for each in let_go]
+        tx.execute(_LET_GO, {"ids": ids, "token": token, "now": tx.now(), "engine": ENGINE})
+    return kept
+
+
+def cut_to_fit(claimed: Sequence[ClaimedEvent]) -> tuple[list[ClaimedEvent], list[ClaimedEvent]]:
+    """The events one `read` frame can hand the host, in the claim's order, and the rest to let go.
+
+    The cut keeps the earliest stored, whatever their keys: cut in key order, a key sorting late
+    could be let go by every claim, for ever (adversarial round 7). A key's events stay in the
+    order stored, so the cut still leaves a key only events stored after those taken (review F3).
+    """
+    stored = sorted(claimed, key=lambda each: (each.created_at, each.id))
+    count = fitting(stored)
+    return in_claim_order(stored[:count]), stored[count:]
 
 
 _LET_GO = """
