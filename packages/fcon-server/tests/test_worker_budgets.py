@@ -76,6 +76,16 @@ class Listing(fc.Source):
             yield fc.Block([{"id": key}], last=key == 2)
 
 
+class Cursorless(fc.Source):
+    # Two pages, one call each, the first block with no cursor: a try after a wait starts over.
+
+    def read(self, ctx, pos, partition=None):
+        ctx.http.request("GET", API + "/orders/1")
+        yield fc.Block([{"id": 1}])
+        ctx.http.request("GET", API + "/orders/2")
+        yield fc.Block([{"id": 2}], last=True)
+
+
 class Stock(fc.Destination):
     # The shop's stock: each change posted by one call.
 
@@ -96,6 +106,8 @@ orders = fc.Dataset("orders", source=Pages(), key="id", change=fc.Full(), budget
 orders_flow = fc.Flow("orders-copy", orders, to=[MemoryDestination("orders-copy-destination")])
 heavy = fc.Dataset("heavy", source=Pages(cost=20), key="id", change=fc.Full(), budget="shop-api")
 heavy_flow = fc.Flow("heavy-copy", heavy, to=[MemoryDestination("heavy-copy-destination")])
+restarting = fc.Dataset("restarting", source=Cursorless(), key="id", change=fc.Full(), budget="shop-api")
+restarting_flow = fc.Flow("restarting-copy", restarting, to=[MemoryDestination("restarting-copy-destination")])
 free = fc.Dataset("free", source=Pages(), key="id", change=fc.Full())
 free_flow = fc.Flow("free-copy", free, to=[MemoryDestination("free-copy-destination")])
 listed = fc.Dataset(
@@ -487,6 +499,16 @@ class TestABudgetedRead:
         shop.read(claimed)
 
         assert (shop.task(claimed.id).state, shop.open_versions(claimed.id)) == ("failed", [])
+        assert shop.task_error(claimed.id) == "never fits budget shop-api (1 call per day): raise the limit or retry"
+
+    def test_a_block_with_no_cursor_is_no_progress_so_more_than_a_window_since_the_start_fails(self, shop: Shop):
+        """Adversarial round 3, L1-3: its next try starts over, so 2 calls through 1 a day would replay every day."""
+        shop.limits(per_day=1)
+        claimed = shop.claimed_read("restarting")
+
+        shop.read(claimed)
+
+        assert shop.task(claimed.id).state == "failed"
         assert shop.task_error(claimed.id) == "never fits budget shop-api (1 call per day): raise the limit or retry"
 
     def test_a_wait_whose_claim_was_lost_writes_nothing_and_its_next_claim_cleans_the_read_up(
