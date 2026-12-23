@@ -7,6 +7,7 @@ went without saying gives nothing back. The host is a scripted stand-in and the 
 (`server_kit.BudgetService`), so no database is needed: a read that writes no block touches none.
 """
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import cast
 from uuid import uuid4
@@ -21,7 +22,7 @@ from fcon_server.data.reading import Read
 from fcon_server.data.versions import Dataset
 from fcon_server.engine.claims import ClaimedTask
 from fcon_server.engine.settings import default_settings
-from fcon_server.hosting.calls import Calls
+from fcon_server.hosting.calls import Calls, cursor_key
 from fcon_server.hosting.session import (
     DatasetChecks,
     DeliverEnding,
@@ -127,7 +128,9 @@ class TestABudgetedRead:
 
         ending = read(host, Calls(service))
 
-        assert (ending.outcome, ending.waited) == ("waiting", WAIT)
+        assert ending.waited is not None
+        assert (ending.outcome, replace(ending.waited, cursors=())) == ("waiting", WAIT)
+        assert ending.waited.cursors == (cursor_key(REQUEST.position),)  # where its claim started
         assert ending.reason == "waiting for budget shop-api until 2026-12-22 00:00:00 UTC"
         assert service.given_back == [(BLOCK, 8)]
         assert host.told()[-1].header == {"type": "calls", "wait": "shop-api", "until": "2026-12-22T00:00:00+00:00"}
