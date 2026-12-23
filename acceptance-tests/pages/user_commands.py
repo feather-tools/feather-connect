@@ -117,9 +117,15 @@ class UserCommands:
 
     def administrator(self, name=SAMPLE_ADMIN):
         """(name, password) of an administrator the scenario can sign in as:
-        added now, with the sample password, unless the scenario added them."""
+        added now, with the sample password, unless the scenario added them.
+        When other users were added first (a token's user, say), a new user's
+        given password works only once, so the administrator chooses the
+        sample password as their own first."""
         if name not in self.passwords:
-            self.add_administrator(name, SAMPLE_PASSWORD)
+            if run_database.user_count(self.world.product_database_url()) == 0:
+                self.add_administrator(name, SAMPLE_PASSWORD)
+            else:
+                self.add_with_own_password(name, "administrator", SAMPLE_PASSWORD)
         return name, self.passwords[name]
 
     def new_user(self):
