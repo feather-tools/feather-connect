@@ -2,10 +2,12 @@
 
 `switch` is the API's switch route's service: for an operator or above, it locks the version
 asked for and the package's state row (made at the package's first switch), runs the switch-on
-checks, naming every one that fails, and writes the row at the version it read: switching to the
+checks (`switch_readiness`), naming every one that fails, and writes the row at the version it read: switching to the
 version, from when it was asked, no start failed yet. A worker takes it live once it has started
 the version (`going_live`). A new switch replaces one in progress; a switch to the version on
-cancels one. `cancel_switch` ends a switch in progress or failed; `restart_switch` starts a failed
+cancels one; one to the version already on its way changes nothing. A page's form names the state
+row's version it read, and is refused once someone else moved it
+(packages-flows-workers-pages, design decision 2). `cancel_switch` ends a switch in progress or failed; `restart_switch` starts a failed
 one again, checking the version again. `list_packages` shows each package, for a viewer. Each is
 audited through the state row's writes (who, the package, from which version to which), with the
 caller's reason; a refusal too. One `fcon.registry` line each.
@@ -13,12 +15,12 @@ caller's reason; a refusal too. One `fcon.registry` line each.
 
 import logging
 from dataclasses import dataclass, replace
-from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
 from fcon_server.registry.install_refusals import Reason, VersionActionRefusedError
 from fcon_server.registry.switch_readiness import AskedVersion, Problem, problems_of
+from fcon_server.store.errors import ChangedBySomeoneElseError
 from fcon_server.store.tables import PACKAGE_STATE, PUBLISHED_VERSION
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Action, Caller, require
@@ -235,29 +237,47 @@ def _log(caller: Caller, what: str, shown: PackageShown) -> None:
     )
 
 
-def _switched(tx: Transaction, package: str, version: str) -> PackageShown:
+def _refuse_moved(state: _State, read_version: int | None) -> None:
+    """Refuses to act on a state row someone else wrote since it was read at `read_version`; None acts on what is there.
+
+    A package never switched is read at 0; `_locked_state` has just made its row, at 1.
+    """
+    if read_version is not None and state.row_version != max(read_version, 1):
+        raise ChangedBySomeoneElseError
+
+
+def _switched(tx: Transaction, package: str, version: str, read_version: int | None) -> PackageShown:
     """Switches the package to the version in `tx`; raises the refusal of every check it fails."""
     row = _locked_version(tx, package, version)
     state = _locked_state(tx, row.package_id)
-    if state.live_version_id == row.id:
-        if state.state != NONE:
-            _no_switch(tx, state)
+    is_on = state.live_version_id == row.id
+    is_on_its_way = state.state == SWITCHING and state.target_version_id == row.id
+    if is_on_its_way or (is_on and state.state == NONE):
+        return _shown(tx, package, already=is_on)
+    _refuse_moved(state, read_version)
+    if is_on:
+        _no_switch(tx, state)
         return _shown(tx, package, already=True)
     _refuse_unready(problems_of(tx, row, state.live))
     _switching_to(tx, state, row.id)
     return _shown(tx, package)
 
 
-def switch(store: Store, caller: Caller, package: str, version: str) -> PackageShown:
+def switch(
+    store: Store, caller: Caller, package: str, version: str, *, read_version: int | None = None
+) -> PackageShown:
     """Switches the package to the installed version, for an operator or above; a worker then takes it live.
 
-    Raises `NotAllowedError` (audited), and `VersionActionRefusedError` (audited) for a version
-    not published here or failing a switch-on check, naming every check it fails.
+    A switch to the version already on its way is left as it is, its failed starts still counted.
+    `read_version` is the package's state row's version as a page read it, 0 before its first
+    switch. Raises `NotAllowedError` (audited), `VersionActionRefusedError` (audited) for a version
+    not published here or failing a switch-on check, naming every check it fails, and
+    `ChangedBySomeoneElseError` for a package changed since it was read.
     """
     require(store, caller, Action.SWITCH_VERSIONS)
     try:
         with store.transaction(caller.context) as tx:
-            shown = _switched(tx, package, version)
+            shown = _switched(tx, package, version, read_version)
     except VersionActionRefusedError as refused:
         _audit_refusal(store, caller, f"{package}/{version}", refused)
         raise
@@ -265,11 +285,12 @@ def switch(store: Store, caller: Caller, package: str, version: str) -> PackageS
     return shown
 
 
-def cancel_switch(store: Store, caller: Caller, package: str) -> PackageShown:
+def cancel_switch(store: Store, caller: Caller, package: str, *, read_version: int | None = None) -> PackageShown:
     """Cancels the package's switch in progress or failed, for an operator or above; the version on stays on.
 
-    Raises `NotAllowedError` (audited), and `VersionActionRefusedError` (audited) for a package
-    with no switch in progress.
+    Raises `NotAllowedError` (audited), `VersionActionRefusedError` (audited) for a package with
+    no switch in progress, and `ChangedBySomeoneElseError` for one changed since it was read, at
+    `read_version`, as `switch` does.
     """
     require(store, caller, Action.SWITCH_VERSIONS)
     try:
@@ -277,6 +298,7 @@ def cancel_switch(store: Store, caller: Caller, package: str) -> PackageShown:
             state = _locked_state_of(tx, package)
             if state.state == NONE:
                 raise _refused("no-switch", f"{package} has no switch in progress", "fcon packages shows each package.")
+            _refuse_moved(state, read_version)
             _no_switch(tx, state)
             shown = _shown(tx, package)
     except VersionActionRefusedError as refused:

@@ -46,8 +46,8 @@ action would then never differ, and #114's menu needs the page's own action).
 
 ### 2. A form names the row version its page read, and the services check it
 
-`switch`, `cancel_switch` and `restart_switch` take the version of the package's state row that was
-read, 0 before its first switch; `set_setting` and `clear_setting` the version of the operator's
+`switch` and `cancel_switch` take the version of the package's state row that was read, 0 before its
+first switch (the page's Try again is a switch to the same version, which a failed switch takes); `set_setting` and `clear_setting` the version of the operator's
 value, 0 when there has never been one. Another version raises `ChangedBySomeoneElseError`, shown
 as "changed by someone else since it was read" (409). The commands pass none and act on what they
 find, as before. What was asked for already is no conflict and writes nothing: a switch to the
