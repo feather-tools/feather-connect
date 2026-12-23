@@ -12,11 +12,11 @@ and a `Delete()` for one piece while another is kept fails, since it is ambiguou
 arrives with the key's last stored content: `Skip` skips every stored piece, a change becomes
 one delete per stored piece, and a list fails, since a delete cannot be split. A route's table
 transforms run between the record transforms and the numbering, on the whole block's upserts
-(`block_pieces`, `core.table_transforms`); `shaped_block` gives a block of the pieces and logs a
-transform's error; `block_pieces` logs a block's count of pieces deleted by `Delete()`;
-`skipped_keys` names the source keys left with no piece, which a host answers beside the
-pieces' outcomes. The in-memory engine and the package host and `fcon data deliver` all call
-these (design decisions 1 to 3), so the two cannot drift. Never sends anything itself.
+(`block_pieces`, `core.table_transforms`); `block_pieces` also names the source keys left with no
+piece, which a host answers beside the pieces, and logs a block's count of pieces deleted by
+`Delete()`; `shaped` logs a transform's error too. The in-memory engine and the package host and
+`fcon data deliver` all call these (design decisions 1 to 3), so the two cannot drift. Never sends
+anything itself.
 """
 
 from collections.abc import Sequence
@@ -37,6 +37,17 @@ class RouteShaping:
     transforms: Sequence[Transform]
     table_transforms: Sequence[Transform]
     key_field: str
+
+
+@dataclass(frozen=True)
+class RoutePieces:
+    """What a route makes of a block's source changes: the pieces to send, and the source keys its transforms skipped.
+
+    A key is skipped when it is left with no piece.
+    """
+
+    sent: tuple[Change, ...]
+    skipped: tuple[str, ...] = ()
 
 
 def _pieces_of(result: object, change: Change) -> list[Change] | Delete:
@@ -113,8 +124,8 @@ def route_pieces(change: Change, transforms: Sequence[Transform], ctx: Context, 
     return numbered_pieces(*transformed(change, transforms, ctx), block)
 
 
-def block_pieces(changes: Sequence[Change], shaping: RouteShaping, ctx: Context, block: str) -> list[Change]:
-    """The pieces the route sends for a block's source changes, in their order, the block's idempotency key being `block`.
+def block_pieces(changes: Sequence[Change], shaping: RouteShaping, ctx: Context, block: str) -> RoutePieces:
+    """What the route makes of a block's source changes, in their order, the block's idempotency key being `block`.
 
     Each change goes through the record transforms, then the block's upserts through the table
     transforms at once, then each change's pieces are numbered, or its stored pieces deleted
@@ -133,28 +144,18 @@ def block_pieces(changes: Sequence[Change], shaping: RouteShaping, ctx: Context,
         sent += numbered
     if deleted_by_transform:
         ctx.log.info("block %s: %d pieces deleted by Delete()", block, deleted_by_transform)
-    return sent
+    answered = {key_of(piece.change_id) for piece in sent}
+    return RoutePieces(tuple(sent), tuple(change.key for change in changes if change.key not in answered))
 
 
-def shaped_block(block: ChangeBlock, shaping: RouteShaping, ctx: Context) -> ChangeBlock:
-    """`block` with the pieces the route sends (`block_pieces`) in place of its source changes.
+def shaped(block: ChangeBlock, shaping: RouteShaping, ctx: Context) -> RoutePieces:
+    """What the route makes of the block's source changes (`block_pieces`), for a sender of the server's.
 
     A transform's error is logged on `ctx.log`, whose name is the route's, by its kind only,
     never a record or a key (they can hold personal data), then raised.
     """
     try:
-        pieces = block_pieces(block.changes, shaping, ctx, block.block_key)
+        return block_pieces(block.changes, shaping, ctx, block.block_key)
     except Exception as err:
         ctx.log.warning("a route transform failed with %s", type(err).__name__)
         raise
-    return replace(block, changes=tuple(pieces))
-
-
-def skipped_keys(block: ChangeBlock, sent: ChangeBlock) -> list[str]:
-    """The source keys of `block` that `sent`, the pieces its transforms made, has no piece of: the keys they skipped.
-
-    A host lists them beside the pieces' outcomes, so the supervisor can tell a change skipped
-    from one a host left unanswered.
-    """
-    answered = {key_of(piece.change_id) for piece in sent.changes}
-    return [change.key for change in block.changes if change.key not in answered]

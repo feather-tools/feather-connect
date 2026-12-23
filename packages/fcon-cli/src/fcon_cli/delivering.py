@@ -26,7 +26,7 @@ import logging
 import os
 import time
 from collections.abc import Mapping, MutableMapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Self, TextIO
@@ -50,7 +50,7 @@ from fcon_sdk.boundary.secrets import Redactor
 from fcon_sdk.boundary.web import SignIn, WebClient
 from fcon_sdk.changes import Change, Fail, Outcomes, Retry
 from fcon_sdk.connectors import Lookup
-from fcon_sdk.core.route_pieces import RouteShaping, shaped_block
+from fcon_sdk.core.route_pieces import RouteShaping, shaped
 from fcon_sdk.core.sending import outcomes_of
 from fcon_sdk.engine.context import settings_for
 from fcon_sdk.settings import Settings
@@ -319,7 +319,8 @@ def send_block(session: Session, attempt: Started, block: sending.BlockToSend, p
     if to_send.changes:
         with sending.KeptAlive(store, context, attempt, every=LEASE / 3):
             if not reversing:  # a reverse sends the pieces the ledger recorded, never transformed again
-                to_send = shaped_block(to_send, sender.shaping, sender.ctx.looking_up(pinned))
+                made = shaped(to_send, sender.shaping, sender.ctx.looking_up(pinned))
+                to_send = replace(to_send, changes=made.sent)
             outcomes = outcomes_of(sender.destination, sender.ctx, to_send, reversing=reversing)
     if reversing:  # a reverse records no block: it is sent whole again when cut short
         return

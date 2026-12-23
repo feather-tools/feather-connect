@@ -130,7 +130,7 @@ def test_deleting_one_piece_while_keeping_another_is_refused(ctx: fc.Context):
 
 def test_a_deleted_record_never_reaches_the_table_transforms(ctx: fc.Context):
     shaping = RouteShaping([delete_it], [oops], "order_id")  # oops would fail if it ran
-    assert len(block_pieces([order(stored=STORED)], shaping, ctx, BLOCK)) == len(STORED)
+    assert len(block_pieces([order(stored=STORED)], shaping, ctx, BLOCK).sent) == len(STORED)
 
 
 def test_a_delete_reaches_the_transform_with_the_keys_last_content(ctx: fc.Context):

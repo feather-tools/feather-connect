@@ -57,7 +57,7 @@ from fcon_sdk.connectors import Destination, Source, implements
 from fcon_sdk.contract import check_contract
 from fcon_sdk.core.keys import record_key
 from fcon_sdk.core.partitions import slice_values, values_key
-from fcon_sdk.core.route_pieces import RouteShaping, shaped_block, skipped_keys
+from fcon_sdk.core.route_pieces import RoutePieces, RouteShaping, shaped
 from fcon_sdk.core.sending import outcomes_of
 from fcon_sdk.declarations import Dataset, Route
 from fcon_sdk.errors import FlowCodeError
@@ -437,10 +437,10 @@ def _masked_pieces(redactor: Redactor, pieces: Sequence[Change]) -> list[Change]
 def _run_deliver(task: DeliverTask, body: bytes, wire: Wire) -> tuple[str, bytes, dict[str, object]]:
     """Sends the block to the route's destination and gives the frame that answers: `outcomes`, or `end`.
 
-    The block's source changes go through the route's transforms first (`shaped_block`); a
+    The block's source changes go through the route's transforms first (`shaped`); a
     reverse sends the pieces the ledger recorded as they come, never transformed again. The
     outcomes answer each piece sent, beside the piece itself, then name the source keys the
-    transforms skipped (`skipped_keys`). Raises `ProtocolError` for a body
+    transforms skipped. Raises `ProtocolError` for a body
     the hub never sends, and `MemoryError`.
     """
     changes = tuple(decode_changes(body))
@@ -449,15 +449,15 @@ def _run_deliver(task: DeliverTask, body: bytes, wire: Wire) -> tuple[str, bytes
         route, shaping = _route(task)
         sign_in = SignIn.of_task(task.sign_in, task.secrets)
         with HostContext(_settings(task, route.connector), route.local_name, wire, sign_in) as ctx:
-            sent = block if task.reverse else shaped_block(block, shaping, ctx)
-            outcomes = outcomes_of(route.connector, ctx, sent, reversing=task.reverse)
+            made = RoutePieces(block.changes) if task.reverse else shaped(block, shaping, ctx)
+            outcomes = outcomes_of(route.connector, ctx, replace(block, changes=made.sent), reversing=task.reverse)
     except ProtocolError, MemoryError:  # a broken wire, or no memory left, ends the host (never an `end` frame)
         raise
     except Exception as err:  # noqa: BLE001  # every error of the package's classed, as `ended` says
         return "end", b"", ended(err, "the destination asked to try again")
-    pieces = _masked_pieces(wire.redactor, sent.changes)
-    skipped = skipped_keys(block, sent)  # keys the supervisor sent: echoed as they came, to be matched
-    return "outcomes", encode_outcomes(pieces, _masked_outcomes(wire.redactor, outcomes), skipped), {}
+    pieces = _masked_pieces(wire.redactor, made.sent)
+    # The skipped keys are the supervisor's own: echoed as they came, to be matched.
+    return "outcomes", encode_outcomes(pieces, _masked_outcomes(wire.redactor, outcomes), made.skipped), {}
 
 
 def _run(frame: Frame, wire: Wire) -> tuple[str, bytes, dict[str, object]] | None:

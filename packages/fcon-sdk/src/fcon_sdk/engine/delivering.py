@@ -121,7 +121,7 @@ def _changes(
         pieces = dict(sending.store.pieces(sending.route_id, entry.key))
         piece = change_id(entry.key)
         sources.append(Change(piece, entry.op, entry.key, entry.record, idem_key(key, piece), pieces, maybe_sent))
-    pieces = block_pieces(sources, sending.shaping, sending.ctx, key)
+    pieces = list(block_pieces(sources, sending.shaping, sending.ctx, key).sent)
     if sending.destination.deletes == "skip":
         pieces = [piece for piece in pieces if piece.op != "delete"]
     return pieces, skipped
