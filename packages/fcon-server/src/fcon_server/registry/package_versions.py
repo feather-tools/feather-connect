@@ -11,7 +11,7 @@ from datetime import datetime
 from uuid import UUID
 
 from fcon_server.dashboard.paging import Key
-from fcon_server.registry.switching import PackageShown, is_without_worker, read_package
+from fcon_server.registry.switching import PackageShown, is_without_worker, read_package, read_version_of
 from fcon_server.store.errors import NotFoundError
 from fcon_server.store.transaction import Store
 from fcon_server.users.names import names_of
@@ -44,7 +44,7 @@ class VersionRow:
 class PackagePage:
     """A package, a page of its versions, and the key of the next, older page; None when there is none.
 
-    `read_version` is its state row's version, 0 before its first switch; `installing` the
+    `read_version` is what its forms send back (`switching.read_version_of`); `installing` the
     versions being installed, on this page or not, waiting for a worker while `is_without_worker`.
     """
 
@@ -54,13 +54,6 @@ class PackagePage:
     older: Key | None
     installing: tuple[str, ...]
     is_without_worker: bool
-
-
-@dataclass(frozen=True)
-class _StateVersion:
-    """A state row's version."""
-
-    row_version: int
 
 
 @dataclass(frozen=True)
@@ -97,11 +90,6 @@ _INSTALLING = """
         AND version.state = 'installing'
     ORDER BY version.published_at DESC, version.id DESC
 """
-_STATE_VERSION = """
-    SELECT state.row_version FROM fcon.package_state AS state
-    JOIN fcon.package AS package ON package.tenant_id = state.tenant_id AND package.id = state.package_id
-    WHERE state.tenant_id = %(tenant_id)s AND package.tenant_id = %(tenant_id)s AND package.name = %(package)s
-"""
 
 
 def package_page(store: Store, caller: Caller, package: str, before: Key | None = None) -> PackagePage:
@@ -117,8 +105,7 @@ def package_page(store: Store, caller: Caller, package: str, before: Key | None 
         "limit": PAGE + 1,
     }
     with store.transaction(caller.context) as tx:
-        # Read first: a switch moved in between is then refused at this version, never overwritten unseen.
-        state = tx.fetch_one(_StateVersion, _STATE_VERSION, {"package": package})
+        read_version = read_version_of(tx, package)
         shown = read_package(tx, package)
         if shown is None:
             raise NotFoundError
@@ -130,7 +117,7 @@ def package_page(store: Store, caller: Caller, package: str, before: Key | None 
     older = Key(versions[-1].published_at, versions[-1].id) if len(rows) > PAGE else None
     return PackagePage(
         shown,
-        0 if state is None else state.row_version,
+        read_version,
         versions,
         older,
         tuple(each.version for each in installing),

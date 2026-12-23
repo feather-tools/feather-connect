@@ -11,7 +11,7 @@
 {% for line in view.lines %}
 <tr>
 <th scope="row"><a href="{{ line.href }}">{{ line.name }}</a></th>
-<td><a href="{{ line.package.href }}">{{ line.package.text }}</a> {{ line.version }}</td>
+<td>{% if line.package.href %}<a href="{{ line.package.href }}">{{ line.package.text }}</a>{% else %}{{ line.package.text }}{% endif %} {{ line.version }}</td>
 <td><span class="badge{% if line.is_on %} state-succeeded{% endif %}">{{ "on" if line.is_on else "off" }}</span></td>
 <td>{{ line.schedule }}{% if line.time_zone %} <span class="detail">{{ line.time_zone }}</span>{% endif %}</td>
 <td>{{ line.source }}</td>

@@ -8,6 +8,6 @@
 {% for name, value in form.fields %}<input type="hidden" name="{{ name }}" value="{{ value }}">
 {% endfor %}
 {% if form.asks_reason %}<label for="{{ form.reason_id }}">Reason</label>
-<input id="{{ form.reason_id }}" name="reason" type="text">{% endif %}
+<input id="{{ form.reason_id }}" name="reason" type="text" maxlength="500">{% endif %}
 <button type="submit"{% if form.is_quiet %} class="outline"{% endif %}>{{ form.button }}{% if form.about %}<span class="visually-hidden"> {{ form.about }}</span>{% endif %}</button>
 </form>

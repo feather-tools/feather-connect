@@ -12,7 +12,7 @@ from typing import Literal
 from uuid import UUID
 
 from fcon_server.registry.switch_readiness import ASKED_VERSION, AskedVersion, Problem, problems_of
-from fcon_server.registry.switching import SWITCHING, read_package
+from fcon_server.registry.switching import SWITCHING, read_package, read_version_of
 from fcon_server.store.errors import NotFoundError
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Action, Caller, require
@@ -39,7 +39,7 @@ class SwitchPreview:
     """A switch asked for: what serves now, what each flow becomes, and what stops it.
 
     `already`: the version is on, or on its way, and nothing is left to confirm. `read_version`
-    is the package's state row's version, 0 before its first switch. `replaces` is the version of
+    is what the confirmation sends back (`switching.read_version_of`). `replaces` is the version of
     a switch in progress or failed that this one would take the place of.
     """
 
@@ -54,13 +54,6 @@ class SwitchPreview:
 
 
 @dataclass(frozen=True)
-class _StateVersion:
-    """A state row's version."""
-
-    row_version: int
-
-
-@dataclass(frozen=True)
 class _Flow:
     """A flow of the code now, of the version asked for, or of both: its names there, and whether it is on after the switch."""
 
@@ -70,9 +63,6 @@ class _Flow:
     is_on: bool
 
 
-_STATE_VERSION = (
-    "SELECT row_version FROM fcon.package_state WHERE tenant_id = %(tenant_id)s AND package_id = %(package_id)s"
-)
 # A flow's `on` after the switch: the operator's, else the version's code's, else off (`known_settings`).
 _FLOWS = """
     SELECT entry.id AS entry_id, CASE WHEN entry.is_in_code THEN entry.name END AS name_now,
@@ -120,8 +110,7 @@ def preview_switch(store: Store, caller: Caller, package: str, version: str) -> 
         row = tx.fetch_one(AskedVersion, ASKED_VERSION, {"package": package, "version": version})
         if row is None or row.state == "incomplete":
             raise NotFoundError
-        # Read first: a switch moved in between is then refused at this version, never overwritten unseen.
-        state = tx.fetch_one(_StateVersion, _STATE_VERSION, {"package_id": row.package_id})
+        read_version = read_version_of(tx, package)
         now = read_package(tx, package)
         assert now is not None  # noqa: S101 - its version was just read, and no package is ever removed
         on_its_way = now.state == SWITCHING and now.target == version
@@ -131,7 +120,7 @@ def preview_switch(store: Store, caller: Caller, package: str, version: str) -> 
             version,
             now.live,
             already,
-            0 if state is None else state.row_version,
+            read_version,
             () if already else _flows(tx, row),
             () if already else tuple(problems_of(tx, row, now.live)),
             None if already or now.target == version else now.target,

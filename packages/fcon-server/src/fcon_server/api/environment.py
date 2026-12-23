@@ -5,6 +5,7 @@ non-blank `reason` of at most `LONGEST_REASON` characters, which goes on the cha
 A change without one is refused, and the refusal is audited, as for operator settings.
 """
 
+import re
 from dataclasses import dataclass
 
 from fcon_server.store.tables import Table
@@ -12,6 +13,12 @@ from fcon_server.store.transaction import Store
 from fcon_server.users.rights import Caller
 
 LONGEST_REASON = 500  # characters (design decision 5)
+CONTROL = re.compile("[\x00-\x1f]")  # C0 controls: Postgres refuses NUL in a text, and none belongs in a name or reason
+
+
+def is_plain_text(value: object, longest: int) -> bool:
+    """Whether `value` is a text of at most `longest` characters, with no control character in it."""
+    return isinstance(value, str) and len(value) <= longest and not CONTROL.search(value)
 
 
 @dataclass(frozen=True)

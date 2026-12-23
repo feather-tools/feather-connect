@@ -8,11 +8,13 @@ since it was read (409), the confirmation with what stops the switch (409) or th
 needed (400), 403 for a role that may not, 404 for a package or version not published here.
 
 An install is answered at once: after the answer is sent, the request waits for the worker and
-finishes the install, as the API's route does before its answer (design decision 4); the
-sweeper finishes one this leaves.
+finishes the install, as the API's route does before its answer (design decision 4), a few at a
+time; the sweeper finishes one this leaves.
 """
 
+import logging
 from collections.abc import Callable
+from threading import BoundedSemaphore
 from typing import Annotated
 
 from fastapi import APIRouter, Form, Request
@@ -22,13 +24,13 @@ from starlette.exceptions import HTTPException
 
 from fcon_server import package_views as views
 from fcon_server.api.environment import NeedsAReasonError, require_a_reason
-from fcon_server.dashboard.paging import parse_key
+from fcon_server.dashboard.paging import Key, parse_key
 from fcon_server.pages import not_allowed_page, render
 from fcon_server.registry.install_refusals import VersionActionRefusedError
-from fcon_server.registry.installing import InstallAsked, install, wait_for_install
+from fcon_server.registry.installing import InstallAsked, InstallShown, install, wait_for_install
 from fcon_server.registry.package_versions import package_page
 from fcon_server.registry.switch_preview import preview_switch
-from fcon_server.registry.switching import cancel_switch, list_packages, switch
+from fcon_server.registry.switching import SwitchRead, cancel_switch, list_packages, switch
 from fcon_server.run_pages import (
     CHANGED_SINCE_READ,
     as_sentence,
@@ -39,14 +41,40 @@ from fcon_server.run_pages import (
     with_reason,
 )
 from fcon_server.run_views import BEFORE_FIELD, PACKAGES_PATH
-from fcon_server.store.errors import ChangedBySomeoneElseError, NotFoundError
+from fcon_server.store.errors import ChangedBySomeoneElseError, NotFoundError, StoreError
 from fcon_server.store.tables import PACKAGE_STATE
+from fcon_server.store.transaction import Store
 from fcon_server.users.rights import Action, Caller, NotAllowedError, require
 
 PACKAGE_PATH = PACKAGES_PATH + "/{package}"
 VERSION_PATH = PACKAGE_PATH + "/versions/{version}"
 
 type _Refused = Callable[[str, int], Response]
+
+logger = logging.getLogger("fcon.registry")
+
+# How many installs asked for here are waited for at once, each on a thread of the server's: more
+# are left to the sweeper, so that no number of presses takes the threads the pages are served on.
+MOST_WAITED_FOR = 4
+_waiting = BoundedSemaphore(MOST_WAITED_FOR)
+
+
+def _finish_install(store: Store, caller: Caller, shown: InstallShown) -> None:
+    """Waits for the worker and finishes the install, once its answer is sent; the sweeper finishes one this leaves."""
+    if not _waiting.acquire(blocking=False):
+        return
+    try:
+        wait_for_install(store, caller, shown)
+    except StoreError:
+        logger.warning(
+            "tenant %s: the install of %s %s was not waited for: the database could not be read",
+            caller.context.tenant_id,
+            shown.package,
+            shown.version,
+            exc_info=True,
+        )
+    finally:
+        _waiting.release()
 
 
 def _packages_page(request: Request) -> Response:
@@ -84,8 +112,10 @@ def _shown(work: Callable[[], Response]) -> Response:
         raise HTTPException(404) from None
 
 
-def _act(request: Request, package: str, work: Callable[[], object], refused: _Refused) -> Response:
-    """Runs one action on the package; answers a redirect to its page, or `refused(text, status)`."""
+def _act(
+    request: Request, package: str, work: Callable[[], object], refused: _Refused, before: Key | None = None
+) -> Response:
+    """Runs one action on the package; answers a redirect to its page, at the versions older than `before`, or `refused(text, status)`."""
 
     def acted() -> Response:
         """The answer to the action, whatever came of it."""
@@ -99,7 +129,7 @@ def _act(request: Request, package: str, work: Callable[[], object], refused: _R
             if refusal.reason == "not-found":
                 raise NotFoundError from None
             return refused(as_sentence(refusal), 409)
-        return RedirectResponse(views.package_path(package), status_code=303)
+        return RedirectResponse(views.package_path(package, "" if before is None else before.text()), status_code=303)
 
     return _shown(acted)
 
@@ -132,17 +162,23 @@ def router() -> APIRouter:
         return _shown(lambda: _switch_page(request, package, version))
 
     @routes.post(VERSION_PATH + "/install")
-    def install_form(request: Request, package: str, version: str) -> Response:
+    def install_form(request: Request, package: str, version: str, before: Annotated[str, Form()] = "") -> Response:
         """Asks a worker to install the version; a second press while it is being installed asks nothing more."""
         store, caller = store_of(request), caller_of(request)
 
         def work() -> None:
             """Asks for the install, and leaves its finish to run once the answer is sent."""
             shown = install(store, caller, InstallAsked(package, version))
-            finish.append(BackgroundTask(wait_for_install, store, caller, shown))
+            finish.append(BackgroundTask(_finish_install, store, caller, shown))
 
         finish: list[BackgroundTask] = []
-        answer = _act(request, package, work, lambda text, status: _package_page(request, package, text, status))
+        answer = _act(
+            request,
+            package,
+            work,
+            lambda text, status: _package_page(request, package, text, status),
+            parse_key(before),
+        )
         answer.background = finish[0] if finish else None
         return answer
 
@@ -166,14 +202,18 @@ def router() -> APIRouter:
 
     @routes.post(PACKAGE_PATH + "/cancel-switch")
     def cancel_form(
-        request: Request, package: str, version: Annotated[int, Form()], reason: Annotated[str, Form()] = ""
+        request: Request,
+        package: str,
+        version: Annotated[int, Form()],
+        target: Annotated[str, Form()],
+        reason: Annotated[str, Form()] = "",
     ) -> Response:
         """Cancels the package's switch in progress or failed, at the state its page read."""
         return _act(
             request,
             package,
             lambda: cancel_switch(
-                store_of(request), _switching(request, package, reason), package, read_version=version
+                store_of(request), _switching(request, package, reason), package, read=SwitchRead(version, target)
             ),
             lambda text, status: _package_page(request, package, text, status),
         )

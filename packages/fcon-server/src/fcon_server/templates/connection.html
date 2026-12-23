@@ -42,7 +42,7 @@
 <label for="edit-value">Value</label>
 <input id="edit-value" name="value" type="text" value="{{ line.editing.value }}">
 <label for="edit-reason">Reason</label>
-<input id="edit-reason" name="reason" type="text">
+<input id="edit-reason" name="reason" type="text" maxlength="500">
 <p class="form-actions"><button type="submit">Save</button> <a href="{{ line.editing.cancel_href }}">Cancel</a></p>
 </form>
 {% else %}
@@ -54,7 +54,7 @@
 <input type="hidden" name="change" value="clear">
 <input type="hidden" name="version" value="{{ line.clear.version }}">
 <label for="{{ line.clear.reason_id }}">Reason</label>
-<input id="{{ line.clear.reason_id }}" name="reason" type="text">
+<input id="{{ line.clear.reason_id }}" name="reason" type="text" maxlength="500">
 <p class="form-actions"><button type="submit" class="quiet">Clear</button></p>
 </form>
 {% endif %}
@@ -80,7 +80,7 @@
 <label for="secret-value">New value</label>
 <input id="secret-value" name="value" type="password" autocomplete="new-password">
 <label for="secret-reason">Reason</label>
-<input id="secret-reason" name="reason" type="text">
+<input id="secret-reason" name="reason" type="text" maxlength="500">
 <p class="form-actions"><button type="submit">Save</button> <a href="{{ line.editing.cancel_href }}">Cancel</a></p>
 </form>
 {% else %}

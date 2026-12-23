@@ -20,7 +20,7 @@ from starlette.exceptions import HTTPException
 
 from fcon_server import flow_views as views
 from fcon_server.catalog.flows import list_flows, show_flow
-from fcon_server.catalog.known_settings import BadValueError
+from fcon_server.catalog.known_settings import BadValueError, Kind
 from fcon_server.catalog.operator_settings import (
     NeedsAReasonError,
     NoSuchEntryError,
@@ -112,9 +112,18 @@ def _written(request: Request, name: str, setting: str, pressed: _Pressed) -> No
     store, caller = store_of(request), with_reason(caller_of(request), pressed.reason)
     protected = environment_of(request).protected
     if pressed.value is None:
-        clear_setting(store, caller, name, setting, protected=protected, read_version=pressed.version)
+        clear_setting(store, caller, name, setting, protected=protected, read_version=pressed.version, kind=Kind.FLOW)
     else:
-        set_setting(store, caller, name, setting, pressed.value, protected=protected, read_version=pressed.version)
+        set_setting(
+            store,
+            caller,
+            name,
+            setting,
+            pressed.value,
+            protected=protected,
+            read_version=pressed.version,
+            kind=Kind.FLOW,
+        )
 
 
 def _switched(request: Request, name: str, pressed: _Pressed, *, in_list: bool) -> Response:

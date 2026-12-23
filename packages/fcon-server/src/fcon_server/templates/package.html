@@ -13,7 +13,7 @@
 </dl>
 {% if view.panel %}
 <section class="switching" aria-label="Switch">
-<p class="{{ 'alert' if view.panel.has_failed else 'notice' }}" role="status">{{ view.panel.text }}</p>
+<p class="{{ 'alert' if view.panel.has_failed else 'notice' }}" role="status">{{ view.panel.text }}{% if view.panel.then %} <span class="detail">{{ view.panel.then }}</span>{% endif %}</p>
 <div class="actions">
 {% for form in view.panel.actions %}{% include "_action_form.html" %}
 {% endfor %}

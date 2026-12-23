@@ -159,6 +159,13 @@ class _Entry:
 
 
 @dataclass(frozen=True)
+class _Held:
+    """A row held: its id."""
+
+    id: UUID
+
+
+@dataclass(frozen=True)
 class _Value:
     """An operator's value of one setting of an entry, null once cleared, with who changed it last and when."""
 
@@ -191,17 +198,19 @@ _ENTRIES: LiteralString = """
     WHERE e.tenant_id = %(tenant_id)s AND v.tenant_id = %(tenant_id)s AND d.tenant_id = %(tenant_id)s
 """
 _ENTRY = _ENTRIES + " AND e.name = %(name)s"
+# Every flow in the code, or the one named.
 _FLOWS_IN_CODE = (
     _ENTRIES
     + """
-        AND e.kind = 'flow' AND e.is_in_code
+        AND e.kind = 'flow' AND e.is_in_code AND (%(name)s::text IS NULL OR e.name = %(name)s)
     ORDER BY e.name COLLATE "und-x-icu"
 """
 )
 
 # A change holds the entry, so a recording cannot take it out of the code meanwhile, and two first
-# values of a setting asked for at once are written one after the other.
-_ENTRY_HELD = _ENTRY + " FOR NO KEY UPDATE OF e"
+# values of a setting asked for at once are written one after the other. Held first, and read after:
+# read as it is held, it would be missed when a switch taking effect meanwhile moved its version.
+_ENTRY_HELD = "SELECT id FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND name = %(name)s FOR NO KEY UPDATE"
 
 _VALUES = """
     SELECT id, entry_id, setting, value, updated_by, updated_at, row_version FROM fcon.operator_setting
@@ -212,6 +221,7 @@ _FLOWS_VALUES = """
     FROM fcon.operator_setting s
     JOIN fcon.catalog_entry e ON e.tenant_id = s.tenant_id AND e.id = s.entry_id
     WHERE s.tenant_id = %(tenant_id)s AND e.tenant_id = %(tenant_id)s AND e.kind = 'flow' AND e.is_in_code
+        AND (%(name)s::text IS NULL OR e.name = %(name)s)
 """
 
 # The row to change, locked (convention 13).
@@ -230,9 +240,9 @@ _LIST = """
 """
 
 
-def _entry(tx: Transaction, name: str, query: LiteralString = _ENTRY) -> _Entry:
+def _entry(tx: Transaction, name: str) -> _Entry:
     """The entry named `name`; raises `NoSuchEntryError` when there is none."""
-    found = tx.fetch_one(_Entry, query, {"name": name})
+    found = tx.fetch_one(_Entry, _ENTRY, {"name": name})
     if found is None:
         raise NoSuchEntryError(name)
     return found
@@ -268,13 +278,16 @@ def effective_settings(store: Store, caller: Caller, name: str) -> EntrySettings
         return _settings_in_force(entry, tx.fetch_all(_Value, _VALUES, {"entry_id": entry.id}))
 
 
-def flows_in_force(tx: Transaction) -> list[EntrySettings]:
-    """Every flow the code declares now, sorted by name, with its settings in force, as `effective_settings` gives one's."""
-    values = tx.fetch_all(_Value, _FLOWS_VALUES)
-    return [
-        _settings_in_force(entry, [value for value in values if value.entry_id == entry.id])
-        for entry in tx.fetch_all(_Entry, _FLOWS_IN_CODE)
-    ]
+def flows_in_force(tx: Transaction, name: str | None = None) -> list[EntrySettings]:
+    """Every flow the code declares now, or the one named `name`, sorted by name, with its settings in force.
+
+    As `effective_settings` gives one entry's.
+    """
+    values: dict[UUID, list[_Value]] = {}
+    for value in tx.fetch_all(_Value, _FLOWS_VALUES, {"name": name}):
+        values.setdefault(value.entry_id, []).append(value)
+    flows = tx.fetch_all(_Entry, _FLOWS_IN_CODE, {"name": name})
+    return [_settings_in_force(entry, values.get(entry.id, [])) for entry in flows]
 
 
 def _settings_in_force(entry: _Entry, found: Sequence[_Value]) -> EntrySettings:
@@ -290,16 +303,18 @@ def _settings_in_force(entry: _Entry, found: Sequence[_Value]) -> EntrySettings:
 def _rows_in_force(entry: _Entry, flows: InForce) -> tuple[InForce, ...]:
     """Each row's schedule in force, for a flow over a table: an operator's flow value, else the row's own, else the flow's.
 
-    The owner, 13-Dec-2026: the table gives each store's default; an operator's schedule overrides it.
+    The owner, 13-Dec-2026: the table gives each store's default; an operator's schedule overrides
+    it, and `below` is then the row's own.
     """
     rows: list[InForce] = []
     for row in entry.slices or []:
         name = f"schedule ({next(iter(row['values'].values()))})"
         own = row.get("schedule")
-        if flows.layer is not Layer.OPERATOR and isinstance(own, str):
-            rows.append(InForce(name, own, Layer.CODE))
+        its_own = InForce(name, own, Layer.CODE) if isinstance(own, str) else None
+        if its_own is not None and flows.layer is not Layer.OPERATOR:
+            rows.append(its_own)
         else:
-            rows.append(replace(flows, setting=name, below=None, read_version=0))
+            rows.append(replace(flows, setting=name, below=its_own, read_version=0))
     return tuple(rows)
 
 
@@ -313,7 +328,7 @@ class _Change:
     """One change asked for: by whom, of which setting of which entry, whether the environment is protected.
 
     `read_version` is the operator's row's version as a page read it (`InForce.read_version`);
-    None changes what is there.
+    None changes what is there. `kind`, when given, is the only kind of entry it may be of.
     """
 
     caller: Caller
@@ -321,6 +336,16 @@ class _Change:
     setting: str
     protected: bool
     read_version: int | None
+    kind: Kind | None
+
+
+def _held_entry(tx: Transaction, change: _Change) -> _Entry:
+    """The change's entry, locked; raises `NoSuchEntryError` when there is none of the name and kind."""
+    tx.fetch_one(_Held, _ENTRY_HELD, {"name": change.name})
+    entry = _entry(tx, change.name)
+    if change.kind is not None and entry.kind != change.kind:
+        raise NoSuchEntryError(change.name)
+    return entry
 
 
 def _refuse_moved(change: _Change, row: _Value | None) -> None:
@@ -378,7 +403,7 @@ def _refuse_waiting_for_off_flows(tx: Transaction, name: str) -> None:
 def _set(tx: Transaction, change: _Change, typed: str) -> Changed:
     """Sets the value in `tx`; raises one of the refusals when it cannot be taken."""
     name, setting = change.name, change.setting
-    entry = _entry(tx, name, _ENTRY_HELD)
+    entry = _held_entry(tx, change)
     value = check(Kind(entry.kind), setting, typed)
     if not entry.is_in_code:
         raise NotInCodeError(name)
@@ -418,6 +443,7 @@ def set_setting(  # noqa: PLR0913  # who, which entry, which setting, the value,
     *,
     protected: bool,
     read_version: int | None = None,
+    kind: Kind | None = None,
 ) -> Changed:
     """Sets the operator's value of `setting` of the entry `name`, for a caller who may change settings.
 
@@ -427,17 +453,18 @@ def set_setting(  # noqa: PLR0913  # who, which entry, which setting, the value,
     context gives no reason, `NeedsAReasonError`, and `WaitsForAnOffFlowError` for a flow switched
     on while another package's flow producing data it waits for is off (R2.20); each once the
     refusal is audited. Raises `ChangedBySomeoneElseError` when the operator's value is no longer
-    at `read_version`, the version a page read (`InForce.read_version`).
+    at `read_version`, the version a page read (`InForce.read_version`). With `kind`, an entry of
+    another kind is no such entry.
     """
     require(store, caller, Action.CHANGE_SETTINGS)
-    change = _Change(caller, name, setting, protected, read_version)
+    change = _Change(caller, name, setting, protected, read_version, kind)
     return _audit_refusals(store, change, lambda tx: _set(tx, change, value))
 
 
 def _clear(tx: Transaction, change: _Change) -> Cleared:
     """Clears the value in `tx`; raises one of the refusals when it cannot be done."""
     name, setting = change.name, change.setting
-    entry = _entry(tx, name, _ENTRY_HELD)
+    entry = _held_entry(tx, change)
     known = setting_named(Kind(entry.kind), setting)
     below = _below_the_operator(entry, known)
     row = _held_value(tx, entry, setting)
@@ -450,8 +477,15 @@ def _clear(tx: Transaction, change: _Change) -> Cleared:
     return Cleared(name, setting, had_value=True, in_force=below)
 
 
-def clear_setting(  # noqa: PLR0913  # who, which entry, which setting, the environment, and the version read
-    store: Store, caller: Caller, name: str, setting: str, *, protected: bool, read_version: int | None = None
+def clear_setting(  # noqa: PLR0913  # who, which entry, which setting, the environment, and what the page read
+    store: Store,
+    caller: Caller,
+    name: str,
+    setting: str,
+    *,
+    protected: bool,
+    read_version: int | None = None,
+    kind: Kind | None = None,
 ) -> Cleared:
     """Clears the operator's value of `setting` of the entry `name` (to null, design decision 6).
 
@@ -461,7 +495,7 @@ def clear_setting(  # noqa: PLR0913  # who, which entry, which setting, the envi
     refusal is audited; and `ChangedBySomeoneElseError`, as `set_setting` does.
     """
     require(store, caller, Action.CHANGE_SETTINGS)
-    change = _Change(caller, name, setting, protected, read_version)
+    change = _Change(caller, name, setting, protected, read_version, kind)
     return _audit_refusals(store, change, lambda tx: _clear(tx, change))
 
 

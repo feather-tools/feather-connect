@@ -7,7 +7,7 @@
 <dl class="facts">
 <div><dt>Switch</dt><dd><span class="badge{% if view.is_on %} state-succeeded{% endif %}">{{ "on" if view.is_on else "off" }}</span></dd></div>
 <div><dt>Set by</dt><dd>{{ view.set_by }}</dd></div>
-<div><dt>Package</dt><dd><a href="{{ view.package.href }}">{{ view.package.text }}</a> {{ view.version }}</dd></div>
+<div><dt>Package</dt><dd>{% if view.package.href %}<a href="{{ view.package.href }}">{{ view.package.text }}</a>{% else %}{{ view.package.text }}{% endif %} {{ view.version }}</dd></div>
 <div><dt>Last run</dt><dd>{% if view.last_run %}<a href="{{ view.last_run.href }}">{{ view.last_run.started_at }}</a> <span class="badge state-{{ view.last_run.state }}">{{ view.last_run.state }}</span>{% else %}{{ view.never_run }}{% endif %}</dd></div>
 <div><dt>History</dt><dd><a href="{{ view.runs.href }}">{{ view.runs.text }}</a></dd></div>
 </dl>
@@ -31,7 +31,7 @@
 <input id="edit-value" name="value" type="text" value="{{ line.editing.value }}" aria-describedby="edit-hint">
 <p id="edit-hint" class="detail">{{ line.editing.hint }}</p>
 {% if view.asks_reason %}<label for="edit-reason">Reason</label>
-<input id="edit-reason" name="reason" type="text">{% endif %}
+<input id="edit-reason" name="reason" type="text" maxlength="500">{% endif %}
 <p class="form-actions"><button type="submit">Save</button> <a href="{{ line.editing.cancel_href }}">Cancel</a></p>
 </form>
 {% elif line.edit_href %}

@@ -16,6 +16,7 @@ from urllib.parse import quote
 
 from fcon_server.connection_views import connection_path
 from fcon_server.flow_views import flow_path
+from fcon_server.registry.going_live import MOST_FAILED_STARTS
 from fcon_server.registry.package_versions import PackagePage, VersionRow
 from fcon_server.registry.state_words import StateWords, state_words
 from fcon_server.registry.switch_preview import FlowChange, SwitchPreview
@@ -35,6 +36,7 @@ from fcon_server.run_views import (
 )
 from fcon_server.users.rights import Action
 
+TARGET_FIELD = "target"  # what Cancel the switch posts beside the version read: the switch's version
 REFRESH_S = 5  # how often a page with something in progress refreshes itself
 LONGEST_ERROR = 120  # characters of a failed switch's error in the list
 CHECKSUM_SHOWN = 12  # characters of a checksum in sight; the whole is its title
@@ -47,9 +49,9 @@ _VERSION_BADGES = {
 }
 
 
-def package_path(package: str) -> str:
-    """A package's page."""
-    return f"{PACKAGES_PATH}/{quote(package, safe='')}"
+def package_path(package: str, before: str = "") -> str:
+    """A package's page, at the versions older than `before` when given."""
+    return address(f"{PACKAGES_PATH}/{quote(package, safe='')}", ((BEFORE_FIELD, before),))
 
 
 def version_path(package: str, version: str, action: str) -> str:
@@ -104,8 +106,9 @@ def _words(package: PackageShown) -> tuple[StateWords, ...]:
 
 
 def one_line(error: str) -> str:
-    """An error's first line, cut to `LONGEST_ERROR` characters."""
-    first = (error.strip().splitlines() or [""])[0]
+    """An error's first line, or the last of a traceback, which says what went wrong; cut to `LONGEST_ERROR` characters."""
+    lines = error.strip().splitlines() or [""]
+    first = lines[-1].strip() if lines[0].startswith("Traceback") else lines[0]
     return first if len(first) <= LONGEST_ERROR else f"{first[: LONGEST_ERROR - 1].rstrip()}…"
 
 
@@ -131,9 +134,10 @@ def packages_view(who: Who, packages: Sequence[PackageShown]) -> PackagesView:
 
 @dataclass(frozen=True)
 class SwitchPanel:
-    """A switch in progress or failed, above the versions: what it says, and its forms."""
+    """A switch in progress or failed, above the versions: what it says, its failed starts or what still serves, and its forms."""
 
     text: str
+    then: str | None
     has_failed: bool
     actions: tuple[ActionForm, ...]
 
@@ -182,6 +186,13 @@ def _serving(live: str | None) -> str:
     return f"{live} serves" if live else "nothing serves"
 
 
+def _failed_starts(package: PackageShown) -> str | None:
+    """How many starts of a switch in progress have failed, and why the last did; None when none has."""
+    if not package.failed_starts:
+        return None
+    return sentence(f"{package.failed_starts} of {MOST_FAILED_STARTS} starts failed, the last: {package.last_error}")
+
+
 def _panel(who: Who, page: PackagePage) -> SwitchPanel | None:
     """The switch in progress, with Cancel, or the failed one, with Try again too; None for neither."""
     package = page.package
@@ -192,12 +203,13 @@ def _panel(who: Who, page: PackagePage) -> SwitchPanel | None:
         "Cancel the switch",
         version=page.read_version,
         asks_reason=who.protected,
+        fields=((TARGET_FIELD, package.target),),
         is_quiet=True,
         reason_id="cancel-reason",
     )
     if package.state == FAILED:
         error = sentence(f"failed to switch to {package.target}: {package.last_error}")
-        still = f" {package.live} still serves." if package.live else ""
+        still = f"{package.live} still serves." if package.live else None
         again = ActionForm(
             version_path(package.package, package.target, "switch"),
             "Try again",
@@ -205,25 +217,28 @@ def _panel(who: Who, page: PackagePage) -> SwitchPanel | None:
             asks_reason=who.protected,
             reason_id="try-again-reason",
         )
-        return SwitchPanel(error + still, has_failed=True, actions=(again, cancel))
+        return SwitchPanel(error, still, has_failed=True, actions=(again, cancel))
     waits = f"{_serving(package.live)} until a worker has started {package.target}"
     how = "waiting for a worker" if package.waiting_for_worker else waits
-    return SwitchPanel(f"Switching to {package.target}: {how}.", has_failed=False, actions=(cancel,))
+    return SwitchPanel(
+        f"Switching to {package.target}: {how}.", _failed_starts(package), has_failed=False, actions=(cancel,)
+    )
 
 
-def _install_form(package: str, version: VersionRow) -> ActionForm | None:
-    """Install, for a version published or refused and not installed."""
+def _install_form(package: str, version: VersionRow, before: str) -> ActionForm | None:
+    """Install, for a version published or refused and not installed, coming back to the versions shown."""
     if version.is_installed or version.state not in ("published", "refused"):
         return None
     return ActionForm(
         version_path(package, version.version, "install"),
         "Install again" if version.state == "refused" else "Install",
         about=version.version,
+        fields=((BEFORE_FIELD, before),) if before else (),
         is_quiet=True,
     )
 
 
-def _version_line(who: Who, page: PackagePage, version: VersionRow) -> VersionLine:
+def _version_line(who: Who, page: PackagePage, version: VersionRow, before: str) -> VersionLine:
     """A version's row for `who`: Install, or Switch for an installed one neither on nor on its way."""
     package = page.package
     badges = [Badge(version.state, _VERSION_BADGES.get(version.state, ""))]
@@ -240,7 +255,7 @@ def _version_line(who: Who, page: PackagePage, version: VersionRow) -> VersionLi
         fix=version.refused_fix,
         published_at=when(version.published_at),
         published_by=version.published_by,
-        install=_install_form(package.package, version) if who.may(Action.INSTALL_VERSIONS) else None,
+        install=_install_form(package.package, version, before) if who.may(Action.INSTALL_VERSIONS) else None,
         switch=Link(f"Switch to {version.version}", version_path(package.package, version.version, "switch"))
         if may_switch and not is_target
         else None,
@@ -263,7 +278,7 @@ def package_view(who: Who, page: PackagePage, before: str = "", alert: str | Non
     panel = _panel(who, page)
     in_progress = bool(page.installing) or package.state == SWITCHING
     refreshes = in_progress and alert is None and not (panel is not None and who.protected)
-    here = address(path, ((BEFORE_FIELD, before),))
+    here = package_path(package.package, before)
     return PackageView(
         shell=shell(
             who,
@@ -279,7 +294,7 @@ def package_view(who: Who, page: PackagePage, before: str = "", alert: str | Non
         checksum_shown="–" if package.checksum is None else f"{package.checksum[:CHECKSUM_SHOWN]}…",
         switch=next((each.text for each in words if each.kind != "withdrawn"), "none in progress"),
         panel=panel,
-        versions=tuple(_version_line(who, page, each) for each in page.versions),
+        versions=tuple(_version_line(who, page, each, before) for each in page.versions),
         older=None
         if page.older is None
         else Link("Older versions", address(path, ((BEFORE_FIELD, page.older.text()),))),
@@ -355,7 +370,9 @@ def _intro(preview: SwitchPreview) -> tuple[str, ...]:
     if preview.already is not None:
         return (f"{package} {version} is already {'switched on' if preview.already == 'on' else preview.already}.",)
     if preview.problems:
-        return (f"{live} stays switched on." if live else f"No version of {package} is switched on.",)
+        stays = f"{live} stays switched on" if live else f"No version of {package} is switched on"
+        other = "" if preview.replaces is None else f", and the switch to {preview.replaces} stays as it is"
+        return (f"{stays}{other}.",)
     said = [
         f"{live} keeps serving until a worker has started {version}. Runs already started finish on {live}."
         if live

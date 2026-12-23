@@ -79,8 +79,9 @@ def _run_shown(run: LastRun | None) -> RunShown | None:
 
 
 def _package_link(flow: ShownFlow) -> Link:
-    """The link to the page of the flow's package."""
-    return Link(flow.entry.package, f"{PACKAGES_PATH}/{quote(flow.entry.package, safe='')}")
+    """The flow's package, with its page, or no address for one the registry does not hold."""
+    package = flow.entry.package
+    return Link(package, f"{PACKAGES_PATH}/{quote(package, safe='')}" if flow.has_package else "")
 
 
 def _switch_form(flow: ShownFlow, *, asks_reason: bool, fields: Fields = ()) -> ActionForm:
@@ -251,10 +252,11 @@ def _below(value: InForce) -> str | None:
     return f"{whose}: {value.below.value}"
 
 
-def _hint(setting: str) -> str:
-    """What the setting's value is, for its field: "Five cron fields, such as …"."""
+def _hint(flow: ShownFlow, setting: str) -> str:
+    """What the setting's value is, for its field: "Five cron fields, such as …"; and that a schedule is for every row."""
     expected = setting_named(Kind.FLOW, setting).type.expected
-    return f"{expected[:1].upper()}{expected[1:]}."
+    every_row = " It takes the place of each row's own." if setting == "schedule" and flow.entry.slices else ""
+    return f"{expected[:1].upper()}{expected[1:]}.{every_row}"
 
 
 def _editable_line(who: Who, flow: ShownFlow, value: InForce, asked: Asked) -> SettingLine:
@@ -266,7 +268,7 @@ def _editable_line(who: Who, flow: ShownFlow, value: InForce, asked: Asked) -> S
         version = value.read_version if asked.version is None else asked.version
         typed = value.value if asked.typed is None else asked.typed
         label = words_of(setting).capitalize()
-        editing = EditForm(action, version, label, typed, _hint(setting), flow_path(name))
+        editing = EditForm(action, version, label, typed, _hint(flow, setting), flow_path(name))
     if value.below is not None:
         clear = ActionForm(
             action,
@@ -294,7 +296,7 @@ def _setting_lines(who: Who, flow: ShownFlow, asked: Asked) -> tuple[SettingLine
         else:
             lines.append(SettingLine(value.setting, value.value, _below(value), source_text(value)))
         if value.setting == "schedule":
-            lines += [SettingLine(row.setting, row.value, None, source_text(row)) for row in flow.entry.slices]
+            lines += [SettingLine(row.setting, row.value, _below(row), source_text(row)) for row in flow.entry.slices]
     return tuple(lines)
 
 

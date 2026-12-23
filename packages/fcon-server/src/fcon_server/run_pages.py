@@ -24,7 +24,7 @@ from starlette.exceptions import HTTPException
 
 from fcon_server import run_views as views
 from fcon_server.api import runs as api_runs
-from fcon_server.api.environment import Environment, NeedsAReasonError
+from fcon_server.api.environment import LONGEST_REASON, Environment, NeedsAReasonError, is_plain_text
 from fcon_server.dashboard import actions, logs, overview, runs, tasks
 from fcon_server.dashboard.paging import parse_key
 from fcon_server.engine.errors import StateMoveError
@@ -76,7 +76,12 @@ def who_of(request: Request) -> views.Who:
 
 
 def with_reason(caller: Caller, reason: str) -> Caller:
-    """The caller with the reason typed in its context, for the change's audit record."""
+    """The caller with the reason typed in its context, for the change's audit record.
+
+    Answers 400 for a reason the API would refuse, which the form's own field can't send.
+    """
+    if not is_plain_text(reason, LONGEST_REASON):
+        raise HTTPException(400)
     return replace(caller, context=replace(caller.context, reason=reason))
 
 

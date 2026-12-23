@@ -16,7 +16,14 @@ from enum import StrEnum
 
 from fcon_sdk.boundary.self_check import CheckLine
 from fcon_sdk.kit.sign_in import SIGN_IN_MARK
-from fcon_server.connections.named import SIDES, NamedConnection, Schema, as_text, named_connections
+from fcon_server.connections.named import (
+    SIDES,
+    NamedConnection,
+    Schema,
+    as_text,
+    named_connections,
+    settable_connections,
+)
 from fcon_server.connections.refusals import NoSuchConnectionError
 from fcon_server.connections.self_check import from_json
 from fcon_server.connections.sign_in_shown import ShownSignIn, side_sign_ins
@@ -60,6 +67,9 @@ class ShownSecret:
     version: int
 
 
+NO_LONGER_IN_THE_CODE = "no longer in the code"
+
+
 @dataclass(frozen=True)
 class LastTest:
     """A connection's last test: OK, or the reason it failed; who ran it and when; a self-check's lines, if it was one."""
@@ -75,6 +85,7 @@ class LastTest:
 class ShownConnection:
     """A connection: what uses it, whether the code still names it, its settings and secrets by name, its last test.
 
+    One with `users` that is not `is_in_code` is named only by an installed version not switched on.
     `is_testing` says a test asked for on its page is not done yet (run-actions, design decision 4).
     """
 
@@ -86,6 +97,13 @@ class ShownConnection:
     last_test: LastTest | None
     is_testing: bool = False
     sign_ins: tuple[ShownSignIn, ...] = ()
+
+    @property
+    def used_by(self) -> str:
+        """What uses it, or will once its version is switched on, or that the code no longer names it."""
+        if not self.users:
+            return NO_LONGER_IN_THE_CODE
+        return ", ".join(self.users) + ("" if self.is_in_code else ", not switched on yet")
 
     @property
     def settings_set(self) -> int:
@@ -201,8 +219,8 @@ def _secret(name: str, row: _SecretRow | None) -> ShownSecret:
     return ShownSecret(name, True, row.updated_by, row.updated_at, row.row_version)
 
 
-def _shown(name: str, named: NamedConnection | None, stored: _Stored) -> ShownConnection:
-    """The connection `name` as shown: from the code's fields when it names it, else from what is stored."""
+def _shown(name: str, named: NamedConnection | None, stored: _Stored, *, is_in_code: bool = True) -> ShownConnection:
+    """The connection `name` as shown: from the fields of what names it, else from what is stored."""
     test = stored.last_test
     last_test = (
         None
@@ -217,7 +235,7 @@ def _shown(name: str, named: NamedConnection | None, stored: _Stored) -> ShownCo
     fields: Mapping[str, Schema] = named.settings
     settings = tuple(_setting(each, fields[each], stored.settings.get(each)) for each in sorted(fields))
     secrets = tuple(_secret(each, stored.secrets.get(each)) for each in sorted(named.secrets))
-    return ShownConnection(name, named.users, True, settings, secrets, last_test)
+    return ShownConnection(name, named.users, is_in_code, settings, secrets, last_test)
 
 
 def list_connections(store: Store, caller: Caller) -> list[ShownConnection]:
@@ -225,9 +243,13 @@ def list_connections(store: Store, caller: Caller) -> list[ShownConnection]:
     require(store, caller, Action.SEE_CONNECTIONS)
     with store.transaction(caller.context) as tx:
         named = named_connections(tx)
+        installed = settable_connections(tx)
         stored = _stored(tx, None)
     names = set(named) | {name for name, values in stored.items() if values.has_values}
-    return [_shown(name, named.get(name), stored.get(name, _Stored())) for name in sorted(names)]
+    return [
+        _shown(name, named.get(name) or installed.get(name), stored.get(name, _Stored()), is_in_code=name in named)
+        for name in sorted(names)
+    ]
 
 
 def _signs_in(named: NamedConnection) -> bool:
@@ -238,15 +260,18 @@ def _signs_in(named: NamedConnection) -> bool:
 def show_connection(store: Store, caller: Caller, name: str) -> ShownConnection:
     """The connection `name`, each value in force with its source and version, whether a test of it is open, its sign-ins.
 
-    Raises `NoSuchConnectionError` when the code does not name it and it holds no values.
+    With the fields an installed version not switched on yet names too, since its values are set
+    before its switch (`settable_connections`). Raises `NoSuchConnectionError` when neither names
+    it and it holds no values.
     """
     require(store, caller, Action.SEE_CONNECTIONS)
     with store.transaction(caller.context) as tx:
-        named = named_connections(tx).get(name)
+        named = settable_connections(tx).get(name)
+        is_in_code = name in named_connections(tx)
         stored = _stored(tx, name).get(name, _Stored())
         testing = is_testing(tx, name)
         signs_in = named is not None and _signs_in(named)
         sign_ins = side_sign_ins(tx, name, stored.sides_set()) if signs_in else ()
     if named is None and not stored.has_values:
         raise NoSuchConnectionError(name)
-    return replace(_shown(name, named, stored), is_testing=testing, sign_ins=sign_ins)
+    return replace(_shown(name, named, stored, is_in_code=is_in_code), is_testing=testing, sign_ins=sign_ins)
