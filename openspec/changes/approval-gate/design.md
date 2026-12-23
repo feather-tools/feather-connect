@@ -181,7 +181,7 @@ parent are taken out first, as today, and judged when released. A child doesn't 
 
 A record set aside as rejected waits for approval again when someone sends it again, whatever the mode.
 The set-aside row of any record sent again is closed as replaced once its change waits, so it is never
-left retrying.
+left retrying. The reason such a change waits is "was rejected before, and sent again".
 
 ### 8. An approved change goes in its original order, and only over the value the approver saw
 
@@ -217,6 +217,13 @@ held one's own reason, whatever the route's mode is now.
 
 A reason is needed to reject; to approve a delete or anything the mass-delete guard held, a slice's
 replacement included; and in a protected environment.
+
+On the command line: `fcon holds show <hold>` and `fcon holds approve|reject <hold> [--rule <name>] [--key <key>]...
+[--reason <text>]`; without a rule or key, all of it. With `--json`, `show` answers `{"hold": {…, "behind", "changes":
+[{"key", "op", "rule", "why", "current", "current_is", "record", "behind"}]}}`: `current` is what the destination
+has, `current_is` says how that is known (`read`, `last sent` or `not known`), `record` what would be sent (null for a
+delete), and `behind` how many later changes wait behind it, every one counted. An approver who may not see personal
+data gets the key and the rule's name, and no values: `current`, `record` and `why` are left out.
 
 ## Threats
 
