@@ -425,6 +425,19 @@ def test_a_take_with_room_for_the_call_but_not_a_whole_block_gets_what_is_left(
     assert (block.calls, used("shop-api")["day"]) == (1, 25)
 
 
+def test_a_wait_names_the_longest_limited_windows_allowance_as_the_most_work_may_spend_without_progress(
+    store: Store, tenant: Context, limit: Limit
+):
+    """Adversarial round 4, L1-5: calls between two cursors may span many minutes, so a minute's allowance is no bound."""
+    limit(per_minute=2, per_day=100)
+    for _ in range(2):
+        take(store, tenant.tenant_id, "shop-api", "high", want=1, cost=1)
+
+    answer = take(store, tenant.tenant_id, "shop-api", "high", want=1, cost=1)
+
+    assert isinstance(answer, MustWait) and (answer.most_calls, answer.most_window) == (100, "day")
+
+
 def test_a_wait_names_the_calls_the_asking_call_needs_so_the_park_looks_for_room_for_them(
     store: Store, tenant: Context, limit: Limit
 ):

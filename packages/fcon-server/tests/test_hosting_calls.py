@@ -168,6 +168,20 @@ class TestWaitsWithoutProgress:
         assert "wait" in calls.answer(ask())
         assert calls.waiting().progressed is True
 
+    def test_a_read_back_where_its_claim_started_made_no_progress(self) -> None:
+        """Adversarial round 4, L1-1: a cursor cycling A, B, A replays from A for ever, so it is no progress."""
+        calls = Calls(Service([MustWait("shop-api", MIDNIGHT)]), waits_without_progress=3)
+        calls.progressed()
+        calls.progressed(has_moved=False)
+
+        assert calls.answer(ask()) == {"never": self.REASON}
+
+    def test_an_early_wake_in_the_window_of_its_last_wait_is_that_same_wait(self) -> None:
+        """Adversarial round 4, L1-4: calls given back woke it before its window ended; it is not a fourth wait."""
+        calls = Calls(Service([MustWait("shop-api", MIDNIGHT)]), waits_without_progress=3, waited_until=MIDNIGHT)
+
+        assert "wait" in calls.answer(ask())
+
     def test_a_wait_says_whether_the_task_made_progress_since_it_was_claimed(self) -> None:
         calls = Calls(Service([MustWait("shop-api", MIDNIGHT)]), waits_without_progress=1)
         calls.answer(ask())
