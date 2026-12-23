@@ -169,6 +169,21 @@ def test_a_park_for_the_same_window_again_is_not_counted_again(store: Store, ten
     assert waits_of(store, tenant, task_id) == 1
 
 
+def test_a_park_keeps_the_cursors_its_claim_was_at(store: Store, tenant: Context, flow_id: UUID):
+    """The owner, 23-Dec-2026 (R5-1): the next claims know them, so a cursor going back to one is no progress."""
+    task_id = parked(store, tenant, flow_id)
+    with store.transaction(tenant) as tx:
+        wake(tx, "shop-api")
+    with store.transaction(tenant) as tx:
+        claimed = claim(tx, SETTINGS)
+    assert claimed is not None
+    with store.transaction(tenant) as tx:
+        park(tx, claimed, "shop-api", LATER, cursors=("a1", "b2"))
+
+    with store.transaction(tenant) as tx:
+        assert set(budget_waits(tx, task_id).budget_cursors_seen) == {"a1", "b2"}
+
+
 def test_a_park_after_progress_counts_its_waits_from_none_again(store: Store, tenant: Context, flow_id: UUID):
     task_id = parked(store, tenant, flow_id)
     parked_again(store, tenant, progressed=True)

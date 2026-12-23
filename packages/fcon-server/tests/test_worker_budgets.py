@@ -86,6 +86,16 @@ class Cursorless(fc.Source):
         yield fc.Block([{"id": 2}], last=True)
 
 
+class Alternating(fc.Source):
+    # A buggy paging: from page A it reads page B, from B page A again, one call a page, and never ends.
+
+    def read(self, ctx, pos, partition=None):
+        while True:
+            ctx.http.request("GET", API + "/orders/1")
+            pos = {"page": "B"} if pos == {"page": "A"} else {"page": "A"}
+            yield fc.Block([{"id": 1}], cursor=pos)
+
+
 class Stock(fc.Destination):
     # The shop's stock: each change posted by one call.
 
@@ -108,6 +118,8 @@ heavy = fc.Dataset("heavy", source=Pages(cost=20), key="id", change=fc.Full(), b
 heavy_flow = fc.Flow("heavy-copy", heavy, to=[MemoryDestination("heavy-copy-destination")])
 restarting = fc.Dataset("restarting", source=Cursorless(), key="id", change=fc.Full(), budget="shop-api")
 restarting_flow = fc.Flow("restarting-copy", restarting, to=[MemoryDestination("restarting-copy-destination")])
+cycling = fc.Dataset("cycling", source=Alternating(), key="id", change=fc.Full(), budget="shop-api")
+cycling_flow = fc.Flow("cycling-copy", cycling, to=[MemoryDestination("cycling-copy-destination")])
 free = fc.Dataset("free", source=Pages(), key="id", change=fc.Full())
 free_flow = fc.Flow("free-copy", free, to=[MemoryDestination("free-copy-destination")])
 listed = fc.Dataset(
@@ -526,6 +538,20 @@ class TestABudgetedRead:
 
         assert shop.task(claimed.id).state == "failed"
         assert shop.task_error(claimed.id) == "never fits budget shop-api (1 call per day): raise the limit or retry"
+
+    def test_a_cursor_alternating_across_claims_fails_after_three_waits_without_progress(self, shop: Shop):
+        """The owner, 23-Dec-2026 (R5-1): each claim ends at a cursor an earlier one wrote, so it never gets on."""
+        shop.limits(per_day=1)
+        claimed = shop.claimed_read("cycling")
+        for _ in range(6):  # A and B are new once each; then three waits back at them; the next is never
+            shop.read(claimed)
+            if shop.task(claimed.id).state != "waiting":
+                break
+            shop.next_day()
+            claimed = shop.claim(["read"])
+
+        assert shop.task(claimed.id).state == "failed"
+        assert shop.task_error(claimed.id).startswith("made no progress through budget shop-api in 3 waits")
 
     def test_a_wait_whose_claim_was_lost_writes_nothing_and_its_next_claim_cleans_the_read_up(
         self, shop: Shop, monkeypatch: pytest.MonkeyPatch

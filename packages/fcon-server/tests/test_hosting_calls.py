@@ -13,7 +13,7 @@ from server_kit import BudgetService as Service
 from fcon_sdk.boundary.frames import ProtocolError
 from fcon_sdk.values import JsonValue
 from fcon_server.budgets import Block, Granted, MustWait, NeverFits
-from fcon_server.hosting.calls import Calls
+from fcon_server.hosting.calls import cursor_key, Calls
 
 MIDNIGHT = datetime(2026, 12, 22, tzinfo=UTC)
 TODAY = datetime(2026, 12, 21, tzinfo=UTC)
@@ -182,6 +182,25 @@ class TestWaitsWithoutProgress:
         calls.progressed(has_moved=False)
 
         assert calls.answer(ask()) == {"never": self.REASON}
+
+    def test_a_read_at_a_cursor_an_earlier_claim_wrote_made_no_progress(self) -> None:
+        """The owner, 23-Dec-2026 (R5-1): a cursor alternating A, B across claims replays for ever, so it is no progress."""
+        calls = Calls(
+            Service([MustWait("shop-api", MIDNIGHT)]), waits_without_progress=3, cursors_seen={cursor_key("B")}
+        )
+        calls.begin_at("A")
+
+        calls.progressed(has_moved=calls.wrote_cursor("B"))
+
+        assert calls.answer(ask()) == {"never": self.REASON}
+
+    def test_a_wait_names_the_cursors_its_claim_was_at_for_the_next_claims_to_know(self) -> None:
+        calls = Calls(Service([MustWait("shop-api", MIDNIGHT)]))
+        calls.begin_at("A")
+        calls.progressed(has_moved=calls.wrote_cursor("C"))
+        calls.answer(ask())
+
+        assert set(calls.waiting().cursors) == {cursor_key("A"), cursor_key("C")}
 
     def test_an_early_wake_in_the_window_of_its_last_wait_is_that_same_wait(self) -> None:
         """Adversarial round 4, L1-4: calls given back woke it before its window ended; it is not a fourth wait."""
