@@ -43,7 +43,9 @@ def since_approved(piece: Piece, now: Record | None) -> Since:
         case NoRecord.NOT_THERE:
             is_as_seen = now is None and piece.op == "upsert"
         case seen:
-            is_as_seen = now is not None and _is_as_seen(piece.record or {}, seen, now)
+            # A delete sends no field, whatever content of the record it carries.
+            sent = {} if piece.op == "delete" else piece.record or {}
+            is_as_seen = now is not None and _is_as_seen(sent, seen, now)
     if is_as_seen:
         return "as seen"
     return "already there" if _is_made(piece, now) else "changed"

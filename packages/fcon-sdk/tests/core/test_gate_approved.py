@@ -79,5 +79,11 @@ def test_an_approved_delete_is_compared_by_whether_the_record_is_there(
     assert since_approved(Piece(op, None, seen), now) == since
 
 
+def test_an_approved_delete_carrying_the_records_last_content_goes_while_the_record_is_there():
+    changed_there = {"price": Decimal("150.00"), "stock": 7}
+
+    assert since_approved(Piece("delete", AT_100, AT_100), changed_there) == "as seen"
+
+
 def test_a_record_that_sends_no_field_changes_nothing_that_is_there():
     assert since_approved(Piece("upsert", {}, AT_100), AT_100) == "as seen"
