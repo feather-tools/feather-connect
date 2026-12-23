@@ -31,5 +31,5 @@
 - [x] 4.1 The end-of-change checks (outside-in-tdd § Reconcile): ruff, pyright strict, vulture, deptry per package, pytest with 100% coverage, the dependency audit
 - [x] 4.2 Docs: `docs/architecture.md`, `docs/runbook.md`, `docs/server-commands.md`, `docs/requirements.md` § 7 (R7.2, R7.7, R7.14)
 - [x] 4.3 The independent verifier's checklist at 1280 px, and the code review of the actions, their findings triaged
-- [ ] 4.4 Run the full suite: every scenario passes, zero pending or undefined steps
-- [ ] 4.5 Archive the change as the branch's last commit, after the owner has watched the review videos
+- [x] 4.4 Run the full suite: every scenario passes, zero pending or undefined steps
+- [x] 4.5 Archive the change as the branch's last commit, after the owner has watched the review videos
