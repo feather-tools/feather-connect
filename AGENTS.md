@@ -168,6 +168,10 @@ weekly as a report, the Windows and macOS tests do not block, Dependabot propose
     description is true, are checked by review only.
 18. The change that closes an issue updates the Issues and Status of its requirements in
     `docs/requirements.md` § 7 in the same PR. Checked by review.
+19. Nothing loops or waits forever: work that can't make progress (never fits a budget, keeps
+    replaying, waits on what won't come) is detected, stopped with a lasting failure or a visible
+    state, and tells the operator what is wrong and what to do (the owner, 23-Dec-2026). Checked
+    by review: an endless case is level 1.
 
 **Adversarial reviews** (owner, 6-Dec-2026). An adversarial review the owner agreed to runs up
 to **5 rounds**, not 3: after each round's fixes, another round runs while the last one found

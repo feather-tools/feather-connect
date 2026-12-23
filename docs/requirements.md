@@ -252,6 +252,7 @@ The change that closes an issue updates the Issues and Status of its requirement
 | R6.12 | Work that could never fit within its budget fails at once, naming the budget, instead of waiting for ever; work that fits over several windows waits and carries on (the owner, 23-Dec-2026). | M1 | #46 | Done: one call over the shortest window fails its read, delivery or fetch at its first try; a read needing more calls than a window waits and resumes from its cursor, and a delivery's or a seal's batch is cut to fit the window (call-budgets) |
 | R6.13 | One flow failing never stops other flows from starting. | M1 | #43, #45 | Done |
 | R6.14 | Approving a hold sends exactly what the approver was shown. A newer change for a waiting key supersedes it. A hold never times out into a send: it keeps waiting and alerts; deletes, many deletes and protected environments are never approved automatically. | M1 | #119 | Planned |
+| R6.15 | Work that can't make progress is never left looping or waiting forever: it is stopped, shown as a lasting failure or a visible state, and the operator is told what is wrong and what to do (the owner, 23-Dec-2026). | M1 | #46 | Partial. Built: call budgets (#46). Left: a check of the rest of the product against it |
 
 ### Area 7 — Dashboard: watching
 
