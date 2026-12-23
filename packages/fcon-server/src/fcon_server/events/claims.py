@@ -67,9 +67,10 @@ class ClaimedEvent:
         return EventMark(self.sequence, self.event_time)
 
 
-# Waiting events of the slice whose "not before" has passed and that no live claim holds, in the
-# claim's order (decision 4), locked row by row so two seals never take the same event. A key's
-# events go in the order stored, so a claim cut short leaves only later-stored ones (review F3);
+# Waiting events of the slice whose "not before" has passed and that no live claim holds, the
+# earliest stored first, locked row by row so two seals never take the same event. A claim cut short
+# (by a budget's window) so takes no key before one stored earlier, which by key first could wait
+# for ever (adversarial round 6), and leaves of each key only later-stored events (review F3);
 # and none is taken while an earlier-stored one of its key waits a try, which would else be sealed
 # over it when its wait ends (adversarial H1).
 _CLAIM = """
@@ -85,7 +86,7 @@ _CLAIM = """
                     AND earlier.not_before > statement_timestamp()
                     AND (earlier.created_at, earlier.id) < (event.created_at, event.id)
             )
-        ORDER BY key, created_at, id
+        ORDER BY created_at, id
         LIMIT %(seal_at)s
         FOR UPDATE SKIP LOCKED
     )
