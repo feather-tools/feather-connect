@@ -189,6 +189,10 @@ class PriceProject(dp.DeliveryProject):
         for item in range(first_item, first_item + count):
             self._put(ItemPrice(item, store, (prices or {}).get(item, OTHER_PRICE)))
 
+    def store_of(self, item):
+        """The store the source has the item in."""
+        return next(store for store, items in self.stores.items() if item in items)
+
     def change_item(self, store, item, **changes):
         """The item changes at the source: its price (text with two decimals), its unit or whether it is for sale."""
         self._put(replace(self.stores[store][item], **changes))

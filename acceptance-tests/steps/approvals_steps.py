@@ -122,6 +122,16 @@ def step_delete_of_all_waits(context, count, store, route):
     _ok(context.approvals.whole_delivery_waits(route, "would delete %d of %d records" % (count, count)))
 
 
+@given("those {count:d} items are back at the source, item {item:d} has changed to {price:TillPrice}, and the prices "
+       "are delivered")  # fmt: skip
+def step_items_back_and_price_changed(context, count, item, price):
+    project = context.price_project
+    assert len(project.removed) == count, "%d items were deleted" % len(project.removed)
+    project.put_back_items()
+    project.change_item(project.store_of(item), item, price=price)
+    project.deliver()
+
+
 # -- the prices change and are delivered --------------------------------------------------
 
 
@@ -160,16 +170,15 @@ def step_items_not_for_sale(context, count, store):
     context.price_project.deliver()
 
 
-@when("those {count:d} items are back at the source and the prices are delivered")
-def step_items_back(context, count):
-    assert len(context.price_project.removed) == count, "%d items were deleted" % len(context.price_project.removed)
-    context.price_project.put_back_items()
-    context.price_project.deliver()
-
-
 @when('an approver approves it, saying "{reason:QText}", and the prices are delivered')
 def step_approves_with_reason(context, reason):
     context.approvals.approve(TILLS, reason)
+    context.price_project.deliver()
+
+
+@when('an approver rejects the delivery that waits, saying "{reason:QText}", and the prices are delivered')
+def step_rejects_delivery(context, reason):
+    context.approvals.reject(TILLS, reason)
     context.price_project.deliver()
 
 
@@ -192,6 +201,12 @@ def step_tills_have_two_items(context, first, second, price):
 @then("the tills still have {count:d} items of store {store:d}")
 def step_tills_have_items(context, count, store):
     _has_items(context, store, count)
+
+
+@then("the tills have {count:d} items of store {store:d}, item {item:d} among them at {price:TillPrice}")
+def step_tills_have_items_one_at(context, count, store, item, price):
+    _has_items(context, store, count)
+    _has_price(context, item, price)
 
 
 @then("the tills have no items of store {store:d}")

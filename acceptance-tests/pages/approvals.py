@@ -120,10 +120,18 @@ class Approvals:
         said = [] if reason is None else [dc.REASON_FLAG, reason]
         return self._holds(decision, hold["id"], *said)
 
-    def approve(self, route, reason):
-        """The approver approves the one hold waiting on the route, saying why."""
-        answer = self.decide(self.only_hold(route), dc.APPROVE, reason)
-        assert answer.exit_code == 0, "the hold was not approved: %r" % answer
+    def approve(self, route, reason=None):
+        """The approver approves the one hold waiting on the route, saying why when a reason is given."""
+        self._decided(self.only_hold(route), dc.APPROVE, reason)
+
+    def reject(self, route, reason):
+        """The approver rejects the one hold waiting on the route, saying why."""
+        self._decided(self.only_hold(route), dc.REJECT, reason)
+
+    def _decided(self, hold, decision, reason):
+        """The decision taken on the hold; fails when it is refused."""
+        answer = self.decide(hold, decision, reason)
+        assert answer.exit_code == 0, "could not %s the hold %s: %r" % (decision, hold["id"], answer)
 
     # -- what waits: each gives why it is not so, or None -----------------------------------
 
