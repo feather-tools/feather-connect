@@ -307,7 +307,8 @@ the sign-in".
 
 ### A switch waits, or keeps failing
 
-- **What it means:** `fcon packages --env <name>` shows `switching to <version>`: the version
+- **What it means:** `fcon packages --env <name>`, or the dashboard's Packages page, shows
+  `switching to <version>`: the version
   switched on still serves, and no worker has started the target yet (`fcon switch` said
   `waiting for a worker` when none was heard from). `failed to switch to <version>: <error>`:
   ten starts failed in total, across workers, and the version before it stays on. Each start
@@ -318,7 +319,8 @@ the sign-in".
   as at install.
 - **What to do:** fix the cause (the code, the worker's machine, its free host slots), then
   `fcon switch <package> --restart --env <name>` to try again from no failed starts, or
-  `fcon switch <package> --cancel --env <name>` to give up; a person's own switch to another
+  `fcon switch <package> --cancel --env <name>` to give up, or press Try again or Cancel the
+  switch on the package's page; a person's own switch to another
   version replaces it. A cancel needs `--reason` in production, as a switch does.
 
 ### A switch fails with "no free host slot"
@@ -359,7 +361,7 @@ the sign-in".
 
 ### Work waits, and no worker runs it
 
-Run `fcon workers` (with `docker compose -f deploy/compose.yaml exec worker` before it on one
+Open the dashboard's Workers page, or run `fcon workers` (with `docker compose -f deploy/compose.yaml exec worker` before it on one
 machine). A worker shown as gone has been silent for 30 s: look at its logs, and restart it. A
 version listed as one no worker hosts needs a worker started with that package's folder; until
 installed versions are hosted (#68), the setup's worker hosts none, though it installs them. A read that ends with "its

@@ -465,7 +465,8 @@ flowchart LR
 - **Retries and failure**: a failed start is counted on the row with its error; each worker waits
   1, 2, 4, 8, then 10 minutes before its next try; the tenth failed start fails the switch, and
   the version before it stays on. `fcon switch --cancel` ends a switch in progress or a failed
-  one; `--restart` starts a failed one again from no failed starts.
+  one; `--restart` starts a failed one again from no failed starts. A switch to the version already
+  on its way leaves it, and its count, as it is.
 - **The catalog follows the switched-on version**: entries move to it; each flow keeps its on or
   off switch, a new flow starts off, a flow the version no longer has leaves the code and its
   queued or waiting tasks are cancelled. Runs started keep the version they started on.
@@ -474,6 +475,36 @@ flowchart LR
 - `fcon packages --env <name>` lists each package's switched-on version, its checksum, and the
   switch in progress or failed; a withdrawn version still switched on is flagged. Withdraw of
   the switched-on version is allowed and flagged; uninstall of it is refused.
+
+## The dashboard's Packages, Flows and Workers pages
+
+Three pages (OpenSpec change `packages-flows-workers-pages`, #173) read and act through the services
+the command line and the API use, so the rights, the refusals and the audit are the same:
+
+- **Packages** (`/packages`, `fcon_server.package_pages`), for an operator or above: each package's
+  switched-on version and state, in the words of `fcon packages` (`registry.state_words`). A
+  package's page lists its versions, newest first, a page at a time (`registry.package_versions`).
+  Install is answered at once with a redirect; after the answer, the request waits for the worker
+  and finishes the install, as `fcon install`'s route does before its answer, four at once at
+  most, and the sweeper finishes one this leaves. Switch leads to a confirmation at an address of its own
+  (`registry.switch_preview`): the flows added, dropped, renamed and staying, read without a lock,
+  or each switch-on check the version fails with a link to the connection, flow or package that
+  fixes it; a connection's page shows the fields an installed version names before its switch. A switch in progress can be cancelled there, a failed one tried again.
+- **Flows** (`/flows`, `fcon_server.flow_pages`), for an operator or above: each flow the code
+  declares, its switch, its schedule in force and where it is from, and its last run
+  (`catalog.flows`). A flow's page shows every setting in force; its switch, schedule and time zone
+  are changed there, through the operator settings' service.
+- **Workers** (`/workers`, `fcon_server.worker_pages`), for anyone signed in: what `fcon workers`
+  lists, how a worker isolates its hosts only to an operator or above.
+
+Each form posts the version its page read (of the package's state, which a worker's failed start
+does not move, or of the operator's value; 0 when there is none yet). The service refuses another version, so a page read before
+someone else's change overwrites nothing (409), and writes nothing for what is so already, so a
+second press changes nothing. In a protected environment a switch and a flow's change need a
+reason. While an install or a switch is in progress the package's page refreshes itself every 5 s by
+a `<meta http-equiv="refresh">`, unless it asks for a reason or answers a refusal, or no worker is
+running (then it says to start one). The refresh's address carries `refreshed=1`, which the gate
+does not count as use, so a page left open is still signed out for idleness.
 
 ## The dashboard's Connectors pages
 

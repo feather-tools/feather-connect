@@ -133,7 +133,15 @@ def test_with_no_package_in_use_the_list_says_so_and_names_the_command() -> None
 def test_the_list_is_under_connectors_in_the_menu() -> None:
     shell = list_view(WHO, []).shell
 
-    assert [item.text for item in shell.menu] == ["Overview", "Runs", "Connections", "Connectors"]
+    assert [item.text for item in shell.menu] == [
+        "Overview",
+        "Runs",
+        "Flows",
+        "Packages",
+        "Connections",
+        "Connectors",
+        "Workers",
+    ]
     assert [item.text for item in shell.menu if item.is_current] == ["Connectors"]
     assert (shell.heading, shell.title, shell.reload_path) == (
         "Connectors",

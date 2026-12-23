@@ -5,6 +5,8 @@ only to one of its type, only on an entry the code still declares, and, in a pro
 environment, only with a reason; every change and every refusal is audited.
 """
 
+import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
@@ -30,6 +32,7 @@ from fcon_server.catalog.operator_settings import (
 from fcon_server.catalog.recording import record
 from fcon_server.store.clock import FixedClock
 from fcon_server.store.context import Context
+from fcon_server.store.errors import ChangedBySomeoneElseError
 from fcon_server.store.ids import new_id
 from fcon_server.store.transaction import ConnectionSource, Store
 from fcon_server.users.rights import Caller, NotAllowedError, Role
@@ -128,7 +131,10 @@ def test_the_products_default_is_in_force_without_a_value_in_the_code(clocked: S
 def test_the_operators_value_is_in_force_with_who_set_it_and_when(clocked: Store, recorded: Context):
     set_setting(clocked, operator(recorded), ORDERS, "look-back", "3d", protected=False)
 
-    assert in_force(clocked, recorded, "look-back") == InForce("look-back", "3d", Layer.OPERATOR, "system:test", AT)
+    code = InForce("look-back", "1d", Layer.CODE)
+    assert in_force(clocked, recorded, "look-back") == InForce(
+        "look-back", "3d", Layer.OPERATOR, "system:test", AT, below=code, read_version=1
+    )
 
 
 def test_the_latest_versions_code_value_is_in_force(clocked: Store, recorded: Context):
@@ -297,6 +303,64 @@ def test_a_viewer_sees_the_settings(clocked: Store, recorded: Context):
     assert effective_settings(clocked, viewer(recorded), ORDERS).name == ORDERS
 
 
+# -- at the version read, as a page's form sends it (packages-flows-workers-pages, decision 2) --
+
+
+def test_a_set_and_a_clear_at_the_version_read_go_through(clocked: Store, recorded: Context):
+    caller = operator(recorded)
+    set_setting(clocked, caller, ORDERS, "look-back", "3d", protected=False, read_version=0)
+    clear_setting(clocked, caller, ORDERS, "look-back", protected=False, read_version=1)
+    cleared = in_force(clocked, recorded, "look-back")
+
+    set_setting(clocked, caller, ORDERS, "look-back", "5d", protected=False, read_version=cleared.read_version)
+
+    assert (cleared.value, cleared.read_version) == ("1d", 2)
+    assert in_force(clocked, recorded, "look-back").value == "5d"
+
+
+def test_a_set_of_a_value_someone_else_changed_is_refused(clocked: Store, recorded: Context):
+    set_setting(clocked, operator(recorded), ORDERS, "look-back", "3d", protected=False)
+
+    with pytest.raises(ChangedBySomeoneElseError):
+        set_setting(clocked, operator(recorded), ORDERS, "look-back", "5d", protected=False, read_version=0)
+
+    assert in_force(clocked, recorded, "look-back").value == "3d"
+
+
+def test_a_clear_of_a_value_someone_else_changed_is_refused(clocked: Store, recorded: Context):
+    set_setting(clocked, operator(recorded), ORDERS, "look-back", "3d", protected=False)
+    set_setting(clocked, operator(recorded), ORDERS, "look-back", "5d", protected=False)
+
+    with pytest.raises(ChangedBySomeoneElseError):
+        clear_setting(clocked, operator(recorded), ORDERS, "look-back", protected=False, read_version=1)
+
+    assert in_force(clocked, recorded, "look-back").value == "5d"
+
+
+def test_a_change_pressed_twice_is_made_once(clocked: Store, recorded: Context, database_url: str):
+    """The second press names the version its page read, before the first moved it."""
+    set_setting(clocked, operator(recorded), ORDERS, "look-back", "3d", protected=False, read_version=0)
+    before = writes(database_url, recorded)
+
+    again = set_setting(clocked, operator(recorded), ORDERS, "look-back", "3d", protected=False, read_version=0)
+
+    assert (again.already, writes(database_url, recorded)) == (True, before)
+
+
+def test_two_first_values_at_once_leave_one_row(clocked: Store, recorded: Context, database_url: str):
+    """Two presses that arrive together, neither finding a row yet."""
+
+    def press(_press: int) -> bool:
+        changed = set_setting(clocked, operator(recorded), ORDERS, "look-back", "3d", protected=False, read_version=0)
+        return changed.already
+
+    with ThreadPoolExecutor(8) as threads:
+        already = list(threads.map(press, range(8)))
+
+    assert sorted(already) == [False] + [True] * 7
+    assert len(audit(database_url, recorded, "insert")) == 1
+
+
 # -- clearing a value ---------------------------------------------------------
 
 
@@ -404,6 +468,32 @@ def test_another_tenants_values_are_not_listed(clocked: Store, recorded: Context
     set_setting(clocked, operator(recorded), ORDERS, "look-back", "3d", protected=False)
 
     assert list_operator_values(clocked, viewer(new_tenant())) == []
+
+
+def test_a_change_while_a_switch_moves_the_entry_s_version_is_made_after_it(
+    clocked: Store, recorded: Context, database_url: str
+):
+    """The entry is held, then read: read as it is held, it is missed once its version moves."""
+    record(clocked, Caller(recorded, Role.DEVELOPER), shop("1.1"))
+    move = (
+        "UPDATE fcon.catalog_entry SET package_version_id = (SELECT id FROM fcon.package_version"
+        " WHERE tenant_id = %(tenant)s AND version = '1.0') WHERE tenant_id = %(tenant)s AND name = %(name)s"
+    )
+    waiting = "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()"
+    with (
+        ThreadPoolExecutor(1) as threads,
+        psycopg.connect(database_url) as moving,
+        psycopg.connect(database_url, autocommit=True) as watching,
+    ):
+        moving.execute(move, {"tenant": recorded.tenant_id, "name": ORDERS})
+        change = threads.submit(
+            set_setting, clocked, operator(recorded), ORDERS, "look-back", "3d", protected=False, read_version=0
+        )
+        while watching.execute(waiting).fetchone() == (0,) and not change.done():
+            time.sleep(0.01)
+        moving.commit()
+
+        assert not change.result(timeout=10).already
 
 
 # -- a flow over a table of slices: each row's schedule in force (#94, design decision 5) -----------------

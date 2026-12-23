@@ -5,8 +5,8 @@ which decides who may see and change (design decision 3), build the view
 (`fcon_server.connection_views`) and render its template. A form's change that works is answered
 with a redirect back to the connection's page, saying what changed; a refused one with the page
 itself and the refusal's text: 409 when the value was changed since it was read, 400 for any
-other refusal, 403 for a role that may not, 404 for a connection the code does not name
-(decision 1). The reason typed goes on the change's context, for its audit record. A secret's
+other refusal, 403 for a role that may not, 404 for a connection neither the
+code nor an installed version names, holding no value (decision 1). The reason typed goes on the change's context, for its audit record. A secret's
 value is passed to the service only: no answer holds it. Test connection queues a test for a
 worker (run-actions, design decisions 3 and 4) and is answered with a redirect back to the page,
 which shows "Testing…"; with no live worker to run it, with the page and the refusal (409).

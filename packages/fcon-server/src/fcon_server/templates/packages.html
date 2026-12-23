@@ -1,0 +1,22 @@
+{#- The Packages page: every package, its switched-on version, and its state in the words of `fcon packages`. -#}
+{% extends "app.html" %}
+{% block content %}
+{% if view.lines %}
+<table class="compact">
+<caption class="visually-hidden">Packages</caption>
+<thead><tr><th scope="col">Package</th><th scope="col">Switched on</th><th scope="col">State</th></tr></thead>
+<tbody>
+{% for line in view.lines %}
+<tr>
+<th scope="row"><a href="{{ line.href }}">{{ line.name }}</a></th>
+<td>{{ line.switched_on }}</td>
+<td>{% for state in line.states %}<span class="badge {{ state.style }}">{{ state.text }}</span> {% endfor %}
+{% if line.error %}<span class="detail">{{ line.error }}</span>{% endif %}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}
+<p>{{ view.empty }}</p>
+{% endif %}
+{% endblock %}

@@ -41,6 +41,8 @@ from fcon_server.users.rules import LONGEST, normal_name
 IDLE = timedelta(hours=12)
 LONGEST_SESSION = timedelta(days=7)
 SEEN_EVERY = timedelta(minutes=1)
+# A page's own refresh asks with this field: it is not use, so the idle sign-out still comes (#173, the owner, 23-Dec-2026).
+REFRESHED_FIELD = "refreshed"
 NAME_KEPT = 100  # characters of the name tried kept with an attempt: no user's is longer than 64
 BY_PASSWORD = "password"  # noqa: S105 - how the session was made, not a secret
 SUCCEEDED = "succeeded"
@@ -244,11 +246,12 @@ def _has_ended(session: _Session, now: datetime) -> bool:
     return session.state != ACTIVE or now >= session.expires_at or now - session.last_seen_at >= IDLE
 
 
-def signed_in(store: Store, clock: Clock, context: Context, session_id: str) -> SignedIn | None:
+def signed_in(store: Store, clock: Clock, context: Context, session_id: str, *, is_use: bool = True) -> SignedIn | None:
     """The session the cookie names, with its user, or None when there is none or it has ended.
 
     One that has run out, or whose user is disabled, is ended here; "last seen" is written at most
-    once a minute. What is written about the session is written by its user.
+    once a minute, and not for a request that is no one's use (`is_use` false: a page's own refresh).
+    What is written about the session is written by its user.
     """
     now = clock.now()
     with store.transaction(context) as tx:
@@ -261,7 +264,7 @@ def signed_in(store: Store, clock: Clock, context: Context, session_id: str) -> 
         with store.transaction(as_user) as tx, contextlib.suppress(ChangedBySomeoneElseError):
             tx.update(SESSION, key, {"ended_at": now}, session.row_version)  # unless another request ended it first
         return None
-    if now - session.last_seen_at >= SEEN_EVERY:
+    if is_use and now - session.last_seen_at >= SEEN_EVERY:
         with store.transaction(as_user) as tx, contextlib.suppress(ChangedBySomeoneElseError):
             tx.update(SESSION, key, {"last_seen_at": now}, session.row_version)  # unless another wrote it first
     role = Role(session.role)

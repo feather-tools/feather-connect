@@ -132,16 +132,17 @@ class CatalogCommands:
     # -- definitions files -------------------------------------------------
 
     def definitions(self, package_version, dataset_settings=None, dataset=DATASET, renamed_from=None,
-                    differently=False, with_dataset=True):  # fmt: skip
+                    differently=False, with_dataset=True, schedules=None):  # fmt: skip
         """What a package version declares: two flows, the dataset (its local
         name, settings, the name it replaces, and another key when declared
-        differently) and its route; with with_dataset False, the flows alone."""
+        differently) and its route; with with_dataset False, the flows alone.
+        `schedules` gives a flow, named in full, the schedule the code sets."""
         package, version = split_version(package_version)
         full = lambda local: "%s.%s" % (package, local)  # noqa: E731 - a name inside the package
         declared = {
             "package": package,
             "version": version,
-            "flows": [{"name": full(FLOW)}, {"name": full(ORDERS_FLOW)}],
+            "flows": [self._flow(full(local), schedules or {}) for local in (FLOW, ORDERS_FLOW)],
             "datasets": [],
             "routes": [],
         }
@@ -154,6 +155,11 @@ class CatalogCommands:
             declared["datasets"].append(item)
             declared["routes"].append({"name": full(ROUTE), "dataset": full(dataset), "write_mode": WRITE_MODE})
         return declared
+
+    @staticmethod
+    def _flow(name, schedules):
+        """A flow as a package version declares it, with the schedule the code gives it, when it gives one."""
+        return {"name": name, "settings": {"schedule": schedules[name]}} if name in schedules else {"name": name}
 
     def _write(self, declared):
         if self._folder is None:

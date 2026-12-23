@@ -25,6 +25,7 @@ from connections_kit import (
     till_shop,
     viewer,
 )
+from switch_kit import definitions_of, installed, switched_on
 
 from fcon_sdk.boundary.self_check import CheckLine
 from fcon_server.catalog.recording import record
@@ -66,6 +67,82 @@ def recorded(clocked: Store, tenant: Context) -> Context:
 
 def setting(shown: ShownConnection, name: str) -> ShownSetting:
     return next(each for each in shown.settings if each.setting == name)
+
+
+def test_a_connection_only_an_installed_version_names_is_shown_to_set_before_the_switch(
+    clocked: Store, recorded: Context
+):
+    """Its switch refuses a connection without its values, so its page is there first."""
+    source = {
+        "class": "shop.Till",
+        "described": {},
+        "settings_schema": {"properties": {"api_key": {"x-fcon-secret": "api-key"}}},
+        "connection": "till-new",
+    }
+    datasets = [{"name": "till-flows.sales", "key": ["id"], "source": source}]
+    definitions = definitions_of("2.0", package="till-flows", datasets=datasets)
+    installed(clocked, recorded, "2.0", definitions, package="till-flows")
+
+    malformed = source | {"settings_schema": {"properties": {"base": "text"}}, "connection": "till-odd"}
+    odd = definitions_of(
+        "1.0", package="odd-flows", datasets=[{"name": "odd-flows.a", "key": ["id"], "source": malformed}]
+    )
+    installed(clocked, recorded, "1.0", odd, package="odd-flows")
+
+    before = show_connection(clocked, operator(recorded), "till-new")
+    set_secret(clocked, operator(recorded), Target("till-new", "api-key"), SECRET_VALUE, key=KEY)
+    listed = {each.name: each for each in list_connections(clocked, operator(recorded))}
+
+    assert (before.used_by, before.is_in_code) == ("till-flows.sales, not switched on yet", False)
+    assert [(each.secret, each.is_set) for each in before.secrets] == [("api-key", False)]
+    assert (listed["till-new"].used_by, listed["till-new"].secrets_set) == (before.used_by, 1)
+    with pytest.raises(NoSuchConnectionError):  # a package's own malformed answer stops no other's page
+        show_connection(clocked, operator(recorded), "till-odd")
+
+
+def test_the_list_shows_a_connection_to_come_before_it_has_a_value_naming_each_user_once(
+    clocked: Store, recorded: Context
+):
+    """The verifier, #173: the operator finds it in the list before the switch, as two installed versions name it."""
+    source = {
+        "class": "shop.Till",
+        "described": {},
+        "settings_schema": {"properties": {"api_key": {"x-fcon-secret": "api-key"}}},
+        "connection": "till-new",
+    }
+    datasets = [{"name": "till-flows.sales", "key": ["id"], "source": source}]
+    for version in ("2.0", "2.1"):
+        installed(
+            clocked,
+            recorded,
+            version,
+            definitions_of(version, package="till-flows", datasets=datasets),
+            package="till-flows",
+        )
+
+    listed = {each.name: each for each in list_connections(clocked, operator(recorded))}
+
+    assert (listed["till-new"].used_by, listed["till-new"].secrets_set) == ("till-flows.sales, not switched on yet", 0)
+
+
+def test_a_connection_a_later_version_dropped_is_no_longer_in_the_code(clocked: Store, tenant: Context):
+    """The version that named it is still installed, and served before: it is not one to come."""
+    source = {
+        "class": "shop.Till",
+        "described": {},
+        "settings_schema": {"properties": {"base": {"type": "string"}}},
+        "connection": "till-old",
+    }
+    datasets = [{"name": "till-flows.sales", "key": ["id"], "source": source}]
+    old = definitions_of("1.0", package="till-flows", datasets=datasets)
+    installed(clocked, tenant, "1.0", old, package="till-flows")
+    switched_on(clocked, tenant, "1.0", package="till-flows")
+    installed(clocked, tenant, "1.1", package="till-flows")
+    switched_on(clocked, tenant, "1.1", package="till-flows")
+
+    shown = show_connection(clocked, operator(tenant), "till-old")
+
+    assert (shown.used_by, [each.setting for each in shown.settings]) == ("no longer in the code", ["base"])
 
 
 # -- the list ---------------------------------------------------------------
