@@ -125,6 +125,22 @@ def step_rule_switched_off(context):
     context.approvals.set_rule(TILLS, rules.CLEARANCE_ITEMS, rules.OFF)
 
 
+@given("the operator has set that rule to hold the whole department")
+def step_rule_holds_department(context):
+    context.approvals.group_is(TILLS, DEPARTMENT)
+    context.approvals.set_rule(TILLS, rules.CLEARANCE_ITEMS, rules.FLOW_CODE_HOLDING_GROUP)
+
+
+@given("a new version of the flow no longer has it")
+def step_new_version_without_precondition(context):
+    context.price_project.install_without_precondition()
+
+
+@then('the settings of "{route:QText}" say the operator\'s change no longer applies')
+def step_settings_say_lapsed(context, route):
+    _ok(context.approvals.shows_lapsed(route, rules.CLEARANCE_ITEMS, rules.FLOW_CODE_HOLDING_GROUP))
+
+
 @given("the operator has set that limit to {percent:d}%")
 def step_limit_set_to_percent(context, percent):
     context.approvals.hold_price_moves(TILLS, percent)

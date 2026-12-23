@@ -14,6 +14,7 @@ MASS_DELETE_NUMBER, MASS_DELETE_SHARE, MASS_DELETE_WHEN = "mass-delete-number", 
 WHEN_BOTH = "both"
 RULE_SETTING = "approval-rule.%s"
 OFF = "off"
+FLOW_CODE_HOLDING_GROUP = "flow code, hold group"  # the flow's own precondition, holding the change's whole group
 
 PRICE_MOVES, PRICE_BELOW = "price-moves", "price-below"
 ANY_DELETE = "any-delete"

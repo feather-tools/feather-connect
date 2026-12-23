@@ -237,6 +237,11 @@ class PriceProject(dp.DeliveryProject):
         self.flow_rules = dict([rule])
         self.install_new_version()
 
+    def install_without_precondition(self):
+        """A new version of the package, its flow's code no longer saying clearance items need approval, recorded."""
+        self.clearance_needs_approval = False
+        self.install_new_version()
+
     def set_rate(self, rate):
         """The day's rate the route's transform turns prices into euros with, from now on."""
         (self.warehouse / RATE_FILE).write_text(rate, encoding="utf-8")

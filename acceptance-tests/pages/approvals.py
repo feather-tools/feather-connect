@@ -31,9 +31,11 @@ WHOLE_DELIVERY = "delivery"  # a hold's kind: the delivery waits as a whole; "re
 WAITING_TOO_LONG = "waiting_too_long"  # in a hold of `fcon holds --json`: true once it passes the route's limit
 MATCHED_BY_RULE = "matched_by_rule"  # in a delivery of `fcon data deliveries --json`: {"price-moves": 1}
 FLOW_REQUIRES = "the flow requires at least"
+LAPSED = "the operator's, %s, no longer applies: the flow has no such precondition now"
 NEEDS_A_REASON = "needs a reason"
 SETTING_VALUE, SETTING_BY, SETTING_NOTE = 1, 2, -1  # the columns of `fcon settings show`: value, set by, note
-OPERATORS, THE_CODES = "operator", "the code's is %s"
+OPERATORS, THE_DEFAULT = "operator", "default"  # who a setting in force is set by
+THE_CODES = "the code's is %s"  # the note beside an operator's value
 
 # A hold's own time moves, as time passing would move it: the product's clock is the machine's.
 _HOLDS_MADE_EARLIER = """
@@ -73,9 +75,13 @@ class Approvals:
         else:
             self._set(route, rules.MODE, before)
 
-    def by_group(self, route, group):
-        """The route's changes wait by group: "slice", or a field, whose every value is a group."""
+    def group_is(self, route, group):
+        """What waits together on the route: "slice", or a field, whose every value is a group."""
         self._set(route, rules.GROUP, group)
+
+    def by_group(self, route, group):
+        """Every change of the route waits, by that group."""
+        self.group_is(route, group)
         self.set_mode(route, rules.BY_GROUP)
 
     def set_rule(self, route, name, rule):
@@ -94,15 +100,25 @@ class Approvals:
         """Why the latest setting was not refused because the flow requires at least that limit, if so."""
         return self.deliveries.refused(FLOW_REQUIRES, limit)
 
-    def shows_rule(self, route, name, operators, flows):
-        """Why `fcon settings show` does not give the operator's rule as in force and the flow's beside it, if so."""
+    def _rule_shown(self, route, name):
+        """The columns of the rule's line in `fcon settings show`; fails when it shows no such rule."""
         result = self.project.catalog.show(self.project.full_name(route))
         lines = [COLUMNS.split(line.strip()) for line in result.output.splitlines()]
-        for columns in lines:
-            if columns[0] == rules.RULE_SETTING % name:
-                shown = (columns[SETTING_VALUE], columns[SETTING_BY], columns[SETTING_NOTE])
-                return None if shown == (operators, OPERATORS, THE_CODES % flows) else "it shows %r" % (shown,)
-        return "the settings of %s show no rule %s: %r" % (route, name, result)
+        found = [columns for columns in lines if columns[0] == rules.RULE_SETTING % name]
+        assert len(found) == 1, "the settings of %s show %d rules %s: %r" % (route, len(found), name, result)
+        return found[0]
+
+    def shows_rule(self, route, name, operators, flows):
+        """Why `fcon settings show` does not give the operator's rule as in force and the flow's beside it, if so."""
+        columns = self._rule_shown(route, name)
+        shown = (columns[SETTING_VALUE], columns[SETTING_BY], columns[SETTING_NOTE])
+        return None if shown == (operators, OPERATORS, THE_CODES % flows) else "it shows %r" % (shown,)
+
+    def shows_lapsed(self, route, name, operators):
+        """Why `fcon settings show` does not give the rule as off, saying the operator's no longer applies, if so."""
+        columns = self._rule_shown(route, name)
+        shown = (columns[SETTING_VALUE], columns[SETTING_BY], columns[SETTING_NOTE])
+        return None if shown == (rules.OFF, THE_DEFAULT, LAPSED % operators) else "it shows %r" % (shown,)
 
     def hold_price_moves(self, route, percent):
         """The route holds a price that moves more than that share of its earlier value."""
