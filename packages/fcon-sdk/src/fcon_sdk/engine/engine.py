@@ -166,7 +166,7 @@ class MemoryEngine:
         add_deliveries(self.store, route_id, route, sealed.versions, self.settings.block_size)
         report = RouteReport()
         destination, ctx = writer
-        shaping = RouteShaping(route.transforms, route.table_transforms, flow.dataset.key_field)
+        shaping = RouteShaping.of(route, destination, flow.dataset.key_field)
         deliver_route(Sending(self.store, route_id, shaping, destination, ctx, self.clock, self.settings.retry, report))
         return report
 

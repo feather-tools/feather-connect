@@ -354,7 +354,7 @@ def _route(task: DeliverTask) -> tuple[Route, RouteShaping]:
             "Install the package version that declares it.",
         )
     flow, route = found
-    return route, RouteShaping(route.transforms, route.table_transforms, flow.dataset.key_field)
+    return route, RouteShaping.of(route, route.connector, flow.dataset.key_field)
 
 
 def _tested_connector(task: TestTask) -> Source | Destination:

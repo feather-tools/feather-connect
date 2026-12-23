@@ -20,7 +20,7 @@ from fcon_sdk.changes import Change, ChangeBlock, Fail, Outcome, Outcomes, Retry
 from fcon_sdk.connectors import Context, Destination
 from fcon_sdk.core.keys import block_key, change_id, idem_key
 from fcon_sdk.core.order import may_start
-from fcon_sdk.core.route_pieces import RouteShaping, block_pieces
+from fcon_sdk.core.route_pieces import RoutePieces, RouteShaping, block_pieces
 from fcon_sdk.core.sending import find_before_write, is_maybe_sent, outcomes_or_retry
 from fcon_sdk.declarations import Route
 from fcon_sdk.engine.clock import ControlledClock
@@ -100,31 +100,22 @@ def add_deliveries(store: Store, route_id: RouteId, route: Route, versions: Iter
         store.deliveries.setdefault(route_id, []).append(delivery)
 
 
-def _changes(
-    sending: Sending, entries: Iterable[Entry], key: str, maybe_sent: bool
-) -> tuple[list[Change], list[Entry]]:
-    """The block's changes with their keys and the destination ids known; and the deletes the destination skips.
+def _pieces(sending: Sending, entries: Iterable[Entry], key: str, maybe_sent: bool) -> RoutePieces:
+    """What the route makes of the block's changes, given with their keys and the destination ids known.
 
     Each entry, with its key's stored pieces, goes through the route's record and table transforms
     (`fcon_sdk.core.route_pieces.block_pieces`), which may change it, leave it out, split an
     upsert into pieces, or delete every stored piece with `Delete()`; a stored piece the record no
     longer makes stays. A delete reaches them with the key's last stored content; a key the route
     never received has no pieces to delete. A destination that skips deletes gets none, a
-    transform's `Delete()` included.
+    transform's `Delete()` included; the pieces' `undeleted` names the keys of those.
     """
     sources: list[Change] = []
-    skipped: list[Entry] = []
     for entry in entries:
-        if entry.op == "delete" and sending.destination.deletes == "skip":
-            skipped.append(entry)
-            continue
         pieces = dict(sending.store.pieces(sending.route_id, entry.key))
         piece = change_id(entry.key)
         sources.append(Change(piece, entry.op, entry.key, entry.record, idem_key(key, piece), pieces, maybe_sent))
-    pieces = list(block_pieces(sources, sending.shaping, sending.ctx, key).sent)
-    if sending.destination.deletes == "skip":
-        pieces = [piece for piece in pieces if piece.op != "delete"]
-    return pieces, skipped
+    return block_pieces(sources, sending.shaping, sending.ctx, key)
 
 
 def _entry(sending: Sending, delivery: Delivery, block: ChangeBlock, change: Change) -> LedgerEntry:
@@ -234,16 +225,16 @@ def _send(sending: Sending, delivery: Delivery) -> None:
             # A block's outcomes end its attempts, so an earlier attempt that started never completed them.
             maybe_sent = is_maybe_sent(block_no in delivery.started, previous_outcomes_complete=False)
             try:
-                changes, skipped = _changes(sending, entries, key, maybe_sent)
+                made = _pieces(sending, entries, key, maybe_sent)
             except PROGRAMMING_ERRORS as err:  # a route transform's error, before anything is sent
                 delivery.state, delivery.reason = "failed", _programming_error(err)
                 return
-            block = ChangeBlock(delivery.id, block_no, delivery.version.partition, delivery.kind, key, tuple(changes))
+            block = ChangeBlock(delivery.id, block_no, delivery.version.partition, delivery.kind, key, made.sent)
             if _attempt(sending, delivery, block):
-                for entry in skipped:
-                    piece = change_id(entry.key)
+                for undeleted in made.undeleted:
+                    piece = change_id(undeleted)
                     skip = _entry(
-                        sending, delivery, block, Change(piece, "delete", entry.key, None, idem_key(key, piece))
+                        sending, delivery, block, Change(piece, "delete", undeleted, None, idem_key(key, piece))
                     )
                     sending.report.ledger.append(
                         replace(skip, status="skipped", reason="the destination skips deletes")
