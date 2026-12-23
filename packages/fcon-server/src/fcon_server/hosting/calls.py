@@ -12,7 +12,8 @@ under-use, never over-use). Every take and give-back is a short transaction of t
 own, none held across a call to the host (convention 13).
 """
 
-from collections.abc import Mapping
+import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC
 from typing import Protocol, cast
@@ -21,9 +22,11 @@ from fcon_sdk.boundary.frames import ProtocolError
 from fcon_sdk.values import JsonValue, is_count
 from fcon_server import budgets
 from fcon_server.budgets import Block, Granted, MustWait, NeverFits, TaskBudget
+from fcon_server.budgets.rules import SHORT_WAIT_S
 from fcon_server.store.transaction import Store
 
 LONGEST_WANT = 50  # calls: a block is never bigger (design decision 5), so a want over it is taken as it
+SHORT_WAIT_TRIES = 3  # short waits slept through for one ask before it is answered with the wait
 MOST_COST = (
     1_000_000  # calls one call may count as: past it, the host broke the protocol (a window's count stays small)
 )
@@ -101,8 +104,9 @@ class Calls:
     host ending `waiting`.
     """
 
-    def __init__(self, service: Budgets) -> None:
+    def __init__(self, service: Budgets, sleep: Callable[[float], None] = time.sleep) -> None:
         self.service = service
+        self.sleep = sleep
         self.block: Block | None = None
         self.spent = 0  # calls reported since the block was taken
         self.since_progress = 0  # calls reported since the work last made progress that a wait keeps
@@ -120,7 +124,7 @@ class Calls:
         """
         ask = _asked(header)
         self.settle(ask.calls)
-        taken = self.service.take(min(ask.want, LONGEST_WANT), ask.cost)
+        taken = self._taken(min(ask.want, LONGEST_WANT), ask.cost)
         if isinstance(taken, Granted):
             self.block = taken.block
             return {"granted": taken.block.calls, "for_s": taken.block.lasts_s}
@@ -131,6 +135,20 @@ class Calls:
             self.waited = taken
             return {"wait": taken.budget, "until": taken.until.astimezone(UTC).isoformat()}
         return {"never": taken.reason}
+
+    def _taken(self, want: int, cost: int) -> Granted | MustWait | NeverFits:
+        """A take, a short wait (a second's window, say) slept through and tried again, up to `SHORT_WAIT_TRIES` times.
+
+        Waiting in place keeps a page or a block under way from being replayed after a park,
+        and costs the worker a second or two; no transaction is open meanwhile (convention 13).
+        """
+        taken = self.service.take(want, cost)
+        for _ in range(SHORT_WAIT_TRIES):
+            if not isinstance(taken, MustWait) or taken.waits_s > SHORT_WAIT_S:
+                break
+            self.sleep(max(0.0, taken.waits_s))
+            taken = self.service.take(want, cost)
+        return taken
 
     def count(self, calls: int) -> None:
         """Adds calls the host reported spending from its block."""
@@ -148,6 +166,17 @@ class Calls:
         self.drop()
         if block is not None and unused > 0:
             self.service.give_back(block, unused)
+
+    def settle_reported(self, reported: JsonValue) -> None:
+        """Settles the block with the calls a frame reported spent; one that reported none, or one spelled wrong, gives nothing back.
+
+        Calls spent but not reported must never go back for another worker to spend (the
+        limit would be passed), so an unknown count drops the block as a crash does.
+        """
+        if is_count(reported, 0):
+            self.settle(cast(int, reported))
+        else:
+            self.drop()
 
     def drop(self) -> None:
         """Lets the current block go, giving nothing back: the host went without reporting what it spent."""

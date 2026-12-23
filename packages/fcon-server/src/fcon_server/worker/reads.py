@@ -445,6 +445,8 @@ def run_read(store: Store, context: Context, task: RunningTask, host: Host, code
     values = connection_values(store, context, of_slice(partition.definition, partition.values), task.sign_in_kit)
     if not isinstance(values, TaskValues):  # its connection gave it no token
         with store.transaction(context) as tx:
+            if parked is not None:  # kept for the next claim, as the budget's wait left it (adversarial round 1)
+                park_read(tx, parked.read_id)
             end_without_sign_in(tx, task, values)
         return
     read = _opened(store, context, task, partition, parked)

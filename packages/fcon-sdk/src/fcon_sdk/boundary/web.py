@@ -216,6 +216,7 @@ class WebClient:
     def _take_block(self, asker: CallsAsker, ask: Ask) -> None:
         """Asks the supervisor for a block and keeps the grant; raises `ProtocolError` for fewer calls than the ask's cost."""
         asked_at = monotonic()
+        self._calls_left = 0  # the supervisor gives back what was left when asked again, granted or not
         grant = asker(ask)
         if grant.calls < ask.cost:
             raise ProtocolError(f"the supervisor granted {grant.calls} calls to a call costing {ask.cost}")

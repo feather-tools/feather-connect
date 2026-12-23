@@ -8,18 +8,16 @@ tenant's task queued.
 """
 
 import logging
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
+import psycopg
 import pytest
 from server_kit import a_delivery
-
-import threading
-
-import psycopg
 
 from fcon_server.budgets.blocks import Granted, MustWait, NeverFits, give_back, take
 from fcon_server.budgets.rules import Limits, Priority

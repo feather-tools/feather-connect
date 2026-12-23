@@ -11,11 +11,13 @@ without an audit record. Times are the database's clock's (ADR 0029).
 """
 
 import logging
+import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from fcon_server.budgets.rules import (
     LENGTHS,
+    PARKED_LENGTHS,
     Length,
     Limits,
     Priority,
@@ -25,6 +27,7 @@ from fcon_server.budgets.rules import (
     counted_lengths,
     full_windows,
     never_fits,
+    room_left,
     smallest_allowance,
 )
 from fcon_server.budgets.waits import wake
@@ -65,8 +68,10 @@ class MustWait:
     """A take with no room: wait until `until`, the end of the first full window, `window`.
 
     `calls` and `priority` are the block it had no room for, so the park can look again for room.
-    `most_calls` is the fewest calls any limited window allows at that priority, in `most_window`:
-    work that has spent more than that since its last progress could never finish in one window.
+    `most_calls` is the fewest calls any limited window the work would be parked for allows at that
+    priority, in `most_window`: work that has spent more than that since its last progress could
+    never finish in one window. A window no longer than `SHORT_WAIT_S` is waited in place, not
+    parked, so it is not counted.
     """
 
     budget: str
@@ -76,6 +81,7 @@ class MustWait:
     priority: Priority = "normal"
     most_calls: int | None = None
     most_window: Length | None = None
+    waits_s: float = math.inf  # how long from the take until `until`, by the database's clock
 
     def never_finishes(self, spent: int, cost: int) -> str | None:
         """Why work that spent `spent` calls since its last progress, and asks for a call of `cost`, never finishes; else None.
@@ -169,9 +175,10 @@ def _must_wait(  # noqa: PLR0913  # the budget, its limits and windows, which ar
 ) -> MustWait:
     """The wait until the first of the full windows ends, for a block of `calls` at `priority`, with the most a window allows."""
     first = min((window for window in windows if window.length in full), key=lambda window: window.ends_at)
-    most = smallest_allowance(limits, priority)
+    most = smallest_allowance(limits, priority, PARKED_LENGTHS)
     most_calls, most_window = (None, None) if most is None else most
-    return MustWait(budget, first.ends_at, first.length, calls, priority, most_calls, most_window)
+    waits_s = (first.ends_at - first.now).total_seconds()
+    return MustWait(budget, first.ends_at, first.length, calls, priority, most_calls, most_window, waits_s)
 
 
 def _count(tx: Transaction, budget: str, windows: list[Window], *, calls: int, priority: Priority) -> Block:
@@ -200,7 +207,8 @@ def take(  # noqa: PLR0913  # the store, whose budget, its priority, and the two
     """Takes a block of calls of the tenant's `budget` for work of `priority`, in one short transaction.
 
     `want` is the calls the host asked for, `cost` what its next call counts as. Gives the whole
-    block, counted in every window; or, when a window has no room for it, the wait until the
+    block, counted in every window, or only what is left when that still pays for the call (so a
+    batch that fits its window can finish); or, when a window has no room for it, the wait until the
     first full window ends, counting nothing; or, when the call is over a limit at this priority,
     that it never fits. Raises `ValueError` for a `want` or `cost` below one.
     """
@@ -218,6 +226,9 @@ def take(  # noqa: PLR0913  # the store, whose budget, its priority, and the two
         calls = block_size(limits, want=want, cost=cost)
         used: dict[Length, int] = {window.length: window.used_now for window in windows}
         full = full_windows(limits, priority, used, calls=calls)
+        room = room_left(limits, priority, used)
+        if full and room is not None and cost <= room < calls:  # the call fits: what is left, not a whole block
+            calls, full = room, ()
         if full:
             return _must_wait(budget, limits, windows, full, calls=calls, priority=priority)
         return Granted(_count(tx, budget, windows, calls=calls, priority=priority))

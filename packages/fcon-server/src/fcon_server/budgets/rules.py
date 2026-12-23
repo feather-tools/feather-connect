@@ -17,6 +17,8 @@ SECONDS: dict[Length, int] = {"second": 1, "minute": 60, "hour": 3600, "day": 86
 LONGEST_BLOCK = 50  # calls: a block is never bigger (#42 point 7)
 SHARE_OF_LIMIT = 10  # a block is at most a tenth of the smallest limit (design decision 5)
 NORMAL_BLOCK_LASTS_S = 10.0  # a normal-priority block is short-lived, so it never holds the reserve (round 2)
+SHORT_WAIT_S = 2.0  # a wait no longer than this is waited in place by the supervisor, not parked (convention 19)
+PARKED_LENGTHS: tuple[Length, ...] = tuple(length for length in LENGTHS if SECONDS[length] > SHORT_WAIT_S)
 _PER = {"second": "a second", "minute": "a minute", "hour": "an hour", "day": "a day"}
 
 
@@ -55,14 +57,16 @@ class Limits:
         return limit - math.ceil(limit * self.reserved_percent / 100)
 
 
-def smallest_allowance(limits: Limits, priority: Priority) -> tuple[int, Length] | None:
-    """The fewest calls any limited window lets work of `priority` use, and that window; None when nothing is limited.
+def smallest_allowance(
+    limits: Limits, priority: Priority, lengths: tuple[Length, ...] = LENGTHS
+) -> tuple[int, Length] | None:
+    """The fewest calls any limited window of `lengths` lets work of `priority` use, and that window; None when none is limited.
 
     A batch planned within it can always finish in one window (call-budgets, design decision 9).
     Ties go to the shorter window.
     """
     allowances: list[tuple[int, Length]] = [
-        (limits.allowed(length, priority) or 0, length) for length, _ in limits.limited()
+        (limits.allowed(length, priority) or 0, length) for length, _ in limits.limited() if length in lengths
     ]
     if not allowances:
         return None
@@ -112,6 +116,12 @@ def full_windows(limits: Limits, priority: Priority, used: dict[Length, int], *,
         if allowed is not None and used.get(length, 0) + calls > allowed:
             full.append(length)
     return tuple(full)
+
+
+def room_left(limits: Limits, priority: Priority, used: dict[Length, int]) -> int | None:
+    """The fewest calls any limited window still has room for at `priority`, given what each has `used`; None when none is limited."""
+    rooms = [(limits.allowed(length, priority) or 0) - used.get(length, 0) for length, _ in limits.limited()]
+    return min(rooms) if rooms else None
 
 
 def block_lasts_s(priority: Priority, *, to_shortest_end_s: float) -> float:

@@ -138,14 +138,14 @@ def move(tx: Transaction, delivery: Delivery, to: DeliveryState, values: Mapping
 def wait_for_budget(tx: Transaction, delivery: Delivery) -> int:
     """Moves an applying delivery back to waiting, its deliver task waiting for its budget; gives the row's new version.
 
-    Its tries count from the next attempt, as with every move to waiting. Its task, parked in the
-    same transaction, is its open one, so none is added. Raises `StateMoveError` for a delivery in
+    Its tries are kept, unlike other moves to waiting: fresh tries at every budget wait would let
+    a delivery failing between waits retry for ever (convention 19; adversarial round 1). Its
+    task, parked in the same transaction, is its open one, so none is added. Raises `StateMoveError` for a delivery in
     any other state, and `ChangedBySomeoneElseError` when the row moved since it was read.
     """
     if delivery.state != "applying":
         raise StateMoveError(f"a {delivery.state} delivery cannot go back to waiting for its budget")
-    moved = {"state": "waiting", "tries_from_attempt": _next_attempt(tx, delivery.id)}
-    return tx.update(DELIVERY, {"id": delivery.id}, moved, delivery.row_version)
+    return tx.update(DELIVERY, {"id": delivery.id}, {"state": "waiting"}, delivery.row_version)
 
 
 @dataclass(frozen=True)

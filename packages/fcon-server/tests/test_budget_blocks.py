@@ -10,6 +10,7 @@ window moves its row's start back by hand. Each test has a tenant of its own.
 import logging
 import threading
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import psycopg
@@ -129,9 +130,11 @@ def test_a_take_with_no_room_must_wait_until_the_full_window_ends(
 
     answer = take(store, tenant.tenant_id, "shop-api", "high", want=1, cost=1)
 
-    assert answer == MustWait(
-        "shop-api", next_midnight(database_url), "day", calls=1, priority="high", most_calls=5, most_window="day"
+    assert isinstance(answer, MustWait)
+    assert replace(answer, waits_s=0.0) == MustWait(
+        "shop-api", next_midnight(database_url), "day", 1, "high", most_calls=5, most_window="day", waits_s=0.0
     )
+    assert 0 < answer.waits_s <= 86400
 
 
 def test_a_take_with_no_room_counts_nothing(store: Store, tenant: Context, limit: Limit, used: Used):
@@ -161,14 +164,16 @@ def test_high_priority_takes_the_reserve(store: Store, tenant: Context, limit: L
     assert [isinstance(answer, Granted) for answer in answers] == [True] * 3 + [False]
 
 
-def test_a_block_is_granted_whole_or_not_at_all(store: Store, tenant: Context, limit: Limit, used: Used):
+def test_a_call_costing_more_than_is_left_waits_counting_nothing(
+    store: Store, tenant: Context, limit: Limit, used: Used
+):
     limit(per_day=100)
     take(store, tenant.tenant_id, "shop-api", "high", want=10, cost=1)
     for _ in range(8):
         take(store, tenant.tenant_id, "shop-api", "high", want=10, cost=1)
     take(store, tenant.tenant_id, "shop-api", "high", want=1, cost=5)  # 95 used
 
-    answer = take(store, tenant.tenant_id, "shop-api", "high", want=10, cost=1)
+    answer = take(store, tenant.tenant_id, "shop-api", "high", want=10, cost=6)
 
     assert (isinstance(answer, MustWait), used("shop-api")) == (True, {"day": 95})
 

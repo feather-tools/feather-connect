@@ -21,6 +21,7 @@ import pytest
 from fcon_server import budgets
 from fcon_server.api.environment import Environment
 from fcon_server.budgets import NewLimits, set_limits
+from fcon_server.connections.tokens import WaitForSignIn
 from fcon_server.data.blocks import decode_records
 from fcon_server.data.partitions import ensure_partition, parse_scheme
 from fcon_server.data.reading import start_read
@@ -225,6 +226,10 @@ _LOG_LINES = """
     SELECT message AS error_message FROM fcon.task_log_line
     WHERE tenant_id = %(tenant_id)s AND task_id = %(id)s AND logger = 'fcon.budgets' ORDER BY logged_at, id
 """
+_CLAIMABLE_NOW = """
+    UPDATE fcon.task SET state = 'queued', waiting_reason = NULL, not_before = statement_timestamp() - interval '1 second'
+    WHERE tenant_id = %(tenant_id)s AND id = %(id)s
+"""
 _USE_TODAY = """
     UPDATE fcon.budget_window SET used = %(calls)s
     WHERE tenant_id = %(tenant_id)s AND budget = 'shop-api' AND length = 'day'
@@ -411,6 +416,29 @@ class TestABudgetedRead:
 
         assert (shop.task(claimed.id).state, shop.task(claimed.id).records_read) == ("done", 3)
         assert shop.read_ids(claimed.id) == [1, 2, 3]
+        assert sorted(shop.api.called) == sorted(
+            f"GET /orders/{page}{part}" for page in (1, 2, 3) for part in ("", "/details")
+        )
+
+    def test_resumed_then_waiting_for_its_sign_in_it_keeps_its_place(self, shop: Shop, monkeypatch: pytest.MonkeyPatch):
+        """Adversarial round 1, L2-9: else the sign-in's wait loses the parked read, and its pages are read again."""
+        shop.limits(per_day=4)
+        shop.read(shop.claimed_read())
+        shop.limits(per_day=100)
+        with monkeypatch.context() as patched:
+            patched.setattr(
+                "fcon_server.worker.reads.connection_values", lambda *_: WaitForSignIn(timedelta(minutes=1))
+            )
+            put_off = shop.claim(["read"])
+            shop.read(put_off)
+        assert [has_lease for _, has_lease in shop.open_versions(put_off.id)] == [False]
+        with shop.store.transaction(shop.tenant) as tx:
+            tx.execute(_CLAIMABLE_NOW, {"id": put_off.id})
+        claimed = shop.claim(["read"])
+
+        shop.read(claimed)
+
+        assert shop.task(claimed.id).state == "done"
         assert sorted(shop.api.called) == sorted(
             f"GET /orders/{page}{part}" for page in (1, 2, 3) for part in ("", "/details")
         )

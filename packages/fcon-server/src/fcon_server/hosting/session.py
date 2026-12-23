@@ -536,7 +536,7 @@ class _Session:
             if said.outcome == "waiting":
                 waited = self.calls.waiting()
                 reason = _waiting_reason(waited)
-            self.calls.settle(reported)
+            self.calls.settle_reported(frame.header.get("calls"))
         return replace(
             self.done,
             outcome=cast(Outcome, said.outcome),
@@ -878,7 +878,7 @@ def _block_ended(frame: Frame, request: DeliverRequest, redactor: Redactor, call
     if calls is None:
         return DeliverEnding(cast(DeliverOutcome, said.outcome), reason=said.reason, retry_after=said.retry_after)
     waited = calls.waiting() if said.outcome == "waiting" else None
-    calls.settle(_count(frame.header.get("calls")))
+    calls.settle_reported(frame.header.get("calls"))
     reason = said.reason if waited is None else _waiting_reason(waited)
     return DeliverEnding(cast(DeliverOutcome, said.outcome), reason=reason, retry_after=said.retry_after, waited=waited)
 
@@ -908,8 +908,9 @@ def _block_answer(  # noqa: PLR0913  # the host, the block and its request, and 
             case "outcomes":
                 outcomes, pieces = _checked_outcomes(block, frame.body, request.block_cap, package_log.redactor)
                 if calls is not None:
-                    calls.settle(_count(frame.header.get("calls")))
-                    calls.progressed()  # a done block is never sent again (convention 19)
+                    calls.settle_reported(frame.header.get("calls"))
+                    if not request.reverse:  # a done block is never sent again; a reverse resends them all
+                        calls.progressed()
                 return DeliverEnding("done", outcomes, pieces)
             case "end":
                 return _block_ended(frame, request, package_log.redactor, calls)
