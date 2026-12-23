@@ -1,8 +1,8 @@
 """One change of a hold, as `fcon holds show <hold> --json` answers it (approval-gate, design decision 9).
 
 The answer is {"hold": {..., "behind", "changes": [...]}}, one entry for every change still waiting. An
-approver who may not see personal data gets no "record", "current" or "why". What each field holds
-is said beside it below; pages/approvals.py asks for the hold and compares what it finds.
+approver who may not see personal data gets no "record" or "current", and as "why" the rule's own text,
+without values. What each field holds is said beside it below; pages/approvals.py asks for the hold and compares what it finds.
 """
 
 from dataclasses import dataclass

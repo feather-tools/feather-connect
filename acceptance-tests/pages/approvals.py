@@ -186,8 +186,8 @@ class Approvals:
 
     @staticmethod
     def sees_no_values(changes):
-        """Why a change shown holds a record's values, if one does."""
-        shown = [change for change in changes if (change.record, change.current, change.why) != (None, None, None)]
+        """Why a change shown holds a record's values, if one does; why it waits is then the rule's own text."""
+        shown = [change for change in changes if (change.record, change.current) != (None, None)]
         return "values are shown: %r" % shown if shown else None
 
     def printed(self, hold, token):
