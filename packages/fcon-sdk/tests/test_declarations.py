@@ -242,6 +242,12 @@ def test_a_route_renamed_from_itself_is_refused(crm: fc.Destination):
     refused("renamed-from-itself", fc.Route, crm, renamed_from="crm")
 
 
+def test_a_budget_named_with_an_underscore_is_refused_as_the_server_refuses_it(shop: fc.Source, crm: fc.Destination):
+    """Codex round 1, level 2: else every call through it fails on the server's rule for a budget's name."""
+    refused("bad-name", fc.Dataset, "orders", shop, key="order_id", change=fc.Full(), budget="shop_api")
+    refused("bad-name", fc.Route, crm, budget="shop_api")
+
+
 def test_a_route_keeps_the_budget_it_writes_through(crm: fc.Destination):
     assert fc.Route(crm, budget="shop-api").budget == "shop-api"
 
