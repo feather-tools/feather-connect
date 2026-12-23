@@ -140,6 +140,7 @@ class _Sending:
     lookups: PinnedLookups  # one per attempt, so each looked-up dataset is read once
     handed: HandedToken | None  # the token the host was handed, None when its connection signs in no way
     calls: Calls | None  # one per task, keeping its block of calls across its blocks; None without a budget
+    split: budgets.BatchLimit | None  # why this start cut the delivery's blocks to fit its budget; None when it did not
 
     @property
     def claimed(self) -> ClaimedTask:
@@ -218,15 +219,19 @@ def _was_retried(tx: Transaction, claimed: ClaimedTask) -> bool:
     return last is not None and last.outcome == "failed"
 
 
-def _start(tx: Transaction, claimed: ClaimedTask) -> Started | WaitingBehind | Paused | BeingDelivered:
+def _start(
+    tx: Transaction, claimed: ClaimedTask, limit: budgets.BatchLimit | None
+) -> Started | WaitingBehind | Paused | BeingDelivered:
     """Starts the task's delivery; a failed one goes back to waiting first (fresh tries) only when the task was retried.
 
     A delivery failed by another sender while this task waited is not sent again: the ledger
     refuses to start it, and the task ends cancelled. The route and slice's lock is taken before
-    the delivery's row, as every path takes them (#36).
+    the delivery's row, as every path takes them (#36). A first start through a limited budget
+    cuts its blocks to `limit`'s calls, one call a change, so each block can finish in one window
+    (call-budgets, design decision 9).
     """
     _back_to_waiting_if_retried(tx, claimed)
-    return order.start(tx, _delivery_of(claimed))
+    return order.start(tx, _delivery_of(claimed), most_block_size=None if limit is None else limit.calls)
 
 
 def _back_to_waiting_if_retried(tx: Transaction, claimed: ClaimedTask) -> None:
@@ -290,7 +295,8 @@ def _delivered(  # noqa: PLR0913  # the task, where it runs, its host, what the 
     """
     try:
         with store.transaction(context) as tx:
-            answer = _start(tx, task.claimed)
+            limit = budgets.batch_limit(tx, task.claimed.id)
+            answer = _start(tx, task.claimed, limit)
             started_state = ledger.read(tx, _delivery_of(task.claimed)).state
     except StateMoveError:
         return _not_startable(store, context, task, timing.jitter)
@@ -303,8 +309,9 @@ def _delivered(  # noqa: PLR0913  # the task, where it runs, its host, what the 
         request = replace(handed.request, reverse=started_state == "reversing")  # as it started, not as first read
         pinned = PinnedLookups(store, context, request.package, lookups.of_delivery(answer.delivery_id))
         calls = calls_of(store, context, task.claimed)
+        split = limit if answer.is_cut_to_fit else None
         sending_ = _Sending(
-            store, context, task, host, request, answer, timing, package_log, pinned, handed.handed, calls
+            store, context, task, host, request, answer, timing, package_log, pinned, handed.handed, calls, split
         )
         try:
             return _send(sending_)
@@ -399,12 +406,9 @@ def _send(sending_: _Sending) -> str:
     """
     store, context, attempt = sending_.store, sending_.context, sending_.attempt
     try:
-        with store.transaction(context) as tx:
-            blocks = sending.blocks_to_send(tx, attempt)
-        for block in blocks:
-            ending = _send_block(sending_, block)
-            if ending is not None:
-                return _ended_early(sending_, ending)
+        ending = _send_blocks(sending_)
+        if ending is not None:
+            return _ended_early(sending_, ending)
         with store.transaction(context) as tx:
             if sending_.request.reverse:
                 operating.end_reverse(tx, attempt)
@@ -426,6 +430,26 @@ def _send(sending_: _Sending) -> str:
     except StoreError as err:
         return _after_database_error(sending_, err)
     return "done"
+
+
+def _send_blocks(sending_: _Sending) -> DeliverEnding | None:
+    """Sends the started delivery's blocks not done, in order; gives how the first that did not go ended, None when all went.
+
+    A budgeted delivery says in its task's log why its blocks were cut to fit, and each block's
+    progress (call-budgets, design decision 9). Raises what sending a block raises.
+    """
+    with sending_.store.transaction(sending_.context) as tx:
+        blocks = sending.blocks_to_send(tx, sending_.attempt)
+        total = 0 if sending_.calls is None else sending.block_total(tx, sending_.attempt)
+    if sending_.split is not None and total > 1:  # cut to blocks it would not have had
+        sending_.package_log.note(budgets.LOGGER, f"{sending_.split.reason}; {total} blocks")
+    for block in blocks:
+        ending = _send_block(sending_, block)
+        if ending is not None:
+            return ending
+        if total > 1:
+            sending_.package_log.note(budgets.LOGGER, f"block {block.number + 1} of {total} sent")
+    return None
 
 
 def _after_database_error(sending_: _Sending, err: StoreError) -> str:

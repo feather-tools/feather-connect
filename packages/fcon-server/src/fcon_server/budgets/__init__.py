@@ -3,17 +3,20 @@
 An operator sets a budget's limits (`limits`); the supervisor takes blocks of calls against
 every window at once and gives the unused calls back (`blocks`); a task that can't get its block
 is parked until a window frees, and woken with the budget's other waiters (`waits`); a task's
-budget and priority come from its dataset, route and flow (`tasks`); each locks and reads the window
+budget and priority come from its dataset, route and flow, and with them the most calls one batch
+of its work may plan (`tasks`); each locks and reads the window
 rows the same way (`windows`). The window rows are written here alone, without an audit record. The supervisor and the commands use the names given here.
 """
 
 from fcon_server.budgets.blocks import Block, Granted, MustWait, NeverFits, give_back, take
 from fcon_server.budgets.limits import ListedBudget, NewLimits, clear_limits, list_budgets, set_limits
 from fcon_server.budgets.rules import Priority
-from fcon_server.budgets.tasks import TaskBudget, task_budget
+from fcon_server.budgets.tasks import LOGGER, BatchLimit, TaskBudget, batch_limit, task_budget
 from fcon_server.budgets.waits import park, wake, wake_due
 
 __all__ = [
+    "LOGGER",
+    "BatchLimit",
     "Block",
     "Granted",
     "ListedBudget",
@@ -22,6 +25,7 @@ __all__ = [
     "NewLimits",
     "Priority",
     "TaskBudget",
+    "batch_limit",
     "clear_limits",
     "give_back",
     "list_budgets",

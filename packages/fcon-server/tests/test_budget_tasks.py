@@ -14,11 +14,12 @@ from uuid import UUID
 import pytest
 from psycopg.types.json import Jsonb
 
-from fcon_server.budgets.tasks import TaskBudget, task_budget
+from fcon_server.budgets.tasks import BatchLimit, TaskBudget, batch_limit, task_budget
 from fcon_server.engine.runs import NewRun, add_run
 from fcon_server.engine.tasks import NewTask, add_task
 from fcon_server.store.context import Context
 from fcon_server.store.tables import (
+    BUDGET,
     CATALOG_DEFINITION,
     CATALOG_ENTRY,
     DELIVERY,
@@ -195,3 +196,39 @@ def test_a_read_leaves_its_routes_priority_aside(store: Store, tenant: Context):
     shop = Shop(store, tenant, dataset={"budget": "shop-api"}, route={"settings": {"call-priority": "high"}})
 
     assert shop.budget_of(shop.task("read")) == TaskBudget("shop-api", "normal")
+
+
+# -- the most one batch may plan (design decision 9) ---------------------------------
+
+
+def _limits(store: Store, tenant: Context, **limits: int) -> None:
+    with store.transaction(tenant) as tx:
+        tx.insert(BUDGET, {"name": "shop-api", **limits})
+
+
+def _batch_limit(shop: Shop, task_id: UUID) -> BatchLimit | None:
+    with shop.store.transaction(shop.tenant) as tx:
+        return batch_limit(tx, task_id)
+
+
+def test_a_tasks_batch_is_limited_to_its_budgets_smallest_window_at_its_priority(store: Store, tenant: Context):
+    shop = Shop(store, tenant, route={"budget": "shop-api"})
+    _limits(store, tenant, per_hour=1000, per_day=5000, reserved_percent=10)
+
+    found = _batch_limit(shop, shop.task("deliver"))
+
+    assert found == BatchLimit("shop-api", 900, "hour")
+    assert found is not None and found.reason == "split to fit budget shop-api: 900 calls per hour"
+
+
+def test_a_task_whose_budget_has_no_limits_plans_any_batch(store: Store, tenant: Context):
+    shop = Shop(store, tenant, route={"budget": "shop-api"})
+
+    assert _batch_limit(shop, shop.task("deliver")) is None
+
+
+def test_a_task_whose_work_names_no_budget_plans_any_batch(store: Store, tenant: Context):
+    shop = Shop(store, tenant)
+    _limits(store, tenant, per_hour=10)
+
+    assert _batch_limit(shop, shop.task("deliver")) is None

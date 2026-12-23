@@ -10,8 +10,12 @@ each entry's current definition, as the claimed task's connection is.
 from dataclasses import dataclass
 from uuid import UUID
 
-from fcon_server.budgets.rules import Priority
+from fcon_server.budgets.rules import Length, Priority, smallest_allowance
+from fcon_server.budgets.windows import read_limits
 from fcon_server.store.transaction import Transaction
+
+LOGGER = "fcon.budgets"  # the budget service's logger, which its lines in a task's log name too
+_PER = {"second": "per second", "minute": "per minute", "hour": "per hour", "day": "per day"}
 
 
 @dataclass(frozen=True)
@@ -73,3 +77,34 @@ def task_budget(tx: Transaction, task_id: UUID) -> TaskBudget | None:
     if found is None or found.name is None:
         return None
     return TaskBudget(found.name, found.priority)
+
+
+@dataclass(frozen=True)
+class BatchLimit:
+    """The most calls one batch of a task's work may plan, so it can finish in one window, and why."""
+
+    budget: str
+    calls: int
+    window: Length
+
+    @property
+    def reason(self) -> str:
+        """Why a batch was cut to it: "split to fit budget shop-api: 1,000 calls per hour"."""
+        return f"split to fit budget {self.budget}: {self.calls:,} calls {_PER[self.window]}"
+
+
+def batch_limit(tx: Transaction, task_id: UUID) -> BatchLimit | None:
+    """The most calls one batch of the task `task_id` may plan; None when its work names no budget or nothing limits it.
+
+    The fewest calls any limited window of its budget allows at its priority, after the reserved
+    share (call-budgets, design decision 9). Read without locking: a batch is planned with it, and
+    the take still checks every call.
+    """
+    found = task_budget(tx, task_id)
+    if found is None:
+        return None
+    allowance = smallest_allowance(read_limits(tx, found.name), found.priority)
+    if allowance is None:
+        return None
+    calls, window = allowance
+    return BatchLimit(found.name, calls, window)

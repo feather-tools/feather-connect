@@ -339,6 +339,11 @@ class PackageLog:
         name = logging.getLevelName(level)
         self._keep(name if name in _KEPT_LEVELS else "WARNING", logger, message)
 
+    def note(self, logger: str, message: str) -> None:
+        """Logs and keeps a line of the supervisor's own about the task, beside its package's lines: never masked, never capped."""
+        _log.info("task %s, %s: %s", self.claimed.id, logger, message)
+        self._keep("INFO", logger, message)
+
     def _keep(self, level: str, logger: str, message: str) -> None:
         """Adds a line to the batch, handing the batch to the keeper once it is full."""
         if self.keeper is None:

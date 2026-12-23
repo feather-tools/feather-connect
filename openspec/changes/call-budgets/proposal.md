@@ -42,6 +42,10 @@ more than a window allows, fails at once, naming the budget, instead of waiting 
 - **Work that could never finish** (R6.12; decision 7, as the owner changed it on 23-Dec-2026):
   a single call too costly for the budget's smallest window fails at once, naming the budget. A
   read needing more calls than a window allows waits and resumes across windows.
+- **A batch bigger than a window is cut to fit** (decision 9; the owner, 23-Dec-2026): a
+  delivery's blocks, and an event seal's fetch, are cut to the calls the budget's smallest window
+  allows at their priority, in order, so each part finishes in one window; the task's log says
+  why, and each block's progress.
 - ADR 0048: budget windows are counted without an audit record.
 
 ## Capabilities

@@ -272,6 +272,12 @@ def step_delivery_done(context):
     _ok(context.budget_project.delivery_applied())
 
 
+@then('the delivery\'s log says it was split to fit budget "{budget:BText}": {calls:d} calls per {length:w}, '
+      "in {blocks:d} blocks")  # fmt: skip
+def step_delivery_split(context, budget, calls, length, blocks):
+    _ok(context.budget_project.delivery_said_split(budget, calls, length, blocks))
+
+
 # -- what the shop got --------------------------------------------------------------------------
 
 

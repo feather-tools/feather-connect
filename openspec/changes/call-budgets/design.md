@@ -176,6 +176,25 @@ parks tasks during a rolling deploy (convention 15). The run's page and `fcon ru
 Rejected: each waiter checking every second (#42 round 1 level 2); waking in the sweeper (round
 3 gives budget waits to the budget service alone).
 
+### 9. A batch bigger than a window is cut to fit
+
+A delivery replays its unfinished block after a wait, and an event seal fetches all its claimed
+events again, so a batch needing more calls than a window allows would spend every window on the
+same work and never finish (Codex review round 1). The owner chose to cut such batches
+(23-Dec-2026, option B): `budgets.batch_limit` gives the fewest calls any limited window of the
+task's budget allows at its priority, after the reserved share. A delivery's first start
+(`order.start`) fixes its block size at `min(batch-size, that)`, one call a change, and its later
+starts keep it, since a block's number is part of its changes' idempotency keys; blocks done are
+never sent again, so the delivery finishes window by window, in order. A seal claims at most that
+many fetch batches' events (`claim_events`'s `most`), and the slice's next seal takes the rest.
+The task's log says "split to fit budget shop-api: 1,000 calls per hour; 5 blocks" and, for a
+budgeted delivery, "block 2 of 5 sent". A batch that fits is unchanged. Planning only: no ledger
+change. A delivery whose blocks were fixed before a limit was set or lowered keeps them (owner
+follow-up, M1.1).
+
+Rejected: failing such a batch as never fitting (the owner chose to split); keeping the outcomes
+already sent across a wait (a ledger change).
+
 ## Threats
 
 Budgets touch work across workers and outside input (the host's asks); `security-baseline`:

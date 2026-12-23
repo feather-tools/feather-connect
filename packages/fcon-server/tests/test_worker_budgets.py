@@ -215,6 +215,14 @@ _DELIVERY_ATTEMPTS = """
     SELECT state, is_chargeable, error_message FROM fcon.delivery_attempt
     WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s ORDER BY number
 """
+_LOG_LINES = """
+    SELECT message AS error_message FROM fcon.task_log_line
+    WHERE tenant_id = %(tenant_id)s AND task_id = %(id)s AND logger = 'fcon.budgets' ORDER BY logged_at, id
+"""
+_NEXT_DAY = """
+    UPDATE fcon.budget_window SET window_start = window_start - interval '1 day'
+    WHERE tenant_id = %(tenant_id)s AND budget = 'shop-api'
+"""
 _DELIVERY_STATE = "SELECT state AS error_message FROM fcon.delivery WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
 _DELIVERY_OF_ROUTE = """
     SELECT delivery.id FROM fcon.delivery AS delivery
@@ -314,6 +322,17 @@ class Shop:
     def delivery_attempts(self, delivery_id: UUID) -> list[AttemptRow]:
         with self.store.transaction(self.tenant) as tx:
             return tx.fetch_all(AttemptRow, _DELIVERY_ATTEMPTS, {"id": delivery_id})
+
+    def budget_lines(self, task_id: UUID) -> list[str]:
+        """The lines the budget service kept in the task's log, in order."""
+        with self.store.transaction(self.tenant) as tx:
+            return [str(each.error_message) for each in tx.fetch_all(ErrorRow, _LOG_LINES, {"id": task_id})]
+
+    def next_day(self) -> None:
+        """Today's calls of "shop-api" become yesterday's, and its waiters are woken, as the leader's tick would at midnight."""
+        with self.store.transaction(self.tenant) as tx:
+            tx.execute(_NEXT_DAY)
+            budgets.wake(tx, "shop-api")
 
     def delivery_state(self, delivery_id: UUID) -> str | None:
         with self.store.transaction(self.tenant) as tx:
@@ -464,6 +483,54 @@ class TestABudgetedDelivery:
 
         assert (shop.task(claimed.id).state, shop.delivery_state(delivery_id)) == ("waiting", "reversing")
         assert shop.api.called[-1] == "POST /stock/1/undo"
+
+    def test_bigger_than_its_window_it_is_cut_to_fit_and_finishes_window_by_window_sending_each_change_once(
+        self, shop: Shop
+    ):
+        """The owner, 23-Dec-2026 (option B): a batch is cut to the calls the smallest window allows, the order kept."""
+        shop.limits(per_day=2)
+        delivery_id = shop.seal_levels(1, 2, 3, 4, 5)
+
+        for _day in range(3):
+            shop.deliver(shop.claim(["deliver"]))
+            shop.next_day()
+
+        assert shop.delivery_state(delivery_id) == "applied"
+        assert shop.api.called == [f"POST /stock/{each}" for each in (1, 2, 3, 4, 5)]
+
+    def test_cut_to_fit_its_task_log_says_why_and_each_blocks_progress(self, shop: Shop):
+        shop.limits(per_day=2)
+        shop.seal_levels(1, 2, 3, 4, 5)
+        claimed = shop.claim(["deliver"])
+
+        shop.deliver(claimed)
+
+        assert shop.budget_lines(claimed.id) == [
+            "split to fit budget shop-api: 2 calls per day; 3 blocks",
+            "block 1 of 3 sent",
+        ]
+
+    def test_that_fits_its_window_it_is_not_cut(self, shop: Shop):
+        shop.limits(per_day=100)
+        delivery_id = shop.seal_levels(1, 2, 3)
+        claimed = shop.claim(["deliver"])
+
+        shop.deliver(claimed)
+
+        assert (shop.delivery_state(delivery_id), shop.budget_lines(claimed.id)) == ("applied", [])
+
+    def test_its_blocks_cut_at_its_first_start_are_kept_after_the_limit_is_raised(self, shop: Shop):
+        """A block's number is part of its changes' idempotency keys, so a started delivery keeps its blocks."""
+        shop.limits(per_day=2)
+        delivery_id = shop.seal_levels(1, 2, 3, 4, 5)
+        shop.deliver(shop.claim(["deliver"]))
+        shop.limits(per_day=100)
+        claimed = shop.claim(["deliver"])
+
+        shop.deliver(claimed)
+
+        assert shop.delivery_state(delivery_id) == "applied"
+        assert shop.budget_lines(claimed.id)[-2:] == ["block 2 of 3 sent", "block 3 of 3 sent"]
 
     def test_raising_the_limit_sends_the_block_again_and_the_delivery_is_applied(self, shop: Shop):
         shop.limits(per_day=2)

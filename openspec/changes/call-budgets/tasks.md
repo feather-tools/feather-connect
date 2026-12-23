@@ -13,6 +13,7 @@
 - [ ] 2.5 call-budgets: a read waits for "shop-api" until 00:00 UTC, spending no try; raising the limit releases it
 - [ ] 2.6 call-budgets: a read of 3 pages reads each page once; a delivery that waited sends each stock change once
 - [ ] 2.7 call-budgets: a read needing more calls than a day allows waits instead of failing; one call counted as 20 against 10 a second fails at once
+- [ ] 2.8 call-budgets: 6 stock changes through 2 calls a second go in 3 blocks, each change once, the delivery's log saying why
 
 ## 3. What no scenario drives — each arrives with the inner test that needs it
 
@@ -25,6 +26,7 @@
 - [x] 3.7 The leader's tick wakes due budget waiters (design 8)
 - [x] 3.8 `fcon budgets`, its API routes at the operator role, and the waiting line on the run's page and `fcon runs show`
 - [x] 3.9 Logs on `fcon.budgets`; docs: `docs/runbook.md` (work waiting on a budget, work refused as never fitting), `docs/architecture.md`, `docs/requirements.md` § 7 (R6.5, R6.12, R13.10, HC-07, HC-08; R13.2's call half), ADR 0048
+- [x] 3.10 A batch cut to fit: the smallest allowance, `budgets.batch_limit`, `order.start`'s most block size, the seal's capped claim, the task's log lines (design 9)
 
 ## 4. Completion
 

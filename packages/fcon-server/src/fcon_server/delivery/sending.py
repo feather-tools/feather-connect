@@ -365,6 +365,11 @@ def is_guarded(tx: Transaction, delivery: Delivery) -> bool:
     return not (delivery.content == "state" and route(tx, delivery.route_id).replaces_slices)
 
 
+def block_total(tx: Transaction, attempt: Started) -> int:
+    """How many blocks the started delivery sends in all, those done included."""
+    return _block_count(tx, running_delivery(tx, attempt), attempt)
+
+
 def _block_count(tx: Transaction, delivery: Delivery, attempt: Started) -> int:
     """How many blocks the delivery sends; a state's, as its first attempt kept it."""
     if delivery.content == "changes":

@@ -71,9 +71,9 @@ from fcon_server.events.claims import (
     release_events,
     still_held,
 )
-from fcon_server.events.inbox import SEAL_EVERY, ensure_seal_tasks, is_flow_on, pushed_dataset
+from fcon_server.events.inbox import SEAL_AT, SEAL_EVERY, ensure_seal_tasks, is_flow_on, pushed_dataset
 from fcon_server.hosting import session
-from fcon_server.hosting.session import DatasetChecks, ReadEnding, ReadRequest
+from fcon_server.hosting.session import DatasetChecks, LogLine, ReadEnding, ReadRequest
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.worker.dataset_settings import dataset_settings
@@ -154,10 +154,25 @@ def _claimed(
         release_earlier_claims(tx, _partition_id(claimed.partition_id), claimed.claim_token)
         if not is_flow_on(tx, partition.dataset_name):  # switched off since the task was added: its events wait
             return _Claim([], Chosen(), settings)
-        events = claim_events(tx, _partition_id(claimed.partition_id), claimed.claim_token, expiry)
+        limit = budgets.batch_limit(tx, claimed.id)
+        most = SEAL_AT if limit is None else limit.calls * settings.batch_size
+        events = claim_events(tx, _partition_id(claimed.partition_id), claimed.claim_token, expiry, most)
         full = [each.key for each in events if each.kind == "full"]
         kept = kept_marks(tx, partition.dataset_id, full)
+    if limit is not None and most < SEAL_AT and len(events) == most:
+        _note_split(store, context, claimed, f"{limit.reason}; {most} events in this seal")
     return _Claim(events, chosen(events, kept), settings)
+
+
+def _note_split(store: Store, context: Context, claimed: ClaimedTask, reason: str) -> None:
+    """Says in the server's log and the task's why its seal took fewer events: its budget's window (call-budgets, decision 9).
+
+    Its fetch makes about one call a batch of keys, so a seal of at most the window's calls in
+    batches can finish in one window instead of fetching the same events again in the next.
+    """
+    log.info("event seal task %s of tenant %s: %s", claimed.id, claimed.tenant_id, reason)
+    keeper = TaskLogLines(store, context, claimed)
+    keeper.keep([LogLine(keeper.now(), "INFO", budgets.LOGGER, reason)])
 
 
 def _partition_id(partition_id: UUID | None) -> UUID:

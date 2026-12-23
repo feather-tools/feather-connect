@@ -100,12 +100,15 @@ _CLAIM = """
 """
 
 
-def claim_events(tx: Transaction, partition_id: UUID, token: UUID, expiry: timedelta) -> list[ClaimedEvent]:
-    """Claims the slice's events ready to seal, up to `SEAL_AT`, with `token` until `expiry` from the database's clock.
+def claim_events(
+    tx: Transaction, partition_id: UUID, token: UUID, expiry: timedelta, most: int = SEAL_AT
+) -> list[ClaimedEvent]:
+    """Claims the slice's events ready to seal, up to `SEAL_AT` or `most`, with `token` until `expiry` from the database's clock.
 
-    Gives them in the claim's order: by key, then the order stored.
+    Gives them in the claim's order: by key, then the order stored. `most` is smaller for a seal
+    whose fetch a budget limits (call-budgets, design decision 9); the slice's next seal takes the rest.
     """
-    params = {"partition_id": partition_id, "token": token, "expiry": expiry, "seal_at": SEAL_AT}
+    params = {"partition_id": partition_id, "token": token, "expiry": expiry, "seal_at": min(SEAL_AT, most)}
     claimed = in_claim_order(tx.fetch_all(ClaimedEvent, _CLAIM, params | {"now": tx.now(), "engine": ENGINE}))
     count = fitting(claimed)
     if count < len(claimed):

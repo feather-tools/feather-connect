@@ -91,6 +91,16 @@ _ROUTE_TASKS = """
     WHERE route.name = %(name)s
     ORDER BY task.created_at
 """
+_BUDGET_LINES = """
+    SELECT line.message FROM fcon.task_log_line AS line
+    JOIN fcon.task AS task ON task.tenant_id = line.tenant_id AND task.id = line.task_id
+    JOIN fcon.delivery AS delivery ON delivery.tenant_id = task.tenant_id AND delivery.id = task.delivery_id
+    JOIN fcon.catalog_entry AS route ON route.tenant_id = delivery.tenant_id AND route.id = delivery.route_id
+    WHERE route.name = %(name)s AND line.logger = 'fcon.budgets'
+    ORDER BY line.logged_at
+"""
+# What a delivery cut to fit its budget's window says in its task's log (design decision 9).
+SPLIT = "split to fit budget %s: %d calls per %s; %d blocks"
 
 _PYPROJECT = """[project]
 name = "%(package)s"
@@ -458,6 +468,12 @@ class BudgetProject:
         if tasks and tasks[-1][1] == DELIVERY_APPLIED and tasks[-1][0].state == DONE:
             return None
         return "the delivery to %s and its tasks are %r, not applied" % (STOCK_ROUTE, tasks)
+
+    def delivery_said_split(self, budget, calls, length, blocks):
+        """Why the delivery to "stock"'s log does not say it was cut to fit `budget`'s window, in `blocks` blocks, if not."""
+        said = [message for (message,) in self._rows(_BUDGET_LINES, name=full_name(STOCK_ROUTE))]
+        expected = SPLIT % (budget, calls, length, blocks)
+        return None if expected in said else "the delivery to %s's log says %r, not %r" % (STOCK_ROUTE, said, expected)
 
     # -- what the shop got ----------------------------------------------------------------------
 

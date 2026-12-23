@@ -14,6 +14,7 @@ from fcon_server.budgets.rules import (
     full_windows,
     leaves_nothing_for_normal,
     never_fits,
+    smallest_allowance,
 )
 
 
@@ -123,3 +124,23 @@ def test_a_reserve_that_leaves_no_call_for_normal_priority_says_so():
 )
 def test_a_reserve_that_leaves_calls_for_normal_priority_is_fine(limits: Limits):
     assert leaves_nothing_for_normal(limits) is None
+
+
+# -- a batch planned to fit a window (design decision 9) -----------------------------
+
+
+def test_the_smallest_allowance_is_the_fewest_calls_any_limited_window_allows():
+    assert smallest_allowance(Limits(per_hour=1000, per_day=3000), "high") == (1000, "hour")
+
+
+def test_the_smallest_allowance_at_normal_priority_leaves_the_reserve_out():
+    assert smallest_allowance(Limits(per_hour=1000, reserved_percent=20), "normal") == (800, "hour")
+
+
+def test_a_shorter_windows_limit_can_be_the_smallest_allowance_or_not():
+    assert smallest_allowance(Limits(per_second=10, per_day=5), "high") == (5, "day")
+    assert smallest_allowance(Limits(per_second=10, per_day=500), "high") == (10, "second")
+
+
+def test_a_budget_without_limits_has_no_smallest_allowance():
+    assert smallest_allowance(Limits(), "normal") is None

@@ -122,6 +122,20 @@ Then the delivery ends done
 And the shop received each of the 6 stock changes once, never more than 4 in one second
 ```
 
+### Requirement: A batch bigger than a window is cut to fit
+The system SHALL cut a delivery's batch, and an event seal's fetch, to the calls the budget's smallest window allows at the work's priority after the reserved share, keeping the order, so each part can finish in one window; and SHALL say in the delivery's log why it was cut and how far it has got. A batch that fits is not cut (the owner, 23-Dec-2026).
+
+#### Scenario: 6 stock changes through 2 calls a second go in 3 blocks, each change once
+
+```gherkin
+Given "shop-api" allows 2 calls a second
+And the route "stock" writes 6 stock changes through "shop-api", one call each
+When the delivery to "stock" runs
+Then the delivery ends done
+And the shop received each of the 6 stock changes once, never more than 2 in one second
+And the delivery's log says it was split to fit budget "shop-api": 2 calls per second, in 3 blocks
+```
+
 ### Requirement: Only work that could never finish fails at once
 The system SHALL fail work at its first try, naming the budget, only when it could never finish: when one call counts as more calls than the budget's shortest window allows at the work's priority. Work that needs more calls than a window allows waits for the next window and carries on where it stopped (the owner, 23-Dec-2026).
 

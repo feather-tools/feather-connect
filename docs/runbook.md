@@ -394,6 +394,11 @@ is shown, not failed: the run's page and `fcon runs` say "waiting for budget sho
   doesn't run on its schedule"). A read carries on from the last block it wrote; a delivery is
   back to waiting with fresh tries, and sends its unfinished block again, which its idempotency
   keys make harmless; a fetch's events wait untried.
+- **A big delivery or fetch:** a batch needing more calls than the budget's smallest window allows
+  is cut to fit when it starts, so it finishes window by window: the task's log says "split to fit
+  budget shop-api: 1,000 calls per hour; 5 blocks", then "block 2 of 5 sent" as it goes (5,000
+  changes at 1,000 an hour take about 5 hours). A delivery started before its limit was set or
+  lowered keeps its blocks: if one of them needs more calls than a window allows, raise the limit.
 - **To release it now:** raise or clear the limit, `fcon budgets set shop-api --per-day 200
   --reason "the shop raised our plan" --env <name>` (or `fcon budgets clear shop-api`), at the
   operator role; a protected environment needs the reason. The budget's waiting work is queued at

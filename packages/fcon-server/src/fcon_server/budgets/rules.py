@@ -55,6 +55,20 @@ class Limits:
         return limit - math.ceil(limit * self.reserved_percent / 100)
 
 
+def smallest_allowance(limits: Limits, priority: Priority) -> tuple[int, Length] | None:
+    """The fewest calls any limited window lets work of `priority` use, and that window; None when nothing is limited.
+
+    A batch planned within it can always finish in one window (call-budgets, design decision 9).
+    Ties go to the shorter window.
+    """
+    allowances: list[tuple[int, Length]] = [
+        (limits.allowed(length, priority) or 0, length) for length, _ in limits.limited()
+    ]
+    if not allowances:
+        return None
+    return min(allowances, key=lambda allowance: allowance[0])
+
+
 def leaves_nothing_for_normal(limits: Limits) -> str | None:
     """Why the reserve leaves no call for normal priority in a limited window, naming it; None when every one leaves some.
 
