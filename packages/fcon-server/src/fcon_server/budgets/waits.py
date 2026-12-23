@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Literal
 from uuid import UUID
 
 from fcon_server.budgets.rules import Length, Priority
-from fcon_server.budgets.windows import has_room
+from fcon_server.budgets.windows import full_until
 from fcon_server.engine.attempts import finish_cancelled
 from fcon_server.engine.claims import ClaimedTask
 from fcon_server.engine.leases import is_cancel_requested
@@ -67,7 +67,9 @@ def park(  # noqa: PLR0913  # the task, the wait the take answered, and the bloc
     progress unless the task `progressed` since it was claimed (convention 19). Raises `LeaseLostError` when the
     claim is no longer the task's.
     """
-    room = has_room(tx, budget, priority, calls)
+    full_ends = full_until(tx, budget, priority, calls)
+    room = full_ends is None
+    until = until if full_ends is None else min(until, full_ends)  # a limit changed since the take: the window full now
     if claimed.kind != "deliver" and is_cancel_requested(tx, claimed):
         finish_cancelled(tx, claimed)
         logger.info(
@@ -109,17 +111,19 @@ def hand_on(tx: Transaction, claimed: ClaimedTask, next_id: UUID, waited: MustWa
     open seal); without its wait, the next one would run into the full budget at once, unseen, again
     and again (convention 19).
     """
-    hand_budget_wait(tx, claimed.id, next_id, waited.budget, waited.until, progressed=waited.progressed)
+    full_ends = full_until(tx, waited.budget, waited.priority, waited.calls)
+    until = waited.until if full_ends is None else min(waited.until, full_ends)
+    hand_budget_wait(tx, claimed.id, next_id, waited.budget, until, progressed=waited.progressed)
     logger.info(
         "tenant %s: %s task %s: waiting for budget %s until %s, in the stead of task %s",
         claimed.tenant_id,
         claimed.kind,
         next_id,
         waited.budget,
-        f"{waited.until.astimezone(UTC):%Y-%m-%d %H:%M:%S} UTC",
+        f"{until.astimezone(UTC):%Y-%m-%d %H:%M:%S} UTC",
         claimed.id,
     )
-    if has_room(tx, waited.budget, waited.priority, waited.calls):
+    if full_ends is None:
         wake_budget_waiters(tx, waited.budget, only=next_id)
 
 

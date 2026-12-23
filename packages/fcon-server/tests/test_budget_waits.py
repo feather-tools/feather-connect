@@ -41,7 +41,8 @@ from fcon_server.store.transaction import Store, Transaction
 pytestmark = [pytest.mark.database, pytest.mark.usefixtures("empty_queue")]
 
 SETTINGS = default_settings()
-LATER = datetime(2099, 1, 1, tzinfo=UTC)
+LATER = datetime(2099, 1, 1, tzinfo=UTC)  # after the full window ends: a park waits only until that end
+SOONER = datetime(2026, 1, 1, tzinfo=UTC)  # before it ends, so a park waits until then (a time passed already)
 
 
 @dataclass(frozen=True)
@@ -122,9 +123,9 @@ def test_a_parked_task_waits_for_its_budget(store: Store, tenant: Context, flow_
 
 
 def test_a_parked_task_waits_until_the_window_frees(store: Store, tenant: Context, flow_id: UUID):
-    task_id = parked(store, tenant, flow_id)
+    task_id = parked(store, tenant, flow_id, until=SOONER)
 
-    assert read(store, tenant, task_id).not_before == LATER
+    assert read(store, tenant, task_id).not_before == SOONER
 
 
 def test_a_parked_task_spends_no_try(store: Store, tenant: Context, flow_id: UUID):
@@ -154,8 +155,8 @@ def waits_of(store: Store, tenant: Context, task_id: UUID) -> int:
 
 def test_each_park_without_progress_counts_one_more_wait_across_claims(store: Store, tenant: Context, flow_id: UUID):
     """Convention 19 (adversarial round 2): the count outlives the claim, so the supervisor can stop a task that never gets on."""
-    task_id = parked(store, tenant, flow_id)
-    parked_again(store, tenant, progressed=False)
+    task_id = parked(store, tenant, flow_id, until=SOONER)
+    parked_again(store, tenant, progressed=False, until=SOONER + timedelta(hours=1))
 
     assert waits_of(store, tenant, task_id) == 2
 
@@ -478,11 +479,11 @@ def test_a_park_is_logged_with_its_budget_full_window_and_end(
     claimed = claimed_task(store, tenant, flow_id)
 
     with caplog.at_level(logging.INFO, logger="fcon.budgets"), store.transaction(tenant) as tx:
-        park(tx, claimed, "shop-api", LATER, window="day")
+        park(tx, claimed, "shop-api", SOONER, window="day")
 
     assert (
         f"tenant {tenant.tenant_id}: deliver task {claimed.id}: waiting for budget shop-api,"
-        f" its day window full, until 2099-01-01 00:00:00 UTC"
+        f" its day window full, until 2026-01-01 00:00:00 UTC"
     ) in caplog.text
 
 

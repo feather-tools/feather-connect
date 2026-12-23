@@ -1729,7 +1729,7 @@ _BUDGET_WAIT = """
             AS open_versions
     FROM fcon.task AS task WHERE tenant_id = %(tenant_id)s AND id = %(id)s
 """
-NEW_YEAR = datetime(2027, 1, 1, tzinfo=UTC)
+NEW_YEAR = datetime(2026, 1, 1, tzinfo=UTC)  # before the full day ends, so a park waits until it (a time passed)
 
 
 def waiting_for_its_budget(*args: object) -> ReadEnding:

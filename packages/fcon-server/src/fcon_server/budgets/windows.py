@@ -99,11 +99,20 @@ def hold(tx: Transaction, budget: str, lengths: tuple[Length, ...] = LENGTHS) ->
     return tx.fetch_all(Window, _HELD, params)
 
 
-def has_room(tx: Transaction, budget: str, priority: Priority, calls: int) -> bool:
-    """Whether every limited window of the budget has room for `calls` more at `priority`; locks all its rows first."""
+def full_until(tx: Transaction, budget: str, priority: Priority, calls: int) -> datetime | None:
+    """When the first window of the budget with no room for `calls` more at `priority` ends; None when every one has room.
+
+    Locks all its rows first.
+    """
     windows = hold(tx, budget)
     used: dict[Length, int] = {window.length: window.used_now for window in windows}
-    return not full_windows(read_limits(tx, budget), priority, used, calls=calls)
+    full = full_windows(read_limits(tx, budget), priority, used, calls=calls)
+    return min((window.ends_at for window in windows if window.length in full), default=None)
+
+
+def has_room(tx: Transaction, budget: str, priority: Priority, calls: int) -> bool:
+    """Whether every limited window of the budget has room for `calls` more at `priority`; locks all its rows first."""
+    return full_until(tx, budget, priority, calls) is None
 
 
 # Each counted window gets its row the first time, its start by the database's clock (date_bin, aligned
