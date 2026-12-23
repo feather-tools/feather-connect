@@ -1,11 +1,11 @@
 """A block of changes as it crosses to a host for a deliver task, and its outcomes as they come back (engine-tasks, decision 7).
 
 The changes are one Arrow IPC stream: each change's fields as columns, in the encoding of
-`columns` (a delete has the key's last stored content, or none), beside the hub's columns:
-`_fcon_change_id`, `_fcon_op`, `_fcon_key`, `_fcon_idem` (its idempotency key), `_fcon_known`
-(the destination's ids of the key's pieces, JSON text) and `_fcon_maybe_sent`. The outcomes are
-an Arrow IPC stream of one row per piece the host sent after the route's transforms
-(route-transforms decision 1): its `change_id`, `status`, `dest_id` and `reason`, and the
+`columns`, with the names of the fields it doesn't have (`records`; a delete has the key's last
+stored content, or no record), beside the hub's columns: `_fcon_change_id`, `_fcon_op`,
+`_fcon_key`, `_fcon_idem` (its idempotency key), `_fcon_known` (the destination's ids of the key's
+pieces, JSON text) and `_fcon_maybe_sent`. The outcomes are an Arrow IPC stream of one row per
+piece the host sent after the route's transforms (route-transforms decision 1): its `change_id`, `status`, `dest_id` and `reason`, and the
 piece's `op`, `key` and `record` (JSON text), so the ledger keeps the exact payload; then one
 row per source key the route's transforms skipped (no piece), naming it in `skipped_key`, every
 other column null. Both are validated fully when read, as a crossing block is (`blocks`);
@@ -23,9 +23,9 @@ from typing import Any, cast, get_args
 
 import pyarrow as pa
 
-from fcon_sdk.boundary.blocks import DECODED_CAP, arrow_stream, read_table, rows_of, value_in
-from fcon_sdk.boundary.columns import column, refuse_hub_names
+from fcon_sdk.boundary.blocks import DECODED_CAP, arrow_stream, read_table, rows_of
 from fcon_sdk.boundary.frames import ProtocolError
+from fcon_sdk.boundary.records import ABSENT, record_columns, record_in
 from fcon_sdk.changes import Change, Op, Outcome
 
 CHANGE_ID = "_fcon_change_id"
@@ -41,6 +41,7 @@ _HUB = {
     IDEM: pa.string(),
     KNOWN: pa.string(),
     MAYBE_SENT: pa.bool_(),
+    ABSENT: pa.string(),
 }
 _OPS = frozenset(get_args(Op.__value__))
 _OUTCOME_COLUMNS = {
@@ -63,11 +64,7 @@ def encode_changes(changes: Sequence[Change]) -> bytes:
     """
     if not changes:
         return b""
-    records = [change.record or {} for change in changes]
-    names = list(dict.fromkeys(name for record in records for name in record))
-    refuse_hub_names(names)
-    columns = [column(name, [record.get(name) for record in records]) for name in names]
-    hub = {
+    hub: dict[str, list[Any]] = {
         CHANGE_ID: [change.change_id for change in changes],
         OP: [change.op for change in changes],
         KEY: [change.key for change in changes],
@@ -75,9 +72,9 @@ def encode_changes(changes: Sequence[Change]) -> bytes:
         KNOWN: [json.dumps(dict(change.dest_ids), sort_keys=True) for change in changes],
         MAYBE_SENT: [change.maybe_sent for change in changes],
     }
-    fields = [field for field, _ in columns] + [pa.field(name, kind) for name, kind in _HUB.items()]
-    arrays = [array for _, array in columns] + [pa.array(hub[name], kind) for name, kind in _HUB.items()]
-    return arrow_stream(fields, arrays)
+    columns = record_columns([change.record for change in changes])
+    columns += [(pa.field(name, _HUB[name]), pa.array(values, _HUB[name])) for name, values in hub.items()]
+    return arrow_stream([field for field, _ in columns], [array for _, array in columns])
 
 
 def _required(row: Mapping[str, Any], name: str) -> Any:
@@ -102,21 +99,15 @@ def _known(text: str) -> dict[str, str | None]:
 
 
 def _change(row: Mapping[str, Any], fields: Mapping[str, Any]) -> Change:
-    """The change a row holds, checked; raises `ProtocolError` for one the hub never sends.
-
-    A delete carries the key's last stored content, or no record when every field is null.
-    """
+    """The change a row holds, checked; raises `ProtocolError` for one the hub never sends."""
     op = _required(row, OP)
     if op not in _OPS:
         raise ProtocolError(f"a change's operation is {op}")
-    record: dict[str, object] | None = {name: value_in(field, row[name]) for name, field in fields.items()}
-    if op == "delete" and all(value is None for value in record.values()):
-        record = None  # a delete without the key's last content
     return Change(
         _required(row, CHANGE_ID),
         op,
         _required(row, KEY),
-        record,
+        record_in(row, fields),
         _required(row, IDEM),
         _known(_required(row, KNOWN)),
         _required(row, MAYBE_SENT),
