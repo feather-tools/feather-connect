@@ -800,6 +800,25 @@ def test_a_whole_delivery_held_says_why(route: NewRoute, caplog: pytest.LogCaptu
     )
 
 
+@pytest.mark.parametrize("approval", ["exceptions", "every-delivery"])
+def test_no_value_of_what_waits_is_logged_or_audited(
+    route: NewRoute, approval: str, caplog: pytest.LogCaptureFixture, database_url: str
+):
+    caplog.set_level(logging.DEBUG)
+    shop = Shop(has={"1001#0": {"amount": "4321.09"}})
+    prices_out = route({**PRICE_MOVES, "approval": approval})
+
+    deliver(prices_out, shop, *prices(o1001="9876.54"))
+
+    with psycopg.connect(database_url) as connection:
+        audited = connection.execute(
+            "SELECT string_agg(a::text, ' ') FROM fcon.audit a WHERE a.tenant_id = %s", [prices_out.tenant.tenant_id]
+        ).fetchone()
+    said = caplog.text + str(audited)
+    assert [each.why is not None for each in kept_changes(prices_out)] == [True]
+    assert ("4321.09" in said, "9876.54" in said) == (False, False)
+
+
 # Children of a parent that is not there yet.
 
 

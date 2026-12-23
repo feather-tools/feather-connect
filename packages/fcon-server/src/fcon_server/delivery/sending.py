@@ -490,10 +490,12 @@ def _block_count(tx: Transaction, delivery: Delivery, attempt: Started) -> int:
         return -(-len(_all_changes(tx, delivery, attempt)) // attempt.block_size)
     if delivery.block_count is not None:
         return delivery.block_count
-    if delivery.content == "state":
-        rows = len(state_of(tx, delivery, attempt.cache))
+    if delivery.content == "kept":
+        rows = len(_released_kept(tx, delivery))
     else:
-        rows = len(_released_kept(tx, delivery) if delivery.content == "kept" else _released(tx, delivery))
+        rows = (
+            len(state_of(tx, delivery, attempt.cache)) if delivery.content == "state" else len(_released(tx, delivery))
+        )
     return -(-rows // attempt.block_size)
 
 

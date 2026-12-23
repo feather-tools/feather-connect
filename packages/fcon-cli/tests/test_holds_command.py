@@ -114,12 +114,19 @@ def test_no_holds_says_so(fcon: Fcon, make_token: Callable[..., str], monkeypatc
     assert "no holds." in output or "HOLD" in output
 
 
+def hold_of(fcon: Fcon, held: Ledger) -> dict[str, Any]:
+    """The route's one hold, as listed: the tenant has other tests' too."""
+    name = held.run(lambda tx: route_name(tx, held.route_id))
+    [hold] = [each for each in listed(fcon) if each["route"] == name]
+    return hold
+
+
 @pytest.mark.usefixtures("staging")
 def test_an_approver_looks_at_what_a_hold_would_change(
     fcon: Fcon, held: Ledger, make_token: Callable[..., str], monkeypatch: pytest.MonkeyPatch
 ):
     approver(make_token, monkeypatch)
-    hold = next(each for each in listed(fcon) if each["state"] == "waiting")
+    hold = hold_of(fcon, held)
 
     code, output = fcon("holds", "show", hold["id"], "--env", "staging", "--json")
 
@@ -136,7 +143,7 @@ def test_a_hold_shown_as_text_lists_its_changes(
     fcon: Fcon, held: Ledger, make_token: Callable[..., str], monkeypatch: pytest.MonkeyPatch
 ):
     approver(make_token, monkeypatch)
-    hold = next(each for each in listed(fcon) if each["state"] == "waiting")
+    hold = hold_of(fcon, held)
 
     code, output = fcon("holds", "show", hold["id"], "--env", "staging")
     fcon("holds", "reject", hold["id"], "--env", "staging", "--reason", "no")
