@@ -43,7 +43,12 @@ _WAIT_FOR_BUDGET = """
     UPDATE fcon.task
     SET state = 'waiting', waiting_reason = 'budget', waits_for_task_id = NULL, waits_for_budget = %(budget)s,
         not_before = %(until)s, claim_count = 0,
-        budget_waits_without_progress = CASE WHEN %(progressed)s THEN 0 ELSE budget_waits_without_progress + 1 END,
+        budget_waits_without_progress = CASE
+            WHEN %(progressed)s THEN 0
+            WHEN budget_waited_until = %(until)s THEN budget_waits_without_progress  -- the same wait, woken early
+            ELSE budget_waits_without_progress + 1
+        END,
+        budget_waited_until = %(until)s,
         updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
     WHERE tenant_id = %(tenant_id)s AND id = %(id)s AND state = 'claimed' AND claim_token = %(claim_token)s
     RETURNING id
@@ -56,9 +61,12 @@ _HAND_BUDGET_WAIT = """
     SET state = 'waiting', waiting_reason = 'budget', waits_for_task_id = NULL, waits_for_budget = %(budget)s,
         not_before = %(until)s,
         budget_waits_without_progress = CASE WHEN %(progressed)s THEN 0 ELSE (
-            SELECT ran.budget_waits_without_progress + 1 FROM fcon.task AS ran
+            SELECT ran.budget_waits_without_progress
+                + CASE WHEN ran.budget_waited_until = %(until)s THEN 0 ELSE 1 END
+            FROM fcon.task AS ran
             WHERE ran.tenant_id = %(tenant_id)s AND ran.id = %(from_id)s
         ) END,
+        budget_waited_until = %(until)s,
         updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
     WHERE tenant_id = %(tenant_id)s AND id = %(id)s AND state = 'queued'
 """
@@ -108,7 +116,8 @@ def wait_for_budget(  # the task, the budget, how long, and whether it progresse
     """Parks the claimed task as waiting for `budget`, not before `until`, as `wait` parks one.
 
     Its waits without progress are counted: back to none when it `progressed` since it was
-    claimed, else one more (convention 19). Raises `LeaseLostError` when the claim's token is no
+    claimed, else one more, unless it waited until the same end before: woken early by calls given
+    back that left too little room, it is the same wait (convention 19). Raises `LeaseLostError` when the claim's token is no
     longer the task's.
     """
     params: dict[str, object] = {"id": claimed.id, "claim_token": claimed.claim_token, "budget": budget}
