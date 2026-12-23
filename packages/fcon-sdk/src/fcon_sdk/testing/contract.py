@@ -6,12 +6,14 @@ Each scenario is a function taking an `EngineFactory` (a clock in, an engine out
 runs the same list against the Postgres engine's adapter, which has the same `run` and gives the
 same `RunResult`; a difference fails the build. They use the kit's memory connectors, two orders
 (1001 and 1002) and one warehouse route, "dw" (design decision 3); the route transform scenarios
-split each order into one line per `lines` (route-transforms, design decision 2). Budgets and
+split each order into one line per `lines` (route-transforms, design decision 2), and the approval
+gate's hold, approve and reject what a route's policy says must wait (approval-gate). Budgets and
 leases are not here: the in-memory engine has none (#49 round 3).
 
 What an adapter of another engine must also do: wait on the `ControlledClock` it is given (the
 scenarios read `clock.waited`); finish a delivery's retries and crashes inside one `run`; count
-the ledger's `attempt` per delivery; and list a route's deliveries oldest first, history included.
+the ledger's `attempt` per delivery; list a route's deliveries oldest first, history included; and
+decide what waits as an approver, giving a reason of its own where one is asked for.
 """
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -20,6 +22,7 @@ from datetime import timedelta
 from decimal import Decimal
 from typing import Protocol
 
+from fcon_sdk.approval import Approval, Rule
 from fcon_sdk.change_detection import ChangeDetection, Cursor, Full
 from fcon_sdk.changes import Block, Change, ChangeBlock, Outcomes, Record
 from fcon_sdk.connectors import Context, Destination, Source
@@ -39,7 +42,7 @@ from fcon_sdk.values import Delete, Partition, Position, Skip, SkipType
 
 
 class Engine(Protocol):
-    """What a scenario needs of an engine: one run of a flow, its connectors replaced by name, giving its result."""
+    """What a scenario needs of an engine: one run of a flow, its connectors replaced by name, and a decision on what waits."""
 
     def run(
         self,
@@ -49,6 +52,14 @@ class Engine(Protocol):
         destinations: Mapping[str, Destination] | None = None,
     ) -> RunResult:
         """Runs the flow once."""
+        ...
+
+    def approve(self, flow: Flow, route: str, *keys: str) -> None:
+        """Approves what waits on the route of these records, or all of it; the next run sends it."""
+        ...
+
+    def reject(self, flow: Flow, route: str, *keys: str, reason: str) -> None:
+        """Rejects what waits on the route of these records, or all of it."""
         ...
 
 
@@ -451,6 +462,210 @@ def a_skipped_delete_sends_nothing(make: EngineFactory) -> None:
     _expect("orders at dw", sorted(dw.records), ["1001#0", "1001#1"])
 
 
+# -- the approval gate ---------------------------------------------------------------------------------
+
+_MOVES = Approval(rules={"total-moves": "total moves over 30%"})
+
+
+def _gated(source: Source, approval: Approval | None = None, *, route: Route | None = None) -> Flow:
+    """`_flow` with this approval on its route "dw", or with this route."""
+    orders = Dataset("orders", source=source, key="order_id", change=Cursor("updated_at"))
+    return Flow("orders-sync", orders, to=[route or Route(MemoryDestination("dw"), approval=approval)])
+
+
+def _shop_of_twenty() -> MemorySource:
+    """A memory source of orders 1001 to 1020."""
+    return _source(*(_order(order_id) for order_id in range(1001, 1021)))
+
+
+def _totals(result: RunResult) -> list[tuple[str, object]]:
+    """What "dw" took in the run, as (key, total) pairs in the order sent."""
+    return [(change.key, (change.record or {}).get("total")) for change in result.received("dw")]
+
+
+def _waiting(result: RunResult) -> list[tuple[str, str, str]]:
+    """What waits on "dw", as (key, operation, reason)."""
+    return [(hold.key, hold.op, hold.reason) for hold in result.holds("dw")]
+
+
+def a_precondition_holds_what_it_says(make: EngineFactory) -> None:
+    """An order the flow's own precondition says a person must approve waits; the other goes."""
+    source, dw = _source(_order(1001), _order(1002, total="90.00")), MemoryDestination("dw")
+    flow = _gated(source)
+
+    @flow.route("dw").needs_approval
+    def large(change: Change) -> bool:
+        return Decimal(str((change.record or {})["total"])) > 50
+
+    result = make(ControlledClock()).run(flow, destinations={"dw": dw})
+    _expect("what dw took", _sent(result), [("upsert", "1001")])
+    _expect(
+        "what waits", [(hold.key, hold.op, hold.rule) for hold in result.holds("dw")], [("1002", "upsert", "large")]
+    )
+
+
+def a_rule_holds_the_changes_it_matches(make: EngineFactory) -> None:
+    """An order whose total moves too far waits, saying from what to what; a small move goes, and so does a new order."""
+    source, dw = _source(), MemoryDestination("dw")
+    flow, engine = _gated(source, _MOVES), make(ControlledClock())
+    engine.run(flow, destinations={"dw": dw})
+    source.put(_order(1001, total="24.00", updated_at=2), _order(1002, total="13.00", updated_at=2))
+    source.put(_order(1003, updated_at=2))
+    result = engine.run(flow, destinations={"dw": dw})
+    _expect("what dw took", _sent(result), [("upsert", "1002"), ("upsert", "1003")])
+    _expect("what waits", _waiting(result), [("1001", "upsert", "total moves from 12.00 to 24.00, more than 30%")])
+
+
+def a_mass_delete_waits_while_the_rest_goes(make: EngineFactory) -> None:
+    """Ten deletes of twenty orders wait, with nothing said of approval; a change beside them goes."""
+    source, dw = _shop_of_twenty(), MemoryDestination("dw")
+    flow, engine = _gated(source), make(ControlledClock())
+    engine.run(flow, destinations={"dw": dw})
+    for order_id in range(1002, 1012):
+        source.delete(str(order_id))
+    source.put(_order(1001, total="13.00", updated_at=2))
+    result = engine.run(flow, destinations={"dw": dw})
+    _expect("what dw took", _sent(result), [("upsert", "1001")])
+    expected = [(str(order_id), "delete", "would delete 10 of 20 records") for order_id in range(1002, 1012)]
+    _expect("what waits", sorted(_waiting(result)), expected)
+    _expect("orders at dw", len(dw.records), 20)
+
+
+def fewer_deletes_than_the_least_go(make: EngineFactory) -> None:
+    """Nine deletes of twenty orders go at once."""
+    source, dw = _shop_of_twenty(), MemoryDestination("dw")
+    flow, engine = _gated(source), make(ControlledClock())
+    engine.run(flow, destinations={"dw": dw})
+    for order_id in range(1001, 1010):
+        source.delete(str(order_id))
+    result = engine.run(flow, destinations={"dw": dw})
+    _expect("what waits", _waiting(result), [])
+    _expect("orders at dw", len(dw.records), 11)
+
+
+def a_route_that_replaces_slices_waits_whole(make: EngineFactory) -> None:
+    """A slice's replacement that would lose ten of twenty orders waits as one, and goes once approved."""
+    source, dw = _shop_of_twenty(), _SliceReplacer("dw")
+    flow = _gated(source, route=Route(_SliceReplacer("dw"), write_mode="replace_slice"))
+    engine = make(ControlledClock())
+    engine.run(flow, destinations={"dw": dw})
+    for order_id in range(1001, 1011):
+        source.delete(str(order_id))
+    result = engine.run(flow, destinations={"dw": dw})
+    delivery = result.deliveries("dw")[-1]
+    _expect("the delivery", (delivery.state, delivery.reason), ("held", "would delete 10 of 20 records"))
+    _expect("what dw took", _sent(result), [])
+    engine.approve(flow, "dw")
+    result = engine.run(flow, destinations={"dw": dw})
+    _expect("orders dw took", len(_sent(result)), 10)
+    _expect("the slice at dw", [len(keys) for keys in dw.slices.values()], [10])
+
+
+def a_rule_may_hold_the_whole_delivery(make: EngineFactory) -> None:
+    """One free order holds all of its delivery, under a rule that says so."""
+    source = _source(_order(1001), _order(1002, total="0.00"))
+    flow = _gated(source, Approval(rules={"no-free-orders": "total below 1.00, hold delivery"}))
+    result = make(ControlledClock()).run(flow, destinations={"dw": MemoryDestination("dw")})
+    _expect("what dw took", _sent(result), [])
+    _expect("the keys that wait", [hold.key for hold in result.holds("dw")], ["1001", "1002"])
+
+
+def a_group_waits_together(make: EngineFactory) -> None:
+    """One free order holds the orders of its shop, under a rule that holds its group; another shop's goes."""
+    source = _source(_order(1001), _order(1002, total="0.00"), _order(1003, shop=2))
+    flow = _gated(source, Approval(group="shop", rules={"no-free-orders": "total below 1.00, hold group"}))
+    result = make(ControlledClock()).run(flow, destinations={"dw": MemoryDestination("dw")})
+    _expect("what dw took", _sent(result), [("upsert", "1003")])
+    _expect("the keys that wait", [hold.key for hold in result.holds("dw")], ["1001", "1002"])
+
+
+def one_change_is_approved_and_another_waits(make: EngineFactory) -> None:
+    """With every record to approve, the one approved goes and the other still waits."""
+    flow, engine = _gated(_source(), Approval(mode="every-record")), make(ControlledClock())
+    dw = MemoryDestination("dw")
+    _expect("what dw took at first", _sent(engine.run(flow, destinations={"dw": dw})), [])
+    engine.approve(flow, "dw", "1001")
+    result = engine.run(flow, destinations={"dw": dw})
+    _expect("what dw took", _sent(result), [("upsert", "1001")])
+    _expect("the keys that wait", [hold.key for hold in result.holds("dw")], ["1002"])
+
+
+def a_delivery_waits_whole_until_it_is_approved(make: EngineFactory) -> None:
+    """With every delivery to approve, the next waits behind the first, and is held in its turn."""
+    source, dw = _source(), MemoryDestination("dw")
+    flow, engine = _gated(source, Approval(mode="every-delivery")), make(ControlledClock())
+    engine.run(flow, destinations={"dw": dw})
+    source.put(_order(1001, total="13.00", updated_at=2))
+    result = engine.run(flow, destinations={"dw": dw})
+    _expect("the deliveries", [each.state for each in result.deliveries("dw")], ["held", "waiting"])
+    engine.approve(flow, "dw")
+    result = engine.run(flow, destinations={"dw": dw})
+    _expect("what dw took", _totals(result), [("1001", Decimal("12.00")), ("1002", Decimal("12.00"))])
+    _expect("the deliveries", [each.state for each in result.deliveries("dw")], ["applied", "held"])
+
+
+def a_rejected_change_is_set_aside(make: EngineFactory) -> None:
+    """A rejected order is never sent, and is set aside with the approver's reason."""
+    flow = _gated(_source(_order(1001)), Approval(mode="every-record"))
+    engine, dw = make(ControlledClock()), MemoryDestination("dw")
+    engine.run(flow, destinations={"dw": dw})
+    engine.reject(flow, "dw", "1001", reason="mistyped")
+    result = engine.run(flow, destinations={"dw": dw})
+    _expect("what dw took", _sent(result), [])
+    _expect("what waits", _waiting(result), [])
+    _expect("set aside", result.set_aside("dw"), [SetAside("1001", "mistyped", "dw")])
+
+
+def _with_two_changes_behind(make: EngineFactory) -> tuple[Engine, Flow, MemoryDestination]:
+    """An engine where order 1001 waits at 24.00, sent at 12.00, with 15.00 and then 25.00 behind it."""
+    source, dw = _source(_order(1001)), MemoryDestination("dw")
+    flow, engine = _gated(source, _MOVES), make(ControlledClock())
+    engine.run(flow, destinations={"dw": dw})
+    for updated_at, total in enumerate(("24.00", "15.00", "25.00"), start=2):
+        source.put(_order(1001, total=total, updated_at=updated_at))
+        result = engine.run(flow, destinations={"dw": dw})
+        _expect("what dw took meanwhile", _sent(result), [])
+        _expect("the changes behind", [hold.behind for hold in result.holds("dw")], [updated_at - 2])
+    return engine, flow, dw
+
+
+def what_waited_behind_goes_after_what_was_approved(make: EngineFactory) -> None:
+    """The approved change goes first, then the newest behind it, compared with it; the older one is never sent."""
+    engine, flow, dw = _with_two_changes_behind(make)
+    engine.approve(flow, "dw", "1001")
+    result = engine.run(flow, destinations={"dw": dw})
+    _expect("what dw took", _totals(result), [("1001", Decimal("24.00")), ("1001", Decimal("25.00"))])
+    _expect("what waits", _waiting(result), [])
+
+
+def what_waited_behind_is_judged_after_a_rejection(make: EngineFactory) -> None:
+    """After a rejection the newest change behind is compared with what is there, and waits in its turn."""
+    engine, flow, dw = _with_two_changes_behind(make)
+    engine.reject(flow, "dw", "1001", reason="mistyped")
+    result = engine.run(flow, destinations={"dw": dw})
+    _expect("what dw took", _sent(result), [])
+    _expect("what waits", _waiting(result), [("1001", "upsert", "total moves from 12.00 to 25.00, more than 30%")])
+
+
+def a_required_rule_holds_with_no_approval(make: EngineFactory) -> None:
+    """On a route that needs no approval, only what a required rule matches waits."""
+    source = _source(_order(1001, total="0.00"), _order(1002))
+    rules = {"no-free-orders": Rule("total below 1.00", required=True), "total-high": "total above 5.00"}
+    flow = _gated(source, Approval(mode="never", rules=rules))
+    result = make(ControlledClock()).run(flow, destinations={"dw": MemoryDestination("dw")})
+    _expect("what dw took", _sent(result), [("upsert", "1002")])
+    _expect("what waits", _waiting(result), [("1001", "upsert", "total is 0.00, below 1.00")])
+
+
+def watching_counts_what_would_have_waited(make: EngineFactory) -> None:
+    """A route that only watches sends every order, and its delivery counts what each rule matched."""
+    source = _source(_order(1001, total="0.00"), _order(1002))
+    flow = _gated(source, Approval(mode="watch", rules={"no-free-orders": "total below 1.00"}))
+    result = make(ControlledClock()).run(flow, destinations={"dw": MemoryDestination("dw")})
+    _expect("what dw took", _sent(result), [("upsert", "1001"), ("upsert", "1002")])
+    _expect("what would have waited", dict(result.deliveries("dw")[0].matched), {"no-free-orders": 1})
+
+
 CONTRACT_SCENARIOS: tuple[Callable[[EngineFactory], None], ...] = (
     new_records_are_sent,
     only_changes_are_sent_again,
@@ -476,5 +691,19 @@ CONTRACT_SCENARIOS: tuple[Callable[[EngineFactory], None], ...] = (
     a_transforms_delete_deletes_every_piece,
     a_delete_of_a_split_key_deletes_every_piece,
     a_skipped_delete_sends_nothing,
+    a_precondition_holds_what_it_says,
+    a_rule_holds_the_changes_it_matches,
+    a_mass_delete_waits_while_the_rest_goes,
+    fewer_deletes_than_the_least_go,
+    a_route_that_replaces_slices_waits_whole,
+    a_rule_may_hold_the_whole_delivery,
+    a_group_waits_together,
+    one_change_is_approved_and_another_waits,
+    a_delivery_waits_whole_until_it_is_approved,
+    a_rejected_change_is_set_aside,
+    what_waited_behind_goes_after_what_was_approved,
+    what_waited_behind_is_judged_after_a_rejection,
+    a_required_rule_holds_with_no_approval,
+    watching_counts_what_would_have_waited,
 )
 """Every contract scenario, in the order a person meets them."""
