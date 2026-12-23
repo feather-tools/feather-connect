@@ -123,6 +123,7 @@ def retry_task(tx: Transaction, task_id: UUID, row_version: int) -> None:
             "is_cancel_requested": False,
             "host_crash_count": 0,
             "sign_in_rerun_used": False,
+            "budget_waits_without_progress": 0,  # the retry a never-progressing wait advises waits afresh
         },
         row_version,
     )
