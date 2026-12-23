@@ -226,7 +226,8 @@ On the command line: `fcon holds show <hold>` and `fcon holds approve|reject <ho
 [{"key", "op", "rule", "why", "current", "current_is", "record", "behind"}]}}`: `current` is what the destination
 has, `current_is` says how that is known (`read`, `last sent` or `not known`), `record` what would be sent (null for a
 delete), and `behind` how many later changes wait behind it, every one counted. An approver who may not see personal
-data gets the key and the rule's name, and no values: `current`, `record` and `why` are left out.
+data gets no values: `current`, `current_is` and `record` are null, and `why` is the rule's own text, such as
+`price moves over 30%`.
 
 ## Threats
 
