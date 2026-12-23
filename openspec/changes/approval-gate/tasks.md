@@ -5,7 +5,7 @@
 ## 2. Step definitions — one task per group of pending steps; each = fails for the right reason → implement → passes → commit
 
 - [x] 2.1 approvals: normal changes and a few deletes go at once
-- [ ] 2.2 approvals: a mass delete waits while the rest goes; fewer than ten never count; the operator's limits
+- [x] 2.2 approvals: a mass delete waits while the rest goes; fewer than ten never count; the operator's limits (steps written, failing)
 - [ ] 2.3 approvals: a route that replaces a slice waits whole, for a mass delete, for items its transform leaves out and for one matching record; a newer delivery supersedes the one waiting; an emptied slice is cleared
 - [ ] 2.4 approvals: a rule holds what it matches, for each kind of rule; nothing to compare with; a rule that holds the whole delivery
 - [ ] 2.5 approvals: a waiting change does not stop later ones; a newer change replaces the one waiting, one the route leaves out included

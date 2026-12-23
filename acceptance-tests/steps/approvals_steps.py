@@ -74,6 +74,14 @@ def step_tills_hold(context, count, store, item, price):
     _stock(context, store, count, {item: price})
 
 
+# -- what waits, as the operator says --------------------------------------------------
+
+
+@given('the operator has said that a mass delete on "{route:QText}" is over {number:d} records and over {percent:d}%')
+def step_mass_delete_is_both(context, route, number, percent):
+    context.approvals.mass_delete_needs_both(route, number, percent)
+
+
 # -- the prices change and are delivered --------------------------------------------------
 
 
@@ -86,6 +94,14 @@ def step_price_changes(context, item, store, price):
 @when("{count:d} items of store {store:d} are deleted at the source and the prices are delivered")
 def step_items_deleted(context, count, store):
     context.price_project.delete_items(store, count)
+    context.price_project.deliver()
+
+
+@when("{count:d} items of store {store:d} are deleted at the source, item {item:d} changes to {price:TillPrice}, and "
+      "the prices are delivered")  # fmt: skip
+def step_items_deleted_and_price_changes(context, count, store, item, price):
+    context.price_project.delete_items(store, count)
+    context.price_project.change_item(store, item, price=price)
     context.price_project.deliver()
 
 
@@ -110,3 +126,8 @@ def step_tills_have_items(context, count, store):
 @then('nothing waits for approval on "{route:QText}"')
 def step_nothing_waits(context, route):
     _ok(context.approvals.nothing_waits(route))
+
+
+@then('{count:d} deletes wait for approval on "{route:QText}", because they "{reason:QText}"')
+def step_deletes_wait(context, count, route, reason):
+    _ok(context.approvals.deletes_wait(route, count, reason))
