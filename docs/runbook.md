@@ -400,7 +400,7 @@ is shown, not failed: the run's page and `fcon runs` say "waiting for budget sho
   once. Raise a limit only to what the other system allows: the budget is there so its 429s and
   blocks never happen.
 - **Urgent work starved by other work:** give the budget a reserved share (`--reserved 30`) and
-  make the urgent flow or route high priority (`fcon settings set <flow or route> priority high`);
+  make the urgent flow or route high priority (`fcon settings set <flow or route> call-priority high`);
   normal work then stops short of the reserved share.
 
 ### A read fails as never fitting its budget
