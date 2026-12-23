@@ -9,8 +9,10 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
-from server_kit import Ledger, a_catalog, an_order
+from server_kit import Ledger, a_catalog, an_order, kept_of
 
+from fcon_server.delivery import sending
+from fcon_server.delivery.holding import ToHold
 from fcon_server.delivery.listing import route_name
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store
@@ -81,15 +83,65 @@ def test_an_approver_decides_a_hold_saying_why(
 
 
 @pytest.mark.usefixtures("staging")
-def test_a_decision_needs_a_reason(
+def test_a_rejection_needs_a_reason_and_an_approval_of_no_delete_does_not(
     fcon: Fcon, held: Ledger, make_token: Callable[..., str], monkeypatch: pytest.MonkeyPatch
 ):
     approver(make_token, monkeypatch)
-    hold = next(each for each in listed(fcon) if each["state"] == "waiting")
+    hold = hold_of(fcon, held)
 
-    code, output = fcon("holds", "approve", hold["id"], "--env", "staging")
+    rejected, why = fcon("holds", "reject", hold["id"], "--env", "staging")
+    approved, output = fcon("holds", "approve", hold["id"], "--env", "staging")
 
-    assert code == 2 and "a decision needs the hold's id and a reason" in output
+    assert rejected != 0 and "needs a reason" in why
+    assert approved == 0, output
+
+
+@pytest.mark.usefixtures("staging")
+def test_a_decision_needs_the_holds_id(fcon: Fcon, make_token: Callable[..., str], monkeypatch: pytest.MonkeyPatch):
+    approver(make_token, monkeypatch)
+
+    code, output = fcon("holds", "approve", "--env", "staging")
+
+    assert code == 2 and "a decision needs the hold's id" in output
+
+
+@pytest.mark.usefixtures("staging")
+def test_a_hold_no_one_made_is_not_decided(
+    fcon: Fcon, held: Ledger, make_token: Callable[..., str], monkeypatch: pytest.MonkeyPatch
+):
+    approver(make_token, monkeypatch)
+
+    code, output = fcon("holds", "approve", str(held.route_id), "--env", "staging")
+
+    assert code != 0 and f"no hold {held.route_id}" in output
+
+
+@pytest.fixture
+def orders_held(store: Store) -> Ledger:
+    """A route whose delivery left orders 1001 to 1003 waiting: the first by the rule `low`, the others by `high`."""
+    dataset_id, routes = a_catalog(store, DEFAULT, {"tills": {}})
+    route = Ledger(store, DEFAULT, dataset_id, routes["tills"])
+    attempt = route.started(route.seal(an_order(1001), an_order(1002), an_order(1003)))
+    changes = route.run(lambda tx: sending.block_changes(tx, attempt, 0)).changes
+    rules = {"1001": "low", "1002": "high", "1003": "high"}
+    route.take_out(attempt, *(ToHold(kept_of(change, rule=rules[change.key])) for change in changes))
+    return route
+
+
+@pytest.mark.usefixtures("staging")
+def test_an_approver_decides_part_of_a_hold(
+    fcon: Fcon, orders_held: Ledger, make_token: Callable[..., str], monkeypatch: pytest.MonkeyPatch
+):
+    approver(make_token, monkeypatch)
+    hold = hold_of(fcon, orders_held)
+
+    _, by_rule = fcon("holds", "approve", hold["id"], "--rule", "low", "--env", "staging")
+    _, one_key = fcon("holds", "reject", hold["id"], "--key", "1002", "--reason", "no", "--env", "staging")
+    _, the_last = fcon("holds", "approve", hold["id"], "--key", "1003", "--env", "staging")
+
+    assert f"part of the hold {hold['id']} is approved: 2 change(s) still wait." in by_rule
+    assert f"part of the hold {hold['id']} is rejected: 1 change(s) still wait." in one_key
+    assert f"the hold {hold['id']} is approved." in the_last
 
 
 @pytest.mark.usefixtures("staging")

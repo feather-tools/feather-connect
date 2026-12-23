@@ -16,7 +16,7 @@ from psycopg.types.json import Jsonb
 from server_kit import Ledger, a_catalog, an_order, kept_of
 
 from fcon_server.data.snapshot import SnapshotError
-from fcon_server.delivery import holds, listing, operating, parents, recording, sending
+from fcon_server.delivery import deciding, listing, operating, parents, recording, sending
 from fcon_server.delivery.holding import ToHold
 from fcon_server.delivery.order import Started
 from fcon_server.delivery.sending import Change
@@ -316,7 +316,7 @@ def test_a_child_waiting_past_the_limit_does_not_wait_for_another_parent_that_do
 
 def decide(route: Ledger, *, approve: bool) -> None:
     [hold_id] = waiting_holds(route)
-    holds.decide(route.store, approver(route), hold_id, approve=approve, reason="fine")
+    deciding.decide(route.store, approver(route), hold_id, approve=approve, reason="fine")
 
 
 def skip_waiting(route: Ledger) -> None:

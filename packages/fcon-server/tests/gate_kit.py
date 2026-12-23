@@ -16,7 +16,7 @@ from fcon_sdk.boundary.judging import ShapedBlock
 from fcon_sdk.boundary.secrets import Redactor
 from fcon_sdk.changes import Change, ChangeBlock, Outcome, Outcomes, Record
 from fcon_sdk.core.keys import idem_key
-from fcon_server.delivery import gate, holds, kept, order, outgoing, recording, resending, sending
+from fcon_server.delivery import deciding, gate, kept, order, outgoing, recording, resending, sending
 from fcon_server.delivery.gate_host import CannotReadError, Written
 from fcon_server.delivery.kept import KeptChange
 from fcon_server.delivery.order import Started
@@ -187,13 +187,13 @@ def approver(route: Ledger) -> Caller:
 def approve(route: Ledger) -> UUID | None:
     """An approver lets the route's one waiting hold go; gives the delivery that made, if any."""
     [hold_id] = waiting_holds(route)
-    return holds.decide(route.store, approver(route), hold_id, approve=True, reason="fine").made
+    return deciding.decide(route.store, approver(route), hold_id, approve=True, reason="fine").made
 
 
 def reject(route: Ledger) -> None:
     """An approver rejects the route's one waiting hold."""
     [hold_id] = waiting_holds(route)
-    holds.decide(route.store, approver(route), hold_id, approve=False, reason="mistyped")
+    deciding.decide(route.store, approver(route), hold_id, approve=False, reason="mistyped")
 
 
 def resend_all(route: Ledger) -> None:

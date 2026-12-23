@@ -16,8 +16,8 @@ from server_kit import Ledger, an_order, kept_of
 
 from fcon_sdk.core.gate_judging import Verdict
 from fcon_server.delivery import (
+    deciding,
     holding,
-    holds,
     kept,
     ledger,
     listing,
@@ -44,7 +44,7 @@ def decide(route: Ledger, *, approve: bool, hold_id: UUID | None = None) -> UUID
     caller = Caller(replace(route.tenant, reason="looked at it"), Role.OPERATOR, may_decide_holds=True)
     if hold_id is None:
         [hold_id] = [hold.id for hold in hold_rows(route) if hold.state == "waiting"]
-    return holds.decide(route.store, caller, hold_id, approve=approve, reason="looked at it").made
+    return deciding.decide(route.store, caller, hold_id, approve=approve, reason="looked at it").made
 
 
 @dataclass(frozen=True)

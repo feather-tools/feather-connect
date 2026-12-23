@@ -32,7 +32,7 @@ from server_kit import Ledger, an_order
 
 from fcon_sdk.changes import Change
 from fcon_sdk.core.keys import change_id
-from fcon_server.delivery import holds, ledger, listing, operating, recording, sending, starting
+from fcon_server.delivery import deciding, ledger, listing, operating, recording, sending, starting
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store
 
@@ -227,10 +227,10 @@ def test_a_change_behind_waits_until_every_piece_of_the_record_in_front_is_decid
     deliver(orders, shop, an_order(1001, amount="11.00"))
     first, second = waiting_holds(orders)
 
-    holds.decide(orders.store, approver(orders), first, approve=True, reason="fine")
+    deciding.decide(orders.store, approver(orders), first, approve=True, reason="fine")
     assert still_waiting(orders) == [("1001", "approval"), ("1001", "earlier")]
 
-    holds.decide(orders.store, approver(orders), second, approve=True, reason="fine")
+    deciding.decide(orders.store, approver(orders), second, approve=True, reason="fine")
     assert still_waiting(orders) == []
 
 

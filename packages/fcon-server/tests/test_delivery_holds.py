@@ -16,9 +16,9 @@ from server_kit import Ledger, an_order, kept_of
 
 from fcon_sdk.core.gate_judging import EVERY_DELIVERY
 from fcon_server.catalog import operator_settings
-from fcon_server.delivery import holds, listing, operating, recording, resending, sending, set_aside, starting
+from fcon_server.delivery import deciding, holds, listing, operating, recording, resending, sending, set_aside, starting
+from fcon_server.delivery.deciding import Decided, HoldDecidedError, NoSuchHoldError
 from fcon_server.delivery.holding import ToHold
-from fcon_server.delivery.holds import Decided, HoldDecidedError, NoSuchHoldError
 from fcon_server.store.context import Context
 from fcon_server.store.tables import HOLD, SET_ASIDE_RECORD
 from fcon_server.store.transaction import Transaction
@@ -107,7 +107,7 @@ def test_an_approved_delivery_hold_lets_the_delivery_wait_again(warehouse: Ledge
     delivery_id = held_whole(warehouse)
     hold = hold_rows(warehouse)[0]
 
-    decided = holds.decide(warehouse.store, approver(warehouse), hold.id, approve=True, reason="fine")
+    decided = deciding.decide(warehouse.store, approver(warehouse), hold.id, approve=True, reason="fine")
 
     assert decided == Decided(hold.id, "approved", None)
     assert one(warehouse, delivery_id).state == "waiting"
@@ -120,7 +120,7 @@ def test_a_rejected_delivery_hold_skips_the_delivery_with_no_catch_up(warehouse:
     delivery_id = held_whole(warehouse)
     hold = hold_rows(warehouse)[0]
 
-    decided = holds.decide(warehouse.store, approver(warehouse), hold.id, approve=False, reason="not now")
+    decided = deciding.decide(warehouse.store, approver(warehouse), hold.id, approve=False, reason="not now")
 
     assert decided.made is None
     assert [(row.state, row.reason) for row in shown(warehouse)] == [("skipped", "not now")]
@@ -133,7 +133,7 @@ def test_approving_a_held_delivery_that_had_failed_gives_it_full_tries(warehouse
     warehouse.hold_whole(delivery_id)
     hold = hold_rows(warehouse)[0]
 
-    holds.decide(warehouse.store, approver(warehouse), hold.id, approve=True, reason="fine")
+    deciding.decide(warehouse.store, approver(warehouse), hold.id, approve=True, reason="fine")
 
     assert (one(warehouse, delivery_id).state, one(warehouse, delivery_id).tries_from_attempt) == ("waiting", 3)
     shown_attempts = warehouse.run(lambda tx: listing.deliveries(tx, name_of(warehouse))).deliveries[0].attempts
@@ -147,7 +147,7 @@ def test_rejecting_a_held_delivery_that_superseded_another_makes_a_catch_up(ware
     warehouse.hold_whole(newer)
     hold = hold_rows(warehouse)[0]
 
-    decided = holds.decide(warehouse.store, approver(warehouse), hold.id, approve=False, reason="no")
+    decided = deciding.decide(warehouse.store, approver(warehouse), hold.id, approve=False, reason="no")
 
     assert decided.made is not None
     assert (one(warehouse, decided.made).kind, one(warehouse, decided.made).state) == ("catch_up", "waiting")
@@ -160,7 +160,7 @@ def test_rejecting_a_held_catch_up_makes_no_further_catch_up(warehouse: Ledger):
     warehouse.hold_whole(catch_up)
     hold = next(row for row in hold_rows(warehouse) if row.delivery_id == catch_up)
 
-    decided = holds.decide(warehouse.store, approver(warehouse), hold.id, approve=False, reason="no")
+    decided = deciding.decide(warehouse.store, approver(warehouse), hold.id, approve=False, reason="no")
 
     assert decided.made is None
     assert [row.kind for row in shown(warehouse)] == ["live", "catch_up"]
@@ -169,10 +169,10 @@ def test_rejecting_a_held_catch_up_makes_no_further_catch_up(warehouse: Ledger):
 def test_a_decided_hold_is_not_decided_again(warehouse: Ledger):
     held_whole(warehouse)
     hold = hold_rows(warehouse)[0]
-    holds.decide(warehouse.store, approver(warehouse), hold.id, approve=True, reason="fine")
+    deciding.decide(warehouse.store, approver(warehouse), hold.id, approve=True, reason="fine")
 
     with pytest.raises(HoldDecidedError, match="approved"):
-        holds.decide(warehouse.store, approver(warehouse), hold.id, approve=False, reason="no")
+        deciding.decide(warehouse.store, approver(warehouse), hold.id, approve=False, reason="no")
 
 
 def test_another_tenants_hold_is_not_found(warehouse: Ledger, new_tenant: Callable[[], Context]):
@@ -181,7 +181,7 @@ def test_another_tenants_hold_is_not_found(warehouse: Ledger, new_tenant: Callab
     other = Caller(new_tenant(), Role.OPERATOR, may_decide_holds=True)
 
     with pytest.raises(NoSuchHoldError):
-        holds.decide(warehouse.store, other, hold.id, approve=True, reason="fine")
+        deciding.decide(warehouse.store, other, hold.id, approve=True, reason="fine")
 
     assert hold_rows(warehouse)[0].state == "waiting"
     assert holds.list_holds(warehouse.store, other) == []
@@ -199,7 +199,7 @@ def test_an_operator_without_the_approver_grant_is_refused_and_audited(warehouse
     operator = Caller(warehouse.tenant, Role.OPERATOR)
 
     with pytest.raises(GrantMissingError, match="deciding holds needs the right to decide holds"):
-        holds.decide(warehouse.store, operator, hold.id, approve=True, reason="fine")
+        deciding.decide(warehouse.store, operator, hold.id, approve=True, reason="fine")
     with pytest.raises(NotAllowedError):
         holds.list_holds(warehouse.store, Caller(warehouse.tenant, Role.VIEWER, may_decide_holds=True))
 
@@ -295,7 +295,7 @@ def test_an_approved_records_hold_sends_its_records_still_waiting_in_one_release
     delivery_id, hold_id = records_held(warehouse, "1001", "1002")
     warehouse.apply(warehouse.seal(an_order(1002, amount="30.00")))
 
-    decided = holds.decide(warehouse.store, approver(warehouse), hold_id, approve=True, reason="fine")
+    decided = deciding.decide(warehouse.store, approver(warehouse), hold_id, approve=True, reason="fine")
 
     assert decided.made is not None
     released = one(warehouse, decided.made)
@@ -312,7 +312,7 @@ def test_a_restart_withdraws_a_records_hold(warehouse: Ledger):
     warehouse.run(lambda tx: starting.start_route(tx, warehouse.route_id, "restarted"))
 
     with pytest.raises(HoldDecidedError, match="withdrawn"):
-        holds.decide(warehouse.store, approver(warehouse), hold_id, approve=True, reason="fine")
+        deciding.decide(warehouse.store, approver(warehouse), hold_id, approve=True, reason="fine")
 
 
 @dataclass(frozen=True)
@@ -337,7 +337,7 @@ def set_aside_rows(route: Ledger) -> list[SetAsideRow]:
 def test_a_rejected_records_hold_sets_its_records_aside(warehouse: Ledger):
     _, hold_id = records_held(warehouse, "1001", "1002")
 
-    decided = holds.decide(warehouse.store, approver(warehouse), hold_id, approve=False, reason="wrong amounts")
+    decided = deciding.decide(warehouse.store, approver(warehouse), hold_id, approve=False, reason="wrong amounts")
 
     assert decided == Decided(hold_id, "rejected", None)
     assert [row.state for row in waiting_rows(warehouse)] == ["set_aside", "set_aside"]
@@ -351,7 +351,7 @@ def test_a_records_hold_whose_records_are_all_gone_closes_with_no_delivery(wareh
     _, hold_id = records_held(warehouse, "1001")
     warehouse.apply(warehouse.seal(an_order(1001, amount="30.00")))
 
-    decided = holds.decide(warehouse.store, approver(warehouse), hold_id, approve=True, reason="fine")
+    decided = deciding.decide(warehouse.store, approver(warehouse), hold_id, approve=True, reason="fine")
 
     assert decided == Decided(hold_id, "approved", None)
 
@@ -361,7 +361,7 @@ def test_a_records_hold_whose_records_are_all_gone_closes_with_no_delivery(wareh
 
 def released(route: Ledger) -> UUID:
     _, hold_id = records_held(route, "1001")
-    made = holds.decide(route.store, approver(route), hold_id, approve=True, reason="fine").made
+    made = deciding.decide(route.store, approver(route), hold_id, approve=True, reason="fine").made
     assert made is not None
     return made
 
@@ -461,7 +461,7 @@ def test_two_racing_set_asides_of_a_key_make_one_row(warehouse: Ledger):
 def test_holds_are_listed_waiting_first_with_their_route_slice_and_version(warehouse: Ledger):
     first_delivery = held_whole(warehouse)
     first = hold_rows(warehouse)[0]
-    holds.decide(warehouse.store, approver(warehouse), first.id, approve=True, reason="fine")
+    deciding.decide(warehouse.store, approver(warehouse), first.id, approve=True, reason="fine")
     warehouse.finish_without(warehouse.started(first_delivery))
     held_whole(warehouse, amount="20.00")
 
@@ -489,7 +489,7 @@ def test_a_hold_of_no_delivery_is_closed_by_its_decision_alone(warehouse: Ledger
 
     hold_id = warehouse.run(shape_change)
 
-    assert holds.decide(warehouse.store, approver(warehouse), hold_id, approve=True, reason="fine") == Decided(
+    assert deciding.decide(warehouse.store, approver(warehouse), hold_id, approve=True, reason="fine") == Decided(
         hold_id, "approved", None
     )
 
