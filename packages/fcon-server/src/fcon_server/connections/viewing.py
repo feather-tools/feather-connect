@@ -104,7 +104,8 @@ class ShownConnection:
         """What uses it, or will once its version is switched on, or that the code no longer names it."""
         if not self.users:
             return NO_LONGER_IN_THE_CODE
-        return ", ".join(self.users) + ("" if self.is_in_code else ", not switched on yet")
+        once = dict.fromkeys(self.users)  # two installed versions may name the same user
+        return ", ".join(once) + ("" if self.is_in_code else ", not switched on yet")
 
     @property
     def settings_set(self) -> int:
@@ -245,13 +246,13 @@ def _shown(name: str, named: NamedConnection | None, stored: _Stored, is_in_code
 
 
 def list_connections(store: Store, caller: Caller) -> list[ShownConnection]:
-    """Every connection the code names, and every one it no longer names that holds values, by name."""
+    """Every connection the code names, or an installed version still to be switched on names, and every one no longer named that holds values, by name."""
     require(store, caller, Action.SEE_CONNECTIONS)
     with store.transaction(caller.context) as tx:
         named = named_connections(tx)
         settable, coming = settable_connections(tx), coming_connections(tx)
         stored = _stored(tx, None)
-    names = set(named) | {name for name, values in stored.items() if values.has_values}
+    names = set(named) | coming | {name for name, values in stored.items() if values.has_values}
     return [
         _shown(name, named.get(name) or _to_set(settable.get(name), coming), stored.get(name, _Stored()), name in named)
         for name in sorted(names)

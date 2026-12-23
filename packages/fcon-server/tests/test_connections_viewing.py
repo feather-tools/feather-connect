@@ -100,6 +100,31 @@ def test_a_connection_only_an_installed_version_names_is_shown_to_set_before_the
         show_connection(clocked, operator(recorded), "till-odd")
 
 
+def test_the_list_shows_a_connection_to_come_before_it_has_a_value_naming_each_user_once(
+    clocked: Store, recorded: Context
+):
+    """The verifier, #173: the operator finds it in the list before the switch, as two installed versions name it."""
+    source = {
+        "class": "shop.Till",
+        "described": {},
+        "settings_schema": {"properties": {"api_key": {"x-fcon-secret": "api-key"}}},
+        "connection": "till-new",
+    }
+    datasets = [{"name": "till-flows.sales", "key": ["id"], "source": source}]
+    for version in ("2.0", "2.1"):
+        installed(
+            clocked,
+            recorded,
+            version,
+            definitions_of(version, package="till-flows", datasets=datasets),
+            package="till-flows",
+        )
+
+    listed = {each.name: each for each in list_connections(clocked, operator(recorded))}
+
+    assert (listed["till-new"].used_by, listed["till-new"].secrets_set) == ("till-flows.sales, not switched on yet", 0)
+
+
 def test_a_connection_a_later_version_dropped_is_no_longer_in_the_code(clocked: Store, tenant: Context):
     """The version that named it is still installed, and served before: it is not one to come."""
     source = {
