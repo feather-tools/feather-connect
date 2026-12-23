@@ -241,7 +241,7 @@ def test_an_install_of_a_version_withdrawn_since_is_refused(site: Site, client: 
     shown = page(client, PACKAGE)
     withdraw(site.store, operator(site.context), "shop-flows", "1.4")
 
-    assert alert_of(press(client, shown, "Install 1.4")) == (409, "Shop-flows 1.4 is withdrawn.")
+    assert alert_of(press(client, shown, "Install 1.4")) == (409, "shop-flows 1.4 is withdrawn.")
 
 
 def test_an_install_of_a_version_not_published_is_not_found(site: Site, client: TestClient):
@@ -379,9 +379,9 @@ def test_what_stops_a_switch_leads_to_where_it_is_fixed(site: Site, client: Test
     shown = page(client, f"{PACKAGE}/versions/1.4/switch")
 
     assert words(shown, ".alert li") == [
-        "The connection shop-api has no value for its secret api-key. Open shop-api",
+        "the connection shop-api has no value for its secret api-key. Open shop-api",
         (
-            "Shop-flows.orders-sync waits for the data of stock-flows.stock-feed, which is off."
+            "shop-flows.orders-sync waits for the data of stock-flows.stock-feed, which is off."
             " Switch shop-flows.orders-sync off first, or switch stock-flows.stock-feed on. Open stock-flows.stock-feed"
         ),
     ]
@@ -400,7 +400,7 @@ def test_a_version_not_ready_by_the_time_it_is_confirmed_is_refused(site: Site, 
 
     assert status == 409
     assert alert == (
-        "shop-flows 1.3 can't be switched on yet: Shop-flows 1.3 is withdrawn."
+        "shop-flows 1.3 can't be switched on yet: shop-flows 1.3 is withdrawn."
         " Publish a new version with the fix, install it, then switch to that. Open shop-flows"
     )
 
@@ -450,7 +450,7 @@ def test_a_cancel_pressed_twice_says_there_is_no_switch(site: Site, client: Test
     shown = page(client, PACKAGE)
     press(client, shown, "Cancel the switch")
 
-    assert alert_of(press(client, shown, "Cancel the switch")) == (409, "Shop-flows has no switch in progress.")
+    assert alert_of(press(client, shown, "Cancel the switch")) == (409, "shop-flows has no switch in progress.")
 
 
 # -- a protected environment -------------------------------------------------------------------

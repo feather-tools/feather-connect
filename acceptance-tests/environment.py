@@ -23,6 +23,7 @@ from pages.event_commands import EventCommands
 from pages.events_project import EventsProject
 from pages.first_admin import FirstAdministrator
 from pages.flow_code import FlowCode
+from pages.flow_pages import FlowPage, FlowsPage
 from pages.flow_tests import FlowTests
 from pages.project_commands import ProjectCommands
 from pages.readiness import Readiness
@@ -33,6 +34,7 @@ from pages.not_found_page import NotFoundPage
 from pages.oauth2_project import OAuth2Project
 from pages.overview_page import OverviewPage
 from pages.package_installing import PackageInstalling
+from pages.package_pages import PackagePage, PackagesPage
 from pages.package_publishing import PackagePublishing
 from pages.package_switching import PackageSwitching
 from pages.own_product import OwnProduct
@@ -56,6 +58,7 @@ from pages.terminal import Terminal
 from pages.user_commands import UserCommands
 from pages.store_table import StoreTable
 from pages.workers import Workers
+from pages.workers_page import WorkersPage
 from pages.pos_control_api import PosControlApi
 from pages.pos_control_page import PosControlPage
 from pages.pos_program import PosProgram
@@ -173,6 +176,11 @@ def before_scenario(context, scenario):
     context.connector_listing = ConnectorListing(context.world, context.connections, context.dashboard,
                                                  context.accessibility)  # fmt: skip
     context.connection_page = ConnectionPage(context.world)
+    context.packages_page = PackagesPage(context.world)
+    context.package_page = PackagePage(context.world)
+    context.flows_page = FlowsPage(context.world)
+    context.flow_page = FlowPage(context.world)
+    context.workers_page = WorkersPage(context.world)
     context.run_actions = RunActions(context.world, context.catalog, context.audit_log)
     context.container_host = ContainerHost(context.world)
     context.standard_setup = StandardSetup(context.world, context.container_host)

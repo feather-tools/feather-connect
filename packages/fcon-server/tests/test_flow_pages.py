@@ -184,7 +184,7 @@ def test_a_flow_waiting_for_one_that_is_off_is_refused_naming_both(empty_databas
 
     assert alert_of(answer) == (
         409,
-        "Shop-flows.orders-sync waits for the data of stock-flows.stock-feed, which is off.",
+        "shop-flows.orders-sync waits for the data of stock-flows.stock-feed, which is off.",
     )
 
 
@@ -266,7 +266,7 @@ def test_a_schedule_changed_since_it_was_read_is_refused(site: Site, client: Tes
 
     answer = press(client, shown, "Save", value="every 1h")
 
-    assert alert_of(answer) == (409, CHANGED)
+    assert alert_of(answer) == (409, CHANGED.replace("flow", "schedule"))
     after = soup(answer.text)
     assert row(after, "schedule")[1] == "every 2h The code's own: every 15m"
     assert after.select_one("#edit-value") is None

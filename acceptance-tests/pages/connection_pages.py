@@ -51,7 +51,7 @@ questions.
 
 import re
 from datetime import UTC, datetime
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urljoin, urlparse
 
 import psycopg
 from playwright.sync_api import Error as PlaywrightError
@@ -66,6 +66,9 @@ from support.presses import answer_forms_slowly, press_twice
 LIST_PATH = "/connections"
 REFUSED_STATUS = 403
 REFUSED_STATUSES = {"refused": 400, "changed since read": 409}
+NOT_ALLOWED = "Not allowed"  # the heading of the page a role that may not is answered, for a page or a form
+FORM_TOKEN_FIELD = "csrf_token"  # every form's token (fcon_server.gate)
+OVERVIEW_PATH = "/"  # a page anyone signed in may open, whose sign-out form holds the token
 
 # The list.
 LIST_CAPTION = "Connections"
@@ -166,17 +169,22 @@ class Dashboard:
     def sign_in_operator(self):
         self.sign_in(world.THE_USER, OPERATOR)
 
+    def sign_in_another_operator(self):
+        """A second operator, in a browser of their own beside the user's (SECOND_OPERATOR)."""
+        self.sign_in(SECOND_OPERATOR, OPERATORS[SECOND_OPERATOR])
+
     def sign_in_two_operators(self):
         for who, person in OPERATORS.items():
             self.sign_in(who, person)
 
 
 class DashboardScreen:
-    """What the two pages share: whose browser they drive, what each answer was and held."""
+    """What the dashboard's pages share: whose browser they drive, what each answer was and held."""
 
     def __init__(self, world_):
         self.world = world_
         self.who = world.THE_USER
+        self.began = _now()  # no change the scenario makes is older
         self.response = None
         self.sources = []  # (address, HTML) of every page the scenario was answered
 
@@ -195,8 +203,18 @@ class DashboardScreen:
         if response is not None:
             self.sources.append((response.url, response.text()))
 
+    def as_person(self, who):
+        """From now on the page is `who`'s: the user's, the first or the second operator's."""
+        self.who = who
+
     def _go(self, path):
         self._answered(self.page.goto(path))
+
+    def _open(self, path):
+        """Opens the page at `path`, which must be there."""
+        self._go(path)
+        if self.response is None or self.response.status != 200:
+            raise AssertionError("%s did not open: %s" % (path, self.where()))
 
     def _follow(self, locator, what):
         """Presses a link or a button that leads to a new page, and keeps the page it led to."""
@@ -205,6 +223,45 @@ class DashboardScreen:
         with self.page.expect_navigation() as navigation:
             locator.click()
         self._answered(navigation.value)
+
+    def _press_twice(self, button, what):
+        """Presses the button of a form twice, a tenth of a second apart (support/presses.py), and keeps the
+        answer to its form."""
+        if button.count() != 1:
+            raise AssertionError("%d %s (expected 1) at %s" % (button.count(), what, self.where()))
+        action = urlparse(button.evaluate("button => button.form.action")).path
+        with self.page.expect_response(lambda response: urlparse(response.url).path == action) as answer:
+            press_twice(self.page, button)
+        self.page.wait_for_load_state()
+        self.response = answer.value
+
+    def _post_by_hand(self, path, fields):
+        """Posts a form's `fields` to `path` as the browser would, with the session's form token but no button:
+        why it was not refused as not allowed to this role, if it was not."""
+        self._open(OVERVIEW_PATH)
+        token = self.page.locator("input[name=%s]" % FORM_TOKEN_FIELD).first.get_attribute("value")
+        answer = self.page.request.post(urljoin(self.page.url, path), form={FORM_TOKEN_FIELD: token or "", **fields},
+                                        max_redirects=0)  # fmt: skip
+        # An expired form is a 403 too: the page's words tell a role's refusal from it.
+        if answer.status == REFUSED_STATUS and NOT_ALLOWED in answer.text():
+            return None
+        return "a form posted to %s was answered %d, not %d saying %r" % (
+            path, answer.status, REFUSED_STATUS, NOT_ALLOWED)  # fmt: skip
+
+    def _page_refused_problem(self, caption, name):
+        """Why the page was not refused: a 403, with no table `caption` and nothing naming `name`."""
+        if self.response is None or self.response.status != REFUSED_STATUS:
+            return "expected status %d at %s" % (REFUSED_STATUS, self.where())
+        if self._table(caption).count() or name in self.page.locator("body").inner_text():
+            return "the refused page shows %r or %r at %s" % (caption, name, self.where())
+        return None
+
+    def _when_problem(self, at, shown):
+        """Why a time the page shows is not between the scenario's start and now."""
+        moment = _time(at)
+        if not self.began.replace(second=0, microsecond=0) <= moment <= _now():
+            return "the change is shown at %s, not between %s and now; %s" % (at, self.began, shown)
+        return None
 
     def _table(self, caption):
         return self.page.get_by_role("table", name=caption, exact=True)
@@ -253,11 +310,7 @@ class ConnectionsListPage(DashboardScreen):
 
     def refused_problem(self):
         """Why the list was not refused: a 403, with no connection listed."""
-        if self.response is None or self.response.status != REFUSED_STATUS:
-            return "expected status %d at %s" % (REFUSED_STATUS, self.where())
-        if self._table(LIST_CAPTION).count() or cp.CONNECTION in self.page.locator("body").inner_text():
-            return "the refused page shows the connections at %s" % self.where()
-        return None
+        return self._page_refused_problem(LIST_CAPTION, cp.CONNECTION)
 
     def lists_problem(self, name, used_by, settings, secrets):
         """Why the list does not show the connection used by that entry, with those counts and no test yet."""
@@ -282,7 +335,6 @@ class ConnectionPage(DashboardScreen):
 
     def __init__(self, world_):
         super().__init__(world_)
-        self.began = _now()  # no change the scenario makes is older
         self.posts = []  # the addresses of the forms the server received, in order
         self.slow = False
         self.pressed_at = None  # when Test connection was pressed
@@ -291,10 +343,6 @@ class ConnectionPage(DashboardScreen):
         self._go(connection_path(name))
         if self.response is None or self.response.status != 200:
             raise AssertionError("the page of the connection %s did not open: %s" % (name, self.where()))
-
-    def as_person(self, who):
-        """From now on the page is `who`'s: the first or the second operator."""
-        self.who = who
 
     # -- changing values -----------------------------------------------------------
 
@@ -471,13 +519,6 @@ class ConnectionPage(DashboardScreen):
         row, shown = self._setting_shown(setting)
         if row is None or (row["value"], row["source"]) != (value, source):
             return "expected the %s %r from %r; %s" % (setting, value, source, shown)
-        return None
-
-    def _when_problem(self, at, shown):
-        """Why a time the page shows is not between the scenario's start and now."""
-        moment = _time(at)
-        if not self.began.replace(second=0, microsecond=0) <= moment <= _now():
-            return "the change is shown at %s, not between %s and now; %s" % (at, self.began, shown)
         return None
 
     def shows_operator_problem(self, setting, value):

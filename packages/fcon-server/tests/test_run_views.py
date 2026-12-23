@@ -3,8 +3,10 @@
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
+import pytest
+
 from fcon_server.dashboard.runs import RunRow
-from fcon_server.run_views import Who, address, lasted, run_line, shell, task_name, when
+from fcon_server.run_views import Who, address, lasted, run_line, sentence, shell, task_name, when
 
 
 def test_a_duration_is_said_in_hours_minutes_or_seconds() -> None:
@@ -47,3 +49,15 @@ def test_the_shell_warns_when_package_hosts_run_unisolated_and_only_then() -> No
 
     assert warned.warning == "Package code is not isolated: it can read the worker's database password."
     assert quiet.warning is None
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        ("the run is over", "The run is over."),
+        ("shop-flows.orders waits for stock.", "shop-flows.orders waits for stock."),
+    ],
+    ids=["words", "a-name"],
+)
+def test_a_refusal_reads_as_a_sentence_and_keeps_a_name_as_it_is(text: str, said: str):
+    assert sentence(text) == said
