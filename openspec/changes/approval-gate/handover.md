@@ -43,8 +43,11 @@ continue the change in autopilot mode with the `change-modes` skill."
   timed out.
 - **Tests after the merge:** the flow library's 1,714 tests passed, and so did the server's tests of the gate, the
   package host, deliver tasks, budgets and settings, with new ones for a budget reached while the gate reads.
-  Ruff is clean. The full server and command-line suites were still running when this was written, and the
-  acceptance scenarios have not run on the merged code.
+  Ruff is clean. The full server and command-line suites were stopped part-way on the old computer, with a few
+  failures not looked at, so they say nothing.
+- **Look at this first:** GitHub's full Linux run of the merged code (commit 876b99fa), started 23-Dec-2026 at 13:28 UTC
+  and not finished when this was written: https://github.com/feather-tools/feather-connect/actions/runs/51343875338.
+  Settle any failure in it before the work below.
 
 ## What is left, in order
 
@@ -58,7 +61,7 @@ continue the change in autopilot mode with the `change-modes` skill."
    bulk and never audited, ADR 0049). Say plainly that a route with no approval setting now holds a mass delete.
 4. **4.1 and 4.4, the checks:** ruff, pyright, vulture, deptry per package, 100% coverage, the dependency audit,
    and every acceptance scenario. GitHub's full Linux run starts only in the merge queue or by hand:
-   `gh workflow run ci.yml --ref issue-171-approval-gate`. It has not run on this branch yet.
+   `gh workflow run ci.yml --ref issue-171-approval-gate`. Its first run on this branch is linked above.
 5. **4.3, the reviews:** the `security-baseline` checklist, and a code review by another model than the author.
    At most 3 rounds.
 6. **4.5:** the review videos for the owner, then the archive as the last commit. The owner merges.
