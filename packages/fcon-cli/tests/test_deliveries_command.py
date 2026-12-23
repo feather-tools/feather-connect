@@ -75,6 +75,7 @@ class Warehouse(fc.Destination):
 
     repeat_safe = "search_first"
     settings = WarehouseSettings
+    deletes = "skip" if _marker("keep-deleted") else "apply"
 
     def find(self, ctx, change):
         return fc.Outcome("applied", dest_id="W-found") if _marker("found") else None
@@ -403,6 +404,20 @@ def test_a_deleted_record_reaches_the_transform_with_its_last_content(fcon: Fcon
     fcon("data", "deliver", WAREHOUSE)
 
     assert {"route": "warehouse", "kind": "changes", "key": "c-7", "op": "delete"} in sent(project)
+
+
+def test_a_destination_that_skips_deletes_is_sent_none(fcon: Fcon, project: Path):
+    by_shop = ("--by", "shop")
+    read(fcon, project, "orders", {"order_id": 1001, "shop": "s1"}, options=by_shop)
+    fcon("data", "deliver", WAREHOUSE)
+    (project / "keep-deleted").touch()
+    whole = (*by_shop, "--complete", "--slice", "shop=s1")
+    read(fcon, project, "orders", {"order_id": 1002, "shop": "s1"}, options=whole)
+
+    fcon("data", "deliver", WAREHOUSE)
+
+    assert [each["key"] for each in sent(project)] == ["1001", "1002"]
+    assert [each["state"] for each in deliveries(fcon)] == ["applied", "applied"]
 
 
 def test_a_routes_transform_error_fails_the_delivery_logged_by_its_kind(
