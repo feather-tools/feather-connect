@@ -210,7 +210,7 @@ And the hold says 100.00 is the last value sent
 ```
 
 ### Requirement: The flow's designer writes a precondition
-The system SHALL hold each change for which the flow's own code says a person must approve it.
+The system SHALL hold each change for which the flow's own code says a person must approve it. An operator's change to a precondition lapses with it, once a new version of the flow no longer has that precondition.
 
 #### Scenario: Clearance items wait
 
@@ -230,6 +230,18 @@ And the tills hold 200 items of store 12, the clearance item 1001 among them at 
 And the operator has switched that rule off
 When item 1001 of store 12 changes to 90.00 and the prices are delivered
 Then the tills have item 1001 at 90.00
+```
+
+#### Scenario: A new version of the flow drops its precondition
+
+```gherkin
+Given a dataset of prices, split by store, delivered to the route "tills", whose flow says clearance items need approval
+And the tills hold 200 items of store 12, the clearance item 1001 among them at 100.00
+And the operator has set that rule to hold the whole department
+And a new version of the flow no longer has it
+When item 1001 of store 12 changes to 90.00 and the prices are delivered
+Then the tills have item 1001 at 90.00
+And the settings of "tills" say the operator's change no longer applies
 ```
 
 ### Requirement: The operator changes what waits and goes back to the flow's own
