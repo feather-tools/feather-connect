@@ -274,3 +274,16 @@ def test_a_tasks_budget_is_its_pinned_versions_not_the_live_ones(store: Store, t
     shop.goes_live_without_budgets()
 
     assert shop.budget_of(task_id) == TaskBudget("shop-api", "normal")
+
+
+def test_a_reads_budget_is_found_after_a_later_version_renamed_its_dataset(store: Store, tenant: Context):
+    """Adversarial round 3, L1-5: the live entry's new name is not its pinned flow's, which still names the old one."""
+    shop = Shop(store, tenant, dataset={"budget": "shop-api"})
+    task_id = shop.task("read")  # pinned at 1.0
+    with store.transaction(tenant) as tx:
+        tx.execute(
+            "UPDATE fcon.catalog_entry SET name = name || '-renamed' WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+            {"id": shop.dataset_id},
+        )
+
+    assert shop.budget_of(task_id) == TaskBudget("shop-api", "normal")
