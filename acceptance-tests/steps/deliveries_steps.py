@@ -176,6 +176,12 @@ def step_reads_one_order(context, order_id, shop, day):
     context.data_commands.read_orders([order_id], shop, day)
 
 
+@given("the user has read orders {ids:OrderIds} of shop {shop:d}, ordered on {day:Day}, and delivered to the warehouse")
+def step_has_read_orders_and_delivered(context, ids, shop, day):
+    context.data_commands.read_orders(ids, shop, day, setup=True)
+    context.deliveries.delivered_as_setup()
+
+
 @given("the user has read the same three orders again, with order {order_id:d}'s amount changed")
 def step_has_read_again_one_changed(context, order_id):
     context.data_commands.read_again(changed=order_id, setup=True)

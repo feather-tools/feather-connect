@@ -119,4 +119,87 @@ def step_hold_waiting_too_long(context):
 # -- an approver's token looks at a hold ------------------------------------------------------------
 
 
+@given('item {item:d} waits for approval on the route "{route:QText}" of "{environment:QText}", its price moving from '
+       "{before:TillPrice} to {after:TillPrice}")  # fmt: skip
+def step_item_waits_on_environment(context, item, route, environment, before, after):  # noqa: PLR0913 - the words' parts
+    asked = (item, route, before, after)
+    assert asked == (FIRST_ITEM, TILLS, EARLIER_PRICE, HELD_PRICE), "the step's setup is of another change: %r" % (asked,)
+    _price_change_waits(context, environment)
+
+
+@given('an administrator has made the token "{token:QText}" for the approver "{user:QText}", who may see personal data, '
+       'with the right to decide holds on "{environment:QText}"')  # fmt: skip
+def step_token_seeing_personal_data(context, token, user, environment):
+    context.server_commands.start(environment)
+    context.deliveries.make_token(token, user, dc.OPERATOR, approver_user=True, right=True, personal_data=True)
+
+
+@given('an administrator has made the token "{token:QText}" for the approver "{user:QText}", who may not see personal '
+       'data, with the right to decide holds on "{environment:QText}"')  # fmt: skip
+def step_token_not_seeing_personal_data(context, token, user, environment):
+    context.server_commands.start(environment)
+    context.deliveries.make_token(token, user, dc.OPERATOR, approver_user=True, right=True)
+
+
+@when("the user looks at that hold with that token")
+def step_looks_at_hold(context):
+    hold = context.approvals.only_hold(TILLS)
+    token = context.deliveries.scenario_token
+    context.changes_seen = context.approvals.changes_seen(hold, token)
+    context.hold_printed = context.approvals.printed(hold, token)
+
+
+@then("the user sees item {item:d} at {now:TillPrice} now and at {price:TillPrice} if approved, held because its price "
+      "moves more than {percent:d}%")  # fmt: skip
+def step_sees_change(context, item, now, price, percent):  # noqa: PLR0913 - the words' parts
+    why = "price moves from %s to %s, more than %d%%" % (now, price, percent)
+    _ok(context.approvals.sees_price_change(context.changes_seen, str(item), (now, price), why))
+
+
+@then("the user sees that item {item:d} waits because its price moves more than {percent:d}%")
+def step_sees_rule_only(context, item, percent):
+    assert percent == PERCENT, "the route's rule is of %d%%" % PERCENT
+    seen = [(change.key, change.rule) for change in context.changes_seen]
+    assert seen == [(str(item), rules.PRICE_MOVES)], "the user sees %r" % context.changes_seen
+
+
+@then("the user sees neither price")
+def step_sees_neither_price(context):
+    shown = [price for price in (EARLIER_PRICE, HELD_PRICE) if price in context.hold_printed]
+    assert not shown, "the user sees %r in: %s" % (shown, context.hold_printed)
+    _ok(context.approvals.sees_no_values(context.changes_seen))
+
+
 # -- part of a hold is decided -------------------------------------------------------------------------
+
+
+@given('a hold on the route "{route:QText}" of "{environment:QText}" with {prices:d} price changes and {deletes:d} deletes')
+def step_hold_with_prices_and_deletes(context, route, environment, prices, deletes):
+    assert route == TILLS, "the project's prices go to %r" % TILLS
+    project = context.price_project
+    _tills_of(context, environment, prices + deletes)
+    project.delete_items(STORE, deletes)
+    changed = sorted(project.stores[STORE])
+    deleted = [price.item for price in project.removed]
+    for item in changed:
+        project.change_item(STORE, item, price=HELD_PRICE)
+    project.deliver()
+    context.approvals.only_hold(route)
+    _ok(context.approvals.records_waiting(route, [str(item) for item in (*changed, *deleted)]))
+
+
+@when("the user approves the hold's price changes with that token")
+def step_approves_price_changes(context):
+    context.approvals.approve_rule(TILLS, rules.PRICE_MOVES, context.deliveries.scenario_token)
+
+
+@then('the {count:d} price changes are approved by "{user:QText}"')
+def step_price_changes_approved_by(context, count, user):
+    released = context.audit_log.records_released_by(context.deliveries.scenario_token, user)
+    assert len(released) == count, "%d waiting records were released by a token of %s: %r" % (
+        len(released), user, released)  # fmt: skip
+
+
+@then("the {count:d} deletes still wait")
+def step_the_deletes_still_wait(context, count):
+    _ok(context.approvals.deletes_wait(TILLS, count))

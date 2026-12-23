@@ -16,7 +16,7 @@
 - [x] 2.9 approvals: the operator's override and its reset; a required rule, and a new version that asks for more (steps written, failing)
 - [x] 2.10 approvals: no approval, every record, every delivery, by group, watch only (steps written, failing)
 - [x] 2.11 approvals: a hold waiting too long; when a reason is needed (steps written, failing)
-- [ ] 2.12 server-commands: the existing hold scenarios, their holds now made at the first try; a hold shown, with and without the personal-data right; part of a hold decided
+- [x] 2.12 server-commands: the existing hold scenarios, their holds now made at the first try; a hold shown, with and without the personal-data right; part of a hold decided (steps written, failing)
 
 ## 3. What no scenario drives — each arrives with the inner test that needs it
 
