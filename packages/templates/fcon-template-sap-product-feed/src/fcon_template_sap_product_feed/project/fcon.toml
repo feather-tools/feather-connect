@@ -4,7 +4,8 @@
 # environment variable FCON_SECRET_<NAME>.
 #
 # These values point at ERP 1, the simulated SAP S/4HANA (`uv run --project simulator
-# fcon-simulator` in Feather Connect's checkout), and at a Postgres database on this machine.
+# fcon-simulator` in Feather Connect's checkout), and at a Postgres database on this machine: the
+# checkout's development Postgres, on port 5442 (README.md, step 5).
 # Point them at your own CPI tenant and database: for a local run here or in fcon.local.toml;
 # on a server, as the operator sets the connections "sap-erp" and "shop-db".
 
@@ -27,14 +28,14 @@ client_id = "fcon-erp-1"
 # secret password. A database on another machine keeps tls_mode's default, verify-full.
 [settings.products-to-postgres]
 host = "127.0.0.1"
-port = 5432
+port = 5442
 database = "shop"
 user = "shop_feed"
 tls_mode = "disable"
 
 [settings.prices-to-postgres]
 host = "127.0.0.1"
-port = 5432
+port = 5442
 database = "shop"
 user = "shop_feed"
 tls_mode = "disable"
