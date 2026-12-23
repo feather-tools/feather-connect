@@ -10,12 +10,11 @@ each entry's current definition, as the claimed task's connection is.
 from dataclasses import dataclass
 from uuid import UUID
 
-from fcon_server.budgets.rules import Length, Priority, smallest_allowance
+from fcon_server.budgets.rules import Length, Priority, calls_per, smallest_allowance
 from fcon_server.budgets.windows import read_limits
 from fcon_server.store.transaction import Transaction
 
 LOGGER = "fcon.budgets"  # the budget service's logger, which its lines in a task's log name too
-_PER = {"second": "per second", "minute": "per minute", "hour": "per hour", "day": "per day"}
 
 
 @dataclass(frozen=True)
@@ -90,7 +89,7 @@ class BatchLimit:
     @property
     def reason(self) -> str:
         """Why a batch was cut to it: "split to fit budget shop-api: 1,000 calls per hour"."""
-        return f"split to fit budget {self.budget}: {self.calls:,} calls {_PER[self.window]}"
+        return f"split to fit budget {self.budget}: {calls_per(self.calls, self.window)}"
 
 
 def batch_limit(tx: Transaction, task_id: UUID) -> BatchLimit | None:

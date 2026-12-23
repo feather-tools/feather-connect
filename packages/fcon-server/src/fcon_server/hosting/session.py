@@ -435,6 +435,8 @@ class _Session:
         self.asked = _asked_keys(request)
         self.outcomes = _OUTCOMES | (_SIGNED_IN_ENDS if request.sign_in is not None else frozenset[str]())
         self.calls = calls
+        # Whether a wait keeps the blocks written: a plain read's, yes; an event seal's or a listing's start over.
+        self.resumes = request.events is None and request.fetch is None and not request.list_all
         if calls is not None:
             self.outcomes |= _BUDGETED_ENDS
 
@@ -493,6 +495,8 @@ class _Session:
         reported = _count(frame.header.get("calls"))
         if self.calls is not None:
             self.calls.count(reported)
+            if self.resumes:  # a read that waits from here carries on after this block (convention 19)
+                self.calls.progressed()
         self.done = replace(
             self.done,
             blocks=self.done.blocks + 1,
@@ -905,6 +909,7 @@ def _block_answer(  # noqa: PLR0913  # the host, the block and its request, and 
                 outcomes, pieces = _checked_outcomes(block, frame.body, request.block_cap, package_log.redactor)
                 if calls is not None:
                     calls.settle(_count(frame.header.get("calls")))
+                    calls.progressed()  # a done block is never sent again (convention 19)
                 return DeliverEnding("done", outcomes, pieces)
             case "end":
                 return _block_ended(frame, request, package_log.redactor, calls)

@@ -426,12 +426,23 @@ class TestABudgetedRead:
         assert shop.api.called == []
 
     def test_a_pushed_datasets_comparison_waiting_for_its_budget_is_cleaned_up_as_it_lists_all_again(self, shop: Shop):
-        shop.limits(per_day=1)
+        shop.limits(per_day=3)
+        shop.used(2)
         claimed = shop.claimed_read("listed", scheme="bucket:1", values={"bucket": 0})
 
         shop.read(claimed)
 
         assert (shop.task(claimed.id).state, shop.open_versions(claimed.id)) == ("waiting", [])
+
+    def test_a_pushed_datasets_comparison_needing_more_than_a_window_fails_as_never_fitting(self, shop: Shop):
+        """Convention 19: a listing starts over after every wait, so 2 calls through 1 a day would wait for ever."""
+        shop.limits(per_day=1)
+        claimed = shop.claimed_read("listed", scheme="bucket:1", values={"bucket": 0})
+
+        shop.read(claimed)
+
+        assert (shop.task(claimed.id).state, shop.open_versions(claimed.id)) == ("failed", [])
+        assert shop.task_error(claimed.id) == "never fits budget shop-api (1 call per day): raise the limit or retry"
 
     def test_a_wait_whose_claim_was_lost_writes_nothing_and_its_next_claim_cleans_the_read_up(
         self, shop: Shop, monkeypatch: pytest.MonkeyPatch

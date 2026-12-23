@@ -17,12 +17,15 @@ from datetime import datetime, timedelta
 from fcon_server.budgets.rules import (
     LENGTHS,
     Length,
+    Limits,
     Priority,
     block_lasts_s,
     block_size,
+    calls_per,
     counted_lengths,
     full_windows,
     never_fits,
+    smallest_allowance,
 )
 from fcon_server.budgets.waits import wake
 from fcon_server.budgets.windows import EPOCH, Window, has_room, hold, read_limits
@@ -62,6 +65,8 @@ class MustWait:
     """A take with no room: wait until `until`, the end of the first full window, `window`.
 
     `calls` and `priority` are the block it had no room for, so the park can look again for room.
+    `most_calls` is the fewest calls any limited window allows at that priority, in `most_window`:
+    work that has spent more than that since its last progress could never finish in one window.
     """
 
     budget: str
@@ -69,6 +74,21 @@ class MustWait:
     window: Length = "day"
     calls: int = 1
     priority: Priority = "normal"
+    most_calls: int | None = None
+    most_window: Length | None = None
+
+    def never_finishes(self, spent: int, cost: int) -> str | None:
+        """Why work that spent `spent` calls since its last progress, and asks for a call of `cost`, never finishes; else None.
+
+        Waiting would replay those calls in the next window and stop at the same point, for ever
+        (convention 19). The reason says what to do.
+        """
+        if self.most_calls is None or self.most_window is None or spent + cost <= self.most_calls:
+            return None
+        return (
+            f"never fits budget {self.budget} ({calls_per(self.most_calls, self.most_window)}): "
+            "raise the limit or retry"
+        )
 
 
 @dataclass(frozen=True)
@@ -138,12 +158,20 @@ def _locked_windows(tx: Transaction, budget: str) -> list[Window]:
     return hold(tx, budget)
 
 
-def _must_wait(
-    budget: str, windows: list[Window], full: tuple[Length, ...], *, calls: int, priority: Priority
+def _must_wait(  # noqa: PLR0913  # the budget, its limits and windows, which are full, and the block asked for
+    budget: str,
+    limits: Limits,
+    windows: list[Window],
+    full: tuple[Length, ...],
+    *,
+    calls: int,
+    priority: Priority,
 ) -> MustWait:
-    """The wait until the first of the full windows ends, for a block of `calls` at `priority`."""
+    """The wait until the first of the full windows ends, for a block of `calls` at `priority`, with the most a window allows."""
     first = min((window for window in windows if window.length in full), key=lambda window: window.ends_at)
-    return MustWait(budget, first.ends_at, first.length, calls, priority)
+    most = smallest_allowance(limits, priority)
+    most_calls, most_window = (None, None) if most is None else most
+    return MustWait(budget, first.ends_at, first.length, calls, priority, most_calls, most_window)
 
 
 def _count(tx: Transaction, budget: str, windows: list[Window], *, calls: int, priority: Priority) -> Block:
@@ -191,7 +219,7 @@ def take(  # noqa: PLR0913  # the store, whose budget, its priority, and the two
         used: dict[Length, int] = {window.length: window.used_now for window in windows}
         full = full_windows(limits, priority, used, calls=calls)
         if full:
-            return _must_wait(budget, windows, full, calls=calls, priority=priority)
+            return _must_wait(budget, limits, windows, full, calls=calls, priority=priority)
         return Granted(_count(tx, budget, windows, calls=calls, priority=priority))
 
 

@@ -105,6 +105,7 @@ class Calls:
         self.service = service
         self.block: Block | None = None
         self.spent = 0  # calls reported since the block was taken
+        self.since_progress = 0  # calls reported since the work last made progress that a wait keeps
         self.waited: MustWait | None = None
 
     @property
@@ -124,6 +125,9 @@ class Calls:
             self.block = taken.block
             return {"granted": taken.block.calls, "for_s": taken.block.lasts_s}
         if isinstance(taken, MustWait):
+            never = taken.never_finishes(self.since_progress, ask.cost)
+            if never is not None:
+                return {"never": never}
             self.waited = taken
             return {"wait": taken.budget, "until": taken.until.astimezone(UTC).isoformat()}
         return {"never": taken.reason}
@@ -131,6 +135,11 @@ class Calls:
     def count(self, calls: int) -> None:
         """Adds calls the host reported spending from its block."""
         self.spent += calls
+        self.since_progress += calls
+
+    def progressed(self) -> None:
+        """Marks progress a wait keeps (a read's block written, a delivery's block done): calls before it are never replayed."""
+        self.since_progress = 0
 
     def settle(self, calls: int) -> None:
         """Adds the `calls` reported last and gives back what the current block did not spend; the block is gone after."""

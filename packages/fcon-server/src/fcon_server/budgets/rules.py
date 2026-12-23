@@ -69,6 +69,11 @@ def smallest_allowance(limits: Limits, priority: Priority) -> tuple[int, Length]
     return min(allowances, key=lambda allowance: allowance[0])
 
 
+def calls_per(calls: int, length: Length) -> str:
+    """A number of calls over a window, as people read it: "1,000 calls per hour", "1 call per day"."""
+    return f"{calls:,} {'call' if calls == 1 else 'calls'} per {length}"
+
+
 def leaves_nothing_for_normal(limits: Limits) -> str | None:
     """Why the reserve leaves no call for normal priority in a limited window, naming it; None when every one leaves some.
 

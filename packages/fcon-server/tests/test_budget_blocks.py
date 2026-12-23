@@ -129,7 +129,9 @@ def test_a_take_with_no_room_must_wait_until_the_full_window_ends(
 
     answer = take(store, tenant.tenant_id, "shop-api", "high", want=1, cost=1)
 
-    assert answer == MustWait("shop-api", next_midnight(database_url), "day", calls=1, priority="high")
+    assert answer == MustWait(
+        "shop-api", next_midnight(database_url), "day", calls=1, priority="high", most_calls=5, most_window="day"
+    )
 
 
 def test_a_take_with_no_room_counts_nothing(store: Store, tenant: Context, limit: Limit, used: Used):

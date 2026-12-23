@@ -10,6 +10,7 @@ from fcon_server.budgets.rules import (
     Limits,
     block_lasts_s,
     block_size,
+    calls_per,
     counted_lengths,
     full_windows,
     leaves_nothing_for_normal,
@@ -144,3 +145,7 @@ def test_a_shorter_windows_limit_can_be_the_smallest_allowance_or_not():
 
 def test_a_budget_without_limits_has_no_smallest_allowance():
     assert smallest_allowance(Limits(), "normal") is None
+
+
+def test_calls_over_a_window_read_as_people_say_them():
+    assert (calls_per(1000, "hour"), calls_per(1, "day")) == ("1,000 calls per hour", "1 call per day")
