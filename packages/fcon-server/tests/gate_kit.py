@@ -16,8 +16,7 @@ from fcon_sdk.boundary.judging import ShapedBlock
 from fcon_sdk.boundary.secrets import Redactor
 from fcon_sdk.changes import Change, ChangeBlock, Outcome, Outcomes, Record
 from fcon_sdk.core.keys import idem_key
-from fcon_server.delivery import gate, holds, kept, order, outgoing, recording, sending
-from fcon_server.delivery.gate import Gate
+from fcon_server.delivery import gate, holds, kept, order, outgoing, recording, resending, sending
 from fcon_server.delivery.gate_host import CannotReadError, Written
 from fcon_server.delivery.kept import KeptChange
 from fcon_server.delivery.order import Started
@@ -76,6 +75,9 @@ class Shop:
         pieces = [SentPiece(each.change_id, each.op, each.key, each.record) for each in block.changes]
         outcomes = Outcomes.all_applied(block)
         outcomes.update({each.change_id: Outcome("refused") for each in block.changes if each.key in self.refuses})
+        if self.has is not None:
+            taken = [each for each in block.changes if each.change_id in self.has and each.key not in self.refuses]
+            self.has = {**self.has, **{each.change_id: each.record for each in taken}}
         return Written(pieces, outcomes)
 
     @property
@@ -113,10 +115,10 @@ def send(route: Ledger, shop: Shop, attempt: Started) -> str:
     if answer == "held":
         return "held"
     for block in route.run(lambda tx: sending.blocks_to_send(tx, attempt)):
-        if isinstance(answer, Gate):
-            answer.send(block)
-        else:
+        if answer is None:
             at_once(route, shop, attempt, block)
+        else:
+            answer.send(block)
     route.run(lambda tx: recording.finish(tx, attempt))
     return route.read(attempt.delivery_id).state
 
@@ -192,6 +194,14 @@ def reject(route: Ledger) -> None:
     """An approver rejects the route's one waiting hold."""
     [hold_id] = waiting_holds(route)
     holds.decide(route.store, approver(route), hold_id, approve=False, reason="mistyped")
+
+
+def resend_all(route: Ledger) -> None:
+    """An operator sends every record set aside on the route again."""
+    query = """SELECT id FROM fcon.set_aside_record
+        WHERE tenant_id = %(tenant_id)s AND route_id = %(id)s AND state = 'open'"""
+    for row in route.run(lambda tx: tx.fetch_all(Id, query, {"id": route.route_id})):
+        route.run(lambda tx, each=row.id: resending.resend(tx, each))
 
 
 def deliver_all(route: Ledger, shop: Shop) -> None:

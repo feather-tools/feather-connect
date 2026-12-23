@@ -194,10 +194,6 @@ def test_what_is_behind_a_change_that_waits_again_waits_again_too(route: NewRout
     assert (shop.got, still_waiting(prices_out)) == ([], [("1001", "approval"), ("1001", "earlier")])
 
     approve(prices_out)
-    shop.has = {"1001#0": {"amount": "150.00"}}
-    [again, _] = [each for each in prices_out.deliveries() if prices_out.read(each).state == "waiting"]
-    send(prices_out, shop, prices_out.started(again))
-    shop.has = {"1001#0": {"amount": "200.00"}}
     deliver_all(prices_out, shop)
     assert (len(shop.got), still_waiting(prices_out)) == (2, [])
 

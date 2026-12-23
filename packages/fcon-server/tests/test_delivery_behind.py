@@ -13,7 +13,6 @@ from gate_kit import (
     DAY,
     OVER_TWO,
     PRICE_MOVES,
-    Id,
     NewRoute,
     Shop,
     approve,
@@ -25,6 +24,7 @@ from gate_kit import (
     new_route,
     prices,
     reject,
+    resend_all,
     send,
     waiting_holds,
 )
@@ -32,7 +32,7 @@ from server_kit import Ledger, an_order
 
 from fcon_sdk.changes import Change
 from fcon_sdk.core.keys import change_id
-from fcon_server.delivery import holds, ledger, listing, operating, recording, resending, sending, starting
+from fcon_server.delivery import holds, ledger, listing, operating, recording, sending, starting
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store
 
@@ -189,14 +189,6 @@ def test_a_delete_waits_behind_the_group_its_record_has_at_the_destination(
     assert still_waiting(orders) == [("1001", "approval"), ("1002", "earlier")]
 
 
-def resend_all(route: Ledger) -> None:
-    """An operator sends every record set aside on the route again."""
-    query = """SELECT id FROM fcon.set_aside_record
-        WHERE tenant_id = %(tenant_id)s AND route_id = %(id)s AND state = 'open'"""
-    for row in route.run(lambda tx: tx.fetch_all(Id, query, {"id": route.route_id})):
-        route.run(lambda tx, each=row.id: resending.resend(tx, each))
-
-
 # Once the one in front is decided.
 
 
@@ -205,7 +197,6 @@ def test_after_an_approval_the_change_behind_goes_after_it(route: NewRoute):
     deliver(prices_out, shop, *prices(o1001="210.00"))
 
     approve(prices_out)
-    shop.has = {"1001#0": {"amount": "200.00"}}
     deliver_all(prices_out, shop)
 
     assert amounts(shop) == [("1001", "200.00"), ("1001", "210.00")]
