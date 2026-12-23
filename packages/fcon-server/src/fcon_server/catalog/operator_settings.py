@@ -21,7 +21,7 @@ and setting: set to a value of the setting's type, cleared to null, never delete
 For `fcon settings` and the dashboard's Flows pages.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
@@ -160,9 +160,10 @@ class _Entry:
 
 @dataclass(frozen=True)
 class _Value:
-    """An operator's value of one setting, null once cleared, with who changed it last and when."""
+    """An operator's value of one setting of an entry, null once cleared, with who changed it last and when."""
 
     id: UUID
+    entry_id: UUID
     setting: str
     value: str | None
     updated_by: str
@@ -180,7 +181,7 @@ class _Listed:
     is_in_code: bool
 
 
-_ENTRY = """
+_ENTRIES: LiteralString = """
     SELECT e.id, e.kind, e.name, e.package, v.version, e.is_in_code,
         COALESCE(d.definition -> 'settings', '{}'::jsonb) AS code, d.definition -> 'slices' AS slices
     FROM fcon.catalog_entry e
@@ -188,21 +189,34 @@ _ENTRY = """
     JOIN fcon.catalog_definition d
         ON d.tenant_id = e.tenant_id AND d.package_version_id = e.package_version_id AND d.entry_id = e.id
     WHERE e.tenant_id = %(tenant_id)s AND v.tenant_id = %(tenant_id)s AND d.tenant_id = %(tenant_id)s
-        AND e.name = %(name)s
 """
+_ENTRY = _ENTRIES + " AND e.name = %(name)s"
+_FLOWS_IN_CODE = (
+    _ENTRIES
+    + """
+        AND e.kind = 'flow' AND e.is_in_code
+    ORDER BY e.name COLLATE "und-x-icu"
+"""
+)
 
 # A change holds the entry, so a recording cannot take it out of the code meanwhile, and two first
 # values of a setting asked for at once are written one after the other.
 _ENTRY_HELD = _ENTRY + " FOR NO KEY UPDATE OF e"
 
 _VALUES = """
-    SELECT id, setting, value, updated_by, updated_at, row_version FROM fcon.operator_setting
+    SELECT id, entry_id, setting, value, updated_by, updated_at, row_version FROM fcon.operator_setting
     WHERE tenant_id = %(tenant_id)s AND entry_id = %(entry_id)s
+"""
+_FLOWS_VALUES = """
+    SELECT s.id, s.entry_id, s.setting, s.value, s.updated_by, s.updated_at, s.row_version
+    FROM fcon.operator_setting s
+    JOIN fcon.catalog_entry e ON e.tenant_id = s.tenant_id AND e.id = s.entry_id
+    WHERE s.tenant_id = %(tenant_id)s AND e.tenant_id = %(tenant_id)s AND e.kind = 'flow' AND e.is_in_code
 """
 
 # The row to change, locked (convention 13).
 _VALUE_HELD = """
-    SELECT id, setting, value, updated_by, updated_at, row_version FROM fcon.operator_setting
+    SELECT id, entry_id, setting, value, updated_by, updated_at, row_version FROM fcon.operator_setting
     WHERE tenant_id = %(tenant_id)s AND entry_id = %(entry_id)s AND setting = %(setting)s
     FOR UPDATE
 """
@@ -251,7 +265,21 @@ def effective_settings(store: Store, caller: Caller, name: str) -> EntrySettings
     require(store, caller, Action.SEE_SETTINGS)
     with store.transaction(caller.context) as tx:
         entry = _entry(tx, name)
-        values = {value.setting: value for value in tx.fetch_all(_Value, _VALUES, {"entry_id": entry.id})}
+        return _settings_in_force(entry, tx.fetch_all(_Value, _VALUES, {"entry_id": entry.id}))
+
+
+def flows_in_force(tx: Transaction) -> list[EntrySettings]:
+    """Every flow the code declares now, sorted by name, with its settings in force, as `effective_settings` gives one's."""
+    values = tx.fetch_all(_Value, _FLOWS_VALUES)
+    return [
+        _settings_in_force(entry, [value for value in values if value.entry_id == entry.id])
+        for entry in tx.fetch_all(_Entry, _FLOWS_IN_CODE)
+    ]
+
+
+def _settings_in_force(entry: _Entry, found: Sequence[_Value]) -> EntrySettings:
+    """The entry with every setting of its kind in force, given the operator's values of it."""
+    values = {value.setting: value for value in found}
     kind = Kind(entry.kind)
     settings = tuple(_in_force(entry, setting, values.get(setting.name)) for setting in settings_of(kind))
     schedule = next((each for each in settings if each.setting == "schedule"), None)
