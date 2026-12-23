@@ -101,6 +101,19 @@ def switch_approval(route: Ledger, value: str) -> None:
     operator_settings.set_setting(route.store, operator, name_of(route), "approval", value, protected=False)
 
 
+def hold_whole(route: Ledger, *delivery_ids: UUID) -> None:
+    """Holds each delivery whole, with its hold, and every later one of the route as it is made."""
+
+    def hold(tx: Transaction) -> None:
+        for delivery_id in delivery_ids:
+            ledger.move(tx, ledger.read(tx, delivery_id, held=True), "held")
+            values = {"kind": "delivery", "route_id": route.route_id, "dataset_id": route.dataset_id}
+            tx.insert(HOLD, {**values, "delivery_id": delivery_id, "state": "waiting"})
+
+    route.run(hold)
+    switch_approval(route, "every-delivery")
+
+
 # Deciding a delivery hold.
 
 
@@ -130,7 +143,7 @@ def test_a_rejected_delivery_hold_skips_the_delivery_with_no_catch_up(needs_appr
 
 def test_approving_a_held_delivery_that_had_failed_gives_it_full_tries(warehouse: Ledger):
     delivery_id = failed(warehouse, warehouse.seal(an_order(1001)))
-    switch_approval(warehouse, "always")
+    hold_whole(warehouse, delivery_id)
     hold = hold_rows(warehouse)[0]
 
     holds.decide(warehouse.store, approver(warehouse), hold.id, approve=True, reason="fine")
@@ -144,7 +157,7 @@ def test_rejecting_a_held_delivery_that_superseded_another_makes_a_catch_up(ware
     old = failed(warehouse, warehouse.seal(an_order(1001)))
     newer = warehouse.seal(an_order(1001, amount="20.00"), slices=[{"day": "2026-10-18"}])
     warehouse.run(lambda tx: operating.supersede(tx, old, newer))
-    switch_approval(warehouse, "always")
+    hold_whole(warehouse, newer)
     hold = hold_rows(warehouse)[0]
 
     decided = holds.decide(warehouse.store, approver(warehouse), hold.id, approve=False, reason="no")
@@ -156,7 +169,8 @@ def test_rejecting_a_held_delivery_that_superseded_another_makes_a_catch_up(ware
 def test_rejecting_a_held_catch_up_makes_no_further_catch_up(warehouse: Ledger):
     tried = failed(warehouse, warehouse.seal(an_order(1001)))
     catch_up = warehouse.run(lambda tx: operating.skip(tx, tried, "not this one"))
-    switch_approval(warehouse, "always")
+    assert catch_up is not None
+    hold_whole(warehouse, catch_up)
     hold = next(row for row in hold_rows(warehouse) if row.delivery_id == catch_up)
 
     decided = holds.decide(warehouse.store, approver(warehouse), hold.id, approve=False, reason="no")
@@ -214,15 +228,15 @@ def test_an_operator_without_the_approver_grant_is_refused_and_audited(needs_app
 # Switching approval.
 
 
-@pytest.mark.parametrize("approval", ["always", "per-record"])  # per-record holds the whole delivery until #92
-def test_switching_approval_on_holds_waiting_and_failed_deliveries(warehouse: Ledger, approval: str):
+@pytest.mark.parametrize("approval", ["every-delivery", "always", "per-record", "by-group"])
+def test_switching_approval_on_leaves_waiting_and_failed_deliveries_as_they_are(warehouse: Ledger, approval: str):
     waiting = warehouse.seal(an_order(1001))
     other_slice = failed(warehouse, warehouse.seal(an_order(1002, day="2026-10-19")))
 
     switch_approval(warehouse, approval)
 
-    assert [one(warehouse, each).state for each in (waiting, other_slice)] == ["held", "held"]
-    assert sorted(row.delivery_id for row in hold_rows(warehouse) if row.delivery_id) == sorted([waiting, other_slice])
+    assert [one(warehouse, each).state for each in (waiting, other_slice)] == ["waiting", "failed"]
+    assert hold_rows(warehouse) == []
 
 
 def test_switching_approval_away_leaves_held_ones_held_and_says_approval_is_no_longer_required(

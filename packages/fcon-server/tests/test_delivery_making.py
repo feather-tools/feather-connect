@@ -208,7 +208,7 @@ class HoldRow:
     state: str
 
 
-@pytest.mark.parametrize("approval", ["always", "per-record"])  # per-record holds the whole delivery until #92
+@pytest.mark.parametrize("approval", ["every-delivery", "always", "per-record"])  # per-record whole, as before the gate
 def test_a_route_needing_approval_gets_its_delivery_held(
     store: Store, tenant: Context, new_catalog: NewCatalog, set_setting: SetSetting, approval: str
 ):
@@ -228,6 +228,18 @@ def test_a_route_needing_approval_gets_its_delivery_held(
     assert [(hold.kind, hold.route_id, hold.delivery_state, hold.state) for hold in holds] == [
         ("delivery", routes["warehouse"], "held", "waiting")
     ]
+
+
+@pytest.mark.parametrize("approval", ["exceptions", "by-group", "watch", "never"])
+def test_a_route_in_any_other_mode_gets_its_delivery_waiting_to_be_sent(
+    store: Store, tenant: Context, new_catalog: NewCatalog, set_setting: SetSetting, approval: str
+):
+    dataset_id, routes = new_catalog(tenant, {"warehouse": {}})
+    set_setting(tenant, routes["warehouse"], "approval", approval)
+
+    read_once(store, tenant, dataset_id, [an_order(1001)], None)
+
+    assert [made.state for made in deliveries(store, tenant, dataset_id)] == ["waiting"]
 
 
 def test_a_moved_out_delivery_needing_approval_is_held_too(

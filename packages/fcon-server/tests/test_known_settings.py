@@ -5,12 +5,14 @@ One parser per type gives a value's canonical spelling, or says what is expected
 
 import pytest
 
+from fcon_sdk.core.gate import WHAT_A_RULE_IS
 from fcon_server.catalog.known_settings import (
     BadValueError,
     DecidedByCodeError,
     Kind,
     UnknownSettingError,
     check,
+    setting_named,
     settings_of,
 )
 
@@ -65,6 +67,12 @@ def test_a_routes_settings_are_listed_in_order():
         "batch-size",
         "parallel-partitions",
         "approval",
+        "approval-group",
+        "mass-delete-number",
+        "mass-delete-share",
+        "mass-delete-when",
+        "mass-delete-least",
+        "hold-alert-after",
         "supersede-automatically",
         "parent-wait-limit",
         "alert-after-failures",
@@ -187,7 +195,12 @@ def test_a_choice_outside_its_set_says_the_set():
     ("kind", "setting", "expected"),
     [
         (Kind.DATASET, "late-data", "A late-data is one of run-again, warn or ignore."),
-        (Kind.ROUTE, "approval", "An approval is one of never, always or per-record."),
+        (
+            Kind.ROUTE,
+            "approval",
+            "An approval is one of exceptions, every-record, every-delivery, by-group, never or watch.",
+        ),
+        (Kind.ROUTE, "mass-delete-when", "A mass-delete-when is one of either or both."),
         (Kind.FLOW, "catch-up", "A catch-up is one of latest, each or none."),
     ],
 )
@@ -202,7 +215,13 @@ def test_a_choices_set_is_the_designs(kind: Kind, setting: str, expected: str):
     ("kind", "setting", "default"),
     [
         (Kind.DATASET, "late-data", "warn"),
-        (Kind.ROUTE, "approval", "never"),
+        (Kind.ROUTE, "approval", "exceptions"),
+        (Kind.ROUTE, "approval-group", "slice"),
+        (Kind.ROUTE, "mass-delete-number", "100"),
+        (Kind.ROUTE, "mass-delete-share", "10%"),
+        (Kind.ROUTE, "mass-delete-when", "either"),
+        (Kind.ROUTE, "mass-delete-least", "10"),
+        (Kind.ROUTE, "hold-alert-after", "1d"),
         (Kind.FLOW, "catch-up", "latest"),
         (Kind.FLOW, "overlap", "skip"),
     ],
@@ -315,3 +334,66 @@ def test_a_setting_the_kind_does_not_have_is_unknown():
 def test_a_setting_of_another_kind_is_unknown():
     with pytest.raises(UnknownSettingError):
         check(Kind.DATASET, "schedule", "0 6 * * *")
+
+
+# -- what waits for a person (approval-gate, design decision 5) --------------
+
+
+@pytest.mark.parametrize(
+    ("setting", "typed", "canonical"),
+    [
+        ("approval", "watch", "watch"),
+        ("approval", "always", "every-delivery"),
+        ("approval", "per-record", "every-record"),
+        ("approval-group", " department ", "department"),
+        ("mass-delete-number", "0050", "50"),
+        ("mass-delete-number", "none", "none"),
+        ("mass-delete-share", "12.50 %", "12.5%"),
+        ("mass-delete-share", "none", "none"),
+        ("mass-delete-least", "0", "0"),
+        ("hold-alert-after", "12h", "12h"),
+        ("approval-rule.price-moves", " price  moves over 30 %", "price moves over 30%"),
+        ("approval-rule.price-moves", "off", "off"),
+    ],
+)
+def test_an_approval_setting_is_spelled_canonically(setting: str, typed: str, canonical: str):
+    assert check(Kind.ROUTE, setting, typed) == canonical
+
+
+@pytest.mark.parametrize(
+    ("setting", "typed", "expected"),
+    [
+        ("approval-group", "", "An approval-group is slice, or the name of a field, such as department."),
+        ("approval-group", "a\tb", "An approval-group is slice, or the name of a field, such as department."),
+        (
+            "mass-delete-share",
+            "110%",
+            "A mass-delete-share is a percentage from 0% to 100%, such as 10%, or none.",
+        ),
+        ("mass-delete-number", "-1", "A mass-delete-number is a whole number from 0 up, or none."),
+        ("mass-delete-least", "none", "A mass-delete-least is a whole number from 0 up."),
+        ("approval-rule.price-moves", "price jumps", f"An approval-rule.price-moves is {WHAT_A_RULE_IS}."),
+    ],
+)
+def test_a_wrong_approval_value_says_what_is_expected(setting: str, typed: str, expected: str):
+    with pytest.raises(BadValueError) as refused:
+        check(Kind.ROUTE, setting, typed)
+
+    assert refused.value.expected == expected
+
+
+def test_a_rule_of_any_name_is_a_setting_that_is_off_until_it_is_set():
+    assert setting_named(Kind.ROUTE, "approval-rule.price-moves").default == "off"
+
+
+@pytest.mark.parametrize(
+    "setting", ["approval-rule.", "approval-rule.Price", "approval-rule.no_free", "approval-rule", "approval-rule.1st"]
+)
+def test_a_rule_without_a_name_a_rule_can_have_is_unknown(setting: str):
+    with pytest.raises(UnknownSettingError):
+        check(Kind.ROUTE, setting, "any new")
+
+
+def test_only_a_route_has_approval_rules():
+    with pytest.raises(UnknownSettingError):
+        check(Kind.FLOW, "approval-rule.price-moves", "any new")
