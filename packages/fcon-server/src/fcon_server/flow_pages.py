@@ -72,8 +72,10 @@ def _shown(work: Callable[[], Response]) -> Response:
         raise HTTPException(404) from None
 
 
-def _change(work: Callable[[], object], done: str, refused: _Refused, reopened: _Refused) -> Response:
-    """Runs one change; answers a redirect to `done`, or a page with the refusal's text.
+def _change(  # the change, what it is of, and the three pages that may answer it
+    work: Callable[[], object], what: str, done: str, refused: _Refused, reopened: _Refused
+) -> Response:
+    """Runs one change of the flow's `what`; answers a redirect to `done`, or a page with the refusal's text.
 
     `refused(text, status)` is the page as it is now, `reopened` the one with the form open again,
     for a value or a reason to type once more.
@@ -84,7 +86,7 @@ def _change(work: Callable[[], object], done: str, refused: _Refused, reopened: 
         try:
             work()
         except ChangedBySomeoneElseError:
-            return refused(CHANGED_SINCE_READ.format("flow"), 409)
+            return refused(CHANGED_SINCE_READ.format(what), 409)
         except WaitsForAnOffFlowError as refusal:
             return refused(as_sentence(refusal), 409)
         except BadValueError as refusal:
@@ -126,7 +128,7 @@ def _switched(request: Request, name: str, pressed: _Pressed, *, in_list: bool) 
 
     page, changed = (FLOWS_PATH, name) if in_list else (views.flow_path(name), views.SWITCH)
     done = address(page, ((views.CHANGED_FIELD, changed),))
-    return _change(lambda: _written(request, name, views.SWITCH, pressed), done, refused, refused)
+    return _change(lambda: _written(request, name, views.SWITCH, pressed), "flow", done, refused, refused)
 
 
 def _setting_changed(request: Request, name: str, setting: str, pressed: _Pressed) -> Response:
@@ -146,6 +148,7 @@ def _setting_changed(request: Request, name: str, setting: str, pressed: _Presse
     done = address(views.flow_path(name), ((views.CHANGED_FIELD, setting),))
     return _change(
         lambda: _written(request, name, setting, pressed),
+        views.words_of(setting),
         done,
         refused,
         refused if pressed.value is None else reopened,

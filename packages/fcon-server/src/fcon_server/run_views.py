@@ -159,6 +159,12 @@ def when(moment: datetime) -> str:
     return moment.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
+def sentence(text: str) -> str:
+    """`text` as a sentence: a capital letter, unless it opens with a name such as `shop-flows.orders`, and one full stop."""
+    opens_with_a_name = any(mark in text.split(" ", 1)[0] for mark in ".-/")
+    return (text if opens_with_a_name else f"{text[:1].upper()}{text[1:]}").rstrip(".") + "."
+
+
 def lasted(span: timedelta) -> str:
     """A duration as the pages show it: `1 h 2 min`, `2 min 5 s` or `45 s`."""
     seconds = max(0, int(span.total_seconds()))

@@ -622,6 +622,23 @@ button.outline {
 
 .actions button {
   margin: 0;
+  justify-self: start;
+}
+
+.actions input {
+  min-width: 16rem;
+}
+
+.actions > a {
+  padding: 0.625rem 0;
+}
+
+.changes .action button {
+  justify-self: start;
+}
+
+.changes .detail {
+  max-width: 24rem;
 }
 
 .switching .alert,
@@ -629,6 +646,14 @@ button.outline {
   margin-bottom: 0.5rem;
   white-space: pre-line;
   overflow-wrap: anywhere;
+}
+
+div.alert {
+  margin-bottom: 1rem;
+}
+
+.time {
+  white-space: nowrap;
 }
 
 .alert ol {

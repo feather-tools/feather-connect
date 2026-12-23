@@ -15,7 +15,7 @@
 <td>{{ line.code_version }}</td>
 <td>{% for each in line.hosts %}{{ each }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td>
 {% if view.shows_isolation %}<td>{{ line.isolation }}</td>{% endif %}
-<td>{{ line.last_heard_at }}</td>
+<td class="time">{{ line.last_heard_at }}</td>
 </tr>
 {% endfor %}
 </tbody>

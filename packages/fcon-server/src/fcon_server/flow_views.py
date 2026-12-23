@@ -44,6 +44,11 @@ NEVER_RUN = "never run"
 ONE_PER_ROW = "one per row of its table"
 
 
+def words_of(setting: str) -> str:
+    """A setting's name in words: `time-zone` as "time zone"."""
+    return setting.replace("-", " ")
+
+
 def flow_path(name: str) -> str:
     """A flow's page."""
     return f"{FLOWS_PATH}/{quote(name, safe='')}"
@@ -260,7 +265,7 @@ def _editable_line(who: Who, flow: ShownFlow, value: InForce, asked: Asked) -> S
     if asked.edit == setting:
         version = value.read_version if asked.version is None else asked.version
         typed = value.value if asked.typed is None else asked.typed
-        label = setting.replace("-", " ").capitalize()
+        label = words_of(setting).capitalize()
         editing = EditForm(action, version, label, typed, _hint(setting), flow_path(name))
     if value.below is not None:
         clear = ActionForm(

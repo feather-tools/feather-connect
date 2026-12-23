@@ -82,8 +82,7 @@ def with_reason(caller: Caller, reason: str) -> Caller:
 
 def as_sentence(refused: Exception) -> str:
     """A refusal's own words, as a sentence."""
-    text = str(refused)
-    return f"{text[:1].upper()}{text[1:]}."
+    return views.sentence(str(refused))
 
 
 def _id(text: str) -> UUID:

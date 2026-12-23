@@ -30,7 +30,7 @@
 <td>{% for badge in line.badges %}<span class="badge {{ badge.style }}">{{ badge.text }}</span> {% endfor %}
 {% if line.problem %}<span class="detail problem">{{ line.problem }}</span>
 {% if line.fix %}<span class="detail">{{ line.fix }}</span>{% endif %}{% endif %}</td>
-<td>{{ line.published_at }}</td>
+<td class="time">{{ line.published_at }}</td>
 <td>{{ line.published_by }}</td>
 <td class="row-actions">
 {% if line.install %}{% set form = line.install %}{% include "_action_form.html" %}{% endif %}

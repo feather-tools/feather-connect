@@ -15,7 +15,7 @@
 <td><span class="badge{% if line.is_on %} state-succeeded{% endif %}">{{ "on" if line.is_on else "off" }}</span></td>
 <td>{{ line.schedule }}{% if line.time_zone %} <span class="detail">{{ line.time_zone }}</span>{% endif %}</td>
 <td>{{ line.source }}</td>
-<td>{% if line.last_run %}<a href="{{ line.last_run.href }}">{{ line.last_run.started_at }}</a> <span class="badge state-{{ line.last_run.state }}">{{ line.last_run.state }}</span>{% else %}{{ view.never_run }}{% endif %}</td>
+<td>{% if line.last_run %}<a class="time" href="{{ line.last_run.href }}">{{ line.last_run.started_at }}</a> <span class="badge state-{{ line.last_run.state }}">{{ line.last_run.state }}</span>{% else %}{{ view.never_run }}{% endif %}</td>
 <td class="row-actions">
 {% if line.switch %}{% set form = line.switch %}{% include "_action_form.html" %}{% endif %}
 {% if line.ask %}<a href="{{ line.ask.href }}">{{ line.ask.text }}<span class="visually-hidden"> {{ line.name }}</span></a>{% endif %}

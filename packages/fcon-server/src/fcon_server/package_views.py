@@ -29,6 +29,7 @@ from fcon_server.run_views import (
     Shell,
     Who,
     address,
+    sentence,
     shell,
     when,
 )
@@ -67,11 +68,6 @@ class Badge:
 
     text: str
     style: str
-
-
-def _sentence(text: str) -> str:
-    """`text` starting with a capital letter and ending with one full stop."""
-    return f"{text[:1].upper()}{text[1:]}".rstrip(".") + "."
 
 
 # -- the packages ------------------------------------------------------------------------------
@@ -200,7 +196,7 @@ def _panel(who: Who, page: PackagePage) -> SwitchPanel | None:
         reason_id="cancel-reason",
     )
     if package.state == FAILED:
-        error = _sentence(f"failed to switch to {package.target}: {package.last_error}")
+        error = sentence(f"failed to switch to {package.target}: {package.last_error}")
         still = f" {package.live} still serves." if package.live else ""
         again = ActionForm(
             version_path(package.package, package.target, "switch"),
@@ -240,7 +236,7 @@ def _version_line(who: Who, page: PackagePage, version: VersionRow) -> VersionLi
         badges=tuple(badges),
         problem=None
         if version.refused_problem is None
-        else _sentence(f"{version.refused_check} check: {version.refused_problem}"),
+        else sentence(f"{version.refused_check} check: {version.refused_problem}"),
         fix=version.refused_fix,
         published_at=when(version.published_at),
         published_by=version.published_by,
@@ -350,7 +346,7 @@ def _problem_line(package: str, problem: Problem) -> ProblemLine:
         link = Link(f"Open {problem.connection}", connection_path(problem.connection))
     elif problem.flow is not None:
         link = Link(f"Open {problem.flow}", flow_path(problem.flow))
-    return ProblemLine(_sentence(problem.problem), None if problem.is_command else problem.fix, link)
+    return ProblemLine(f"{problem.problem}.", None if problem.is_command else problem.fix, link)
 
 
 def _intro(preview: SwitchPreview) -> tuple[str, ...]:

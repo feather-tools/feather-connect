@@ -6,7 +6,7 @@ shows only to a role that may see it (host-isolation, decision 8).
 
 from dataclasses import dataclass
 
-from fcon_server.run_views import KIND_NAMES, WORKERS_PATH, Fact, Shell, Who, shell, when
+from fcon_server.run_views import KIND_NAMES, WORKERS_PATH, Fact, Shell, Who, sentence, shell, when
 from fcon_server.users.rights import Action
 from fcon_server.worker.listing import WorkerListing, unhosted_words
 
@@ -55,7 +55,7 @@ def workers_view(who: Who, listing: WorkerListing) -> WorkersView:
     scheduling = "no server schedules" if scheduler is None else f"{scheduler.server}, since {when(scheduler.since)}"
     return WorkersView(
         shell=shell(who, current=WORKERS_PATH, heading="Workers", path=WORKERS_PATH),
-        unhosted=tuple(f"{words[:1].upper()}{words[1:]}." for words in unhosted),
+        unhosted=tuple(map(sentence, unhosted)),
         shows_isolation=who.may(Action.SEE_HOST_ISOLATION),
         lines=lines,
         waiting=(
