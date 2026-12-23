@@ -185,6 +185,7 @@ ignore_names = [
     # Called from outside our code: `ctx.lookup` by a package's transforms; a test web API's handlers by http.server.
     "lookup",
     "do_GET",
+    "do_POST",
     "do_PUT",
     "log_message",
     # Read from outside our code (server-commands): urllib calls a redirect handler's `redirect_request` and an
@@ -207,6 +208,7 @@ ignore_names = [
     "last_run_state",
     "last_run_at",
     "live_workers",
+    "waiting_tasks",
     "parse_shard",  # scripts/acceptance_shards.py: called by acceptance-tests/run_acceptance.py, outside vulture's paths
     "assign",
     "allow_reuse_address",  # scripts/product_index.py: read by socketserver when the index binds its port

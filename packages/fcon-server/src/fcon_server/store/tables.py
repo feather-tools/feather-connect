@@ -167,6 +167,12 @@ REGISTRY = (
 # forward when a read saying it seals, through the store's helpers, audited (webhooks decision 7).
 DATASET_CLOSURE = Table("fcon.dataset_closure", key=("tenant_id", "dataset_id"), changes=True)
 
+# Call budgets (call-budgets, design decisions 2 and 3): an operator's limits, written through the
+# store's helpers and audited; each window's calls, written by fcon_server.budgets alone, stamped
+# and not audited (ADR 0048).
+BUDGET = Table("fcon.budget", key=("tenant_id", "id"), changes=True)
+BUDGET_WINDOW = Table("fcon.budget_window", key=("tenant_id", "id"), changes=True)
+
 # The tables whose rows the engine adds as its own work, without an audit record (ADR 0030): its
 # runs and tasks, and the readiness periods its checks make (events-and-readiness, decision 6).
 ENGINE_WORK = (*ENGINE, READINESS_PERIOD)
@@ -191,5 +197,7 @@ TABLES = (
     *CONNECTIONS,
     *EVENTS_AND_READINESS,
     DATASET_CLOSURE,
+    BUDGET,
+    BUDGET_WINDOW,
     *REGISTRY,
 )

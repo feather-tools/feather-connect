@@ -210,6 +210,9 @@ _TIME_LIMIT = Setting("time-limit", _LENGTH_OF_TIME, "1h")
 _BATCH_SIZE = Setting("batch-size", Count(least=1), "5000")
 _PAUSED_UNTIL = Setting("paused-until", Moment(optional=True), NONE)
 _ALERT_AFTER_FAILURES = Setting("alert-after-failures", Count(least=1), "1")
+# Whether work may use a budget's reserved share (call-budgets, design decision 4); a route without one takes its flow's.
+# Named apart from a route's `priority` in code, which orders its work (the owner, 23-Dec-2026).
+_PRIORITY = Setting("call-priority", Choice(options=("high", "normal")), "normal")
 
 SETTINGS: dict[Kind, tuple[Setting, ...]] = {
     Kind.FLOW: (
@@ -227,6 +230,7 @@ SETTINGS: dict[Kind, tuple[Setting, ...]] = {
         _ALERT_AFTER_FAILURES,
         # How long a task's log lines are kept (events-and-readiness, decision 9).
         Setting("keep-logs", _LENGTH_OF_TIME, "180d"),
+        _PRIORITY,
     ),
     Kind.DATASET: (
         Setting("look-back", _LENGTH_OF_TIME, "0s"),
@@ -262,6 +266,7 @@ SETTINGS: dict[Kind, tuple[Setting, ...]] = {
         _ALERT_AFTER_FAILURES,
         Setting("keep-deliveries", _LENGTH_OF_TIME, "180d"),
         Setting("keep-answers", _LENGTH_OF_TIME, "180d"),
+        _PRIORITY,
     ),
 }
 

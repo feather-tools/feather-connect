@@ -53,6 +53,8 @@ class Action(StrEnum):
     SEE_CONNECTIONS = "see connections"
     CHANGE_CONNECTIONS = "change connections"
     TEST_CONNECTIONS = "test connections"
+    # A budget's limits (call-budgets, design decision 2); seeing them is seeing settings.
+    CHANGE_BUDGETS = "change budgets"
     # The package registry (package-registry, design decisions 6 and 7).
     PUBLISH = "publish package versions"
     MANAGE_REGISTRY = "manage the package registry"
@@ -85,6 +87,7 @@ RIGHTS = {
     Action.SEE_CONNECTIONS: Role.OPERATOR,
     Action.CHANGE_CONNECTIONS: Role.OPERATOR,
     Action.TEST_CONNECTIONS: Role.OPERATOR,
+    Action.CHANGE_BUDGETS: Role.OPERATOR,
     Action.PUBLISH: Role.OPERATOR,
     Action.MANAGE_REGISTRY: Role.ADMINISTRATOR,
     Action.INSTALL_VERSIONS: Role.OPERATOR,

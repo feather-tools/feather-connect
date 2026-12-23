@@ -460,7 +460,9 @@ class TestTheLedgerSaysItCannotStart:
         delivery_id = warehouse.seal(1)
         claimed = warehouse.claimed()
 
-        def refused(*_: object) -> None:  # held when it was asked to start, approved before the task ended
+        def refused(
+            *_: object, **__: object
+        ) -> None:  # held when it was asked to start, approved before the task ended
             raise StateMoveError("a held delivery cannot start")
 
         monkeypatch.setattr("fcon_server.delivery.order.start", refused)
@@ -593,7 +595,7 @@ class TestWhatCannotBeRead:
         delivery_id = warehouse.seal(1)
         claimed = warehouse.claimed()
 
-        def unreadable(*_: object) -> None:
+        def unreadable(*_: object, **__: object) -> None:
             raise SnapshotError("the base of commit 1 expired")
 
         monkeypatch.setattr("fcon_server.delivery.order.start", unreadable)
@@ -664,7 +666,7 @@ class TestADatabaseError:
         delivery_id = warehouse.seal(1)
         claimed = warehouse.claimed()
 
-        def busy(*_: object) -> None:
+        def busy(*_: object, **__: object) -> None:
             raise BusyError
 
         monkeypatch.setattr("fcon_server.delivery.order.start", busy)
@@ -707,7 +709,7 @@ def test_a_retried_task_whose_failed_deliverys_slice_cannot_be_read_fails_again(
     deliver(warehouse, claimed, host)
     force_task(warehouse.tenant, claimed.id, state="queued")  # an operator's `fcon retry`
 
-    def unreadable(*_: object) -> None:
+    def unreadable(*_: object, **__: object) -> None:
         raise SnapshotError("the base of commit 1 expired")
 
     monkeypatch.setattr("fcon_server.delivery.order.start", unreadable)
@@ -770,7 +772,7 @@ def test_an_unreadable_slice_of_a_delivery_moved_meanwhile_only_queues_the_task(
     warehouse.seal(1)
     claimed = warehouse.claimed()
 
-    def unreadable(*_: object) -> None:
+    def unreadable(*_: object, **__: object) -> None:
         raise SnapshotError("the base of commit 1 expired")
 
     def moved(*_: object, **__: object) -> None:  # an operator moved it as the worker failed it

@@ -400,13 +400,14 @@ def fail(  # noqa: PLR0913  # the masker and whether it spends a try are options
     lasting error, or a passing one at the route's last try, fails the delivery; a reverse instead
     stays reversing, saying it is stuck (round 3). Another passing error ends the attempt `retried`
     and leaves the delivery as it was, for the next run. An attempt not `chargeable` is kept but
-    spends no try (C5).
+    spends no try (C5), so it never fails the delivery for its tries, even when they were lowered
+    meanwhile (adversarial round 3: a budget wait would leave a failed delivery with a waiting task).
     """
     delivery = running_delivery(tx, attempt)
     running = check_running(tx, attempt)
     tries = int(route(tx, delivery.route_id).setting("tries"))
     spent = chargeable_tries(tx, attempt) - (not chargeable)  # this attempt, running, is counted as chargeable
-    gives_up = kind == "lasting" or spent >= tries
+    gives_up = kind == "lasting" or (chargeable and spent >= tries)  # one spending no try never uses up the last
     cleaned = mask(message)
     values = {"error_kind": kind, "error_message": cleaned, "ended_at": tx.now(), "is_chargeable": chargeable}
     state = "failed" if gives_up else "retried"

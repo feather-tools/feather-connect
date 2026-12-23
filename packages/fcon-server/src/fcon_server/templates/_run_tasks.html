@@ -14,7 +14,7 @@
 {% for task in rows %}
 <tr>
 <td><a href="{{ task.href }}">{{ task.name }}</a></td>
-<td><span class="badge state-{{ task.state }}">{{ task.state }}</span></td>
+<td><span class="badge state-{{ task.state }}">{{ task.state }}</span>{% if task.waiting %} <span class="hint">{{ task.waiting }}</span>{% endif %}</td>
 <td>{{ task.tries }}</td>
 <td>{{ task.records }}</td>
 <td>{{ task.error }}</td>

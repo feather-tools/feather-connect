@@ -24,6 +24,7 @@ import psycopg
 import pytest
 
 from fcon_sdk.core.partitions import Values
+from fcon_server.budgets import BatchLimit, MustWait, take
 from fcon_server.connections.for_tasks import TaskValues
 from fcon_server.connections.tokens import HandedToken, SignInFailed, WaitForSignIn
 from fcon_server.data.blocks import decode_records
@@ -41,6 +42,7 @@ from fcon_server.hosting.session import ReadEnding
 from fcon_server.store.context import Context
 from fcon_server.store.errors import StoreError
 from fcon_server.store.ids import new_id
+from fcon_server.store.tables import BUDGET
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.worker.definitions import dataset_of, partition_of
 from fcon_server.worker.event_seals import run_event_seal
@@ -940,6 +942,33 @@ def test_a_reclaimed_task_cleans_up_its_earlier_read_and_takes_its_events_again(
     )
 
 
+@dataclass(frozen=True)
+class _SliceKey:
+    partition_id: UUID
+    key: str
+
+
+def test_a_claim_cut_short_by_a_budget_takes_the_earliest_stored_events_first(shop: Shop):
+    """Adversarial round 6, L1-3: by key first, a key sorting late waits for ever while earlier keys keep coming."""
+    for order_id in range(9020, 9000, -1):  # stored highest key first, each in a push of its own
+        shop.push("orders", Event(f"evt-{order_id}", record={"order_id": order_id, "status": "paid"}))
+    with shop.store.transaction(shop.tenant) as tx:
+        stored = tx.fetch_all(
+            _SliceKey,
+            "SELECT partition_id, key FROM fcon.inbox_event WHERE tenant_id = %(tenant_id)s ORDER BY created_at",
+            {},
+        )
+    by_slice: dict[UUID, list[str]] = {}
+    for each in stored:
+        by_slice.setdefault(each.partition_id, []).append(each.key)
+    slice_id, keys = next((slice_id, keys) for slice_id, keys in by_slice.items() if len(keys) > 1)
+
+    with shop.store.transaction(shop.tenant) as tx:
+        claimed = claim_events(tx, slice_id, new_id(), timedelta(minutes=5), most=1)
+
+    assert [each.key for each in claimed] == [keys[0]]  # the first stored, though its key sorts last
+
+
 def test_a_reclaimed_task_takes_back_the_events_its_earlier_attempt_claimed(
     shop: Shop, force_task: Callable[..., None]
 ):
@@ -1706,3 +1735,162 @@ def test_a_seal_whose_new_token_is_turned_down_too_pauses_the_side(
             Paused, "SELECT paused_token_id FROM fcon.connection_token WHERE tenant_id = %(tenant_id)s"
         )
     assert found is not None and found.paused_token_id == token_id
+
+
+# -- a budget's wait (call-budgets, design decision 6) ------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class BudgetWait:
+    state: str
+    waits_for_budget: str | None
+    not_before: datetime
+    tries_spent: int
+    open_versions: int
+
+
+_BUDGET_WAIT = """
+    SELECT state, waits_for_budget, not_before, tries_spent,
+        (SELECT count(*) FROM fcon.version AS version
+         WHERE version.tenant_id = %(tenant_id)s AND version.read_id = task.id AND version.state = 'open')::int
+            AS open_versions
+    FROM fcon.task AS task WHERE tenant_id = %(tenant_id)s AND id = %(id)s
+"""
+NEW_YEAR = datetime(2026, 1, 1, tzinfo=UTC)  # before the full day ends, so a park waits until it (a time passed)
+
+
+def waiting_for_its_budget(*args: object) -> ReadEnding:
+    """The fetch reached a limit of the budget its dataset names: its host ended it waiting."""
+    return ReadEnding("waiting", reason="waiting for budget shop-api", waited=MustWait("shop-api", NEW_YEAR))
+
+
+def test_a_seal_waiting_for_its_budget_gives_its_events_back_untried_and_waits_its_read_cleaned_up(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr("fcon_server.hosting.session.run_read", waiting_for_its_budget)
+    with shop.store.transaction(shop.tenant) as tx:  # full, so the park finds no room either
+        tx.insert(BUDGET, {"name": "shop-api", "per_day": 1})
+    take(shop.store, shop.tenant.tenant_id, "shop-api", "high", want=1, cost=1)
+
+    task = shop.push_and_seal("orders", an_order("evt-1", "paid"))
+
+    with shop.store.transaction(shop.tenant) as tx:
+        found = tx.fetch_one(BudgetWait, _BUDGET_WAIT, {"id": task.id})
+    assert found == BudgetWait("waiting", "shop-api", NEW_YEAR, 0, 0)
+    assert [(each.state, each.tries) for each in events(shop)] == [("waiting", 0)]
+    assert open_seal_tasks(shop) == 0  # the slice's one open seal is the one waiting
+
+
+@dataclass(frozen=True)
+class HandedWait:
+    state: str
+    waits_for_budget: str | None
+    not_before: datetime
+    budget_waits_without_progress: int
+
+
+_OPEN_SEAL = """
+    SELECT state, waits_for_budget, not_before, budget_waits_without_progress FROM fcon.task
+    WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND state IN ('queued', 'waiting')
+"""
+
+
+def test_a_seal_waiting_for_its_budget_while_its_slices_next_seal_is_queued_hands_that_seal_its_wait(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+):
+    """Adversarial round 3, L1-4: else each next seal runs into the full budget at once, unseen, for ever."""
+    monkeypatch.setattr("fcon_server.hosting.session.run_read", waiting_for_its_budget)
+    with shop.store.transaction(shop.tenant) as tx:
+        tx.insert(BUDGET, {"name": "shop-api", "per_day": 1})
+    take(shop.store, shop.tenant.tenant_id, "shop-api", "high", want=1, cost=1)
+    shop.push("orders", an_order("evt-1", "paid"))
+    task = shop.claimed()
+    shop.push_only("orders", an_order("evt-2", "paid"))  # its slice's next seal task is queued
+
+    shop.sealed(task)
+
+    with shop.store.transaction(shop.tenant) as tx:
+        handed = tx.fetch_all(HandedWait, _OPEN_SEAL, {})
+    assert task_state(shop, task.id) == "cancelled"
+    assert handed == [HandedWait("waiting", "shop-api", NEW_YEAR, 1)]
+
+
+def test_a_seal_whose_budget_allows_few_calls_claims_only_what_one_window_can_fetch(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+):
+    """The owner, 23-Dec-2026 (option B): a seal's fetch is cut to the window, one call a batch; the next seal takes the rest."""
+
+    def two_calls_a_day(*_: object) -> BatchLimit:
+        return BatchLimit("shop-api", 2, "day")
+
+    monkeypatch.setattr("fcon_server.worker.event_seals.budgets.batch_limit", two_calls_a_day)
+    shop.set_setting(shop.tenant, shop.entry("fetched"), "fetch-batch-size", "1")
+    shop.holds({"1001": {"order_id": 1001, "status": "paid"}})
+
+    task = shop.push_and_seal("fetched", *[Event(f"evt-{n}", key="1001") for n in (1, 2, 3)])  # one slice
+
+    assert [each.state for each in events(shop, "fetched")] == ["done", "done", "waiting"]
+    assert open_seal_tasks(shop) == 1
+    with shop.store.transaction(shop.tenant) as tx:
+        lines = tx.fetch_all(
+            Message,
+            "SELECT message FROM fcon.task_log_line WHERE tenant_id = %(tenant_id)s AND task_id = %(id)s"
+            " AND logger = 'fcon.budgets'",
+            {"id": task.id},
+        )
+    assert [each.message for each in lines] == ["split to fit budget shop-api: 2 calls per day; 2 events in this seal"]
+
+
+def test_a_seal_whose_events_all_fit_its_window_says_nothing_of_a_split(shop: Shop, monkeypatch: pytest.MonkeyPatch):
+    """Adversarial round 7, L2-5: a claim that reached its cap with nothing left was not cut."""
+
+    def two_calls_a_day(*_: object) -> BatchLimit:
+        return BatchLimit("shop-api", 2, "day")
+
+    monkeypatch.setattr("fcon_server.worker.event_seals.budgets.batch_limit", two_calls_a_day)
+    shop.set_setting(shop.tenant, shop.entry("fetched"), "fetch-batch-size", "1")
+    shop.holds({"1001": {"order_id": 1001, "status": "paid"}})
+
+    task = shop.push_and_seal("fetched", *[Event(f"evt-{n}", key="1001") for n in (1, 2)])  # exactly the cap
+
+    with shop.store.transaction(shop.tenant) as tx:
+        lines = tx.fetch_all(
+            Message,
+            "SELECT message FROM fcon.task_log_line WHERE tenant_id = %(tenant_id)s AND task_id = %(id)s"
+            " AND logger = 'fcon.budgets'",
+            {"id": task.id},
+        )
+    assert lines == []
+
+
+def test_events_left_waiting_a_retry_are_no_split(shop: Shop, monkeypatch: pytest.MonkeyPatch):
+    """Adversarial round 8, L2-5: an event waiting out a try's wait would not have been claimed without a budget either."""
+
+    def two_calls_a_day(*_: object) -> BatchLimit:
+        return BatchLimit("shop-api", 2, "day")
+
+    monkeypatch.setattr("fcon_server.worker.event_seals.budgets.batch_limit", two_calls_a_day)
+    shop.set_setting(shop.tenant, shop.entry("fetched"), "fetch-batch-size", "1")
+    shop.holds({"1001": {"order_id": 1001, "status": "paid"}, "1002": {"order_id": 1002, "status": "paid"}})
+    shop.push("fetched", *[Event(f"evt-{n}", key="1001") for n in (1, 2)])
+    shop.push_only("fetched", Event("evt-later", key="1002"))  # stored, its "not before" still ahead
+    with psycopg.connect(shop.database_url) as connection:
+        connection.execute(
+            "UPDATE fcon.inbox_event SET not_before = now() + interval '1 day' WHERE event_id = 'evt-later'"
+        )
+
+    task = shop.sealed()
+
+    with shop.store.transaction(shop.tenant) as tx:
+        lines = tx.fetch_all(
+            Message,
+            "SELECT message FROM fcon.task_log_line WHERE tenant_id = %(tenant_id)s AND task_id = %(id)s"
+            " AND logger = 'fcon.budgets'",
+            {"id": task.id},
+        )
+    assert lines == []
+
+
+@dataclass(frozen=True)
+class Message:
+    message: str

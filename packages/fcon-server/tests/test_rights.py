@@ -108,6 +108,7 @@ def test_an_operator_cannot_record_the_catalog(store: Store, tenant: Context):
         (Action.RUN_FLOWS, Role.OPERATOR),
         (Action.CHECK_PROJECT, Role.DEVELOPER),
         (Action.MANAGE_TOKENS, Role.ADMINISTRATOR),
+        (Action.CHANGE_BUDGETS, Role.OPERATOR),
     ],
     ids=lambda each: str(each),
 )

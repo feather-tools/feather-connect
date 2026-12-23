@@ -159,6 +159,36 @@ def test_the_leader_sweeps_again_only_after_30_seconds(
     assert (still_claimed, task_state(database_url, task_id)) == ("claimed", "queued")
 
 
+def a_due_budget_wait(store: Store, tenant: Context, flow_id: UUID, database_url: str) -> UUID:
+    """A plan task waiting for the budget shop-api, whose full window ended a second ago."""
+    with store.transaction(tenant) as tx:
+        run_id = add_run(tx, NewRun(flow_id, "hand", start_key=f"key-{new_id()}"))
+        assert run_id is not None
+        task_id = add_task(tx, NewTask("plan", flow_id, "1.0", run_id=run_id))
+    assert task_id is not None
+    with psycopg.connect(database_url) as connection:
+        connection.execute(
+            "UPDATE fcon.task SET state = 'waiting', waiting_reason = 'budget', waits_for_budget = 'shop-api',"
+            " not_before = statement_timestamp() - interval '1 second' WHERE id = %s",
+            [task_id],
+        )
+    return task_id
+
+
+def test_a_leader_wakes_the_budget_waiters_whose_window_ended_at_every_tick(
+    store: Store, tenant: Context, flow_id: UUID, leaderships: Callable[[str], Leadership], database_url: str
+):
+    timer = Timer()
+    loop = SchedulerLoop(store, leaderships("host-a:1"), LOOP, timer=timer)
+    loop.step()
+    task_id = a_due_budget_wait(store, tenant, flow_id, database_url)
+
+    timer.at += 1
+    loop.step()
+
+    assert task_state(database_url, task_id) == "queued"
+
+
 def test_a_leader_whose_term_has_passed_steps_down(
     store: Store,
     leaderships: Callable[[str], Leadership],
@@ -234,6 +264,18 @@ def test_the_readiness_check_fails_alone_and_the_loop_goes_on(
         loop.step()
 
     assert caplog.text.count("the readiness check failed; it goes on at the next tick") == 2
+
+
+def test_the_budget_wake_fails_alone_and_the_loop_goes_on(
+    leaderships: Callable[[str], Leadership], caplog: pytest.LogCaptureFixture
+):
+    loop = SchedulerLoop(Store(Broken(), SystemClock(), new_id), leaderships("host-a:1"), LOOP)
+
+    with caplog.at_level(logging.ERROR, logger="fcon.scheduler"):
+        loop.step()
+        loop.step()
+
+    assert caplog.text.count("the budget wake failed; it goes on at the next tick") == 2
 
 
 def wait_until(condition: Callable[[], bool]) -> bool:

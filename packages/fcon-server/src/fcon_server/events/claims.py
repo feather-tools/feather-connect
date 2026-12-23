@@ -67,9 +67,10 @@ class ClaimedEvent:
         return EventMark(self.sequence, self.event_time)
 
 
-# Waiting events of the slice whose "not before" has passed and that no live claim holds, in the
-# claim's order (decision 4), locked row by row so two seals never take the same event. A key's
-# events go in the order stored, so a claim cut short leaves only later-stored ones (review F3);
+# Waiting events of the slice whose "not before" has passed and that no live claim holds, the
+# earliest stored first, locked row by row so two seals never take the same event. A claim cut short
+# (by a budget's window) so takes no key before one stored earlier, which by key first could wait
+# for ever (adversarial round 6), and leaves of each key only later-stored events (review F3);
 # and none is taken while an earlier-stored one of its key waits a try, which would else be sealed
 # over it when its wait ends (adversarial H1).
 _CLAIM = """
@@ -85,7 +86,7 @@ _CLAIM = """
                     AND earlier.not_before > statement_timestamp()
                     AND (earlier.created_at, earlier.id) < (event.created_at, event.id)
             )
-        ORDER BY key, created_at, id
+        ORDER BY created_at, id
         LIMIT %(seal_at)s
         FOR UPDATE SKIP LOCKED
     )
@@ -100,18 +101,55 @@ _CLAIM = """
 """
 
 
-def claim_events(tx: Transaction, partition_id: UUID, token: UUID, expiry: timedelta) -> list[ClaimedEvent]:
-    """Claims the slice's events ready to seal, up to `SEAL_AT`, with `token` until `expiry` from the database's clock.
+def claim_events(
+    tx: Transaction, partition_id: UUID, token: UUID, expiry: timedelta, most: int = SEAL_AT
+) -> list[ClaimedEvent]:
+    """Claims the slice's events ready to seal, up to `SEAL_AT` or `most`, with `token` until `expiry` from the database's clock.
 
-    Gives them in the claim's order: by key, then the order stored.
+    Gives them in the claim's order: by key, then the order stored. `most` is smaller for a seal
+    whose fetch a budget limits (call-budgets, design decision 9); the slice's next seal takes the rest.
     """
-    params = {"partition_id": partition_id, "token": token, "expiry": expiry, "seal_at": SEAL_AT}
-    claimed = in_claim_order(tx.fetch_all(ClaimedEvent, _CLAIM, params | {"now": tx.now(), "engine": ENGINE}))
-    count = fitting(claimed)
-    if count < len(claimed):
-        let_go = [each.id for each in claimed[count:]]
-        tx.execute(_LET_GO, {"ids": let_go, "token": token, "now": tx.now(), "engine": ENGINE})
-    return claimed[:count]
+    params = {"partition_id": partition_id, "token": token, "expiry": expiry, "seal_at": min(SEAL_AT, most)}
+    kept, let_go = cut_to_fit(tx.fetch_all(ClaimedEvent, _CLAIM, params | {"now": tx.now(), "engine": ENGINE}))
+    if let_go:
+        ids = [each.id for each in let_go]
+        tx.execute(_LET_GO, {"ids": ids, "token": token, "now": tx.now(), "engine": ENGINE})
+    return kept
+
+
+@dataclass(frozen=True)
+class _Left:
+    """Whether the slice has events ready to claim that no claim holds."""
+
+    is_left: bool
+
+
+_LEFT = """
+    SELECT EXISTS (
+        SELECT FROM fcon.inbox_event
+        WHERE tenant_id = %(tenant_id)s AND partition_id = %(partition_id)s AND state = 'waiting'
+            AND (not_before IS NULL OR not_before <= statement_timestamp())
+            AND (event_claim_token IS NULL OR claim_expires_at < statement_timestamp())
+    ) AS is_left
+"""
+
+
+def has_events_left(tx: Transaction, partition_id: UUID) -> bool:
+    """Whether the slice has events ready to claim that no claim holds: what a claim cut short left for the next seal."""
+    found = tx.fetch_one(_Left, _LEFT, {"partition_id": partition_id})
+    return found is not None and found.is_left
+
+
+def cut_to_fit(claimed: Sequence[ClaimedEvent]) -> tuple[list[ClaimedEvent], list[ClaimedEvent]]:
+    """The events one `read` frame can hand the host, in the claim's order, and the rest to let go.
+
+    The cut keeps the earliest stored, whatever their keys: cut in key order, a key sorting late
+    could be let go by every claim, for ever (adversarial round 7). A key's events stay in the
+    order stored, so the cut still leaves a key only events stored after those taken (review F3).
+    """
+    stored = sorted(claimed, key=lambda each: (each.created_at, each.id))
+    count = fitting(stored)
+    return in_claim_order(stored[:count]), stored[count:]
 
 
 _LET_GO = """
