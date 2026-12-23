@@ -26,7 +26,7 @@ from starlette.requests import ClientDisconnect, Request
 from fcon_server.api import runs
 from fcon_server.api.access import api_caller, json_body
 from fcon_server.api.check import CheckFinding, ProjectToCheck, check_project
-from fcon_server.api.environment import LONGEST_REASON, Environment, require_a_reason
+from fcon_server.api.environment import LONGEST_REASON, Environment, is_plain_text, require_a_reason
 from fcon_server.api.errors import ApiError, ApiRoute, bad_request
 from fcon_server.api.status import Status, environment_status
 from fcon_server.budgets.limits import ListedBudget, NewLimits, clear_limits, list_budgets, set_limits
@@ -44,7 +44,6 @@ from fcon_server.users.rights import Action, Caller, require, require_hold_appro
 logger = logging.getLogger("fcon.api")
 
 PREFIX = "/api/"  # what the gate opens to the API's own check (design decision 2)
-CONTROL = re.compile("[\x00-\x1f]")  # C0 controls: Postgres refuses NUL in a text, and none belongs in a name or reason
 LONGEST_FLOW_NAME = 300  # characters: a flow's full name asked for is never longer
 LONGEST_VERSION = 64  # characters: a package version's number is never longer (package-registry)
 CHECKSUM = re.compile("[0-9a-f]{64}")  # X-Fcon-Checksum: the package file's SHA-256
@@ -80,11 +79,6 @@ def _row_version(body: dict[str, object]) -> int:
     return row_version
 
 
-def _is_plain_text(value: object, longest: int) -> bool:
-    """Whether `value` is a text of at most `longest` characters, with no control character in it."""
-    return isinstance(value, str) and len(value) <= longest and not CONTROL.search(value)
-
-
 def _with_reason(caller: Caller, body: dict[str, object]) -> Caller:
     """The caller with the body's `reason` in its context, for the change's audit record.
 
@@ -92,7 +86,7 @@ def _with_reason(caller: Caller, body: dict[str, object]) -> Caller:
     than `LONGEST_REASON`.
     """
     reason = body.get("reason")
-    if reason is not None and not _is_plain_text(reason, LONGEST_REASON):
+    if reason is not None and not is_plain_text(reason, LONGEST_REASON):
         raise bad_request(
             f"reason is not a text of at most {LONGEST_REASON} characters, with no control character",
             "Say why in a sentence, on one line.",
@@ -245,7 +239,7 @@ def _add_publishing(routes: APIRouter, environment: Environment) -> None:
 
 def _check_address(package: str, version: str = "") -> None:
     """Refuses (422) a package or version in the address longer than a version's number may be, or with a control character."""
-    if not _is_plain_text(package, LONGEST_VERSION) or not _is_plain_text(version, LONGEST_VERSION):
+    if not is_plain_text(package, LONGEST_VERSION) or not is_plain_text(version, LONGEST_VERSION):
         raise bad_request(
             f"the package or version is not a name: at most {LONGEST_VERSION} characters, no control character",
             "Give the package and version as fcon publish showed them.",
@@ -256,7 +250,7 @@ def _install_asked(package: str, body: dict[str, object]) -> InstallAsked:
     """The install the body asks for: a `version` (a text; none or "" for the newest) and `trial`; 422 otherwise."""
     _check_address(package)
     version, trial = body.get("version"), body.get("trial", False)
-    if version is not None and not _is_plain_text(version, LONGEST_VERSION):
+    if version is not None and not is_plain_text(version, LONGEST_VERSION):
         raise bad_request(
             f"version is not a version's number: at most {LONGEST_VERSION} characters, no control character",
             "Give the version as fcon publish showed it, or none for the newest.",
@@ -325,7 +319,7 @@ def _switch_asked(body: dict[str, object]) -> str | None:
     """What a switch's body asks: a `version` to switch to, or `cancel` or `restart` (None); exactly one; 422 otherwise."""
     version = body.get("version")
     cancel, restart = _flag(body, "cancel"), _flag(body, "restart")
-    if version is not None and not (_is_plain_text(version, LONGEST_VERSION) and version):
+    if version is not None and not (is_plain_text(version, LONGEST_VERSION) and version):
         raise bad_request(
             f"version is not a version's number: 1 to {LONGEST_VERSION} characters, no control character",
             "Give the version as fcon install showed it.",
@@ -386,7 +380,7 @@ def router(environment: Environment) -> APIRouter:
         limit: Annotated[int, Query(ge=1, le=runs.MOST)] = runs.LIMIT,
     ) -> dict[str, list[runs.ListedRun]]:
         """The latest runs, newest first, of every flow or of `flow`; 422 for a `flow` no flow could be named."""
-        if flow is not None and not _is_plain_text(flow, LONGEST_FLOW_NAME):
+        if flow is not None and not is_plain_text(flow, LONGEST_FLOW_NAME):
             raise bad_request(
                 f"flow is not a flow's full name: at most {LONGEST_FLOW_NAME} characters, no control character",
                 "Give the flow's full name, as fcon status shows it.",

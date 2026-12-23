@@ -1,0 +1,32 @@
+{#- The confirmation of a switch: what serves meanwhile, what each flow becomes, and Switch; or what
+    stops it, each with the page where it is fixed (packages-flows-workers-pages, design decision 3). -#}
+{% extends "app.html" %}
+{% block content %}
+{% include "_alert.html" %}
+{% if view.problems %}
+<div class="alert" role="alert">
+<p><strong>{{ view.problems_heading }}</strong></p>
+<ol>
+{% for problem in view.problems %}<li>{{ problem.text }}{% if problem.fix %} {{ problem.fix }}{% endif %} <a href="{{ problem.link.href }}">{{ problem.link.text }}</a></li>
+{% endfor %}
+</ol>
+</div>
+{% endif %}
+{% for line in view.intro %}<p>{{ line }}</p>
+{% endfor %}
+{% if view.changes %}
+<table class="compact values">
+<caption class="visually-hidden">Flows</caption>
+<thead><tr><th scope="col">Flow</th><th scope="col">What changes</th></tr></thead>
+<tbody>
+{% for line in view.changes %}
+<tr><th scope="row">{{ line.flow }}</th><td><span class="badge {{ line.badge.style }}">{{ line.badge.text }}</span> {{ line.then }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+{% endif %}
+<div class="actions">
+{% if view.form %}{% set form = view.form %}{% include "_action_form.html" %}{% endif %}
+<a href="{{ view.back.href }}">{{ view.back.text }}</a>
+</div>
+{% endblock %}

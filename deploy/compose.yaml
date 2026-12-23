@@ -94,6 +94,9 @@ services:
       FCON_WORKER_TASKS: ${FCON_WORKER_TASKS:-}
       FCON_WORKER_CACHE: /var/cache/fcon/environments
       FCON_HOSTS_UNISOLATED: ${FCON_HOSTS_UNISOLATED:-}
+      # true only in a test environment whose connections sign in to a simulator's plain http
+      # token address, such as ERP 1's (docs/deploy.md); a real system's is https.
+      FCON_SIGN_IN_ALLOW_HTTP: ${FCON_SIGN_IN_ALLOW_HTTP:-}
       FCON_HOST_MEMORY_MB: ${FCON_HOST_MEMORY_MB:-}
       FCON_HOST_PROCESSES: ${FCON_HOST_PROCESSES:-}
       FCON_HOST_OPEN_FILES: ${FCON_HOST_OPEN_FILES:-}

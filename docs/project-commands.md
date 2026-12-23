@@ -8,6 +8,7 @@ its database, but for `fcon check --env`, which asks the server's API. Design: i
 |---|---|
 | `fcon new flow <name>` | Adds a flow and its test; in a folder with no project, makes the project first (named after the folder, or `--package <name>`) |
 | `fcon new connector <name>` | Adds a connector (its settings, a source and a destination) and the connector kit's checks |
+| `fcon new --template <name>` | Copies a template installed beside `fcon` (a package naming its module under the entry point group `fcon.templates`) into a folder with no project, as a project of its own: named after the folder, or `--package <name>`. Takes no kind or name. Refused, writing nothing: a template not installed (the answer names those that are), a folder that holds a project, a file that exists |
 | `fcon check` | Imports the package's declarations, runs no flow, and lists every finding |
 | `fcon run <flow>` | Runs the flow once, in memory, with the project's and the local settings; prints the counts and each route's results |
 | `fcon test [pytest arguments]` | Runs the project's tests with pytest |
@@ -39,7 +40,7 @@ secret's value comes from the environment variable `FCON_SECRET_<NAME>` (the nam
 |---|---|
 | 0 | Fine: no finding is an error (warnings and notes included) |
 | 1 | A finding is an error: the check, the run, the tests or the build failed; also a bug in `fcon`, said with its traceback |
-| 2 | The command was used wrongly: a bad argument, no project here, a flow the project does not have, a file `fcon new` would overwrite |
+| 2 | The command was used wrongly: a bad argument, no project here, a flow the project does not have, a file `fcon new` would overwrite, a template that is not installed |
 
 ## The JSON answer (schema 1)
 
@@ -72,7 +73,7 @@ A finding:
 - `level`: `error` (fails the command), `warning` (worth knowing), `info` (a note).
 - `code`: the kind of finding, stable across versions: the flow library's error codes as they
   are (`dataset-without-key`, `import-failed`, `setting-wrong-type`, ...), and the commands' own
-  (`no-project`, `no-such-flow`, `exists`, `usage`, `bad-toml`, `bad-pyproject`,
+  (`no-project`, `no-such-flow`, `exists`, `no-such-template`, `path-outside`, `usage`, `bad-toml`, `bad-pyproject`,
   `contract-missing`, `literal-secret`, `local-file-not-ignored`, `settings-for-unknown-name`,
   `connector-without-settings`, `name-used-twice`, `no-such-parent-route`, `parent-cycle`,
   `personal-not-in-shape`, `personal-without-person-key`, `dataset-shared`,

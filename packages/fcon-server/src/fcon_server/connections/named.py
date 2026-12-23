@@ -20,7 +20,7 @@ Reads the catalog only; never writes.
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any, LiteralString, cast
 
 from fcon_server.store.transaction import Transaction
 
@@ -65,7 +65,7 @@ _IN_CODE = """
 
 # The definitions of the installed versions not withdrawn (package-switch): a version switched on
 # for the first time needs its connections' values first, while its entries are not in the code yet.
-_INSTALLED = """
+_INSTALLED: LiteralString = """
     SELECT d.name, d.definition
     FROM fcon.catalog_definition d
     JOIN fcon.catalog_entry e ON e.tenant_id = d.tenant_id AND e.id = d.entry_id
@@ -76,6 +76,7 @@ _INSTALLED = """
         AND p.tenant_id = %(tenant_id)s AND pv.tenant_id = %(tenant_id)s
         AND e.kind IN ('dataset', 'route') AND pv.installed_at IS NOT NULL AND pv.state <> 'withdrawn'
 """
+_COMING: LiteralString = _INSTALLED + " AND pv.first_served_at IS NULL"
 
 
 def as_text(value: object) -> str:
@@ -222,11 +223,18 @@ def _well_formed_uses(entries: Iterable[_InCode]) -> list[tuple[str, Schema]]:
     for entry in entries:
         try:
             for use in uses(entry.name, entry.definition):
-                merged([(use.user, use.definition)])  # reads every field `merged` reads
+                read = merged([(use.user, use.definition)])  # reads every field `merged` reads
+                if any(not hasattr(each, "get") for one in read.values() for each in one.settings.values()):
+                    continue  # its settings are read as mappings too
                 found.append((use.user, use.definition))
         except AttributeError, KeyError, TypeError:
             continue
     return found
+
+
+def coming_connections(tx: Transaction) -> frozenset[str]:
+    """The names of the connections an installed version that has never served names, whose switch is still to come."""
+    return frozenset(merged(_well_formed_uses(tx.fetch_all(_InCode, _COMING))))
 
 
 def settable_connections(tx: Transaction) -> dict[str, NamedConnection]:

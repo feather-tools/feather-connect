@@ -211,3 +211,9 @@ def test_a_publishing_tokens_refusal_is_audited(store: Store, tenant: Context, d
 def test_a_viewer_cannot_publish(store: Store, tenant: Context):
     with pytest.raises(NotAllowedError, match="publish"):
         require(store, Caller(tenant, Role.VIEWER), Action.PUBLISH)
+
+
+@pytest.mark.parametrize("action", [Action.SEE_PACKAGE_VERSIONS, Action.SEE_FLOWS])
+def test_the_packages_and_flows_pages_need_an_operator(action: Action):
+    """packages-flows-workers-pages, design decision 1: `fcon packages` stays a viewer's."""
+    assert RIGHTS[action] is Role.OPERATOR

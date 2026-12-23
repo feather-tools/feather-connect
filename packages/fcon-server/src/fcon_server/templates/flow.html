@@ -1,0 +1,46 @@
+{#- A flow's page: its switch, its package, its last run, and each setting's value in force and its
+    source; the schedule and its time zone are changed here (packages-flows-workers-pages). -#}
+{% extends "app.html" %}
+{% block content %}
+{% include "_alert.html" %}
+{% if view.notice %}<p class="notice" role="status">{{ view.notice }}</p>{% endif %}
+<dl class="facts">
+<div><dt>Switch</dt><dd><span class="badge{% if view.is_on %} state-succeeded{% endif %}">{{ "on" if view.is_on else "off" }}</span></dd></div>
+<div><dt>Set by</dt><dd>{{ view.set_by }}</dd></div>
+<div><dt>Package</dt><dd>{% if view.package.href %}<a href="{{ view.package.href }}">{{ view.package.text }}</a>{% else %}{{ view.package.text }}{% endif %} {{ view.version }}</dd></div>
+<div><dt>Last run</dt><dd>{% if view.last_run %}<a href="{{ view.last_run.href }}">{{ view.last_run.started_at }}</a> <span class="badge state-{{ view.last_run.state }}">{{ view.last_run.state }}</span>{% else %}{{ view.never_run }}{% endif %}</dd></div>
+<div><dt>History</dt><dd><a href="{{ view.runs.href }}">{{ view.runs.text }}</a></dd></div>
+</dl>
+{% if view.switch %}<div class="actions">{% set form = view.switch %}{% include "_action_form.html" %}</div>{% endif %}
+<table class="compact values">
+<caption>Settings</caption>
+<thead><tr><th scope="col">Setting</th><th scope="col">Value in force</th><th scope="col">Source</th><th scope="col"><span class="visually-hidden">Change</span></th></tr></thead>
+<tbody>
+{% for line in view.settings %}
+<tr>
+<th scope="row">{{ line.setting }}</th>
+<td class="value">{{ line.value }}{% if line.below %} <span class="detail">{{ line.below }}</span>{% endif %}</td>
+<td>{{ line.source }}</td>
+<td class="changes">
+{% if line.editing %}
+<form class="change" method="post" action="{{ line.editing.action }}">
+{{ csrf_field() }}
+<input type="hidden" name="change" value="set">
+<input type="hidden" name="version" value="{{ line.editing.version }}">
+<label for="edit-value">{{ line.editing.label }}</label>
+<input id="edit-value" name="value" type="text" value="{{ line.editing.value }}" aria-describedby="edit-hint">
+<p id="edit-hint" class="detail">{{ line.editing.hint }}</p>
+{% if view.asks_reason %}<label for="edit-reason">Reason</label>
+<input id="edit-reason" name="reason" type="text" maxlength="500">{% endif %}
+<p class="form-actions"><button type="submit">Save</button> <a href="{{ line.editing.cancel_href }}">Cancel</a></p>
+</form>
+{% elif line.edit_href %}
+<a href="{{ line.edit_href }}">Edit<span class="visually-hidden"> {{ line.setting }}</span></a>
+{% endif %}
+{% if line.clear %}{% set form = line.clear %}{% include "_action_form.html" %}{% endif %}
+</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% endblock %}

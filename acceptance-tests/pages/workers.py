@@ -1,6 +1,6 @@
 """The operator's workers: `fcon worker --package <dir>` started in the
-background, stopped or killed, and `fcon workers --json` read back. The
-running-work scenarios.
+background, stopped or killed, and `fcon workers --json` read back (without
+`--json`, for its words). The running-work scenarios.
 
 A scenario's package is a small flow package this page object writes into a
 folder of the scenario's own (`<package>-<version>/`, laid out as `fcon new`
@@ -712,6 +712,14 @@ class Workers:
         unhosted = [(each[UNHOSTED_PACKAGE], each[UNHOSTED_VERSION]) for each in listing[UNHOSTED_KEY]]
         return None if (package, version) in unhosted else "%s %s is not among %r: %r" % (
             package, version, unhosted, listing)  # fmt: skip
+
+    def printed(self):
+        """What `fcon workers` prints, without --json: its lines."""
+        code, out, err, timed_out = stack.finish_fcon(stack.start_fcon([WORKERS], self._settings()))
+        result = Result(WORKERS, code, out, err, timed_out)
+        self.world.screen.command("fcon " + result.command, out + err, code)
+        assert result.ended_well(), "the workers could not be listed: %r" % result
+        return [line.strip() for line in out.splitlines()]
 
     def look_at_list(self):
         """The operator lists the workers."""

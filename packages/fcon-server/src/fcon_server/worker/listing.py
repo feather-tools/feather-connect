@@ -104,6 +104,11 @@ _WAITING = """
 """
 
 
+def unhosted_words(version: Hosted) -> str:
+    """What the list says of a package version waiting work needs and no live worker hosts, for the command and the page."""
+    return f"no worker hosts {version.package} {version.version}, which waiting work needs"
+
+
 def _hosted(hosts: object) -> tuple[Hosted, ...]:
     """The package versions in a row's `hosts`, as the heartbeat wrote them."""
     return tuple(Hosted(each["package"], each["version"]) for each in cast(list[dict[str, str]], hosts))
