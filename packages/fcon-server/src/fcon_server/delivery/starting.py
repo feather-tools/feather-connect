@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from typing import Literal
 from uuid import UUID
 
-from fcon_server.delivery import ledger
+from fcon_server.delivery import kept, ledger
 from fcon_server.delivery.ledger import Delivery, withdraw
 from fcon_server.delivery.making import NewDelivery, add_delivery
 from fcon_server.delivery.order import lock_slices
@@ -72,12 +72,21 @@ class _Row:
     row_version: int
 
 
+@dataclass(frozen=True)
+class _Waiting:
+    """A waiting record to replace, with its version, and the block that keeps its change, if one does."""
+
+    id: UUID
+    row_version: int
+    kept_block_id: UUID | None
+
+
 _OPEN_HOLDS = """
     SELECT id, row_version FROM fcon.hold
     WHERE tenant_id = %(tenant_id)s AND route_id = %(route_id)s AND state = 'waiting' ORDER BY id FOR UPDATE
 """
 _WAITING = """
-    SELECT id, row_version FROM fcon.waiting_record
+    SELECT id, row_version, kept_block_id FROM fcon.waiting_record
     WHERE tenant_id = %(tenant_id)s AND route_id = %(route_id)s AND state = 'waiting' ORDER BY id FOR UPDATE
 """
 _STANDING = """
@@ -127,5 +136,7 @@ def _clear_old_work(tx: Transaction, route_id: UUID, delivery_ids: list[UUID]) -
             continue
         give_back(tx, delivery.dataset_id, delivery.id, replaced=True)
         ledger.move(tx, delivery, "skipped", {"reason": RESTARTED})
-    for record in tx.fetch_all(_Row, _WAITING, {"route_id": route_id}):
+    waiting = tx.fetch_all(_Waiting, _WAITING, {"route_id": route_id})
+    for record in waiting:
         tx.update(WAITING_RECORD, {"id": record.id}, {"state": "replaced"}, record.row_version)
+    kept.drop_decided(tx, [record.kept_block_id for record in waiting])

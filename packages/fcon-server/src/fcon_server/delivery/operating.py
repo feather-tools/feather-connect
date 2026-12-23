@@ -5,8 +5,8 @@ audit records keep; the reason given is also kept on the delivery. Each takes th
 route-and-slice lock before it reads, then the delivery's row (the lock order of the design).
 
 - `retry`: failed → waiting, with the route's full tries.
-- `skip`: waiting, held or failed → skipped; one ever tried, or that superseded another, is
-  followed by a `catch_up` sending the slice's state at the dataset's last commit, pinned at once; an open catch-up already standing
+- `skip`: waiting, held or failed → skipped; one ever tried (but for an attempt that only held it
+  for approval), or that superseded another, is followed by a `catch_up` sending the slice's state at the dataset's last commit, pinned at once; an open catch-up already standing
   there is the one, and none is made.
 - `supersede`: failed → superseded by a later delivery of its slice that holds everything (a
   complete version, or a state already); a changes-only one is refused, naming its version. One
@@ -87,7 +87,7 @@ def skip(tx: Transaction, delivery_id: UUID, reason: str) -> UUID | None:
     """
     delivery = _locked(tx, delivery_id)
     ledger.move(tx, delivery, "skipped", {"reason": reason})
-    if _has_attempt(tx, delivery.id) or superseded_another(tx, delivery.id):
+    if _was_tried(tx, delivery.id) or superseded_another(tx, delivery.id):
         return catch_up_after(tx, delivery)
     return None
 
@@ -146,6 +146,28 @@ def _has_attempt(tx: Transaction, delivery_id: UUID) -> bool:
     return found is not None
 
 
+def _was_tried(tx: Transaction, delivery_id: UUID) -> bool:
+    """Whether an attempt may have sent something of the delivery: any but one that held it for approval instead."""
+    found = tx.fetch_one(
+        _Id,
+        "SELECT id FROM fcon.delivery_attempt WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s"
+        " AND state <> 'held' LIMIT 1",
+        {"id": delivery_id},
+    )
+    return found is not None
+
+
+def was_partly_sent(tx: Transaction, delivery_id: UUID) -> bool:
+    """Whether an attempt started to send a block of the delivery, so the destination may hold part of it."""
+    found = tx.fetch_one(
+        _Id,
+        "SELECT id FROM fcon.delivery_attempt WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s"
+        " AND block_started IS NOT NULL LIMIT 1",
+        {"id": delivery_id},
+    )
+    return found is not None
+
+
 def supersede(tx: Transaction, failed_id: UUID, by_id: UUID) -> None:
     """Supersedes a failed delivery by a later one of its slice that holds everything.
 
@@ -154,8 +176,6 @@ def supersede(tx: Transaction, failed_id: UUID, by_id: UUID) -> None:
     changes ("version N holds only changes"). Raises `StateMoveError` for one that is not failed.
     """
     failed = _locked(tx, failed_id)
-    if failed.state == "held":  # the gate alone supersedes one: by hand, it would pass by the approver
-        raise ledger.StateMoveError("a delivery cannot move from held to superseded")
     by = ledger.read(tx, by_id, held=True)
     if (by.route_id, by.partition_id) != (failed.route_id, failed.partition_id):
         raise OperationRefusedError("a delivery is superseded only by one of its route and slice")
@@ -165,7 +185,7 @@ def supersede(tx: Transaction, failed_id: UUID, by_id: UUID) -> None:
         raise OperationRefusedError(f"delivery {by.id} is held: a held delivery supersedes nothing")
     if by.state not in {"waiting", "applying", "applied", "failed"}:
         raise OperationRefusedError(f"delivery {by.id} is {by.state}: it sends nothing, so it supersedes nothing")
-    if by.content == "records":
+    if by.content in {"records", "kept"}:
         raise OperationRefusedError(f"delivery {by.id} sends only released records: it does not hold the slice")
     version = _version(tx, by)
     if by.content == "changes" and version is not None and version.kind != "complete":

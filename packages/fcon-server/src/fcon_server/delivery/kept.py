@@ -135,6 +135,11 @@ class NewKeptBlock:
     row_count: int
     data: bytes = field(repr=False)
 
+    @classmethod
+    def of(cls, number: int, changes: Sequence[KeptChange]) -> NewKeptBlock:
+        """The changes of the delivery's block `number`, encoded."""
+        return cls(number, len(changes), encode_kept(changes))
+
 
 def keep_encoded(tx: Transaction, delivery_id: UUID, blocks: Sequence[NewKeptBlock]) -> list[UUID]:
     """Keeps the encoded blocks of the delivery, set-based, with no audit record; gives their ids, in order."""
@@ -152,8 +157,7 @@ def keep_encoded(tx: Transaction, delivery_id: UUID, blocks: Sequence[NewKeptBlo
 
 def keep(tx: Transaction, delivery_id: UUID, blocks: Sequence[tuple[int, Sequence[KeptChange]]]) -> list[UUID]:
     """Keeps the changes of each of the delivery's blocks, by its number; gives the kept blocks' ids, in order."""
-    encoded = [NewKeptBlock(number, len(changes), encode_kept(changes)) for number, changes in blocks]
-    return keep_encoded(tx, delivery_id, encoded)
+    return keep_encoded(tx, delivery_id, [NewKeptBlock.of(number, changes) for number, changes in blocks])
 
 
 @dataclass(frozen=True)

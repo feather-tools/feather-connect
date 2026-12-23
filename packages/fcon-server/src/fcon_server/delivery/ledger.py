@@ -1,8 +1,7 @@
 """A delivery's row and its moves: round 3's state machine of issue 31, and nothing else (design decision 5).
 
-The approval gate added two moves to that round's table: from applying to held, a delivery kept
-to wait for an approver before anything of it was sent, and from held to superseded, one a newer
-delivery of a route replacing whole slices makes needless (approval-gate, design decisions 3 and 4).
+The approval gate added one move to that round's table: from applying to held, a delivery kept to
+wait for an approver (approval-gate, design decision 3).
 
 `move` checks every move against the table and writes it through `tx.update` at the row version
 read, so a racing move gets "changed by someone else" (convention 13). Retry, skip, supersede,
@@ -14,7 +13,7 @@ live beside it. With every move, as the design's reviews (rounds 2 to 4) say:
 - from applying to applied: the delivery says when it was applied, which decides what may be reversed;
 - out of held other than by a decision: its waiting hold is withdrawn (a decision closes it first);
 - to a final state: a state delivery's own snapshot pin is let go, and those of its lookups
-  (route-transforms, decision 4);
+  (route-transforms, decision 4), and what was kept of it for an approver is deleted (`kept`);
 - a released delivery ending unapplied: its records are given back (`set_aside.give_back`, round 9).
 """
 
@@ -25,6 +24,7 @@ from uuid import UUID
 
 from fcon_server.data import lookups
 from fcon_server.data.snapshot import unpin
+from fcon_server.delivery import kept
 from fcon_server.delivery.deliver_tasks import add_deliver_task
 from fcon_server.delivery.set_aside import give_back
 from fcon_server.store.tables import DELIVERY, HOLD
@@ -37,13 +37,12 @@ type DeliveryState = Literal[
 ]
 
 # Round 3's table, round 4's two moves out of reversing (again, or given up), and the approval gate's
-# two, into held from applying and out of it to superseded; any state but lost may also move to lost
-# (its version is lost).
+# into held from applying; any state but lost may also move to lost (its version is lost).
 _MOVES: dict[str, frozenset[str]] = {
     "waiting": frozenset({"applying", "held", "skipped"}),
     "applying": frozenset({"applied", "failed", "held"}),
     "failed": frozenset({"waiting", "held", "superseded", "skipped"}),
-    "held": frozenset({"waiting", "skipped", "superseded"}),
+    "held": frozenset({"waiting", "skipped"}),
     "applied": frozenset({"reversing"}),
     "reversing": frozenset({"reversed", "reversing", "applied"}),
 }
@@ -130,10 +129,16 @@ def move(tx: Transaction, delivery: Delivery, to: DeliveryState, values: Mapping
     if pin_id is not None:
         unpin(tx, delivery.dataset_id, pin_id)
     if to in FINAL:
-        lookups.release(tx, lookups.of_delivery(delivery.id))
+        _let_go(tx, delivery, to)
+    return row_version
+
+
+def _let_go(tx: Transaction, delivery: Delivery, to: DeliveryState) -> None:
+    """Lets go of what a delivery that ends as `to`, for good, kept to be sent; a released one's records are given back."""
+    lookups.release(tx, lookups.of_delivery(delivery.id))
     if delivery.kind == "released" and to in _UNAPPLIED:
         give_back(tx, delivery.dataset_id, delivery.id)
-    return row_version
+    kept.drop_of_ended(tx, delivery.id)  # last, once the records it was released to send say what became of them
 
 
 @dataclass(frozen=True)

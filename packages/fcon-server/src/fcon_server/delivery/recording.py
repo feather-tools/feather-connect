@@ -27,7 +27,7 @@ from uuid import UUID
 
 from fcon_sdk.core.keys import block_key
 from fcon_server.data.blocks import BlockRecord, encode_records
-from fcon_server.delivery import ledger, order, parents, resending
+from fcon_server.delivery import kept, ledger, order, parents, resending
 from fcon_server.delivery.ledger import Delivery, DeliveryState
 from fcon_server.delivery.order import Started, lock_slices
 from fcon_server.delivery.routes import route
@@ -308,15 +308,16 @@ def _add_counts(tx: Transaction, delivery: Delivery, answers: list[Answer], repl
 
 @dataclass(frozen=True)
 class _Open:
-    """An open set-aside record, or a waiting record, to replace."""
+    """An open set-aside record, or a waiting record, to replace; the block that keeps the latter's change, if one does."""
 
     id: UUID
     row_version: int
+    kept_block_id: UUID | None
 
 
 # Each one's own commit: its version's, else the delivery's that set it aside or took it out.
 _OPEN_SET_ASIDE = """
-    SELECT s.id, s.row_version FROM fcon.set_aside_record s
+    SELECT s.id, s.row_version, NULL::uuid AS kept_block_id FROM fcon.set_aside_record s
     LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = s.version_id
     LEFT JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = s.delivery_id
     WHERE s.tenant_id = %(tenant_id)s AND s.route_id = %(route_id)s AND s.state = 'open' AND s.key = ANY(%(keys)s)
@@ -324,7 +325,7 @@ _OPEN_SET_ASIDE = """
     ORDER BY s.id FOR UPDATE OF s
 """
 _WAITING = """
-    SELECT w.id, w.row_version FROM fcon.waiting_record w
+    SELECT w.id, w.row_version, w.kept_block_id FROM fcon.waiting_record w
     LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = w.version_id
     JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = w.delivery_id
     WHERE w.tenant_id = %(tenant_id)s AND w.route_id = %(route_id)s AND w.state = 'waiting' AND w.key = ANY(%(keys)s)
@@ -339,8 +340,10 @@ def _replace_older(tx: Transaction, delivery: Delivery, keys: list[str]) -> None
         return
     params = {"route_id": delivery.route_id, "keys": keys, "commit_number": delivery.commit_number}
     # Waiting rows before set-aside rows: the order deciding a hold and setting a waiting record aside lock them in.
-    for found in tx.fetch_all(_Open, _WAITING, params):
+    waiting = tx.fetch_all(_Open, _WAITING, params)
+    for found in waiting:
         tx.update(WAITING_RECORD, {"id": found.id}, {"state": "replaced"}, found.row_version)
+    kept.drop_decided(tx, [found.kept_block_id for found in waiting])
     for found in tx.fetch_all(_Open, _OPEN_SET_ASIDE, params):
         tx.update(SET_ASIDE_RECORD, {"id": found.id}, {"state": "replaced"}, found.row_version)
 

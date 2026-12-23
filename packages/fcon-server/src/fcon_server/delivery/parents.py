@@ -244,7 +244,7 @@ def _release(tx: Transaction, children: Sequence[_Child]) -> list[UUID]:
     for child in children:
         groups[child.route_id, child.dataset_id, child.partition_id].append(child.waiting())
     made = [
-        release(tx, dataset_id, partition_id, records, may_hold=True)
+        release(tx, dataset_id, partition_id, records, "records")
         for (_, dataset_id, partition_id), records in sorted(groups.items())
     ]
     return [each for each in made if each is not None]

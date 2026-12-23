@@ -4,9 +4,8 @@
 lock, so a route being added is either seen by this seal or starts from a commit that includes
 it. Each version stored gets one `live` delivery per route in the code and on (a paused route
 included), `ON CONFLICT DO NOTHING` on (route, version). A route that replaces whole slices gets
-the slice's state, and the state of each slice a record moved out of (`moved_out`). Under the
-route's `approval: every-delivery` (or `every-record`, whole until the worker judges it, #171) each delivery is made
-held, with its hold. Under
+the slice's state, and the state of each slice a record moved out of (`moved_out`). No delivery
+is made held: what of it waits for a person is judged when it is first tried (approval-gate, decision 3). Under
 `supersede-automatically: on` a version that holds everything (a complete one, or a state)
 supersedes the route's failed deliveries of its slice, and its delivery is switched to the state.
 
@@ -30,7 +29,7 @@ from fcon_server.delivery.ledger import Content, Delivery, DeliveryKind
 from fcon_server.delivery.order import lock_slices
 from fcon_server.delivery.routes import Route, routes_of
 from fcon_server.store.ids import new_id
-from fcon_server.store.tables import DELIVERY, HOLD
+from fcon_server.store.tables import DELIVERY
 from fcon_server.store.transaction import Transaction
 
 
@@ -89,13 +88,11 @@ def _slices(route: Route, sealed: Sequence[Sealed]) -> list[UUID]:
 def _live(tx: Transaction, dataset_id: UUID, route: Route, version: Sealed) -> None:
     """Adds the version's live delivery for the route, superseding the route's failed ones of the slice when it may.
 
-    One made held supersedes nothing (round 8).
-
-    It sends the slice's state when the route replaces slices, or when it supersedes a delivery.
+    One that waits for approval is never superseded. It sends the slice's state when the route replaces slices, or when it supersedes a delivery.
     """
     content: Content = "state" if route.replaces_slices else "changes"
     holds_everything = version.kind == "complete" or content == "state"
-    supersedes = route.setting("supersede-automatically") == "on" and not route.needs_approval
+    supersedes = route.setting("supersede-automatically") == "on"
     failed = _failed(tx, route, version) if supersedes and holds_everything else []
     if failed:
         content = "state"
@@ -132,16 +129,11 @@ def pin_reason(delivery_id: UUID) -> str:
     return f"delivery {delivery_id}"
 
 
-def add_delivery(
-    tx: Transaction, dataset_id: UUID, route: Route, new: NewDelivery, *, may_hold: bool = True
-) -> UUID | None:
-    """Adds the delivery unless a unique rule finds it there already; gives its id, or None.
+def add_delivery(tx: Transaction, dataset_id: UUID, route: Route, new: NewDelivery) -> UUID | None:
+    """Adds the delivery, waiting, with its deliver task (engine-tasks, decision 5); gives its id.
 
-    Held, with its hold, when the route needs approval and `may_hold` (not one a decided hold
-    released); else waiting, with its deliver task (engine-tasks, decision 5). A state holds a
-    snapshot pin of its own on its commit.
+    None when a unique rule finds it there already. A state holds a snapshot pin of its own on its commit.
     """
-    held = may_hold and route.needs_approval
     delivery_id = new_id()
     pin_id = pin(tx, dataset_id, new.commit_number, pin_reason(delivery_id)) if new.content == "state" else None
     key = tx.insert_if_absent(
@@ -155,7 +147,7 @@ def add_delivery(
             "commit_number": new.commit_number,
             "kind": new.kind,
             "content": new.content,
-            "state": "held" if held else "waiting",
+            "state": "waiting",
             "reason": new.reason,
             "replay_of_id": new.replay_of_id,
             "package_version_id": route.package_version_id,
@@ -166,17 +158,5 @@ def add_delivery(
         unpin(tx, dataset_id, pin_id)
     if key is None:
         return None
-    if not held:
-        add_deliver_task(tx, route.id, delivery_id)
-    else:
-        tx.insert(
-            HOLD,
-            {
-                "kind": "delivery",
-                "route_id": route.id,
-                "dataset_id": dataset_id,
-                "delivery_id": delivery_id,
-                "state": "waiting",
-            },
-        )
+    add_deliver_task(tx, route.id, delivery_id)
     return delivery_id

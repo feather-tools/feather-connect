@@ -20,9 +20,6 @@ from fcon_server.store.transaction import Transaction
 _SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}  # a length of time's unit, as `known_settings.Length` spells it
 
 
-# The modes in which a delivery is held as it is made. TODO(#171): none is, once the worker judges a
-# delivery when it is first tried; `every-record` is among them only until it can hold each record.
-_HELD_WHEN_MADE = frozenset({"every-delivery", "every-record"})
 _WAITS_WHOLE = frozenset({"every-record", "by-group"})  # act as `every-delivery` on a route that replaces slices
 
 
@@ -66,11 +63,6 @@ class Route:
         if self.replaces_slices and policy.mode in _WAITS_WHOLE:
             return replace(policy, mode="every-delivery")
         return policy
-
-    @property
-    def needs_approval(self) -> bool:
-        """Whether each delivery is held whole as it is made: an approver lets every one go, in the route's mode."""
-        return self.policy.mode in _HELD_WHEN_MADE
 
     def length(self, name: str) -> timedelta:
         """The value in force of the route's length-of-time setting `name`, such as `time-limit`."""

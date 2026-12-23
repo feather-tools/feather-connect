@@ -3,14 +3,14 @@
 Only a caller with the approver grant decides, or lists (`require_hold_approver`). Deciding takes
 the hold's row and closes it as approved or rejected, saying who and why; then:
 
-- a delivery hold: approved, held → waiting with full tries; rejected, held → skipped with the
-  reason, and a catch-up when it superseded another and is not a catch-up itself (rounds 9, 10);
-- a records hold: approved, a `released` delivery of its records still waiting, at the highest of
-  their commits (with none left it closes and sends nothing); rejected, each record set aside as
-  "rejected".
+- a delivery hold: approved, held → waiting with full tries, and what was kept of it is what goes;
+  rejected, held → skipped with the reason, and a catch-up when part of it may have been sent, or it
+  superseded another, and it is not a catch-up itself (rounds 9, 10);
+- a records hold: approved, a `released` delivery of its changes still waiting, each as it was kept,
+  at the highest of their commits (with none left it closes and sends nothing); rejected, each
+  record set aside as "rejected".
 
-`hold_records` takes records out of a delivery for per-record approval (the route's `approval`
-setting `every-record`): one records hold per delivery.
+What waits is held by `holding`, when the delivery is first tried (approval-gate, decision 3).
 """
 
 from collections.abc import Sequence
@@ -19,14 +19,14 @@ from typing import Any
 from uuid import UUID
 
 from fcon_sdk.core.partitions import business_name
-from fcon_server.delivery import ledger
+from fcon_server.delivery import kept, ledger
+from fcon_server.delivery.ledger import Content
 from fcon_server.delivery.making import NewDelivery, add_delivery
-from fcon_server.delivery.operating import catch_up_after, superseded_another
-from fcon_server.delivery.order import Started, lock_slices
+from fcon_server.delivery.operating import catch_up_after, superseded_another, was_partly_sent
+from fcon_server.delivery.order import lock_slices
 from fcon_server.delivery.routes import dataset_of, route
-from fcon_server.delivery.sending import Change, running_delivery
 from fcon_server.delivery.set_aside import Record, set_aside
-from fcon_server.store.tables import DELIVERY, HOLD, WAITING_RECORD
+from fcon_server.store.tables import HOLD, WAITING_RECORD
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Caller, require_hold_approver
 
@@ -103,14 +103,17 @@ def _decide_delivery(tx: Transaction, hold: _Hold, *, approve: bool, reason: str
         ledger.move(tx, delivery, "waiting")
         return None
     ledger.move(tx, delivery, "skipped", {"reason": reason})
-    if delivery.kind != "catch_up" and superseded_another(tx, delivery.id):
+    if delivery.kind != "catch_up" and (was_partly_sent(tx, delivery.id) or superseded_another(tx, delivery.id)):
         return catch_up_after(tx, delivery)
     return None
 
 
 @dataclass(frozen=True)
 class Waiting:
-    """A waiting record as releasing or setting aside needs it: where it points, its key, its version's commit."""
+    """A waiting record as releasing or setting aside needs it: where it points, its key, its version's commit.
+
+    One waiting for approval also has its change id and the block that keeps it.
+    """
 
     id: UUID
     route_id: UUID
@@ -121,11 +124,13 @@ class Waiting:
     key: str
     row_version: int
     commit_number: int | None
+    change_id: str | None = None
+    kept_block_id: UUID | None = None
 
 
 _WAITING_OF_HOLD = """
     SELECT w.id, w.route_id, w.delivery_id, w.version_id, w.block_number, w.row_index, w.key, w.row_version,
-        coalesce(v.commit_number, d.commit_number) AS commit_number
+        coalesce(v.commit_number, d.commit_number) AS commit_number, w.change_id, w.kept_block_id
     FROM fcon.waiting_record w
     LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = w.version_id
     JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = w.delivery_id
@@ -142,27 +147,32 @@ def _decide_records(tx: Transaction, hold: _Hold, *, approve: bool, reason: str)
     if not approve:
         for record in records:
             set_aside_waiting(tx, hold.dataset_id, record, "rejected", reason)
+        kept.drop_decided(tx, [record.kept_block_id for record in records])
         return None
     delivery = ledger.read(tx, hold.delivery_id)
-    return release(tx, delivery.dataset_id, delivery.partition_id, records, may_hold=False)
+    return release(tx, delivery.dataset_id, delivery.partition_id, records, "kept")
 
 
 def release(
-    tx: Transaction, dataset_id: UUID, partition_id: UUID, records: Sequence[Waiting], *, may_hold: bool
+    tx: Transaction, dataset_id: UUID, partition_id: UUID, records: Sequence[Waiting], content: Content
 ) -> UUID | None:
     """Makes one `released` delivery of the route's waiting records in the slice, at the highest of their commits.
 
-    Its content is fixed now: the records are marked released by it, and a later release makes a
-    new delivery (round 10). Of two copies of one key, only the newer goes; the older is replaced.
+    With the content `records` it reads each record again and puts it through the route's transforms
+    and its gate; with `kept` it sends each change as it was kept, one per change id, so every piece
+    of a split record goes. Which they are is fixed now: the records are marked released by it, and
+    a later release makes a new delivery (round 10). Of two copies of one, only the newer goes; the
+    older is replaced.
     """
     newest: dict[str, Waiting] = {}
     for record in sorted(records, key=lambda each: (each.commit_number or 0, each.id)):
-        if (older := newest.get(record.key)) is not None:
+        copy_of = record.change_id or record.key
+        if (older := newest.get(copy_of)) is not None:
             tx.update(WAITING_RECORD, {"id": older.id}, {"state": "replaced"}, older.row_version)
-        newest[record.key] = record
+        newest[copy_of] = record
     commit = max(record.commit_number or 0 for record in newest.values())
-    new = NewDelivery(partition_id, None, commit, "released", "records")
-    made = add_delivery(tx, dataset_id, route(tx, records[0].route_id), new, may_hold=may_hold)
+    new = NewDelivery(partition_id, None, commit, "released", content)
+    made = add_delivery(tx, dataset_id, route(tx, records[0].route_id), new)
     for record in newest.values():
         values = {"state": "released", "released_delivery_id": made}
         tx.update(WAITING_RECORD, {"id": record.id}, values, record.row_version)
@@ -178,77 +188,6 @@ def set_aside_waiting(tx: Transaction, dataset_id: UUID, record: Waiting, kind: 
     commit = record.commit_number or 0
     kept = set_aside(tx, Record(dataset_id, *where, kind, reason, record.delivery_id, commit))
     tx.update(WAITING_RECORD, {"id": record.id}, {"state": "set_aside" if kept else "replaced"}, record.row_version)
-
-
-_RECORDS_HOLD = """
-    SELECT id, kind, route_id, dataset_id, delivery_id, state, row_version FROM fcon.hold
-    WHERE tenant_id = %(tenant_id)s AND delivery_id = %(delivery_id)s AND kind = 'records' AND state = 'waiting'
-    FOR UPDATE
-"""
-
-
-@dataclass(frozen=True)
-class _Counts:
-    """A delivery's count of records waiting for approval, and its row version."""
-
-    waiting_for_approval: int
-    row_version: int
-
-
-def hold_records(tx: Transaction, attempt: Started, changes: Sequence[Change]) -> UUID:
-    """Takes the changes' records out of the delivery to wait for approval; gives the delivery's records hold.
-
-    For a route whose approval is per record; the sender sends the rest. Checked as every sender's service is.
-    """
-    delivery = running_delivery(tx, attempt)
-    hold = tx.fetch_one(_Hold, _RECORDS_HOLD, {"delivery_id": delivery.id})
-    hold_id = (
-        hold.id
-        if hold is not None
-        else UUID(
-            str(
-                tx.insert(
-                    HOLD,
-                    {
-                        "kind": "records",
-                        "route_id": delivery.route_id,
-                        "dataset_id": delivery.dataset_id,
-                        "delivery_id": delivery.id,
-                        "state": "waiting",
-                    },
-                )["id"]
-            )
-        )
-    )
-    for change in changes:
-        tx.insert(
-            WAITING_RECORD,
-            {
-                "route_id": delivery.route_id,
-                "delivery_id": delivery.id,
-                "version_id": delivery.version_id,
-                "block_number": change.block_number,
-                "row_index": change.row_index,
-                "key": change.key,
-                "waits_for": "approval",
-                "hold_id": hold_id,
-                "state": "waiting",
-            },
-        )
-    now = tx.fetch_one(
-        _Counts,
-        "SELECT waiting_for_approval, row_version FROM fcon.delivery WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
-        {"id": delivery.id},
-    )
-    if now is None:  # pragma: no cover - the delivery is locked by this transaction
-        raise LookupError(delivery.id)
-    tx.update(
-        DELIVERY,
-        {"id": delivery.id},
-        {"waiting_for_approval": now.waiting_for_approval + len(changes)},
-        now.row_version,
-    )
-    return hold_id
 
 
 @dataclass(frozen=True)
