@@ -14,6 +14,7 @@ from fcon_sdk.core.gate import (
     OutOfBounds,
     Rule,
     RuleError,
+    Scope,
     read_rule,
 )
 
@@ -56,7 +57,7 @@ def test_a_rule_holds_only_the_change_unless_it_says_more():
         ("price moves over 30 %", "price moves over 30%"),
         ("price moves over 30.00%", "price moves over 30%"),
         ("price moves over 012.50%", "price moves over 12.5%"),
-        ("price below 01.00", "price below 1.00"),
+        ("price  below  01.00", "price below 1.00"),
         ("price below -0.00", "price below 0.00"),
         ("price moves over 100%", "price moves over 100%"),
         ("any  delete ,hold   group", "any delete, hold group"),
@@ -121,14 +122,14 @@ def test_every_rules_spelling_reads_back_as_the_same_rule():
         return Decimal(pick.randrange(10**6)).scaleb(-pick.randrange(4))
 
     for _ in range(2000):
-        field, scope = pick.choice(fields), pick.choice(["change", "group", "delivery"])
-        rule: Rule = pick.choice(
-            [
-                Moves(field, number(), is_percent=pick.random() < 0.5, scope=scope),
-                OutOfBounds(field, pick.choice(["below", "above"]), number() - 500, scope=scope),
-                Changes(field, scope=scope),
-                AnyOf(pick.choice(["new", "update", "delete"]), scope=scope),
-                FlowCode(scope=scope),
-            ]
-        )
+        field = pick.choice(fields)
+        scope: Scope = pick.choice(("change", "group", "delivery"))
+        rules: list[Rule] = [
+            Moves(field, number(), is_percent=pick.random() < 0.5, scope=scope),
+            OutOfBounds(field, pick.choice(("below", "above")), number() - 500, scope=scope),
+            Changes(field, scope=scope),
+            AnyOf(pick.choice(("new", "update", "delete")), scope=scope),
+            FlowCode(scope=scope),
+        ]
+        rule = pick.choice(rules)
         assert read_rule(str(rule)) == rule
