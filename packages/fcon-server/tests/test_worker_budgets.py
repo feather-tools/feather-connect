@@ -28,6 +28,7 @@ from fcon_server.data.versions import Dataset
 from fcon_server.delivery import ledger
 from fcon_server.engine.claims import ClaimedTask, claim
 from fcon_server.engine.errors import LeaseLostError
+from fcon_server.engine.operators import retry_task
 from fcon_server.engine.runs import NewRun, add_run, start_run
 from fcon_server.engine.settings import default_settings
 from fcon_server.engine.tasks import NewTask, add_task
@@ -161,6 +162,11 @@ class TaskRow:
 
 
 @dataclass(frozen=True)
+class Version:
+    row_version: int
+
+
+@dataclass(frozen=True)
 class Used:
     used: int
 
@@ -218,6 +224,10 @@ _DELIVERY_ATTEMPTS = """
 _LOG_LINES = """
     SELECT message AS error_message FROM fcon.task_log_line
     WHERE tenant_id = %(tenant_id)s AND task_id = %(id)s AND logger = 'fcon.budgets' ORDER BY logged_at, id
+"""
+_USE_TODAY = """
+    UPDATE fcon.budget_window SET used = %(calls)s
+    WHERE tenant_id = %(tenant_id)s AND budget = 'shop-api' AND length = 'day'
 """
 _NEXT_DAY = """
     UPDATE fcon.budget_window SET window_start = window_start - interval '1 day'
@@ -327,6 +337,22 @@ class Shop:
         """The lines the budget service kept in the task's log, in order."""
         with self.store.transaction(self.tenant) as tx:
             return [str(each.error_message) for each in tx.fetch_all(ErrorRow, _LOG_LINES, {"id": task_id})]
+
+    def row_version(self, task_id: UUID) -> int:
+        with self.store.transaction(self.tenant) as tx:
+            found = tx.fetch_one(
+                Version,
+                "SELECT row_version FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+                {"id": task_id},
+            )
+        assert found is not None
+        return found.row_version
+
+    def used(self, calls: int) -> None:
+        """Today's window of "shop-api" has used `calls` calls."""
+        budgets.take(self.store, self.tenant.tenant_id, "shop-api", "high", want=1, cost=1)
+        with self.store.transaction(self.tenant) as tx:
+            tx.execute(_USE_TODAY, {"calls": calls})
 
     def next_day(self) -> None:
         """Today's calls of "shop-api" become yesterday's, and its waiters are woken, as the leader's tick would at midnight."""
@@ -531,6 +557,28 @@ class TestABudgetedDelivery:
 
         assert shop.delivery_state(delivery_id) == "applied"
         assert shop.budget_lines(claimed.id)[-2:] == ["block 2 of 3 sent", "block 3 of 3 sent"]
+
+    def test_a_block_that_no_longer_fits_after_its_limit_was_lowered_fails_lasting_and_a_retry_works(self, shop: Shop):
+        """The owner, 23-Dec-2026: blocks fixed before a limit was lowered never loop; they fail, saying what to do."""
+        shop.limits(per_day=100)
+        shop.used(100)  # today's window full: the delivery's first start waits before sending anything
+        delivery_id = shop.seal_levels(1, 2, 3, 4, 5)
+        shop.deliver(shop.claim(["deliver"]))  # its one block of 5 fixed at the limit of 100, then it waits
+        shop.limits(per_day=3)  # lowered while the delivery is in progress
+        shop.next_day()
+        claimed = shop.claim(["deliver"])
+
+        shop.deliver(claimed)
+
+        assert (shop.task(claimed.id).state, shop.delivery_state(delivery_id)) == ("failed", "failed")
+        assert shop.task_error(claimed.id) == "never fits budget shop-api (3 calls per day): raise the limit or retry"
+        shop.limits(per_day=100)
+        shop.next_day()
+        with shop.store.transaction(shop.tenant) as tx:
+            retry_task(tx, claimed.id, shop.row_version(claimed.id))
+        retried = shop.claim(["deliver"])
+        shop.deliver(retried)
+        assert (shop.task(retried.id).state, shop.delivery_state(delivery_id)) == ("done", "applied")
 
     def test_raising_the_limit_sends_the_block_again_and_the_delivery_is_applied(self, shop: Shop):
         shop.limits(per_day=2)

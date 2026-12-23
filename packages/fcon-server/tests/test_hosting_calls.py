@@ -57,6 +57,35 @@ class TestAnswers:
         assert Calls(service).answer(ask(cost=20)) == {"never": reason}
 
 
+class TestWorkThatCouldNeverFinish:
+    """The owner, 23-Dec-2026: nothing replays for ever. Work spending more since its last progress than a window allows fails."""
+
+    REASON = "never fits budget shop-api (3 calls per day): raise the limit or retry"
+
+    def wait(self) -> MustWait:
+        return MustWait("shop-api", MIDNIGHT, "day", most_calls=3, most_window="day")
+
+    def test_a_wait_after_spending_a_whole_window_since_its_last_progress_is_answered_never(self) -> None:
+        calls = Calls(Service([Granted(a_block(3)), self.wait()]))
+        calls.answer(ask())
+
+        assert calls.answer(ask(calls=3)) == {"never": self.REASON}
+
+    def test_a_wait_with_room_for_the_work_in_a_whole_window_stays_a_wait(self) -> None:
+        calls = Calls(Service([Granted(a_block(3)), self.wait()]))
+        calls.answer(ask())
+
+        assert calls.answer(ask(calls=2)) == {"wait": "shop-api", "until": "2026-12-22T00:00:00+00:00"}
+
+    def test_calls_spent_before_the_last_progress_count_for_nothing(self) -> None:
+        calls = Calls(Service([Granted(a_block(3)), self.wait()]))
+        calls.answer(ask())
+        calls.count(3)  # reported with the block the host wrote
+        calls.progressed()
+
+        assert "wait" in calls.answer(ask(calls=0))
+
+
 class TestGivingBack:
     def test_asking_again_gives_back_what_the_block_did_not_spend(self) -> None:
         first, second = a_block(10), a_block(10)
