@@ -82,7 +82,8 @@ def test_the_list_in_json_gives_each_budget(fcon: Fcon, staging: Callable[[Role]
     code, output = fcon("budgets", "--env", "staging", "--json")
 
     shown = next(each for each in as_json(output)["budgets"] if each["name"] == budget)
-    assert (code, shown["per_hour"], shown["windows"]) == (0, 40, [])
+    windows = [(window["length"], window["used"]) for window in shown["windows"]]
+    assert (code, shown["per_hour"], windows) == (0, 40, [("hour", 0), ("day", 0)])
 
 
 def test_an_operator_clears_a_budgets_limits(fcon: Fcon, staging: Callable[[Role], None], budget: str):

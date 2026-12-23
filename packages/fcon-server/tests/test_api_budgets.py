@@ -70,8 +70,9 @@ def test_a_viewer_lists_the_limits_and_the_calls_used(api: TestClient, make_toke
         "per_day": 100,
         "reserved_percent": 0,
         "is_named_in_code": False,
-        "windows": [],
+        "windows": shown["windows"],
     }
+    assert [(window["length"], window["used"]) for window in shown["windows"]] == [("second", 0), ("day", 0)]
 
 
 def test_an_operator_clears_the_limits(api: TestClient, make_token: MakeToken, budget: str):
