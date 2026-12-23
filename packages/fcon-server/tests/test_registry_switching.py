@@ -29,6 +29,7 @@ from fcon_server.registry.install_refusals import VersionActionRefusedError
 from fcon_server.registry.removing import uninstall, withdraw
 from fcon_server.registry.switching import PackageShown, cancel_switch, list_packages, restart_switch, switch
 from fcon_server.store.context import Context
+from fcon_server.store.errors import ChangedBySomeoneElseError
 from fcon_server.store.tables import CONNECTION_SECRET, OPERATOR_SETTING, PACKAGE_STATE
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Caller, NotAllowedError, Role
@@ -412,6 +413,94 @@ def test_restarting_checks_the_version_again(store: Store, tenant: Context):
 
     with pytest.raises(VersionActionRefusedError, match="has not failed"):
         restart_switch(store, operator(tenant), "shop-flows")
+
+
+# At the version read, as a page's form sends it (packages-flows-workers-pages, decision 2).
+
+
+def test_a_switch_at_the_version_read_goes_through(store: Store, tenant: Context):
+    installed(store, tenant, "1.2")
+    installed(store, tenant, "1.3")
+
+    first = switch(store, operator(tenant), "shop-flows", "1.2", read_version=0)
+    then = switch(store, operator(tenant), "shop-flows", "1.3", read_version=state_of(store, tenant).row_version)
+
+    assert (first.target, then.target) == ("1.2", "1.3")
+
+
+def test_a_switch_at_a_version_someone_else_moved_is_refused(store: Store, tenant: Context):
+    installed(store, tenant, "1.3")
+    later = installed(store, tenant, "1.4")
+    switch(store, operator(tenant), "shop-flows", "1.4")
+
+    with pytest.raises(ChangedBySomeoneElseError):
+        switch(store, operator(tenant), "shop-flows", "1.3", read_version=0)
+
+    assert state_of(store, tenant).target_version_id == later
+
+
+def test_a_switch_to_the_version_on_its_way_changes_nothing(store: Store, tenant: Context):
+    """A second press, its page read before the first; the starts that failed stay counted."""
+    installed(store, tenant, "1.3")
+    switch(store, operator(tenant), "shop-flows", "1.3")
+    state = state_of(store, tenant)
+    with store.transaction(tenant) as tx:
+        tx.update(PACKAGE_STATE, {"id": state.id}, {"failed_starts": 3, "last_error": "no slot"}, state.row_version)
+
+    shown = switch(store, operator(tenant), "shop-flows", "1.3", read_version=0)
+
+    assert (shown.state, shown.target, shown.failed_starts) == ("switching", "1.3", 3)
+    assert state_of(store, tenant).row_version == state.row_version + 1  # the count's own write only
+
+
+def test_a_cancel_pressed_twice_cancels_once(store: Store, tenant: Context):
+    installed(store, tenant, "1.3")
+    switch(store, operator(tenant), "shop-flows", "1.3")
+    read = state_of(store, tenant).row_version
+    cancel_switch(store, operator(tenant), "shop-flows", read_version=read)
+
+    with pytest.raises(VersionActionRefusedError, match="shop-flows has no switch in progress"):
+        cancel_switch(store, operator(tenant), "shop-flows", read_version=read)
+
+    assert state_of(store, tenant).row_version == read + 1
+
+
+def test_a_cancel_of_a_switch_someone_else_changed_is_refused(store: Store, tenant: Context):
+    installed(store, tenant, "1.3")
+    installed(store, tenant, "1.4")
+    switch(store, operator(tenant), "shop-flows", "1.3")
+    read = state_of(store, tenant).row_version
+    switch(store, operator(tenant), "shop-flows", "1.4")
+
+    with pytest.raises(ChangedBySomeoneElseError):
+        cancel_switch(store, operator(tenant), "shop-flows", read_version=read)
+
+    assert state_of(store, tenant).state == "switching"
+
+
+def test_a_failed_switch_asked_for_again_starts_its_count_again(store: Store, tenant: Context):
+    """What Try again on a package's page asks for."""
+    installed(store, tenant, "1.3")
+    switch(store, operator(tenant), "shop-flows", "1.3")
+    failed(store, tenant)
+
+    shown = switch(store, operator(tenant), "shop-flows", "1.3", read_version=state_of(store, tenant).row_version)
+
+    assert (shown.state, shown.failed_starts, shown.last_error) == ("switching", 0, None)
+
+
+def test_a_failed_switch_that_failed_again_since_it_was_read_is_not_started(store: Store, tenant: Context):
+    installed(store, tenant, "1.3")
+    switch(store, operator(tenant), "shop-flows", "1.3")
+    failed(store, tenant)
+    read = state_of(store, tenant).row_version
+    restart_switch(store, operator(tenant), "shop-flows")
+    failed(store, tenant, "its code crashed")
+
+    with pytest.raises(ChangedBySomeoneElseError):
+        switch(store, operator(tenant), "shop-flows", "1.3", read_version=read)
+
+    assert state_of(store, tenant).last_error == "its code crashed"
 
 
 # Withdrawing and uninstalling.
