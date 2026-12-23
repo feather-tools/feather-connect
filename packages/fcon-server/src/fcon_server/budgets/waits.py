@@ -50,6 +50,7 @@ def park(  # noqa: PLR0913  # the task, the wait the take answered, and the bloc
     window: Length | None = None,
     calls: int = 1,
     priority: Priority = "normal",
+    progressed: bool = False,
 ) -> Parked:
     """Parks the claimed task as waiting for `budget`, not before `until`, the end of its full `window`; gives how it ended.
 
@@ -58,7 +59,8 @@ def park(  # noqa: PLR0913  # the task, the wait the take answered, and the bloc
     not waiting yet, so when its block of `calls` fits at its `priority` by now, the task is queued
     at once ("queued"). Else it waits ("waiting"). A read or seal asked to cancel ends cancelled
     instead, as it would at a block boundary ("cancelled"); a deliver task's worker never reads
-    that flag, so it waits. Spends no try and keeps no claim. Raises `LeaseLostError` when the
+    that flag, so it waits. Spends no try and keeps no claim; counts the wait as one without
+    progress unless the task `progressed` since it was claimed (convention 19). Raises `LeaseLostError` when the
     claim is no longer the task's.
     """
     room = has_room(tx, budget, priority, calls)
@@ -72,7 +74,7 @@ def park(  # noqa: PLR0913  # the task, the wait the take answered, and the bloc
             budget,
         )
         return "cancelled"
-    wait_for_budget(tx, claimed, budget, until)
+    wait_for_budget(tx, claimed, budget, until, progressed=progressed)
     full = "" if window is None else f", its {window} window full"
     logger.info(
         "tenant %s: %s task %s: waiting for budget %s%s, until %s",

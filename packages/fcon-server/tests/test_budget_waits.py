@@ -21,6 +21,7 @@ from server_kit import a_delivery
 
 from fcon_server.budgets.blocks import Granted, MustWait, NeverFits, give_back, take
 from fcon_server.budgets.rules import Limits, Priority
+from fcon_server.budgets.tasks import waits_without_progress
 from fcon_server.budgets.waits import park, wake, wake_due
 from fcon_server.budgets.windows import read_limits
 from fcon_server.engine.claims import ClaimedTask, claim
@@ -131,6 +132,37 @@ def test_a_parked_task_spends_no_try(store: Store, tenant: Context, flow_id: UUI
 
     row = read(store, tenant, task_id)
     assert (row.tries_spent, row.claim_count) == (0, 0)
+
+
+def parked_again(store: Store, tenant: Context, *, progressed: bool) -> None:
+    """Wakes the waiting task, claims it again and parks it again, having `progressed` or not since the claim."""
+    with store.transaction(tenant) as tx:
+        wake(tx, "shop-api")
+    with store.transaction(tenant) as tx:
+        claimed = claim(tx, SETTINGS)
+    assert claimed is not None
+    with store.transaction(tenant) as tx:
+        park(tx, claimed, "shop-api", LATER, progressed=progressed)
+
+
+def waits_of(store: Store, tenant: Context, task_id: UUID) -> int:
+    with store.transaction(tenant) as tx:
+        return waits_without_progress(tx, task_id)
+
+
+def test_each_park_without_progress_counts_one_more_wait_across_claims(store: Store, tenant: Context, flow_id: UUID):
+    """Convention 19 (adversarial round 2): the count outlives the claim, so the supervisor can stop a task that never gets on."""
+    task_id = parked(store, tenant, flow_id)
+    parked_again(store, tenant, progressed=False)
+
+    assert waits_of(store, tenant, task_id) == 2
+
+
+def test_a_park_after_progress_counts_its_waits_from_none_again(store: Store, tenant: Context, flow_id: UUID):
+    task_id = parked(store, tenant, flow_id)
+    parked_again(store, tenant, progressed=True)
+
+    assert waits_of(store, tenant, task_id) == 0
 
 
 def test_a_task_whose_claim_was_lost_is_not_parked(store: Store, tenant: Context, flow_id: UUID):

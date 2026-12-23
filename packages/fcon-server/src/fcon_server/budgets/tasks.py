@@ -82,6 +82,24 @@ def task_budget(tx: Transaction, task_id: UUID) -> TaskBudget | None:
 
 
 @dataclass(frozen=True)
+class _Waits:
+    """The task's waits for its budget in a row with no progress before them."""
+
+    budget_waits_without_progress: int
+
+
+_WAITS = """
+    SELECT budget_waits_without_progress FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s
+"""
+
+
+def waits_without_progress(tx: Transaction, task_id: UUID) -> int:
+    """How many times in a row the task `task_id` waited for its budget with no progress before (convention 19)."""
+    found = tx.fetch_one(_Waits, _WAITS, {"id": task_id})
+    return 0 if found is None else found.budget_waits_without_progress
+
+
+@dataclass(frozen=True)
 class BatchLimit:
     """The most calls one batch of a task's work may plan, so it can finish in one window, and why."""
 

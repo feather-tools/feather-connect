@@ -58,6 +58,11 @@ CREATE TABLE fcon.budget_window (
 -- the previous release wakes and parks tasks knowing nothing of it.
 ALTER TABLE fcon.task ADD COLUMN waits_for_budget text COLLATE pg_c_utf8;
 
+-- The task's waits for its budget in a row with no progress before them
+-- (convention 19): set to 0 by a park after progress, else counted up. A task
+-- that would wait once more without progress is failed lasting instead.
+ALTER TABLE fcon.task ADD COLUMN budget_waits_without_progress integer NOT NULL DEFAULT 0;
+
 -- A budget's waiters, woken together; the leader's tick reads the due ones.
 CREATE INDEX task_waiting_for_budget ON fcon.task (tenant_id, waits_for_budget)
     WHERE state = 'waiting' AND waiting_reason = 'budget';

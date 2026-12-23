@@ -494,7 +494,7 @@ class _Session:
             )
         reported = _count(frame.header.get("calls"))
         if self.calls is not None:
-            self.calls.count(reported)
+            self.calls.count_reported(frame.header.get("calls"))
             if self.resumes:  # a read that waits from here carries on after this block (convention 19)
                 self.calls.progressed()
         self.done = replace(

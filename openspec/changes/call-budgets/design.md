@@ -213,7 +213,8 @@ and its bound:
 | One call over every window | Fails at its first try (decision 7) |
 | Grants arriving too late to use | The host waits each out until its window ends, at most 3 times, then fails the call: "this worker reaches its supervisor too slowly" |
 | A read cancelled while it waits | Its read is cleaned up by the slice's next read, even while its run is open (a day's run) |
-| High-priority work whose window keeps filling with other high-priority work | Woken at each window's end and competes for calls fairly; visible as waiting with the time, and the runbook says to give it a reserved share. Not endless by construction: it gets every window's first chance after the tick |
+| Work that keeps losing its turn (other work takes each window's calls first, or its first step needs more than is left each time) | The task counts its parks in a row with no progress since it was claimed (`fcon.task.budget_waits_without_progress`, kept across claims); after 3, the next wait is answered never: "made no progress through budget shop-api in 3 waits: …; raise the limit, give this work a reserved share, or retry" (adversarial round 2). Until then it is visible as waiting with the time |
+| A block taken before a limit was set or lowered | Every block ends within 10 seconds, high priority too, so a new limit binds within 10 s (adversarial round 2) |
 
 ## Threats
 

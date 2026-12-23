@@ -587,6 +587,7 @@ def _waiting(tx: Transaction, sending_: _Sending, waited: budgets.MustWait, reas
         window=waited.window,
         calls=waited.calls,
         priority=waited.priority,
+        progressed=waited.progressed,
     )
 
 

@@ -392,7 +392,8 @@ is shown, not failed: the run's page and `fcon runs` say "waiting for budget sho
   ended (every 5 s, so a per-second wait can last a few seconds longer), and calls given back by
   other work wake waiters sooner. With no `fcon server` running, nothing wakes them (see "A flow
   doesn't run on its schedule"). A read carries on from the last block it wrote; a delivery is
-  back to waiting with fresh tries, and sends its unfinished block again, which its idempotency
+  back to waiting with the tries it had left, none spent on the wait, and sends its unfinished
+  block again, which its idempotency
   keys make harmless; a fetch's events wait untried.
 - **A big delivery or fetch:** a batch needing more calls than the budget's smallest window allows
   is cut to fit when it starts, so it finishes window by window: the task's log says "split to fit
@@ -421,6 +422,12 @@ Work never waits for a budget for ever (convention 19). It fails, lasting, sayin
   window. Typical causes: a limit lowered after a delivery cut its blocks, a source that makes
   more calls per block than a window allows, a reverse or a pushed dataset's comparison (which
   start over after a wait) bigger than a window.
+- "made no progress through budget shop-api in 3 waits: other work takes its calls, or each try
+  replays the same calls; raise the limit, give this work a reserved share, or retry": the work
+  waited three times in a row without a step a wait keeps in between. Other work at the same or
+  higher priority keeps taking the window first, or the work's first step needs more of the
+  window than is left each time. Raise the limit, or give this work a reserved share and make it
+  high priority (above), then retry it.
 - "grants of calls in a row ended before a call could use them": the worker reaches its
   supervisor too slowly for a per-second budget; check the worker's machine and network.
 

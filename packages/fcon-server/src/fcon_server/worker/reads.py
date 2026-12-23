@@ -108,7 +108,10 @@ def calls_of(store: Store, context: Context, claimed: ClaimedTask) -> Calls | No
     """
     with store.transaction(context) as tx:
         found = budgets.task_budget(tx, claimed.id)
-    return None if found is None else Calls(TaskBudgets(store, claimed.tenant_id, found))
+        waits = budgets.waits_without_progress(tx, claimed.id)
+    if found is None:
+        return None
+    return Calls(TaskBudgets(store, claimed.tenant_id, found), waits_without_progress=waits)
 
 
 def _dataset(partition: PartitionDefinition) -> Dataset:
@@ -229,6 +232,7 @@ def _park(  # noqa: PLR0913  # where it runs, the task, its read, the wait, and 
                 window=waited.window,
                 calls=waited.calls,
                 priority=waited.priority,
+                progressed=waited.progressed,
             )
             if not keep or parked == "cancelled":
                 clean_up_in(tx, read.read_id)

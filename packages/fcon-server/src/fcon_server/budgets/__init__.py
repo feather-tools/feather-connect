@@ -11,7 +11,7 @@ rows the same way (`windows`). The window rows are written here alone, without a
 from fcon_server.budgets.blocks import Block, Granted, MustWait, NeverFits, give_back, take
 from fcon_server.budgets.limits import ListedBudget, NewLimits, clear_limits, list_budgets, set_limits
 from fcon_server.budgets.rules import Priority
-from fcon_server.budgets.tasks import LOGGER, BatchLimit, TaskBudget, batch_limit, task_budget
+from fcon_server.budgets.tasks import LOGGER, BatchLimit, TaskBudget, batch_limit, task_budget, waits_without_progress
 from fcon_server.budgets.waits import park, wake, wake_due
 
 __all__ = [
@@ -33,6 +33,7 @@ __all__ = [
     "set_limits",
     "take",
     "task_budget",
+    "waits_without_progress",
     "wake",
     "wake_due",
 ]

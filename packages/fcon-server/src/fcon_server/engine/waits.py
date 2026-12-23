@@ -43,6 +43,7 @@ _WAIT_FOR_BUDGET = """
     UPDATE fcon.task
     SET state = 'waiting', waiting_reason = 'budget', waits_for_task_id = NULL, waits_for_budget = %(budget)s,
         not_before = %(until)s, claim_count = 0,
+        budget_waits_without_progress = CASE WHEN %(progressed)s THEN 0 ELSE budget_waits_without_progress + 1 END,
         updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
     WHERE tenant_id = %(tenant_id)s AND id = %(id)s AND state = 'claimed' AND claim_token = %(claim_token)s
     RETURNING id
@@ -87,12 +88,17 @@ _WAKE_BUDGET = """
 """
 
 
-def wait_for_budget(tx: Transaction, claimed: ClaimedTask, budget: str, until: datetime) -> None:
+def wait_for_budget(  # the task, the budget, how long, and whether it progressed first
+    tx: Transaction, claimed: ClaimedTask, budget: str, until: datetime, *, progressed: bool = False
+) -> None:
     """Parks the claimed task as waiting for `budget`, not before `until`, as `wait` parks one.
 
-    Raises `LeaseLostError` when the claim's token is no longer the task's.
+    Its waits without progress are counted: back to none when it `progressed` since it was
+    claimed, else one more (convention 19). Raises `LeaseLostError` when the claim's token is no
+    longer the task's.
     """
-    params = {"id": claimed.id, "claim_token": claimed.claim_token, "budget": budget, "until": until}
+    params: dict[str, object] = {"id": claimed.id, "claim_token": claimed.claim_token, "budget": budget}
+    params |= {"until": until, "progressed": progressed}
     if tx.fetch_one(_Parked, _WAIT_FOR_BUDGET, params | {"now": tx.now(), "engine": ENGINE}) is None:
         raise LeaseLostError
 

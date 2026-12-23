@@ -83,6 +83,7 @@ class MustWait:
     most_calls: int | None = None
     most_window: Length | None = None
     waits_s: float = math.inf  # how long from the take until `until`, by the database's clock
+    progressed: bool = False  # whether the task made progress since it was claimed, which the supervisor knows
 
     def never_finishes(self, spent: int, cost: int) -> str | None:
         """Why work that spent `spent` calls since its last progress, and asks for a call of `cost`, never finishes; else None.

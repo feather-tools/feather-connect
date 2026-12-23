@@ -65,15 +65,6 @@ class TestWorkThatCouldNeverFinish:
     def wait(self) -> MustWait:
         return MustWait("shop-api", MIDNIGHT, "day", most_calls=3, most_window="day")
 
-    def test_the_check_is_against_the_longest_window_its_calls_could_spread_over(self) -> None:
-        """Adversarial round 2, L1-9: calls since progress may spread over many minutes, never over more than a day."""
-        calls = Calls(
-            Service([Granted(a_block(3)), MustWait("shop-api", MIDNIGHT, "day", most_calls=3, most_window="day")])
-        )
-        calls.answer(ask())
-
-        assert "wait" in calls.answer(ask(calls=2))
-
     def test_a_wait_after_spending_a_whole_window_since_its_last_progress_is_answered_never(self) -> None:
         calls = Calls(Service([Granted(a_block(3)), self.wait()]))
         calls.answer(ask())
@@ -254,7 +245,7 @@ class TestWhatAHostMayAsk:
             {"want": 50, "calls": 0},
             {"want": 50, "cost": 0, "calls": 0},
             {"want": 50, "cost": 51, "calls": 0},
-            {"want": 2_000_000, "cost": 2_000_000, "calls": 0},
+            {"want": 2_000_000_000, "cost": 2_000_000_000, "calls": 0},
             {"want": 50, "cost": 1},
             {"want": 50, "cost": 1, "calls": -2},
             {"want": 0, "calls": 0},

@@ -14,7 +14,7 @@ own, none held across a call to the host (convention 13).
 
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC
 from typing import Protocol, cast
 
@@ -22,14 +22,14 @@ from fcon_sdk.boundary.frames import ProtocolError
 from fcon_sdk.values import JsonValue, is_count
 from fcon_server import budgets
 from fcon_server.budgets import Block, Granted, MustWait, NeverFits, TaskBudget
+from fcon_server.budgets.limits import MOST_CALLS
 from fcon_server.budgets.rules import SHORT_WAIT_S
 from fcon_server.store.transaction import Store
 
 LONGEST_WANT = 50  # calls: a block is never bigger (design decision 5), so a want over it is taken as it
 SHORT_WAIT_TRIES = 3  # short waits slept through for one ask before it is answered with the wait
-MOST_COST = (
-    1_000_000  # calls one call may count as: past it, the host broke the protocol (a window's count stays small)
-)
+MOST_COST = MOST_CALLS  # calls one call may count as: no limit is higher, so past it the host broke the protocol
+MOST_WAITS_WITHOUT_PROGRESS = 3  # a task that waited this often in a row without progress is stopped (convention 19)
 
 
 class Budgets(Protocol):
@@ -104,12 +104,17 @@ class Calls:
     host ending `waiting`.
     """
 
-    def __init__(self, service: Budgets, sleep: Callable[[float], None] = time.sleep) -> None:
+    def __init__(
+        self, service: Budgets, sleep: Callable[[float], None] = time.sleep, *, waits_without_progress: int = 0
+    ) -> None:
         self.service = service
         self.sleep = sleep
         self.block: Block | None = None
         self.spent = 0  # calls reported since the block was taken
+        self.is_spent_unknown = False  # a count reported wrong: the block's spending is unknown, so none goes back
         self.since_progress = 0  # calls reported since the work last made progress that a wait keeps
+        self.made_progress = False  # since the task was claimed
+        self.waits_without_progress = waits_without_progress  # the task's parks in a row before this claim
         self.waited: MustWait | None = None
 
     @property
@@ -129,12 +134,25 @@ class Calls:
             self.block = taken.block
             return {"granted": taken.block.calls, "for_s": taken.block.lasts_s}
         if isinstance(taken, MustWait):
-            never = taken.never_finishes(self.since_progress, ask.cost)
+            never = taken.never_finishes(self.since_progress, ask.cost) or self._stuck(taken.budget)
             if never is not None:
                 return {"never": never}
-            self.waited = taken
+            self.waited = replace(taken, progressed=self.made_progress)
             return {"wait": taken.budget, "until": taken.until.astimezone(UTC).isoformat()}
         return {"never": taken.reason}
+
+    def _stuck(self, budget: str) -> str | None:
+        """Why the task is stopped instead of waiting once more: it waited too often in a row without progress; else None.
+
+        However it loses its turn, other work taking the calls or each try replaying the same
+        ones, it is told what to do instead of waiting for ever (convention 19).
+        """
+        if self.made_progress or self.waits_without_progress < MOST_WAITS_WITHOUT_PROGRESS:
+            return None
+        return (
+            f"made no progress through budget {budget} in {self.waits_without_progress} waits: other work takes "
+            "its calls, or each try replays the same calls; raise the limit, give this work a reserved share, or retry"
+        )
 
     def _taken(self, want: int, cost: int) -> Granted | MustWait | NeverFits:
         """A take, a short wait (a second's window, say) slept through and tried again, up to `SHORT_WAIT_TRIES` times.
@@ -155,14 +173,22 @@ class Calls:
         self.spent += calls
         self.since_progress += calls
 
+    def count_reported(self, reported: JsonValue) -> None:
+        """Adds calls a frame reported mid-block; one spelled wrong makes the block's spending unknown, so it gives nothing back."""
+        if is_count(reported, 0):
+            self.count(cast(int, reported))
+        else:
+            self.is_spent_unknown = True
+
     def progressed(self) -> None:
         """Marks progress a wait keeps (a read's block written, a delivery's block done): calls before it are never replayed."""
         self.since_progress = 0
+        self.made_progress = True
 
     def settle(self, calls: int) -> None:
         """Adds the `calls` reported last and gives back what the current block did not spend; the block is gone after."""
         self.count(calls)
-        block, unused = self.block, 0 if self.block is None else self.block.calls - self.spent
+        block, unused = self.block, 0 if self.block is None or self.is_spent_unknown else self.block.calls - self.spent
         self.drop()
         if block is not None and unused > 0:
             self.service.give_back(block, unused)
@@ -180,7 +206,7 @@ class Calls:
 
     def drop(self) -> None:
         """Lets the current block go, giving nothing back: the host went without reporting what it spent."""
-        self.block, self.spent = None, 0
+        self.block, self.spent, self.is_spent_unknown = None, 0, False
 
     def waiting(self) -> MustWait:
         """The wait the supervisor answered, for a host ending `waiting`; raises `ProtocolError` when it answered none."""

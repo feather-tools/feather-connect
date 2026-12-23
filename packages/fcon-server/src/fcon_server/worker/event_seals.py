@@ -435,6 +435,7 @@ def _end_attempt(tx: Transaction, task: RunningTask, ending: ReadEnding, rejecti
             window=waited.window,
             calls=waited.calls,
             priority=waited.priority,
+            progressed=waited.progressed,
         )
     elif rejection is None:
         end_attempt(tx, task, ending, None)
