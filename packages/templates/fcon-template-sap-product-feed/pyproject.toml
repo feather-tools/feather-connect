@@ -1,0 +1,24 @@
+[project]
+name = "fcon-template-sap-product-feed"
+version = "0.1.0"
+description = "Feather Connect's template: SAP S/4HANA's products and prices, read through CPI, written into Postgres."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.14"
+# Nothing of the product: the template is copied, never imported by a flow, and a copy depends
+# only on what its own pyproject.toml names (R13.18).
+dependencies = []
+
+# How `fcon new --template sap-product-feed` finds the module holding the project.
+[project.entry-points."fcon.templates"]
+sap-product-feed = "fcon_template_sap_product_feed"
+
+[build-system]
+requires = ["uv_build>=0.13.8,<0.14"]
+build-backend = "uv_build"
+
+[tool.deptry]
+# Run from this directory: uv run --directory packages/templates/fcon-template-sap-product-feed deptry .
+# The project is data the command copies: its imports are the copy's dependencies, not this package's.
+known_first_party = ["fcon_template_sap_product_feed"]
+extend_exclude = ["src/fcon_template_sap_product_feed/project"]
