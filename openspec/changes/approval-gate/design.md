@@ -136,6 +136,9 @@ A required rule, mass-delete limits included, is in the definition. Setting it i
 at least as strict, and when a delivery is judged **the stricter** of the flow's and the operator's
 applies, so a new version that asks for more is never undercut by an older override.
 
+An operator's `flow code` line lapses when the flow has no precondition of that name any more: deliveries go on
+by the other rules, and the settings say so (owner, 23-Dec-2026).
+
 Rejected: one JSON setting for the whole policy (an operator retypes everything to change one limit, and
 the audit shows a blob); a table of rules of its own (a second way to override and reset values).
 
