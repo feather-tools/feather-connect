@@ -101,6 +101,8 @@ class _Answers(BaseHTTPRequestHandler):
     def _answer(self) -> None:
         server = cast(_Api, self.server)
         server.authorizations.append(self.headers.get("Authorization"))
+        # Read before answering: on macOS an unread body resets the connection, a passing error, not a 401.
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
         self.send_response(401 if server.rejects else 200)
         self.end_headers()
 
