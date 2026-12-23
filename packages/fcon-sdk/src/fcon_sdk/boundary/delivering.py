@@ -7,8 +7,8 @@ stored content, or no record), beside the hub's columns: `_fcon_change_id`, `_fc
 pieces, JSON text) and `_fcon_maybe_sent`. The outcomes are an Arrow IPC stream of one row per
 piece the host sent after the route's transforms (route-transforms decision 1): its `change_id`, `status`, `dest_id` and `reason`, and the
 piece's `op`, `key` and `record` (JSON text), so the ledger keeps the exact payload; then one
-row per source key the route's transforms skipped (no piece), naming it in `skipped_key`, every
-other column null. Both are validated fully when read, as a crossing block is (`blocks`);
+row per source key that was sent nothing, every other column null: named in `skipped_key` when the
+route's transforms skipped it, in `undeleted_key` when the destination skips its delete (#146). Both are validated fully when read, as a crossing block is (`blocks`);
 whether the outcomes answer the block is the supervisor's check.
 """
 
@@ -18,7 +18,7 @@ whether the outcomes answer the block is the supervisor's check.
 
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, cast, get_args
 
 import pyarrow as pa
@@ -53,6 +53,7 @@ _OUTCOME_COLUMNS = {
     "key": pa.string(),
     "record": pa.string(),  # JSON text, null for none
     "skipped_key": pa.string(),  # a source key the transforms skipped, on a row of its own
+    "undeleted_key": pa.string(),  # a source key whose delete the destination skips, on a row of its own
 }
 _PIECE_COLUMNS = ("change_id", "status", "dest_id", "reason", "op", "key", "record")
 
@@ -150,8 +151,13 @@ class CrossingOutcome:
     record: Mapping[str, object] | None = None
 
 
-def encode_outcomes(pieces: Sequence[Change], outcomes: Mapping[str, Outcome], skipped: Sequence[str] = ()) -> bytes:
-    """The pieces sent, each with its outcome from `outcomes` (by change id), then the `skipped` source keys, as one Arrow IPC stream.
+def encode_outcomes(
+    pieces: Sequence[Change],
+    outcomes: Mapping[str, Outcome],
+    skipped: Sequence[str] = (),
+    undeleted: Sequence[str] = (),
+) -> bytes:
+    """The pieces sent, each with its outcome from `outcomes` (by change id), then the source keys sent nothing, as one Arrow IPC stream.
 
     A record crosses as JSON text, a value JSON has no type for as its text.
     """
@@ -165,10 +171,12 @@ def encode_outcomes(pieces: Sequence[Change], outcomes: Mapping[str, Outcome], s
             piece.key,
             None if piece.record is None else json.dumps(piece.record, default=str, sort_keys=True),
             None,
+            None,
         )
         for piece in pieces
     ]
-    rows += [(None,) * len(_PIECE_COLUMNS) + (key,) for key in skipped]
+    rows += [(None,) * len(_PIECE_COLUMNS) + (key, None) for key in skipped]
+    rows += [(None,) * len(_PIECE_COLUMNS) + (None, key) for key in undeleted]
     fields = [pa.field(name, kind) for name, kind in _OUTCOME_COLUMNS.items()]
     arrays = [pa.array([row[at] for row in rows], kind) for at, kind in enumerate(_OUTCOME_COLUMNS.values())]
     return arrow_stream(fields, arrays)
@@ -189,10 +197,38 @@ def _piece_record(text: str | None) -> dict[str, object] | None:
 
 @dataclass(frozen=True)
 class BlockAnswer:
-    """A host's answer to a block: each piece sent with its outcome, and the source keys its transforms skipped."""
+    """A host's answer to a block: each piece sent with its outcome, and the source keys sent nothing, by why.
+
+    The route's transforms `skipped` some; the destination skips the deletes of the `undeleted`.
+    """
 
     outcomes: list[CrossingOutcome]
-    skipped: list[str]
+    skipped: list[str] = field(default_factory=list[str])
+    undeleted: list[str] = field(default_factory=list[str])
+
+
+@dataclass(frozen=True)
+class UnsentKey:
+    """A source key sent nothing: skipped by the route's transforms, or a delete its destination skips."""
+
+    key: str
+    is_skipped: bool
+
+
+def unsent_key(row: Mapping[str, Any], skipped: str, undeleted: str) -> UnsentKey | None:
+    """The source key a row says was sent nothing, in its column `skipped` or `undeleted`; None for a piece's row.
+
+    Raises `ProtocolError` for a row that names one in both, or beside a piece.
+    """
+    skipped_key, undeleted_key = row[skipped], row[undeleted]
+    if skipped_key is None and undeleted_key is None:
+        return None
+    if skipped_key is not None and undeleted_key is not None:
+        raise ProtocolError("a source key crossed as skipped and as not deleted")
+    if any(value is not None for name, value in row.items() if name not in (skipped, undeleted)):
+        raise ProtocolError("a skipped key crossed with a piece")
+    is_skipped = skipped_key is not None
+    return UnsentKey(skipped_key if is_skipped else undeleted_key, is_skipped)
 
 
 def _outcome(row: Mapping[str, Any]) -> CrossingOutcome:
@@ -209,21 +245,22 @@ def _outcome(row: Mapping[str, Any]) -> CrossingOutcome:
 
 
 def decode_outcomes(data: bytes, cap: int = DECODED_CAP) -> BlockAnswer:
-    """The outcomes of a block with the pieces sent, and the source keys skipped, as the host sent them (a stream even for none).
+    """The outcomes of a block with the pieces sent, and the source keys sent nothing, as the host sent them (a stream even for none).
 
     Raises `ProtocolError` for a body that is not Arrow IPC, has a column other than the
     outcomes', lacks one, holds more than `cap` bytes once read, an outcome without its piece
-    or status, a piece no host sends, or a skipped key on a row with a piece.
+    or status, a piece no host sends, or a source key said skipped on a row with anything else.
     """
     table = read_table(data, cap, _OUTCOME_COLUMNS)
     if other := [name for name in table.schema.names if name not in _OUTCOME_COLUMNS]:
         raise ProtocolError(f"the outcomes' column {other[0]} is not one a host writes")
-    answer = BlockAnswer([], [])
+    answer = BlockAnswer([])
     for row in rows_of(table):
-        if row["skipped_key"] is None:
+        unsent = unsent_key(row, "skipped_key", "undeleted_key")
+        if unsent is None:
             answer.outcomes.append(_outcome(row))
-        elif any(row[name] is not None for name in _PIECE_COLUMNS):
-            raise ProtocolError("a skipped key crossed with a piece")
+        elif unsent.is_skipped:
+            answer.skipped.append(unsent.key)
         else:
-            answer.skipped.append(row["skipped_key"])
+            answer.undeleted.append(unsent.key)
     return answer

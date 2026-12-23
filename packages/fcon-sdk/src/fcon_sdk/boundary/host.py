@@ -125,7 +125,8 @@ class DeliverTask:
     """A `deliver` task as the supervisor sends it: whose package, which route, its settings and secrets, and the block.
 
     The block's changes come in the frame's body; the header describes the block: its delivery,
-    number, slice, kind and key, and whether the delivery is being reversed.
+    number, slice, kind and key, and whether it goes as it is: pieces `ready` to be written, or the
+    pieces of a delivery being reversed.
     """
 
     package: str
@@ -141,6 +142,7 @@ class DeliverTask:
     kind: BlockKind
     block_key: str
     reverse: bool
+    ready: bool = False
     sign_in: JsonValue = None  # a connection that signs in: its scheme and base origin (`web.SignIn`)
 
     @classmethod
@@ -160,8 +162,14 @@ class DeliverTask:
             kind=cast(BlockKind, header["kind"]),
             block_key=cast(str, header["block_key"]),
             reverse=header.get("reverse") is True,
+            ready=header.get("ready") is True,
             sign_in=header.get("sign_in"),
         )
+
+    def block(self, body: bytes) -> ChangeBlock:
+        """The task's block, its changes read from the frame's `body`; raises `ProtocolError` for one the hub never sends."""
+        changes = tuple(decode_changes(body))
+        return ChangeBlock(self.delivery_id, self.block_no, self.partition, self.kind, self.block_key, changes)
 
 
 @dataclass(frozen=True)
@@ -437,27 +445,27 @@ def _masked_pieces(redactor: Redactor, pieces: Sequence[Change]) -> list[Change]
 def _run_deliver(task: DeliverTask, body: bytes, wire: Wire) -> tuple[str, bytes, dict[str, object]]:
     """Sends the block to the route's destination and gives the frame that answers: `outcomes`, or `end`.
 
-    The block's source changes go through the route's transforms first (`shaped`); a
-    reverse sends the pieces the ledger recorded as they come, never transformed again. The
-    outcomes answer each piece sent, beside the piece itself, then name the source keys the
-    transforms skipped. Raises `ProtocolError` for a body
+    The block's source changes go through the route's transforms first (`shaped`). Pieces marked
+    ready (approval-gate, decision 1), and those the ledger recorded, for a reverse, are sent as
+    they come, never transformed again nor a delete left out. The outcomes answer each piece sent,
+    beside the piece itself, masked, then name the source keys sent nothing. Raises `ProtocolError` for a body
     the hub never sends, and `MemoryError`.
     """
-    changes = tuple(decode_changes(body))
-    block = ChangeBlock(task.delivery_id, task.block_no, task.partition, task.kind, task.block_key, changes)
+    block = task.block(body)
     try:
         route, shaping = _route(task)
         sign_in = SignIn.of_task(task.sign_in, task.secrets)
         with HostContext(_settings(task, route.connector), route.local_name, wire, sign_in) as ctx:
-            made = RoutePieces(block.changes) if task.reverse else shaped(block, shaping, ctx)
+            made = RoutePieces(block.changes) if task.reverse or task.ready else shaped(block, shaping, ctx)
             outcomes = outcomes_of(route.connector, ctx, replace(block, changes=made.sent), reversing=task.reverse)
     except ProtocolError, MemoryError:  # a broken wire, or no memory left, ends the host (never an `end` frame)
         raise
     except Exception as err:  # noqa: BLE001  # every error of the package's classed, as `ended` says
         return "end", b"", ended(err, "the destination asked to try again")
     pieces = _masked_pieces(wire.redactor, made.sent)
-    # The skipped keys are the supervisor's own: echoed as they came, to be matched.
-    return "outcomes", encode_outcomes(pieces, _masked_outcomes(wire.redactor, outcomes), made.skipped), {}
+    masked_outcomes = _masked_outcomes(wire.redactor, outcomes)
+    # The keys sent nothing are the supervisor's own: echoed as they came, to be matched.
+    return "outcomes", encode_outcomes(pieces, masked_outcomes, made.skipped, made.undeleted), {}
 
 
 def _run(frame: Frame, wire: Wire) -> tuple[str, bytes, dict[str, object]] | None:

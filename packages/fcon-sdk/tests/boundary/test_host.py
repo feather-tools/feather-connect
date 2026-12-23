@@ -824,7 +824,7 @@ class TestADelivery:
 
     @pytest.mark.parametrize("marked", ["ready", "reverse"])
     def test_a_block_sent_as_it_is_keeps_its_deletes(self, package: WritePackage, marked: str) -> None:
-        outcomes = answered(host(deliver_task(package(keeping_deleted(WAREHOUSE)), **{marked: True})))
+        outcomes = answered(host(deliver_task(package(keeping_deleted(WAREHOUSE)), CHANGES, **{marked: True})))
 
         assert [each.change_id for each in outcomes] == ["1#0", "2#0", "3#0"]
 
