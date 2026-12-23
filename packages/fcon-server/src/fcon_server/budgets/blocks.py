@@ -26,9 +26,9 @@ from fcon_server.budgets.rules import (
     calls_per,
     counted_lengths,
     full_windows,
+    longest_allowance,
     never_fits,
     room_left,
-    smallest_allowance,
 )
 from fcon_server.budgets.waits import wake
 from fcon_server.budgets.windows import EPOCH, Window, has_room, hold, read_limits
@@ -69,9 +69,9 @@ class MustWait:
 
     `calls` and `priority` are the asking call's cost it had no room for, so the park looks again for
     room for that call (a take then grants what is left, adversarial round 2).
-    `most_calls` is the fewest calls any limited window the work would be parked for allows at that
+    `most_calls` is the calls the longest limited window the work would be parked for allows at that
     priority, in `most_window`: work that has spent more than that since its last progress could
-    never finish in one window. A window no longer than `SHORT_WAIT_S` is waited in place, not
+    never finish, however its calls spread over shorter windows. A window no longer than `SHORT_WAIT_S` is waited in place, not
     parked, so it is not counted.
     """
 
@@ -177,7 +177,7 @@ def _must_wait(  # noqa: PLR0913  # the budget, its limits and windows, which ar
 ) -> MustWait:
     """The wait until the first of the full windows ends, for room for `calls` at `priority`, with the most a window allows."""
     first = min((window for window in windows if window.length in full), key=lambda window: window.ends_at)
-    most = smallest_allowance(limits, priority, PARKED_LENGTHS)
+    most = longest_allowance(limits, priority, PARKED_LENGTHS)
     most_calls, most_window = (None, None) if most is None else most
     waits_s = (first.ends_at - first.now).total_seconds()
     return MustWait(budget, first.ends_at, first.length, calls, priority, most_calls, most_window, waits_s)

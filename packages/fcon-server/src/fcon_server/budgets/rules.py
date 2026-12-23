@@ -73,6 +73,20 @@ def smallest_allowance(
     return min(allowances, key=lambda allowance: allowance[0])
 
 
+def longest_allowance(limits: Limits, priority: Priority, lengths: tuple[Length, ...]) -> tuple[int, Length] | None:
+    """The calls the longest limited window of `lengths` lets work of `priority` use, and that window; None when none is limited.
+
+    Work spending more than that without progress could never finish, however its calls spread
+    over shorter windows (adversarial round 4); a shorter window's replays are caught by the
+    task's waits without progress instead.
+    """
+    limited: list[Length] = [length for length in lengths if any(length == each for each, _ in limits.limited())]
+    if not limited:
+        return None
+    longest = max(limited, key=lambda length: SECONDS[length])
+    return limits.allowed(longest, priority) or 0, longest
+
+
 def calls_per(calls: int, length: Length) -> str:
     """A number of calls over a window, as people read it: "1,000 calls per hour", "1 call per day"."""
     return f"{calls:,} {'call' if calls == 1 else 'calls'} per {length}"

@@ -8,6 +8,7 @@ each entry's current definition, as the claimed task's connection is.
 """
 
 from dataclasses import dataclass
+from datetime import datetime
 from uuid import UUID
 
 from fcon_server.budgets.rules import Length, Priority, calls_per, smallest_allowance
@@ -83,21 +84,23 @@ def task_budget(tx: Transaction, task_id: UUID) -> TaskBudget | None:
 
 
 @dataclass(frozen=True)
-class _Waits:
-    """The task's waits for its budget in a row with no progress before them."""
+class BudgetWaits:
+    """The task's waits for its budget in a row with no progress before them, and the end its last one waited for."""
 
-    budget_waits_without_progress: int
+    budget_waits_without_progress: int = 0
+    budget_waited_until: datetime | None = None
 
 
 _WAITS = """
-    SELECT budget_waits_without_progress FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s
+    SELECT budget_waits_without_progress, budget_waited_until FROM fcon.task
+    WHERE tenant_id = %(tenant_id)s AND id = %(id)s
 """
 
 
-def waits_without_progress(tx: Transaction, task_id: UUID) -> int:
-    """How many times in a row the task `task_id` waited for its budget with no progress before (convention 19)."""
-    found = tx.fetch_one(_Waits, _WAITS, {"id": task_id})
-    return 0 if found is None else found.budget_waits_without_progress
+def budget_waits(tx: Transaction, task_id: UUID) -> BudgetWaits:
+    """How many times in a row the task `task_id` waited for its budget with no progress before, and until when last (convention 19)."""
+    found = tx.fetch_one(BudgetWaits, _WAITS, {"id": task_id})
+    return BudgetWaits() if found is None else found
 
 
 @dataclass(frozen=True)

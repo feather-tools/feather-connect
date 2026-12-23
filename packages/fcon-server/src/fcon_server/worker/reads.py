@@ -108,10 +108,13 @@ def calls_of(store: Store, context: Context, claimed: ClaimedTask) -> Calls | No
     """
     with store.transaction(context) as tx:
         found = budgets.task_budget(tx, claimed.id)
-        waits = budgets.waits_without_progress(tx, claimed.id)
+        waits = budgets.budget_waits(tx, claimed.id)
     if found is None:
         return None
-    return Calls(TaskBudgets(store, claimed.tenant_id, found), waits_without_progress=waits)
+    service = TaskBudgets(store, claimed.tenant_id, found)
+    return Calls(
+        service, waits_without_progress=waits.budget_waits_without_progress, waited_until=waits.budget_waited_until
+    )
 
 
 def _dataset(partition: PartitionDefinition) -> Dataset:

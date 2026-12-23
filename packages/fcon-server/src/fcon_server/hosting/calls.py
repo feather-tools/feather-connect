@@ -15,7 +15,7 @@ own, none held across a call to the host (convention 13).
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
-from datetime import UTC
+from datetime import UTC, datetime
 from typing import Protocol, cast
 
 from fcon_sdk.boundary.frames import ProtocolError
@@ -105,7 +105,12 @@ class Calls:
     """
 
     def __init__(
-        self, service: Budgets, sleep: Callable[[float], None] = time.sleep, *, waits_without_progress: int = 0
+        self,
+        service: Budgets,
+        sleep: Callable[[float], None] = time.sleep,
+        *,
+        waits_without_progress: int = 0,
+        waited_until: datetime | None = None,
     ) -> None:
         self.service = service
         self.sleep = sleep
@@ -115,6 +120,7 @@ class Calls:
         self.since_progress = 0  # calls reported since the work last made progress that a wait keeps
         self.made_progress = False  # since the task was claimed
         self.waits_without_progress = waits_without_progress  # the task's parks in a row before this claim
+        self.waited_until = waited_until  # the end its last park waited for: woken early, it is the same wait
         self.waited: MustWait | None = None
 
     @property
@@ -134,20 +140,24 @@ class Calls:
             self.block = taken.block
             return {"granted": taken.block.calls, "for_s": taken.block.lasts_s}
         if isinstance(taken, MustWait):
-            never = taken.never_finishes(self.since_progress, ask.cost) or self._stuck(taken.budget)
+            never = taken.never_finishes(self.since_progress, ask.cost) or self._stuck(taken)
             if never is not None:
                 return {"never": never}
             self.waited = replace(taken, progressed=self.made_progress)
             return {"wait": taken.budget, "until": taken.until.astimezone(UTC).isoformat()}
         return {"never": taken.reason}
 
-    def _stuck(self, budget: str) -> str | None:
+    def _stuck(self, waited: MustWait) -> str | None:
         """Why the task is stopped instead of waiting once more: it waited too often in a row without progress; else None.
 
         However it loses its turn, other work taking the calls or each try replaying the same
-        ones, it is told what to do instead of waiting for ever (convention 19).
+        ones, it is told what to do instead of waiting for ever (convention 19). A wait until the
+        same end as its last is that same wait, woken early by calls given back (adversarial round 4).
         """
+        budget = waited.budget
         if self.made_progress or self.waits_without_progress < MOST_WAITS_WITHOUT_PROGRESS:
+            return None
+        if self.waited_until is not None and waited.until == self.waited_until:
             return None
         return (
             f"made no progress through budget {budget} in {self.waits_without_progress} waits: other work takes "
@@ -180,10 +190,14 @@ class Calls:
         else:
             self.is_spent_unknown = True
 
-    def progressed(self) -> None:
-        """Marks progress a wait keeps (a read's block written, a delivery's block done): calls before it are never replayed."""
+    def progressed(self, *, has_moved: bool = True) -> None:
+        """Marks progress a wait keeps (a read's block written, a delivery's block done): calls before it are never replayed.
+
+        `has_moved` False when the work is back where its claim started (a read's cursor cycling
+        back): a try after a wait would replay from there, so the claim made no progress (round 4).
+        """
         self.since_progress = 0
-        self.made_progress = True
+        self.made_progress = has_moved
 
     def settle(self, calls: int) -> None:
         """Adds the `calls` reported last and gives back what the current block did not spend; the block is gone after."""

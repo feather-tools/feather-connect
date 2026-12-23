@@ -21,7 +21,7 @@ from server_kit import a_delivery
 
 from fcon_server.budgets.blocks import Granted, MustWait, NeverFits, give_back, take
 from fcon_server.budgets.rules import Limits, Priority
-from fcon_server.budgets.tasks import waits_without_progress
+from fcon_server.budgets.tasks import budget_waits
 from fcon_server.budgets.waits import park, wake, wake_due
 from fcon_server.budgets.windows import read_limits
 from fcon_server.engine.claims import ClaimedTask, claim
@@ -149,7 +149,7 @@ def parked_again(
 
 def waits_of(store: Store, tenant: Context, task_id: UUID) -> int:
     with store.transaction(tenant) as tx:
-        return waits_without_progress(tx, task_id)
+        return budget_waits(tx, task_id).budget_waits_without_progress
 
 
 def test_each_park_without_progress_counts_one_more_wait_across_claims(store: Store, tenant: Context, flow_id: UUID):

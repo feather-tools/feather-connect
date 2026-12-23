@@ -417,11 +417,12 @@ Work never waits for a budget for ever (convention 19). It fails, lasting, sayin
   share is what leaves too little): one call costs more than the budget's shortest window could
   ever allow. It fails at its first try and made no call.
 - "never fits budget shop-api (1,000 calls per hour): raise the limit or retry": since its last
-  step a wait keeps (a read's block written, a delivery's block done), the work has spent all a
-  window allows, so after a wait it would replay the same calls and stop at the same point, every
-  window. Typical causes: a limit lowered after a delivery cut its blocks, a source that makes
-  more calls per block than a window allows, a reverse or a pushed dataset's comparison (which
-  start over after a wait) bigger than a window.
+  step a wait keeps (a read's block moving its cursor on, a delivery's block done), the work has
+  spent all the budget's longest limited window allows, so after a wait it would replay the same
+  calls and stop at the same point, every window. Typical causes: a limit lowered after a
+  delivery cut its blocks, a source that makes more calls per block than a day allows, a reverse
+  or a pushed dataset's comparison (which start over after a wait) bigger than a window. Work
+  that replays within a shorter window (a minute's, say) is stopped by the next entry instead.
 - "made no progress through budget shop-api in 3 waits: other work takes its calls, or each try
   replays the same calls; raise the limit, give this work a reserved share, or retry": the work
   waited three times in a row without a step a wait keeps in between. Other work at the same or
