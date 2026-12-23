@@ -84,17 +84,13 @@ def test_a_window_without_a_limit_is_never_full():
     assert full_windows(Limits(), "normal", {"day": 1_000_000}, calls=50) == ()
 
 
-def test_a_normal_block_lasts_at_most_10_seconds():
-    assert block_lasts_s("normal", to_shortest_end_s=55.0) == 10.0
+def test_a_block_lasts_at_most_10_seconds_at_any_priority():
+    """Adversarial round 2, L1-3: else a high block taken before a limit was set outlives it, for up to a day."""
+    assert block_lasts_s(to_shortest_end_s=55.0) == 10.0
 
 
-def test_a_high_block_lasts_at_most_10_seconds_too():
-    """Adversarial round 2, L1-3: else a block taken before a limit was set outlives it, for up to a day."""
-    assert block_lasts_s("high", to_shortest_end_s=55.0) == 10.0
-
-
-def test_a_normal_block_ends_with_a_window_that_ends_sooner():
-    assert block_lasts_s("normal", to_shortest_end_s=0.4) == 0.4
+def test_a_block_ends_with_a_window_that_ends_sooner():
+    assert block_lasts_s(to_shortest_end_s=0.4) == 0.4
 
 
 def test_one_call_counted_over_the_shortest_limit_never_fits():

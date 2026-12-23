@@ -196,7 +196,7 @@ def _count(tx: Transaction, budget: str, windows: list[Window], *, calls: int, p
     )
     now = windows[0].now
     to_shortest_end_s = (min(window.ends_at for window in windows) - now).total_seconds()
-    lasts_s = block_lasts_s(priority, to_shortest_end_s=to_shortest_end_s)
+    lasts_s = block_lasts_s(to_shortest_end_s=to_shortest_end_s)
     started: tuple[tuple[Length, datetime], ...] = tuple((window.length, window.start) for window in windows)
     return Block(budget, calls, started, now + timedelta(seconds=lasts_s), lasts_s)
 

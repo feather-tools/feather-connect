@@ -116,8 +116,9 @@ is granted when every window has room for the whole block at the task's priority
 window has room only for less, what is left as long as it pays for the asking call (adversarial
 round 1: else a batch that fits its window could never make its last call); it adds to each
 window's used count in the same statement. A block carries each window's start (its id)
-and ends at the end of the shortest window it was checked against, or, for normal priority, 10
-seconds after it was taken if that comes first (rounds 2 and 3). The supervisor keeps the
+and ends at the end of the shortest window it was checked against, or 10 seconds after it was
+taken if that comes first, at any priority (rounds 2 and 3; adversarial round 2: else a block
+taken before a limit was set or lowered goes on spending past it, for up to a day). The supervisor keeps the
 block; when the task ends, waits or asks again, the unused calls are given back, subtracted only
 from windows whose start is still the block's. A worker that dies holding a block wastes its
 unused calls until the window ends: slight under-use, never over-use.

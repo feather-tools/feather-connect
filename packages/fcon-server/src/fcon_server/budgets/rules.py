@@ -16,7 +16,7 @@ LENGTHS: tuple[Length, ...] = ("second", "minute", "hour", "day")  # shortest fi
 SECONDS: dict[Length, int] = {"second": 1, "minute": 60, "hour": 3600, "day": 86400}
 LONGEST_BLOCK = 50  # calls: a block is never bigger (#42 point 7)
 SHARE_OF_LIMIT = 10  # a block is at most a tenth of the smallest limit (design decision 5)
-NORMAL_BLOCK_LASTS_S = 10.0  # a normal-priority block is short-lived, so it never holds the reserve (round 2)
+BLOCK_LASTS_S = 10.0  # a block is short-lived, so it never holds the reserve and a new limit binds it soon
 SHORT_WAIT_S = 2.0  # a wait no longer than this is waited in place by the supervisor, not parked (convention 19)
 PARKED_LENGTHS: tuple[Length, ...] = tuple(length for length in LENGTHS if SECONDS[length] > SHORT_WAIT_S)
 _PER = {"second": "a second", "minute": "a minute", "hour": "an hour", "day": "a day"}
@@ -124,11 +124,13 @@ def room_left(limits: Limits, priority: Priority, used: dict[Length, int]) -> in
     return min(rooms) if rooms else None
 
 
-def block_lasts_s(priority: Priority, *, to_shortest_end_s: float) -> float:
-    """How long a block lasts: until its shortest window ends, and for normal priority at most 10 seconds."""
-    if priority == "normal":
-        return min(to_shortest_end_s, NORMAL_BLOCK_LASTS_S)
-    return to_shortest_end_s
+def block_lasts_s(*, to_shortest_end_s: float) -> float:
+    """How long a block lasts: until its shortest window ends, and at most 10 seconds at any priority.
+
+    A high-priority block too, else one taken before a limit was set or lowered goes on spending
+    past it for up to a day (adversarial round 2).
+    """
+    return min(to_shortest_end_s, BLOCK_LASTS_S)
 
 
 def _allowance(limits: Limits, budget: str, length: Length, priority: Priority) -> tuple[int, str]:

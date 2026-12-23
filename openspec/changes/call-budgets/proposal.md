@@ -33,8 +33,8 @@ more than a window allows, fails at once, naming the budget, instead of waiting 
   whole limit; other work only the limit minus the reserved share.
 - **Calls handed out in small blocks** (point 7, round 1 fix 5, rounds 2 and 3; decisions 5, 6):
   the worker takes a block of calls in one short transaction, checked against every window at
-  once, when the package's code asks for more; a block ends with its shortest window, and a
-  normal-priority block also after 10 seconds; what's left is given back to the same window.
+  once, when the package's code asks for more; a block ends with its shortest window, or
+  after 10 seconds if that is sooner; what's left is given back to the same window.
 - **A visible wait** (point 7, round 1, round 3; decisions 6, 8): a task that can't get calls
   waits for the budget until its window frees, spending no try; a delivery returns to waiting
   with it. The budget's waiters are woken together. The run's page shows which budget and until
