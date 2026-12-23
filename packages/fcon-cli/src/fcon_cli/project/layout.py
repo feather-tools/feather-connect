@@ -70,12 +70,21 @@ def require_root(start: Path) -> Path:
     return root
 
 
+def load_toml(path: Path) -> Table:
+    """The TOML file at `path` as a table, read as UTF-8 with or without a byte-order mark.
+
+    Windows PowerShell 5.1's `Set-Content -Encoding utf8`, and some editors, start the file with
+    one, which TOML itself refuses. Raises `TOMLDecodeError`, `UnicodeDecodeError` or `OSError`.
+    """
+    return tomllib.loads(path.read_text(encoding="utf-8-sig"))
+
+
 def read_toml(path: Path, report: Report) -> Table:
     """The TOML file at `path` as a table; {} when it is missing, or not TOML (then a finding says so)."""
     if not path.is_file():
         return {}
     try:
-        return tomllib.loads(path.read_text(encoding="utf-8"))
+        return load_toml(path)
     except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as err:
         report.add(
             Finding(
