@@ -57,6 +57,20 @@ class Wire:
         with self._sending:
             write_frame(self.outgoing, header, body, self.body_cap)
 
+    def send_block(self, body: bytes, /, **fields: object) -> None:
+        """Sends a `block` frame reporting the calls counted since the last report (`calls`).
+
+        A block that cannot be sent (a field no frame can spell, say) puts them back, for the
+        task's end to report: else the supervisor gives back calls already made (adversarial
+        rounds 7 and 8).
+        """
+        calls = self.meter.take()
+        try:
+            self.send("block", body, calls=calls, **fields)
+        except BaseException:
+            self.meter.add(calls)
+            raise
+
     def receive(self) -> Frame:
         """The supervisor's next frame; raises `ProtocolError` when it has closed the wire."""
         frame = read_frame(self.incoming, self.body_cap)

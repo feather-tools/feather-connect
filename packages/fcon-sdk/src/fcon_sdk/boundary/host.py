@@ -257,23 +257,16 @@ def _read(task: ReadTask, dataset: Dataset, ctx: HostContext, wire: Wire) -> dic
             body, skipped = _block_body(task, dataset, block, ctx, wire.redactor)
             if len(body) > task.block_cap:
                 raise Fail(f"a block of {len(body)} bytes is over the cap of {task.block_cap}: yield smaller blocks")
-            calls = wire.meter.take()
-            try:
-                wire.send(
-                    "block",
-                    body,
-                    cursor=block.cursor,
-                    deletes=len(block.deletes),  # a count: the supervisor cannot store them yet (#53)
-                    last=block.last,
-                    read=len(block.records),
-                    calls=calls,
-                    # a listing read is one bucket's: its source's word would close the whole dataset (webhooks review 2)
-                    **closing(None if task.list_all else block.closed_through),
-                    **({"skipped": skipped} if skipped else {}),
-                )
-            except BaseException:  # not sent: the end reports them, else the supervisor gives back calls made (round 7)
-                wire.meter.add(calls)
-                raise
+            wire.send_block(
+                body,
+                cursor=block.cursor,
+                deletes=len(block.deletes),  # a count: the supervisor cannot store them yet (#53)
+                last=block.last,
+                read=len(block.records),
+                # a listing read is one bucket's: its source's word would close the whole dataset (webhooks review 2)
+                **closing(None if task.list_all else block.closed_through),
+                **({"skipped": skipped} if skipped else {}),
+            )
             answer = wire.receive()
             if answer.type == "stop":
                 return None
