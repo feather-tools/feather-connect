@@ -425,10 +425,12 @@ class TestABudgetedRead:
         shop.limits(per_day=4)
         shop.read(shop.claimed_read())
         shop.limits(per_day=100)
+
+        def no_token_yet(*_: object) -> WaitForSignIn:
+            return WaitForSignIn(timedelta(minutes=1))
+
         with monkeypatch.context() as patched:
-            patched.setattr(
-                "fcon_server.worker.reads.connection_values", lambda *_: WaitForSignIn(timedelta(minutes=1))
-            )
+            patched.setattr("fcon_server.worker.reads.connection_values", no_token_yet)
             put_off = shop.claim(["read"])
             shop.read(put_off)
         assert [has_lease for _, has_lease in shop.open_versions(put_off.id)] == [False]
