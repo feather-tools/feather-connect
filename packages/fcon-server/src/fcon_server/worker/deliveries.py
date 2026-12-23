@@ -12,7 +12,9 @@ that records the delivery's (decision 6's table):
 | it cannot start (held, skipped, superseded, lost) | cancelled; done if applied or reversed |
 
 A failed delivery whose task an operator retried (`fcon retry`) is moved to waiting first, with
-fresh tries. Each block not done is marked started, its changes read (children split out, unless
+fresh tries. What waits for a person is judged before anything is sent (`fcon_server.delivery.gate`,
+reaching the host through `judging`): a delivery held whole ends its task done. Where nothing is
+judged, each block not done is marked started, its changes read (children split out, unless
 reversing), sent in one `deliver` frame (`session.run_deliver`), the route's transforms' lookups
 answered as the delivery pinned them (route-transforms, decision 4), while a timer keeps the attempt's
 lease alive, and its answers recorded. A host crash ends the attempt with a passing error and is
@@ -44,7 +46,8 @@ from fcon_server.connections.tokens import PAUSED, HandedToken, SignInFailed, Wa
 from fcon_server.data import lookups
 from fcon_server.data.lookups import PinnedLookups
 from fcon_server.data.snapshot import SnapshotError
-from fcon_server.delivery import ledger, operating, order, outgoing, parents, recording, sending
+from fcon_server.delivery import gate, ledger, operating, order, outgoing, parents, recording, sending
+from fcon_server.delivery.gate import CannotKeepError, CannotReadError
 from fcon_server.delivery.ledger import StateMoveError
 from fcon_server.delivery.order import BeingDelivered, Paused, Started, WaitingBehind
 from fcon_server.delivery.recording import ErrorKind
@@ -68,6 +71,7 @@ from fcon_server.store.errors import StoreError
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.worker.handing import connection_values
 from fcon_server.worker.hosts import Host, HostedCode, stopped_past
+from fcon_server.worker.judging import HostAsked, UnansweredError
 from fcon_server.worker.log_lines import TaskLogLines
 from fcon_server.worker.reads import (
     CRASHED,
@@ -383,18 +387,18 @@ def _wait(
 def _send(sending_: _Sending) -> str:
     """Sends the started delivery's blocks not done and ends it with the task; gives the task's state after.
 
-    Records that can no longer be read fail the attempt and the task as lasting. A lost attempt
+    One held whole for approval has ended already, its task done. Records that can no longer be read,
+    and a slice's replacement that needs approval but can't be kept, fail the attempt and the task as lasting. A lost attempt
     lease records nothing more of the attempt, whose next start ends it crashed; the task is
     queued again, spending no try.
     """
     store, context, attempt = sending_.store, sending_.context, sending_.attempt
     try:
-        with store.transaction(context) as tx:
-            blocks = sending.blocks_to_send(tx, attempt)
-        for block in blocks:
-            ending = _send_block(sending_, block)
-            if ending is not None:
-                return _ended_early(sending_, ending)
+        ending = _send_blocks(sending_)
+        if ending == "held":
+            return "done"
+        if ending is not None:
+            return _ended_early(sending_, ending)
         with store.transaction(context) as tx:
             if sending_.request.reverse:
                 operating.end_reverse(tx, attempt)
@@ -405,7 +409,7 @@ def _send(sending_: _Sending) -> str:
         with store.transaction(context) as tx:
             error = PassingError(ATTEMPT_LEASE_LOST, spends_try=False)
             return retry(tx, sending_.claimed, sending_.task.settings, error, sending_.jitter)
-    except (sending.RecordsGoneError, SnapshotError) as err:
+    except (sending.RecordsGoneError, SnapshotError, CannotKeepError) as err:
         try:
             with store.transaction(context) as tx:
                 return _failed(tx, sending_, "lasting", str(err), None)
@@ -416,6 +420,33 @@ def _send(sending_: _Sending) -> str:
     except StoreError as err:
         return _after_database_error(sending_, err)
     return "done"
+
+
+def _send_blocks(sending_: _Sending) -> DeliverEnding | gate.Held | None:
+    """Sends each block not done through the route's approval gate, or in one go where it judges nothing.
+
+    Gives "held" when the whole delivery waits, the ending when the host did not answer, else None.
+    A destination that could not be read before its changes are judged is a passing error.
+    """
+    store, context, attempt = sending_.store, sending_.context, sending_.attempt
+    limit = sending_.timing.block_time_limit_s
+    host = HostAsked(sending_.host, sending_.claimed, sending_.request, sending_.package_log, sending_.lookups, limit)
+    try:
+        judged = gate.judged(store, context, attempt, host, lambda tx: finish(tx, sending_.claimed))
+        if judged == "held":
+            return "held"
+        with store.transaction(context) as tx:
+            blocks = sending.blocks_to_send(tx, attempt)
+        for block in blocks:
+            if judged is not None:
+                judged.send(block)
+            elif (ending := _send_block(sending_, block)) is not None:
+                return ending
+    except UnansweredError as err:
+        return err.ending
+    except CannotReadError as err:
+        return DeliverEnding("passing", reason=err.reason, retry_after=err.retry_after)
+    return None
 
 
 def _after_database_error(sending_: _Sending, err: StoreError) -> str:
@@ -456,9 +487,11 @@ def _send_block(sending_: _Sending, block: sending.BlockToSend) -> DeliverEnding
         of = sending.block_changes(tx, attempt, block.number)
         changes = of.changes if reversing else parents.split_children(tx, attempt, of.changes)
         to_send = outgoing.change_block(tx, delivery, block.number, block.maybe_sent, changes)
+        is_sent = bool(changes) or outgoing.clears_slice(tx, delivery, of)
     outcomes: Outcomes = Outcomes()
     pieces: tuple[SentPiece, ...] = ()
-    if to_send.changes:
+    undeleted: tuple[str, ...] = ()
+    if is_sent:
         host = sending_.host
         with stopped_past(host, sending_.timing.block_time_limit_s), sending.KeptAlive(store, context, attempt):
             ending = session.run_deliver(
@@ -468,10 +501,10 @@ def _send_block(sending_: _Sending, block: sending.BlockToSend) -> DeliverEnding
             sending_.host.is_spent = True  # it ended, or the session stopped it
         if ending.outcome != "done":
             return ending
-        outcomes, pieces = ending.outcomes, ending.pieces
+        outcomes, pieces, undeleted = ending.outcomes, ending.pieces, ending.undeleted
     if reversing:  # a reverse records no block: it is sent whole again when cut short
         return None
-    answers = outgoing.answers(changes, pieces, outcomes)
+    answers = outgoing.answers(changes, pieces, outcomes) + outgoing.undeleted_answers(changes, undeleted)
     with store.transaction(context) as tx:
         recording.block_done(tx, attempt, block.number, answers, replaced_before=of.replaced, mask=sending_.mask)
     return None

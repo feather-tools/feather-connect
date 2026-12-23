@@ -19,6 +19,7 @@ from fcon_sdk.values import Partition
 from fcon_server.delivery import sending
 from fcon_server.delivery.ledger import Delivery
 from fcon_server.delivery.recording import Answer
+from fcon_server.delivery.routes import route
 from fcon_server.store.transaction import Transaction
 
 DELETES_SKIPPED = "the destination skips deletes"  # as the in-memory engine says it
@@ -79,6 +80,16 @@ def change_block(
         for change in changes
     )
     return ChangeBlock(str(delivery.id), number, _partition_of(tx, delivery), block_kind(delivery), key, sent)
+
+
+def clears_slice(tx: Transaction, delivery: Delivery, of: sending.BlockOfChanges) -> bool:
+    """Whether the block, with no change in it, says its slice has no records, so the destination removes what it has of it.
+
+    Only on a route that replaces slices, and never for a block whose changes were left out as older.
+    """
+    if of.changes or of.replaced or block_kind(delivery) != "complete":
+        return False
+    return route(tx, delivery.route_id).replaces_slices
 
 
 def answers(changes: Sequence[sending.Change], pieces: Sequence[SentPiece], outcomes: Outcomes) -> list[Answer]:
