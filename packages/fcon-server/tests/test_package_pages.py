@@ -577,7 +577,7 @@ def test_a_protected_environment_asks_why(site: Site):
         assert alert_of(refused) == (400, "Staging needs a reason for every change.")
         assert state_of(site.store, site.context).state == "none"
 
-        assert press(client, shown, "Switch to 1.3", reason="the new stock feed").status_code == 303
+        assert press(client, shown, "Switch to 1.3", reason="the new\tstock feed").status_code == 303
 
     assert site.audited("fcon.package_state")[-1][1:] == ("update", "the new stock feed")
 
