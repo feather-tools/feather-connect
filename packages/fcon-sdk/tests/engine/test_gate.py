@@ -36,9 +36,14 @@ class Shop:
         self._changed = 1
 
     @property
+    def route(self) -> fc.Route:
+        """The flow's one route."""
+        return self.flow.route("tills")
+
+    @property
     def tills(self) -> MemoryDestination:
         """The destination, with what it has."""
-        connector = self.flow.route("tills").connector
+        connector = self.route.connector
         assert isinstance(connector, MemoryDestination)
         return connector
 
@@ -80,7 +85,7 @@ def _full_shop(route: fc.Route | None = None) -> Shop:
 def test_what_the_flows_precondition_holds_waits_and_the_rest_goes() -> None:
     shop = Shop(None, _item(1001), _item(1002, clearance=True))
 
-    @shop.flow.route("tills").needs_approval
+    @shop.route.needs_approval
     def clearance_items(change: fc.Change) -> bool:
         return bool((change.record or {}).get("clearance"))
 
@@ -134,7 +139,7 @@ def test_a_few_deletes_go() -> None:
 def test_deletes_a_transform_asks_for_count_as_deletes() -> None:
     shop = _full_shop()
 
-    @shop.flow.route("tills").transform
+    @shop.route.transform
     def ended(change: fc.Change, ctx: fc.Context) -> object:
         return fc.Delete() if (change.record or {}).get("ended") else change
 
@@ -157,7 +162,7 @@ def test_a_record_that_moved_away_is_not_counted_in_its_old_slice() -> None:
 def test_nothing_is_counted_twice_by_a_record_sent_in_pieces() -> None:
     shop = Shop(None, *(_item(item) for item in range(1001, 1006)))
 
-    @shop.flow.route("tills").transform
+    @shop.route.transform
     def per_size(change: fc.Change, ctx: fc.Context) -> object:
         return change if change.op == "delete" else [change, change, change]
 
@@ -374,7 +379,7 @@ def test_a_destination_that_does_not_say_what_it_has_is_told_by_the_last_value_s
 def test_a_precondition_that_raises_fails_the_delivery_and_nothing_of_the_block_is_sent() -> None:
     shop = Shop()
 
-    @shop.flow.route("tills").needs_approval
+    @shop.route.needs_approval
     def clearance_items(change: fc.Change) -> bool:
         return bool((change.record or {})["clearance"])
 
@@ -454,7 +459,7 @@ def test_a_change_that_waits_behind_another_is_no_part_of_a_later_mass_delete() 
 def test_a_split_record_waits_in_the_pieces_that_match() -> None:
     shop = Shop(_route(fc.Approval(rules={"no-free-items": "price below 1.00"})), _item(1001))
 
-    @shop.flow.route("tills").transform
+    @shop.route.transform
     def per_size(change: fc.Change, ctx: fc.Context) -> object:
         record = change.record or {}
         return [replace(change, record={**record, "price": price}) for price in (Decimal("0.00"), Decimal("5.00"))]
@@ -470,6 +475,13 @@ def test_a_required_rule_holds_in_every_mode(mode: str) -> None:
     approval = fc.Approval(mode="never" if mode == "never" else "watch", rules=rules)
     result = Shop(_route(approval), _item(1001, "0.00"), _item(1002)).run()
     assert (_sent(result), len(result.holds("tills"))) == ([("upsert", "1002")], 1)
+
+
+def test_nothing_is_left_out_of_a_slices_replacement_to_wait_behind_another_change() -> None:
+    shop = _waiting_price()
+    shop.flow = fc.Flow("price-sync", shop.flow.dataset, to=[_replacing()])  # its next version replaces slices
+    shop.change(1001, "120.00")
+    assert _prices(shop.run()) == [("1001", Decimal("120.00")), ("1002", Decimal("100.00"))]
 
 
 # -- approved by the test ----------------------------------------------------------------------------
@@ -499,7 +511,7 @@ def test_an_approved_change_goes_with_the_next_run() -> None:
 def test_an_approved_change_goes_as_it_was_shown() -> None:
     shop, rate = Shop(_route(fc.Approval(mode="every-record")), _item(1001)), [Decimal(2)]
 
-    @shop.flow.route("tills").transform
+    @shop.route.transform
     def in_euros(change: fc.Change, ctx: fc.Context) -> fc.Change:
         record = change.record or {}
         return replace(change, record={**record, "price": Decimal(str(record["price"])) * rate[0]})
@@ -541,7 +553,7 @@ def test_changes_approved_together_go_in_their_original_order() -> None:
 def test_every_approved_piece_of_a_split_record_goes_in_blocks_of_the_engines_size() -> None:
     shop = Shop(_route(fc.Approval(mode="every-record")), _item(1001), block_size=1)
 
-    @shop.flow.route("tills").transform
+    @shop.route.transform
     def per_size(change: fc.Change, ctx: fc.Context) -> object:
         return [change, change]
 
@@ -694,7 +706,7 @@ def test_a_rejected_change_is_set_aside_with_the_reason_and_never_goes() -> None
 def test_a_split_record_rejected_is_set_aside_once() -> None:
     shop = Shop(_route(fc.Approval(mode="every-record")), _item(1001))
 
-    @shop.flow.route("tills").transform
+    @shop.route.transform
     def per_size(change: fc.Change, ctx: fc.Context) -> object:
         return [change, change]
 
@@ -766,7 +778,7 @@ def test_a_change_behind_is_judged_like_any_other() -> None:
 def test_a_change_behind_a_split_record_waits_behind_each_of_its_pieces() -> None:
     shop = Shop(_route(fc.Approval(mode="by-group", group="size")), _item(1001))
 
-    @shop.flow.route("tills").transform
+    @shop.route.transform
     def per_size(change: fc.Change, ctx: fc.Context) -> object:
         return [replace(change, record={**(change.record or {}), "size": size}) for size in ("small", "large")]
 
