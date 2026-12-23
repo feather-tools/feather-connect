@@ -104,14 +104,15 @@ Then the tills still have 200 items of store 12
 And the whole delivery waits for approval on "tills", because it "would delete 150 of 200 records"
 ```
 
-#### Scenario: A corrected price list replaces the one waiting
+#### Scenario: A corrected price list waits behind the wrong one
 
 ```gherkin
 Given a dataset of prices, split by store, delivered to the route "tills", which replaces a store's prices as a whole
 And the tills hold 200 items of store 12, item 1001 among them at 100.00
 And a delivery that would delete 40 of those items waits for approval on "tills"
-When those 40 items are back at the source and the prices are delivered
-Then the tills have 200 items of store 12
+And those 40 items are back at the source, item 1001 has changed to 110.00, and the prices are delivered
+When an approver rejects the delivery that waits, saying "the file was cut short", and the prices are delivered
+Then the tills have 200 items of store 12, item 1001 among them at 110.00
 And nothing waits for approval on "tills"
 ```
 
@@ -377,42 +378,67 @@ Then the tills have item 1001 at 200.00
 And the delivery says 1 change would have waited
 ```
 
-### Requirement: A waiting change does not stop the ones after it
-The system SHALL send a slice's later changes while single records of an earlier delivery wait. A delivery that waits as a whole holds back the later ones of its slice, so they reach the destination in order, unless the route replaces the whole slice each time.
+### Requirement: Only what follows a waiting change waits behind it
+The system SHALL keep every later change of a waiting record behind it, and every later change of a waiting group, slice or delivery behind that, and send all the others.
 
-#### Scenario: Tomorrow's price goes while a delete waits
+#### Scenario: Another item's price goes while deletes wait
 
 ```gherkin
 Given a dataset of prices, split by store, delivered to the route "tills"
 And the tills hold 200 items of store 12, item 1001 among them at 100.00
-And 40 deletes of store 12 wait for approval on "tills"
+And the deletes of 40 other items of store 12 wait for approval on "tills"
 When item 1001 of store 12 changes to 110.00 and the prices are delivered
 Then the tills have item 1001 at 110.00
 And 40 deletes still wait for approval on "tills"
 ```
 
-### Requirement: A newer change replaces the one waiting
-The system SHALL judge a newer change of a waiting record on its own and drop the waiting one as replaced, so an approver never decides on an old value of a record.
-
-#### Scenario: A mistyped price is corrected
+#### Scenario: A newer price of the same item waits its turn
 
 ```gherkin
 Given a dataset of prices, split by store, delivered to the route "tills"
-And the tills hold 200 items of store 12, item 1001 among them at 100.00
+And the tills hold item 1001 of store 12 at 100.00
 And the route "tills" holds a price that moves more than 30%
 And item 1001 waits for approval at 200.00
 When item 1001 of store 12 changes to 120.00 and the prices are delivered
-Then the tills have item 1001 at 120.00
+Then the tills still have item 1001 at 100.00
+And item 1001 still waits for approval at 200.00, with 1 later change behind it
+```
+
+#### Scenario: A newer change in a waiting department waits its turn
+
+```gherkin
+Given a dataset of prices, split by store, delivered to the route "tills"
+And the operator has set "tills" to approve by department
+And the changes of the department "dairy" wait for approval on "tills"
+When another item of "dairy" changes to 110.00 and the prices are delivered
+Then that item still has its earlier price at the tills
+And the hold of "dairy" has 1 later change behind it
+```
+
+### Requirement: What waited behind goes next, in order
+The system SHALL send what was approved first, and then judge the newest change behind it like any other; older ones behind it are recorded as replaced. After a rejection, the newest change behind is judged at once.
+
+#### Scenario: The approved price goes first, then the newer one
+
+```gherkin
+Given a dataset of prices, split by store, delivered to the route "tills"
+And the route "tills" holds a price that moves more than 30%
+And item 1001 of store 12 waits for approval at 200.00, with a later change to 210.00 behind it
+When an approver approves the change to 200.00 and the prices are delivered
+Then the tills received item 1001 at 200.00 and then at 210.00
 And nothing waits for approval on "tills"
 ```
 
-#### Scenario: The newer change is one the route leaves out
+#### Scenario: A mistyped price is rejected and its correction goes
 
 ```gherkin
-Given a dataset of prices, split by store, delivered to the route "tills", which leaves out items not for sale
-And item 1001 waits for approval at 200.00
-When item 1001 of store 12 is marked not for sale and the prices are delivered
-Then nothing waits for approval on "tills"
+Given a dataset of prices, split by store, delivered to the route "tills"
+And the tills hold item 1001 of store 12 at 100.00
+And the route "tills" holds a price that moves more than 30%
+And item 1001 waits for approval at 200.00, with later changes to 130.00 and then to 120.00 behind it
+When an approver rejects the change to 200.00, saying "mistyped", and the prices are delivered
+Then the tills have item 1001 at 120.00
+And the tills never received item 1001 at 200.00 or at 130.00
 ```
 
 ### Requirement: Approving sends exactly what was shown
