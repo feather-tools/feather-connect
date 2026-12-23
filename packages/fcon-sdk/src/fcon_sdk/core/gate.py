@@ -301,7 +301,7 @@ def _why_changes(rule: Changes, piece: Piece) -> str | None:
     value, earlier = (piece.record or {}).get(rule.field), _earlier(piece, rule.field)
     if earlier is _MISSING:
         return f"{rule.field} has no earlier value to compare with"
-    return None if _is_same(earlier, value) else f"{rule.field} changes from {_shown(earlier)} to {_shown(value)}"
+    return None if is_same(earlier, value) else f"{rule.field} changes from {_shown(earlier)} to {_shown(value)}"
 
 
 def _why_no_number(field: str, value: object) -> str:
@@ -361,7 +361,7 @@ def _shown(value: object) -> str:
             return str(value)
 
 
-def _is_same(earlier: object, value: object) -> bool:
+def is_same(earlier: object, value: object) -> bool:
     """Whether two values are the same whatever their types: 100 and 100.00 are, the texts 007 and 7 are not.
 
     A destination may keep a date sent as text in a column of dates, and the ledger keeps a date
@@ -375,10 +375,10 @@ def _is_same(earlier: object, value: object) -> bool:
             return moment is not None and moment == _moment(value)
         case dict(), dict():
             olds, news = cast(dict[str, object], earlier), cast(dict[str, object], value)
-            return olds.keys() == news.keys() and all(_is_same(olds[name], news[name]) for name in olds)
+            return olds.keys() == news.keys() and all(is_same(olds[name], news[name]) for name in olds)
         case list(), list():
             items, others = cast(list[object], earlier), cast(list[object], value)
-            return len(items) == len(others) and all(map(_is_same, items, others, strict=True))
+            return len(items) == len(others) and all(map(is_same, items, others, strict=True))
         case _:
             return _is_same_plain(earlier, value)
 
