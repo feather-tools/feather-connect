@@ -502,7 +502,9 @@ does not move, or of the operator's value; 0 when there is none yet). The servic
 someone else's change overwrites nothing (409), and writes nothing for what is so already, so a
 second press changes nothing. In a protected environment a switch and a flow's change need a
 reason. While an install or a switch is in progress the package's page refreshes itself every 5 s by
-a `<meta http-equiv="refresh">`, unless it asks for a reason or answers a refusal.
+a `<meta http-equiv="refresh">`, unless it asks for a reason or answers a refusal, or no worker is
+running (then it says to start one). The refresh's address carries `refreshed=1`, which the gate
+does not count as use, so a page left open is still signed out for idleness.
 
 ## The dashboard's Connectors pages
 

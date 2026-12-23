@@ -86,7 +86,12 @@ for the worker as the API's route does (`wait_for_install`, at most 45 seconds) 
 install, for four installs at once at most. The sweeper finishes the others, and one whose server
 stopped meanwhile or that took longer. The page refreshes itself every 5 seconds while an install or
 a switch is in progress, by a `meta` refresh, as a connection's page does while it tests; not while
-it answers a refusal or has a Reason field, which a refresh would take away.
+it answers a refusal or has a Reason field, which a refresh would take away, and not once the
+install or the switch has ended (done, refused, failed or cancelled). The refresh's address carries
+`refreshed=1`, and the gate does not count such a GET as use, so a page left open is still signed
+out for idleness (the owner, 23-Dec-2026; a security control). While no worker is running nothing
+moves until one starts, so the page stops refreshing and says to start one with `fcon worker` and
+reload (nothing waits forever; the owner, 23-Dec-2026).
 
 Rejected: waiting before answering (up to 45 seconds of a blank page); leaving it to the sweeper
 alone (up to 30 seconds more of "installing"); finishing it when the page is read (a read that
@@ -129,8 +134,9 @@ Rejected: the last run kept on the flow's row (a write more for every run, and a
 
 - An install pressed keeps one of the server's threads for up to 45 seconds, as each
   `fcon install` does; the pages keep four at most, so that they always answer.
-- A page left open while an install or a switch is in progress counts as use every 5 seconds, so
-  the session does not end for idleness meanwhile; its longest life still ends it.
+- Anyone can add `refreshed` to an address, but it can only make a request count as no use, never
+  keep a session open. A person who reloads a refreshed address by hand is not counted as using
+  it either, until they follow a link or press a button.
 - Until #114, a viewer sees the items Packages and Flows and is refused, as with Connections.
 
 ## Migration Plan
@@ -139,5 +145,5 @@ One migration that only adds an index. The previous release ignores it.
 
 ## Open Questions
 
-For the owner, on #173: the pages go beyond the issue's text in the time zone (point 6) and in
-Cancel and Try again (point 3).
+Answered by the owner on #173 (23-Dec-2026): the time zone beside the schedule, Cancel and Try
+again, and the other points of the issue's comment are accepted; the refresh is not use (above).

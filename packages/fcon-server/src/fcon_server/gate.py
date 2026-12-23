@@ -11,7 +11,8 @@ answers 404 to anyone; and `/hooks/`, open to the webhook receiver's own signatu
 For every request it makes the context: the request's tenant (decision 2), a
 request id, and `system:anonymous` until a session says who it is. For a closed
 route it reads the `fcon_session` cookie, loads the session and its user (ending
-one that has run out), and puts them on the request as
+one that has run out; a GET a page's own refresh sent, with `refreshed` in its query, is not use,
+so it keeps no session from its idle sign-out), and puts them on the request as
 `request.state.signed_in`; with no session it sends the visitor to sign-in,
 naming the page asked for (`/sign-in?next=...`) when it was a GET.
 
@@ -46,7 +47,14 @@ from fcon_server.store.context import Context, bind
 from fcon_server.store.errors import StoreError
 from fcon_server.store.ids import NewId
 from fcon_server.store.transaction import Store
-from fcon_server.users.sessions import FOREIGN_ORIGIN, WRONG_FORM_TOKEN, SignedIn, refuse_form, signed_in
+from fcon_server.users.sessions import (
+    FOREIGN_ORIGIN,
+    REFRESHED_FIELD,
+    WRONG_FORM_TOKEN,
+    SignedIn,
+    refuse_form,
+    signed_in,
+)
 from fcon_server.users.tenant import request_tenant
 
 logger = logging.getLogger("fcon.gate")
@@ -66,6 +74,15 @@ def comes_from_another_site(headers: Headers) -> bool:
     """
     origin = headers.get("origin")
     return origin is not None and urlsplit(origin).netloc != headers.get("host", "")
+
+
+def _is_own_refresh(scope: Scope) -> bool:
+    """Whether the request is a page's own refresh: a GET with `refreshed` in its query, which is no one's use.
+
+    Anyone can add the field, but it can only make a request count as no use, never keep a session open.
+    """
+    query = parse_qs(scope["query_string"].decode("latin-1"), keep_blank_values=True)
+    return scope["method"] == "GET" and REFRESHED_FIELD in query
 
 
 async def read_body(receive: Receive) -> tuple[bytes, Receive]:
@@ -175,7 +192,7 @@ class Gate:
                 return
             session_id = HTTPConnection(scope).cookies.get(SESSION_COOKIE)
             try:
-                found = await self._session(context, session_id)
+                found = await self._session(context, session_id, is_use=not _is_own_refresh(scope))
             except StoreError:
                 logger.warning("a page could not read its session: the database did not answer")
                 await self.error_page()(scope, receive, send)
@@ -206,8 +223,8 @@ class Gate:
             logger.warning("a refused form could not be audited: the database did not answer")
         await self.form_expired_page()(scope, receive, send)
 
-    async def _session(self, context: Context, session_id: str | None) -> SignedIn | None:
+    async def _session(self, context: Context, session_id: str | None, *, is_use: bool) -> SignedIn | None:
         """The signed-in user of the session `session_id` names, or None without a live session."""
         if not session_id:
             return None
-        return await run_in_threadpool(signed_in, self.store, self.clock, context, session_id)
+        return await run_in_threadpool(signed_in, self.store, self.clock, context, session_id, is_use=is_use)

@@ -9,6 +9,7 @@ overwritten. No worker runs here, so an install and a switch wait for one.
 from collections.abc import Iterator
 from threading import BoundedSemaphore
 
+import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from install_kit import a_version, answered, requests_of
@@ -200,7 +201,11 @@ def test_install_is_asked_for_once_and_the_page_updates_itself(
 ):
     version_id = a_version(site.store, site.context, "1.4")
     start_worker(site.store, site.context, "1.0", ())
-    monkeypatch.setattr("fcon_server.package_pages.wait_for_install", lambda *_: None)  # no worker answers here
+
+    def no_wait(*_: object) -> None:
+        """No worker answers here, so the install's finish does not wait for one."""
+
+    monkeypatch.setattr("fcon_server.package_pages.wait_for_install", no_wait)
     shown = page(client, PACKAGE)
 
     first, second = press(client, shown, "Install 1.4"), press(client, shown, "Install 1.4")
@@ -210,7 +215,7 @@ def test_install_is_asked_for_once_and_the_page_updates_itself(
     installing = page(client, PACKAGE)
     assert words(installing, ".notice") == ["Installing shop-flows 1.4. This page updates itself until it is done."]
     refresh = installing.select_one("meta[http-equiv=refresh]")
-    assert refresh is not None and refresh["content"] == f"5; url={PACKAGE}"
+    assert refresh is not None and refresh["content"] == f"5; url={PACKAGE}?refreshed=1"
     assert row(installing, "1.4")[4] == ""
 
 
@@ -221,8 +226,7 @@ def test_an_install_with_no_worker_says_how_to_start_one_and_stops_refreshing(si
     installing = page(client, PACKAGE)
 
     assert words(installing, ".notice") == [
-        "Installing shop-flows 1.4: waiting for a worker. "
-        "No worker is running: start one with fcon worker, then reload this page."
+        f"Installing shop-flows 1.4: waiting for a worker. {package_views.START_A_WORKER}"
     ]
     assert installing.select_one("meta[http-equiv=refresh]") is None
 
@@ -394,10 +398,7 @@ def test_a_confirmed_switch_shows_on_the_package_s_page(site: Site, client: Test
     assert (answer.status_code, answer.headers["location"]) == (303, PACKAGE)
     shown = page(client, PACKAGE)
     assert (fact(shown, "Switched on"), fact(shown, "Switch")) == ("1.2", "switching to 1.3")
-    assert words(shown, ".switching p") == [
-        "Switching to 1.3: waiting for a worker. "
-        "No worker is running: start one with fcon worker, then reload this page."
-    ]
+    assert words(shown, ".switching p") == [f"Switching to 1.3: waiting for a worker. {package_views.START_A_WORKER}"]
     assert shown.select_one("meta[http-equiv=refresh]") is None
     assert row(shown, "1.3")[4] == ""
 
@@ -410,6 +411,40 @@ def test_with_a_worker_the_page_says_what_serves_meanwhile(site: Site, client: T
 
     assert words(shown, ".switching p") == ["Switching to 1.3: 1.2 serves until a worker has started 1.3."]
     assert shown.select_one("meta[http-equiv=refresh]") is not None
+
+
+def _time_passes(site: Site, minutes: float) -> None:
+    """Moves every open session's last use `minutes` back, as if that long had passed since."""
+    with psycopg.connect(site.url) as connection:
+        connection.execute(
+            "UPDATE fcon.session SET last_seen_at = last_seen_at - make_interval(secs => %s) WHERE ended_at IS NULL",
+            [minutes * 60],
+        )
+
+
+def test_a_page_left_open_during_a_switch_is_still_signed_out_for_idleness(site: Site, client: TestClient):
+    """The owner, 23-Dec-2026: the page's own refresh is not use, so the idle sign-out works as usual."""
+    start_worker(site.store, site.context, "1.0", ())
+    press(client, page(client, CONFIRM), "Switch to 1.3")
+    refresh = page(client, PACKAGE).select_one("meta[http-equiv=refresh]")
+    assert refresh is not None
+    refreshed = str(refresh["content"]).split("url=", 1)[1]
+
+    _time_passes(site, 11 * 60 + 54)
+    assert client.get(refreshed).status_code == 200
+    _time_passes(site, 6)
+
+    answer = client.get(refreshed)
+
+    assert (answer.status_code, answer.headers["location"].split("?")[0]) == (303, "/sign-in")
+
+
+def test_a_page_a_person_opens_is_use(site: Site, client: TestClient):
+    _time_passes(site, 11 * 60 + 54)
+    assert client.get(PACKAGE).status_code == 200
+    _time_passes(site, 6)
+
+    assert client.get(PACKAGE).status_code == 200
 
 
 def test_a_switch_confirmed_twice_is_made_once(site: Site, client: TestClient):

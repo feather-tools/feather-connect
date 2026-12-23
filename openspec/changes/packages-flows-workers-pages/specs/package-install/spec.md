@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: An operator installs a version from the package's page
-The system SHALL let an operator install a published version from its package's page, and keep that page up to date by itself until the version is installed, or refused with what to do; an install that waits for a worker says so.
+The system SHALL let an operator install a published version from its package's page, and keep that page up to date by itself until the version is installed, or refused with what to do; an install that waits for a worker says so, and how to start one, and the page then stops refreshing itself. A page's own refresh is not use: a page left open is still signed out for idleness.
 
 #### Scenario: The page shows the version installed
 

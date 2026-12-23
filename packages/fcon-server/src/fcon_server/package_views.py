@@ -6,9 +6,10 @@ addresses and forms, so the templates only print. A package's state is in the wo
 `fcon packages` (`registry.state_words`, design decision 5); the list cuts a failed switch's
 error to one line, the package's page shows it whole. The forms post the version of the package's
 state row the page read (decision 2). A package's page refreshes itself while an install or a
-switch is in progress (decision 4), unless it answers a refusal or asks a reason, which a
-refresh would take away, or no worker is running: then nothing moves until one starts, so the page
-stops refreshing and says how to start one (nothing waits forever, the owner, 23-Dec-2026).
+switch is in progress (decision 4), unless it answers a refusal or asks a reason, which a refresh
+would take away. The refresh is no one's use, so a page left open is still signed out for
+idleness; and with no worker running nothing moves until one starts, so the page stops
+refreshing and says how to start one (nothing waits forever; the owner, 23-Dec-2026).
 """
 
 from collections.abc import Sequence
@@ -36,6 +37,7 @@ from fcon_server.run_views import (
     when,
 )
 from fcon_server.users.rights import Action
+from fcon_server.users.sessions import REFRESHED_FIELD
 
 TARGET_FIELD = "target"  # what Cancel the switch posts beside the version read: the switch's version
 REFRESH_S = 5  # how often a page with something in progress refreshes itself
@@ -285,7 +287,7 @@ def package_view(who: Who, page: PackagePage, before: str = "", alert: str | Non
     panel = _panel(who, page)
     in_progress = (bool(page.installing) or package.state == SWITCHING) and not page.is_without_worker
     refreshes = in_progress and alert is None and not (panel is not None and who.protected)
-    here = package_path(package.package, before)
+    here = address(path, ((BEFORE_FIELD, before), (REFRESHED_FIELD, "1")))  # a refresh that is no one's use
     return PackageView(
         shell=shell(
             who,
