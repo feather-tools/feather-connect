@@ -308,24 +308,25 @@ class _Orphan:
     run_id: UUID
 
 
-# An open version kept under a read task whose run has ended: no seal will ever take it.
+# An open version kept under a read task whose run has ended, or that was cancelled: no seal will ever take it.
 _ORPHAN = """
     SELECT version.read_id, task.run_id FROM fcon.version AS version
     JOIN fcon.task AS task ON task.tenant_id = version.tenant_id AND task.id = version.read_id AND task.kind = 'read'
     JOIN fcon.run AS run ON run.tenant_id = task.tenant_id AND run.id = task.run_id
     WHERE version.tenant_id = %(tenant_id)s AND task.tenant_id = %(tenant_id)s AND run.tenant_id = %(tenant_id)s
         AND (version.id = %(version_id)s OR version.partition_id = %(partition_id)s) AND version.state = 'open'
-        AND task.state <> 'claimed' AND run.state IN ('succeeded', 'failed', 'cancelled')
+        AND task.state <> 'claimed' AND (run.state IN ('succeeded', 'failed', 'cancelled') OR task.state = 'cancelled')
 """
 
 
 def clean_up_ended_reads(
     store: Store, context: Context, *, version_id: UUID | None = None, partition_id: UUID | None = None
 ) -> bool:
-    """Cleans up the reads holding `version_id`, or a version of `partition_id`, that are read tasks' whose run ended.
+    """Cleans up the reads holding `version_id`, or a version of `partition_id`, of read tasks whose run ended or that were cancelled.
 
-    Gives whether it cleaned any. Their seal failed on its last try, or their run was cancelled
-    between its read and its seal, so nothing will ever seal them. A read made outside a task
+    Gives whether it cleaned any. Their seal failed on its last try, their run was cancelled
+    between its read and its seal, or the task was cancelled while it waited for its budget with
+    its read kept (convention 19), so nothing will ever seal them. A read made outside a task
     (`fcon data read`), and one whose task is still claimed, is never touched.
     """
     with store.transaction(context) as tx:
