@@ -6,14 +6,14 @@
 
 ## 2. Step definitions — one task per group of pending steps; each = fails for the right reason → implement → passes → commit
 
-- [ ] 2.1 call-budgets: "shop-api" allows 100 calls a day (set, listed, audited with its reason)
-- [ ] 2.2 call-budgets: a read of 50 calls through a budget with no limits is counted
-- [ ] 2.3 call-budgets: two reads on two workers share 20 a day; a limit a second and a limit a day hold together
-- [ ] 2.4 call-budgets: the urgent read gets its share while the delivery waits
-- [ ] 2.5 call-budgets: a read waits for "shop-api" until 00:00 UTC, spending no try; raising the limit releases it
-- [ ] 2.6 call-budgets: a read of 3 pages reads each page once; a delivery that waited sends each stock change once
-- [ ] 2.7 call-budgets: a read needing more calls than a day allows waits instead of failing; one call counted as 20 against 10 a second fails at once
-- [ ] 2.8 call-budgets: 6 stock changes through 2 calls a second go in 3 blocks, each change once, the delivery's log saying why
+- [x] 2.1 call-budgets: "shop-api" allows 100 calls a day (set, listed, audited with its reason)
+- [x] 2.2 call-budgets: a read of 50 calls through a budget with no limits is counted
+- [x] 2.3 call-budgets: two reads on two workers share 20 a day; a limit a second and a limit a day hold together
+- [x] 2.4 call-budgets: the urgent read gets its share while the delivery waits
+- [x] 2.5 call-budgets: a read waits for "shop-api" until 00:00 UTC, spending no try; raising the limit releases it
+- [x] 2.6 call-budgets: a read of 3 pages reads each page once; a delivery that waited sends each stock change once
+- [x] 2.7 call-budgets: a read needing more calls than a day allows waits instead of failing; one call counted as 20 against 10 a second fails at once
+- [x] 2.8 call-budgets: 6 stock changes through 2 calls a second go in 3 blocks, each change once, the delivery's log saying why
 
 ## 3. What no scenario drives — each arrives with the inner test that needs it
 
@@ -30,7 +30,7 @@
 
 ## 4. Completion
 
-- [ ] 4.1 Run the full suite: every scenario passes, zero pending/undefined steps, HTML report generated
-- [ ] 4.2 Every end-of-change check of the Python column passes (ruff, format, pyright strict, vulture, deptry per package, pytest with 100% coverage)
-- [ ] 4.3 The code review (concurrency, crash safety), findings triaged; the PR body lists what was deliberately not handled
-- [ ] 4.4 The owner watches the review videos; then sync the specs and archive the change as the branch's last commit
+- [x] 4.1 Run the full suite: every scenario passes, zero pending/undefined steps, HTML report generated
+- [x] 4.2 Every end-of-change check of the Python column passes (ruff, format, pyright strict, vulture, deptry per package, pytest with 100% coverage)
+- [x] 4.3 The code review (concurrency, crash safety), findings triaged; the PR body lists what was deliberately not handled
+- [x] 4.4 The owner watches the review videos; then sync the specs and archive the change as the branch's last commit
