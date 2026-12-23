@@ -195,8 +195,12 @@ def test_what_is_not_published_is_not_found(client: TestClient, path: str):
 # -- installing --------------------------------------------------------------------------------
 
 
-def test_install_is_asked_for_once_and_the_page_updates_itself(site: Site, client: TestClient):
+def test_install_is_asked_for_once_and_the_page_updates_itself(
+    site: Site, client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
     version_id = a_version(site.store, site.context, "1.4")
+    start_worker(site.store, site.context, "1.0", ())
+    monkeypatch.setattr("fcon_server.package_pages.wait_for_install", lambda *_: None)  # no worker answers here
     shown = page(client, PACKAGE)
 
     first, second = press(client, shown, "Install 1.4"), press(client, shown, "Install 1.4")
@@ -204,12 +208,23 @@ def test_install_is_asked_for_once_and_the_page_updates_itself(site: Site, clien
     assert [(each.status_code, each.headers["location"]) for each in (first, second)] == [(303, PACKAGE)] * 2
     assert len(requests_of(site.store, site.context, version_id)) == 1
     installing = page(client, PACKAGE)
-    assert words(installing, ".notice") == [
-        "Installing shop-flows 1.4: waiting for a worker. This page updates itself until it is done."
-    ]
+    assert words(installing, ".notice") == ["Installing shop-flows 1.4. This page updates itself until it is done."]
     refresh = installing.select_one("meta[http-equiv=refresh]")
     assert refresh is not None and refresh["content"] == f"5; url={PACKAGE}"
     assert row(installing, "1.4")[4] == ""
+
+
+def test_an_install_with_no_worker_says_how_to_start_one_and_stops_refreshing(site: Site, client: TestClient):
+    a_version(site.store, site.context, "1.4")
+    press(client, page(client, PACKAGE), "Install 1.4")
+
+    installing = page(client, PACKAGE)
+
+    assert words(installing, ".notice") == [
+        "Installing shop-flows 1.4: waiting for a worker. "
+        "No worker is running: start one with fcon worker, then reload this page."
+    ]
+    assert installing.select_one("meta[http-equiv=refresh]") is None
 
 
 def test_an_install_is_finished_once_its_answer_is_sent(
@@ -379,8 +394,11 @@ def test_a_confirmed_switch_shows_on_the_package_s_page(site: Site, client: Test
     assert (answer.status_code, answer.headers["location"]) == (303, PACKAGE)
     shown = page(client, PACKAGE)
     assert (fact(shown, "Switched on"), fact(shown, "Switch")) == ("1.2", "switching to 1.3")
-    assert words(shown, ".switching p") == ["Switching to 1.3: waiting for a worker."]
-    assert shown.select_one("meta[http-equiv=refresh]") is not None
+    assert words(shown, ".switching p") == [
+        "Switching to 1.3: waiting for a worker. "
+        "No worker is running: start one with fcon worker, then reload this page."
+    ]
+    assert shown.select_one("meta[http-equiv=refresh]") is None
     assert row(shown, "1.3")[4] == ""
 
 
@@ -388,9 +406,10 @@ def test_with_a_worker_the_page_says_what_serves_meanwhile(site: Site, client: T
     start_worker(site.store, site.context, "1.0", ())
     press(client, page(client, CONFIRM), "Switch to 1.3")
 
-    assert words(page(client, PACKAGE), ".switching p") == [
-        "Switching to 1.3: 1.2 serves until a worker has started 1.3."
-    ]
+    shown = page(client, PACKAGE)
+
+    assert words(shown, ".switching p") == ["Switching to 1.3: 1.2 serves until a worker has started 1.3."]
+    assert shown.select_one("meta[http-equiv=refresh]") is not None
 
 
 def test_a_switch_confirmed_twice_is_made_once(site: Site, client: TestClient):
@@ -594,12 +613,11 @@ def test_a_page_asking_a_reason_does_not_refresh_it_away(site: Site):
     a_version(site.store, site.context, "1.4")
     install(site.store, operator(site.context), InstallAsked("shop-flows", "1.4"))
     switch(site.store, operator(site.context), "shop-flows", "1.3")
+    start_worker(site.store, site.context, "1.0", ())
 
     with signed_in(site, protected=True) as client:
         shown = page(client, PACKAGE)
 
         assert shown.select_one("meta[http-equiv=refresh]") is None
-        assert words(shown, "main > .notice") == [
-            "Installing shop-flows 1.4: waiting for a worker. Reload to see whether it is done."
-        ]
+        assert words(shown, "main > .notice") == ["Installing shop-flows 1.4. Reload to see whether it is done."]
         assert press(client, shown, "Cancel the switch", reason="not today").status_code == 303

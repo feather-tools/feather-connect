@@ -7,7 +7,8 @@ addresses and forms, so the templates only print. A package's state is in the wo
 error to one line, the package's page shows it whole. The forms post the version of the package's
 state row the page read (decision 2). A package's page refreshes itself while an install or a
 switch is in progress (decision 4), unless it answers a refusal or asks a reason, which a
-refresh would take away.
+refresh would take away, or no worker is running: then nothing moves until one starts, so the page
+stops refreshing and says how to start one (nothing waits forever, the owner, 23-Dec-2026).
 """
 
 from collections.abc import Sequence
@@ -40,6 +41,7 @@ TARGET_FIELD = "target"  # what Cancel the switch posts beside the version read:
 REFRESH_S = 5  # how often a page with something in progress refreshes itself
 LONGEST_ERROR = 120  # characters of a failed switch's error in the list
 CHECKSUM_SHOWN = 12  # characters of a checksum in sight; the whole is its title
+START_A_WORKER = "No worker is running: start one with fcon worker, then reload this page."
 _BADGES = {"withdrawn": "level-warning", "switching": "state-running", "failed": "state-failed"}
 _VERSION_BADGES = {
     "installing": "state-running",
@@ -220,8 +222,11 @@ def _panel(who: Who, page: PackagePage) -> SwitchPanel | None:
         return SwitchPanel(error, still, has_failed=True, actions=(again, cancel))
     waits = f"{_serving(package.live)} until a worker has started {package.target}"
     how = "waiting for a worker" if package.waiting_for_worker else waits
+    then = [START_A_WORKER] if package.waiting_for_worker else []
+    failed = _failed_starts(package)
+    then += [failed] if failed else []
     return SwitchPanel(
-        f"Switching to {package.target}: {how}.", _failed_starts(package), has_failed=False, actions=(cancel,)
+        f"Switching to {package.target}: {how}.", " ".join(then) or None, has_failed=False, actions=(cancel,)
     )
 
 
@@ -263,12 +268,14 @@ def _version_line(who: Who, page: PackagePage, version: VersionRow, before: str)
 
 
 def _installing(page: PackagePage, *, refreshes: bool) -> str | None:
-    """The line saying what is being installed, whether it waits for a worker, and how the page shows the outcome."""
+    """The line saying what is being installed, and how the page shows the outcome or, with no worker, how to start one."""
     if not page.installing:
         return None
-    waiting = ": waiting for a worker" if page.is_without_worker else ""
+    installing = f"Installing {page.package.package} {', '.join(page.installing)}"
+    if page.is_without_worker:
+        return f"{installing}: waiting for a worker. {START_A_WORKER}"
     then = "This page updates itself until it is done." if refreshes else "Reload to see whether it is done."
-    return f"Installing {page.package.package} {', '.join(page.installing)}{waiting}. {then}"
+    return f"{installing}. {then}"
 
 
 def package_view(who: Who, page: PackagePage, before: str = "", alert: str | None = None) -> PackageView:
@@ -276,7 +283,7 @@ def package_view(who: Who, page: PackagePage, before: str = "", alert: str | Non
     package = page.package
     path, words = package_path(package.package), _words(package)
     panel = _panel(who, page)
-    in_progress = bool(page.installing) or package.state == SWITCHING
+    in_progress = (bool(page.installing) or package.state == SWITCHING) and not page.is_without_worker
     refreshes = in_progress and alert is None and not (panel is not None and who.protected)
     here = package_path(package.package, before)
     return PackageView(
