@@ -99,7 +99,7 @@ convention = "google"
 max-complexity = 10
 
 [tool.ruff.lint.isort]
-known-first-party = ["fcon_sdk", "fcon_server", "fcon_cli", "fcon_connector_postgres", "fcon_connector_sap_s4_cpi", "worktree_env", "check_migrations"]
+known-first-party = ["fcon_sdk", "fcon_server", "fcon_cli", "fcon_connector_postgres", "fcon_connector_sap_s4_cpi", "worktree_env", "check_migrations", "product_index"]
 
 [tool.ruff.lint.per-file-ignores]
 # Tests assert, start the command they test, and use made-up passwords.
@@ -193,4 +193,5 @@ ignore_names = [
     "live_workers",
     "parse_shard",  # scripts/acceptance_shards.py: called by acceptance-tests/run_acceptance.py, outside vulture's paths
     "assign",
+    "allow_reuse_address",  # scripts/product_index.py: read by socketserver when the index binds its port
 ]
