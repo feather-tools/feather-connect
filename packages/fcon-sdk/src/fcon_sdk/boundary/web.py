@@ -237,6 +237,14 @@ class WebClient:
             threading.Lock()
         )  # held across a call's pay, ask and answer: a connector may call from many threads
 
+    def __copy__(self) -> WebClient:
+        """Refuses: a copy would carry its own count of the block's calls left, and spend them twice (round 5)."""
+        raise TypeError("a task's web client is not copied: call through ctx.http itself")
+
+    def __deepcopy__(self, memo: dict[int, object]) -> WebClient:
+        """Refuses, as `__copy__` does."""
+        return self.__copy__()
+
     def close(self) -> None:
         """Ends the client with its task: what was left of its block is dropped, and it makes no more calls.
 
@@ -359,10 +367,11 @@ class WebClient:
             raise ValueError(f"the shared web client calls only http and https addresses, not {url.split(':')[0]}")
         if not is_count(cost, 0):
             raise ValueError(f"a call's cost is a whole number of 0 or more, not {cost!r}")
-        with self._lock:
+        call = urllib.request.Request(url, data=body, headers=dict(headers or {}), method=method)  # noqa: S310  # http and https only, checked above
+        with self._lock:  # paid for last, just before it is sent (adversarial round 5)
             self._pay(cost)
             self._meter.add(cost)
-        return urllib.request.Request(url, data=body, headers=dict(headers or {}), method=method)  # noqa: S310  # http and https only, checked above
+        return call
 
     @staticmethod
     def _sent(
