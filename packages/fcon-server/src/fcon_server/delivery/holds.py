@@ -6,15 +6,18 @@ decides of it is `deciding`'s.
 """
 
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
 from fcon_sdk.core.partitions import Scheme, business_name
+from fcon_server.catalog.known_settings import Kind, length_of, setting_named
 from fcon_server.delivery.deciding import NoSuchHoldError
 from fcon_server.delivery.following import Following, behind_delivery, behind_records
 from fcon_server.delivery.hold_changes import ChangeShown, changes_of
-from fcon_server.delivery.routes import dataset_of
+from fcon_server.delivery.routes import dataset_of, route
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Caller, require_hold_approver
 
@@ -24,7 +27,8 @@ class HoldShown:
     """A hold as `fcon holds` lists it: its route, slice and version, state, who decided and why.
 
     Who decided is by name: a user's, or a token's and its user's ("ci of alice"). A decision names the
-    `row_version` its approver read.
+    `row_version` its approver read. `waiting_too_long` marks one nobody decided within its route's
+    `hold-alert-after`; it waits all the same.
     """
 
     id: UUID
@@ -36,6 +40,7 @@ class HoldShown:
     decided_by: str | None
     reason: str | None
     row_version: int
+    waiting_too_long: bool
 
 
 @dataclass(frozen=True)
@@ -61,6 +66,7 @@ class _Listed:
     decided_by: str | None
     reason: str | None
     row_version: int
+    created_at: datetime
     delivery_id: UUID | None
     route_id: UUID | None
 
@@ -70,7 +76,7 @@ _LIST = """
     SELECT h.id, h.kind, e.name AS route, h.dataset_id, p."values", p.labels, v.number AS version, h.state,
         CASE WHEN u.name IS NULL THEN h.decided_by
             WHEN t.name IS NULL THEN u.name ELSE t.name || ' of ' || u.name END AS decided_by, h.reason,
-        h.row_version, h.delivery_id, h.route_id
+        h.row_version, h.created_at, h.delivery_id, h.route_id
     FROM fcon.hold h
     LEFT JOIN fcon.api_token t ON t.tenant_id = %(tenant_id)s AND h.decided_by = 'token:' || t.id::text
     LEFT JOIN fcon.user u ON u.tenant_id = %(tenant_id)s
@@ -90,13 +96,34 @@ def list_holds(store: Store, caller: Caller) -> list[HoldShown]:
     with store.transaction(caller.context) as tx:
         found = tx.fetch_all(_Listed, _LIST, {"id": None})
         schemes = {row.dataset_id: dataset_of(tx, row.dataset_id).scheme for row in found}
-    return [_shown(row, schemes[row.dataset_id]) for row in found]
+        limits = {each: _alert_after(tx, each) for each in {row.route_id for row in found if row.state == "waiting"}}
+        now = tx.now()
+    return [_shown(row, schemes[row.dataset_id], _is_late(row, limits, now)) for row in found]
 
 
-def _shown(row: _Listed, scheme: Scheme) -> HoldShown:
+_ALERT_AFTER = "hold-alert-after"
+
+
+def _alert_after(tx: Transaction, route_id: UUID | None) -> timedelta:
+    """How long a hold of the route may wait before it is marked; the product's default for a route no longer in the code."""
+    default = length_of(setting_named(Kind.ROUTE, _ALERT_AFTER).default)
+    if route_id is None:
+        return default
+    try:
+        return route(tx, route_id).length(_ALERT_AFTER)
+    except LookupError:
+        return default
+
+
+def _is_late(row: _Listed, limits: Mapping[UUID | None, timedelta], now: datetime) -> bool:
+    """Whether the hold waits longer than its route's limit."""
+    return row.state == "waiting" and now - row.created_at > limits[row.route_id]
+
+
+def _shown(row: _Listed, scheme: Scheme, waiting_too_long: bool) -> HoldShown:
     """The hold as it is shown, its slice by its business name."""
     name = None if row.values is None else business_name(scheme, row.values, row.labels)
-    decided = (row.state, row.decided_by, row.reason, row.row_version)
+    decided = (row.state, row.decided_by, row.reason, row.row_version, waiting_too_long)
     return HoldShown(row.id, row.kind, row.route, name, row.version, *decided)
 
 
@@ -111,7 +138,8 @@ def show_hold(store: Store, caller: Caller, hold_id: UUID) -> HoldWithChanges:
         found = tx.fetch_one(_Listed, _LIST, {"id": hold_id})
         if found is None:
             raise NoSuchHoldError(f"no hold {hold_id}")
-        shown = _shown(found, dataset_of(tx, found.dataset_id).scheme)
+        is_late = _is_late(found, {found.route_id: _alert_after(tx, found.route_id)}, tx.now())
+        shown = _shown(found, dataset_of(tx, found.dataset_id).scheme, is_late)
         if found.state != "waiting":
             return HoldWithChanges(**vars(shown), behind=0, changes=[])
         held_whole = found.delivery_id if found.kind == "delivery" else None

@@ -106,7 +106,8 @@ class DeliveryShown:
     """One delivery as `fcon data deliveries` shows it.
 
     `version` and `waits_behind` and `superseded_by` are version numbers in the slice, or None;
-    `records` is how many records a state delivery sends, None for another or one that cannot be read.
+    `records` is how many records a state delivery sends, None for another or one that cannot be read;
+    `matched_by_rule` is how many of its changes each rule matched, held or only watched, by its name.
     """
 
     id: UUID
@@ -122,6 +123,7 @@ class DeliveryShown:
     replay_of: UUID | None
     records: int | None
     counts: Counts
+    matched_by_rule: dict[str, int]
     attempts: list[AttemptShown] = field(default_factory=list[AttemptShown])
     lookups: list[LookedUp] = field(default_factory=list[LookedUp])  # its transforms' lookup pins
 
@@ -168,13 +170,15 @@ class _DeliveryRow:
     waiting_for_parent: int
     waiting_for_earlier: int
     replaced: int
+    matched_by_rule: dict[str, int]
 
 
 _DELIVERIES = """
     SELECT d.id, d.partition_id, p."values", p.labels, v.number AS version, d.commit_number, d.kind, d.content,
         d.state, CASE WHEN d.state = 'held' THEN coalesce(d.verdict ->> 'why', d.reason) ELSE d.reason END AS reason,
         d.replay_of_id, d.superseded_by_id, d.applied, d.already_current, d.refused, d.set_aside,
-        d.waiting_for_approval, d.waiting_for_parent, d.waiting_for_earlier, d.replaced
+        d.waiting_for_approval, d.waiting_for_parent, d.waiting_for_earlier, d.replaced,
+        d.matched_by_rule
     FROM fcon.delivery d
     JOIN fcon.partition p ON p.tenant_id = %(tenant_id)s AND p.id = d.partition_id
     LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = d.version_id
@@ -244,6 +248,7 @@ def deliveries(tx: Transaction, name: str) -> RouteDeliveries:
                 row.waiting_for_earlier,
                 row.replaced,
             ),
+            matched_by_rule=row.matched_by_rule,
             attempts=attempts.get(row.id, []),
             lookups=pins.get(row.id, []),
         )

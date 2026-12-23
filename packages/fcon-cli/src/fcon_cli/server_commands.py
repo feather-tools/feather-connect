@@ -175,7 +175,7 @@ def holds(env: Environment, report: Report, decision: str | None, hold: UUID | N
         listed = _listed_holds(env)
         report.data = {"holds": listed}
         rows = [
-            (h["id"], h["kind"], h["route"] or "", h["slice"] or "", str(h["version"] or ""), h["state"])
+            (h["id"], h["kind"], h["route"] or "", h["slice"] or "", str(h["version"] or ""), _hold_state(h))
             for h in listed
         ]
         report.lines += _table([("HOLD", "KIND", "ROUTE", "SLICE", "VERSION", "STATE"), *rows]) if rows else []
@@ -200,6 +200,11 @@ def holds(env: Environment, report: Report, decision: str | None, hold: UUID | N
         if left
         else f"the hold {hold} is {decided.get('state')}."
     )
+
+
+def _hold_state(hold: Json) -> str:
+    """The hold's state as the list says it, one nobody decided in time marked."""
+    return "waiting too long" if hold["waiting_too_long"] else hold["state"]
 
 
 def _show_hold(env: Environment, report: Report, hold: UUID | None) -> None:
