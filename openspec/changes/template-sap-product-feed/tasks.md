@@ -26,8 +26,8 @@
 
 ## 4. Completion
 
-- [ ] 4.1 Run the change's scenarios by name: every one passes, zero pending/undefined steps, HTML report generated; CI runs the full suite
+- [x] 4.1 Run the change's scenarios by name: every one passes, zero pending/undefined steps, HTML report generated; CI runs the full suite
 - [ ] 4.2 Every end-of-change check of the Python column passes (ruff, format, pyright strict, vulture, deptry per package including the new one, pytest with 100% coverage)
-- [ ] 4.3 The review, at most three rounds, its findings triaged; the PR body lists what was deliberately not handled
+- [x] 4.3 The review, at most three rounds, its findings triaged; the PR body lists what was deliberately not handled
 - [ ] 4.4 The owner watches the review videos; then sync the specs and archive the change as the branch's last commit
 - [ ] 4.5 `openspec validate template-sap-product-feed` passes before the archive (without `--strict`: it reads fenced Gherkin scenarios as missing their steps, as for every change here)
