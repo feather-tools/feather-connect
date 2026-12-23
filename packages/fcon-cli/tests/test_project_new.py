@@ -50,6 +50,16 @@ def test_the_package_may_be_named_when_the_folder_cannot_name_it(
     assert (folder / "src/shop_flows/orders_sync.py").is_file()
 
 
+def test_a_package_whose_module_is_a_python_keyword_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fcon: Fcon
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    code, output = fcon("new", "flow", "orders-sync", "--package", "class", "--json")
+    assert code == 2
+    assert [each["code"] for each in json.loads(output)["findings"]] == ["bad-package-name"]
+    assert list(tmp_path.iterdir()) == []
+
+
 @pytest.mark.parametrize("name", ["Orders", "../orders", "o" * 60])
 def test_a_name_that_cannot_name_a_flow_is_refused(project: Path, fcon: Fcon, name: str) -> None:
     code, output = fcon("new", "flow", name, "--json")
