@@ -323,6 +323,34 @@ def _add_switching(routes: APIRouter, environment: Environment) -> None:
         return _switched(_store(request), with_reason, package, body)
 
 
+def _add_holds(routes: APIRouter) -> None:
+    """Adds what an approver asks of holds: the list, one with what it would change, and its decision."""
+
+    @routes.get("/holds")
+    def listed_holds(request: Request, caller: Calling) -> dict[str, list[holds.HoldShown]]:
+        """The tenant's holds, waiting ones first; for an approver."""
+        return {"holds": holds.list_holds(_store(request), caller)}
+
+    @routes.get("/holds/{hold_id}")
+    def shown_hold(request: Request, caller: Calling, hold_id: UUID) -> dict[str, holds.HoldWithChanges]:
+        """One hold with what it would change, for an approver; the values only with the right to see personal data."""
+        return {"hold": holds.show_hold(_store(request), caller, hold_id)}
+
+    @routes.post("/holds/{hold_id}/approve")
+    def approve(
+        request: Request, caller: Calling, hold_id: UUID, _: Annotated[None, Depends(_approver)], body: Body
+    ) -> holds.Decided:
+        """Approves the waiting hold, with the body's reason."""
+        return _decide(request, caller, hold_id, body, approve=True)
+
+    @routes.post("/holds/{hold_id}/reject")
+    def reject(
+        request: Request, caller: Calling, hold_id: UUID, _: Annotated[None, Depends(_approver)], body: Body
+    ) -> holds.Decided:
+        """Rejects the waiting hold, with the body's reason."""
+        return _decide(request, caller, hold_id, body, approve=False)
+
+
 def router(environment: Environment) -> APIRouter:
     """The API's routes, for the server's `environment`."""
     routes = APIRouter(prefix="/api/v1", dependencies=[Depends(api_caller)], route_class=ApiRoute)
@@ -366,25 +394,6 @@ def router(environment: Environment) -> APIRouter:
         with_reason = _with_reason(caller, body)
         return runs.retry(_store(request), with_reason, environment, task_id, row_version, on_switched_on_version=moved)
 
-    @routes.get("/holds")
-    def listed_holds(request: Request, caller: Calling) -> dict[str, list[holds.HoldShown]]:
-        """The tenant's holds, waiting ones first; for an approver."""
-        return {"holds": holds.list_holds(_store(request), caller)}
-
-    @routes.post("/holds/{hold_id}/approve")
-    def approve(
-        request: Request, caller: Calling, hold_id: UUID, _: Annotated[None, Depends(_approver)], body: Body
-    ) -> holds.Decided:
-        """Approves the waiting hold, with the body's reason."""
-        return _decide(request, caller, hold_id, body, approve=True)
-
-    @routes.post("/holds/{hold_id}/reject")
-    def reject(
-        request: Request, caller: Calling, hold_id: UUID, _: Annotated[None, Depends(_approver)], body: Body
-    ) -> holds.Decided:
-        """Rejects the waiting hold, with the body's reason."""
-        return _decide(request, caller, hold_id, body, approve=False)
-
     @routes.post("/check")
     def check(
         request: Request, caller: Calling, _: Annotated[None, Depends(_allowed(Action.CHECK_PROJECT))], body: Body
@@ -392,6 +401,7 @@ def router(environment: Environment) -> APIRouter:
         """What the environment finds wrong with the project the body sends."""
         return {"findings": check_project(_store(request), caller, environment, _project(body))}
 
+    _add_holds(routes)
     _add_publishing(routes, environment)
     _add_installing(routes, environment)
     _add_switching(routes, environment)

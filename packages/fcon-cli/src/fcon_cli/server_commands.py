@@ -80,8 +80,8 @@ def add_parsers(commands: Any) -> None:
         action="store_true",
         help="run a task of a version no longer installed on the package's switched-on version",
     )
-    holds = commands.add_parser("holds", help="list the holds, or approve or reject one (an approver's token)")
-    holds.add_argument("decision", nargs="?", choices=("approve", "reject"), help="approve or reject the hold")
+    holds = commands.add_parser("holds", help="list the holds, or show, approve or reject one (an approver's token)")
+    holds.add_argument("decision", nargs="?", choices=("show", "approve", "reject"), help="what to do with the hold")
     holds.add_argument("hold", nargs="?", type=UUID, help="the hold's id, as fcon holds shows it")
     holds.add_argument("--reason", help="why (needed to decide)")
     publishing = commands.add_parser(
@@ -160,7 +160,7 @@ def retry(env: Environment, report: Report, task_id: UUID, reason: str | None, *
 
 
 def holds(env: Environment, report: Report, decision: str | None, hold: UUID | None, reason: str | None) -> None:
-    """`fcon holds`: the holds, waiting ones first; or, with a decision, the hold approved or rejected, saying why."""
+    """`fcon holds`: the holds, waiting ones first; or one shown, or approved or rejected, saying why."""
     if decision is None:
         listed = cast(list[Json], call(env, "GET", "/api/v1/holds").get("holds", []))
         report.data = {"holds": listed}
@@ -171,6 +171,9 @@ def holds(env: Environment, report: Report, decision: str | None, hold: UUID | N
         report.lines += _table([("HOLD", "KIND", "ROUTE", "SLICE", "VERSION", "STATE"), *rows]) if rows else []
         report.closing = None if rows else "no holds."
         return
+    if decision == "show":
+        _show_hold(env, report, hold)
+        return
     if hold is None or not reason:
         raise UsedWronglyError(
             "hold-decision-incomplete", f"fcon holds {decision}", "a decision needs the hold's id and a reason",
@@ -179,6 +182,29 @@ def holds(env: Environment, report: Report, decision: str | None, hold: UUID | N
     decided = call(env, "POST", f"/api/v1/holds/{quote(str(hold))}/{decision}", {"reason": reason})
     report.data = {"hold": decided}
     report.closing = f"the hold {hold} is {decided.get('state')}."
+
+
+def _show_hold(env: Environment, report: Report, hold: UUID | None) -> None:
+    """`fcon holds show`: what the hold would change, a line for each change still waiting."""
+    if hold is None:
+        raise UsedWronglyError(
+            "hold-not-named", "fcon holds show", "showing a hold needs its id",
+            f"Run: fcon holds show <hold id> --env {env.name}",
+        )  # fmt: skip
+    shown = cast(Json, call(env, "GET", f"/api/v1/holds/{quote(str(hold))}")["hold"])
+    report.data = {"hold": shown}
+    rows = [
+        (change["key"], change["op"], _as_text(change["current"]), _as_text(change["record"]), change["why"] or "")
+        for change in shown["changes"]
+    ]
+    report.lines += _table([("KEY", "CHANGE", "THERE NOW", "WOULD BE", "WHY IT WAITS"), *rows]) if rows else []
+    waits = f"{len(rows)} change(s) wait" if rows else "nothing of it waits"
+    report.closing = f"the hold {hold} is {shown['state']}: {waits}."
+
+
+def _as_text(record: Json | None) -> str:
+    """A record in a table's cell: its fields as JSON; empty for none, or for one the token may not see."""
+    return "" if record is None else json.dumps(record, ensure_ascii=False)
 
 
 def _run_package_command(args: argparse.Namespace, env: Environment, report: Report) -> None:

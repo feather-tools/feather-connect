@@ -1,6 +1,6 @@
 """Holds: a delivery, or some of its records, waiting for an approver (design decisions 7 and 9, nine rounds).
 
-Only a caller with the approver grant decides, or lists (`require_hold_approver`). Deciding takes
+Only a caller with the approver grant decides, lists or looks at one (`require_hold_approver`). Deciding takes
 the hold's row and closes it as approved or rejected, saying who and why; then:
 
 - a delivery hold: approved, held → waiting with full tries, and what was kept of it is what goes;
@@ -18,8 +18,9 @@ from dataclasses import dataclass, replace
 from typing import Any
 from uuid import UUID
 
-from fcon_sdk.core.partitions import business_name
+from fcon_sdk.core.partitions import Scheme, business_name
 from fcon_server.delivery import kept, ledger
+from fcon_server.delivery.hold_changes import ChangeShown, changes_of
 from fcon_server.delivery.ledger import Content
 from fcon_server.delivery.making import NewDelivery, add_delivery
 from fcon_server.delivery.operating import catch_up_after, superseded_another, was_partly_sent
@@ -208,6 +209,13 @@ class HoldShown:
 
 
 @dataclass(frozen=True)
+class HoldWithChanges(HoldShown):
+    """A hold as `fcon holds show` shows it: as in the list, and what of it still waits."""
+
+    changes: list[ChangeShown]
+
+
+@dataclass(frozen=True)
 class _Listed:
     """A hold as the list's query reads it."""
 
@@ -221,12 +229,15 @@ class _Listed:
     state: str
     decided_by: str | None
     reason: str | None
+    delivery_id: UUID | None
 
 
+# Every hold of the tenant, or the one `id` names.
 _LIST = """
     SELECT h.id, h.kind, e.name AS route, h.dataset_id, p."values", p.labels, v.number AS version, h.state,
         CASE WHEN u.name IS NULL THEN h.decided_by
-            WHEN t.name IS NULL THEN u.name ELSE t.name || ' of ' || u.name END AS decided_by, h.reason
+            WHEN t.name IS NULL THEN u.name ELSE t.name || ' of ' || u.name END AS decided_by, h.reason,
+        h.delivery_id
     FROM fcon.hold h
     LEFT JOIN fcon.api_token t ON t.tenant_id = %(tenant_id)s AND h.decided_by = 'token:' || t.id::text
     LEFT JOIN fcon.user u ON u.tenant_id = %(tenant_id)s
@@ -235,7 +246,7 @@ _LIST = """
     LEFT JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = h.delivery_id
     LEFT JOIN fcon.partition p ON p.tenant_id = %(tenant_id)s AND p.id = d.partition_id
     LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = d.version_id
-    WHERE h.tenant_id = %(tenant_id)s
+    WHERE h.tenant_id = %(tenant_id)s AND (%(id)s::uuid IS NULL OR h.id = %(id)s)
     ORDER BY h.state <> 'waiting', h.created_at, h.id
 """
 
@@ -244,18 +255,31 @@ def list_holds(store: Store, caller: Caller) -> list[HoldShown]:
     """The tenant's holds, waiting ones first, oldest first; for an approver (`require_hold_approver`)."""
     require_hold_approver(store, caller)
     with store.transaction(caller.context) as tx:
-        found = tx.fetch_all(_Listed, _LIST)
+        found = tx.fetch_all(_Listed, _LIST, {"id": None})
         schemes = {row.dataset_id: dataset_of(tx, row.dataset_id).scheme for row in found}
-    return [
-        HoldShown(
-            row.id,
-            row.kind,
-            row.route,
-            None if row.values is None else business_name(schemes[row.dataset_id], row.values, row.labels),
-            row.version,
-            row.state,
-            row.decided_by,
-            row.reason,
-        )
-        for row in found
-    ]
+    return [_shown(row, schemes[row.dataset_id]) for row in found]
+
+
+def _shown(row: _Listed, scheme: Scheme) -> HoldShown:
+    """The hold as it is shown, its slice by its business name."""
+    name = None if row.values is None else business_name(scheme, row.values, row.labels)
+    return HoldShown(row.id, row.kind, row.route, name, row.version, row.state, row.decided_by, row.reason)
+
+
+def show_hold(store: Store, caller: Caller, hold_id: UUID) -> HoldWithChanges:
+    """One hold with what it would change, for an approver; a decided one has nothing left to change.
+
+    The records' values are shown only to one who may see personal data. Raises `NotAllowedError` or
+    `GrantMissingError` (audited), and `NoSuchHoldError`, for another tenant's too.
+    """
+    require_hold_approver(store, caller)
+    with store.transaction(caller.context) as tx:
+        found = tx.fetch_one(_Listed, _LIST, {"id": hold_id})
+        if found is None:
+            raise NoSuchHoldError(f"no hold {hold_id}")
+        shown = _shown(found, dataset_of(tx, found.dataset_id).scheme)
+        held_whole = found.delivery_id if found.kind == "delivery" else None
+        may_see = caller.may_see_personal_data
+        waits = found.state == "waiting"
+        changes = changes_of(tx, hold_id, held_whole, may_see_personal_data=may_see) if waits else []
+    return HoldWithChanges(**vars(shown), changes=changes)
