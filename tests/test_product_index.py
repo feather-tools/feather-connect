@@ -61,14 +61,27 @@ def test_each_package_is_built_as_a_wheel_into_the_folder(tmp_path: Path):
     ]
 
 
-def test_old_wheels_are_cleared_before_a_build(tmp_path: Path):
+def test_old_wheels_of_the_packages_built_are_cleared_before_a_build(tmp_path: Path):
     folder = tmp_path / "out"
     folder.mkdir()
     (folder / "fcon_sdk-0.0.1-py3-none-any.whl").write_bytes(b"old")
+    (folder / "fcon_connector_a-0.0.1-py3-none-any.whl").write_bytes(b"old")
 
-    product_index.build_wheels(tmp_path, [], folder, Runner())
+    product_index.build_wheels(tmp_path, ["fcon-sdk", "fcon-connector-a"], folder, Runner())
 
     assert list(folder.iterdir()) == []
+
+
+def test_other_files_in_the_folder_are_kept(tmp_path: Path):
+    folder = tmp_path / "out"
+    folder.mkdir()
+    kept = ["fcon_sdk_extra-1.0-py3-none-any.whl", "requests-2.0-py3-none-any.whl", "notes.txt"]
+    for name in kept:
+        (folder / name).write_bytes(b"mine")
+
+    product_index.build_wheels(tmp_path, ["fcon-sdk"], folder, Runner())
+
+    assert sorted(path.name for path in folder.iterdir()) == sorted(kept)
 
 
 def test_the_server_lists_the_folders_wheels_on_127_0_0_1(tmp_path: Path):

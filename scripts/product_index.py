@@ -5,7 +5,7 @@
 
 A copy of a template depends on fcon-sdk and the connector packages, none of them on a public
 index yet. This builds a wheel of fcon-sdk, fcon-cli, fcon-server and every package under
-packages/connectors/ from this checkout, into dist/product-index/ (old wheels cleared first), and
+packages/connectors/ from this checkout, into dist/product-index/ (their old wheels cleared first), and
 serves that folder on 127.0.0.1 only. The folder's listing is a flat index: a template's
 pyproject.toml names it with `format = "flat"` and `explicit = true`. Issue #170 replaces this
 with PyPI and removes the script.
@@ -36,13 +36,17 @@ def product_packages(root: Path) -> list[str]:
 
 
 def build_wheels(root: Path, names: Sequence[str], folder: Path, run: Runner) -> None:
-    """Clears the folder's old wheels, then builds a wheel of each package into it with `uv build`.
+    """Clears the folder's old wheels of these packages, then builds a wheel of each into it with `uv build`.
 
+    The folder may be a developer's own (`--folder`): every other file in it is kept. A wheel's
+    file name starts with its package's name in lower case with `_` for `-`, then `-`.
     Raises subprocess.CalledProcessError when a build fails.
     """
     folder.mkdir(parents=True, exist_ok=True)
+    built = {name.lower().replace("-", "_") for name in names}
     for old in folder.glob("*.whl"):
-        old.unlink()
+        if old.name.split("-", 1)[0].lower() in built:
+            old.unlink()
     for name in names:
         run(["uv", "build", "--package", name, "--wheel", "-o", str(folder)], cwd=root, check=True)
 
