@@ -42,9 +42,46 @@ class Names:
         return self.package.replace("-", "_")
 
 
-def installed_templates() -> dict[str, Traversable]:
+class _Installed(Mapping[str, Traversable]):
+    """The templates installed beside `fcon`, by name; a template's module is imported only when its project is asked for.
+
+    The names come from the packages' metadata alone, so one broken template stops neither the
+    copy of another nor the list of names.
+    """
+
+    def __init__(self) -> None:
+        """Reads the entry points of the group `fcon.templates`."""
+        self._modules = {each.name: each.value for each in entry_points(group=TEMPLATE_GROUP)}
+
+    def __getitem__(self, name: str) -> Traversable:
+        """The project of the template `name`; `UsedWronglyError` when its module cannot be imported."""
+        module = self._modules[name]
+        try:
+            return resources.files(module) / TEMPLATE_PROJECT
+        except Exception as err:  # a third-party template's import may raise anything
+            raise UsedWronglyError(
+                "template-broken",
+                f"template {name}",
+                f"the template {name} cannot be loaded ({type(err).__name__}: {err})",
+                f"Reinstall the package that holds the template {name}, or choose another template.",
+            ) from err
+
+    def __contains__(self, name: object) -> bool:
+        """Whether a template is named `name`, without importing it."""
+        return name in self._modules
+
+    def __iter__(self) -> Iterator[str]:
+        """The templates' names."""
+        return iter(self._modules)
+
+    def __len__(self) -> int:
+        """How many templates there are."""
+        return len(self._modules)
+
+
+def installed_templates() -> Mapping[str, Traversable]:
     """The project of each template installed beside `fcon`, by its name in the entry point group `fcon.templates`."""
-    return {each.name: resources.files(each.value) / TEMPLATE_PROJECT for each in entry_points(group=TEMPLATE_GROUP)}
+    return _Installed()
 
 
 def _template_project(template: str, templates: Mapping[str, Traversable]) -> Traversable:

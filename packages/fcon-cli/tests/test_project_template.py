@@ -5,15 +5,18 @@ the tests through the command line use the templates installed beside `fcon`.
 """
 
 import json
+import sys
 import tomllib
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from importlib.metadata import EntryPoint
 from pathlib import Path
 
 import pytest
 
+from fcon_cli.project import from_template as from_template_module
 from fcon_cli.project.findings import UsedWronglyError
-from fcon_cli.project.from_template import from_template
+from fcon_cli.project.from_template import from_template, installed_templates
 
 type Fcon = Callable[..., tuple[int, str]]  # the `fcon` fixture (conftest.py)
 
@@ -232,4 +235,48 @@ def test_a_developers_own_files_in_the_template_are_not_copied(demo: Path, folde
     (demo / left_out).parent.mkdir(parents=True, exist_ok=True)
     (demo / left_out).write_text("secret = 1\n", encoding="utf-8")
     report = from_template(folder, "demo-feed", None, {"demo-feed": demo})
-    assert sorted(report.data["files"]) == DEMO_FILES
+    assert report.data["files"] == DEMO_FILES
+
+
+@pytest.fixture
+def installed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Two templates installed: `demo-feed`, importable as `templates.demo_feed`, and `broken-feed`, whose module is missing."""
+    template(tmp_path, DEMO_PYPROJECT, "demo_feed")
+    (tmp_path / "templates" / "demo_feed" / "__init__.py").write_text("", encoding="utf-8")
+    monkeypatch.setattr(sys, "path", [str(tmp_path), *sys.path])
+    found = [
+        EntryPoint("broken-feed", "no_such_template_module", "fcon.templates"),
+        EntryPoint("demo-feed", "templates.demo_feed", "fcon.templates"),
+    ]
+
+    def entry_points(group: str) -> list[EntryPoint]:
+        return found if group == "fcon.templates" else []
+
+    monkeypatch.setattr(from_template_module, "entry_points", entry_points)
+    yield
+    for imported in ("templates", "templates.demo_feed"):  # the next test's templates are in its own folder
+        sys.modules.pop(imported, None)
+
+
+@pytest.mark.usefixtures("installed")
+def test_a_broken_template_beside_does_not_stop_copying_another(folder: Path) -> None:
+    report = from_template(folder, "demo-feed", None, installed_templates())
+    assert report.data["files"] == DEMO_FILES
+
+
+@pytest.mark.usefixtures("installed")
+def test_a_broken_template_is_listed_among_the_templates_there_are(folder: Path) -> None:
+    with pytest.raises(UsedWronglyError) as refused:
+        from_template(folder, "demo-fed", None, installed_templates())
+    assert "broken-feed, demo-feed" in refused.value.finding.fix
+
+
+@pytest.mark.usefixtures("installed")
+def test_a_broken_template_chosen_is_refused_with_how_to_mend_it(folder: Path) -> None:
+    with pytest.raises(UsedWronglyError) as refused:
+        from_template(folder, "broken-feed", None, installed_templates())
+    finding = refused.value.finding
+    assert finding.code == "template-broken"
+    assert "broken-feed" in finding.message
+    assert "Reinstall" in finding.fix
+    assert list(folder.iterdir()) == []
