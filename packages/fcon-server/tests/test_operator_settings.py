@@ -691,6 +691,17 @@ def test_a_precondition_switched_off_can_be_switched_on_again(clocked: Store, wi
     assert set_tills(clocked, with_tills, CLEARANCE, "flow code, hold group") == "flow code, hold group"
 
 
+def test_a_change_to_a_precondition_a_new_version_no_longer_has_is_said_to_have_lapsed(
+    clocked: Store, with_tills: Context
+):
+    set_tills(clocked, with_tills, CLEARANCE, "flow code, hold group")
+    record(clocked, Caller(with_tills, Role.DEVELOPER), tills("1.1", settings={FREE: "price below 1.00"}))
+
+    assert of_tills(clocked, with_tills, CLEARANCE) == InForce(
+        CLEARANCE, "off", Layer.DEFAULT, lapsed="flow code, hold group"
+    )
+
+
 @pytest.mark.parametrize("setting", [MOVES, "approval-rule.of-the-operator"])
 def test_a_precondition_the_flow_does_not_have_is_refused(clocked: Store, with_tills: Context, setting: str):
     with pytest.raises(BadValueError) as refused:

@@ -57,6 +57,20 @@ def test_the_operators_values_go_over_the_flows():
     assert (now.mode, now.group) == ("by-group", "department")
 
 
+@pytest.mark.parametrize(
+    ("flow", "left"), [({}, {}), ({"approval-rule.clearance": "any new"}, {"clearance": "any new"})]
+)
+def test_an_operators_change_to_a_precondition_lapses_once_the_flow_has_none(flow: dict[str, str], left: dict[str, str]):
+    """The owner's decision of 23-Dec-2026: a delivery never stops for a precondition that is gone."""
+    assert rules(policy(flow, {"approval-rule.clearance": "flow code, hold group"})) == left
+
+
+def test_an_operators_change_to_a_precondition_the_flow_has_applies():
+    flow, operator = {"approval-rule.clearance": "flow code"}, {"approval-rule.clearance": "flow code, hold group"}
+
+    assert rules(policy(flow, operator)) == {"clearance": "flow code, hold group"}
+
+
 def test_a_mode_of_an_earlier_version_is_the_mode_it_means():
     assert policy(operator={"approval": "always"}).mode == "every-delivery"
 

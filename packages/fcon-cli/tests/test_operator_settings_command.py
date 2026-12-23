@@ -338,13 +338,16 @@ TILLS = "shop-flows.tills"
 FREE = "approval-rule.no-free-items"
 
 
-def tills(version: str = "1.1", *, free: str = "price below 1.00", write_mode: str = "upsert") -> dict[str, Any]:
-    """A package version whose route requires approval of free items."""
+def tills(
+    version: str = "1.1", *, free: str = "price below 1.00", write_mode: str = "upsert", **rules: str
+) -> dict[str, Any]:
+    """A package version whose route requires approval of free items; `rules` are more of its rules, by name."""
     route = {
         "name": TILLS,
         "dataset": ORDERS,
         "write_mode": write_mode,
-        "settings": {FREE: free, "approval-rule.price-moves": "price moves over 30%"},
+        "settings": {FREE: free, "approval-rule.price-moves": "price moves over 30%"}
+        | {f"approval-rule.{name}": rule for name, rule in rules.items()},
         "approval_required": {"rules": ["no-free-items"], "mass_delete": False},
     }
     return shop(version, routes=[route])
@@ -384,6 +387,20 @@ def test_show_says_when_an_operators_value_is_too_loose_to_apply(database: str, 
         "price below 5.00",
         "code",
         "required by the code; the operator's, price below 2.00, is looser",
+    ]
+
+
+def test_show_says_when_an_operators_change_to_a_precondition_lapsed_with_it(
+    database: str, capsys: pytest.CaptureFixture[str]
+):
+    record(tills(clearance="flow code"))
+    run(capsys, "set", TILLS, "approval-rule.clearance", "flow code, hold group")
+    record(tills("1.2"))
+
+    assert note_of(capsys, "approval-rule.clearance") == [
+        "off",
+        "default",
+        "the operator's, flow code, hold group, no longer applies: the flow has no such precondition now",
     ]
 
 
