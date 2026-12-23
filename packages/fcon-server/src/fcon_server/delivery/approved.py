@@ -8,7 +8,6 @@ The comparison itself is `fcon_sdk.core.gate_approved`'s.
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from itertools import count
 from typing import cast
 
 from fcon_sdk.changes import ChangeBlock, Record
@@ -100,13 +99,12 @@ class Approved:
     ) -> None:
         """Keeps what is still to send of the approved delivery as it was, but for what changed, and holds it once more."""
         with self._blocks.store.transaction(self._blocks.context) as tx:
-            first_removal = sending.block_count(tx, self._blocks.attempt)
             blocks = [self._kept_again(tx, number, changed) for number in numbers]
-            for number in count(first_removal):  # what its slice would lose, in blocks of their own after the others
-                removals = self._kept_again(tx, number, changed)
-                if not removals.row_count:
-                    break
+            number = sending.block_count(tx, self._blocks.attempt)
+            # What its slice would lose is in blocks of their own after the others.
+            while (removals := self._kept_again(tx, number, changed)).row_count:
                 blocks.append(removals)
+                number += 1
             was = verdicts.kept_verdict(tx, self._blocks.delivery.id)
             if was is None:  # pragma: no cover - a delivery approved as it was kept has its verdict
                 raise LookupError(self._blocks.delivery.id)
