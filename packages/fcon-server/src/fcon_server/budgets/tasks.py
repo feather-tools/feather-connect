@@ -33,6 +33,7 @@ class _Found:
     priority: Priority
 
 
+# The definitions at the task's own version, which its code runs, not the live one (adversarial round 2).
 _TASK_BUDGET = """
     SELECT
         CASE
@@ -46,8 +47,10 @@ _TASK_BUDGET = """
         ) AS priority
     FROM fcon.task AS task
     JOIN fcon.catalog_entry AS flow ON flow.tenant_id = %(tenant_id)s AND flow.id = task.flow_id
+    JOIN fcon.package_version AS version
+        ON version.tenant_id = %(tenant_id)s AND version.package = flow.package AND version.version = task.package_version
     LEFT JOIN fcon.catalog_definition AS flow_code
-        ON flow_code.tenant_id = %(tenant_id)s AND flow_code.package_version_id = flow.package_version_id
+        ON flow_code.tenant_id = %(tenant_id)s AND flow_code.package_version_id = version.id
             AND flow_code.entry_id = flow.id
     LEFT JOIN fcon.operator_setting AS flow_operator
         ON flow_operator.tenant_id = %(tenant_id)s AND flow_operator.entry_id = flow.id
@@ -56,12 +59,12 @@ _TASK_BUDGET = """
         ON dataset.tenant_id = %(tenant_id)s AND dataset.kind = 'dataset'
             AND dataset.name = flow_code.definition ->> 'dataset'
     LEFT JOIN fcon.catalog_definition AS dataset_code
-        ON dataset_code.tenant_id = %(tenant_id)s AND dataset_code.package_version_id = dataset.package_version_id
+        ON dataset_code.tenant_id = %(tenant_id)s AND dataset_code.package_version_id = version.id
             AND dataset_code.entry_id = dataset.id
     LEFT JOIN fcon.delivery AS delivery ON delivery.tenant_id = %(tenant_id)s AND delivery.id = task.delivery_id
     LEFT JOIN fcon.catalog_entry AS route ON route.tenant_id = %(tenant_id)s AND route.id = delivery.route_id
     LEFT JOIN fcon.catalog_definition AS route_code
-        ON route_code.tenant_id = %(tenant_id)s AND route_code.package_version_id = route.package_version_id
+        ON route_code.tenant_id = %(tenant_id)s AND route_code.package_version_id = version.id
             AND route_code.entry_id = route.id
     LEFT JOIN fcon.operator_setting AS route_operator
         ON route_operator.tenant_id = %(tenant_id)s AND route_operator.entry_id = route.id
