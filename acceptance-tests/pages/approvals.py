@@ -36,6 +36,15 @@ MASS_DELETE_NUMBER, MASS_DELETE_SHARE, MASS_DELETE_WHEN = "mass-delete-number", 
 WHEN_BOTH = "both"
 RULE_SETTING = "approval-rule.%s"
 PRICE_MOVES_RULE, PRICE_MOVES_OVER = "price-moves", "price moves over %d%%"
+PRICE_BELOW_RULE, PRICE_BELOW = "price-below", "price below %s"
+HOLD_DELIVERY = ", hold delivery"  # ends a rule that holds the whole delivery, not only the change it matches
+# The rules without a limit, by the spec's words: each one's name and its line.
+RULES_IN_WORDS = {
+    "any change of the unit": ("unit-changes", "unit changes"),
+    "any delete": ("any-delete", "any delete"),
+    "any new item": ("any-new", "any new"),
+    "any update": ("any-update", "any update"),
+}
 
 
 @dataclass(frozen=True)
@@ -73,6 +82,14 @@ class Approvals:
     def hold_price_moves(self, route, percent):
         """The route holds a price that moves more than that share of its earlier value."""
         self.set_rule(route, PRICE_MOVES_RULE, PRICE_MOVES_OVER % percent)
+
+    def hold_price_below(self, route, limit, whole_delivery=False):
+        """The route holds a price below the limit: that change alone, or its whole delivery."""
+        self.set_rule(route, PRICE_BELOW_RULE, PRICE_BELOW % limit + (HOLD_DELIVERY if whole_delivery else ""))
+
+    def hold_in_words(self, route, words):
+        """The route holds what the spec's words say, one of RULES_IN_WORDS."""
+        self.set_rule(route, *RULES_IN_WORDS[words])
 
     def mass_delete_needs_both(self, route, number, percent):
         """A mass delete on the route is over `number` records and over `percent` of what the destination has."""
@@ -150,6 +167,21 @@ class Approvals:
             return None
         return "expected %d deletes waiting on %s because they %r; %d changes wait: %r" % (
             count, route, reason, len(changes), changes)  # fmt: skip
+
+    def only_change_waits(self, route, key, reason):
+        """Why not exactly one change, the record's, waits on the route for that reason, if it does not."""
+        changes = [change for hold in self.waiting_holds(route) for change in self.changes_of(hold)]
+        if [(change.key, change.why) for change in changes] == [(key, reason)]:
+            return None
+        return "expected only record %s waiting on %s because %r: %r" % (key, route, reason, changes)
+
+    def whole_delivery_of(self, route, keys):
+        """Why the route's one hold is not of a whole delivery with exactly those records' changes, if it is not."""
+        hold = self.only_hold(route)
+        changes = self.changes_of(hold)
+        if hold["kind"] == WHOLE_DELIVERY and sorted(change.key for change in changes) == sorted(keys):
+            return None
+        return "expected the whole delivery of %r waiting on %s: %r %r" % (keys, route, hold, changes)
 
     def whole_delivery_waits(self, route, reason, key=None):
         """Why the route's one hold is not of a whole delivery, held for that reason (of that record), if it is not."""

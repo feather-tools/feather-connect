@@ -197,6 +197,16 @@ class PriceProject(dp.DeliveryProject):
         """The item changes at the source: its price (text with two decimals), its unit or whether it is for sale."""
         self._put(replace(self.stores[store][item], **changes))
 
+    def add_item(self, store, item, price):
+        """The source has one more item of the store, at that price."""
+        self._put(ItemPrice(item, store, price))
+
+    def delete_item(self, item):
+        """The item is deleted at the source."""
+        store = self.store_of(item)
+        self.removed = [self.stores[store].pop(item)]
+        self._changed_stores.add(store)
+
     def last_items(self, store, count):
         """The store's `count` items with the highest numbers: never the ones the words name, which come first."""
         return sorted(self.stores[store])[-count:]
