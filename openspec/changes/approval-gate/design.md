@@ -149,7 +149,11 @@ rule that compares; after it, for the changes that wait and have none yet, so an
 destination's own value whatever held the change. Before judging, a failed read is a passing error: the
 delivery is tried again and nothing is sent. After it, the hold shows the last value sent, and says so.
 Without the method, the last value sent is read from the ledger's answers, through the cross-reference's
-delivery. With neither, a rule that compares holds the change. The Postgres connector reads a block's
+delivery. With neither, a rule
+that compares holds the change of a record the destination has. It lets go a record that is new there, and
+a change that doesn't send the rule's field, whose value there stays as it is (owner, 23-Dec-2026); `any new`
+holds new records. On a route that replaces slices a field not sent is cleared, so it counts there as sent
+empty, and waits. The Postgres connector reads a block's
 keys in one query; a test kit check proves that `current` changes nothing.
 
 Rejected: extending `find` (it answers whether one change was sent, one at a time); judging on the last
