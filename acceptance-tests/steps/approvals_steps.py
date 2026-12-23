@@ -69,9 +69,27 @@ def step_prices_to_route(context, route):
     _give_prices(context, route)
 
 
+@given('a dataset of prices, split by store, delivered to the route "{route:QText}", which replaces a store\'s prices '
+       "as a whole")  # fmt: skip
+def step_prices_replacing_store(context, route):
+    _give_prices(context, route, replaces_store=True)
+
+
+@given('a dataset of prices, split by store, delivered to the route "{route:QText}", which replaces a store\'s prices '
+       "as a whole and leaves out items not for sale")  # fmt: skip
+def step_prices_replacing_store_for_sale(context, route):
+    _give_prices(context, route, replaces_store=True, only_for_sale=True)
+
+
 @given("the tills hold {count:d} items of store {store:d}, item {item:d} among them at {price:TillPrice}")
 def step_tills_hold(context, count, store, item, price):
     _stock(context, store, count, {item: price})
+
+
+@given("the tills hold {count:d} items of store {store:d}, item {first:d} and item {second:d} among them at "
+       "{price:TillPrice}")  # fmt: skip
+def step_tills_hold_two_named(context, count, store, first, second, price):
+    _stock(context, store, count, {first: price, second: price})
 
 
 # -- what waits, as the operator says --------------------------------------------------
@@ -82,12 +100,42 @@ def step_mass_delete_is_both(context, route, number, percent):
     context.approvals.mass_delete_needs_both(route, number, percent)
 
 
+@given('the route "{route:QText}" holds a price that moves more than {percent:d}%')
+def step_route_holds_price_moves(context, route, percent):
+    context.approvals.hold_price_moves(route, percent)
+
+
+@given('a delivery that would delete {count:d} of those items waits for approval on "{route:QText}"')
+def step_delete_of_some_waits(context, count, route):
+    (store,) = context.price_project.stores
+    held = context.price_project.items_held(store)
+    context.price_project.delete_items(store, count)
+    context.price_project.deliver()
+    _ok(context.approvals.whole_delivery_waits(route, "would delete %d of %d records" % (count, held)))
+
+
+@given('a delivery that would delete all {count:d} items of store {store:d} waits for approval on "{route:QText}"')
+def step_delete_of_all_waits(context, count, store, route):
+    _stock(context, store, count, {})
+    context.price_project.delete_items(store, count)
+    context.price_project.deliver()
+    _ok(context.approvals.whole_delivery_waits(route, "would delete %d of %d records" % (count, count)))
+
+
 # -- the prices change and are delivered --------------------------------------------------
 
 
 @when("item {item:d} of store {store:d} changes to {price:TillPrice} and the prices are delivered")
 def step_price_changes(context, item, store, price):
     context.price_project.change_item(store, item, price=price)
+    context.price_project.deliver()
+
+
+@when("item {item:d} of store {store:d} changes to {price:TillPrice}, item {other:d} changes to "
+      "{other_price:TillPrice}, and the prices are delivered")  # fmt: skip
+def step_two_prices_change(context, item, store, price, other, other_price):  # noqa: PLR0913 - the words' parts
+    context.price_project.change_item(store, item, price=price)
+    context.price_project.change_item(store, other, price=other_price)
     context.price_project.deliver()
 
 
@@ -105,6 +153,26 @@ def step_items_deleted_and_price_changes(context, count, store, item, price):
     context.price_project.deliver()
 
 
+@when("{count:d} items of store {store:d} are marked not for sale and the prices are delivered")
+def step_items_not_for_sale(context, count, store):
+    for item in context.price_project.last_items(store, count):
+        context.price_project.change_item(store, item, for_sale=False)
+    context.price_project.deliver()
+
+
+@when("those {count:d} items are back at the source and the prices are delivered")
+def step_items_back(context, count):
+    assert len(context.price_project.removed) == count, "%d items were deleted" % len(context.price_project.removed)
+    context.price_project.put_back_items()
+    context.price_project.deliver()
+
+
+@when('an approver approves it, saying "{reason:QText}", and the prices are delivered')
+def step_approves_with_reason(context, reason):
+    context.approvals.approve(TILLS, reason)
+    context.price_project.deliver()
+
+
 # -- what the tills have ----------------------------------------------------------------------
 
 
@@ -114,10 +182,21 @@ def step_tills_have_item(context, item, price):
     _has_price(context, item, price)
 
 
+@then("the tills still have items {first:d} and {second:d} at {price:TillPrice}")
+def step_tills_have_two_items(context, first, second, price):
+    _has_price(context, first, price)
+    _has_price(context, second, price)
+
+
 @then("the tills have {count:d} items of store {store:d}")
 @then("the tills still have {count:d} items of store {store:d}")
 def step_tills_have_items(context, count, store):
     _has_items(context, store, count)
+
+
+@then("the tills have no items of store {store:d}")
+def step_tills_have_no_items(context, store):
+    _has_items(context, store, 0)
 
 
 # -- what waits ---------------------------------------------------------------------------------
@@ -131,3 +210,13 @@ def step_nothing_waits(context, route):
 @then('{count:d} deletes wait for approval on "{route:QText}", because they "{reason:QText}"')
 def step_deletes_wait(context, count, route, reason):
     _ok(context.approvals.deletes_wait(route, count, reason))
+
+
+@then('the whole delivery waits for approval on "{route:QText}", because it "{reason:QText}"')
+def step_whole_delivery_waits(context, route, reason):
+    _ok(context.approvals.whole_delivery_waits(route, reason))
+
+
+@then('the whole delivery waits for approval on "{route:QText}", because the "{reason:QText}" of item {item:d}')
+def step_whole_delivery_waits_for_item(context, route, reason, item):
+    _ok(context.approvals.whole_delivery_waits(route, reason, key=str(item)))

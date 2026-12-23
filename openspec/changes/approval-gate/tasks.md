@@ -6,7 +6,7 @@
 
 - [x] 2.1 approvals: normal changes and a few deletes go at once
 - [x] 2.2 approvals: a mass delete waits while the rest goes; fewer than ten never count; the operator's limits (steps written, failing)
-- [ ] 2.3 approvals: a route that replaces a slice waits whole, for a mass delete, for items its transform leaves out and for one matching record; a newer delivery supersedes the one waiting; an emptied slice is cleared
+- [x] 2.3 approvals: a route that replaces a slice waits whole, for a mass delete, for items its transform leaves out and for one matching record; a newer delivery supersedes the one waiting; an emptied slice is cleared (steps written, failing)
 - [ ] 2.4 approvals: a rule holds what it matches, for each kind of rule; nothing to compare with; a rule that holds the whole delivery
 - [ ] 2.5 approvals: a waiting change does not stop later ones; a newer change replaces the one waiting, one the route leaves out included
 - [ ] 2.6 approvals: approving sends what was shown, a split record's lines included; rejecting leaves the destination as it was; a rejected record sent again waits again
