@@ -108,10 +108,8 @@ Left out of a slice's replacement, a held record would be deleted at the destina
 route any match holds the whole delivery, and `every-record` and `by-group` act as `every-delivery`.
 The settings say so when they are shown.
 
-Each delivery of such a route carries the whole slice, so a newer one needs nothing from one that waits:
-it supersedes it (`held` to `superseded`, a new move) and is judged itself. A corrected price list so
-never waits behind a wrong one. On other routes a whole delivery that waits holds back the later ones
-of its slice, which build on it.
+On every route, a whole delivery that waits holds back the later ones of its slice (owner, 23-Dec-2026), by
+the order deliveries of a slice already keep. A corrected price list so waits until the wrong one is rejected.
 
 A slice left with no records sends one empty complete block, as the in-memory engine does. Today it
 sends none, so approving the removal of a whole slice would remove nothing (#149 point 1).
@@ -163,9 +161,19 @@ value when the read fails (a decision on a value that may be wrong).
 
 The transaction that keeps a block's waiting pieces commits before its `deliver` frame. A resumed
 attempt leaves out the change ids already taken out of the block, so nothing is held twice and nothing
-held is sent. When a newer change of a waiting key is **handled**, in a judged block or not, the older
-waiting one is replaced by its source key, whatever becomes of the newer: sent, held, refused, or left out
-by a transform.
+held is sent.
+
+**What follows a waiting change waits behind it** (owner, 23-Dec-2026). Before a block is shaped, the changes
+whose source key waits for approval on the route are taken out, as children without their parent are: a
+`waiting_record` that waits for `earlier`, pointing to the record in its version, not transformed or kept.
+After shaping, so are the pieces of a group that waits. When the change in front is decided, what is behind
+it goes in one `released` delivery with the content `records`, through the transforms and the gate as any
+delivery. Slice order puts it after the approved one, and if that one waits again, so does this. Of several
+behind one record the newest goes and the others are recorded as replaced: the rule `release` has today.
+A mass delete's own counts leave out what waits behind.
+
+Rejected: the newer change replacing the waiting one (first agreed: the owner prefers strict order per record
+and set); sending each change behind in turn (it writes values already out of date).
 
 A delivery whose records wait finishes with its counts, so the slice goes on. Records waiting for a
 parent are taken out first, as today, and judged when released. A child doesn't pass its route's
@@ -180,8 +188,8 @@ left retrying.
 A `released` delivery of kept pieces sends them in the order of the delivery, block and row they were
 taken from (today's are read in key order). Released deliveries of a slice go by commit number, as every
 delivery does. An approved change never waits for an older one of **another** record that nobody has
-decided, or one undecided record would hold up good ones; two changes of the **same** record can't both be
-waiting (decision 7). A child still goes after its parent.
+decided, or one undecided record would hold up good ones; later changes of the **same** record or group wait
+behind it (decision 7). A child still goes after its parent.
 
 Where the destination can be read, each approved piece's current value is read again just before its write
 and compared, in the fields the piece sends, with the one kept for the approver:
