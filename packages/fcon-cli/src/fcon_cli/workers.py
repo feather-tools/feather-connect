@@ -1,7 +1,7 @@
 """`fcon workers [--json]`: the list of workers (running-work; engine-workers, design decisions 5 and 6).
 
 It prints what the server's list of workers gives (`fcon_server.worker.listing`), the one the
-workers page will show: the workers not stopped, how each runs its package hosts, those gone, the work waiting to run by kind
+Workers page shows: the workers not stopped, how each runs its package hosts, those gone, the work waiting to run by kind
 (plan, read, seal, deliver), and the package versions waiting reads and deliveries need that no
 live worker hosts; and the server scheduling, since when (scheduler design decision 1). It acts as
 `system:cli` in the request's tenant.
@@ -14,7 +14,7 @@ from fcon_cli.services import cli_caller, open_store
 from fcon_cli.settings import DatabaseSettings
 from fcon_cli.table import print_table
 from fcon_server.worker.heartbeats import Hosted
-from fcon_server.worker.listing import WorkerListing, list_workers
+from fcon_server.worker.listing import WorkerListing, list_workers, unhosted_words
 
 
 def _hosted_json(hosted: tuple[Hosted, ...]) -> list[dict[str, str]]:
@@ -82,7 +82,7 @@ def _print_text(listing: WorkerListing, out: TextIO) -> None:
     else:
         print(f"scheduling: {scheduler.server} since {scheduler.since.isoformat()}", file=out)
     for each in listing.unhosted:
-        print(f"no worker hosts {each.package} {each.version}, which waiting work needs.", file=out)
+        print(f"{unhosted_words(each)}.", file=out)
 
 
 def show_list(settings: DatabaseSettings, out: TextIO, *, as_json: bool) -> None:
