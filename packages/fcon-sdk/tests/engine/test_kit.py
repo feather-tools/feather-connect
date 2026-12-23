@@ -7,6 +7,7 @@ from decimal import Decimal
 import pytest
 
 import fcon_sdk as fc
+from fcon_sdk.changes import Record
 from fcon_sdk.engine import ControlledClock, MemoryEngine, RunResult
 from fcon_sdk.engine.context import context_for
 from fcon_sdk.testing import (
@@ -199,7 +200,7 @@ def test_the_resume_check_needs_a_last_block() -> None:
 class Readable(MemoryDestination):
     """A memory destination that says what it has now; its subclasses each get it wrong in one way."""
 
-    def current(self, ctx: fc.Context, changes: Sequence[fc.Change]) -> Mapping[str, fc.Record | None]:
+    def current(self, ctx: fc.Context, changes: Sequence[fc.Change]) -> Mapping[str, Record | None]:
         return {change.change_id: self.records.get(change.change_id) for change in changes}
 
 
@@ -219,7 +220,7 @@ def test_the_current_check_asks_nothing_of_a_destination_that_cannot_be_read() -
 
 def test_the_current_check_catches_a_read_that_changes_the_destination() -> None:
     class Touches(Readable):
-        def current(self, ctx: fc.Context, changes: Sequence[fc.Change]) -> Mapping[str, fc.Record | None]:
+        def current(self, ctx: fc.Context, changes: Sequence[fc.Change]) -> Mapping[str, Record | None]:
             self.records["seen"] = {"order_id": len(self.records)}
             return super().current(ctx, changes)
 
@@ -229,7 +230,7 @@ def test_the_current_check_catches_a_read_that_changes_the_destination() -> None
 
 def test_the_current_check_catches_a_record_given_for_one_not_there() -> None:
     class Invents(Readable):
-        def current(self, ctx: fc.Context, changes: Sequence[fc.Change]) -> Mapping[str, fc.Record | None]:
+        def current(self, ctx: fc.Context, changes: Sequence[fc.Change]) -> Mapping[str, Record | None]:
             return {change.change_id: change.record for change in changes}
 
     with pytest.raises(KitFailure, match=r"1001#0 is not at tills, and current\(\) did not say None for it"):
@@ -238,7 +239,7 @@ def test_the_current_check_catches_a_record_given_for_one_not_there() -> None:
 
 def test_the_current_check_catches_a_record_not_there_left_unanswered() -> None:
     class SaysNothing(Readable):
-        def current(self, ctx: fc.Context, changes: Sequence[fc.Change]) -> Mapping[str, fc.Record | None]:
+        def current(self, ctx: fc.Context, changes: Sequence[fc.Change]) -> Mapping[str, Record | None]:
             return {}
 
     with pytest.raises(KitFailure, match=r"1001#0 is not at tills, and current\(\) did not say None for it"):
@@ -247,7 +248,7 @@ def test_the_current_check_catches_a_record_not_there_left_unanswered() -> None:
 
 def test_the_current_check_catches_a_record_written_that_is_not_given_back() -> None:
     class Forgets(Readable):
-        def current(self, ctx: fc.Context, changes: Sequence[fc.Change]) -> Mapping[str, fc.Record | None]:
+        def current(self, ctx: fc.Context, changes: Sequence[fc.Change]) -> Mapping[str, Record | None]:
             return dict.fromkeys((change.change_id for change in changes), None)
 
     with pytest.raises(KitFailure, match=r"1001#0 was written to tills, and current\(\) gave no record for it"):
@@ -255,9 +256,9 @@ def test_the_current_check_catches_a_record_written_that_is_not_given_back() -> 
 
 
 @pytest.mark.parametrize("given", [{"total": 12.5}, {"amount": Decimal(12)}], ids=["another-value", "another-name"])
-def test_the_current_check_names_a_field_not_given_back_as_it_was_written(given: fc.Record) -> None:
+def test_the_current_check_names_a_field_not_given_back_as_it_was_written(given: Record) -> None:
     class Garbles(Readable):
-        def current(self, ctx: fc.Context, changes: Sequence[fc.Change]) -> Mapping[str, fc.Record | None]:
+        def current(self, ctx: fc.Context, changes: Sequence[fc.Change]) -> Mapping[str, Record | None]:
             found = super().current(ctx, changes)
             return {each: record and {"order_id": record["order_id"], **given} for each, record in found.items()}
 
@@ -267,7 +268,7 @@ def test_the_current_check_names_a_field_not_given_back_as_it_was_written(given:
 
 def test_the_current_check_takes_a_value_kept_in_another_type() -> None:
     class SpellsOut(Readable):
-        def current(self, ctx: fc.Context, changes: Sequence[fc.Change]) -> Mapping[str, fc.Record | None]:
+        def current(self, ctx: fc.Context, changes: Sequence[fc.Change]) -> Mapping[str, Record | None]:
             found = super().current(ctx, changes)
             return {each: record and {name: str(record[name]) for name in record} for each, record in found.items()}
 
@@ -298,7 +299,7 @@ def test_the_current_check_deletes_nothing_at_a_destination_that_skips_deletes()
 
 def test_the_current_check_hands_over_the_ids_the_destination_gave() -> None:
     class ReadsById(Readable):
-        def current(self, ctx: fc.Context, changes: Sequence[fc.Change]) -> Mapping[str, fc.Record | None]:
+        def current(self, ctx: fc.Context, changes: Sequence[fc.Change]) -> Mapping[str, Record | None]:
             by_id = {change.change_id: change.dest_ids.get(change.change_id) for change in changes}
             return {each: None if dest_id is None else self.records.get(dest_id) for each, dest_id in by_id.items()}
 

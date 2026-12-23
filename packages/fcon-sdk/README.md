@@ -104,6 +104,8 @@ def test_orders_sync(fcon_engine, fcon_clock):
   record lost when the read resumes from any position it gave). Records given to the resend checks
   that share a key are sent as that key's pieces, as a route transform's split sends them
   (`1001#0`, `1001#1`): a destination's `find()` must search by `change_id`, never by the key,
-  or the check fails.
+  or the check fails. `check_current` is for a destination with `current`, which says what it has
+  now: asking changes nothing, a record not there or deleted is None, and one written is given
+  back with each field under the name it was sent with.
 - **The contract scenarios** (`fcon_sdk.testing.contract.CONTRACT_SCENARIOS`): what every engine
   must do; the in-memory engine passes them, and the Postgres engine will (issue 54).

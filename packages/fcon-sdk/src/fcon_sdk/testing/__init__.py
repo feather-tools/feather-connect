@@ -9,6 +9,7 @@ clock and result types are named here too, so a test imports one module.
 from fcon_sdk.engine import ControlledClock, EngineSettings, Killed, MemoryEngine, RunResult
 from fcon_sdk.testing.connector_kit import (
     KitFailure,
+    check_current,
     check_resend_after_crash,
     check_resend_after_retry,
     check_source_resumes,
@@ -33,6 +34,7 @@ __all__ = [
     "RecordingDestination",
     "RunResult",
     "SearchFirstDestination",
+    "check_current",
     "check_resend_after_crash",
     "check_resend_after_retry",
     "check_source_resumes",

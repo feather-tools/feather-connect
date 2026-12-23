@@ -6,6 +6,8 @@
 - `check_resend_after_retry`: the same, where the destination wrote part and asked to try again.
 - `check_source_resumes`: the source is read once, then resumed from every read cursor it gave;
   no record after that cursor may be lost.
+- `check_current`: a destination that can be read says what it has now without changing it: None
+  before a record is written and once it is deleted, and in between what was written.
 
 The resend follows the hub's own rules (`fcon_sdk.core`): the same block and idempotency keys,
 `find()` first for a "search_first" destination, by `change_id`. Records that share a key are
@@ -17,11 +19,13 @@ them: a key must be there once per piece.
 """
 
 from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 
 from fcon_sdk.changes import Change, ChangeBlock, Outcomes, Record
-from fcon_sdk.connectors import Context, Destination, Source
+from fcon_sdk.connectors import Context, Destination, Source, implements
+from fcon_sdk.core.current_values import current_values
+from fcon_sdk.core.gate import is_same
 from fcon_sdk.core.keys import block_key, change_id, idem_key, record_key
 from fcon_sdk.core.sending import find_before_write, outcomes_or_retry
 from fcon_sdk.engine.clock import ControlledClock
@@ -40,17 +44,23 @@ def _context(connector: Source | Destination, ctx: Context | None) -> Context:
     return ctx if ctx is not None else context_for(connector, "connector-kit", ControlledClock(), {}, {})
 
 
+def _changes_block(number: int, changes: Sequence[Change]) -> ChangeBlock:
+    """The kit's block of that number, holding the changes with the block's own idempotency keys."""
+    key = block_key(KIT_DELIVERY, number)
+    keyed = tuple(replace(change, idem_key=idem_key(key, change.change_id)) for change in changes)
+    return ChangeBlock(KIT_DELIVERY, number, Partition({}), "changes", key, keyed)
+
+
 def _block(records: Sequence[Record], key: str) -> ChangeBlock:
     """The kit's block of upserts of the records, with the keys the hub gives them; records sharing a key are its pieces."""
-    key_of_block = block_key(KIT_DELIVERY, 0)
     changes: list[Change] = []
     pieces_so_far: Counter[str] = Counter()
     for record in records:
         source_key = record_key(record, key)
         piece = change_id(source_key, pieces_so_far[source_key])
         pieces_so_far[source_key] += 1
-        changes.append(Change(piece, "upsert", source_key, record, idem_key(key_of_block, piece)))
-    return ChangeBlock(KIT_DELIVERY, 0, Partition({}), "changes", key_of_block, tuple(changes))
+        changes.append(Change(piece, "upsert", source_key, record, idem_key=""))  # the block gives it its own
+    return _changes_block(0, changes)
 
 
 def _resend(
@@ -99,6 +109,76 @@ def check_resend_after_retry(
     """
     what = "asking to try again halfway through a write"
     _resend(destination, _context(destination, ctx), _block(records, key), read_back, what)
+
+
+def check_current(
+    destination: Destination,
+    records: Sequence[Record],
+    read_back: Callable[[], Iterable[object]],
+    *,
+    key: str,
+    ctx: Context | None = None,
+) -> None:
+    """Asks what the destination has now of `records`, none of them there yet: before they are written, after, and once deleted.
+
+    Here `read_back` gives everything the destination holds, whole rows and not only keys, so a
+    read that changes one is caught. A destination that skips deletes is sent none, and one without
+    `current` passes, asked nothing. Raises `KitFailure` naming the change, by its `change_id`, and
+    the field where one was not given back; never a value.
+    """
+    if not implements(destination, "current"):
+        return
+    context = _context(destination, ctx)
+    block = _block(records, key)
+    _refuse_unless_absent(destination, _asked(destination, context, block, read_back), block)
+    outcomes = outcomes_or_retry(block, destination.write(context, block))
+    dest_ids = {each: outcome.dest_id for each, outcome in outcomes.items()}
+    sent = replace(block, changes=tuple(replace(change, dest_ids=dest_ids) for change in block.changes))
+    _refuse_unless_given_back(destination, _asked(destination, context, sent, read_back), sent)
+    if destination.deletes == "skip":
+        return
+    deletes = _changes_block(1, [replace(change, op="delete", record=None) for change in sent.changes])
+    outcomes_or_retry(deletes, destination.write(context, deletes))
+    _refuse_unless_absent(destination, _asked(destination, context, deletes, read_back), deletes)
+
+
+def _asked(
+    destination: Destination, context: Context, block: ChangeBlock, read_back: Callable[[], Iterable[object]]
+) -> dict[str, Record | None]:
+    """What `current()` says of the block's changes; raises `KitFailure` when asking changed what the destination has."""
+    before = Counter(map(repr, read_back()))
+    answered = current_values(destination, context, block.changes)
+    if Counter(map(repr, read_back())) != before:
+        raise KitFailure(f"current() changed what {destination.name} has: it may only read")
+    return answered
+
+
+def _refuse_unless_absent(destination: Destination, answered: Mapping[str, Record | None], block: ChangeBlock) -> None:
+    """Raises `KitFailure` for a change of the block, none of whose records is there, not answered None."""
+    for change in block.changes:
+        if change.change_id not in answered or answered[change.change_id] is not None:
+            raise KitFailure(f"{change.change_id} is not at {destination.name}, and current() did not say None for it")
+
+
+def _refuse_unless_given_back(
+    destination: Destination, answered: Mapping[str, Record | None], block: ChangeBlock
+) -> None:
+    """Raises `KitFailure` for a record of the block not given back with every field as it was written.
+
+    Values compare as the approval gate compares them, whatever type the destination keeps them in.
+    """
+    for change in block.changes:
+        now = answered.get(change.change_id)
+        if now is None:
+            raise KitFailure(
+                f"{change.change_id} was written to {destination.name}, and current() gave no record for it"
+            )
+        for name, value in (change.record or {}).items():
+            if name not in now or not is_same(now[name], value):
+                raise KitFailure(
+                    f"the {name} of {change.change_id} is not what was written to {destination.name}: "
+                    "current() gives each field under the name it was sent with"
+                )
 
 
 def check_source_resumes(source: Source, *, key: str, ctx: Context | None = None) -> None:
