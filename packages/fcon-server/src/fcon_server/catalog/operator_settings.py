@@ -15,8 +15,10 @@ and setting: set to a value of the setting's type, cleared to null, never delete
   current state in the same transaction (`fcon_server.delivery.starting`, ADR 0034).
 - A flow is switched on only while every flow of another package producing data it waits for
   has one on (R2.20; `fcon_server.catalog.waiting`), the refusal naming both.
+- A page's form names the version of the operator's value it read; a change someone else made
+  since refuses it (packages-flows-workers-pages, design decision 2).
 
-For `fcon settings` now, and the dashboard later.
+For `fcon settings` and the dashboard's Flows pages.
 """
 
 from collections.abc import Callable
@@ -31,6 +33,7 @@ from fcon_server.catalog.waiting import flows_in_code, unready
 from fcon_server.delivery.holds import hold_waiting
 from fcon_server.delivery.routes import HOLDING
 from fcon_server.delivery.starting import start_route
+from fcon_server.store.errors import ChangedBySomeoneElseError
 from fcon_server.store.tables import OPERATOR_SETTING
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Action, Caller, require
@@ -46,13 +49,20 @@ class Layer(StrEnum):
 
 @dataclass(frozen=True)
 class InForce:
-    """One setting's value in force, where it comes from, and, for an operator's, who set it and when."""
+    """One setting's value in force, where it comes from, and, for an operator's, who set it and when.
+
+    `below` is the value an operator's stands over: the code's, else the default. `read_version`
+    is the version of the operator's row, a cleared one's too, for a form to send back; 0 when
+    there has never been one.
+    """
 
     setting: str
     value: str
     layer: Layer
     changed_by: str | None = None
     changed_at: datetime | None = None
+    below: InForce | None = None
+    read_version: int = 0
 
 
 @dataclass(frozen=True)
@@ -181,12 +191,13 @@ _ENTRY = """
         AND e.name = %(name)s
 """
 
-# A change holds the entry, so a recording cannot take it out of the code meanwhile.
-_ENTRY_HELD = _ENTRY + " FOR SHARE OF e"
+# A change holds the entry, so a recording cannot take it out of the code meanwhile, and two first
+# values of a setting asked for at once are written one after the other.
+_ENTRY_HELD = _ENTRY + " FOR NO KEY UPDATE OF e"
 
 _VALUES = """
     SELECT id, setting, value, updated_by, updated_at, row_version FROM fcon.operator_setting
-    WHERE tenant_id = %(tenant_id)s AND entry_id = %(entry_id)s AND value IS NOT NULL
+    WHERE tenant_id = %(tenant_id)s AND entry_id = %(entry_id)s
 """
 
 # The row to change, locked (convention 13).
@@ -222,9 +233,14 @@ def _below_the_operator(entry: _Entry, setting: Setting) -> InForce:
 
 def _in_force(entry: _Entry, setting: Setting, value: _Value | None) -> InForce:
     """The value in force of one setting, given the operator's value, if any."""
-    if value is None or value.value is None:
-        return _below_the_operator(entry, setting)
-    return InForce(setting.name, value.value, Layer.OPERATOR, value.updated_by, value.updated_at)
+    below = _below_the_operator(entry, setting)
+    if value is None:
+        return below
+    if value.value is None:
+        return replace(below, read_version=value.row_version)
+    return InForce(
+        setting.name, value.value, Layer.OPERATOR, value.updated_by, value.updated_at, below, value.row_version
+    )
 
 
 def effective_settings(store: Store, caller: Caller, name: str) -> EntrySettings:
@@ -255,7 +271,7 @@ def _rows_in_force(entry: _Entry, flows: InForce) -> tuple[InForce, ...]:
         if flows.layer is not Layer.OPERATOR and isinstance(own, str):
             rows.append(InForce(name, own, Layer.CODE))
         else:
-            rows.append(replace(flows, setting=name))
+            rows.append(replace(flows, setting=name, below=None, read_version=0))
     return tuple(rows)
 
 
@@ -266,12 +282,23 @@ def _held_value(tx: Transaction, entry: _Entry, setting: str) -> _Value | None:
 
 @dataclass(frozen=True)
 class _Change:
-    """One change asked for: by whom, of which setting of which entry, and whether the environment is protected."""
+    """One change asked for: by whom, of which setting of which entry, whether the environment is protected.
+
+    `read_version` is the operator's row's version as a page read it (`InForce.read_version`);
+    None changes what is there.
+    """
 
     caller: Caller
     name: str
     setting: str
     protected: bool
+    read_version: int | None
+
+
+def _refuse_moved(change: _Change, row: _Value | None) -> None:
+    """Raises `ChangedBySomeoneElseError` when the operator's row is not at the version the change's page read."""
+    if change.read_version is not None and change.read_version != (0 if row is None else row.row_version):
+        raise ChangedBySomeoneElseError
 
 
 def _refuse_without_a_reason(change: _Change) -> None:
@@ -330,6 +357,7 @@ def _set(tx: Transaction, change: _Change, typed: str) -> Changed:
     row = _held_value(tx, entry, setting)
     if row is not None and row.value == value:
         return Changed(name, setting, value, already=True)
+    _refuse_moved(change, row)
     _refuse_without_a_reason(change)
     if entry.kind == Kind.FLOW and setting == "on" and value == "on":
         _refuse_waiting_for_off_flows(tx, name)
@@ -354,7 +382,14 @@ def _follow_switch(tx: Transaction, entry: _Entry, setting: str, before: str, af
 
 
 def set_setting(  # noqa: PLR0913  # who, which entry, which setting, the value, and the environment: all needed
-    store: Store, caller: Caller, name: str, setting: str, value: str, *, protected: bool
+    store: Store,
+    caller: Caller,
+    name: str,
+    setting: str,
+    value: str,
+    *,
+    protected: bool,
+    read_version: int | None = None,
 ) -> Changed:
     """Sets the operator's value of `setting` of the entry `name`, for a caller who may change settings.
 
@@ -363,10 +398,11 @@ def set_setting(  # noqa: PLR0913  # who, which entry, which setting, the value,
     `NotInCodeError` for an entry no longer in the code, when `protected` and the caller's
     context gives no reason, `NeedsAReasonError`, and `WaitsForAnOffFlowError` for a flow switched
     on while another package's flow producing data it waits for is off (R2.20); each once the
-    refusal is audited.
+    refusal is audited. Raises `ChangedBySomeoneElseError` when the operator's value is no longer
+    at `read_version`, the version a page read (`InForce.read_version`).
     """
     require(store, caller, Action.CHANGE_SETTINGS)
-    change = _Change(caller, name, setting, protected)
+    change = _Change(caller, name, setting, protected, read_version)
     return _audit_refusals(store, change, lambda tx: _set(tx, change, value))
 
 
@@ -379,22 +415,25 @@ def _clear(tx: Transaction, change: _Change) -> Cleared:
     row = _held_value(tx, entry, setting)
     if row is None or row.value is None:
         return Cleared(name, setting, had_value=False, in_force=below)
+    _refuse_moved(change, row)
     _refuse_without_a_reason(change)
     _write(tx, entry, row, setting, None)
     _follow_switch(tx, entry, setting, row.value, below.value)
     return Cleared(name, setting, had_value=True, in_force=below)
 
 
-def clear_setting(store: Store, caller: Caller, name: str, setting: str, *, protected: bool) -> Cleared:
+def clear_setting(  # noqa: PLR0913  # who, which entry, which setting, the environment, and the version read
+    store: Store, caller: Caller, name: str, setting: str, *, protected: bool, read_version: int | None = None
+) -> Cleared:
     """Clears the operator's value of `setting` of the entry `name` (to null, design decision 6).
 
     Allowed on an entry no longer in the code. Without an operator's value it writes nothing.
     Raises `NoSuchEntryError`, a `SettingRefusedError` for a setting the kind does not have, and,
     when `protected` and the caller's context gives no reason, `NeedsAReasonError` once the
-    refusal is audited.
+    refusal is audited; and `ChangedBySomeoneElseError`, as `set_setting` does.
     """
     require(store, caller, Action.CHANGE_SETTINGS)
-    change = _Change(caller, name, setting, protected)
+    change = _Change(caller, name, setting, protected, read_version)
     return _audit_refusals(store, change, lambda tx: _clear(tx, change))
 
 
