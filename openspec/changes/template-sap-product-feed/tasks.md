@@ -21,7 +21,7 @@
 - [x] 3.6 The template's SQL: the tables `products` and `prices`, keyed for the upsert, and the note to run the Postgres package's record of changes beside them
 - [x] 3.7 `scripts/product_index.py`: builds the product's wheels (fcon-sdk, fcon-cli, fcon-server, the connector packages) from the checkout and serves them as a flat package index on 127.0.0.1; its inner tests (design 4)
 - [x] 3.8 The CI job: for each template in `packages/templates/`, `fcon new --template` into a fresh folder, then `fcon check` and `fcon test` there
-- [ ] 3.9 The template's README, the trial guide: start the simulator and the local index, copy, `fcon check`, `fcon test`, make the tables, `fcon run`, look at the tables; then `fcon build --bundle`, publish, install, switch, start a worker, set the connections, watch the dashboard and the tables; what differs on a second machine. Every step run on a clean copy in `D:\AS-WS1\Trials\sap-product-feed\`, and fixed until it works
+- [x] 3.9 The template's README, the trial guide: start the simulator and the local index, copy, `fcon check`, `fcon test`, make the tables, `fcon run`, look at the tables; then `fcon build --bundle`, publish, install, switch, start a worker, set the connections, watch the dashboard and the tables; what differs on a second machine. Every step run on a clean copy in `D:\AS-WS1\Trials\_check-sap-product-feed\` (the manager, 23-Dec-2026: the owner makes their own copy in `sap-product-feed`), and fixed until it works
 - [ ] 3.10 Docs: `docs/project-commands.md` (`--template`), `docs/requirements.md` § 7 (R1.7, R13.11, R13.18, R13.19 as they apply)
 
 ## 4. Completion
@@ -30,4 +30,4 @@
 - [ ] 4.2 Every end-of-change check of the Python column passes (ruff, format, pyright strict, vulture, deptry per package including the new one, pytest with 100% coverage)
 - [ ] 4.3 The review, at most three rounds, its findings triaged; the PR body lists what was deliberately not handled
 - [ ] 4.4 The owner watches the review videos; then sync the specs and archive the change as the branch's last commit
-- [ ] 4.5 `openspec validate template-sap-product-feed --type change --strict` passes before the archive
+- [ ] 4.5 `openspec validate template-sap-product-feed` passes before the archive (without `--strict`: it reads fenced Gherkin scenarios as missing their steps, as for every change here)
