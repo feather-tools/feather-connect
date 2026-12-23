@@ -11,19 +11,23 @@ queued task. The engine's own moves: no audit record (ADR 0030).
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
+from uuid import UUID
 
 from fcon_server.budgets.rules import Length, Priority
 from fcon_server.budgets.windows import has_room
 from fcon_server.engine.attempts import finish_cancelled
 from fcon_server.engine.claims import ClaimedTask
 from fcon_server.engine.leases import is_cancel_requested
-from fcon_server.engine.waits import wait_for_budget, wake_budget_waiters
+from fcon_server.engine.waits import hand_budget_wait, wait_for_budget, wake_budget_waiters
 from fcon_server.store.context import Context
 from fcon_server.store.errors import StoreError
 from fcon_server.store.ids import new_id
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.tenant import DEFAULT_TENANT
+
+if TYPE_CHECKING:  # blocks gives back calls through this module's wake
+    from fcon_server.budgets.blocks import MustWait
 
 logger = logging.getLogger("fcon.budgets")
 
@@ -96,6 +100,27 @@ def park(  # noqa: PLR0913  # the task, the wait the take answered, and the bloc
         budget,
     )
     return "queued"
+
+
+def hand_on(tx: Transaction, claimed: ClaimedTask, next_id: UUID, waited: MustWait) -> None:
+    """Hands the claimed task's wait to `next_id`, the queued task that runs in its stead, queued again at once if there is room.
+
+    A seal told to wait while its slice's next seal is queued is cancelled for it (the slice has one
+    open seal); without its wait, the next one would run into the full budget at once, unseen, again
+    and again (convention 19).
+    """
+    hand_budget_wait(tx, claimed.id, next_id, waited.budget, waited.until, progressed=waited.progressed)
+    logger.info(
+        "tenant %s: %s task %s: waiting for budget %s until %s, in the stead of task %s",
+        claimed.tenant_id,
+        claimed.kind,
+        next_id,
+        waited.budget,
+        f"{waited.until.astimezone(UTC):%Y-%m-%d %H:%M:%S} UTC",
+        claimed.id,
+    )
+    if has_room(tx, waited.budget, waited.priority, waited.calls):
+        wake_budget_waiters(tx, waited.budget, only=next_id)
 
 
 def wake(tx: Transaction, budget: str) -> int:

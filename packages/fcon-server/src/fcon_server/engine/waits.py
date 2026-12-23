@@ -49,6 +49,20 @@ _WAIT_FOR_BUDGET = """
     RETURNING id
 """
 
+# A queued task given the budget wait of the task that ran in its stead (a seal cancelled for its slice's
+# next one), with that task's waits without progress counted on. A task waiting already keeps its wait.
+_HAND_BUDGET_WAIT = """
+    UPDATE fcon.task
+    SET state = 'waiting', waiting_reason = 'budget', waits_for_task_id = NULL, waits_for_budget = %(budget)s,
+        not_before = %(until)s,
+        budget_waits_without_progress = CASE WHEN %(progressed)s THEN 0 ELSE (
+            SELECT ran.budget_waits_without_progress + 1 FROM fcon.task AS ran
+            WHERE ran.tenant_id = %(tenant_id)s AND ran.id = %(from_id)s
+        ) END,
+        updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
+    WHERE tenant_id = %(tenant_id)s AND id = %(id)s AND state = 'queued'
+"""
+
 # Only a waiting task is woken, so a wake that comes late, or twice, changes nothing.
 _WAKE = """
     UPDATE fcon.task
@@ -101,6 +115,17 @@ def wait_for_budget(  # the task, the budget, how long, and whether it progresse
     params |= {"until": until, "progressed": progressed}
     if tx.fetch_one(_Parked, _WAIT_FOR_BUDGET, params | {"now": tx.now(), "engine": ENGINE}) is None:
         raise LeaseLostError
+
+
+def hand_budget_wait(  # noqa: PLR0913  # the two tasks, the budget, how long, and whether progress was made
+    tx: Transaction, from_id: UUID, task_id: UUID, budget: str, until: datetime, *, progressed: bool
+) -> None:
+    """Parks the queued task `task_id` waiting for `budget`, not before `until`, in the stead of `from_id`, which waited.
+
+    Its waits without progress go on from `from_id`'s (convention 19). A task not queued is left as it is.
+    """
+    params: dict[str, object] = {"from_id": from_id, "id": task_id, "budget": budget, "until": until}
+    tx.execute(_HAND_BUDGET_WAIT, params | {"progressed": progressed, "now": tx.now(), "engine": ENGINE})
 
 
 def wake_budget_waiters(tx: Transaction, budget: str, *, due_only: bool = False, only: UUID | None = None) -> int:

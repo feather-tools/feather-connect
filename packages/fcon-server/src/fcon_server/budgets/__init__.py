@@ -12,7 +12,7 @@ from fcon_server.budgets.blocks import Block, Granted, MustWait, NeverFits, give
 from fcon_server.budgets.limits import ListedBudget, NewLimits, clear_limits, list_budgets, set_limits
 from fcon_server.budgets.rules import Priority
 from fcon_server.budgets.tasks import LOGGER, BatchLimit, TaskBudget, batch_limit, task_budget, waits_without_progress
-from fcon_server.budgets.waits import park, wake, wake_due
+from fcon_server.budgets.waits import hand_on, park, wake, wake_due
 
 __all__ = [
     "LOGGER",
@@ -28,6 +28,7 @@ __all__ = [
     "batch_limit",
     "clear_limits",
     "give_back",
+    "hand_on",
     "list_budgets",
     "park",
     "set_limits",

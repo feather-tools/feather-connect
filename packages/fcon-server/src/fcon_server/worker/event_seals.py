@@ -367,8 +367,11 @@ def _end_unsealed(
             else:
                 release_events(tx, partition_id, claimed.claim_token)
             rejection = rejection_of(tx, task, handed) if ending.outcome == TOKEN_REJECTED else None
-            if _would_queue_again(ending, rejection) and _has_next_seal(tx, partition_id):
+            next_seal = _next_seal(tx, partition_id)
+            if _would_queue_again(ending, rejection) and next_seal is not None:
                 finish_cancelled(tx, claimed)  # the slice's next seal takes its events, as the sweeper does
+                if ending.waited is not None:  # and its wait, else it runs into the full budget at once
+                    budgets.hand_on(tx, claimed, next_seal, ending.waited)
                 if rejection == "rerun":  # and this one's rerun with them, so a second rejection still pauses
                     tx.execute(_NEXT_SEAL_RERUN_USED, {"partition_id": partition_id})
                 _next_task(tx, dataset_name, partition_id)
@@ -522,9 +525,15 @@ _NEXT_SEAL_RERUN_USED = """
 """
 
 
+def _next_seal(tx: Transaction, partition_id: UUID) -> UUID | None:
+    """The slice's next seal task, queued or waiting, locked till the transaction ends: the one open seal a slice may have."""
+    found = tx.fetch_one(_NextSeal, _NEXT_SEAL, {"partition_id": partition_id})
+    return None if found is None else found.id
+
+
 def _has_next_seal(tx: Transaction, partition_id: UUID) -> bool:
-    """Whether the slice has its next seal task queued or waiting, locked till the transaction ends: the one open seal a slice may have."""
-    return tx.fetch_one(_NextSeal, _NEXT_SEAL, {"partition_id": partition_id}) is not None
+    """Whether the slice has its next seal task queued or waiting (`_next_seal`)."""
+    return _next_seal(tx, partition_id) is not None
 
 
 def _seal(
