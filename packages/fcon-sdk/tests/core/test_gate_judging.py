@@ -35,7 +35,7 @@ MOVES = {"approval-rule.price-moves": "price moves over 30%"}
 WHY_DOUBLED = "price moves from 100.00 to 200.00, more than 30%"
 
 
-def policy(required: Required | None = None, **operator: str) -> Policy:
+def policy(required: Required | None = None, /, **operator: str) -> Policy:
     """The policy of an operator's settings, `_` in a name standing for `-`; what is `required` is the flow's too."""
     lines = {name.replace("_", "-"): value for name, value in operator.items()}
     return policy_in_force(lines, {}, required or Required())

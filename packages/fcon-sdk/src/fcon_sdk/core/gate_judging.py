@@ -1,0 +1,297 @@
+"""What waits of a delivery under its route's policy (approval-gate, design decisions 2 and 4; `fcon_core`).
+
+A sender asks in this order. `judges_pieces` and `needs_whole` say whether the delivery has to be
+judged at all, and whether as a whole before its first write: a mass delete, a rule holding a group
+or the delivery, and a route that replaces slices can't be told from one block. For that a `Tally`
+is given each piece, then what the destination has (`Holdings`), and gives the `Verdict`. `judge`
+then says of each piece whether it waits, and why. The rules of one change are `core.gate`'s, the
+policy is `core.gate_policy`'s. Shared by the server's senders and the in-memory engine. Pure:
+never reads a database, never asks a destination, and never logs, since a reason holds record values.
+"""
+
+import hashlib
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass, field, replace
+from typing import cast
+
+from fcon_sdk.core.fingerprints import canonical_json
+from fcon_sdk.core.gate import (
+    AnyOf,
+    Changes,
+    FlowCode,
+    Moves,
+    NoRecord,
+    OutOfBounds,
+    Piece,
+    Rule,
+    Scope,
+    why_held,
+    why_mass_delete,
+)
+from fcon_sdk.core.gate_policy import BY_SLICE, MOST_RECORDS, NamedRule, Policy
+
+MASS_DELETE = "mass delete"  # named as a rule is; its space keeps it apart from every rule a person names
+NOT_KNOWN_HOW_MANY = "how many records it would delete is not known"
+EVERY_DELIVERY = "every delivery needs approval"
+
+_HOLDS_WHAT_IS_REQUIRED = frozenset({"never", "watch"})  # the modes in which only what is required holds
+_HOLDS_EACH = frozenset({"every-record", "by-group"})  # the modes in which each change waits, whole deliveries aside
+
+
+def _rules_in_force(policy: Policy) -> Iterator[tuple[str, NamedRule]]:
+    """The rules asked of each piece, by name: all of them, but with no approval only those required."""
+    for name, named in policy.rules.items():
+        if policy.mode != "never" or named.is_required:
+            yield name, named
+
+
+def _holds(policy: Policy, *, is_required: bool) -> bool:
+    """Whether a rule, or the limits, hold what they match; in the mode `watch` one not required only counts it."""
+    return is_required or policy.mode not in _HOLDS_WHAT_IS_REQUIRED
+
+
+def _scope(policy: Policy, rule: Rule) -> Scope:
+    """How much the rule holds; a delivery is of one slice, so the slice's group is the whole delivery."""
+    return "delivery" if rule.scope == "group" and policy.group == BY_SLICE else rule.scope
+
+
+def _holds_every_delivery(policy: Policy) -> bool:
+    """Whether every delivery waits whole, whatever is in it."""
+    return policy.mode == "every-delivery" or (policy.mode == "by-group" and policy.group == BY_SLICE)
+
+
+def _groups_by_field(policy: Policy) -> bool:
+    """Whether a change may wait because of its group, a field's value."""
+    if policy.group == BY_SLICE:
+        return False
+    return policy.mode == "by-group" or any(each.rule.scope == "group" for _, each in _rules_in_force(policy))
+
+
+def asks(policy: Policy) -> frozenset[str]:
+    """The names of the flow's own preconditions to ask of each piece: those in force, never one switched off."""
+    return frozenset(name for name, each in _rules_in_force(policy) if isinstance(each.rule, FlowCode))
+
+
+def needs_current(policy: Policy) -> bool:
+    """Whether what the destination has must be known before a piece is judged: a rule compares with it.
+
+    A group told by a field needs it too, since a delete may carry no record.
+    """
+    compares = any(
+        isinstance(each.rule, Moves | Changes) or (isinstance(each.rule, AnyOf) and each.rule.what != "delete")
+        for _, each in _rules_in_force(policy)
+    )
+    return compares or _groups_by_field(policy)
+
+
+def judges_pieces(policy: Policy) -> bool:
+    """Whether each piece has to be looked at: a rule may match it, to hold or to count, or each waits."""
+    return policy.mode in _HOLDS_EACH or any(True for _ in _rules_in_force(policy))
+
+
+def can_be_mass_delete(policy: Policy, at_most: int) -> bool:
+    """Whether a delivery that deletes `at_most` records may be a mass delete the policy holds or counts.
+
+    The destination has at least the records deleted there, so the largest share they can be is all.
+    Where every change waits anyway, nothing more would.
+    """
+    if policy.mode in _HOLDS_EACH or (policy.mode == "never" and not policy.limits_required):
+        return False
+    return why_mass_delete(policy.limits, at_most, at_most) is not None
+
+
+def needs_whole(policy: Policy, at_most: int | None, *, replaces_slices: bool) -> bool:
+    """Whether the delivery must be judged whole before anything of it is sent (design decision 2).
+
+    `at_most` is the most records it could delete; None when that is not known.
+    """
+    if _holds_every_delivery(policy) or can_be_mass_delete(policy, MOST_RECORDS if at_most is None else at_most):
+        return True
+    return any(
+        _holds(policy, is_required=each.is_required) and (replaces_slices or _scope(policy, each.rule) != "change")
+        for _, each in _rules_in_force(policy)
+    )
+
+
+def group_digest(value: object) -> str:
+    """What a group is told by outside the kept changes: a hash of its value, which is record data. None for no value."""
+    return hashlib.sha256(canonical_json([value]).encode()).hexdigest()
+
+
+def _group_of(policy: Policy, piece: Piece) -> str:
+    """The digest of the piece's group: the field's value it sends, else the one its record has at the destination."""
+    current: Mapping[str, object] = {} if isinstance(piece.current, NoRecord) else piece.current
+    return group_digest({**current, **(piece.record or {})}.get(policy.group))
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """What judging a whole delivery decided: kept with the delivery, and audited, so it never holds a record's value.
+
+    `is_whole` says the delivery waits as one, `why` being the reason. `mass_delete` says why its
+    deletes are too many; `groups` are the groups that wait, by their digest, each with the rule's name.
+    """
+
+    is_whole: bool = False
+    why: str | None = None
+    mass_delete: str | None = None
+    groups: Mapping[str, str] = field(default_factory=dict[str, str])
+
+    def as_json(self) -> dict[str, object]:
+        """As the delivery's row keeps it."""
+        return {
+            "is_whole": self.is_whole,
+            "why": self.why,
+            "mass_delete": self.mass_delete,
+            "groups": dict(self.groups),
+        }
+
+    @classmethod
+    def from_json(cls, kept: Mapping[str, object]) -> Verdict:
+        """The verdict a delivery's row keeps."""
+        return cls(
+            bool(kept["is_whole"]),
+            cast(str | None, kept["why"]),
+            cast(str | None, kept["mass_delete"]),
+            cast(dict[str, str], kept["groups"]),
+        )
+
+
+@dataclass(frozen=True)
+class Judged:
+    """What the policy says of one piece: whether it waits, by which rule and why, and every rule it matched.
+
+    `rule` is the rule's name and `line` its text, which holds no record's value; `why` holds the
+    values that matched. None of them where the mode alone, or another change of its group, makes
+    it wait, but for the rule of that group. `group` is its digest, when the piece waits as part of it.
+    """
+
+    waits: bool = False
+    rule: str | None = None
+    line: str | None = None
+    why: str | None = None
+    group: str | None = None
+    matched: tuple[str, ...] = ()
+
+
+def _with_absent_cleared(rule: Rule, piece: Piece) -> Piece:
+    """The piece with the rule's field sent empty when it is not sent: where a slice is replaced, it is cleared (decision 6)."""
+    if (
+        piece.op == "delete"
+        or not isinstance(rule, Moves | Changes | OutOfBounds)
+        or rule.field in (piece.record or {})
+    ):
+        return piece
+    return replace(piece, record={**(piece.record or {}), rule.field: None})
+
+
+@dataclass(frozen=True)
+class _Match:
+    """A rule that matched a piece, why, and how much it holds; None when it only counts."""
+
+    name: str
+    rule: Rule
+    why: str
+    holds: Scope | None
+
+
+def _matches(policy: Policy, piece: Piece, *, clears_absent: bool) -> list[_Match]:
+    """The rules in force that match the piece, in the order of their names."""
+    found: list[_Match] = []
+    for name, each in _rules_in_force(policy):
+        why = why_held(name, each.rule, _with_absent_cleared(each.rule, piece) if clears_absent else piece)
+        if why is not None:
+            holds = _scope(policy, each.rule) if _holds(policy, is_required=each.is_required) else None
+            found.append(_Match(name, each.rule, why, holds))
+    return found
+
+
+def judge(policy: Policy, verdict: Verdict, piece: Piece, *, clears_absent: bool = False) -> Judged:
+    """What the policy says of one piece, once the delivery's own `verdict` is known, where it needed one.
+
+    A delete of a mass delete says so before any rule that holds it too. `clears_absent` is true on a
+    route that replaces slices, where a field the piece doesn't send is cleared.
+    """
+    matches = _matches(policy, piece, clears_absent=clears_absent)
+    matched = tuple(each.name for each in matches)
+    is_mass_deleted = verdict.mass_delete is not None and piece.op == "delete"
+    if is_mass_deleted:
+        matched = (MASS_DELETE, *matched)
+    group = _group_of(policy, piece) if _groups_by_field(policy) else None
+    if policy.mode != "by-group" and group not in verdict.groups:
+        group = None
+    if is_mass_deleted and _holds(policy, is_required=policy.limits_required):
+        return Judged(True, MASS_DELETE, verdict.mass_delete, verdict.mass_delete, group, matched)
+    holding = next((each for each in matches if each.holds is not None), None)
+    if holding is not None:
+        return Judged(True, holding.name, str(holding.rule), holding.why, group, matched)
+    if group is not None and group in verdict.groups:
+        name = verdict.groups[group]
+        return Judged(True, name, str(policy.rules[name].rule), None, group, matched)
+    if verdict.is_whole or policy.mode in _HOLDS_EACH:
+        return Judged(True, group=group, matched=matched)
+    return Judged(matched=matched)
+
+
+@dataclass(frozen=True)
+class Holdings:
+    """What the destination has of the delivery's slice, as far as the route sent it: how many source records.
+
+    On a route that replaces slices, `keys` are their source keys. `count` is None when it is no
+    longer known what was sent.
+    """
+
+    count: int | None
+    keys: frozenset[str] = frozenset()
+
+
+class Tally:
+    """What judging a whole delivery has seen so far: each piece is added, then `verdict` decides."""
+
+    def __init__(self, policy: Policy, *, replaces_slices: bool) -> None:
+        self._policy = policy
+        self._replaces_slices = replaces_slices
+        self._deleted: set[str] = set()
+        self._sent: set[str] = set()
+        self._groups: dict[str, str] = {}
+        self._whole_by: str | None = None
+
+    def add(self, key: str, piece: Piece) -> None:
+        """Counts one piece of the source record `key`; records are counted, not the pieces they are split into."""
+        (self._deleted if piece.op == "delete" else self._sent).add(key)
+        for match in _matches(self._policy, piece, clears_absent=self._replaces_slices):
+            if match.holds == "delivery" or (match.holds is not None and self._replaces_slices):
+                self._whole_by = self._whole_by or match.name
+            elif match.holds == "group":
+                self._groups.setdefault(_group_of(self._policy, piece), match.name)
+
+    def removed(self, holdings: Holdings) -> frozenset[str]:
+        """The source keys a slice's replacement leaves out, which the destination then no longer has."""
+        return holdings.keys - self._sent if self._replaces_slices else frozenset()
+
+    def verdict(self, holdings: Holdings) -> Verdict:
+        """What waits, once every piece was added."""
+        policy = self._policy
+        limits_hold = _holds(policy, is_required=policy.limits_required)
+        limits_say = policy.mode != "never" or policy.limits_required
+        deletes = len(self.removed(holdings) if self._replaces_slices else self._deleted)
+        mass_delete = (
+            why_mass_delete(policy.limits, deletes, holdings.count)
+            if limits_say and holdings.count is not None
+            else None
+        )
+        why = self._why_whole(mass_delete if limits_hold else None, holdings, limits_hold=limits_hold)
+        return Verdict(why is not None, why, mass_delete, self._groups)
+
+    def _why_whole(self, mass_delete: str | None, holdings: Holdings, *, limits_hold: bool) -> str | None:
+        """Why the delivery waits as one, in words that hold no record's value; None when it does not."""
+        waits_anyway = _holds_every_delivery(self._policy)
+        if mass_delete is not None and (self._replaces_slices or waits_anyway):
+            return mass_delete
+        if self._whole_by is not None:
+            return f"a change matches the rule {self._whole_by}"
+        if waits_anyway:
+            return EVERY_DELIVERY
+        if holdings.count is None and limits_hold and self._policy.limits.ways():
+            return NOT_KNOWN_HOW_MANY
+        return None
