@@ -158,6 +158,25 @@ jobs:
       - run: uv run --directory packages/fcon-simulator deptry .
       - run: uv run pytest
 
+  # The templates (#125): each one under packages/templates/ copied with
+  # `fcon new --template` into a fresh folder, then `fcon check` and `fcon test`
+  # there, with this checkout's fcon (scripts/check_templates.py).
+  templates:
+    name: Templates
+    if: github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: "**/uv.lock"
+      - run: uv sync --locked
+      - run: uv run scripts/check_templates.py "$RUNNER_TEMP/templates"
+
   # One shard of the suite: whole features, balanced by the recorded seconds
   # in acceptance-tests/feature-seconds.json (scripts/acceptance_shards.py).
   acceptance-shard:

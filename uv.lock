@@ -14,6 +14,7 @@ members = [
     "fcon-connector-sap-s4-cpi",
     "fcon-sdk",
     "fcon-server",
+    "fcon-template-sap-product-feed",
     "fcon-workspace",
 ]
 
@@ -481,6 +482,11 @@ requires-dist = [
 ]
 
 [[package]]
+name = "fcon-template-sap-product-feed"
+version = "0.1.0"
+source = { editable = "packages/templates/fcon-template-sap-product-feed" }
+
+[[package]]
 name = "fcon-workspace"
 version = "0"
 source = { virtual = "." }
@@ -496,6 +502,7 @@ dev = [
     { name = "deptry" },
     { name = "fcon-connector-postgres" },
     { name = "fcon-connector-sap-s4-cpi" },
+    { name = "fcon-template-sap-product-feed" },
     { name = "httpx2" },
     { name = "pyright", extra = ["nodejs"] },
     { name = "pytest" },
@@ -517,6 +524,7 @@ dev = [
     { name = "deptry" },
     { name = "fcon-connector-postgres", editable = "packages/connectors/fcon-connector-postgres" },
     { name = "fcon-connector-sap-s4-cpi", editable = "packages/connectors/fcon-connector-sap-s4-cpi" },
+    { name = "fcon-template-sap-product-feed", editable = "packages/templates/fcon-template-sap-product-feed" },
     { name = "httpx2" },
     { name = "pyright", extras = ["nodejs"] },
     { name = "pytest" },

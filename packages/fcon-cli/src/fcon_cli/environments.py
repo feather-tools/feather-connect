@@ -17,7 +17,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from fcon_cli.project.findings import UsedWronglyError
-from fcon_cli.project.layout import LOCAL_FILE, PROJECT_FILE, Table, as_table, find_root
+from fcon_cli.project.layout import LOCAL_FILE, PROJECT_FILE, Table, as_table, find_root, load_toml
 
 NAME = re.compile(r"[A-Za-z0-9_-]+")
 TOKEN = re.compile(r"[A-Za-z0-9_-]+")  # a token's characters (fcon_server.users.tokens), so none breaks a header
@@ -49,7 +49,7 @@ def _toml(path: Path) -> Table:
     if not path.is_file():
         return {}
     try:
-        return tomllib.loads(path.read_text(encoding="utf-8"))
+        return load_toml(path)
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as err:
         raise UsedWronglyError(
             "bad-toml", path.name, f"{path.name} cannot be read as TOML: {err}", "Correct it: TOML in UTF-8 (toml.io)."

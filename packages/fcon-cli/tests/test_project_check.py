@@ -107,6 +107,14 @@ def test_a_settings_file_that_is_not_toml_is_an_error(project: Path, fcon: Fcon)
     assert _codes(fcon) == [("error", "bad-toml")]
 
 
+def test_files_saved_with_a_byte_order_mark_are_read(project: Path, fcon: Fcon) -> None:
+    for name in ("fcon.toml", "pyproject.toml"):  # PowerShell 5.1's Set-Content -Encoding utf8 writes one
+        (project / name).write_text((project / name).read_text(encoding="utf-8"), encoding="utf-8-sig")
+    (project / "fcon.local.toml").write_text("[secrets]\n", encoding="utf-8-sig")
+    (project / ".gitignore").write_text("fcon.local.toml\n", encoding="utf-8")
+    assert _codes(fcon) == []
+
+
 def test_a_pyproject_without_name_or_version_is_an_error(project: Path, fcon: Fcon) -> None:
     (project / "pyproject.toml").write_text('[project]\nname = "shop-flows"\n', encoding="utf-8")
     assert _codes(fcon) == [("error", "bad-pyproject")]

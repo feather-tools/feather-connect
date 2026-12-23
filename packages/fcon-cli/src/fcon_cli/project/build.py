@@ -12,7 +12,6 @@ all of it succeeded, so a build that fails leaves `dist/` as it was. Signing is 
 import shutil
 import subprocess
 import tempfile
-import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,7 +21,7 @@ from fcon_cli.problems import Level
 from fcon_cli.project.bundle import BundleError, Download, download_libraries, fetch_wheel
 from fcon_cli.project.check import check_into
 from fcon_cli.project.findings import Finding, Report
-from fcon_cli.project.layout import PYPROJECT, Project, as_table
+from fcon_cli.project.layout import PYPROJECT, Project, as_table, load_toml
 from fcon_sdk import CONTRACT, Declarations, catalog_definitions, write_catalog
 from fcon_sdk.package_file import LOCK, SUFFIX, Manifest, PackageFileError, parse_lock, write_package_file
 
@@ -149,7 +148,7 @@ def _refused(err: PackageFileError, package_file: str) -> _NotBuilt:
 
 def _summary(project: Project) -> str:
     """The package's summary, `[project] description` in pyproject.toml; raises `_NotBuilt` when it gives none."""
-    pyproject = tomllib.loads((project.root / PYPROJECT).read_text(encoding="utf-8"))  # the check has read it
+    pyproject = load_toml(project.root / PYPROJECT)  # the check has read it
     description = as_table(pyproject.get("project")).get("description")
     if isinstance(description, str) and description.strip():
         return description

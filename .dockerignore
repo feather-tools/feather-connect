@@ -10,6 +10,9 @@
 # A connector package's metadata only, so the lock file matches the workspace (Dockerfile).
 !packages/connectors/*/pyproject.toml
 !packages/connectors/*/README.md
+# A template package's metadata only, for the same reason.
+!packages/templates/*/pyproject.toml
+!packages/templates/*/README.md
 
 # Caches, inside what is allowed
 **/__pycache__
