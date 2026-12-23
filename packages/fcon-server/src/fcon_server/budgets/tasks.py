@@ -33,7 +33,8 @@ class _Found:
     priority: Priority
 
 
-# The definitions at the task's own version, which its code runs, not the live one (adversarial round 2).
+# The definitions at the task's own version, which its code runs, not the live one (adversarial round 2); the
+# dataset by its name at that version, which a later version may have renamed (round 3).
 _TASK_BUDGET = """
     SELECT
         CASE
@@ -55,12 +56,12 @@ _TASK_BUDGET = """
     LEFT JOIN fcon.operator_setting AS flow_operator
         ON flow_operator.tenant_id = %(tenant_id)s AND flow_operator.entry_id = flow.id
             AND flow_operator.setting = 'call-priority' AND flow_operator.value IS NOT NULL
-    LEFT JOIN fcon.catalog_entry AS dataset
-        ON dataset.tenant_id = %(tenant_id)s AND dataset.kind = 'dataset'
-            AND dataset.name = flow_code.definition ->> 'dataset'
-    LEFT JOIN fcon.catalog_definition AS dataset_code
-        ON dataset_code.tenant_id = %(tenant_id)s AND dataset_code.package_version_id = version.id
-            AND dataset_code.entry_id = dataset.id
+    LEFT JOIN (
+        fcon.catalog_definition AS dataset_code
+        JOIN fcon.catalog_entry AS dataset
+            ON dataset.tenant_id = %(tenant_id)s AND dataset.id = dataset_code.entry_id AND dataset.kind = 'dataset'
+    ) ON dataset_code.tenant_id = %(tenant_id)s AND dataset_code.package_version_id = version.id
+        AND dataset_code.name = flow_code.definition ->> 'dataset'
     LEFT JOIN fcon.delivery AS delivery ON delivery.tenant_id = %(tenant_id)s AND delivery.id = task.delivery_id
     LEFT JOIN fcon.catalog_entry AS route ON route.tenant_id = %(tenant_id)s AND route.id = delivery.route_id
     LEFT JOIN fcon.catalog_definition AS route_code
