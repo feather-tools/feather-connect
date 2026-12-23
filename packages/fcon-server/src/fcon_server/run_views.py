@@ -26,12 +26,18 @@ OVERVIEW_PATH = "/"
 RUNS_PATH = "/runs"
 CONNECTIONS_PATH = "/connections"
 CONNECTORS_PATH = "/connectors"
+PACKAGES_PATH = "/packages"
+FLOWS_PATH = "/flows"
+WORKERS_PATH = "/workers"
 # The sidebar's items, in order: the one plain menu every role sees until #108 narrows it by role.
 MENU = (
     ("Overview", OVERVIEW_PATH),
     ("Runs", RUNS_PATH),
+    ("Flows", FLOWS_PATH),
+    ("Packages", PACKAGES_PATH),
     ("Connections", CONNECTIONS_PATH),
     ("Connectors", CONNECTORS_PATH),
+    ("Workers", WORKERS_PATH),
 )
 STYLESHEET_PATH = "/static/fcon.css"
 SIGN_OUT_PATH = "/sign-out"
@@ -153,6 +159,12 @@ def when(moment: datetime) -> str:
     return moment.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
+def sentence(text: str) -> str:
+    """`text` as a sentence: a capital letter, unless it opens with a name such as `shop-flows.orders`, and one full stop."""
+    opens_with_a_name = any(mark in text.split(" ", 1)[0] for mark in ".-/")
+    return (text if opens_with_a_name else f"{text[:1].upper()}{text[1:]}").rstrip(".") + "."
+
+
 def lasted(span: timedelta) -> str:
     """A duration as the pages show it: `1 h 2 min`, `2 min 5 s` or `45 s`."""
     seconds = max(0, int(span.total_seconds()))
@@ -193,13 +205,22 @@ def retry_path(run_id: UUID, task_id: UUID) -> str:
 
 @dataclass(frozen=True)
 class ActionForm:
-    """A run action's form: where it posts, its button, the version or flow it names, and whether it asks a reason."""
+    """An action's form: where it posts, its button, the version or flow it names, and whether it asks a reason.
+
+    `about` is the thing acted on, said after the button's words to a screen reader when a page
+    has the same button for several; `fields` are more hidden fields; `is_quiet` a button that is
+    not the page's main one. `reason_id` tells the Reason fields of a page's forms apart.
+    """
 
     action: str
     button: str
     version: int | None = None
     flow: str | None = None
     asks_reason: bool = False
+    about: str | None = None
+    fields: Fields = ()
+    is_quiet: bool = False
+    reason_id: str = "action-reason"
 
 
 def log_path(run_id: UUID) -> str:
@@ -372,7 +393,7 @@ def runs_view(  # noqa: PLR0913  # who, the page read, when, how it was asked fo
 
 @dataclass(frozen=True)
 class TaskLine:
-    """A task as its run's page shows it; `one_line` is the text of a plan done at its first try."""
+    """A task as its run's page shows it; `one_line` is the text of a plan done at its first try, `waiting` what it waits for."""
 
     name: str
     href: str
@@ -381,6 +402,7 @@ class TaskLine:
     records: str
     error: str
     one_line: str | None
+    waiting: str | None = None
 
 
 @dataclass(frozen=True)
@@ -429,6 +451,13 @@ def run_facts(run: RunRow, now: datetime) -> tuple[Fact, ...]:
     )
 
 
+def waiting_for(task: TaskRow) -> str | None:
+    """What a waiting task waits for, when it is a budget: "waiting for budget shop-api until 2026-12-21 14:05:00 UTC"."""
+    if task.state != "waiting" or task.waits_for_budget is None or task.not_before is None:
+        return None
+    return f"waiting for budget {task.waits_for_budget} until {when(task.not_before)}"
+
+
 def task_line(task: TaskRow, run_id: UUID) -> TaskLine:
     """A task's row on its run's page."""
     return TaskLine(
@@ -439,6 +468,7 @@ def task_line(task: TaskRow, run_id: UUID) -> TaskLine:
         records="–" if task.records is None else str(task.records),
         error=task.error or "",
         one_line="Planned the run at its first try" if task.is_one_line else None,
+        waiting=waiting_for(task),
     )
 
 

@@ -21,6 +21,7 @@ from fcon_sdk.boundary.secrets import Redactor
 from fcon_sdk.changes import Change, ChangeBlock, Record
 from fcon_sdk.core.keys import change_id, idem_key, key_of
 from fcon_server.engine.claims import ClaimedTask
+from fcon_server.hosting.calls import Calls
 from fcon_server.hosting.session import (
     DECODED_PER_BODY,
     BlockQuestion,
@@ -97,6 +98,7 @@ def run_shape(  # noqa: PLR0913  # as `session.run_deliver`
     preconditions: Collection[str],
     package_log: PackageLog | None = None,
     lookups: Lookups | None = None,
+    calls: Calls | None = None,
 ) -> ShapedBlock | DeliverEnding:
     """Has the host shape a block of source changes, writing nothing: the pieces to judge, and the source keys sent nothing.
 
@@ -118,7 +120,7 @@ def run_shape(  # noqa: PLR0913  # as `session.run_deliver`
 
     asked = block_fields(request, block) | {"preconditions": sorted(preconditions)}
     question = BlockQuestion("shape", asked, encode_changes(block.changes), read)
-    return ask_host(host, claimed, request, question, package_log, lookups)
+    return ask_host(host, claimed, request, question, package_log, lookups, calls)
 
 
 def _checked_current(block: ChangeBlock, body: bytes, cap: int) -> CurrentValues:
@@ -141,6 +143,7 @@ def run_current(  # noqa: PLR0913  # as `session.run_deliver`
     block: ChangeBlock,
     package_log: PackageLog | None = None,
     lookups: Lookups | None = None,
+    calls: Calls | None = None,
 ) -> CurrentValues | NoCurrentValues | DeliverEnding:
     """Asks what the destination has now for each of the block's changes, or says it can't be read.
 
@@ -156,4 +159,4 @@ def run_current(  # noqa: PLR0913  # as `session.run_deliver`
         return _checked_current(block, frame.body, request.block_cap) if frame.type == "current" else None
 
     question = BlockQuestion("current", block_fields(request, block), encode_changes(block.changes), read)
-    return ask_host(host, claimed, request, question, package_log, lookups)
+    return ask_host(host, claimed, request, question, package_log, lookups, calls)

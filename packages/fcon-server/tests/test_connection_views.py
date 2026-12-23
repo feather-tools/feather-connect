@@ -42,7 +42,8 @@ def a_connection(
     *,
     is_in_code: bool = True,
 ) -> ShownConnection:
-    return ShownConnection("erp-prices", ("shop-flows.prices",), is_in_code, settings, secrets, last_test)
+    users = ("shop-flows.prices",) if is_in_code else ()
+    return ShownConnection("erp-prices", users, is_in_code, settings, secrets, last_test)
 
 
 # -- the list --------------------------------------------------------------------------

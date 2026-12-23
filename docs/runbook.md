@@ -307,7 +307,8 @@ the sign-in".
 
 ### A switch waits, or keeps failing
 
-- **What it means:** `fcon packages --env <name>` shows `switching to <version>`: the version
+- **What it means:** `fcon packages --env <name>`, or the dashboard's Packages page, shows
+  `switching to <version>`: the version
   switched on still serves, and no worker has started the target yet (`fcon switch` said
   `waiting for a worker` when none was heard from). `failed to switch to <version>: <error>`:
   ten starts failed in total, across workers, and the version before it stays on. Each start
@@ -318,7 +319,8 @@ the sign-in".
   as at install.
 - **What to do:** fix the cause (the code, the worker's machine, its free host slots), then
   `fcon switch <package> --restart --env <name>` to try again from no failed starts, or
-  `fcon switch <package> --cancel --env <name>` to give up; a person's own switch to another
+  `fcon switch <package> --cancel --env <name>` to give up, or press Try again or Cancel the
+  switch on the package's page; a person's own switch to another
   version replaces it. A cancel needs `--reason` in production, as a switch does.
 
 ### A switch fails with "no free host slot"
@@ -359,7 +361,7 @@ the sign-in".
 
 ### Work waits, and no worker runs it
 
-Run `fcon workers` (with `docker compose -f deploy/compose.yaml exec worker` before it on one
+Open the dashboard's Workers page, or run `fcon workers` (with `docker compose -f deploy/compose.yaml exec worker` before it on one
 machine). A worker shown as gone has been silent for 30 s: look at its logs, and restart it. A
 version listed as one no worker hosts needs a worker started with that package's folder; until
 installed versions are hosted (#68), the setup's worker hosts none, though it installs them. A read that ends with "its
@@ -375,6 +377,70 @@ deliver`; `--json` gives it under `"waiting"`). What piles up says where to look
   hosts are listed below the count. Deliver tasks also wait, on purpose, behind an earlier
   delivery of their route and slice, while a route is paused, or while another sender holds the
   delivery (a minute, the pause, a lease): `fcon data deliveries <route>` says which.
+
+### Work waits for a budget
+
+A read, a delivery or a pushed dataset's fetch whose dataset or route names a budget stops when a
+window of the budget's limits is full, and waits until it frees, spending none of its tries. It
+is shown, not failed: the run's page and `fcon runs` say "waiting for budget shop-api until
+2026-12-22 00:00:00 UTC" (the end of the window that was full, in UTC); the worker logs a
+`fcon.budgets` line naming the task, the budget, the full window and its end.
+
+- **First checks:** `fcon budgets` lists each budget the code names or an operator set, its limits,
+  its reserved share and the calls used in each window now (`--json` gives each window under
+  `"windows"`). A day's limit used up waits until 00:00 UTC; a second's or a minute's frees within
+  seconds.
+- **It carries on by itself:** the server's scheduler leader wakes every task whose window has
+  ended (every 5 s, so a per-second wait can last a few seconds longer), and calls given back by
+  other work wake waiters sooner. With no `fcon server` running, nothing wakes them (see "A flow
+  doesn't run on its schedule"). A read carries on from the last block it wrote; a delivery is
+  back to waiting with the tries it had left, none spent on the wait, and sends its unfinished
+  block again, which its idempotency
+  keys make harmless; a fetch's events wait untried.
+- **A big delivery or fetch:** a batch needing more calls than the budget's smallest window allows
+  is cut to fit when it starts, so it finishes window by window: the task's log says "split to fit
+  budget shop-api: 1,000 calls per hour; 5 blocks", then "block 2 of 5 sent" as it goes (5,000
+  changes at 1,000 an hour take about 5 hours). A delivery started before its limit was set or
+  lowered keeps its blocks: if one of them needs more calls than a window allows, raise the limit.
+- **To release it now:** raise or clear the limit, `fcon budgets set shop-api --per-day 200
+  --reason "the shop raised our plan" --env <name>` (or `fcon budgets clear shop-api`), at the
+  operator role; a protected environment needs the reason. The budget's waiting work is queued at
+  once. Raise a limit only to what the other system allows: the budget is there so its 429s and
+  blocks never happen.
+- **Urgent work starved by other work:** give the budget a reserved share (`--reserved 30`) and
+  make the urgent flow or route high priority (`fcon settings set <flow or route> call-priority high`);
+  normal work then stops short of the reserved share.
+
+### Work fails as never fitting its budget
+
+Work never waits for a budget for ever (convention 19). It fails, lasting, saying so:
+
+- "one call counts as 20 and shop-api allows 10 a second" ("at normal priority" when the reserved
+  share is what leaves too little): one call costs more than the budget's shortest window could
+  ever allow. It fails at its first try and made no call.
+- "never fits budget shop-api (1,000 calls per hour): raise the limit or retry": since its last
+  step a wait keeps (a read's block moving its cursor on, a delivery's block done), the work has
+  spent all the budget's longest limited window allows, within one such window, so after a wait it
+  would replay the same calls and stop at the same point, every window. Typical causes: a limit
+  lowered after a delivery cut its blocks, a source that makes more calls per block than a day
+  allows, a reverse or a pushed dataset's comparison (which start over after a wait) bigger than a
+  window. Work
+  that replays within a shorter window (a minute's, say) is stopped by the next entry instead.
+- "made no progress through budget shop-api in 3 waits: other work takes its calls, or each try
+  replays the same calls; raise the limit, give this work a reserved share, or retry": the work
+  waited three times in a row without a step a wait keeps in between. Other work at the same or
+  higher priority keeps taking the window first, or the work's first step needs more of the
+  window than is left each time. Raise the limit, or give this work a reserved share and make it
+  high priority (above), then retry it.
+- "grants of calls in a row ended before a call could use them": the worker reaches its
+  supervisor too slowly for a per-second budget; check the worker's machine and network.
+
+Work that only needs more calls than a window allows, across several blocks, is never failed:
+it waits for the next window and carries on.
+
+- **What to do:** raise the limit it names, if the other system allows it, or make the flow or
+  route high priority (`call-priority`) when the budget keeps a reserved share; or have the
+  connector count the call as less, if it truly costs less. Then `fcon retry <task id>`.
 
 ### A worker refuses to start: "Package hosts can't run isolated on this machine"
 

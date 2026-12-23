@@ -20,13 +20,15 @@ fcon-server = { workspace = true }
 fcon-cli = { workspace = true }
 fcon-connector-postgres = { workspace = true }
 fcon-connector-sap-s4-cpi = { workspace = true }
+fcon-template-sap-product-feed = { workspace = true }
 
 [dependency-groups]
 # The built-in connector packages are in development's environment only, for their tests: the
-# product's image installs none of them (R13.16).
+# product's image installs none of them (R13.16). The templates likewise, for `fcon new --template`.
 dev = [
     "fcon-connector-postgres",
     "fcon-connector-sap-s4-cpi",
+    "fcon-template-sap-product-feed",
     "pytest",
     "pytest-cov",
     "ruff",
@@ -99,7 +101,7 @@ convention = "google"
 max-complexity = 10
 
 [tool.ruff.lint.isort]
-known-first-party = ["fcon_sdk", "fcon_server", "fcon_cli", "fcon_connector_postgres", "fcon_connector_sap_s4_cpi", "worktree_env", "check_migrations"]
+known-first-party = ["fcon_sdk", "fcon_server", "fcon_cli", "fcon_connector_postgres", "fcon_connector_sap_s4_cpi", "worktree_env", "check_migrations", "product_index", "check_templates"]
 
 [tool.ruff.lint.per-file-ignores]
 # Tests assert, start the command they test, and use made-up passwords.
@@ -114,7 +116,12 @@ pythonVersion = "3.14"
 venvPath = "."
 venv = ".venv"
 include = ["packages", "tests", "scripts", "conftest.py"]
-extraPaths = ["scripts", "packages/fcon-server/tests"]
+# A template's project imports its own module from its src/, as a copy of it does.
+extraPaths = [
+    "scripts",
+    "packages/fcon-server/tests",
+    "packages/templates/fcon-template-sap-product-feed/src/fcon_template_sap_product_feed/project/src",
+]
 
 [tool.vulture]
 paths = ["packages", "scripts"]
@@ -154,6 +161,15 @@ ignore_names = [
     "hint_id",
     "asks_reason",
     "test_action",
+    "checksum_shown",
+    "has_failed",
+    "intro",
+    "is_quiet",
+    "never_run",
+    "problems_heading",
+    "set_by",
+    "shows_isolation",
+    "style",
     "pytestmark",  # pytest reads a test module's marks from it
     "pytest_plugins",  # pytest reads the plugins a root conftest turns on from it
     "total_tokens",  # anyio's thread limit, set by a test that fills every worker thread
@@ -169,6 +185,7 @@ ignore_names = [
     # Called from outside our code: `ctx.lookup` by a package's transforms; a test web API's handlers by http.server.
     "lookup",
     "do_GET",
+    "do_POST",
     "do_PUT",
     "log_message",
     # Read from outside our code (server-commands): urllib calls a redirect handler's `redirect_request` and an
@@ -191,6 +208,8 @@ ignore_names = [
     "last_run_state",
     "last_run_at",
     "live_workers",
+    "waiting_tasks",
     "parse_shard",  # scripts/acceptance_shards.py: called by acceptance-tests/run_acceptance.py, outside vulture's paths
     "assign",
+    "allow_reuse_address",  # scripts/product_index.py: read by socketserver when the index binds its port
 ]

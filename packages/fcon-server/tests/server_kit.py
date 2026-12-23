@@ -9,12 +9,13 @@ a delivery, apply it whole, hold it whole or some of its records for approval, m
 `kept_of`: a change as it is kept while it waits for approval.
 `ScriptedHost`: a package host that sends frames written ahead, for a session's tests of a host
 that breaks the rules.
+`BudgetService`: the budget service as one task's calls use it, answering each take as it is told.
 """
 
 import io
 import secrets
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import IO
 from uuid import UUID
 
@@ -24,6 +25,7 @@ from fcon_sdk.boundary.frames import Frame, read_frame, write_frame
 from fcon_sdk.boundary.secrets import Redactor
 from fcon_sdk.core.gate_judging import EVERY_DELIVERY, Verdict
 from fcon_sdk.core.partitions import Field, Scheme, Values
+from fcon_server.budgets import Block, Granted, MustWait, NeverFits
 from fcon_server.data.reading import ReadSettings, start_read
 from fcon_server.data.versions import Dataset
 from fcon_server.delivery import holding, ledger, order, recording, sending
@@ -357,3 +359,22 @@ class _BrokenPipe(io.BytesIO):
 
     def write(self, data: object) -> int:  # pyright: ignore[reportIncompatibleMethodOverride]  # refuses everything
         raise BrokenPipeError
+
+
+@dataclass
+class BudgetService:
+    """The budget service as one task's calls use it (`hosting.calls.Budgets`): each take answered as told, each ask kept."""
+
+    takes: list[Granted | MustWait | NeverFits] = field(default_factory=list[Granted | MustWait | NeverFits])
+    budget: str = "shop-api"
+    taken: list[tuple[int, int]] = field(default_factory=list[tuple[int, int]])
+    given_back: list[tuple[Block, int]] = field(default_factory=list[tuple[Block, int]])
+
+    def take(self, want: int, cost: int) -> Granted | MustWait | NeverFits:
+        """The next answer it was told to give; keeps what was asked."""
+        self.taken.append((want, cost))
+        return self.takes.pop(0)
+
+    def give_back(self, block: Block, unused: int) -> None:
+        """Keeps what was given back."""
+        self.given_back.append((block, unused))

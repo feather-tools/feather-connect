@@ -139,6 +139,16 @@ def test_a_destination_given_its_own_deletes_skips_them() -> None:
     assert _sent(result) == []
 
 
+def test_a_local_run_takes_budgets_on_its_dataset_and_route_and_limits_nothing() -> None:
+    source, dw = _source(), MemoryDestination("dw")
+    orders = fc.Dataset("orders", source=source, key="order_id", change=fc.Cursor("updated_at"), budget="shop-api")
+    flow = fc.Flow("orders-sync", orders, to=[fc.Route(dw, budget="dw-api")])
+
+    result = MemoryEngine(ControlledClock()).run(flow, destinations={"dw": dw})
+
+    assert _sent(result) == [("upsert", "1001"), ("upsert", "1002")]
+
+
 def test_the_last_try_fails_the_delivery_and_says_how_many_tries() -> None:
     clock = ControlledClock(START)
     engine = MemoryEngine(clock, EngineSettings(retry=RetryPolicy(tries=3)))

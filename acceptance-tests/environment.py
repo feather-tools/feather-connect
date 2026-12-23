@@ -8,6 +8,8 @@ from pages.accessibility import AccessibilityCheck
 from pages.another_site import AnotherSite
 from pages.approvals import Approvals
 from pages.audit_log import AuditLog
+from pages.budget_commands import BudgetCommands
+from pages.budget_project import BudgetProject
 from pages.catalog_commands import CatalogCommands
 from pages.choose_password_page import ChoosePasswordPage
 from pages.connection_commands import ConnectionCommands
@@ -24,6 +26,7 @@ from pages.event_commands import EventCommands
 from pages.events_project import EventsProject
 from pages.first_admin import FirstAdministrator
 from pages.flow_code import FlowCode
+from pages.flow_pages import FlowPage, FlowsPage
 from pages.flow_tests import FlowTests
 from pages.project_commands import ProjectCommands
 from pages.readiness import Readiness
@@ -35,6 +38,7 @@ from pages.oauth2_project import OAuth2Project
 from pages.order_ledger_project import OrderLedgerProject
 from pages.overview_page import OverviewPage
 from pages.package_installing import PackageInstalling
+from pages.package_pages import PackagePage, PackagesPage
 from pages.package_publishing import PackagePublishing
 from pages.package_switching import PackageSwitching
 from pages.own_product import OwnProduct
@@ -55,10 +59,12 @@ from pages.sign_in_page import SignInPage
 from pages.simulator_control_api import SimulatorControlApi
 from pages.simulator_control_page import SimulatorControlPage
 from pages.standard_setup import StandardSetup
+from pages.template_project import TemplateProject
 from pages.terminal import Terminal
 from pages.user_commands import UserCommands
 from pages.store_table import StoreTable
 from pages.workers import Workers
+from pages.workers_page import WorkersPage
 from pages.pos_control_api import PosControlApi
 from pages.pos_control_page import PosControlPage
 from pages.pos_program import PosProgram
@@ -85,6 +91,7 @@ SCREEN_FEATURES = (
     "Events and Readiness",
     "Connector Packages",
     "Postgres Connector",
+    "Call Budgets",
     "SAP S4 CPI Connector",
     "Package Registry",
     "Package Install",
@@ -182,6 +189,11 @@ def before_scenario(context, scenario):
     context.connector_listing = ConnectorListing(context.world, context.connections, context.dashboard,
                                                  context.accessibility)  # fmt: skip
     context.connection_page = ConnectionPage(context.world)
+    context.packages_page = PackagesPage(context.world)
+    context.package_page = PackagePage(context.world)
+    context.flows_page = FlowsPage(context.world)
+    context.flow_page = FlowPage(context.world)
+    context.workers_page = WorkersPage(context.world)
     context.run_actions = RunActions(context.world, context.catalog, context.audit_log)
     context.container_host = ContainerHost(context.world)
     context.standard_setup = StandardSetup(context.world, context.container_host)
@@ -200,8 +212,11 @@ def before_scenario(context, scenario):
     context.oauth2_project = OAuth2Project(context.world, context.catalog, context.workers, context.connections,
                                            context.simulator, context.connection_tokens, context.given_tokens,
                                            context.pos_program)  # fmt: skip
+    context.budget_project = BudgetProject(context.world, context.workers, context.catalog, context.server_commands)
+    context.budgets = BudgetCommands(context.world, context.server_commands, context.audit_log)
     context.sap_project = SapProject(context.world, context.catalog, context.workers, context.connections,
                                      context.simulator, context.server_commands)  # fmt: skip
+    context.template_project = TemplateProject(context.world, context.project_commands, context.simulator)
     if scenario.feature.name in SCREEN_FEATURES:
         context.world.screen.open()  # VIDEO=1 only: these scenarios open no web page
 
@@ -225,6 +240,9 @@ def after_scenario(context, scenario):
     workers = getattr(context, "workers", None)
     if workers is not None:
         workers.close()  # the scenario's workers, stopped, and its package folders
+    budget_project = getattr(context, "budget_project", None)
+    if budget_project is not None:
+        budget_project.close()  # the scenario's stub shop and its package's folder
     host_isolation = getattr(context, "host_isolation", None)
     if host_isolation is not None:
         host_isolation.close()  # the run's worker running its hosts unisolated, stopped
@@ -261,6 +279,9 @@ def after_scenario(context, scenario):
     package_publishing = getattr(context, "package_publishing", None)
     if package_publishing is not None:
         package_publishing.close()  # the team's own package index stops, the copies of package files go
+    template_project = getattr(context, "template_project", None)
+    if template_project is not None:
+        template_project.close()  # the scenario's shop database, with its users
     project_commands = getattr(context, "project_commands", None)
     if project_commands is not None:
         project_commands.close()  # the scenario's project folder

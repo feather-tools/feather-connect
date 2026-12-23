@@ -1,6 +1,6 @@
 """The operator's workers: `fcon worker --package <dir>` started in the
-background, stopped or killed, and `fcon workers --json` read back. The
-running-work scenarios.
+background, stopped or killed, and `fcon workers --json` read back (without
+`--json`, for its words). The running-work scenarios.
 
 A scenario's package is a small flow package this page object writes into a
 folder of the scenario's own (`<package>-<version>/`, laid out as `fcon new`
@@ -484,6 +484,14 @@ class Workers:
         result = self.catalog.record(self._definitions(package, version))
         return None if result.ended_well() else "%s %s was not recorded: %r" % (package, version, result)
 
+    def record_folder(self, folder, package, version):
+        """A package version written elsewhere (pages/budget_project.py), taken as this scenario's and recorded in the
+        catalog from its code's definitions: None, or why it was not recorded."""
+        self.folders[(package, version)] = folder
+        self.latest[package] = version
+        result = self.catalog.record(self._definitions(package, version))
+        return None if result.ended_well() else "%s %s was not recorded: %r" % (package, version, result)
+
     def ensure_in_catalog(self, package, version):
         """The package version in the catalog, unless the scenario has written it already; None, or why not."""
         return None if (package, version) in self.folders else self.in_catalog(package, version)
@@ -704,6 +712,14 @@ class Workers:
         unhosted = [(each[UNHOSTED_PACKAGE], each[UNHOSTED_VERSION]) for each in listing[UNHOSTED_KEY]]
         return None if (package, version) in unhosted else "%s %s is not among %r: %r" % (
             package, version, unhosted, listing)  # fmt: skip
+
+    def printed(self):
+        """What `fcon workers` prints, without --json: its lines."""
+        code, out, err, timed_out = stack.finish_fcon(stack.start_fcon([WORKERS], self._settings()))
+        result = Result(WORKERS, code, out, err, timed_out)
+        self.world.screen.command("fcon " + result.command, out + err, code)
+        assert result.ended_well(), "the workers could not be listed: %r" % result
+        return [line.strip() for line in out.splitlines()]
 
     def look_at_list(self):
         """The operator lists the workers."""

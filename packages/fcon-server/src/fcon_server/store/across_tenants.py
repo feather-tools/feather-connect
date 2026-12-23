@@ -1,7 +1,8 @@
 """The only statements that run across tenants (engine-core design decision 2, ADR 0030), by name.
 
 The engine's claim, the sweeper's scans, the scheduler's scan of scheduled flows (ADR 0035), the
-leader's scan of the flows that wait for their data (events-and-readiness, decision 6) and a
+leader's scan of the flows that wait for their data (events-and-readiness, decision 6), the
+leader's scan of the budgets whose waiters are due (call-budgets, decision 8) and a
 worker's claim of a connection's test (run-actions, design decision 3) serve every tenant, so they
 can't be scoped to one; so do the sweeper's scans of registry uploads left incomplete
 (package-registry, design decision 8), and a worker's claim of an install, the sweeper's scan of
@@ -9,8 +10,8 @@ answered installs and a worker's check of its cache of environments (package-ins
 decisions 2, 3 and 8).
 `Transaction.fetch_across_tenants` runs a statement named here and refuses anything else; each
 row it gives carries its tenant, and every later statement runs in a context built from it.
-Their callers are in `fcon_server.engine`, the readiness check's in `fcon_server.events`, and the
-test's claim in `fcon_server.worker`.
+Their callers are in `fcon_server.engine`, the readiness check's in `fcon_server.events`, the
+budget wake's in `fcon_server.budgets`, and the test's claim in `fcon_server.worker`.
 """
 
 from collections.abc import Mapping
@@ -26,6 +27,7 @@ type AcrossTenants = Literal[
     "connection_test_claim",
     "readiness_flows",
     "missing_seal_tasks",
+    "due_budget_waits",
     "incomplete_versions",
     "incomplete_files",
     "install_claim",
@@ -279,6 +281,15 @@ _MISSING_SEAL_TASKS = """
         )
 """
 
+# The leader's tick's scan for budgets with a waiter whose window has ended (call-budgets, design
+# decision 8): each tenant's budget once. `fcon_server.budgets.waits` wakes each budget's due waiters
+# in that tenant, rechecking each as still due. Params: none.
+_DUE_BUDGET_WAITS = """
+    SELECT DISTINCT tenant_id, waits_for_budget AS budget
+    FROM fcon.task
+    WHERE state = 'waiting' AND waiting_reason = 'budget' AND not_before <= statement_timestamp()
+"""
+
 # The sweeper's scans for registry uploads left incomplete for more than a day, by the database's
 # clock (package-registry, design decision 8): versions, with their package's name, and files no
 # version names. Each reads the partial index of its incomplete rows. Params: none.
@@ -358,6 +369,7 @@ STATEMENTS: Mapping[AcrossTenants, LiteralString] = {
     "connection_test_claim": _CONNECTION_TEST_CLAIM,
     "readiness_flows": _READINESS_FLOWS,
     "missing_seal_tasks": _MISSING_SEAL_TASKS,
+    "due_budget_waits": _DUE_BUDGET_WAITS,
     "incomplete_versions": _INCOMPLETE_VERSIONS,
     "incomplete_files": _INCOMPLETE_FILES,
     "install_claim": _INSTALL_CLAIM,

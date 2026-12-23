@@ -1,4 +1,4 @@
-"""The changes kept while they wait for approval, each as it would be sent (approval-gate, design decision 3; ADR 0048).
+"""The changes kept while they wait for approval, each as it would be sent (approval-gate, design decision 3; ADR 0049).
 
 What a person approves is what is sent, whatever changed since, so a waiting change is kept as the
 route's transforms made it, with what the destination had, how that was known, and why it waits. The

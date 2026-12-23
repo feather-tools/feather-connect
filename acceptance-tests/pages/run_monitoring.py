@@ -10,6 +10,7 @@ lives here; the steps only ask questions.
 """
 
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -48,6 +49,11 @@ ONE_LINE = "p.one-line"
 PLANNED_AT_FIRST_TRY = "Planned the run at its first try"
 TASK_ROWS = "table tbody tr"
 TASK_COLUMNS = ("task", "state", "tries", "records", "error")
+# A task waiting for a budget (call-budgets, design decision 8): "waiting for budget shop-api until <time>", the
+# time as the pages show times ("2026-12-22 00:00:00 UTC"), its date and seconds optional here.
+WAITING_FOR_BUDGET = re.compile(
+    r"waiting for budget (?P<budget>\S+) until (?:\d{4}-\d{2}-\d{2} )?(?P<clock>\d{2}:\d{2})(?::\d{2})?(?: UTC)?"
+)
 
 # A task.
 ATTEMPT_ROWS = "#task-attempts table tbody tr"
@@ -273,6 +279,11 @@ class RunMonitoring:
             cells = [_words(text) for text in row.locator("td").all_inner_texts()]
             rows.append(dict(zip(TASK_COLUMNS, cells, strict=True)))
         return rows
+
+    def budget_waits(self, kind):
+        """What the group's tasks waiting for a budget say: (budget, "HH:MM" of the time it waits until) of each."""
+        text = _words(self._group(kind).inner_text())
+        return [(found["budget"], found["clock"]) for found in WAITING_FOR_BUDGET.finditer(text)]
 
     def reload(self):
         with self.page.expect_navigation():

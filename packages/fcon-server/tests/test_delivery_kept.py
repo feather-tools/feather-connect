@@ -1,4 +1,4 @@
-"""The changes kept while they wait for approval, as they would be sent (approval-gate, design decision 3; ADR 0048).
+"""The changes kept while they wait for approval, as they would be sent (approval-gate, design decision 3; ADR 0049).
 
 Kept in blocks of their own, set-based and never audited, and gone once nothing needs them. Which
 changes are kept, and what then happens to them, is tested with the holds and the gate.

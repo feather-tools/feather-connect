@@ -22,7 +22,7 @@ from fcon_sdk.boundary.delivering import CrossingOutcome, decode_outcomes, encod
 from fcon_sdk.boundary.frames import Frame, ProtocolError, read_frame, write_frame
 from fcon_sdk.boundary.host import OUT_OF_MEMORY_EXIT, serve
 from fcon_sdk.boundary.secrets import Redactor, secrets_for_task
-from fcon_sdk.boundary.web import WebClient
+from fcon_sdk.boundary.web import CallMeter, WebClient
 from fcon_sdk.changes import Change, Retry
 from fcon_sdk.values import JsonValue
 
@@ -374,6 +374,7 @@ def broken(change, ctx):
             "outcome": "lasting",
             "reason": "the shape check failed the read: record 2: amount is a text, not a whole number",
             "key": "2",
+            "calls": 0,
         }
 
     def test_a_block_over_the_cap_fails_the_read_naming_the_fix(self, package: WritePackage) -> None:
@@ -409,6 +410,7 @@ class TestHowAReadEnds:
             "outcome": "passing",
             "reason": "busy with ****",
             "retry_after_s": 90.0,
+            "calls": 0,
         }
 
     def test_a_bare_retry_says_the_source_asked_to_try_again(self, package: WritePackage) -> None:
@@ -428,10 +430,25 @@ class TestHowAReadEnds:
         assert "ConnectionError: refused for ****" in str(end["reason"])
         assert TOKEN not in str(end)
 
+    def test_a_block_that_cannot_be_sent_still_reports_the_calls_made_for_it(
+        self, package: WritePackage, web_api: str
+    ) -> None:
+        """Adversarial round 7, L1-1: else its end reports none, and the supervisor gives back calls already made."""
+        module = package(f"""
+            import fcon_sdk as fc
+            class Shop(fc.Source):
+                def read(self, ctx, pos, partition=None):
+                    ctx.http.request("GET", "{web_api}/status/200")
+                    yield fc.Block([{{"order_id": 1}}], last=object())
+            orders = fc.Dataset("orders", source=Shop(), key="order_id", change=fc.Full())
+        """)
+
+        assert ending(host(read_task(module)))["calls"] == 1
+
     def test_fail_is_lasting(self, package: WritePackage) -> None:
         end = ending(host(read_task(package(failing_source('fc.Fail("the table is gone")')))))
 
-        assert end == {"type": "end", "outcome": "lasting", "reason": "the table is gone"}
+        assert end == {"type": "end", "outcome": "lasting", "reason": "the table is gone", "calls": 0}
 
     @pytest.mark.parametrize("error", ["TypeError", "KeyError", "AttributeError", "NameError"])
     def test_a_programming_error_is_lasting_with_its_traceback(self, package: WritePackage, error: str) -> None:
@@ -588,14 +605,15 @@ def web_api() -> Iterator[str]:
 
 class TestTheSharedWebClient:
     def test_an_answer_comes_back_and_its_cost_is_counted(self, web_api: str) -> None:
-        client = WebClient()
+        meter = CallMeter()
+        client = WebClient(meter=meter)
 
         answer = client.request("GET", f"{web_api}/status/200", cost=3)
         client.request("GET", f"{web_api}/status/404")
 
         assert (answer.status, answer.body) == (200, b"answer")
-        assert client.take_calls() == 4
-        assert client.take_calls() == 0
+        assert meter.take() == 4
+        assert meter.take() == 0
 
     def test_a_client_error_that_wont_change_is_returned(self, web_api: str) -> None:
         assert WebClient().request("GET", f"{web_api}/status/404").status == 404
@@ -907,6 +925,7 @@ class TestHowADeliveryEnds:
             "outcome": "passing",
             "reason": "busy with ****",
             "retry_after_s": 90.0,
+            "calls": 0,
         }
 
     def test_a_bare_retry_says_the_destination_asked_to_try_again(self, package: WritePackage) -> None:
@@ -927,7 +946,7 @@ class TestHowADeliveryEnds:
     def test_fail_is_lasting(self, package: WritePackage) -> None:
         end = ending(host(deliver_task(package(failing_destination('fc.Fail("the warehouse is closed")')))))
 
-        assert end == {"type": "end", "outcome": "lasting", "reason": "the warehouse is closed"}
+        assert end == {"type": "end", "outcome": "lasting", "reason": "the warehouse is closed", "calls": 0}
 
     def test_a_programming_error_is_lasting(self, package: WritePackage) -> None:
         end = ending(host(deliver_task(package(failing_destination('KeyError("sku near " + secret)')))))

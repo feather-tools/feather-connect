@@ -30,6 +30,12 @@ values, and ends `ok`, `failed` with the reason masked, or `no_test` for a conne
 A connector bound from a connector package's stream or operation is refused before its first
 call when its task was given no value of its side: "read not configured" or "write not
 configured" (`fcon_sdk.kit.sides`; connector-packages, design decision 4).
+
+A `read` or `deliver` frame naming a `budget` gives the task a web client that asks the supervisor
+for calls (`context.web_client`). A wait ends the read, or the delivery's block, `waiting` for the budget until its
+time, and a never ends it lasting (`endings.ended`). Every ending of a read and every answer
+to a block carries `calls`, those counted since the last report, so the supervisor gives back
+exactly what a block did not spend (call-budgets, design decisions 6 and 7).
 """
 
 import os
@@ -40,7 +46,7 @@ from datetime import datetime
 from typing import IO, cast
 
 from fcon_sdk.boundary.blocks import CrossingRecord, closing, encode_block
-from fcon_sdk.boundary.context import HostContext, Wire, cut, masked, masked_record
+from fcon_sdk.boundary.context import HostContext, Wire, cut, masked, masked_record, web_client
 from fcon_sdk.boundary.crossing import crossing
 from fcon_sdk.boundary.delivering import decode_changes, encode_outcomes
 from fcon_sdk.boundary.endings import ended
@@ -49,7 +55,7 @@ from fcon_sdk.boundary.frames import BLOCK_CAP, Frame, ProtocolError, read_frame
 from fcon_sdk.boundary.judging import ShapedBlock, encode_current, encode_shaped
 from fcon_sdk.boundary.secrets import Redactor
 from fcon_sdk.boundary.self_check import CheckTask, run_check
-from fcon_sdk.boundary.web import SignIn
+from fcon_sdk.boundary.web import BudgetStop, SignIn
 from fcon_sdk.changes import (
     Block,
     BlockKind,
@@ -96,6 +102,7 @@ class ReadTask:
     fetch_batch_size: int = 1
     list_all: bool = False  # a pushed dataset's scheduled comparison: every record listed, the slice's kept
     sign_in: JsonValue = None  # a connection that signs in: its scheme and base origin (`web.SignIn`)
+    budget: str | None = None  # the budget its dataset reads through, when it names one
 
     @classmethod
     def from_header(cls, header: Mapping[str, JsonValue], body: bytes = b"") -> ReadTask:
@@ -116,6 +123,7 @@ class ReadTask:
             fetch_batch_size=cast(int, header.get("fetch_batch_size") or 1),
             list_all=header.get("list_all") is True,
             sign_in=header.get("sign_in"),
+            budget=cast(str | None, header.get("budget")),
         )
 
 
@@ -155,6 +163,7 @@ class DeliverTask:
     ready: bool = False
     preconditions: tuple[str, ...] = ()
     sign_in: JsonValue = None  # a connection that signs in: its scheme and base origin (`web.SignIn`)
+    budget: str | None = None  # the budget its route writes through, when it names one
 
     @classmethod
     def from_header(cls, header: Mapping[str, JsonValue]) -> DeliverTask:
@@ -176,6 +185,7 @@ class DeliverTask:
             ready=header.get("ready") is True,
             preconditions=tuple(cast(list[str], header.get("preconditions") or [])),
             sign_in=header.get("sign_in"),
+            budget=cast(str | None, header.get("budget")),
         )
 
     def block(self, body: bytes) -> ChangeBlock:
@@ -267,15 +277,12 @@ def _read(task: ReadTask, dataset: Dataset, ctx: HostContext, wire: Wire) -> dic
             body, skipped = _block_body(task, dataset, block, ctx, wire.redactor)
             if len(body) > task.block_cap:
                 raise Fail(f"a block of {len(body)} bytes is over the cap of {task.block_cap}: yield smaller blocks")
-            calls = ctx.http.take_calls()
-            wire.send(
-                "block",
+            wire.send_block(
                 body,
                 cursor=block.cursor,
                 deletes=len(block.deletes),  # a count: the supervisor cannot store them yet (#53)
                 last=block.last,
                 read=len(block.records),
-                calls=calls,
                 # a listing read is one bucket's: its source's word would close the whole dataset (webhooks review 2)
                 **closing(None if task.list_all else block.closed_through),
                 **({"skipped": skipped} if skipped else {}),
@@ -342,20 +349,23 @@ def _settings(task: ReadTask | DeliverTask | TestTask, connector: Source | Desti
 
 
 def _run_read(task: ReadTask, wire: Wire) -> dict[str, object] | None:
-    """Runs the read task and gives how it ended, as the `end` frame's fields; None when stopped.
+    """Runs the read task and gives how it ended, as the `end` frame's fields with its calls; None when stopped.
 
     Raises `ProtocolError` when the supervisor breaks the protocol, and `MemoryError`.
     """
+    http = web_client(wire, SignIn.of_task(task.sign_in, task.secrets), task.budget)
     try:
         dataset = _dataset(task)
         settings = _settings(task, dataset.source_of(task.partition))
-        with HostContext(settings, dataset.name, wire, SignIn.of_task(task.sign_in, task.secrets)) as ctx:
+        with HostContext(settings, dataset.name, wire, http) as ctx:
             ending = _read_of(task, dataset, ctx, wire)
-            return None if ending is None else ending | {"calls": ctx.http.take_calls()}
     except ProtocolError, MemoryError:  # a broken wire, or no memory left, ends the host (never an `end` frame)
         raise
-    except Exception as err:  # noqa: BLE001  # every error of the package's classed, as `ended` says
-        return ended(err, "the source asked to try again")
+    except (Exception, BudgetStop) as err:  # noqa: BLE001  # every error of the package's, and a budget's stop, classed as `ended` says
+        ending = ended(err, "the source asked to try again")
+    finally:
+        http.close()  # a connector that kept it spends nothing the supervisor gives back
+    return None if ending is None else ending | {"calls": wire.meter.take()}
 
 
 def _route(task: DeliverTask) -> tuple[Route, RouteShaping]:
@@ -462,19 +472,23 @@ def _on_the_route(
 ) -> _Answer:
     """Runs `work` on the task's route with its destination's context, and gives the frame it answers with, or an `end`.
 
+    Either frame carries the block's `calls`, for a budget as for none (call-budgets, decision 6).
     Raises `ProtocolError` and `MemoryError`, which end the host; any other error is the
-    package's, classed as `ended` says.
+    package's, or a budget's stop, classed as `ended` says.
     """
+    http = web_client(wire, SignIn.of_task(task.sign_in, task.secrets), task.budget)
+    fields: dict[str, object] = {}
     try:
         route, shaping = _route(task)
-        sign_in = SignIn.of_task(task.sign_in, task.secrets)
-        with HostContext(_settings(task, route.connector), route.local_name, wire, sign_in) as ctx:
+        with HostContext(_settings(task, route.connector), route.local_name, wire, http) as ctx:
             kind, body = work(route, shaping, ctx)
     except ProtocolError, MemoryError:  # a broken wire, or no memory left, ends the host (never an `end` frame)
         raise
-    except Exception as err:  # noqa: BLE001  # every error of the package's classed, as `ended` says
-        return "end", b"", ended(err, "the destination asked to try again")
-    return kind, body, {}
+    except (Exception, BudgetStop) as err:  # noqa: BLE001  # every error of the package's, and a budget's stop, classed as `ended` says
+        kind, body, fields = "end", b"", ended(err, "the destination asked to try again")
+    finally:
+        http.close()  # before the count: a connector that kept it, or another thread of its, spends nothing more
+    return kind, body, fields | {"calls": wire.meter.take()}
 
 
 def _crossing(encoded: Callable[[], bytes], block_cap: int) -> bytes:

@@ -15,12 +15,14 @@ and so is a connection's secret left without a value (none is set). The flow lib
 declare a flow waiting for another package's data (its `Ready` names its own package's datasets),
 so a version of "shop-flows" whose flow waits for "stock-flows"' data is recorded by hand with
 `fcon catalog record`, as in development. A switch that failed ten times is the environment's
-state row written so, as the workers' failed starts leave it; a run or a task of a version is
+state row written so, as the workers' failed starts leave it, and one that failed to start a few
+times, still in progress, the same way; a run or a task of a version is
 added through support/engine_work.py. Runs, tasks, the catalog and the audit log are read from
 the environment's database. Every command, flag and phrase the steps rely on lives here.
 """
 
 import json
+import re
 import time
 
 import psycopg
@@ -33,6 +35,9 @@ RESTART_FLAG, JSON_FLAG, ON_SWITCHED_ON_FLAG = "--restart", "--json", "--on-swit
 SWITCHED_WITHIN_S = 90  # a worker sees a switch within 10 s, then builds, loads and starts the version
 STOCK_FLOW = "stock-feed"  # "stock-flows"' own flow, whose dataset is "stock-feed-records"
 DATASET_OF = "%s-records"  # a new flow's dataset, as `fcon new flow` names it
+A_FAILED_START = "the host did not start"  # what a failed start said, when the words name no error
+NO_SWITCH, SWITCHING = "none", "switching"  # a package's state in `fcon packages --json`
+STATE_HEADINGS = ("PACKAGE", "SWITCHED ON", "CHECKSUM", "STATE")  # of `fcon packages`: the state is the last column
 LATER_S = 3600  # a queued run's plan task waits this long, so no worker takes it before the switch
 
 # What the commands say.
@@ -72,6 +77,10 @@ _STATE = """
 _FAILED = """
     UPDATE fcon.package_state SET state = 'failed', failed_starts = 10, last_error = %(error)s,
         row_version = row_version + 1
+    WHERE id = %(id)s
+"""
+_FAILING = """
+    UPDATE fcon.package_state SET failed_starts = %(times)s, last_error = %(error)s, row_version = row_version + 1
     WHERE id = %(id)s
 """
 _VERSION_ID = """
@@ -237,13 +246,23 @@ class PackageSwitching:
         self.answer = self.catalog.set(flow, "switch", value)
         return self.answer
 
-    def failed_ten_times(self, environment, package, version, error):
-        """The switch to the version asked for, then its state row as ten failed starts leave it."""
+    def _started_without_worker(self, environment, package, version, query, **values):
+        """The switch to the version asked for with no worker running, then its state row written as `query` says."""
         self.installing.no_worker(environment)
         self.switch(environment, package, version)
         [(state_id, _)] = self._rows(_STATE, package=package)
         with psycopg.connect(self.world.scenario_database, autocommit=True) as connection:
-            connection.execute(_FAILED, {"id": state_id, "error": error})
+            connection.execute(query, {"id": state_id, **values})
+
+    def failed_to_start(self, environment, package, version, times):
+        """The version installed and switched to, its state row as `times` failed starts leave it, still in progress."""
+        self.installed(environment, "%s %s" % (package, version))
+        self._started_without_worker(environment, package, version, _FAILING, times=times, error=A_FAILED_START)
+        self.world.screen.note("the switch of %s to %s failed to start %d times" % (package, version, times))
+
+    def failed_ten_times(self, environment, package, version, error):
+        """The switch to the version asked for, then its state row as ten failed starts leave it."""
+        self._started_without_worker(environment, package, version, _FAILED, error=error)
         self.world.screen.note("the switch of %s to %s failed ten times: %s" % (package, version, error))
 
     def queued_run(self, flow, package_version, later=False):
@@ -286,6 +305,32 @@ class PackageSwitching:
             if problem is None or time.monotonic() >= deadline:
                 return problem if problem is None else "%s: %s" % (problem, self.workers.output())
             time.sleep(1)
+
+    def shows_no_switch(self, environment, package, live=None):
+        """Why `fcon packages` shows a switch of the package in progress or failed, or another version than `live`
+        switched on (None: none), if it does."""
+        listed = self.packages(environment).get(package)
+        if listed is None or (listed["live"], listed["target"], listed["state"]) != (live, None, NO_SWITCH):
+            return "expected %s switched on and no switch of %s: %s" % (live or "none", package, json.dumps(listed))
+        return None
+
+    def is_switching(self, environment, package, version, failed_starts=0):
+        """Why `fcon packages` does not show the package switching to the version, that many starts of it failed."""
+        listed = self.packages(environment).get(package)
+        found = listed and (listed["target"], listed["state"], listed["failed_starts"])
+        if found != (version, SWITCHING, failed_starts):
+            return "expected %s switching to %s, %d failed starts: %s" % (
+                package, version, failed_starts, json.dumps(listed))  # fmt: skip
+        return None
+
+    def state_in_words(self, environment, package):
+        """The STATE column of the package's line in `fcon packages --env <environment>`: "" when it says nothing."""
+        answer = self._fcon(PACKAGES, pi.ENV_FLAG, environment)
+        lines = answer.out.splitlines()
+        headings = [line for line in lines if tuple(re.split(r"\s{2,}", line.strip())) == STATE_HEADINGS]
+        found = [line for line in lines if line.split(" ", 1)[0] == package]
+        assert answer.exit_code == pc.FINE and len(headings) == len(found) == 1, "no line of %s: %r" % (package, answer)
+        return found[0][headings[0].index(STATE_HEADINGS[-1]) :].strip()  # the columns line up under their headings
 
     def audited_switch(self, package, before, after):
         """Why the audit log holds no switch of the package from `before` to `after` by the operator's token, if none."""

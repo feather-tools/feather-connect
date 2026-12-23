@@ -22,6 +22,12 @@ scheme and the base address's origin; the access token is among its secrets), an
 task may end `token_rejected`, when the system turned the token down (oauth2-tokens, design
 decision 7; A11); any other ending so breaks the protocol.
 
+A read or deliver task whose dataset or route names a budget (call-budgets, design decisions 6
+and 7) is given a `Calls`: its frames name the budget, the host's `calls` asks are answered as
+its lookups are, and a host told to wait ends the read, or the block, `waiting`, with the wait the
+supervisor answered. An ending the host says gives back what the task's block of calls did not
+spend; one it did not say (a crash, a lost lease, a broken protocol) gives nothing back.
+
 A connection's test (connection-secrets decision 6) goes in one `test` frame with the
 connection's values; the host answers with an `end` saying ok, failed with a reason, or no test.
 A host that gives no answer within the time limit is stopped, and the test failed. A connector
@@ -35,7 +41,7 @@ import logging
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import IO, Literal, Protocol, cast, get_args
 
 from fcon_sdk import changes as sdk
@@ -59,6 +65,7 @@ from fcon_sdk.core.partitions import slice_values
 from fcon_sdk.core.shape import Shape, invalid_reasons
 from fcon_sdk.engine.results import SetAside
 from fcon_sdk.values import JsonValue, Partition, is_count
+from fcon_server.budgets import MustWait
 from fcon_server.data.lookups import LookupFailedError
 from fcon_server.data.reading import Read
 from fcon_server.data.versions import Dataset, ReadInProgressError
@@ -66,15 +73,17 @@ from fcon_server.engine.claims import ClaimedTask
 from fcon_server.engine.errors import LeaseLostError
 from fcon_server.engine.leases import renew
 from fcon_server.engine.settings import Settings
+from fcon_server.hosting.calls import Calls
 from fcon_server.hosting.process import Crash, StopReason
 from fcon_server.store.transaction import Transaction
 
-type Outcome = Literal["done", "cancelled", "passing", "lasting", "lease_lost", "crashed", "token_rejected"]
+type Outcome = Literal["done", "cancelled", "passing", "lasting", "lease_lost", "crashed", "token_rejected", "waiting"]
 
 _log = logging.getLogger("fcon.hosting")
 DECODED_PER_BODY = 4  # a block may hold this many times its body's cap once read (room for typed columns)
 _OUTCOMES = frozenset({"done", "cancelled", "passing", "lasting"})
 _SIGNED_IN_ENDS = frozenset({"token_rejected"})  # how a task that signs in may end besides (A11)
+_BUDGETED_ENDS = frozenset({"waiting"})  # how a task with a budget may end besides (call-budgets, decision 6)
 _FAILED_OUTCOMES = frozenset({"passing", "lasting"})  # how a fetch batch that raised ended: for now, or for good
 _LONGEST_WAIT_S = 366 * 24 * 3600  # a wait a host may ask for: a year; the engine caps it far lower anyway
 KEPT_SET_ASIDE = 1_000  # set-aside records a read's ending keeps; the rest are counted (#76)
@@ -86,6 +95,27 @@ _KEPT_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
 def _count(value: JsonValue) -> int:
     """A count of calls the host reported; anything but a whole number of 0 or more counts nothing."""
     return value if is_count(value, 0) else 0  # type: ignore[return-value]
+
+
+def _budget_field(calls: Calls | None) -> dict[str, object]:
+    """A task frame's `budget` field, for a task whose work names one (`Calls`); none for any other."""
+    return {} if calls is None else {"budget": calls.budget}
+
+
+def _waiting_reason(waited: MustWait) -> str:
+    """The reason of a task ended waiting for its budget: "waiting for budget shop-api until 2026-12-22 00:00:00 UTC"."""
+    return f"waiting for budget {waited.budget} until {waited.until.astimezone(UTC):%Y-%m-%d %H:%M:%S} UTC"
+
+
+def _answer_calls(host: Host, calls: Calls | None, frame: Frame, block_cap: int) -> int:
+    """Answers the host's ask for calls (`Calls.answer`), and gives the calls it reported spending.
+
+    Raises `ProtocolError` for an ask from a task with no budget, or one spelled wrong.
+    """
+    if calls is None:
+        raise ProtocolError("only a task with a budget asks for calls")
+    write_frame(host.outgoing, {"type": "calls", **calls.answer(frame.header)}, b"", block_cap)
+    return _count(frame.header.get("calls"))
 
 
 class Host(Protocol):
@@ -188,6 +218,7 @@ class ReadEnding:
     )  # an event seal's keys its blocks answered (events-and-readiness, decision 4)
     failing_key: str | None = None  # the key of the record that ended the read lasting, when one did
     failed_fetches: tuple[FailedFetch, ...] = ()  # an event seal's fetch batches that raised
+    waited: MustWait | None = None  # the wait the supervisor answered, for a read ended waiting for its budget
 
 
 LONGEST_REASON = 2_000  # characters of a host's reason that are kept
@@ -316,6 +347,11 @@ class PackageLog:
         name = logging.getLevelName(level)
         self._keep(name if name in _KEPT_LEVELS else "WARNING", logger, message)
 
+    def note(self, logger: str, message: str) -> None:
+        """Logs and keeps a line of the supervisor's own about the task, beside its package's lines: never masked, never capped."""
+        _log.info("task %s, %s: %s", self.claimed.id, logger, message)
+        self._keep("INFO", logger, message)
+
     def _keep(self, level: str, logger: str, message: str) -> None:
         """Adds a line to the batch, handing the batch to the keeper once it is full."""
         if self.keeper is None:
@@ -384,9 +420,9 @@ def _check_asked(asked: frozenset[str] | None, keys: Sequence[str]) -> None:
 
 
 class _Session:
-    """The supervisor's half of one read task: its host, its read, its claim, and what it has done so far."""
+    """The supervisor's half of one read task: its host, its read, its claim, its calls, and what it has done so far."""
 
-    def __init__(  # noqa: PLR0913  # the read's host, claim and request, and where its log lines are kept
+    def __init__(  # noqa: PLR0913  # the read's host, claim and request, where its log lines are kept, its calls
         self,
         host: Host,
         read: Read,
@@ -394,6 +430,7 @@ class _Session:
         engine: Settings,
         request: ReadRequest,
         keeper: LineKeeper | None = None,
+        calls: Calls | None = None,
     ) -> None:
         self.host = host
         self.block_cap = request.block_cap
@@ -405,10 +442,31 @@ class _Session:
         self.package_log = PackageLog(claimed, self.redactor, keeper)
         self.asked = _asked_keys(request)
         self.outcomes = _OUTCOMES | (_SIGNED_IN_ENDS if request.sign_in is not None else frozenset[str]())
+        self.calls = calls
+        # Whether a wait keeps the blocks written: a plain read's, yes; an event seal's or a listing's start over.
+        self.resumes = request.events is None and request.fetch is None and not request.list_all
+        self.position = request.position  # where a try after a wait would start: moved on by each block's cursor
+        if calls is not None:
+            self.outcomes |= _BUDGETED_ENDS
+            calls.begin_at(request.position)
 
     def send(self, kind: str, body: bytes = b"", /, **fields: object) -> None:
         """Sends the host one frame."""
         write_frame(self.host.outgoing, {"type": kind, **fields}, body, self.block_cap)
+
+    def _block_counted(self, reported: JsonValue, cursor: JsonValue) -> None:
+        """Counts a written block's calls against the task's budget, and its progress when its cursor moved on.
+
+        A try after a wait starts from the last cursor, so a block with no cursor, or the same one,
+        would be read again: it is no progress (adversarial round 3, convention 19); nor is one at a
+        cursor this read was at before, in this claim or an earlier one, a cursor cycling (R5-1).
+        """
+        if self.calls is not None:
+            self.calls.count_reported(reported)
+            if self.resumes and cursor is not None and cursor != self.position:
+                self.calls.progressed(has_moved=self.calls.wrote_cursor(cursor))
+        if cursor is not None:
+            self.position = cursor
 
     def write_block(self, dataset: Dataset, checks: DatasetChecks, frame: Frame) -> None:
         """Checks a block again and writes what passes, fenced by the task's lease; answers the host with the cancel flag.
@@ -458,11 +516,13 @@ class _Session:
                 first.key,
                 first.reason,
             )
+        reported = _count(frame.header.get("calls"))
+        self._block_counted(frame.header.get("calls"), cursor)
         self.done = replace(
             self.done,
             blocks=self.done.blocks + 1,
             records=self.done.records + len(passing) - len(refused),
-            calls=self.done.calls + _count(frame.header.get("calls")),
+            calls=self.done.calls + reported,
             set_aside=(self.done.set_aside + tuple(set_aside))[:KEPT_SET_ASIDE],
             set_aside_count=self.done.set_aside_count + len(set_aside),
             answered=self.done.answered | set(answered),
@@ -475,21 +535,38 @@ class _Session:
         kind, body, fields = lookup_answer(lookups, frame, self.block_cap)
         self.send(kind, body, **fields)
 
+    def answer_calls(self, frame: Frame) -> None:
+        """Answers an ask for calls (`_answer_calls`), counting the calls it reported; raises `ProtocolError` as it does."""
+        self.done = replace(
+            self.done, calls=self.done.calls + _answer_calls(self.host, self.calls, frame, self.block_cap)
+        )
+
     def log(self, frame: Frame) -> None:
         """Logs a line the package logged (`PackageLog`)."""
         self.package_log.log(frame)
 
     def ended(self, frame: Frame) -> ReadEnding:
-        """The task's end as the host said it; raises `ProtocolError` for an outcome it does not know."""
+        """The task's end as the host said it, its block settled; raises `ProtocolError` for an outcome it does not know.
+
+        A read ended `waiting` waits for the wait the supervisor answered, whatever the host says of it.
+        """
         said = _said_end(frame, self.outcomes, "task", self.redactor)
+        reported = _count(frame.header.get("calls"))
+        reason, waited = said.reason, None
+        if self.calls is not None:
+            if said.outcome == "waiting":
+                waited = self.calls.waiting()
+                reason = _waiting_reason(waited)
+            self.calls.settle_reported(frame.header.get("calls"))
         return replace(
             self.done,
             outcome=cast(Outcome, said.outcome),
-            reason=said.reason,
+            reason=reason,
             retry_after=said.retry_after,
             complete=frame.header.get("complete") is True,
             failing_key=_failing_key(frame, self.redactor),
-            calls=self.done.calls + _count(frame.header.get("calls")),
+            calls=self.done.calls + reported,
+            waited=waited,
         )
 
 
@@ -560,6 +637,8 @@ def _converse(
                 session.write_block(dataset, checks, frame)
             case "lookup":
                 session.answer_lookup(lookups, frame)
+            case "calls":
+                session.answer_calls(frame)
             case "log":
                 session.log(frame)
             case "end":
@@ -580,19 +659,24 @@ def run_read(  # noqa: PLR0913  # what one read task needs: the host, the claim,
     checks: DatasetChecks,
     lookups: Lookups,
     keeper: LineKeeper | None = None,
+    calls: Calls | None = None,
 ) -> ReadEnding:
     """Runs one read task through `host` into `read`, and gives how it ended; its package's log lines go to `keeper`.
+
+    `calls`, for a read whose dataset names a budget, names it in the `read` frame and answers the
+    host's asks for calls; an ending the host says gives back what its block did not spend, and
+    one it did not say (a crash, a lost lease, a broken protocol) gives nothing back.
 
     A lost lease is told to the host (`stop`) and nothing more is written; a block the dataset
     asks to fail the read, or a host that breaks the protocol, ends it lasting, and a host that
     broke the protocol is stopped. Raises what writing a block raises otherwise (such as another
     read holding a slice); the host is then waiting for an answer, so the caller stops it.
     """
-    session = _Session(host, read, claimed, engine, request, keeper)
+    session = _Session(host, read, claimed, engine, request, keeper, calls)
     host.redactor = host.redactor.joined(request.secrets.values())
     try:  # the package's log lines are kept however the read ends, even when an error goes on up
         try:
-            session.send("read", _events_body(request), **_task(request))
+            session.send("read", _events_body(request), **_task(request), **_budget_field(calls))
             ending = _converse(session, request, read.dataset, checks, lookups)
         except LeaseLostError:
             ending = _stopped(session, replace(session.done, outcome="lease_lost", reason="the task's lease was lost"))
@@ -713,7 +797,7 @@ class DeliverRequest:
     )
 
 
-type DeliverOutcome = Literal["done", "passing", "lasting", "crashed", "token_rejected"]
+type DeliverOutcome = Literal["done", "passing", "lasting", "crashed", "token_rejected", "waiting"]
 _BLOCK_ENDS = frozenset({"passing", "lasting"})  # how a host may say a block could not be sent
 _STATUSES = frozenset(get_args(Status.__value__))
 
@@ -735,6 +819,7 @@ class DeliverEnding:
     reason: str | None = None
     retry_after: timedelta | None = None
     crash: Crash | None = None
+    waited: MustWait | None = None  # the wait the supervisor answered, for a block ended waiting for its budget
 
 
 def check_unsent(keys: set[str], answered: set[str], unsent: Sequence[str]) -> None:
@@ -851,16 +936,33 @@ class BlockQuestion[Answer]:
     read: Callable[[Frame, Redactor], Answer | None]
 
 
-def _answer[Answer](
+def _block_ended(frame: Frame, request: DeliverRequest, redactor: Redactor, calls: Calls | None) -> DeliverEnding:
+    """How the host says a block could not be sent, its block of calls settled; raises `ProtocolError` for an end it may not say.
+
+    A block ended `waiting` waits for the wait the supervisor answered, whatever the host says of it.
+    """
+    ends = _BLOCK_ENDS | (_SIGNED_IN_ENDS if request.sign_in is not None else frozenset[str]())
+    said = _said_end(frame, ends | (_BUDGETED_ENDS if calls is not None else frozenset[str]()), "block", redactor)
+    if calls is None:
+        return DeliverEnding(cast(DeliverOutcome, said.outcome), reason=said.reason, retry_after=said.retry_after)
+    waited = calls.waiting() if said.outcome == "waiting" else None
+    calls.settle_reported(frame.header.get("calls"))
+    reason = said.reason if waited is None else _waiting_reason(waited)
+    return DeliverEnding(cast(DeliverOutcome, said.outcome), reason=reason, retry_after=said.retry_after, waited=waited)
+
+
+def _answer[Answer](  # noqa: PLR0913  # the host and its question, and what logs and answers the host's lines, lookups and asks
     host: Host,
     request: DeliverRequest,
     question: BlockQuestion[Answer],
     package_log: PackageLog,
     lookups: Lookups | None,
+    calls: Calls | None,
 ) -> Answer | DeliverEnding:
-    """Answers the host's log lines and lookups until it answers the question, or says why it can't.
+    """Answers the host's log lines, lookups and asks for calls until it answers the question, or says why it can't.
 
-    Raises `ProtocolError` for anything else it sends (a lookup too, without `lookups`), and
+    Either end gives back what the task's block of calls did not spend. Raises `ProtocolError` for
+    anything else it sends (a lookup too, without `lookups`; an ask for calls without `calls`), and
     `_Lasting` for a lookup's answer over the block cap.
     """
     while (frame := _next_frame(host, request.block_cap)) is not None:
@@ -870,44 +972,48 @@ def _answer[Answer](
             case "lookup" if lookups is not None:
                 kind, body, fields = lookup_answer(lookups, frame, request.block_cap)
                 write_frame(host.outgoing, {"type": kind, **fields}, body, request.block_cap)
+            case "calls":
+                _answer_calls(host, calls, frame, request.block_cap)
             case "end":
-                ends = _BLOCK_ENDS | (_SIGNED_IN_ENDS if request.sign_in is not None else frozenset[str]())
-                said = _said_end(frame, ends, "block", package_log.redactor)
-                return DeliverEnding(
-                    cast(DeliverOutcome, said.outcome), reason=said.reason, retry_after=said.retry_after
-                )
+                return _block_ended(frame, request, package_log.redactor, calls)
             case "crash":
                 return DeliverEnding("crashed", crash=host.ended())
             case other:
                 answer = question.read(frame, package_log.redactor)
                 if answer is None:
                     raise ProtocolError(f"the host sent {other}")
+                if calls is not None:
+                    calls.settle_reported(frame.header.get("calls"))
                 return answer
     return DeliverEnding("crashed", crash=host.ended())
 
 
-def ask_host[Answer](  # noqa: PLR0913  # the question and its task, and what logs and answers the host's lines and lookups
+def ask_host[Answer](  # noqa: PLR0913  # the question and its task, and what logs and answers the host's lines, lookups and asks
     host: Host,
     claimed: ClaimedTask,
     request: DeliverRequest,
     question: BlockQuestion[Answer],
     package_log: PackageLog | None = None,
     lookups: Lookups | None = None,
+    calls: Calls | None = None,
 ) -> Answer | DeliverEnding:
     """Asks the host about a block of the claimed deliver task and gives its answer, or the ending that says why there is none.
 
     `package_log` logs the package's lines; give the task's one for each frame, so its cap counts
     across them. Without one, the frame gets its own. `lookups` answers the route's transforms'
-    lookups; without it, a lookup breaks the protocol. A host that breaks the protocol is stopped
+    lookups; without it, a lookup breaks the protocol. `calls`, for a route that names a budget,
+    names it in the frame and answers the host's asks for calls, as a read's are (`run_read`); give
+    the task's one for each frame. A host that breaks the protocol is stopped
     and the block ends lasting, as it does for a lookup's answer over the block cap; one that went
     has crashed. How long the host may take is the caller's to hold it to (`hosts.stopped_past`).
     An ending's reason is cut and masked of the request's secrets.
     """
     redactor = Redactor(request.secrets.values())
     host.redactor = host.redactor.joined(request.secrets.values())
+    header = {"type": question.kind, **question.fields, **_budget_field(calls)}
     try:
-        write_frame(host.outgoing, {"type": question.kind, **question.fields}, question.body, request.block_cap)
-        return _answer(host, request, question, package_log or PackageLog(claimed, redactor), lookups)
+        write_frame(host.outgoing, header, question.body, request.block_cap)
+        return _answer(host, request, question, package_log or PackageLog(claimed, redactor), lookups, calls)
     except _Lasting as err:
         host.stop("protocol")  # it waits for an answer that will not come
         return DeliverEnding("lasting", reason=_storable(redactor.text(str(err))))
@@ -934,13 +1040,21 @@ def _sending(request: DeliverRequest, block: ChangeBlock, *, ready: bool) -> Blo
     return BlockQuestion("deliver", block_fields(request, block) | marks, encode_changes(block.changes), read)
 
 
-def run_deliver(  # noqa: PLR0913  # the block and its task, and what logs and answers the host's lines and lookups
+def _progressed(request: DeliverRequest, calls: Calls | None, ending: DeliverEnding) -> DeliverEnding:
+    """The ending, a done block's counted as progress its budget's waits keep: it is never sent again; a reverse resends them all."""
+    if calls is not None and ending.outcome == "done" and not request.reverse:
+        calls.progressed()
+    return ending
+
+
+def run_deliver(  # noqa: PLR0913  # the block and its task, and what logs and answers the host's lines, lookups and asks
     host: Host,
     claimed: ClaimedTask,
     request: DeliverRequest,
     block: ChangeBlock,
     package_log: PackageLog | None = None,
     lookups: Lookups | None = None,
+    calls: Calls | None = None,
 ) -> DeliverEnding:
     """Sends one block of the claimed deliver task through `host`, and gives how it ended (`ask_host`).
 
@@ -949,7 +1063,8 @@ def run_deliver(  # noqa: PLR0913  # the block and its task, and what logs and a
     block, or an `end` saying why it could not. `lookups` are the delivery's pinned ones. Reasons,
     destination ids and the pieces sent are masked of the request's secrets, texts cut.
     """
-    return ask_host(host, claimed, request, _sending(request, block, ready=False), package_log, lookups)
+    question = _sending(request, block, ready=False)
+    return _progressed(request, calls, ask_host(host, claimed, request, question, package_log, lookups, calls))
 
 
 def run_ready(  # noqa: PLR0913  # as `run_deliver`
@@ -959,6 +1074,7 @@ def run_ready(  # noqa: PLR0913  # as `run_deliver`
     block: ChangeBlock,
     package_log: PackageLog | None = None,
     lookups: Lookups | None = None,
+    calls: Calls | None = None,
 ) -> DeliverEnding:
     """Sends one block of pieces already shaped through `host`, written as they are, and gives how it ended.
 
@@ -968,7 +1084,8 @@ def run_ready(  # noqa: PLR0913  # as `run_deliver`
     may hold the task's secrets, as `judging.run_shape` gives them; the ending's are masked, for
     the ledger.
     """
-    return ask_host(host, claimed, request, _sending(request, block, ready=True), package_log, lookups)
+    question = _sending(request, block, ready=True)
+    return _progressed(request, calls, ask_host(host, claimed, request, question, package_log, lookups, calls))
 
 
 TEST_TIME_LIMIT_S = 60.0  # a connection's test: past it the host is stopped (connection-secrets decision 6)

@@ -16,6 +16,7 @@ from fcon_server.data.lookups import PinnedLookups
 from fcon_server.delivery.gate_host import CannotReadError, Written
 from fcon_server.engine.claims import ClaimedTask
 from fcon_server.hosting import judging, session
+from fcon_server.hosting.calls import Calls
 from fcon_server.hosting.judging import CurrentValues
 from fcon_server.hosting.session import DeliverEnding, DeliverRequest, PackageLog
 from fcon_server.worker.hosts import Host, stopped_past
@@ -39,6 +40,7 @@ class HostAsked:
     package_log: PackageLog
     lookups: PinnedLookups
     time_limit_s: float
+    calls: Calls | None = None  # the task's, when its route names a budget: every question's calls count
 
     @property
     def mask(self) -> Redactor:
@@ -68,6 +70,7 @@ class HostAsked:
                 preconditions=preconditions,
                 package_log=self.package_log,
                 lookups=self.lookups,
+                calls=self.calls,
             )
         )
         if isinstance(answer, DeliverEnding):
@@ -77,12 +80,12 @@ class HostAsked:
     def current(self, block: ChangeBlock) -> Mapping[str, Record | None] | None:
         """What the destination has of the block's pieces, None when its connector can't say; raises `CannotReadError`.
 
-        A host that is gone, or a token turned down, raises `UnansweredError`: no question would be
+        A host that is gone, a token turned down, or a wait for the route's budget raises `UnansweredError`: no question would be
         answered after it.
         """
         answer = self._asked(
             lambda: judging.run_current(
-                self.host.process, self.claimed, self.request, block, self.package_log, self.lookups
+                self.host.process, self.claimed, self.request, block, self.package_log, self.lookups, self.calls
             )
         )
         if isinstance(answer, DeliverEnding):
@@ -95,7 +98,7 @@ class HostAsked:
         """Writes the block's pieces as they are; raises `UnansweredError`."""
         ending = self._asked(
             lambda: session.run_ready(
-                self.host.process, self.claimed, self.request, block, self.package_log, self.lookups
+                self.host.process, self.claimed, self.request, block, self.package_log, self.lookups, self.calls
             )
         )
         if ending.outcome != "done":

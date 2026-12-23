@@ -1,6 +1,6 @@
 """Steps of the project-commands capability: a developer's project, started,
 checked, run, tested and built with the `fcon` project commands
-(pages/project_commands.py).
+(pages/project_commands.py), or started from a template (pages/template_project.py).
 
 Every quoted value is a Code: text with no quote in it, so a step's line never
 matches a longer step that starts the same way."""
@@ -25,6 +25,10 @@ def _ok(problem):
 
 def _project(context):
     return context.project_commands
+
+
+def _template(context):
+    return context.template_project
 
 
 # -- Given -----------------------------------------------------------------
@@ -57,6 +61,11 @@ def step_started_refusing(context, flow, folder, record, reason):
 def step_started_needing_secret(context, flow, folder, secret):
     _project(context).started_flow(folder, flow)
     _project(context).destination_needs_secret()
+
+
+@given('the developer has started a project from the template "{template:Code}" in an empty folder named "{folder:Code}"')
+def step_started_from_template(context, template, folder):
+    _template(context).started(template, folder)
 
 
 @given("the developer has left the key out of the flow's dataset")
@@ -120,6 +129,11 @@ def step_failing_test(context, name):
 @when('the developer starts the flow "{flow:Code}" in it')
 def step_start_flow(context, flow):
     _project(context).fcon("new", "flow", flow)
+
+
+@when('the developer starts a project from the template "{template:Code}" in it')
+def step_start_from_template(context, template):
+    _template(context).start(template)
 
 
 @when('the developer starts the connector "{connector:Code}"')
@@ -210,6 +224,31 @@ def step_destination_receives_some(context, count, total):
 def step_run_set_aside(context, record, reason):
     _ok(_project(context).exited(pc.FINE))
     _ok(_project(context).says("record %d is set aside: %s" % (record, reason)))
+
+
+@then('the check passes, listing the flows "{first:Code}" and "{second:Code}" of the package "{package:Code}"')
+def step_check_lists_flows(context, first, second, package):
+    _ok(_template(context).check_lists(package, [first, second]))
+
+
+@then('the command says there is no template "{template:Code}", and lists "{known:Code}"')
+def step_no_template(context, template, known):
+    _ok(_template(context).says_no_template(template, known))
+
+
+@then("the folder is left empty")
+def step_folder_empty(context):
+    _ok(_template(context).folder_empty())
+
+
+@then('the command says the folder already holds the project "{package:Code}"')
+def step_holds_project(context, package):
+    _ok(_template(context).says_holds_project(package))
+
+
+@then("the folder's files are as they were")
+def step_files_unchanged(context):
+    _ok(_template(context).files_unchanged())
 
 
 @then("git ignores the local settings file")

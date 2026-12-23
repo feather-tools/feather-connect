@@ -29,6 +29,9 @@ decision 6). A fetch batch that raised leaves its keys unanswered: set aside at 
 source's `fc.Retry(after=...)` when longer (the owner, 18-Dec-2026). A fetch is stopped past the
 dataset's `fetch-time-limit` for each batch of keys: the seal then ends done, each key's events
 tried once more, as a key left unanswered.
+A pushed dataset that names a budget asks for its fetch's calls through the session: a fetch that
+reaches a limit gives its events back untried, its read cleaned up, and parks the task waiting for
+the budget, as the slice's one open seal (call-budgets, design decision 6).
 Log lines name counts, the task, its tenant and the dataset, never a key or a record.
 """
 
@@ -39,6 +42,8 @@ from typing import cast
 from uuid import UUID
 
 from fcon_sdk.core.partitions import Values
+from fcon_server import budgets
+from fcon_server.budgets.windows import hold
 from fcon_server.catalog.known_settings import length_of
 from fcon_server.connections.for_tasks import TaskValues
 from fcon_server.connections.named import of_slice
@@ -59,6 +64,7 @@ from fcon_server.events.claims import (
     Sealed,
     chosen,
     claim_events,
+    has_events_left,
     keep_newest,
     kept_marks,
     mark_sealed,
@@ -67,9 +73,9 @@ from fcon_server.events.claims import (
     release_events,
     still_held,
 )
-from fcon_server.events.inbox import SEAL_EVERY, ensure_seal_tasks, is_flow_on, pushed_dataset
+from fcon_server.events.inbox import SEAL_AT, SEAL_EVERY, ensure_seal_tasks, is_flow_on, pushed_dataset
 from fcon_server.hosting import session
-from fcon_server.hosting.session import DatasetChecks, ReadEnding, ReadRequest
+from fcon_server.hosting.session import DatasetChecks, LogLine, ReadEnding, ReadRequest
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.worker.dataset_settings import dataset_settings
@@ -80,6 +86,7 @@ from fcon_server.worker.log_lines import TaskLogLines
 from fcon_server.worker.reads import (
     TOKEN_REJECTED,
     RunningTask,
+    calls_of,
     clean_up_ended_reads,
     end_attempt,
     end_rejected,
@@ -149,10 +156,26 @@ def _claimed(
         release_earlier_claims(tx, _partition_id(claimed.partition_id), claimed.claim_token)
         if not is_flow_on(tx, partition.dataset_name):  # switched off since the task was added: its events wait
             return _Claim([], Chosen(), settings)
-        events = claim_events(tx, _partition_id(claimed.partition_id), claimed.claim_token, expiry)
+        limit = budgets.batch_limit(tx, claimed.id)
+        most = SEAL_AT if limit is None else limit.calls * settings.batch_size
+        events = claim_events(tx, _partition_id(claimed.partition_id), claimed.claim_token, expiry, most)
         full = [each.key for each in events if each.kind == "full"]
         kept = kept_marks(tx, partition.dataset_id, full)
+        is_cut = len(events) == most and has_events_left(tx, _partition_id(claimed.partition_id))
+    if limit is not None and most < SEAL_AT and is_cut:  # a claim at its cap with nothing left was not cut
+        _note_split(store, context, claimed, f"{limit.reason}; {most} events in this seal")
     return _Claim(events, chosen(events, kept), settings)
+
+
+def _note_split(store: Store, context: Context, claimed: ClaimedTask, reason: str) -> None:
+    """Says in the server's log and the task's why its seal took fewer events: its budget's window (call-budgets, decision 9).
+
+    Its fetch makes about one call a batch of keys, so a seal of at most the window's calls in
+    batches can finish in one window instead of fetching the same events again in the next.
+    """
+    log.info("event seal task %s of tenant %s: %s", claimed.id, claimed.tenant_id, reason)
+    keeper = TaskLogLines(store, context, claimed)
+    keeper.keep([LogLine(keeper.now(), "INFO", budgets.LOGGER, reason)])
 
 
 def _partition_id(partition_id: UUID | None) -> UUID:
@@ -241,6 +264,7 @@ def run_event_seal(  # noqa: PLR0913  # a hosted task's own arguments, and the s
                 DatasetChecks(),
                 PinnedLookups(store, context, partition.package, lookups.of_read(claimed.id)),
                 TaskLogLines(store, context, claimed),
+                calls_of(store, context, claimed),
             )
     except BaseException:
         host.stop("protocol")  # it waits for an answer to a block that was not written
@@ -312,9 +336,9 @@ def _end_unsealed(
     and are set aside at the dataset's fetch tries after a crash, or once its `retry-for` has passed
     after a failure for now, as the engine's limits would else be fresh for the slice's next seal
     task (adversarial H2, I1). A wait that is no failure (another read
-    holding a slice), a cancel, or a token the system turned down gives the events back untried
-    (`_failed`): the task is then run again at once, or failed with the side paused (oauth2-tokens,
-    design decision 8; B4). `claimed_for` is the slice's definition, the claim, and the token the
+    holding a slice, or the budget), a cancel, or a token the system turned down gives the events
+    back untried (`_failed`): the task is then run again at once, parked for its budget, or failed
+    with the side paused (oauth2-tokens, design decision 8; B4). `claimed_for` is the slice's definition, the claim, and the token the
     host was handed.
 
     A seal failed for good leaves its slice's next seal task added, so the events it gave back are taken again.
@@ -346,8 +370,13 @@ def _end_unsealed(
             else:
                 release_events(tx, partition_id, claimed.claim_token)
             rejection = rejection_of(tx, task, handed) if ending.outcome == TOKEN_REJECTED else None
-            if _would_queue_again(ending, rejection) and _has_next_seal(tx, partition_id):
+            if ending.waited is not None:  # its budget's windows before the next seal's row: a limit change's order
+                hold(tx, ending.waited.budget)
+            next_seal = _next_seal(tx, partition_id)
+            if _would_queue_again(ending, rejection) and next_seal is not None:
                 finish_cancelled(tx, claimed)  # the slice's next seal takes its events, as the sweeper does
+                if ending.waited is not None:  # and its wait, else it runs into the full budget at once
+                    budgets.hand_on(tx, claimed, next_seal, ending.waited)
                 if rejection == "rerun":  # and this one's rerun with them, so a second rejection still pauses
                     tx.execute(_NEXT_SEAL_RERUN_USED, {"partition_id": partition_id})
                 _next_task(tx, dataset_name, partition_id)
@@ -400,8 +429,23 @@ def _end_without_sign_in(
 
 
 def _end_attempt(tx: Transaction, task: RunningTask, ending: ReadEnding, rejection: Rejection | None) -> None:
-    """Ends the seal's attempt as a read task's would; one whose token was turned down as `rejection` says."""
-    if rejection is None:
+    """Ends the seal's attempt as a read task's would; one whose token was turned down as `rejection` says.
+
+    One waiting for its budget is parked for it, spending no try.
+    """
+    if ending.waited is not None:
+        waited = ending.waited
+        budgets.park(
+            tx,
+            task.claimed,
+            waited.budget,
+            waited.until,
+            window=waited.window,
+            calls=waited.calls,
+            priority=waited.priority,
+            progressed=waited.progressed,
+        )
+    elif rejection is None:
         end_attempt(tx, task, ending, None)
     else:
         end_rejected(tx, task, rejection, ending.reason or "")
@@ -410,8 +454,8 @@ def _end_attempt(tx: Transaction, task: RunningTask, ending: ReadEnding, rejecti
 def _is_failure(ending: ReadEnding) -> bool:
     """Whether a seal's ending is a failure of its own: a crash, a lasting error, or a passing one that spends a try.
 
-    Not a wait for another read holding a slice, nor a cancel, nor a token turned down: their
-    events go back untried.
+    Not a wait for another read holding a slice or for a budget, nor a cancel, nor a token turned
+    down: their events go back untried.
     """
     return ending.outcome in ("crashed", "lasting") or (ending.outcome == "passing" and ending.spends_try)
 
@@ -454,9 +498,10 @@ def _failed(
 def _would_queue_again(ending: ReadEnding, rejection: Rejection | None) -> bool:
     """Whether the ending may put the task back in the queue: a crash, a passing error, a rerun after a token turned down.
 
-    Not a cancel, a lasting error, or a token turned down again, which fails the task.
+    Or a wait for its budget, which wakes it later. Not a cancel, a lasting error, or a token
+    turned down again, which fails the task.
     """
-    return ending.crash is not None or ending.outcome == "passing" or rejection == "rerun"
+    return ending.crash is not None or ending.outcome in ("passing", "waiting") or rejection == "rerun"
 
 
 @dataclass(frozen=True)
@@ -485,9 +530,15 @@ _NEXT_SEAL_RERUN_USED = """
 """
 
 
+def _next_seal(tx: Transaction, partition_id: UUID) -> UUID | None:
+    """The slice's next seal task, queued or waiting, locked till the transaction ends: the one open seal a slice may have."""
+    found = tx.fetch_one(_NextSeal, _NEXT_SEAL, {"partition_id": partition_id})
+    return None if found is None else found.id
+
+
 def _has_next_seal(tx: Transaction, partition_id: UUID) -> bool:
-    """Whether the slice has its next seal task queued or waiting, locked till the transaction ends: the one open seal a slice may have."""
-    return tx.fetch_one(_NextSeal, _NEXT_SEAL, {"partition_id": partition_id}) is not None
+    """Whether the slice has its next seal task queued or waiting (`_next_seal`)."""
+    return _next_seal(tx, partition_id) is not None
 
 
 def _seal(

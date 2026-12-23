@@ -55,6 +55,7 @@ def test_a_flows_settings_are_listed_in_order():
         "catch-up",
         "alert-after-failures",
         "keep-logs",
+        "call-priority",
     ]
 
 
@@ -78,6 +79,7 @@ def test_a_routes_settings_are_listed_in_order():
         "alert-after-failures",
         "keep-deliveries",
         "keep-answers",
+        "call-priority",
     ]
 
 
@@ -202,6 +204,8 @@ def test_a_choice_outside_its_set_says_the_set():
         ),
         (Kind.ROUTE, "mass-delete-when", "A mass-delete-when is one of either or both."),
         (Kind.FLOW, "catch-up", "A catch-up is one of latest, each or none."),
+        (Kind.FLOW, "call-priority", "A call-priority is one of high or normal."),  # call-budgets, design decision 4
+        (Kind.ROUTE, "call-priority", "A call-priority is one of high or normal."),
     ],
 )
 def test_a_choices_set_is_the_designs(kind: Kind, setting: str, expected: str):
@@ -224,6 +228,8 @@ def test_a_choices_set_is_the_designs(kind: Kind, setting: str, expected: str):
         (Kind.ROUTE, "hold-alert-after", "1d"),
         (Kind.FLOW, "catch-up", "latest"),
         (Kind.FLOW, "overlap", "skip"),
+        (Kind.FLOW, "call-priority", "normal"),
+        (Kind.ROUTE, "call-priority", "normal"),
     ],
 )
 def test_a_choices_default_is_the_designs(kind: Kind, setting: str, default: str):

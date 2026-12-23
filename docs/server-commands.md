@@ -204,6 +204,7 @@ fcon packages --env production
   `switching shop-flows to 1.3: ...` when no version was on yet, `shop-flows 1.3 is already
   switched on`, and for `--cancel` `cancelled the switch of shop-flows: 1.2 stays switched on`.
   Switching to the version switched on cancels a switch in progress.
+  Switching to the version already on its way changes nothing, its failed starts still counted.
 - A refusal prints the check, what is wrong and the fix, exit code 2: `switch-not-ready` (not
   installed, withdrawn, older and never served here, a secret or setting with no value, or a
   flow waiting for an off one), `switch-not-found`, `switch-no-switch` (a cancel with none in

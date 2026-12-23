@@ -3,8 +3,21 @@
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
-from fcon_server.dashboard.runs import RunRow
-from fcon_server.run_views import Who, address, lasted, run_line, shell, task_name, when
+import pytest
+
+from fcon_server.dashboard.runs import RunRow, TaskRow
+from fcon_server.run_views import (
+    Who,
+    address,
+    lasted,
+    run_line,
+    sentence,
+    shell,
+    task_line,
+    task_name,
+    waiting_for,
+    when,
+)
 
 
 def test_a_duration_is_said_in_hours_minutes_or_seconds() -> None:
@@ -41,9 +54,42 @@ def test_a_running_run_s_duration_says_it_is_not_over() -> None:
     assert run_line(row("succeeded"), now).took == "1 min 0 s"
 
 
+def a_task(state: str, budget: str | None = None, until: datetime | None = None) -> TaskRow:
+    return TaskRow(uuid4(), uuid4(), "read", state, None, None, None, 1, None, None, 1, budget, until)
+
+
+def test_a_task_waiting_for_a_budget_says_which_and_until_when() -> None:
+    task = a_task("waiting", "shop-api", datetime(2026, 12, 21, 14, 5, tzinfo=UTC))
+
+    assert waiting_for(task) == "waiting for budget shop-api until 2026-12-21 14:05:00 UTC"
+
+
+def test_a_task_waiting_for_anything_else_says_nothing_more() -> None:
+    assert waiting_for(a_task("waiting", until=datetime(2026, 12, 21, 14, 5, tzinfo=UTC))) is None
+    assert waiting_for(a_task("queued", until=datetime(2026, 12, 21, 14, 5, tzinfo=UTC))) is None
+
+
+def test_a_runs_page_says_what_a_task_waits_for() -> None:
+    task = a_task("waiting", "shop-api", datetime(2026, 12, 21, 14, 5, tzinfo=UTC))
+
+    assert task_line(task, uuid4()).waiting == "waiting for budget shop-api until 2026-12-21 14:05:00 UTC"
+
+
 def test_the_shell_warns_when_package_hosts_run_unisolated_and_only_then() -> None:
     warned = shell(Who("staging", "ann", "operator", unisolated=True), current="/", heading="Overview", path="/")
     quiet = shell(Who("staging", "ann", "operator"), current="/", heading="Overview", path="/")
 
     assert warned.warning == "Package code is not isolated: it can read the worker's database password."
     assert quiet.warning is None
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        ("the run is over", "The run is over."),
+        ("shop-flows.orders waits for stock.", "shop-flows.orders waits for stock."),
+    ],
+    ids=["words", "a-name"],
+)
+def test_a_refusal_reads_as_a_sentence_and_keeps_a_name_as_it_is(text: str, said: str):
+    assert sentence(text) == said

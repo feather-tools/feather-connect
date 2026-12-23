@@ -37,6 +37,7 @@ type WriteMode = Literal["upsert", "replace_slice", "append"]
 type Transform = Callable[..., object]
 
 _NAME = re.compile(r"[a-z][a-z0-9_-]{0,63}")
+_BUDGET_NAME = re.compile(r"[a-z][a-z0-9-]{0,63}")  # the server's rule for a budget's name, as a connection's: no _
 _ON_INVALID = ("set_aside", "fail_version")
 _WRITE_MODES = ("upsert", "replace_slice", "append")
 
@@ -49,6 +50,18 @@ def check_name(kind: str, name: object) -> str:
             f"{kind} {name!r}",
             f"{name!r} cannot name a {kind}",
             "A name is a letter, then up to 63 of a-z, 0-9, - and _, such as orders or orders-sync.",
+        )
+    return name
+
+
+def check_budget_name(name: object) -> str:
+    """`name` when it can name a call budget, which the server allows no `_` in (call-budgets, decision 1)."""
+    if not isinstance(name, str) or not _BUDGET_NAME.fullmatch(name):
+        raise FlowCodeError(
+            "bad-name",
+            f"budget {name!r}",
+            f"{name!r} cannot name a budget",
+            "A budget's name is a letter, then up to 63 of a-z, 0-9 and -, such as shop-api.",
         )
     return name
 
@@ -164,6 +177,7 @@ class Dataset:
     `shape` maps fields to Python types; `on_invalid` sets an invalid record aside or fails the
     read; `personal` and `person_key` name personal fields and the field that identifies a
     person (#31 point 13); `transform_version` is bumped when a transform's output changes;
+    `budget` names the call budget its reads and event fetches count against (call-budgets, decision 1);
     `fingerprint_exclude` names fields that change on every read; `allow_empty` lets a
     complete read empty a slice; `partition_labels` gives a slice's labels from its values.
     A dataset whose `source` is a table of slices is split by the table's field, a slice per row.
@@ -278,7 +292,9 @@ class Dataset:
             )
 
     def _check_rest(self, where: str) -> None:
-        """Refuses a rename to itself, a key left out of the fingerprint, and a `transform_version` below 1."""
+        """Refuses a rename to itself, a budget that is no name, a key left out of the fingerprint, a `transform_version` below 1."""
+        if self.budget is not None:
+            check_budget_name(self.budget)
         if self.renamed_from is not None and check_name("dataset", self.renamed_from) == self.name:
             raise _refuse(where, "renamed-from-itself", "it is renamed from its own name", "Leave out renamed_from.")
         if self.key in self.fingerprint_exclude:
@@ -391,11 +407,12 @@ def _check_destination(where: str, destination: object) -> None:
 class Route:
     """One destination of a flow: its name in the catalog (the destination's by default), how it writes, its parent.
 
-    `write_mode` "append" needs a `dedupe_key`; `priority` orders its work beside other routes'.
+    `write_mode` "append" needs a `dedupe_key`; `priority` orders its work beside other routes';
+    `budget` names the call budget its deliveries and reversals count against (call-budgets, decision 1).
     A route whose `destination` is a table of slices needs a name; its flow fans it out to a route
-    per row (`fanned_out`), each sharing its settings and its transforms. `approval` says which
-    changes wait for a person: an `Approval`, or its mode alone, such as "every-record"; without one,
-    only a mass delete waits.
+    per row (`fanned_out`), each sharing its settings, its budget and its transforms. `approval` says
+    which changes wait for a person: an `Approval`, or its mode alone, such as "every-record"; without
+    one, only a mass delete waits.
     """
 
     destination: Destination | Slices
@@ -406,6 +423,7 @@ class Route:
     dedupe_key: str | None = None
     renamed_from: str | None = None
     approval: Approval | Mode | Literal["always", "per-record"] | None = None
+    budget: str | None = None
     transforms: list[Transform] = field(default_factory=list[Transform], init=False)
     table_transforms: list[Transform] = field(default_factory=list[Transform], init=False)
     preconditions: dict[str, Precondition] = field(default_factory=dict[str, Precondition], init=False)
@@ -429,6 +447,8 @@ class Route:
             raise _refuse(where, "renamed-from-itself", "it is renamed from its own name", "Leave out renamed_from.")
         if self.approval is not None and not isinstance(self.approval, Approval):
             self.approval = Approval(mode=self.approval)
+        if self.budget is not None:
+            check_budget_name(self.budget)
 
     def _checked_name(self) -> str:
         """The route's name, its own or its destination's, once its destination, or each row's, is checked."""
@@ -489,6 +509,7 @@ class Route:
                 write_mode=self.write_mode,
                 dedupe_key=self.dedupe_key,
                 approval=self.approval,
+                budget=self.budget,
             )
             route.transforms = self.transforms  # one list: a transform attached later reaches every row
             route.table_transforms = self.table_transforms

@@ -9,6 +9,7 @@ the orders, their log and the record of changes. The server offers no TLS. Its t
   each last changed (`updated_at`), unless a scenario makes it without that column;
 - `order_copy`: where a route writes the orders by key, with `deleted_at` for a delete marked;
 - `order_log`: where a route appends the orders, without a key of its own;
+- the tables a template's project makes with its own SQL (`run_statements`, pages/template_project.py);
 - `fcon_change`: the record of changes, made from the SQL the package ships
   (`fcon_connector_postgres/change_table.sql`) as an operator makes it, unless a scenario says it
   has not been created.
@@ -220,7 +221,20 @@ class ShopDatabase:
         self._execute(statement, (days,))
         self.world.screen.note("the record of changes' times moved back %d days" % days)
 
+    def run_statements(self, text, writes):
+        """SQL statements a project ships, run as the server's administrator, as an operator runs them; the write user
+        then let write the `writes` tables they made."""
+        with self._admin(self.name) as shop:
+            shop.execute(text)
+            shop.execute(sql.SQL("GRANT SELECT, INSERT, UPDATE, DELETE ON {} TO {}").format(
+                sql.SQL(", ").join(map(sql.Identifier, writes)), sql.Identifier(self.users["write"])))  # fmt: skip
+
     # -- questions about what its tables hold ------------------------------------------
+
+    def all_rows(self, table):
+        """The rows of any table of the shop's, each a dict of its columns, in no order."""
+        with self._admin(self.name) as shop, shop.cursor(row_factory=dict_row) as cursor:
+            return cursor.execute(sql.SQL("SELECT * FROM {}").format(sql.Identifier(table))).fetchall()
 
     def rows(self, table):
         """The table's rows, each a dict of its columns, in the order of their order number."""

@@ -117,11 +117,12 @@ class _Counted:
 
 
 type Held = Literal["held"]
+type Sender = Gate | Approved  # what sends the blocks of a delivery the gate judges
 
 
 def judged(
     store: Store, context: Context, attempt: Started, host: GateHost, on_held: Callable[[Transaction], None]
-) -> Held | Gate | Approved | None:
+) -> Held | Sender | None:
     """What waits of the started delivery for a person, before anything of it is sent.
 
     None when nothing of it is judged: each block then goes in one go. "held" when it waits whole:

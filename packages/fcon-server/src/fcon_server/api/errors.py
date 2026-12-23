@@ -2,8 +2,8 @@
 
 `ApiRoute` is the route class of every API route: whatever a route or its dependencies raise
 that the services define (not allowed, no reason, not found, changed by someone else, a task that
-cannot move, a refused publish, install, withdraw, uninstall or switch, a retry of a version no longer
-installed, the database out of reach) or FastAPI's own refusal of a parameter becomes that form,
+cannot move, a budget's limits refused, a refused publish, install, withdraw, uninstall or switch, a retry of a
+version no longer installed, the database out of reach) or FastAPI's own refusal of a parameter becomes that form,
 with its status code, in this one place. A bug stays a bug: it reaches the server's error page.
 """
 
@@ -16,6 +16,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from fcon_server.api.environment import NeedsAReasonError
+from fcon_server.budgets.limits import LimitsRefusedError
 from fcon_server.delivery.deciding import (
     DecisionNeedsReasonError,
     HoldDecidedError,
@@ -86,6 +87,13 @@ def _hold_error(err: Exception) -> ApiError:
     return ApiError(409, "hold-decided", str(err), "See the holds: fcon holds.")
 
 
+def _change_refused(err: NeedsAReasonError | LimitsRefusedError) -> ApiError:
+    """The API's refusal of a change: no reason in a protected environment, or a budget's limits not taken."""
+    if isinstance(err, NeedsAReasonError):
+        return ApiError(422, "needs-a-reason", str(err), "Say why with --reason.")
+    return ApiError(422, "limits-refused", str(err), "See fcon budgets set --help for the names and limits taken.")
+
+
 def _not_allowed(err: NotAllowedError) -> ApiError:
     """The API's refusal of a caller without the right: the least role, or a publishing token's limit."""
     if isinstance(err, MayOnlyPublishError):
@@ -137,8 +145,8 @@ def as_api_error(err: Exception) -> ApiError | None:
         return _registry_refused(err)
     if isinstance(err, _HOLD_ERRORS):
         return _hold_error(err)
-    if isinstance(err, NeedsAReasonError):
-        return ApiError(422, "needs-a-reason", str(err), "Say why with --reason.")
+    if isinstance(err, (NeedsAReasonError, LimitsRefusedError)):
+        return _change_refused(err)
     if isinstance(err, StateMoveError):
         return ApiError(409, "not-retryable", str(err), "See the task's run: fcon runs.")
     if isinstance(err, StoreError):

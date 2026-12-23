@@ -1,4 +1,4 @@
-"""The approval gate's rules: which changes of a route wait for a person, and why (approval-gate; ADR 0048).
+"""The approval gate's rules: which changes of a route wait for a person, and why (approval-gate; ADR 0049).
 
 A route's rules are settings, each one line of text, the same from the flow and from the operator
 (design decision 5): `read_rule` reads one, `str` writes it in its one canonical spelling. The

@@ -32,10 +32,15 @@ token, its `after` holding the state `released`.
 
 A package version published (package-registry) is an `update` of
 `fcon.published_version`, by its caller (a token is `token:<id>`), whose `after`
-holds the version, its file's checksum, its package's id and `published`.
+holds the version, its file's checksum, its package's id and `published`; one installed, an
+`update` whose `after` holds `installing`. A switch, its cancel or its try again is an `update` of
+`fcon.package_state`, its `after` holding the state: `switching`, or `none` once cancelled. A
+person on the dashboard is `user:<id>`.
 """
 
 import json
+
+import psycopg
 
 from support import run_database
 
@@ -59,6 +64,10 @@ NOT_ALLOWED_TO_RETRY = "not allowed to retry tasks"
 PERIOD_TABLE = "fcon.readiness_period"
 VERSION_TABLE = "fcon.published_version"
 PUBLISHED = "published"
+INSTALLING = "installing"
+STATE_TABLE = "fcon.package_state"
+BY_A_PERSON = "user:%s"
+_USER_ID = "SELECT id FROM fcon.user WHERE name = %(name)s"
 # Every browser of the run is on this machine and talks to 127.0.0.1.
 USER_ADDRESS = "127.0.0.1"
 # The fields of a record a password could hide in.
@@ -241,3 +250,42 @@ class AuditLog:
         ]  # fmt: skip
         return None if published else "no publish of version %s with the checksum %s by %s; %s" % (
             version, checksum, actor, self._show(records))  # fmt: skip
+
+    def _person(self, name):
+        """The actor of what the user `name` does on the dashboard."""
+        with psycopg.connect(self.world.product_database_url(), autocommit=True) as connection:
+            row = connection.execute(_USER_ID, {"name": name}).fetchone()
+        if row is None:
+            raise AssertionError("there is no user %s" % name)
+        return BY_A_PERSON % row[0]
+
+    def install_problems(self, version, name):
+        """Why the log does not hold an install of the version asked for by the user `name`, if it does not."""
+        records, actor = self.records(), self._person(name)
+        asked = [
+            r for r in records
+            if r.get("table_name") == VERSION_TABLE and r.get("action") == UPDATE and r.get("created_by") == actor
+            and isinstance(r.get("after"), dict) and r["after"].get("state") == INSTALLING
+            and r["after"].get("version") == version
+        ]  # fmt: skip
+        return None if asked else "no install of version %s by %s (%s); %s" % (version, name, actor, self._show(records))
+
+    def switch_problems(self, states, name):
+        """Why the log does not hold the user `name` moving a package's switch to each of `states`, in order and
+        no other, if it does not."""
+        records, actor = self.records(), self._person(name)
+        moved = [
+            r["after"].get("state") for r in records
+            if r.get("table_name") == STATE_TABLE and r.get("action") == UPDATE and r.get("created_by") == actor
+            and isinstance(r.get("after"), dict)
+        ]  # fmt: skip
+        return None if moved == list(states) else "%s (%s) moved the switch to %r, not %r; %s" % (
+            name, actor, moved, list(states), self._show(records))  # fmt: skip
+
+    def setting_changes(self, setting):
+        """The values the setting was changed to, by anyone, in order (every scenario has one entry to change)."""
+        return [
+            r["after"].get("value") for r in self.records()
+            if r.get("table_name") == SETTING_TABLE and r.get("action") in SETTING_CHANGES
+            and isinstance(r.get("after"), dict) and r["after"].get("setting") == setting
+        ]  # fmt: skip

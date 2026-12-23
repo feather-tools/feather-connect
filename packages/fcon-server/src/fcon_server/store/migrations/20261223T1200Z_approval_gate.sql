@@ -1,8 +1,8 @@
--- What the approval gate keeps (approval-gate, design decisions 2, 3 and 7; ADR 0048).
+-- What the approval gate keeps (approval-gate, design decisions 2, 3 and 7; ADR 0049).
 -- Expand-only: one new table; columns that are optional or have a default, which the previous
 -- release ignores, with their foreign key and indexes; and two fixed sets widened.
 
--- Rows only added, then deleted, written in bulk and never audited (ADRs 0022 and 0048): the
+-- Rows only added, then deleted, written in bulk and never audited (ADRs 0022 and 0049): the
 -- changes of a delivery's block that wait for approval, each as it would be sent, with what the
 -- destination had and why it waits, as one zstd Parquet file.
 -- Not split by day, unlike the delivery answers: a hold never times out, and a block goes only

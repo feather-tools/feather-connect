@@ -1,4 +1,4 @@
-"""What the approval gate keeps, as its migration makes it (approval-gate, design decisions 2, 3 and 7; ADR 0048).
+"""What the approval gate keeps, as its migration makes it (approval-gate, design decisions 2, 3 and 7; ADR 0049).
 
 The changes kept as they would be sent, where each waiting record's is, and what a delivery's
 judging decided. The keys, the who-and-when columns and the indexes are checked for every table

@@ -15,15 +15,16 @@ ENV UV_COMPILE_BYTECODE=1 \
 WORKDIR /src
 
 # The dependencies first, from the lock file and the pyproject.toml files
-# only: a change to the code reuses this layer. The connector packages'
-# files are here only so the lock file matches the workspace: they are in
-# development's group, which --no-dev leaves out of the image.
+# only: a change to the code reuses this layer. The connector and template
+# packages' files are here only so the lock file matches the workspace: they
+# are in development's group, which --no-dev leaves out of the image.
 COPY pyproject.toml uv.lock ./
 COPY packages/fcon-sdk/pyproject.toml packages/fcon-sdk/README.md packages/fcon-sdk/
 COPY packages/fcon-server/pyproject.toml packages/fcon-server/README.md packages/fcon-server/
 COPY packages/fcon-cli/pyproject.toml packages/fcon-cli/README.md packages/fcon-cli/
 COPY packages/connectors/fcon-connector-postgres/pyproject.toml packages/connectors/fcon-connector-postgres/README.md packages/connectors/fcon-connector-postgres/
 COPY packages/connectors/fcon-connector-sap-s4-cpi/pyproject.toml packages/connectors/fcon-connector-sap-s4-cpi/README.md packages/connectors/fcon-connector-sap-s4-cpi/
+COPY packages/templates/fcon-template-sap-product-feed/pyproject.toml packages/templates/fcon-template-sap-product-feed/README.md packages/templates/fcon-template-sap-product-feed/
 RUN uv sync --locked --no-dev --no-editable --no-install-workspace
 
 # Then the three packages, installed as built wheels.

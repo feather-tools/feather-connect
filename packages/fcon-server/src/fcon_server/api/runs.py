@@ -2,9 +2,9 @@
 
 For `fcon runs` and `fcon retry`, and the pages to come. The latest runs come newest first, of
 every flow or of one, each with its failed tasks (id, kind, row version), so a retry names the row
-version it read. A retry calls the engine's `retry_task` at that version (convention 13: changed
-by someone else otherwise); in a protected environment it needs a reason, which its audit record
-keeps.
+version it read, and its tasks waiting for a budget, with the budget and until when. A retry
+calls the engine's `retry_task` at that version (convention 13: changed by someone else
+otherwise); in a protected environment it needs a reason, which its audit record keeps.
 """
 
 from dataclasses import dataclass
@@ -33,10 +33,21 @@ class FailedTask:
 
 
 @dataclass(frozen=True)
+class WaitingTask:
+    """A task of a run waiting for a budget (call-budgets, design decision 8): which, and until when."""
+
+    id: UUID
+    kind: str
+    budget: str
+    until: datetime
+
+
+@dataclass(frozen=True)
 class ListedRun:
     """A run as the list shows it: its flow, state, how and when it started, and its failed tasks.
 
-    A scheduled run gives the start it is for (`scheduled_at`); a skipped one why (`skip_reason`, #44).
+    A scheduled run gives the start it is for (`scheduled_at`); a skipped one why (`skip_reason`, #44);
+    a running one its tasks waiting for a budget.
     """
 
     id: UUID
@@ -47,6 +58,7 @@ class ListedRun:
     failed_tasks: tuple[FailedTask, ...]
     scheduled_at: datetime | None
     skip_reason: str | None
+    waiting_tasks: tuple[WaitingTask, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -71,6 +83,17 @@ class _Run:
     created_at: datetime
     scheduled_at: datetime | None
     skip_reason: str | None
+
+
+@dataclass(frozen=True)
+class _Waiting:
+    """A task waiting for a budget and the run it is of."""
+
+    id: UUID
+    kind: str
+    budget: str
+    until: datetime
+    run_id: UUID
 
 
 @dataclass(frozen=True)
@@ -99,6 +122,12 @@ _FAILED = """
     ORDER BY created_at, id
 """
 
+_WAITING = """
+    SELECT id, kind, waits_for_budget AS budget, not_before AS until, run_id FROM fcon.task
+    WHERE tenant_id = %(tenant_id)s AND run_id = ANY(%(runs)s) AND state = 'waiting' AND waiting_reason = 'budget'
+    ORDER BY created_at, id
+"""
+
 _TASK = """
     SELECT t.id, t.kind, t.state, t.row_version, e.name AS flow
     FROM fcon.task t
@@ -113,6 +142,7 @@ def latest_runs(store: Store, caller: Caller, *, flow: str | None = None, limit:
     with store.transaction(caller.context) as tx:
         runs = tx.fetch_all(_Run, _RUNS, {"flow": flow, "limit": limit})
         failed = tx.fetch_all(_Failed, _FAILED, {"runs": [run.id for run in runs]})
+        waiting = tx.fetch_all(_Waiting, _WAITING, {"runs": [run.id for run in runs]})
     return [
         ListedRun(
             run.id,
@@ -123,6 +153,9 @@ def latest_runs(store: Store, caller: Caller, *, flow: str | None = None, limit:
             tuple(FailedTask(task.id, task.kind, task.row_version) for task in failed if task.run_id == run.id),
             run.scheduled_at,
             run.skip_reason,
+            tuple(
+                WaitingTask(task.id, task.kind, task.budget, task.until) for task in waiting if task.run_id == run.id
+            ),
         )
         for run in runs
     ]

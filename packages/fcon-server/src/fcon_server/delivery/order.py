@@ -44,12 +44,15 @@ def lock_slices(tx: Transaction, slices: Iterable[tuple[UUID, UUID]]) -> None:
 class Started:
     """The delivery is applying (or reversing): its new attempt's number, and the block size kept from its first.
 
-    `cache` keeps what the attempt reads once, such as a state delivery's slice (`slices.state_of`).
+    `is_cut_to_fit` says this start fixed the block size below the route's `batch-size`, to the
+    most its caller allowed. `cache` keeps what the attempt reads once, such as a state delivery's
+    slice (`slices.state_of`).
     """
 
     delivery_id: UUID
     attempt: int
     block_size: int
+    is_cut_to_fit: bool = False
     cache: dict[str, Any] = field(default_factory=dict[str, Any], compare=False, repr=False)
 
 
@@ -144,13 +147,16 @@ def is_being_delivered(tx: Transaction, delivery: Delivery) -> bool:
 
 
 def start(
-    tx: Transaction, delivery_id: UUID, lease: timedelta = LEASE
+    tx: Transaction, delivery_id: UUID, lease: timedelta = LEASE, *, most_block_size: int | None = None
 ) -> Started | WaitingBehind | Paused | BeingDelivered:
     """Starts the delivery when its route and slice let it, inside the caller's transaction.
 
     A waiting delivery moves to applying; an applying one (cut short), or a reversing one, starts a
     new attempt. A state delivery's first attempt reads its slice once and keeps its block count, one at
     least on a route that replaces slices.
+    The first attempt fixes the block size, the route's `batch-size`, or `most_block_size` when
+    that is smaller (a budget's window, call-budgets design decision 9); later ones keep it, since
+    a block's number is part of its changes' idempotency keys.
     Raises `StateMoveError` for a delivery in any other state, and `LookupError` when it or its
     route in the code is not there.
     """
@@ -172,7 +178,10 @@ def start(
         return WaitingBehind(blocker.id, blocker.state)
     for attempt in running:
         tx.update(DELIVERY_ATTEMPT, {"id": attempt.id}, {"state": "crashed", "ended_at": tx.now()}, attempt.row_version)
-    block_size = delivery.block_size or int(settings.setting("batch-size"))
+    planned = int(settings.setting("batch-size"))
+    fitted = planned if most_block_size is None else min(planned, most_block_size)
+    is_cut_to_fit = delivery.block_size is None and fitted < planned
+    block_size = delivery.block_size or fitted
     cache: dict[str, Any] = {}
     if delivery.state == "waiting":
         values: dict[str, object] = {"block_size": block_size}
@@ -181,7 +190,7 @@ def start(
             # A slice left with no records is replaced by an empty block, or nothing would remove what was there.
             values["block_count"] = max(blocks, 1) if settings.replaces_slices else blocks
         ledger.move(tx, delivery, "applying", values)
-    return Started(delivery.id, _new_attempt(tx, delivery.id, lease), block_size, cache)
+    return Started(delivery.id, _new_attempt(tx, delivery.id, lease), block_size, is_cut_to_fit, cache)
 
 
 def _order_params(delivery: Delivery) -> dict[str, object]:
