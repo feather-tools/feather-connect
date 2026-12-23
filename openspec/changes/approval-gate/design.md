@@ -204,6 +204,9 @@ and compared, in the fields the piece sends, with the one kept for the approver:
 | anything else | not sent; it waits again, with the new value and the reason "changed at the destination since it was approved" |
 
 For a whole delivery, one such record sends the whole back to wait. A failed read is a passing error.
+An approved delete sends no fields, so it goes while the record is still there, whatever its values are now; and a
+group waits within its slice, as order is kept: the same department in another store goes (owner, 23-Dec-2026, as
+built). A value known only as the last one sent is compared like one that was read.
 A change made in the moment between the read and the write is not seen: closing that gap needs a
 destination that writes only over a given version, which few offer. Where the destination can't be read,
 only the hub's own newer changes are known, and an approved change older than one of those is replaced.
