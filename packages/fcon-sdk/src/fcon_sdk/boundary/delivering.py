@@ -34,7 +34,7 @@ KEY = "_fcon_key"
 IDEM = "_fcon_idem"
 KNOWN = "_fcon_known"
 MAYBE_SENT = "_fcon_maybe_sent"
-_HUB = {
+CHANGE_COLUMNS = {  # the hub's columns of a change, and their types
     CHANGE_ID: pa.string(),
     OP: pa.string(),
     KEY: pa.string(),
@@ -65,6 +65,15 @@ def encode_changes(changes: Sequence[Change]) -> bytes:
     """
     if not changes:
         return b""
+    columns = change_columns(changes)
+    return arrow_stream([field for field, _ in columns], [array for _, array in columns])
+
+
+def change_columns(changes: Sequence[Change]) -> list[tuple[Any, Any]]:
+    """The changes as columns, each an Arrow field beside its array: their records' fields, then the hub's.
+
+    Raises as `record_columns`.
+    """
     hub: dict[str, list[Any]] = {
         CHANGE_ID: [change.change_id for change in changes],
         OP: [change.op for change in changes],
@@ -74,8 +83,9 @@ def encode_changes(changes: Sequence[Change]) -> bytes:
         MAYBE_SENT: [change.maybe_sent for change in changes],
     }
     columns = record_columns([change.record for change in changes])
-    columns += [(pa.field(name, _HUB[name]), pa.array(values, _HUB[name])) for name, values in hub.items()]
-    return arrow_stream([field for field, _ in columns], [array for _, array in columns])
+    return columns + [
+        (pa.field(name, CHANGE_COLUMNS[name]), pa.array(values, CHANGE_COLUMNS[name])) for name, values in hub.items()
+    ]
 
 
 def _required(row: Mapping[str, Any], name: str) -> Any:
@@ -99,8 +109,8 @@ def _known(text: str) -> dict[str, str | None]:
     return cast(dict[str, str | None], known)
 
 
-def _change(row: Mapping[str, Any], fields: Mapping[str, Any]) -> Change:
-    """The change a row holds, checked; raises `ProtocolError` for one the hub never sends."""
+def change_in(row: Mapping[str, Any], fields: Mapping[str, Any]) -> Change:
+    """The change a row holds, its record in the columns `fields`, checked; raises `ProtocolError` for one the hub never sends."""
     op = _required(row, OP)
     if op not in _OPS:
         raise ProtocolError(f"a change's operation is {op}")
@@ -123,9 +133,9 @@ def decode_changes(data: bytes, cap: int = DECODED_CAP) -> list[Change]:
     """
     if not data:
         return []
-    table = read_table(data, cap, _HUB)
-    fields = {field.name: field for field in table.schema if field.name not in _HUB}
-    return [_change(row, fields) for row in rows_of(table)]
+    table = read_table(data, cap, CHANGE_COLUMNS)
+    fields = {field.name: field for field in table.schema if field.name not in CHANGE_COLUMNS}
+    return [change_in(row, fields) for row in rows_of(table)]
 
 
 @dataclass(frozen=True)
