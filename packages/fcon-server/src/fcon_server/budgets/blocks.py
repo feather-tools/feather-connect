@@ -67,7 +67,8 @@ class Granted:
 class MustWait:
     """A take with no room: wait until `until`, the end of the first full window, `window`.
 
-    `calls` and `priority` are the block it had no room for, so the park can look again for room.
+    `calls` and `priority` are the asking call's cost it had no room for, so the park looks again for
+    room for that call (a take then grants what is left, adversarial round 2).
     `most_calls` is the fewest calls any limited window the work would be parked for allows at that
     priority, in `most_window`: work that has spent more than that since its last progress could
     never finish in one window. A window no longer than `SHORT_WAIT_S` is waited in place, not
@@ -173,7 +174,7 @@ def _must_wait(  # noqa: PLR0913  # the budget, its limits and windows, which ar
     calls: int,
     priority: Priority,
 ) -> MustWait:
-    """The wait until the first of the full windows ends, for a block of `calls` at `priority`, with the most a window allows."""
+    """The wait until the first of the full windows ends, for room for `calls` at `priority`, with the most a window allows."""
     first = min((window for window in windows if window.length in full), key=lambda window: window.ends_at)
     most = smallest_allowance(limits, priority, PARKED_LENGTHS)
     most_calls, most_window = (None, None) if most is None else most
@@ -229,8 +230,9 @@ def take(  # noqa: PLR0913  # the store, whose budget, its priority, and the two
         room = room_left(limits, priority, used)
         if full and room is not None and cost <= room < calls:  # the call fits: what is left, not a whole block
             calls, full = room, ()
-        if full:
-            return _must_wait(budget, limits, windows, full, calls=calls, priority=priority)
+        if full:  # no room even for the call: wait for room for it, as a take then grants what is left
+            full = full_windows(limits, priority, used, calls=cost)
+            return _must_wait(budget, limits, windows, full, calls=cost, priority=priority)
         return Granted(_count(tx, budget, windows, calls=calls, priority=priority))
 
 
