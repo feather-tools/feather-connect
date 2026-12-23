@@ -33,6 +33,7 @@ type WriteMode = Literal["upsert", "replace_slice", "append"]
 type Transform = Callable[..., object]
 
 _NAME = re.compile(r"[a-z][a-z0-9_-]{0,63}")
+_BUDGET_NAME = re.compile(r"[a-z][a-z0-9-]{0,63}")  # the server's rule for a budget's name, as a connection's: no _
 _ON_INVALID = ("set_aside", "fail_version")
 _WRITE_MODES = ("upsert", "replace_slice", "append")
 
@@ -45,6 +46,18 @@ def check_name(kind: str, name: object) -> str:
             f"{kind} {name!r}",
             f"{name!r} cannot name a {kind}",
             "A name is a letter, then up to 63 of a-z, 0-9, - and _, such as orders or orders-sync.",
+        )
+    return name
+
+
+def check_budget_name(name: object) -> str:
+    """`name` when it can name a call budget, which the server allows no `_` in (call-budgets, decision 1)."""
+    if not isinstance(name, str) or not _BUDGET_NAME.fullmatch(name):
+        raise FlowCodeError(
+            "bad-name",
+            f"budget {name!r}",
+            f"{name!r} cannot name a budget",
+            "A budget's name is a letter, then up to 63 of a-z, 0-9 and -, such as shop-api.",
         )
     return name
 
@@ -277,7 +290,7 @@ class Dataset:
     def _check_rest(self, where: str) -> None:
         """Refuses a rename to itself, a budget that is no name, a key left out of the fingerprint, a `transform_version` below 1."""
         if self.budget is not None:
-            check_name("budget", self.budget)
+            check_budget_name(self.budget)
         if self.renamed_from is not None and check_name("dataset", self.renamed_from) == self.name:
             raise _refuse(where, "renamed-from-itself", "it is renamed from its own name", "Leave out renamed_from.")
         if self.key in self.fingerprint_exclude:
@@ -425,7 +438,7 @@ class Route:
         if self.renamed_from is not None and check_name("route", self.renamed_from) == self.name:
             raise _refuse(where, "renamed-from-itself", "it is renamed from its own name", "Leave out renamed_from.")
         if self.budget is not None:
-            check_name("budget", self.budget)
+            check_budget_name(self.budget)
 
     def _checked_name(self) -> str:
         """The route's name, its own or its destination's, once its destination, or each row's, is checked."""
