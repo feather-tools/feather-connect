@@ -60,12 +60,7 @@ class _Installed(Mapping[str, Traversable]):
         try:
             return resources.files(module) / TEMPLATE_PROJECT
         except Exception as err:  # a third-party template's import may raise anything
-            raise UsedWronglyError(
-                "template-broken",
-                f"template {name}",
-                f"the template {name} cannot be loaded ({type(err).__name__}: {err})",
-                f"Reinstall the package that holds the template {name}, or choose another template.",
-            ) from err
+            raise _broken(name, f"cannot be loaded ({type(err).__name__}: {err})") from err
 
     def __contains__(self, name: object) -> bool:
         """Whether a template is named `name`, without importing it."""
@@ -96,6 +91,33 @@ def _template_project(template: str, templates: Mapping[str, Traversable]) -> Tr
         f"there is no template {template}",
         f"Name one of the templates installed: {there_are}." if templates else "No template is installed beside fcon.",
     )
+
+
+def _broken(template: str, wrong: str) -> UsedWronglyError:
+    """The refusal of the template `template`, which is installed but cannot be used: `wrong` says why."""
+    return UsedWronglyError(
+        "template-broken",
+        f"template {template}",
+        f"the template {template} {wrong}",
+        f"Reinstall the package that holds the template {template}, or choose another template.",
+    )
+
+
+def _template_names(template: str, project: Traversable) -> Names:
+    """The names of the template `template`, from its project's pyproject.toml; `UsedWronglyError` when it cannot give them."""
+    try:
+        text = (project / PYPROJECT).read_text(encoding="utf-8")
+    except OSError:
+        raise _broken(template, f"has no {PYPROJECT}") from None
+    try:
+        parsed = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as err:
+        raise _broken(template, f"{PYPROJECT} is not TOML ({err})") from err
+    match parsed:
+        case {"project": {"name": str() as name}}:
+            return Names(name)
+        case _:
+            raise _broken(template, f"{PYPROJECT} has no [project] name")
 
 
 def _refuse_a_project(start: Path) -> None:
@@ -205,12 +227,12 @@ def _planned(start: Path, project: Traversable, old: Names, new: Names) -> dict[
 def from_template(start: Path, template: str, package: str | None, templates: Mapping[str, Traversable]) -> Report:
     """`fcon new --template <template>`: the template's project copied into `start`, named after it or `package`.
 
-    Raises `UsedWronglyError`, having written nothing, for a template not in `templates`, a name
+    Raises `UsedWronglyError`, having written nothing, for a template not in `templates` or broken, a name
     that cannot name a package, a folder holding a project, a file that exists or a path leaving it.
     """
     report = Report("new")
     project = _template_project(template, templates)
-    old = Names(tomllib.loads((project / PYPROJECT).read_text(encoding="utf-8"))["project"]["name"])
+    old = _template_names(template, project)
     new = Names(package_name(start, package))
     _refuse_a_project(start)
     planned = _planned(start, project, old, new)

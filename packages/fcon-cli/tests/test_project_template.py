@@ -98,6 +98,30 @@ def test_a_name_the_copy_cannot_change_stops_it_before_anything_is_written(tmp_p
     assert list(folder.iterdir()) == []
 
 
+@pytest.mark.parametrize(
+    ("pyproject", "wrong"),
+    [
+        (None, "has no pyproject.toml"),
+        ("[project\nname = 'demo-feed'\n", "pyproject.toml is not TOML"),
+        ('[tool.demo]\nname = "demo-feed"\n', "pyproject.toml has no [project] name"),
+        ('project = "demo-feed"\n', "pyproject.toml has no [project] name"),
+    ],
+)
+def test_a_template_without_a_package_name_is_refused_before_anything_is_written(
+    demo: Path, folder: Path, pyproject: str | None, wrong: str
+) -> None:
+    if pyproject is None:
+        (demo / "pyproject.toml").unlink()
+    else:
+        (demo / "pyproject.toml").write_text(pyproject, encoding="utf-8")
+    with pytest.raises(UsedWronglyError) as refused:
+        from_template(folder, "demo-feed", None, {"demo-feed": demo})
+    finding = refused.value.finding
+    assert finding.code == "template-broken"
+    assert f"the template demo-feed {wrong}" in finding.message
+    assert list(folder.iterdir()) == []
+
+
 @pytest.mark.parametrize("package", ["class", "async"])
 def test_a_package_whose_module_is_a_python_keyword_stops_the_copy(demo: Path, folder: Path, package: str) -> None:
     with pytest.raises(UsedWronglyError) as refused:
@@ -251,8 +275,8 @@ def test_a_developers_own_files_in_the_template_are_not_copied(demo: Path, folde
 
 def test_an_example_environment_file_is_copied(demo: Path, folder: Path) -> None:
     (demo / ".env.example").write_text("FCON_DATABASE_URL=\n", encoding="utf-8")
-    report = from_template(folder, "demo-feed", None, {"demo-feed": demo})
-    assert ".env.example" in report.data["files"]
+    from_template(folder, "demo-feed", None, {"demo-feed": demo})
+    assert (folder / ".env.example").is_file()
 
 
 @pytest.fixture
