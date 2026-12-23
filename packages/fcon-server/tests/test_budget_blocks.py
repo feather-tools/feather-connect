@@ -245,6 +245,49 @@ def test_a_take_that_waited_for_the_lock_into_the_next_window_counts_in_that_win
     assert (used("shop-api")["second"], dict(block.windows)["second"]) == (2, row[0])
 
 
+def _wait_until_blocked_on_a_lock(database_url: str) -> None:
+    """Waits until some session of the test database waits for a row lock, at most 5 seconds."""
+    with psycopg.connect(database_url, autocommit=True) as watcher:
+        for _ in range(100):
+            row = watcher.execute(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+            ).fetchone()
+            if row is not None and int(str(row[0])) > 0:
+                return
+            threading.Event().wait(0.05)
+    raise AssertionError("no take waited for the window rows")
+
+
+def test_a_take_that_waited_behind_a_lowered_limit_counts_against_the_new_one(
+    store: Store, tenant: Context, limit: Limit, database_url: str, used: Used
+):
+    """Review (Codex round 1, L1): the limits are read once the window rows are held, so a change waited for is seen.
+
+    An operator's change holds the window rows while it lowers the limit (`limits._set`); a take
+    that read the old limits before waiting would grant a block the new limit has no room for.
+    """
+    limit(per_day=100)
+    take(store, tenant.tenant_id, "shop-api", "high", want=1, cost=1)
+    answers: list[Granted | MustWait | NeverFits] = []
+    with psycopg.connect(database_url) as change:  # stands for `limits._set`: windows held, then the limit lowered
+        change.execute(
+            "SELECT id FROM fcon.budget_window WHERE tenant_id = %s AND budget = 'shop-api' FOR UPDATE",
+            [tenant.tenant_id],
+        )
+        change.execute(
+            "UPDATE fcon.budget SET per_day = 5 WHERE tenant_id = %s AND name = 'shop-api'", [tenant.tenant_id]
+        )
+        taker = threading.Thread(
+            target=lambda: answers.append(take(store, tenant.tenant_id, "shop-api", "high", want=50, cost=1))
+        )
+        taker.start()
+        _wait_until_blocked_on_a_lock(database_url)
+        change.commit()
+    taker.join()
+
+    assert used("shop-api")["day"] <= 5, answers
+
+
 def test_a_normal_block_lasts_at_most_10_seconds(store: Store, tenant: Context):
     block = granted(take(store, tenant.tenant_id, "shop-api", "normal", want=1, cost=1))
 
