@@ -583,6 +583,15 @@ def test_a_held_delivery_supersedes_nothing(warehouse: Ledger):
         warehouse.run(lambda tx: operating.supersede(tx, first, later))
 
 
+def test_a_held_delivery_is_not_superseded_by_hand(warehouse: Ledger):
+    first = warehouse.seal(an_order(1001))
+    warehouse.move(first, "held")
+    later = warehouse.seal(an_order(1001, amount="12.00"), slices=[{"day": "2026-10-18"}])
+
+    with pytest.raises(StateMoveError, match="from held to superseded"):
+        warehouse.run(lambda tx: operating.supersede(tx, first, later))
+
+
 def test_a_catch_up_with_nothing_open_at_its_commit_is_reversed(store: Store, tenant: Context):
     routes_given = {"archive": {"write_mode": "replace_slice", "destination": {"can_reverse": True}}}
     dataset_id, routes = a_catalog(store, tenant, routes_given)

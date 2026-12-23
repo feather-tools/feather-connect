@@ -27,12 +27,14 @@ ALLOWED = {
     ("waiting", "skipped"),
     ("applying", "applied"),
     ("applying", "failed"),
+    ("applying", "held"),
     ("failed", "waiting"),
     ("failed", "held"),
     ("failed", "superseded"),
     ("failed", "skipped"),
     ("held", "waiting"),
     ("held", "skipped"),
+    ("held", "superseded"),
     ("applied", "reversing"),
     ("reversing", "reversed"),
     ("reversing", "reversing"),
@@ -43,12 +45,12 @@ EVERY_MOVE = list(itertools.product(get_args(DeliveryState.__value__), repeat=2)
 
 
 @pytest.mark.parametrize(("from_state", "to"), sorted(ALLOWED))
-def test_round_3_allows_the_move(from_state: DeliveryState, to: DeliveryState):
+def test_the_ledger_allows_the_move(from_state: DeliveryState, to: DeliveryState):
     assert ledger.can_move(from_state, to)
 
 
 @pytest.mark.parametrize(("from_state", "to"), [move for move in EVERY_MOVE if move not in ALLOWED])
-def test_round_3_refuses_any_other_move(from_state: DeliveryState, to: DeliveryState):
+def test_the_ledger_refuses_any_other_move(from_state: DeliveryState, to: DeliveryState):
     assert not ledger.can_move(from_state, to)
 
 
@@ -177,13 +179,8 @@ class HoldState:
     decided_by: str | None = None
 
 
-@pytest.mark.database
-def test_a_held_delivery_skipped_withdraws_its_hold(warehouse: Ledger, set_setting: SetSetting):
-    set_setting(warehouse.tenant, warehouse.route_id, "approval", "always")
-    delivery_id = warehouse.seal(an_order(1001))
-
-    warehouse.move(delivery_id, "skipped")
-
+def hold_states(warehouse: Ledger, delivery_id: UUID) -> list[tuple[str, str | None]]:
+    """Each hold of the delivery: its state, and who decided it."""
     holds = warehouse.run(
         lambda tx: tx.fetch_all(
             HoldState,
@@ -191,7 +188,27 @@ def test_a_held_delivery_skipped_withdraws_its_hold(warehouse: Ledger, set_setti
             {"id": delivery_id},
         )
     )
-    assert [(hold.state, hold.decided_by) for hold in holds] == [("withdrawn", "system:fcon-ledger")]
+    return [(hold.state, hold.decided_by) for hold in holds]
+
+
+@pytest.mark.database
+def test_a_held_delivery_skipped_withdraws_its_hold(warehouse: Ledger, set_setting: SetSetting):
+    set_setting(warehouse.tenant, warehouse.route_id, "approval", "always")
+    delivery_id = warehouse.seal(an_order(1001))
+
+    warehouse.move(delivery_id, "skipped")
+
+    assert hold_states(warehouse, delivery_id) == [("withdrawn", "system:fcon-ledger")]
+
+
+@pytest.mark.database
+def test_a_held_delivery_superseded_withdraws_its_hold(warehouse: Ledger, set_setting: SetSetting):
+    set_setting(warehouse.tenant, warehouse.route_id, "approval", "always")
+    delivery_id = warehouse.seal(an_order(1001))
+
+    warehouse.move(delivery_id, "superseded")
+
+    assert hold_states(warehouse, delivery_id) == [("withdrawn", "system:fcon-ledger")]
 
 
 @pytest.fixture
