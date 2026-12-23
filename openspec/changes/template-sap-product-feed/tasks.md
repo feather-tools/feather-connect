@@ -7,7 +7,9 @@
 - [ ] 2.1 project-commands: a project started from the template passes its tests at once
 - [ ] 2.2 project-commands: the copy is the developer's own package, its check listing its flows under the folder's name
 - [ ] 2.3 project-commands: a misspelt template is named with the templates there are, and nothing is written
-- [ ] 2.4 sap-product-feed-template: the Espresso machine reaches the shop's database with its till barcode and its general prices, the customer's price left out
+- [ ] 2.4 project-commands: a folder holding a project is left as it was
+- [ ] 2.5 sap-product-feed-template: the Espresso machine reaches the shop's database with its till barcode and its prices
+- [ ] 2.6 sap-product-feed-template: one customer's price stays out of the shop's database
 
 ## 3. What no scenario drives — each arrives with the inner test that needs it
 
@@ -15,7 +17,7 @@
 - [ ] 3.2 The workspace member `packages/templates/fcon-template-sap-product-feed`: its `pyproject.toml` (its own version, no dependency on the product), the entry point, the module holding `project/`; the root `pyproject.toml`'s dev group installs it; deptry and the import contract still hold
 - [ ] 3.3 The template's project: `pyproject.toml` (fcon-sdk, both connector packages; the product's packages from the local index, `explicit`), `fcon.toml` (ERP 1's and the local Postgres's addresses, names and users; no secret), `fcon.local.example.toml`, `.gitignore`, `conftest.py` (design 4)
 - [ ] 3.4 The template's flows: `products` polled by SAP's change time, `prices` as a table of slices per sales area (1000/10, 2000/10), both flows `every 15m`; the routes `products-to-postgres` and `prices-to-postgres` (`upsert` by `product` and `price_key`) with their transforms: the till barcode, general prices only, each validity a row (design 3)
-- [ ] 3.5 The template's tests with simulated SAP records: the till barcode picked (main of the base unit; else the base unit's first; else none), a special price left out, every validity of a general price sent, a slice per sales area, the schedules; they pass in a copy under `fcon test`
+- [ ] 3.5 The template's tests with simulated SAP records: written by key (no second row after a change), the till barcode picked (main of the base unit; else the base unit's first; else none), a special price left out, every validity of a general price sent, a slice per sales area, the schedules; they pass in a copy under `fcon test`
 - [ ] 3.6 The template's SQL: the tables `products` and `prices`, keyed for the upsert, and the note to run the Postgres package's record of changes beside them
 - [ ] 3.7 `scripts/product_index.py`: builds the product's wheels (fcon-sdk, fcon-cli, fcon-server, the connector packages) from the checkout and serves them as a flat package index on 127.0.0.1; its inner tests (design 4)
 - [ ] 3.8 The CI job: for each template in `packages/templates/`, `fcon new --template` into a fresh folder, then `fcon check` and `fcon test` there
