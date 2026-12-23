@@ -59,7 +59,7 @@ class BlockRecord:
     fingerprint: bytes | None = None
 
 
-def _write(fields: list[Any], arrays: list[Any]) -> bytes:
+def write_columns(fields: list[Any], arrays: list[Any]) -> bytes:
     """One Parquet file of these columns, compressed with zstd, its metadata saying the format."""
     table = pa.Table.from_arrays(arrays, schema=pa.schema(fields, metadata={FORMAT_KEY: FORMAT}))
     sink = io.BytesIO()
@@ -82,10 +82,10 @@ def encode_records(records: Sequence[BlockRecord]) -> bytes:
         pa.array([record.fingerprint for record in records], pa.binary(32)),
     ]
     fields = [field for field, _ in columns] + hub
-    return _write(fields, arrays)
+    return write_columns(fields, arrays)
 
 
-def _read(data: bytes, columns: list[str] | None = None) -> Any:
+def read_columns(data: bytes, columns: list[str] | None = None) -> Any:
     """The block's table, or only `columns` of it, once its format is checked.
 
     Raises `BlockFormatError` for a block it cannot read.
@@ -109,7 +109,7 @@ def decode_records(data: bytes) -> list[BlockRecord]:
     Raises `BlockFormatError` for a block it cannot read, and for a field encrypted per person,
     which this version cannot decrypt.
     """
-    table = _read(data)
+    table = read_columns(data)
     fields = {field.name: field for field in table.schema if field.name not in _HUB_COLUMNS}
     for field in fields.values():
         if field.metadata and ENCRYPTED in field.metadata:
@@ -130,7 +130,7 @@ def decode_fingerprints(data: bytes, key_field: str) -> list[tuple[Any, bytes | 
 
     Raises `BlockFormatError` for a block it cannot read.
     """
-    table = _read(data, [key_field, FINGERPRINT])
+    table = read_columns(data, [key_field, FINGERPRINT])
     key = table.schema.field(key_field)
     return [
         (value_of(key, value), fingerprint)
@@ -145,7 +145,7 @@ def decode_column(data: bytes, name: str) -> list[Any]:
 
     Raises `BlockFormatError` for a block it cannot read.
     """
-    table = _read(data, [name])
+    table = read_columns(data, [name])
     field = table.schema.field(name)
     return [value_of(field, value) for value in table.column(name).to_pylist()]
 
@@ -157,9 +157,9 @@ def encode_keys(keys: Sequence[tuple[str, bytes]]) -> bytes:
         pa.array([key for key, _ in keys], pa.string()),
         pa.array([fingerprint for _, fingerprint in keys], pa.binary(32)),
     ]
-    return _write(fields, arrays)
+    return write_columns(fields, arrays)
 
 
 def decode_keys(data: bytes) -> list[tuple[str, bytes]]:
     """The keys and fingerprints of a key-list block; raises `BlockFormatError` for one it cannot read."""
-    return [(row["key"], row["fingerprint"]) for row in _read(data).to_pylist()]
+    return [(row["key"], row["fingerprint"]) for row in read_columns(data).to_pylist()]
