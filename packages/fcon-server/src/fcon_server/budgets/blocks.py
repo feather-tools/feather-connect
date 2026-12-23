@@ -21,7 +21,6 @@ from fcon_server.budgets.rules import (
     block_lasts_s,
     block_size,
     counted_lengths,
-    estimate_never_fits,
     full_windows,
     never_fits,
 )
@@ -216,14 +215,3 @@ def give_back(store: Store, tenant_id: str, block: Block, unused: int) -> None:
         tx.execute(_GIVE_BACK, params | {"now": tx.now(), "by": BUDGETS})
         if has_room(tx, block.budget, "normal", 1):
             wake(tx, block.budget)
-
-
-def estimate_fits(store: Store, tenant_id: str, budget: str, priority: Priority, estimate: int) -> NeverFits | None:
-    """Whether a read the source estimates at `estimate` calls could ever finish at `priority`; None when it could (R6.12)."""
-    with store.transaction(_context(tenant_id)) as tx:
-        limits = read_limits(tx, budget)
-    reason = estimate_never_fits(limits, budget, priority, estimate=estimate)
-    if reason is None:
-        return None
-    logger.warning("tenant %s: budget %s: a read never fits: %s", tenant_id, budget, reason)
-    return NeverFits(budget, reason)

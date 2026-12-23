@@ -11,7 +11,6 @@ from fcon_server.budgets.rules import (
     block_lasts_s,
     block_size,
     counted_lengths,
-    estimate_never_fits,
     full_windows,
     leaves_nothing_for_normal,
     never_fits,
@@ -109,26 +108,6 @@ def test_one_call_over_normal_prioritys_share_never_fits_at_normal_priority():
 
 def test_one_call_within_every_limit_fits():
     assert never_fits(Limits(per_second=10, per_day=100), "shop-api", "normal", cost=10) is None
-
-
-def test_a_read_estimated_over_the_longest_limit_never_fits():
-    assert estimate_never_fits(Limits(per_second=10, per_day=100), "shop-api", "high", estimate=500) == (
-        "the read needs 500 calls and shop-api allows 100 a day"
-    )
-
-
-def test_a_read_estimated_over_normal_prioritys_share_never_fits_at_normal_priority():
-    assert estimate_never_fits(Limits(per_hour=100, reserved_percent=20), "shop-api", "normal", estimate=90) == (
-        "the read needs 90 calls and shop-api allows 80 an hour at normal priority"
-    )
-
-
-def test_a_read_estimated_within_the_longest_limit_fits():
-    assert estimate_never_fits(Limits(per_second=10, per_day=100), "shop-api", "normal", estimate=100) is None
-
-
-def test_a_read_through_a_budget_without_limits_always_fits():
-    assert estimate_never_fits(Limits(), "shop-api", "normal", estimate=10_000) is None
 
 
 def test_a_reserve_that_leaves_no_call_for_normal_priority_says_so():

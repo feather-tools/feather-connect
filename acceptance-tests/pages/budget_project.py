@@ -10,8 +10,7 @@ each dataset's plan, since the host that runs it starts with an empty environmen
 - the datasets "orders" and "returns" read through the budget "shop-api" (`Dataset(budget=)`),
   each read a number of calls (RECORDS_CALLS when the words name none), a call at a time, one
   record a call; or, for "orders", pages of orders, one call a page and one for each order's
-  details; optionally with an estimate of its calls (`Source.estimate_calls`), or making one call
-  counted as more than one (the shared web client's `cost=`). After each call the read yields a
+  details; optionally making one call counted as more than one (the shared web client's `cost=`). After each call the read yields a
   block whose cursor says where it stands, so a read that waited carries on after its last call;
 - the dataset "stock-changes" (in memory, through no budget), sent by the flow "stock-sync" to the
   route "stock", which writes through "shop-api" (`Route(budget=)`), one call a change, with the
@@ -57,8 +56,7 @@ STOCK_CHANGES = 6  # the stock changes "stock-sync" sends when the words name no
 PRIORITY_SETTING, HIGH = "call-priority", "high"
 MIDNIGHT = "00:00"  # the time a day's window frees, in UTC, as the run's page shows it
 
-# What a read that could never fit fails saying (design decision 7): its estimate or its one call, and the window.
-NEEDS_CALLS = "needs %d calls"
+# What work that could never finish fails saying (design decision 7): its one call, and the window.
 COUNTS_AS = "one call counts as %d"
 ALLOWS = "%s allows %d a %s"  # the budget, its limit and the window's length: "shop-api allows 100 a day"
 
@@ -138,10 +136,6 @@ class ShopReads(fc.Source):
 
     def __init__(self, dataset):
         self.dataset = dataset
-
-    def estimate_calls(self, ctx, pos, partition=None):
-        """The plan's estimate of the read's calls, or None."""
-        return PLANS[self.dataset].get("estimate")
 
     def read(self, ctx, pos, partition=None):
         """The plan's calls, one record and a block after each, carrying on after the call `pos` names."""
@@ -263,7 +257,7 @@ class BudgetProject:
             raise AssertionError("%s must be said before the package %s is written and recorded" % (what, PACKAGE))
 
     def plan(self, dataset, **plan):
-        """The dataset's read does what `plan` says: calls, or pages and details; an estimate; a cost per call."""
+        """The dataset's read does what `plan` says: calls, or pages and details; a cost per call."""
         self._not_written_yet("what a read of %s does" % dataset)
         if dataset not in READ_DATASETS:
             raise AssertionError("the package reads %s, not %s" % (" and ".join(READ_DATASETS), dataset))
@@ -436,10 +430,6 @@ class BudgetProject:
         if task.state == FAILED and len(messages) == 1 and all(text in messages[0] for text in texts):
             return None
         return "the read is %r, its attempts saying %r, not failed at its first try saying %r" % (task, messages, texts)
-
-    def failed_for_estimate(self, task_id, estimate, budget, limit, length):
-        """Why the read did not fail at its first try, saying it needs `estimate` calls and what the budget allows."""
-        return self.failed_at_first_try(task_id, NEEDS_CALLS % estimate, ALLOWS % (budget, limit, length))
 
     def failed_for_one_call(self, task_id, cost, budget, limit, length):
         """Why the read did not fail at its first try, saying one call counts as `cost` and what the budget allows."""

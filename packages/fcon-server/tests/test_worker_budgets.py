@@ -52,12 +52,8 @@ API = %(api)r
 class Pages(fc.Source):
     # Three pages of orders: each page one call, and its details another; carrying on after the page `pos` names.
 
-    def __init__(self, estimate=None, cost=1):
-        self.estimate = estimate
+    def __init__(self, cost=1):
         self.cost = cost
-
-    def estimate_calls(self, ctx, pos, partition=None):
-        return self.estimate
 
     def read(self, ctx, pos, partition=None):
         for page in range((pos or {}).get("page", 0) + 1, 4):
@@ -96,8 +92,6 @@ class Stock(fc.Destination):
 
 orders = fc.Dataset("orders", source=Pages(), key="id", change=fc.Full(), budget="shop-api")
 orders_flow = fc.Flow("orders-copy", orders, to=[MemoryDestination("orders-copy-destination")])
-huge = fc.Dataset("huge", source=Pages(estimate=500), key="id", change=fc.Full(), budget="shop-api")
-huge_flow = fc.Flow("huge-copy", huge, to=[MemoryDestination("huge-copy-destination")])
 heavy = fc.Dataset("heavy", source=Pages(cost=20), key="id", change=fc.Full(), budget="shop-api")
 heavy_flow = fc.Flow("heavy-copy", heavy, to=[MemoryDestination("heavy-copy-destination")])
 free = fc.Dataset("free", source=Pages(), key="id", change=fc.Full())
@@ -375,16 +369,6 @@ class TestABudgetedRead:
         assert sorted(shop.api.called) == sorted(
             f"GET /orders/{page}{part}" for page in (1, 2, 3) for part in ("", "/details")
         )
-
-    def test_whose_estimate_never_fits_fails_at_its_first_try_without_a_call(self, shop: Shop):
-        shop.limits(per_day=100)
-        claimed = shop.claimed_read("huge")
-
-        shop.read(claimed)
-
-        assert shop.task(claimed.id).state == "failed"
-        assert shop.task_error(claimed.id) == "the read needs 500 calls and shop-api allows 100 a day"
-        assert shop.api.called == []
 
     def test_whose_one_call_never_fits_fails_at_its_first_try_without_a_call(self, shop: Shop):
         shop.limits(per_second=10)

@@ -267,8 +267,10 @@ lock, its versions' lease let go, and its next claim resumes from the cursor; a 
 attempt ends kept, the delivery moves from applying back to waiting with the park, and its next
 start sends the block again under its idempotency keys; an event seal hands its events back
 untried. The park locks the budget's window rows first and looks again, so a task whose block
-fits by now is queued at once, and a read or seal asked to cancel ends cancelled there. A read
-whose source's estimate, or one call whose cost, could never fit fails at once. The budget's
+fits by now is queued at once, and a read or seal asked to cancel ends cancelled there. Only work
+that could never finish fails at once: one call whose cost is over the shortest window's
+allowance (R6.12; the owner, 23-Dec-2026). Work that needs more calls than a window allows waits
+and carries on. The budget's
 waiters are woken together, in one statement: when calls given back leave room for a call at
 normal priority, when an operator changes the limits, and by the scheduler leader's tick when
 their window has ended. A

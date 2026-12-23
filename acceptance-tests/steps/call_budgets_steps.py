@@ -154,11 +154,6 @@ def step_flow_high_priority(context, dataset, calls, budget):
     context.budget_project.make_high_priority(dataset)
 
 
-@given('the source of "{dataset:BText}" estimates its read at {calls:d} calls')
-def step_source_estimates(context, dataset, calls):
-    context.budget_project.plan(dataset, estimate=calls)
-
-
 @given('the source of "{dataset:BText}" makes one call it counts as {cost:d} calls')
 def step_source_heavy_call(context, dataset, cost):
     context.budget_project.plan(dataset, calls=1, cost=cost)
@@ -255,12 +250,6 @@ def step_run_page_waiting(context, budget):
 @then("the read has spent none of its tries")
 def step_no_tries_spent(context):
     _ok(context.budget_project.spent_no_tries(context.budget_project.last_read()))
-
-
-@then('the read fails at its first try, saying it needs {calls:d} calls and "{budget:BText}" allows {limit:d} a day')
-def step_fails_for_estimate(context, calls, budget, limit):
-    task_id = context.budget_project.last_read()
-    _ok(context.budget_project.failed_for_estimate(task_id, calls, budget, limit, "day"))
 
 
 @then('the read fails at its first try, saying one call counts as {cost:d} and "{budget:BText}" allows {limit:d} '

@@ -242,31 +242,6 @@ class TestCallsFromManyThreads:
         assert (supervisor.most_at_once, len(supervisor.asked), reported) == (1, 15, 15)
 
 
-class TestTheEstimate:
-    def test_a_reads_estimate_is_asked_with_no_calls_wanted_and_a_grant_is_kept(
-        self, api: _Api, steady: SteadyClock
-    ) -> None:
-        supervisor = Supervisor(Grant(50, 10.0))
-        client = WebClient(asker=supervisor)
-
-        client.estimate(120)
-        client.request("GET", url(api))
-
-        assert supervisor.asked == [Ask(0, cost=0, calls=0, estimate=120)]
-
-    def test_an_estimate_granted_nothing_leaves_the_first_call_to_ask(self, api: _Api, steady: SteadyClock) -> None:
-        supervisor = Supervisor(Grant(0, 0.0), Grant(50, 10.0))
-        client = WebClient(asker=supervisor)
-
-        client.estimate(120)
-        client.request("GET", url(api))
-
-        assert supervisor.asked == [Ask(0, cost=0, calls=0, estimate=120), Ask(50, cost=1, calls=0)]
-
-    def test_without_an_asker_an_estimate_is_asked_nowhere(self) -> None:
-        WebClient().estimate(120)
-
-
 def wire_answering(*answers: dict[str, object]) -> tuple[Wire, io.BytesIO]:
     incoming, outgoing = io.BytesIO(), io.BytesIO()
     for answer in answers:
@@ -289,12 +264,6 @@ class TestAskingTheSupervisor:
         assert grant == Grant(50, 9.5)
         assert sent(outgoing) == [{"type": "calls", "want": 50, "cost": 20, "calls": 7}]
 
-    def test_an_estimate_is_sent_beside_no_calls_wanted(self) -> None:
-        wire, outgoing = wire_answering({"type": "calls", "granted": 0, "for_s": 0})
-
-        assert ask_calls(wire, Ask(0, cost=0, calls=0, estimate=120)) == Grant(0, 0.0)
-        assert sent(outgoing) == [{"type": "calls", "want": 0, "calls": 0, "estimate": 120}]
-
     def test_a_wait_is_raised_with_the_budget_and_its_time(self) -> None:
         wire, _ = wire_answering({"type": "calls", "wait": "shop-api", "until": "2026-12-22T00:00:00+00:00"})
 
@@ -304,12 +273,12 @@ class TestAskingTheSupervisor:
         assert (waited.value.budget, waited.value.until) == ("shop-api", MIDNIGHT)
 
     def test_a_never_is_raised_with_its_reason(self) -> None:
-        wire, _ = wire_answering({"type": "calls", "never": "a read of 500 calls is over shop-api's 100 a day"})
+        wire, _ = wire_answering({"type": "calls", "never": "one call counts as 20 and shop-api allows 10 a second"})
 
-        with pytest.raises(BudgetNeverFits, match="over shop-api's 100 a day") as refused:
-            ask_calls(wire, Ask(0, cost=0, calls=0, estimate=500))
+        with pytest.raises(BudgetNeverFits, match="allows 10 a second") as refused:
+            ask_calls(wire, ASK)
 
-        assert refused.value.reason == "a read of 500 calls is over shop-api's 100 a day"
+        assert refused.value.reason == "one call counts as 20 and shop-api allows 10 a second"
 
     def test_a_frame_other_than_a_calls_answer_breaks_the_protocol(self) -> None:
         wire, _ = wire_answering({"type": "ack"})

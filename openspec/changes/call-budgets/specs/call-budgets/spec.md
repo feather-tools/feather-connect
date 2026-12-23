@@ -122,17 +122,16 @@ Then the delivery ends done
 And the shop received each of the 6 stock changes once, never more than 4 in one second
 ```
 
-### Requirement: A read that could never fit fails at once
-The system SHALL fail a read at its first try, naming the budget, when the source's own estimate of its calls is more than the budget's longest window allows at the read's priority, or when one call counts as more calls than its shortest window allows.
+### Requirement: Only work that could never finish fails at once
+The system SHALL fail work at its first try, naming the budget, only when it could never finish: when one call counts as more calls than the budget's shortest window allows at the work's priority. Work that needs more calls than a window allows waits for the next window and carries on where it stopped (the owner, 23-Dec-2026).
 
-#### Scenario: A read of 500 calls against 100 a day fails at once
+#### Scenario: A read needing more calls than a day allows waits instead of failing
 
 ```gherkin
-Given "shop-api" allows 100 calls a day
-And the source of "orders" estimates its read at 500 calls
-When the read of "orders" is started
-Then the read fails at its first try, saying it needs 500 calls and "shop-api" allows 100 a day
-And the shop was not called
+Given "shop-api" allows 2 calls a day
+When the read of "orders" runs, needing 3 calls
+Then the read is waiting for "shop-api" until 00:00 UTC
+And the read has spent none of its tries
 ```
 
 #### Scenario: One call counted as 20 against 10 a second fails at once

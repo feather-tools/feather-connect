@@ -7,7 +7,7 @@ budget and priority come from its dataset, route and flow (`tasks`); each locks 
 rows the same way (`windows`). The window rows are written here alone, without an audit record. The supervisor and the commands use the names given here.
 """
 
-from fcon_server.budgets.blocks import Block, Granted, MustWait, NeverFits, estimate_fits, give_back, take
+from fcon_server.budgets.blocks import Block, Granted, MustWait, NeverFits, give_back, take
 from fcon_server.budgets.limits import ListedBudget, NewLimits, clear_limits, list_budgets, set_limits
 from fcon_server.budgets.rules import Priority
 from fcon_server.budgets.tasks import TaskBudget, task_budget
@@ -23,7 +23,6 @@ __all__ = [
     "Priority",
     "TaskBudget",
     "clear_limits",
-    "estimate_fits",
     "give_back",
     "list_budgets",
     "park",

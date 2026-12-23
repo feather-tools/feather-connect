@@ -403,17 +403,18 @@ is shown, not failed: the run's page and `fcon runs` say "waiting for budget sho
   make the urgent flow or route high priority (`fcon settings set <flow or route> call-priority high`);
   normal work then stops short of the reserved share.
 
-### A read fails as never fitting its budget
+### Work fails as never fitting its budget
 
-A read fails at its first try, lasting, when it could never finish within its budget: "the read
-needs 500 calls and shop-api allows 100 a day" (the source's own estimate is over the longest
-limited window), or "one call counts as 20 and shop-api allows 10 a second" (one call costs more
-than the shortest window allows; a delivery fails the same way). It made no call.
+A read, a delivery or an event fetch fails at its first try, lasting, when one of its calls costs
+more than the budget's shortest window could ever allow: "one call counts as 20 and shop-api
+allows 10 a second" ("at normal priority" when the reserved share is what leaves too little). It
+made no call. Work that only needs more calls than a window allows is never failed: it waits for
+the next window and carries on.
 
-- **What to do:** raise the limit it names, if the other system allows it, or make the flow high
-  priority when the budget keeps a reserved share ("at normal priority" in the reason); or have
-  the source read less at a time. Then `fcon retry <task id>`. A read that resumes across windows
-  would finish in several days; the product still fails it, as R6.12 asks.
+- **What to do:** raise the limit it names, if the other system allows it, or make the flow or
+  route high priority (`call-priority`) when the budget keeps a reserved share; or have the
+  connector count the call as less, if it truly costs less. Then `fcon retry <task id>`.
+
 ### A worker refuses to start: "Package hosts can't run isolated on this machine"
 
 - **What it means:** the worker has a pool of host users (`FCON_HOST_USERS`, set by the image),

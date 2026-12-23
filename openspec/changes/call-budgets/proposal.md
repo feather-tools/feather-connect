@@ -13,8 +13,8 @@ client makes for it counts. An operator sets, per environment, how many calls th
 second, a minute, an hour or a day, and the share kept for high-priority work. However many
 workers run, the limit is never passed. Work that reaches it waits, shown as "waiting for budget
 shop-api until 14:05", and carries on from where it stopped when the window frees: a read keeps
-its place, a delivery sends nothing twice. A read the budget could never fit fails at once,
-naming the budget, instead of waiting for ever.
+its place, a delivery sends nothing twice. Only work that could never finish, one call costing
+more than a window allows, fails at once, naming the budget, instead of waiting for ever.
 
 ## What Changes
 
@@ -39,9 +39,9 @@ naming the budget, instead of waiting for ever.
   waits for the budget until its window frees, spending no try; a delivery returns to waiting
   with it. The budget's waiters are woken together. The run's page shows which budget and until
   when.
-- **A read that could never fit** (R6.12; decision 7): a source may estimate a read's calls; a
-  read over what the budget's longest window allows fails at once, naming the budget, and so
-  does a single call too costly for its smallest window.
+- **Work that could never finish** (R6.12; decision 7, as the owner changed it on 23-Dec-2026):
+  a single call too costly for the budget's smallest window fails at once, naming the budget. A
+  read needing more calls than a window allows waits and resumes across windows.
 - ADR 0048: budget windows are counted without an audit record.
 
 ## Capabilities
@@ -49,8 +49,8 @@ naming the budget, instead of waiting for ever.
 ### New Capabilities
 
 - `call-budgets`: named call limits shared by every flow, route and worker, with a reserved share
-  for high-priority work; reaching a limit is a visible wait that resumes where it stopped; a read
-  that could never fit fails at once.
+  for high-priority work; reaching a limit is a visible wait that resumes where it stopped; work that could
+  never finish fails at once.
 
 ### Modified Capabilities
 
@@ -60,12 +60,12 @@ None.
 
 - **Logs** (on `fcon.budgets`, with the tenant, task and budget, never a secret or a call's
   address): each wait for a budget, with the window that is full and until when; each wake, with
-  how many tasks it woke; each read or call refused as never fitting; each change to a budget's
+  how many tasks it woke; each call refused as never fitting; each change to a budget's
   limits, by whom (also audited).
 - **Measures:** `fcon budgets` shows each window's calls used now; the read and deliver log lines
   already count calls.
 - **Alerts:** none yet; "a budget is nearly used up" is R11.2 (#127). The runbook gets an entry
-  for work waiting on a budget and for a read refused as never fitting.
+  for work waiting on a budget and for work refused as never fitting.
 
 ## Impact
 
@@ -73,7 +73,7 @@ None.
   `fcon_server.worker` and `fcon_server.hosting` (the host asks for calls; the task waits),
   `fcon_server.engine` (the task's budget and priority; the leader's tick wakes waiters),
   `fcon_server.catalog` (the `call-priority` setting), `fcon_server.api` (budget routes),
-  `fcon_sdk` (`Route(budget=)`, `Source.estimate_calls`, the web client's calls),
+  `fcon_sdk` (`Route(budget=)`, the web client's calls),
   `fcon_cli` (`fcon budgets`), the run's page.
 - Database: one expand-only migration: the budget and budget window tables, and the task's
   budget column.

@@ -300,11 +300,9 @@ class BudgetService:
     """The budget service as one task's calls use it (`hosting.calls.Budgets`): each take answered as told, each ask kept."""
 
     takes: list[Granted | MustWait | NeverFits] = field(default_factory=list[Granted | MustWait | NeverFits])
-    refused_estimate: NeverFits | None = None
     budget: str = "shop-api"
     taken: list[tuple[int, int]] = field(default_factory=list[tuple[int, int]])
     given_back: list[tuple[Block, int]] = field(default_factory=list[tuple[Block, int]])
-    estimates: list[int] = field(default_factory=list[int])
 
     def take(self, want: int, cost: int) -> Granted | MustWait | NeverFits:
         """The next answer it was told to give; keeps what was asked."""
@@ -314,8 +312,3 @@ class BudgetService:
     def give_back(self, block: Block, unused: int) -> None:
         """Keeps what was given back."""
         self.given_back.append((block, unused))
-
-    def estimate_fits(self, estimate: int) -> NeverFits | None:
-        """The refusal it was told to give, None when told none; keeps the estimate."""
-        self.estimates.append(estimate)
-        return self.refused_estimate

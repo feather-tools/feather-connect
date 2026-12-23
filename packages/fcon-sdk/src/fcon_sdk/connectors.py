@@ -116,7 +116,7 @@ def _looks_secret(name: str, value: object) -> bool:
 
 
 class Source(_Connector):
-    """A source: `read` is required; `partitions`, `fetch`, `list_all` and `estimate_calls` only where a dataset needs them."""
+    """A source: `read` is required; `partitions`, `fetch` and `list_all` only where a dataset needs them."""
 
     def read(self, ctx: Context, pos: Position | None, partition: Partition | None = None) -> Iterator[Block]:
         """The blocks of a read from `pos`, the dataset's position (None the first time).
@@ -125,15 +125,6 @@ class Source(_Connector):
         slice. The last block has `last=True`, even for an empty read.
         """
         raise NotImplementedError
-
-    def estimate_calls(self, ctx: Context, pos: Position | None, partition: Partition | None = None) -> int | None:
-        """The calls a read from `pos` is expected to make, or None when the source cannot tell (optional; R6.12, R13.2).
-
-        Asked before a read's first call when its dataset names a budget: a read whose estimate is
-        over what the budget could ever give fails at once, naming the budget, instead of waiting.
-        Count each call by the cost it is made with. Keep it cheap: it is asked on every such read.
-        """
-        return None
 
     def partitions(self, ctx: Context) -> list[Partition]:
         """The slices a `Full()` read is split into, in agreement with the dataset's partitions."""

@@ -1,7 +1,7 @@
 """The budget rules as plain values (call-budgets, design decisions 4, 5 and 7): no database, no clock.
 
 What a priority may take of each limit, how big a block of calls is, which windows have no room
-for it, how long it lasts, and when one call or a whole read could never fit. The budget service
+for it, how long it lasts, and when one call could never fit (R6.12). The budget service
 (`fcon_server.budgets.blocks`) reads the rows and the database's clock and asks these.
 """
 
@@ -117,19 +117,4 @@ def never_fits(limits: Limits, budget: str, priority: Priority, *, cost: int) ->
         allowed, said = _allowance(limits, budget, length, priority)
         if cost > allowed:
             return f"one call counts as {cost} and {said}"
-    return None
-
-
-def estimate_never_fits(limits: Limits, budget: str, priority: Priority, *, estimate: int) -> str | None:
-    """Why a read estimated at `estimate` calls could never finish at `priority`: over its longest window; else None.
-
-    R6.12 as written (design decision 7): a read that would finish over several windows still fails.
-    """
-    limited = limits.limited()
-    if not limited:
-        return None
-    longest, _ = limited[-1]
-    allowed, said = _allowance(limits, budget, longest, priority)
-    if estimate > allowed:
-        return f"the read needs {estimate} calls and {said}"
     return None

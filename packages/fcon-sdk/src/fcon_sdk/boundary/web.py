@@ -80,7 +80,7 @@ class BudgetWait(BudgetStop):
 
 
 class BudgetNeverFits(BudgetStop):
-    """The call, or the read's estimate, is over what the budget could ever give: the task fails for good."""
+    """The call is over what the budget could ever give: the task fails for good."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -92,14 +92,12 @@ class Ask:
     """What a task asks its supervisor for: the calls it wants, what the asking call costs, the calls spent since the last report.
 
     `calls` are those counted since the host last reported any, so the supervisor gives back
-    exactly what the block this ask replaces did not spend. A read's first ask may carry the
-    source's `estimate` instead, wanting no calls and costing none.
+    exactly what the block this ask replaces did not spend.
     """
 
     want: int
     cost: int
     calls: int
-    estimate: int | None = None
 
 
 @dataclass(frozen=True)
@@ -194,15 +192,6 @@ class WebClient:
         self._lock = (
             threading.Lock()
         )  # held across a call's pay, ask and answer: a connector may call from many threads
-
-    def estimate(self, calls: int) -> None:
-        """Tells the supervisor a read's estimated calls before its first call, keeping any calls it grants.
-
-        Does nothing for a task without a budget. Raises `BudgetWait` or `BudgetNeverFits` as a call does.
-        """
-        if self._asker is not None:
-            with self._lock:
-                self._take_block(self._asker, Ask(0, 0, self._taken_calls(), estimate=calls))
 
     def _pay(self, cost: int) -> None:
         """Takes `cost` from the block's calls left, asking for a new block when too few are left or they ended.

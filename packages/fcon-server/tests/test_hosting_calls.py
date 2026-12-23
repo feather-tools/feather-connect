@@ -56,20 +56,6 @@ class TestAnswers:
 
         assert Calls(service).answer(ask(cost=20)) == {"never": reason}
 
-    def test_an_estimate_that_fits_is_granted_no_calls(self) -> None:
-        service = Service()
-
-        answer = Calls(service).answer({"type": "calls", "want": 0, "calls": 0, "estimate": 120})
-
-        assert answer == {"granted": 0, "for_s": 0.0}
-        assert (service.estimates, service.taken) == ([120], [])
-
-    def test_an_estimate_that_never_fits_is_answered_never(self) -> None:
-        reason = "the read needs 500 calls and shop-api allows 100 a day"
-        service = Service(refused_estimate=NeverFits("shop-api", reason))
-
-        assert Calls(service).answer({"type": "calls", "want": 0, "calls": 0, "estimate": 500}) == {"never": reason}
-
 
 class TestGivingBack:
     def test_asking_again_gives_back_what_the_block_did_not_spend(self) -> None:
@@ -136,9 +122,8 @@ class TestWhatAHostMayAsk:
             {"want": 2_000_000, "cost": 2_000_000, "calls": 0},
             {"want": 50, "cost": 1},
             {"want": 50, "cost": 1, "calls": -2},
-            {"want": 50, "cost": 1, "calls": 0, "estimate": 10},
             {"want": 0, "calls": 0},
-            {"want": 0, "calls": 0, "estimate": -1},
+            {"want": 0, "cost": 1, "calls": 0},
         ],
     )
     def test_an_ask_spelled_wrong_breaks_the_protocol(self, asked: dict[str, JsonValue]) -> None:

@@ -33,7 +33,7 @@ flowchart LR
 **Goals:** budgets named on datasets and routes; operator limits per window and a reserved share;
 blocks taken against every window at once; the host asking for calls mid-block; waits for reads,
 deliveries and event fetches that resume where they stopped; waking waiters together; the
-estimate and the one-call check of R6.12; the `call-priority` setting; `fcon budgets`.
+one-call check of R6.12; the `call-priority` setting; `fcon budgets`.
 
 **Non-Goals:** the budgets page (R7.7) and budget use on the overview (R7.1), M1.1; changing a
 budget for a while (R8.7); a record's cost and previews (R13.2's second half, R8.8); the
@@ -142,17 +142,17 @@ Rejected: an allowance handed out with each block or frame (a block that needs m
 never finish; the host would still have to ask); the supervisor counting calls after the fact
 (the limit would be passed before anyone knew).
 
-### 7. A read that could never fit (R6.12)
+### 7. Only work that could never finish fails at once (R6.12)
 
-`Source.estimate_calls(ctx, position, partition) -> int | None`, default None, is asked in the
-host before the read's first call when the read has a budget; the host sends it with the first
-`calls` ask or the first block. The supervisor fails the read at once, lasting, naming the
-budget, when the estimate is over the longest limited window's limit at the read's priority. A
-single call whose cost is over the smallest limited window's limit at its priority is answered
-`never`, and fails the read or delivery the same way. Owner note: since a read resumes across
-windows, the literal rule fails some reads that would finish over several windows.
+A single call whose cost is over the smallest limited window's limit at its priority is answered
+`never`, and fails the read, delivery or fetch at once, lasting, naming the budget: no window
+could ever pay for it. Anything else that needs more calls than a window allows waits for the
+next window and carries on where it stopped (the owner, 23-Dec-2026, changing R6.12): a read
+from its cursor, and a delivery or an event seal in batches cut to fit the window (decision 9).
 
-Rejected: no estimate, only the one-call check (R6.12 and #42 ask for the estimate).
+Rejected: a read's estimate of its calls, failed when over the longest window (R6.12 as first
+written; the owner, 23-Dec-2026): a read resumes across windows, so it fails reads that would
+finish.
 
 ### 8. Waits and wakes are the budget service's
 

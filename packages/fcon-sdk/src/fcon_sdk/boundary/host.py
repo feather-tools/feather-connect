@@ -26,8 +26,7 @@ call when its task was given no value of its side: "read not configured" or "wri
 configured" (`fcon_sdk.kit.sides`; connector-packages, design decision 4).
 
 A `read` or `deliver` frame naming a `budget` gives the task a web client that asks the supervisor
-for calls (`context.web_client`); a read from a position whose source estimates its calls sends the
-estimate first. A wait ends the read, or the delivery's block, `waiting` for the budget until its
+for calls (`context.web_client`). A wait ends the read, or the delivery's block, `waiting` for the budget until its
 time, and a never ends it lasting (`endings.ended`). Every ending of a read and every answer
 to a block carries `calls`, those counted since the last report, so the supervisor gives back
 exactly what a block did not spend (call-budgets, design decisions 6 and 7).
@@ -71,7 +70,7 @@ from fcon_sdk.errors import FlowCodeError
 from fcon_sdk.kit.sides import check_side
 from fcon_sdk.reading import import_declarations
 from fcon_sdk.settings import Settings
-from fcon_sdk.values import JsonValue, Partition, Position, is_count
+from fcon_sdk.values import JsonValue, Partition, Position
 
 OUT_OF_MEMORY_EXIT = 3  # the host's exit status after it reported running out of memory
 
@@ -295,28 +294,7 @@ def _read_of(task: ReadTask, dataset: Dataset, ctx: HostContext, wire: Wire) -> 
         return read_events(dataset, task.events, ctx, wire)
     if task.fetch is not None:
         return read_fetched(dataset, task.fetch, task.fetch_batch_size, ctx, wire)
-    if task.budget is not None and not task.list_all:
-        _send_estimate(dataset.source_of(task.partition), task, ctx)
     return _read(task, dataset, ctx, wire)
-
-
-def _send_estimate(source: Source, task: ReadTask, ctx: HostContext) -> None:
-    """Sends the supervisor the calls the source expects the read to make, when it says (R6.12).
-
-    Raises `FlowCodeError` for an estimate that is not a whole number of 0 or more, and
-    `BudgetStop` when the supervisor says to wait or that the read never fits.
-    """
-    estimate = source.estimate_calls(ctx, task.position, task.partition)
-    if estimate is None:
-        return
-    if not is_count(estimate, 0):
-        raise FlowCodeError(
-            "bad-estimate",
-            f"dataset {task.dataset}",
-            f"the source estimated {estimate!r} calls",
-            "Return a whole number of 0 or more from estimate_calls, or None when it cannot tell.",
-        )
-    ctx.http.estimate(estimate)
 
 
 def _dataset(task: ReadTask) -> Dataset:

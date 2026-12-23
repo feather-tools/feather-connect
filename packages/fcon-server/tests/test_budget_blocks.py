@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 import psycopg
 import pytest
 
-from fcon_server.budgets.blocks import Block, Granted, MustWait, NeverFits, estimate_fits, give_back, take
+from fcon_server.budgets.blocks import Block, Granted, MustWait, NeverFits, give_back, take
 from fcon_server.store.context import Context
 from fcon_server.store.tables import BUDGET
 from fcon_server.store.transaction import Store
@@ -387,27 +387,6 @@ def test_a_block_all_used_gives_nothing_back(store: Store, tenant: Context, used
     assert used("shop-api") == {"day": 3}
 
 
-# -- a read's estimate ----------------------------------------------------------
-
-
-def test_a_read_estimated_over_the_longest_limit_never_fits(store: Store, tenant: Context, limit: Limit):
-    limit(per_day=100)
-
-    answer = estimate_fits(store, tenant.tenant_id, "shop-api", "high", estimate=500)
-
-    assert answer == NeverFits("shop-api", "the read needs 500 calls and shop-api allows 100 a day")
-
-
-def test_a_read_estimated_within_the_limits_fits(store: Store, tenant: Context, limit: Limit):
-    limit(per_day=100)
-
-    assert estimate_fits(store, tenant.tenant_id, "shop-api", "high", estimate=100) is None
-
-
-def test_a_read_through_a_budget_without_limits_fits(store: Store, tenant: Context):
-    assert estimate_fits(store, tenant.tenant_id, "shop-api", "normal", estimate=1_000_000) is None
-
-
 # -- logs -------------------------------------------------------------------------
 
 
@@ -422,17 +401,4 @@ def test_a_call_that_never_fits_is_logged(
     assert (
         f"tenant {tenant.tenant_id}: budget shop-api: a call never fits:"
         " one call counts as 20 and shop-api allows 10 a second"
-    ) in caplog.text
-
-
-def test_a_read_that_never_fits_is_logged(
-    store: Store, tenant: Context, limit: Limit, caplog: pytest.LogCaptureFixture
-):
-    limit(per_day=100)
-
-    with caplog.at_level(logging.WARNING, logger="fcon.budgets"):
-        estimate_fits(store, tenant.tenant_id, "shop-api", "high", 500)
-
-    assert (
-        f"tenant {tenant.tenant_id}: budget shop-api: a read never fits: the read needs 500 calls and shop-api allows 100 a day"
     ) in caplog.text

@@ -27,11 +27,6 @@ def test_a_sources_methods_it_does_not_have_are_not_implemented(
         next(iter(getattr(fc.Source(), method)(ctx, *arguments)))
 
 
-def test_a_source_estimates_no_calls_unless_it_says_how_many(ctx: fc.Context):
-    assert fc.Source().estimate_calls(ctx, None) is None
-    assert not fc.implements(fc.Source(), "estimate_calls")
-
-
 @pytest.mark.parametrize("method", ["write_each", "find"])
 def test_a_destinations_methods_it_does_not_have_are_not_implemented(method: str, ctx: fc.Context):
     change = fc.Change("1001#0", "upsert", "1001", {}, "idem")

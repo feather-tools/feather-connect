@@ -2,8 +2,7 @@
 
 The host of a task whose dataset or route names a budget asks for calls mid-block with a `calls`
 frame, as it asks for a lookup: a block of up to 50 calls, naming the asking call's cost and the
-calls spent since it last reported any; or, before a read's first call, the source's estimate. The
-supervisor takes the block for the claimed task's own budget, read from the catalog and never from
+calls spent since it last reported any. The supervisor takes the block for the claimed task's own budget, read from the catalog and never from
 the frame, and answers `granted` with the calls and the seconds they last, `wait` with the budget
 and the end of the full window in UTC, or `never` with the reason. It keeps the task's one block,
 and gives back what the block did not spend (granted less the calls reported since it was taken)
@@ -46,10 +45,6 @@ class Budgets(Protocol):
         """Gives back the block's `unused` calls (`budgets.give_back`)."""
         ...
 
-    def estimate_fits(self, estimate: int) -> NeverFits | None:
-        """Whether a read estimated at `estimate` calls could ever finish (`budgets.estimate_fits`)."""
-        ...
-
 
 @dataclass(frozen=True)
 class TaskBudgets:
@@ -73,39 +68,28 @@ class TaskBudgets:
         """Gives back the block's `unused` calls."""
         budgets.give_back(self.store, self.tenant_id, block, unused)
 
-    def estimate_fits(self, estimate: int) -> NeverFits | None:
-        """Whether a read estimated at `estimate` calls could ever finish at the task's priority."""
-        found = self.task_budget
-        return budgets.estimate_fits(self.store, self.tenant_id, found.name, found.priority, estimate)
-
 
 @dataclass(frozen=True)
 class _Ask:
-    """A `calls` frame, checked: the calls wanted, the asking call's cost, the calls spent since the last report, an estimate."""
+    """A `calls` frame, checked: the calls wanted, the asking call's cost, the calls spent since the last report."""
 
     want: int
     cost: int
     calls: int
-    estimate: int | None
 
 
 def _asked(header: Mapping[str, JsonValue]) -> _Ask:
     """The ask a `calls` frame makes; raises `ProtocolError` for one spelled wrong.
 
-    A block: a whole number of calls wanted, a cost of at least one and at most what it wants
-    (and `MOST_COST`). An estimate: no calls wanted, the estimate a whole number. Either reports
-    the calls spent since the last report, a whole number.
+    A whole number of calls wanted, at least one; a cost of at least one and at most what it wants
+    (and `MOST_COST`); the calls spent since the last report, a whole number.
     """
-    want, cost, calls, estimate = (header.get(name) for name in ("want", "cost", "calls", "estimate"))
-    if not is_count(want, 0) or not is_count(calls, 0):
+    want, cost, calls = (header.get(name) for name in ("want", "cost", "calls"))
+    if not is_count(want, 1) or not is_count(calls, 0):
         raise ProtocolError("a calls ask wants a whole number of calls and reports the calls spent")
-    if want == 0:
-        if not is_count(estimate, 0):
-            raise ProtocolError("a calls ask that wants no calls gives a read's estimate, a whole number")
-        return _Ask(0, 0, cast(int, calls), cast(int, estimate))
-    if estimate is not None or not is_count(cost, 1) or cast(int, cost) > min(cast(int, want), MOST_COST):
+    if not is_count(cost, 1) or cast(int, cost) > min(cast(int, want), MOST_COST):
         raise ProtocolError("a calls ask names the asking call's cost, at least one and at most the calls it wants")
-    return _Ask(cast(int, want), cast(int, cost), cast(int, calls), None)
+    return _Ask(cast(int, want), cast(int, cost), cast(int, calls))
 
 
 class Calls:
@@ -135,9 +119,6 @@ class Calls:
         """
         ask = _asked(header)
         self.settle(ask.calls)
-        if ask.estimate is not None:
-            refused = self.service.estimate_fits(ask.estimate)
-            return {"granted": 0, "for_s": 0.0} if refused is None else {"never": refused.reason}
         taken = self.service.take(min(ask.want, LONGEST_WANT), ask.cost)
         if isinstance(taken, Granted):
             self.block = taken.block

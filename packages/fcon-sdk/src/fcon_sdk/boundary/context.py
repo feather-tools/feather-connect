@@ -70,16 +70,13 @@ def web_client(wire: Wire, sign_in: SignIn | None = None, budget: str | None = N
 
 
 def ask_calls(wire: Wire, ask: Ask) -> Grant:
-    """Asks the supervisor for a block of calls of the task's budget, or tells it a read's estimate, and gives the grant.
+    """Asks the supervisor for a block of calls of the task's budget, and gives the grant.
 
-    Sends `{"type": "calls", "want": n, "cost": c, "calls": spent}`, or for an estimate
-    `{"type": "calls", "want": 0, "calls": spent, "estimate": e}`, and reads the answer. Raises
+    Sends `{"type": "calls", "want": n, "cost": c, "calls": spent}` and reads the answer. Raises
     `BudgetWait` or `BudgetNeverFits` when it says to wait or that the calls never fit, and
     `ProtocolError` for any other frame or an answer spelled wrong.
     """
-    fields: dict[str, object] = {"want": ask.want, "calls": ask.calls}
-    fields |= {"cost": ask.cost} if ask.estimate is None else {"estimate": ask.estimate}
-    wire.send("calls", **fields)
+    wire.send("calls", want=ask.want, cost=ask.cost, calls=ask.calls)
     answer = wire.receive()
     if answer.type != "calls":
         raise ProtocolError(f"calls were answered with {answer.type}")

@@ -3,8 +3,7 @@
 A read, deliver or event-fetch frame that names a `budget` has the host's web client ask the
 supervisor for calls (`calls` frames, answered in turn) before it calls the shop. A wait ends the
 read, the fetch or the delivery's block `waiting`, with the budget, the time and the calls counted
-since the last report; a never ends it lasting with its reason. A read whose source gives an
-estimate sends it first. Every ending of a read or a block carries the calls counted, so the
+since the last report; a never ends it lasting with its reason. Every ending of a read or a block carries the calls counted, so the
 supervisor gives back exactly what was not spent. Served in this process from frames written
 ahead, as in `test_host`, against a local web API.
 """
@@ -47,14 +46,6 @@ class Shop(fc.Source):
         yield fc.Block([{"order_id": int(key)} for key in keys], last=True)
 
 orders = fc.Dataset("orders", source=Shop(), key="order_id", change=fc.Full(), budget="shop-api")
-"""
-
-ESTIMATING = """
-class Estimating(Shop):
-    def estimate_calls(self, ctx, pos, partition=None):
-        return ESTIMATE
-
-orders = fc.Dataset("orders", source=Estimating(), key="order_id", change=fc.Full(), budget="shop-api")
 """
 
 CARELESS = """
@@ -269,58 +260,6 @@ class TestABudgetedRead:
     def test_an_answer_other_than_calls_breaks_the_protocol(self, package: WritePackage, api: _Api) -> None:
         with pytest.raises(ProtocolError, match="calls were answered with ack"):
             host(read_task(package(SHOP), api), ACK)
-
-
-class TestTheEstimate:
-    def test_the_estimate_is_sent_before_the_first_call(self, package: WritePackage, api: _Api) -> None:
-        module = package(SHOP + "ESTIMATE = 120\n" + ESTIMATING)
-
-        headers = host(read_task(module, api), granted(0, 0), granted(50), ACK, ACK)
-
-        assert headers[:2] == [
-            {"type": "calls", "want": 0, "calls": 0, "estimate": 120},
-            {"type": "calls", "want": 50, "cost": 1, "calls": 0},
-        ]
-        assert headers[-1]["outcome"] == "done"
-
-    def test_calls_granted_with_the_estimate_pay_for_the_first_calls(self, package: WritePackage, api: _Api) -> None:
-        module = package(SHOP + "ESTIMATE = 6\n" + ESTIMATING)
-
-        headers = host(read_task(module, api), granted(6), ACK, ACK)
-
-        assert [header["type"] for header in headers] == ["calls", "block", "block", "end"]
-
-    def test_an_estimate_that_never_fits_fails_the_read_before_any_call(self, package: WritePackage, api: _Api) -> None:
-        module = package(SHOP + "ESTIMATE = 500\n" + ESTIMATING)
-
-        headers = host(read_task(module, api), NEVER)
-
-        assert (headers[-1]["outcome"], headers[-1]["reason"]) == (
-            "lasting",
-            "a read of 500 calls is over shop-api's 100 a day",
-        )
-        assert api.answered == 0
-
-    def test_a_source_that_gives_no_estimate_sends_none(self, package: WritePackage, api: _Api) -> None:
-        module = package(SHOP + "ESTIMATE = None\n" + ESTIMATING)
-
-        headers = host(read_task(module, api), granted(50), ACK, ACK)
-
-        assert headers[0] == {"type": "calls", "want": 50, "cost": 1, "calls": 0}
-
-    def test_an_estimate_that_is_not_a_count_is_the_codes_lasting_error(self, package: WritePackage, api: _Api) -> None:
-        module = package(SHOP + "ESTIMATE = 'lots'\n" + ESTIMATING)
-
-        end = host(read_task(module, api))[-1]
-
-        assert (end["outcome"], str(end["reason"]).split(":")[0]) == ("lasting", "bad-estimate")
-
-    def test_a_read_without_a_budget_is_never_asked_for_an_estimate(self, package: WritePackage, api: _Api) -> None:
-        module = package(SHOP + "ESTIMATE = 'never asked'\n" + ESTIMATING)
-
-        headers = host(read_task(module, api, budget=None), ACK, ACK)
-
-        assert headers[-1]["outcome"] == "done"
 
 
 class TestABudgetedFetch:
