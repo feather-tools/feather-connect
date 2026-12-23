@@ -1,6 +1,6 @@
 # 0048. Call budgets: window rows counted in place, without an audit record
 
-- Status: proposed
+- Status: accepted (the owner, 23-Dec-2026)
 - Date: 2026-12-21
 - Decision-makers: the project owner
 - Decided in: issue #42, point 7 (with round 1 fix 5 and round 3's budget service); built in issue #46

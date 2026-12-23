@@ -149,7 +149,9 @@ weekly as a report, the Windows and macOS tests do not block, Dependabot propose
     version (ADR 0022); task log lines, written set-based by the worker, never audited (ADR
     0037); inbox events, written set-based when they are stored, never audited (ADR 0038; the
     owner, 18-Dec-2026); a registry's file chunks, written set-based, never audited, so the audit
-    log never holds a file's contents (ADR 0045; the owner, 22-Dec-2026); and the engine's own
+    log never holds a file's contents (ADR 0045; the owner, 22-Dec-2026); budget window rows,
+    counted in place by the budget service, never audited, while the limits stay audited (ADR
+    0048; the owner, 23-Dec-2026); and the engine's own
     moves, without an audit record, and its claim's index, not led by `tenant_id` (ADR 0030).
     Record state's last-changed version is a plain id, unindexed, so its updates stay HOT (ADR
     0020). Checked by review.
