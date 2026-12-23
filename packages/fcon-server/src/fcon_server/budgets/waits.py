@@ -55,6 +55,7 @@ def park(  # noqa: PLR0913  # the task, the wait the take answered, and the bloc
     calls: int = 1,
     priority: Priority = "normal",
     progressed: bool = False,
+    cursors: tuple[str, ...] = (),
 ) -> Parked:
     """Parks the claimed task as waiting for `budget`, not before `until`, the end of its full `window`; gives how it ended.
 
@@ -80,7 +81,7 @@ def park(  # noqa: PLR0913  # the task, the wait the take answered, and the bloc
             budget,
         )
         return "cancelled"
-    wait_for_budget(tx, claimed, budget, until, progressed=progressed)
+    wait_for_budget(tx, claimed, budget, until, progressed=progressed, cursors=cursors)
     full = "" if window is None else f", its {window} window full"
     logger.info(
         "tenant %s: %s task %s: waiting for budget %s%s, until %s",

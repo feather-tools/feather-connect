@@ -437,10 +437,10 @@ class _Session:
         self.calls = calls
         # Whether a wait keeps the blocks written: a plain read's, yes; an event seal's or a listing's start over.
         self.resumes = request.events is None and request.fetch is None and not request.list_all
-        self.start = request.position  # where this claim started reading
         self.position = request.position  # where a try after a wait would start: moved on by each block's cursor
         if calls is not None:
             self.outcomes |= _BUDGETED_ENDS
+            calls.begin_at(request.position)
 
     def send(self, kind: str, body: bytes = b"", /, **fields: object) -> None:
         """Sends the host one frame."""
@@ -450,12 +450,13 @@ class _Session:
         """Counts a written block's calls against the task's budget, and its progress when its cursor moved on.
 
         A try after a wait starts from the last cursor, so a block with no cursor, or the same one,
-        would be read again: it is no progress (adversarial round 3, convention 19).
+        would be read again: it is no progress (adversarial round 3, convention 19); nor is one at a
+        cursor this read was at before, in this claim or an earlier one, a cursor cycling (R5-1).
         """
         if self.calls is not None:
             self.calls.count_reported(reported)
             if self.resumes and cursor is not None and cursor != self.position:
-                self.calls.progressed(has_moved=cursor != self.start)  # a cursor cycling back made none
+                self.calls.progressed(has_moved=self.calls.wrote_cursor(cursor))
         if cursor is not None:
             self.position = cursor
 

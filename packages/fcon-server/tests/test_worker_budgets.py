@@ -405,6 +405,15 @@ class Shop:
             )
         return [row.block_started for row in found]
 
+    def last_wait_was_yesterday(self, task_id: UUID) -> None:
+        """The task's last wait for its budget ended a day before the one it would wait for now."""
+        with self.store.transaction(self.tenant) as tx:
+            tx.execute(
+                "UPDATE fcon.task SET budget_waited_until = budget_waited_until - interval '1 day'"
+                " WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+                {"id": task_id},
+            )
+
     def delivery_state(self, delivery_id: UUID) -> str | None:
         with self.store.transaction(self.tenant) as tx:
             found = tx.fetch_one(ErrorRow, _DELIVERY_STATE, {"id": delivery_id})
@@ -548,10 +557,11 @@ class TestABudgetedRead:
             if shop.task(claimed.id).state != "waiting":
                 break
             shop.next_day()
+            shop.last_wait_was_yesterday(claimed.id)  # the clock stays: else each wait is the same day's, woken early
             claimed = shop.claim(["read"])
 
         assert shop.task(claimed.id).state == "failed"
-        assert shop.task_error(claimed.id).startswith("made no progress through budget shop-api in 3 waits")
+        assert str(shop.task_error(claimed.id)).startswith("made no progress through budget shop-api in 3 waits")
 
     def test_a_wait_whose_claim_was_lost_writes_nothing_and_its_next_claim_cleans_the_read_up(
         self, shop: Shop, monkeypatch: pytest.MonkeyPatch

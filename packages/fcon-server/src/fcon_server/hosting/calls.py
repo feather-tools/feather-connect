@@ -12,8 +12,11 @@ under-use, never over-use). Every take and give-back is a short transaction of t
 own, none held across a call to the host (convention 13).
 """
 
+import hashlib
+import json
 import time
 from collections.abc import Callable, Mapping
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Protocol, cast
@@ -30,6 +33,12 @@ LONGEST_WANT = 50  # calls: a block is never bigger (design decision 5), so a wa
 SHORT_WAIT_TRIES = 3  # short waits slept through for one ask before it is answered with the wait
 MOST_COST = MOST_CALLS  # calls one call may count as: no limit is higher, so past it the host broke the protocol
 MOST_WAITS_WITHOUT_PROGRESS = 3  # a task that waited this often in a row without progress is stopped (convention 19)
+
+
+def cursor_key(cursor: JsonValue) -> str:
+    """A read cursor as a short key, the same for the same cursor: what a task keeps of the cursors it was at."""
+    spelled = json.dumps(cursor, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(spelled.encode()).hexdigest()[:32]
 
 
 class Budgets(Protocol):
@@ -111,6 +120,7 @@ class Calls:
         *,
         waits_without_progress: int = 0,
         waited_until: datetime | None = None,
+        cursors_seen: AbstractSet[str] = frozenset(),
     ) -> None:
         self.service = service
         self.sleep = sleep
@@ -122,6 +132,8 @@ class Calls:
         self.made_progress = False  # since the task was claimed
         self.waits_without_progress = waits_without_progress  # the task's parks in a row before this claim
         self.waited_until = waited_until  # the end its last park waited for: woken early, it is the same wait
+        self.cursors_seen = cursors_seen  # the keys of cursors earlier claims of the read were at (`cursor_key`)
+        self.cursors_now: set[str] = set()  # this claim's: where it started, and each cursor it wrote
         self.waited: MustWait | None = None
 
     @property
@@ -146,7 +158,7 @@ class Calls:
             never = taken.never_finishes(self.since_progress, ask.cost, self.spent_from) or self._stuck(taken)
             if never is not None:
                 return {"never": never}
-            self.waited = replace(taken, progressed=self.made_progress)
+            self.waited = replace(taken, progressed=self.made_progress, cursors=tuple(sorted(self.cursors_now)))
             return {"wait": taken.budget, "until": taken.until.astimezone(UTC).isoformat()}
         return {"never": taken.reason}
 
@@ -192,6 +204,21 @@ class Calls:
             self.count(cast(int, reported))
         else:
             self.is_spent_unknown = True
+
+    def begin_at(self, position: JsonValue) -> None:
+        """Notes where the read's claim starts: back at it later, the claim made no progress."""
+        self.cursors_now.add(cursor_key(position))
+
+    def wrote_cursor(self, cursor: JsonValue) -> bool:
+        """Notes a cursor the read wrote; whether it is new: never one this read was at, in this claim or an earlier one.
+
+        A source whose cursor alternates (A, B, A) would else make progress at every claim and
+        replay for ever (the owner, 23-Dec-2026, R5-1).
+        """
+        key = cursor_key(cursor)
+        is_new = key not in self.cursors_seen and key not in self.cursors_now
+        self.cursors_now.add(key)
+        return is_new
 
     def progressed(self, *, has_moved: bool = True) -> None:
         """Marks progress a wait keeps (a read's block written, a delivery's block done): calls before it are never replayed.

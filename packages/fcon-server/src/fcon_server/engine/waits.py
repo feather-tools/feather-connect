@@ -49,6 +49,9 @@ _WAIT_FOR_BUDGET = """
             ELSE budget_waits_without_progress + 1
         END,
         budget_waited_until = %(until)s,
+        budget_cursors_seen = ARRAY(
+            SELECT DISTINCT seen FROM unnest(budget_cursors_seen || %(cursors)s::text[]) AS seen ORDER BY seen
+        ),
         updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
     WHERE tenant_id = %(tenant_id)s AND id = %(id)s AND state = 'claimed' AND claim_token = %(claim_token)s
     RETURNING id
@@ -110,18 +113,25 @@ _WAKE_BUDGET = """
 """
 
 
-def wait_for_budget(  # the task, the budget, how long, and whether it progressed first
-    tx: Transaction, claimed: ClaimedTask, budget: str, until: datetime, *, progressed: bool = False
+def wait_for_budget(  # noqa: PLR0913  # the task, the budget, how long, whether it progressed, and where it was
+    tx: Transaction,
+    claimed: ClaimedTask,
+    budget: str,
+    until: datetime,
+    *,
+    progressed: bool = False,
+    cursors: tuple[str, ...] = (),
 ) -> None:
     """Parks the claimed task as waiting for `budget`, not before `until`, as `wait` parks one.
 
     Its waits without progress are counted: back to none when it `progressed` since it was
     claimed, else one more, unless it waited until the same end before: woken early by calls given
-    back that left too little room, it is the same wait (convention 19). Raises `LeaseLostError` when the claim's token is no
+    back that left too little room, it is the same wait (convention 19). The keys of the `cursors`
+    a read's claim was at are kept, for its next claims to know (R5-1). Raises `LeaseLostError` when the claim's token is no
     longer the task's.
     """
     params: dict[str, object] = {"id": claimed.id, "claim_token": claimed.claim_token, "budget": budget}
-    params |= {"until": until, "progressed": progressed}
+    params |= {"until": until, "progressed": progressed, "cursors": list(cursors)}
     if tx.fetch_one(_Parked, _WAIT_FOR_BUDGET, params | {"now": tx.now(), "engine": ENGINE}) is None:
         raise LeaseLostError
 

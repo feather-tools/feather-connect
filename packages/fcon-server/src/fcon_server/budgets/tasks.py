@@ -7,7 +7,7 @@ flow's. In force is the operator's value, else the code's, else the default, nor
 each entry's current definition, as the claimed task's connection is.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from uuid import UUID
 
@@ -89,10 +89,11 @@ class BudgetWaits:
 
     budget_waits_without_progress: int = 0
     budget_waited_until: datetime | None = None
+    budget_cursors_seen: list[str] = field(default_factory=list[str])
 
 
 _WAITS = """
-    SELECT budget_waits_without_progress, budget_waited_until FROM fcon.task
+    SELECT budget_waits_without_progress, budget_waited_until, budget_cursors_seen FROM fcon.task
     WHERE tenant_id = %(tenant_id)s AND id = %(id)s
 """
 

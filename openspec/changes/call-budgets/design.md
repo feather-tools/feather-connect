@@ -213,7 +213,7 @@ and its bound:
 | One call over every window | Fails at its first try (decision 7) |
 | Grants arriving too late to use | The host waits each out until its window ends, at most 3 times, then fails the call: "this worker reaches its supervisor too slowly" |
 | A read cancelled while it waits | Its read is cleaned up by the slice's next read, even while its run is open (a day's run) |
-| Work that keeps losing its turn (other work takes each window's calls first, or its first step needs more than is left each time) | The task counts its parks in a row with no progress since it was claimed, once a window (`fcon.task.budget_waits_without_progress`, kept across claims; a park until the same end as the last is the same wait, woken early by calls given back, and the supervisor does not stop it then: adversarial rounds 3 and 4; a read is back where its claim started, its cursor cycling, made no progress); an operator's retry counts afresh; after 3, the next wait is answered never: "made no progress through budget shop-api in 3 waits: …; raise the limit, give this work a reserved share, or retry" (adversarial round 2). Until then it is visible as waiting with the time |
+| Work that keeps losing its turn (other work takes each window's calls first, or its first step needs more than is left each time) | The task counts its parks in a row with no progress since it was claimed, once a window (`fcon.task.budget_waits_without_progress`, kept across claims; a park until the same end as the last is the same wait, woken early by calls given back, and the supervisor does not stop it then: adversarial rounds 3 and 4; a read's claim ending at a cursor this read was at before, in this claim or an earlier one (`fcon.task.budget_cursors_seen`, keys of the cursors each parked claim was at), made no progress: a cursor alternating across claims reaches the bound (the owner, 23-Dec-2026, R5-1)); an operator's retry counts afresh; after 3, the next wait is answered never: "made no progress through budget shop-api in 3 waits: …; raise the limit, give this work a reserved share, or retry" (adversarial round 2). Until then it is visible as waiting with the time |
 | A block taken before a limit was set or lowered | Every block ends within 10 seconds, high priority too, so a new limit binds within 10 s (adversarial round 2) |
 
 ## Threats
@@ -255,6 +255,6 @@ its task ends.
 
 One expand-only migration: `fcon.budget` and `fcon.budget_window`, the optional
 `fcon.task.waits_for_budget` and `fcon.task.budget_waited_until`, and
-`fcon.task.budget_waits_without_progress`, defaulting to 0 (convention 15). The previous release
-ignores all five. Undo: clear
+`fcon.task.budget_waits_without_progress` and `fcon.task.budget_cursors_seen`, with defaults
+(convention 15). The previous release ignores all six. Undo: clear
 every budget's limits (`fcon budgets clear`), which limits nothing again; the rows stay.

@@ -13,7 +13,7 @@ from server_kit import BudgetService as Service
 from fcon_sdk.boundary.frames import ProtocolError
 from fcon_sdk.values import JsonValue
 from fcon_server.budgets import Block, Granted, MustWait, NeverFits
-from fcon_server.hosting.calls import cursor_key, Calls
+from fcon_server.hosting.calls import Calls, cursor_key
 
 MIDNIGHT = datetime(2026, 12, 22, tzinfo=UTC)
 TODAY = datetime(2026, 12, 21, tzinfo=UTC)

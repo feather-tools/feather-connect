@@ -113,7 +113,10 @@ def calls_of(store: Store, context: Context, claimed: ClaimedTask) -> Calls | No
         return None
     service = TaskBudgets(store, claimed.tenant_id, found)
     return Calls(
-        service, waits_without_progress=waits.budget_waits_without_progress, waited_until=waits.budget_waited_until
+        service,
+        waits_without_progress=waits.budget_waits_without_progress,
+        waited_until=waits.budget_waited_until,
+        cursors_seen=frozenset(waits.budget_cursors_seen),
     )
 
 
@@ -236,6 +239,7 @@ def _park(  # noqa: PLR0913  # where it runs, the task, its read, the wait, and 
                 calls=waited.calls,
                 priority=waited.priority,
                 progressed=waited.progressed,
+                cursors=waited.cursors,
             )
             if not keep or parked == "cancelled":
                 clean_up_in(tx, read.read_id)
