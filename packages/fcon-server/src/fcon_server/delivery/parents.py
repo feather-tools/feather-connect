@@ -23,8 +23,8 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from uuid import UUID
 
-from fcon_server.delivery.holds import Waiting, release, set_aside_waiting
 from fcon_server.delivery.order import Started
+from fcon_server.delivery.releasing import Waiting, release, set_aside_waiting
 from fcon_server.delivery.routes import route
 from fcon_server.delivery.sending import Change, running_delivery
 from fcon_server.store.tables import DELIVERY, WAITING_RECORD

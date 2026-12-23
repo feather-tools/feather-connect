@@ -13,7 +13,6 @@ the hold's row and closes it as approved or rejected, saying who and why; then:
 What waits is held by `holding`, when the delivery is first tried (approval-gate, decision 3).
 """
 
-from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 from uuid import UUID
@@ -21,13 +20,11 @@ from uuid import UUID
 from fcon_sdk.core.partitions import Scheme, business_name
 from fcon_server.delivery import kept, ledger
 from fcon_server.delivery.hold_changes import ChangeShown, changes_of
-from fcon_server.delivery.ledger import Content
-from fcon_server.delivery.making import NewDelivery, add_delivery
 from fcon_server.delivery.operating import catch_up_after, superseded_another, was_partly_sent
 from fcon_server.delivery.order import lock_slices
-from fcon_server.delivery.routes import dataset_of, route
-from fcon_server.delivery.set_aside import Record, set_aside
-from fcon_server.store.tables import HOLD, WAITING_RECORD
+from fcon_server.delivery.releasing import Waiting, release, set_aside_waiting
+from fcon_server.delivery.routes import dataset_of
+from fcon_server.store.tables import HOLD
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Caller, require_hold_approver
 
@@ -109,26 +106,6 @@ def _decide_delivery(tx: Transaction, hold: _Hold, *, approve: bool, reason: str
     return None
 
 
-@dataclass(frozen=True)
-class Waiting:
-    """A waiting record as releasing or setting aside needs it: where it points, its key, its version's commit.
-
-    One waiting for approval also has its change id and the block that keeps it.
-    """
-
-    id: UUID
-    route_id: UUID
-    delivery_id: UUID
-    version_id: UUID | None
-    block_number: int
-    row_index: int
-    key: str
-    row_version: int
-    commit_number: int | None
-    change_id: str | None = None
-    kept_block_id: UUID | None = None
-
-
 _WAITING_OF_HOLD = """
     SELECT w.id, w.route_id, w.delivery_id, w.version_id, w.block_number, w.row_index, w.key, w.row_version,
         coalesce(v.commit_number, d.commit_number) AS commit_number, w.change_id, w.kept_block_id
@@ -152,43 +129,6 @@ def _decide_records(tx: Transaction, hold: _Hold, *, approve: bool, reason: str)
         return None
     delivery = ledger.read(tx, hold.delivery_id)
     return release(tx, delivery.dataset_id, delivery.partition_id, records, "kept")
-
-
-def release(
-    tx: Transaction, dataset_id: UUID, partition_id: UUID, records: Sequence[Waiting], content: Content
-) -> UUID | None:
-    """Makes one `released` delivery of the route's waiting records in the slice, at the highest of their commits.
-
-    With the content `records` it reads each record again and puts it through the route's transforms
-    and its gate; with `kept` it sends each change as it was kept, one per change id, so every piece
-    of a split record goes. Which they are is fixed now: the records are marked released by it, and
-    a later release makes a new delivery (round 10). Of two copies of one, only the newer goes; the
-    older is replaced.
-    """
-    newest: dict[str, Waiting] = {}
-    for record in sorted(records, key=lambda each: (each.commit_number or 0, each.id)):
-        copy_of = record.change_id or record.key
-        if (older := newest.get(copy_of)) is not None:
-            tx.update(WAITING_RECORD, {"id": older.id}, {"state": "replaced"}, older.row_version)
-        newest[copy_of] = record
-    commit = max(record.commit_number or 0 for record in newest.values())
-    new = NewDelivery(partition_id, None, commit, "released", content)
-    made = add_delivery(tx, dataset_id, route(tx, records[0].route_id), new)
-    for record in newest.values():
-        values = {"state": "released", "released_delivery_id": made}
-        tx.update(WAITING_RECORD, {"id": record.id}, values, record.row_version)
-    return made
-
-
-def set_aside_waiting(tx: Transaction, dataset_id: UUID, record: Waiting, kind: str, reason: str) -> None:
-    """Sets a waiting record aside on its route, with the reason's kind and text, always in a set-aside row.
-
-    When the key's open row there holds a newer record, the waiting record is replaced instead (round 12).
-    """
-    where = (record.route_id, record.version_id, record.block_number, record.row_index, record.key)
-    commit = record.commit_number or 0
-    kept = set_aside(tx, Record(dataset_id, *where, kind, reason, record.delivery_id, commit))
-    tx.update(WAITING_RECORD, {"id": record.id}, {"state": "set_aside" if kept else "replaced"}, record.row_version)
 
 
 @dataclass(frozen=True)
