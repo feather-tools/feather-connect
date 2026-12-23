@@ -616,6 +616,28 @@ def a_rejected_change_is_set_aside(make: EngineFactory) -> None:
     _expect("set aside", result.set_aside("dw"), [SetAside("1001", "mistyped", "dw")])
 
 
+class _Readable(MemoryDestination):
+    """A destination that says what it has now."""
+
+    def current(self, ctx: Context, changes: Sequence[Change]) -> dict[str, Record | None]:
+        """Its record of each piece, None for one it lacks."""
+        return {change.change_id: self.records.get(change.change_id) for change in changes}
+
+
+def an_approval_holds_only_for_the_value_seen(make: EngineFactory) -> None:
+    """An approved order whose total was changed at the destination since is not sent, and waits again, saying so."""
+    source, dw = _source(_order(1001)), _Readable("dw")
+    flow, engine = _gated(source, route=Route(_Readable("dw"), approval=_MOVES)), make(ControlledClock())
+    engine.run(flow, destinations={"dw": dw})
+    source.put(_order(1001, total="24.00", updated_at=2))
+    engine.run(flow, destinations={"dw": dw})
+    dw.records["1001#0"] = _order(1001, total="20.00")
+    engine.approve(flow, "dw", "1001")
+    result = engine.run(flow, destinations={"dw": dw})
+    _expect("what dw took", _sent(result), [])
+    _expect("what waits", _waiting(result), [("1001", "upsert", "changed at the destination since it was approved")])
+
+
 def _with_two_changes_behind(make: EngineFactory) -> tuple[Engine, Flow, MemoryDestination]:
     """An engine where order 1001 waits at 24.00, sent at 12.00, with 15.00 and then 25.00 behind it."""
     source, dw = _source(_order(1001)), MemoryDestination("dw")
@@ -701,6 +723,7 @@ CONTRACT_SCENARIOS: tuple[Callable[[EngineFactory], None], ...] = (
     one_change_is_approved_and_another_waits,
     a_delivery_waits_whole_until_it_is_approved,
     a_rejected_change_is_set_aside,
+    an_approval_holds_only_for_the_value_seen,
     what_waited_behind_goes_after_what_was_approved,
     what_waited_behind_is_judged_after_a_rejection,
     a_required_rule_holds_with_no_approval,
