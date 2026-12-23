@@ -467,6 +467,7 @@ def _run_deliver(task: DeliverTask, body: bytes, wire: Wire) -> tuple[str, bytes
     except ProtocolError, MemoryError:  # a broken wire, or no memory left, ends the host (never an `end` frame)
         raise
     except (Exception, BudgetStop) as err:  # noqa: BLE001  # every error of the package's, and a budget's stop, classed as `ended` says
+        http.close()  # before the count: another thread of the connector's could still be paying a call
         return "end", b"", ended(err, "the destination asked to try again") | {"calls": wire.meter.take()}
     finally:
         http.close()  # a connector that kept it spends nothing the supervisor gives back

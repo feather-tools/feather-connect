@@ -181,7 +181,8 @@ class _CountedRedirects(urllib.request.HTTPRedirectHandler):
             raise _elsewhere(newurl)
         followed = super().redirect_request(req, fp, code, msg, headers, newurl)
         if followed is not None:
-            self._pay()
+            fp.read()  # the redirect's own body first, so the call is paid for just before it is made
+            self._pay()  # (adversarial round 4: paid earlier, it could land in the next window on an old grant)
         return followed
 
 
