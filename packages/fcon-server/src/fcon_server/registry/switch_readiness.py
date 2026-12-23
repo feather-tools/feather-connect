@@ -10,7 +10,7 @@ they are.
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, LiteralString
 from uuid import UUID
 
 from fcon_server.catalog.waiting import flows_in_code, flows_of_version, unready
@@ -67,6 +67,14 @@ class _Pair:
     name: str
 
 
+ASKED_VERSION: LiteralString = """
+    SELECT version.id, version.package_id, package.name AS package, version.version, version.state,
+        version.installed_at, version.first_served_at
+    FROM fcon.published_version AS version
+    JOIN fcon.package AS package ON package.tenant_id = version.tenant_id AND package.id = version.package_id
+    WHERE version.tenant_id = %(tenant_id)s AND package.tenant_id = %(tenant_id)s
+        AND package.name = %(package)s AND version.version = %(version)s
+"""
 # The version's kept definitions in the catalog (`fcon_server.catalog.recording.keep_definitions`).
 _KEPT_VERSION = """
     SELECT id FROM fcon.package_version WHERE tenant_id = %(tenant_id)s AND package = %(package)s AND version = %(version)s
@@ -114,7 +122,9 @@ def _waiting_problems(tx: Transaction, package: str, version_id: UUID) -> list[P
             f"Switch {each.waiting.name} off first, or switch {each.producer.name} on."
             if not each.is_gone
             else f"Switch {each.waiting.name} off first, or keep {each.producer.name} in the new version.",
-            flow=each.waiting.name if each.waiting.name in in_code else None,
+            flow=fixed_on
+            if (fixed_on := each.waiting.name if each.is_gone else each.producer.name) in in_code
+            else None,
         )
         for each in found
     ]

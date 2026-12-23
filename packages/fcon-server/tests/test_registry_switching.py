@@ -8,15 +8,13 @@ registry's rows are written as a publish and an install leave them (`install_kit
 
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
-from uuid import UUID
 
 import psycopg
 import pytest
 from connections_kit import KEY_TEXT
 from connections_kit import operator as connections_operator
 from install_kit import a_version
-from switch_kit import definitions_of, installed, operator, state_of, switched_on
+from switch_kit import STOCK, WAITING, definitions_of, installed, operator, state_of, switch_on_flow, switched_on
 
 import fcon_sdk as fc
 from fcon_sdk.kit import OAuth2
@@ -30,7 +28,7 @@ from fcon_server.registry.removing import uninstall, withdraw
 from fcon_server.registry.switching import PackageShown, cancel_switch, list_packages, restart_switch, switch
 from fcon_server.store.context import Context
 from fcon_server.store.errors import ChangedBySomeoneElseError
-from fcon_server.store.tables import CONNECTION_SECRET, OPERATOR_SETTING, PACKAGE_STATE
+from fcon_server.store.tables import CONNECTION_SECRET, PACKAGE_STATE
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Caller, NotAllowedError, Role
 from fcon_server.worker.heartbeats import start_worker
@@ -284,31 +282,6 @@ def test_every_failing_check_is_named(store: Store, tenant: Context):
     assert refusal.value.problem == (
         "shop-flows 1.1 is withdrawn; shop-flows 1.1 is older than 1.3 and has never served here"
     )
-
-
-@dataclass(frozen=True)
-class _Id:
-    id: UUID
-
-
-STOCK = [{"name": "stock-flows.stock-feed", "dataset": "stock-flows.stock"}]
-WAITING = [
-    {
-        "name": "shop-flows.orders-sync",
-        "dataset": "shop-flows.orders",
-        "ready": {"datasets": [{"dataset": "stock-flows.stock", "route": None}], "period": "day"},
-    }
-]
-
-
-def switch_on_flow(store: Store, context: Context, flow: str) -> None:
-    """The operator's value `on` for the flow, written through the store as the settings service writes it."""
-    with store.transaction(context) as tx:
-        entry = tx.fetch_one(
-            _Id, "SELECT id FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND name = %(name)s", {"name": flow}
-        )
-        assert entry is not None
-        tx.insert(OPERATOR_SETTING, {"entry_id": entry.id, "setting": "on", "value": "on"})
 
 
 def test_a_switch_leaving_its_on_flow_waiting_for_an_off_flow_is_refused(store: Store, tenant: Context):

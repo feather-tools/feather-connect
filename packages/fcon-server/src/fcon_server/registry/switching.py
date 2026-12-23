@@ -19,7 +19,7 @@ from typing import Literal
 from uuid import UUID
 
 from fcon_server.registry.install_refusals import Reason, VersionActionRefusedError
-from fcon_server.registry.switch_readiness import AskedVersion, Problem, problems_of
+from fcon_server.registry.switch_readiness import ASKED_VERSION, AskedVersion, Problem, problems_of
 from fcon_server.store.errors import ChangedBySomeoneElseError
 from fcon_server.store.tables import PACKAGE_STATE, PUBLISHED_VERSION
 from fcon_server.store.transaction import Store, Transaction
@@ -80,15 +80,7 @@ class _Count:
     count: int
 
 
-_LOCKED_VERSION = """
-    SELECT version.id, version.package_id, package.name AS package, version.version, version.state,
-        version.installed_at, version.first_served_at
-    FROM fcon.published_version AS version
-    JOIN fcon.package AS package ON package.tenant_id = version.tenant_id AND package.id = version.package_id
-    WHERE version.tenant_id = %(tenant_id)s AND package.tenant_id = %(tenant_id)s
-        AND package.name = %(package)s AND version.version = %(version)s
-    FOR UPDATE OF version
-"""
+_LOCKED_VERSION = ASKED_VERSION + " FOR UPDATE OF version"
 _PACKAGE = "SELECT id FROM fcon.package WHERE tenant_id = %(tenant_id)s AND name = %(package)s"
 _LOCKED_STATE = """
     SELECT state.id, state.live_version_id, live.version AS live, state.target_version_id, state.state,
@@ -159,15 +151,20 @@ def _locked_state_of(tx: Transaction, package: str) -> _State:
     return _locked_state(tx, found.id)
 
 
-def _shown(tx: Transaction, package: str, *, already: bool = False) -> PackageShown:
-    """The package as it is now in `tx`, saying whether a switch in progress waits for a worker."""
+def read_package(tx: Transaction, package: str) -> PackageShown | None:
+    """The package as it is now in `tx`, saying whether a switch in progress waits for a worker; None when there is none."""
     shown = tx.fetch_one(PackageShown, _ONE, {"package": package})
+    if shown is None or shown.state != SWITCHING:
+        return shown
+    live = tx.fetch_one(_Count, _LIVE_WORKERS, {"gone_after": GONE_AFTER})
+    return replace(shown, waiting_for_worker=live is not None and live.count == 0)
+
+
+def _shown(tx: Transaction, package: str, *, already: bool = False) -> PackageShown:
+    """The package as a switch, cancel or restart leaves it."""
+    shown = read_package(tx, package)
     assert shown is not None  # noqa: S101 - its state row was just locked
-    waiting = False
-    if shown.state == SWITCHING:
-        live = tx.fetch_one(_Count, _LIVE_WORKERS, {"gone_after": GONE_AFTER})
-        waiting = live is not None and live.count == 0
-    return replace(shown, already=already, waiting_for_worker=waiting)
+    return replace(shown, already=already)
 
 
 def _switching_to(tx: Transaction, state: _State, version_id: UUID) -> None:
