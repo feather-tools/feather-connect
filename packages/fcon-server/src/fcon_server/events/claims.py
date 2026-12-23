@@ -117,6 +117,28 @@ def claim_events(
     return kept
 
 
+@dataclass(frozen=True)
+class _Left:
+    """Whether the slice has waiting events no claim holds."""
+
+    is_left: bool
+
+
+_LEFT = """
+    SELECT EXISTS (
+        SELECT FROM fcon.inbox_event
+        WHERE tenant_id = %(tenant_id)s AND partition_id = %(partition_id)s AND state = 'waiting'
+            AND (event_claim_token IS NULL OR claim_expires_at < statement_timestamp())
+    ) AS is_left
+"""
+
+
+def has_events_left(tx: Transaction, partition_id: UUID) -> bool:
+    """Whether the slice has waiting events no claim holds: what a claim cut short left for the next seal."""
+    found = tx.fetch_one(_Left, _LEFT, {"partition_id": partition_id})
+    return found is not None and found.is_left
+
+
 def cut_to_fit(claimed: Sequence[ClaimedEvent]) -> tuple[list[ClaimedEvent], list[ClaimedEvent]]:
     """The events one `read` frame can hand the host, in the claim's order, and the rest to let go.
 

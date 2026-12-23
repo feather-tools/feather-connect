@@ -64,6 +64,7 @@ from fcon_server.events.claims import (
     Sealed,
     chosen,
     claim_events,
+    has_events_left,
     keep_newest,
     kept_marks,
     mark_sealed,
@@ -160,7 +161,8 @@ def _claimed(
         events = claim_events(tx, _partition_id(claimed.partition_id), claimed.claim_token, expiry, most)
         full = [each.key for each in events if each.kind == "full"]
         kept = kept_marks(tx, partition.dataset_id, full)
-    if limit is not None and most < SEAL_AT and len(events) == most:
+        is_cut = len(events) == most and has_events_left(tx, _partition_id(claimed.partition_id))
+    if limit is not None and most < SEAL_AT and is_cut:  # a claim at its cap with nothing left was not cut
         _note_split(store, context, claimed, f"{limit.reason}; {most} events in this seal")
     return _Claim(events, chosen(events, kept), settings)
 
