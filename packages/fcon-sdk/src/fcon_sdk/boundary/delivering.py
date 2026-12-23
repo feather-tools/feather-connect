@@ -138,6 +138,16 @@ class SentPiece:
     record: Mapping[str, object] | None
 
 
+def _record_text(record: Mapping[str, object] | None) -> str | None:
+    """A piece's record as JSON text, a value JSON has no type for as its text; None for none."""
+    return None if record is None else json.dumps(record, default=str, sort_keys=True)
+
+
+def as_kept(piece: Change) -> SentPiece:
+    """The piece as the ledger keeps it: as it comes back beside its outcome, its record read back from JSON text."""
+    return SentPiece(piece.change_id, piece.op, piece.key, _piece_record(_record_text(piece.record)))
+
+
 @dataclass(frozen=True)
 class CrossingOutcome:
     """A destination's answer for one piece as it crosses, with the piece sent: its op, key and record (masked)."""
@@ -169,7 +179,7 @@ def encode_outcomes(
             outcomes[piece.change_id].reason,
             piece.op,
             piece.key,
-            None if piece.record is None else json.dumps(piece.record, default=str, sort_keys=True),
+            _record_text(piece.record),
             None,
             None,
         )

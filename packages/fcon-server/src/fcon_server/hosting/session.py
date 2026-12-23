@@ -12,9 +12,10 @@ into the engine's finish, retry, fail or cancel.
 A deliver task's block (engine-tasks, decision 7) goes in one `deliver` frame with its changes
 as Arrow; the host runs the route's transforms, whose lookups are answered as a read's are, and
 answers with the destination's outcome of each piece it sent beside the piece, and the source
-keys its transforms skipped, which `run_deliver` checks against the block's source keys and the
-statuses (a host could lie), or with an `end`. The deliver task
-(`fcon_server.worker.deliveries`) records each block's answers through the ledger.
+keys sent nothing, which `run_deliver` checks against the block's source keys and the
+statuses (a host could lie), or with an `end`. Pieces shaped before and judged by the approval gate
+(`judging`) go in a `deliver` frame marked `ready`, written as they are (`run_ready`). The deliver
+task (`fcon_server.worker.deliveries`) records each block's answers through the ledger.
 
 A read or deliver task of a connection that signs in with OAuth2 carries its `sign_in` (the
 scheme and the base address's origin; the access token is among its secrets), and only such a
@@ -40,7 +41,14 @@ from typing import IO, Literal, Protocol, cast, get_args
 from fcon_sdk import changes as sdk
 from fcon_sdk.boundary.blocks import CrossingRecord, decode_block, encode_block
 from fcon_sdk.boundary.context import masked, masked_record
-from fcon_sdk.boundary.delivering import SentPiece, decode_outcomes, encode_changes
+from fcon_sdk.boundary.delivering import (
+    BlockAnswer,
+    CrossingOutcome,
+    SentPiece,
+    as_kept,
+    decode_outcomes,
+    encode_changes,
+)
 from fcon_sdk.boundary.event_reads import EventRecord, events_body
 from fcon_sdk.boundary.frames import BLOCK_CAP, Frame, ProtocolError, StreamEndedError, read_frame, write_frame
 from fcon_sdk.boundary.secrets import Redactor
@@ -714,7 +722,8 @@ _STATUSES = frozenset(get_args(Status.__value__))
 class DeliverEnding:
     """How one block's delivery ended: done with the destination's outcomes by change id and the pieces sent, or why not.
 
-    `pieces` are what the route's transforms made of the block, as the host sent them;
+    `pieces` are what the route's transforms made of the block, as the host sent them, masked;
+    `undeleted` the source keys deleted that got nothing, as the destination skips deletes;
     `retry_after` is the wait a passing end asked for; `crash` says how a host that ended without
     saying so ended.
     """
@@ -722,45 +731,40 @@ class DeliverEnding:
     outcome: DeliverOutcome
     outcomes: Outcomes = field(default_factory=Outcomes)
     pieces: tuple[SentPiece, ...] = ()
+    undeleted: tuple[str, ...] = ()
     reason: str | None = None
     retry_after: timedelta | None = None
     crash: Crash | None = None
 
 
-def _checked_skipped(keys: set[str], answered: set[str], skipped: list[str]) -> None:
-    """Refuses a block's answer unless each source key has a piece or is listed as skipped by the route's transforms, not both.
+def check_unsent(keys: set[str], answered: set[str], unsent: Sequence[str]) -> None:
+    """Refuses a block's answer unless each source key has a piece or is listed once as `unsent`, not both.
 
-    Raises `ProtocolError` naming the first key that breaks it, and for a skipped key the block does not have.
-    It catches a host that leaves source keys neither answered nor skipped; what the host says its
-    transforms skipped is taken as said, since no check can make a hostile host run them.
+    A key is unsent when the route's transforms skipped it or the destination skips its delete.
+    Raises `ProtocolError` naming the first key that breaks it, and for an unsent key the block does not have.
+    It catches a host that leaves source keys neither answered nor skipped; what the host says it
+    skipped is taken as said, since no check can make a hostile host run the transforms.
     """
-    for key in skipped:
+    seen: set[str] = set()
+    for key in unsent:
         if key not in keys:
             raise ProtocolError(f"the skipped key {key} is not one the block has")
         if key in answered:
             raise ProtocolError(f"the source key {key} was answered and skipped")
-    if unanswered := sorted(keys - answered - set(skipped)):
+        if key in seen:
+            raise ProtocolError(f"the source key {key} was skipped twice")
+        seen.add(key)
+    if unanswered := sorted(keys - answered - seen):
         raise ProtocolError(f"the source key {unanswered[0]} was neither answered nor skipped")
 
 
-def _checked_outcomes(
-    block: ChangeBlock, body: bytes, cap: int, redactor: Redactor
-) -> tuple[Outcomes, tuple[SentPiece, ...]]:
-    """The host's outcomes and the pieces it sent, when each piece is of a source key the block holds, answered once.
+def _checked_outcomes(answer: BlockAnswer, redactor: Redactor) -> Outcomes:
+    """The host's outcomes by change id, each piece answered once, destination ids and reasons masked again and cut.
 
-    Every source key has a piece, or the host lists it as one the route's transforms skipped
-    (`_checked_skipped`): this catches a host that leaves keys neither answered nor skipped; it
-    cannot make a hostile host run the transforms. Destination ids,
-    reasons, keys and records are masked again (package code could bypass the host's masking),
-    texts cut. Raises `ProtocolError` otherwise, and for a body that does not decode.
+    Package code could bypass the host's own masking. Raises `ProtocolError` otherwise.
     """
-    keys = {change.key for change in block.changes}
     answered = Outcomes()
-    pieces: list[SentPiece] = []
-    answer = decode_outcomes(body, DECODED_PER_BODY * cap)
     for each in answer.outcomes:
-        if key_of(each.change_id) not in keys:
-            raise ProtocolError(f"the piece {each.change_id} is of a key the block does not have")
         if each.change_id in answered:
             raise ProtocolError(f"the piece {each.change_id} was answered twice")
         if each.status not in _STATUSES:
@@ -770,10 +774,46 @@ def _checked_outcomes(
             None if each.dest_id is None else _storable(redactor.text(each.dest_id)),
             reason=None if each.reason is None else _storable(redactor.text(each.reason)),
         )
-        record = None if each.record is None else masked(redactor, each.record)
-        pieces.append(SentPiece(each.change_id, each.op, _storable(redactor.text(each.key)), record))
-    _checked_skipped(keys, {key_of(piece.change_id) for piece in pieces}, answer.skipped)
-    return answered, tuple(pieces)
+    return answered
+
+
+def _masked_piece(piece: SentPiece | CrossingOutcome, redactor: Redactor) -> SentPiece:
+    """The piece for the ledger, its key and record masked, its key cut."""
+    record = None if piece.record is None else masked(redactor, piece.record)
+    return SentPiece(piece.change_id, piece.op, _storable(redactor.text(piece.key)), record)
+
+
+def _shaped_and_sent(block: ChangeBlock, answer: BlockAnswer, redactor: Redactor) -> DeliverEnding:
+    """The ending of a block of source changes, when each piece is of a source key the block holds, answered once.
+
+    Every source key has a piece, or the host lists it as sent nothing (`check_unsent`). Raises
+    `ProtocolError` otherwise.
+    """
+    keys = {change.key for change in block.changes}
+    for each in answer.outcomes:
+        if key_of(each.change_id) not in keys:
+            raise ProtocolError(f"the piece {each.change_id} is of a key the block does not have")
+    outcomes = _checked_outcomes(answer, redactor)
+    check_unsent(keys, {key_of(change_id) for change_id in outcomes}, answer.skipped + answer.undeleted)
+    pieces = tuple(_masked_piece(each, redactor) for each in answer.outcomes)
+    return DeliverEnding("done", outcomes, pieces, tuple(answer.undeleted))
+
+
+def _sent_as_it_is(block: ChangeBlock, answer: BlockAnswer, redactor: Redactor) -> DeliverEnding:
+    """The ending of a block of pieces the host sends as they are, when each is answered once and nothing else is.
+
+    What was sent is the block's own pieces, masked: what the host says of them is not read.
+    Raises `ProtocolError` for an answer that doesn't fit them.
+    """
+    asked = [change.change_id for change in block.changes]
+    if answer.skipped or answer.undeleted:
+        raise ProtocolError("a block sent as it is has nothing to skip")
+    outcomes = _checked_outcomes(answer, redactor)
+    if unknown := sorted(outcomes.keys() - set(asked)):
+        raise ProtocolError(f"the piece {unknown[0]} is not one the block has")
+    if unanswered := [change_id for change_id in asked if change_id not in outcomes]:
+        raise ProtocolError(f"the piece {unanswered[0]} was not answered")
+    return DeliverEnding("done", outcomes, tuple(_masked_piece(as_kept(piece), redactor) for piece in block.changes))
 
 
 def block_fields(request: DeliverRequest, block: ChangeBlock) -> dict[str, object]:
@@ -879,6 +919,21 @@ def ask_host[Answer](  # noqa: PLR0913  # the question and its task, and what lo
         return DeliverEnding("crashed", crash=host.ended())
 
 
+def _sending(request: DeliverRequest, block: ChangeBlock, *, ready: bool) -> BlockQuestion[DeliverEnding]:
+    """The `deliver` frame that sends the block, its pieces marked `ready` or its changes to shape, and how its outcomes are checked."""
+
+    def read(frame: Frame, redactor: Redactor) -> DeliverEnding | None:
+        """The block's ending, from the frame of its outcomes."""
+        if frame.type != "outcomes":
+            return None
+        answer = decode_outcomes(frame.body, DECODED_PER_BODY * request.block_cap)
+        goes_as_it_is = ready or request.reverse
+        return (_sent_as_it_is if goes_as_it_is else _shaped_and_sent)(block, answer, redactor)
+
+    marks = {"ready": True} if ready else {}
+    return BlockQuestion("deliver", block_fields(request, block) | marks, encode_changes(block.changes), read)
+
+
 def run_deliver(  # noqa: PLR0913  # the block and its task, and what logs and answers the host's lines and lookups
     host: Host,
     claimed: ClaimedTask,
@@ -889,21 +944,31 @@ def run_deliver(  # noqa: PLR0913  # the block and its task, and what logs and a
 ) -> DeliverEnding:
     """Sends one block of the claimed deliver task through `host`, and gives how it ended (`ask_host`).
 
-    The block goes in one `deliver` frame; the host answers with the destination's outcomes,
-    each piece's source key checked against the block's, or an `end` saying why it could not.
-    `lookups` are the delivery's pinned ones. Reasons and destination ids are cut and masked of the
-    request's secrets.
+    The block goes in one `deliver` frame; the host runs the route's transforms, or reverses the
+    pieces the ledger recorded, and answers with the destination's outcomes, checked against the
+    block, or an `end` saying why it could not. `lookups` are the delivery's pinned ones. Reasons,
+    destination ids and the pieces sent are masked of the request's secrets, texts cut.
     """
+    return ask_host(host, claimed, request, _sending(request, block, ready=False), package_log, lookups)
 
-    def read(frame: Frame, redactor: Redactor) -> DeliverEnding | None:
-        """The block's outcomes, checked, from the frame that answers it."""
-        if frame.type != "outcomes":
-            return None
-        outcomes, pieces = _checked_outcomes(block, frame.body, request.block_cap, redactor)
-        return DeliverEnding("done", outcomes, pieces)
 
-    question = BlockQuestion("deliver", block_fields(request, block), encode_changes(block.changes), read)
-    return ask_host(host, claimed, request, question, package_log, lookups)
+def run_ready(  # noqa: PLR0913  # as `run_deliver`
+    host: Host,
+    claimed: ClaimedTask,
+    request: DeliverRequest,
+    block: ChangeBlock,
+    package_log: PackageLog | None = None,
+    lookups: Lookups | None = None,
+) -> DeliverEnding:
+    """Sends one block of pieces already shaped through `host`, written as they are, and gives how it ended.
+
+    As `run_deliver`, but the route's transforms never run (approval-gate, decision 1): each piece
+    goes with its own change id, key, idempotency key and record, a delete too, and a complete
+    block with none clears its slice. Each is to be answered, and nothing else. The block's pieces
+    may hold the task's secrets, as `judging.run_shape` gives them; the ending's are masked, for
+    the ledger.
+    """
+    return ask_host(host, claimed, request, _sending(request, block, ready=True), package_log, lookups)
 
 
 TEST_TIME_LIMIT_S = 60.0  # a connection's test: past it the host is stopped (connection-secrets decision 6)
