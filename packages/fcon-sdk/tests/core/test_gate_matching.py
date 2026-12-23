@@ -72,6 +72,14 @@ def test_a_rule_says_why_it_holds_a_change(rule: str, piece: Piece, expected: st
         ("any update", an_upsert({"unit": "pc"}, NOT_THERE)),
         ("any update", a_delete()),
         ("off", a_delete()),
+        # Nothing to compare, by the owner's decision of 23-Dec-2026: `any new` is the rule for new records.
+        ("price moves over 30%", an_upsert({"price": Decimal("45.00")}, NOT_THERE)),
+        ("price moves over 30%", an_upsert({"price": "on request"}, NOT_THERE)),
+        ("unit changes", an_upsert({"unit": "kg"}, NOT_THERE)),
+        ("price moves over 30%", an_upsert({"unit": "pc"})),
+        ("price moves over 30%", an_upsert({"unit": "pc"}, NOT_KNOWN)),
+        ("price below 1.00", an_upsert({"unit": "pc"})),
+        ("price above 9999", an_upsert({"unit": "pc"}, NOT_THERE)),
     ],
 )
 def test_a_rule_lets_go_what_it_does_not_match(rule: str, piece: Piece):
@@ -147,14 +155,17 @@ def test_a_value_that_is_no_number_is_held_under_a_rule_about_numbers(rule: str,
     assert reason(rule, an_upsert({"price": value})) == f"price is {shown}, not a number"
 
 
-@pytest.mark.parametrize("record", [{"price": None}, {"unit": "pc"}, None])
 @pytest.mark.parametrize("rule", ["price moves over 30%", "price below 1.00", "price above 9999"])
-def test_a_change_without_the_number_is_held_under_a_rule_about_it(rule: str, record: Record | None):
-    assert reason(rule, Piece("upsert", record, AT_100)) == "price has no value to compare"
+def test_a_change_that_empties_the_number_is_held_under_a_rule_about_it(rule: str):
+    assert reason(rule, an_upsert({"price": None})) == "price has no value to compare"
 
 
-@pytest.mark.parametrize("current", [NOT_THERE, NOT_KNOWN, {"unit": "pc"}, {"price": None}])
-def test_a_number_with_nothing_to_compare_it_with_is_held(current: Record | NoRecord):
+def test_a_new_record_is_still_held_by_a_limit_its_number_passes():
+    assert reason("price below 1.00", an_upsert({"price": Decimal("0.00")}, NOT_THERE)) == "price is 0.00, below 1.00"
+
+
+@pytest.mark.parametrize("current", [NOT_KNOWN, {"unit": "pc"}, {"price": None}])
+def test_a_number_whose_value_at_the_destination_is_not_known_is_held(current: Record | NoRecord):
     assert reason("price moves over 30%", an_upsert({"price": Decimal(45)}, current)) == (
         "price has no earlier value to compare with"
     )
@@ -164,8 +175,8 @@ def test_a_number_whose_earlier_value_was_none_is_held():
     assert moved(Decimal(45), "on request") == "price was on request, not a number"
 
 
-@pytest.mark.parametrize("current", [NOT_THERE, NOT_KNOWN, {"price": Decimal(1)}])
-def test_a_field_with_nothing_to_compare_it_with_is_held(current: Record | NoRecord):
+@pytest.mark.parametrize("current", [NOT_KNOWN, {"price": Decimal(1)}])
+def test_a_field_whose_value_at_the_destination_is_not_known_is_held(current: Record | NoRecord):
     assert reason("unit changes", an_upsert({"unit": "kg"}, current)) == "unit has no earlier value to compare with"
 
 
