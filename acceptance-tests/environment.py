@@ -52,6 +52,7 @@ from pages.sign_in_page import SignInPage
 from pages.simulator_control_api import SimulatorControlApi
 from pages.simulator_control_page import SimulatorControlPage
 from pages.standard_setup import StandardSetup
+from pages.template_project import TemplateProject
 from pages.terminal import Terminal
 from pages.user_commands import UserCommands
 from pages.store_table import StoreTable
@@ -193,6 +194,7 @@ def before_scenario(context, scenario):
                                            context.pos_program)  # fmt: skip
     context.sap_project = SapProject(context.world, context.catalog, context.workers, context.connections,
                                      context.simulator, context.server_commands)  # fmt: skip
+    context.template_project = TemplateProject(context.world, context.project_commands, context.simulator)
     if scenario.feature.name in SCREEN_FEATURES:
         context.world.screen.open()  # VIDEO=1 only: these scenarios open no web page
 
@@ -246,6 +248,9 @@ def after_scenario(context, scenario):
     package_publishing = getattr(context, "package_publishing", None)
     if package_publishing is not None:
         package_publishing.close()  # the team's own package index stops, the copies of package files go
+    template_project = getattr(context, "template_project", None)
+    if template_project is not None:
+        template_project.close()  # the scenario's shop database, with its users
     project_commands = getattr(context, "project_commands", None)
     if project_commands is not None:
         project_commands.close()  # the scenario's project folder
