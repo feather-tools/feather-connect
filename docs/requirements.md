@@ -258,19 +258,19 @@ The change that closes an issue updates the Issues and Status of its requirement
 | ID | Requirement | M | Issues | Status |
 |---|---|---|---|---|
 | R7.1 | An overview shows failures, stale datasets, budget use, workers, waiting holds and alerts. | M1 | #86 | Partial: failed runs, workers, waiting work and holds (#86); stale datasets, budget use and alerts in M1.1 |
-| R7.2 | A list of flows and a page per flow: a picture from sources through routes to destinations, the settings in force and where each came from, and the code version. | M1.1 | — | None |
+| R7.2 | A list of flows and a page per flow: a picture from sources through routes to destinations, the settings in force and where each came from, and the code version. | M1.1 | #173 | Partial: a list of the flows (package version, switch, schedule in force and its source, last run) and a page per flow with every setting in force and its source, its switch, schedule and time zone changed there (#173); the picture from sources to destinations not yet |
 | R7.3 | A grid shows every dataset, partition and route over time, and opens into detail. | M2 | — | None |
 | R7.4 | Runs and their tasks: timeline, inputs, logs, attempts, and the records each task read or wrote. A planning task that succeeded at its first try is shown as one line; one that failed or was retried keeps its row, with why. | M1 | #86 | Done |
 | R7.5 | The delivery ledger, and failures grouped by error. | M1 | #36 | Partial: ledger data and `fcon data deliveries` (#36); no page issue |
 | R7.6 | One record followed by its business key across versions and routes; two versions compared; sample values masked. | M1 | #35, #36 | Partial: follow a record by key across versions and routes on the command line (#35, #36); no page, comparison or masking |
-| R7.7 | Pages for records set aside, holds, budgets, readiness, connections, secrets (never shown once set), packages and registries, users, and search. | M1.1 | — | None |
+| R7.7 | Pages for records set aside, holds, budgets, readiness, connections, secrets (never shown once set), packages and registries, users, and search. | M1.1 | #87, #173 | Partial: connections and secrets (#87); packages, their versions installed and switched on there (#173); the others not yet |
 | R7.8 | The audit log, filtered by who, what and which item. | M1 | #12 | Partial: audit log written; no page to read or filter it |
 | R7.9 | Every view has an address that can be shared; filters are part of it. | M1.1 | — | None |
 | R7.10 | Pages that only show information work with JavaScript off. | M1 | #4 | Done |
 | R7.11 | Light and dark themes, and a keyboard command menu. | M1 | #4 | Partial: follows the computer's light or dark; no switch or command menu |
 | R7.12 | Views of freshness against a target and of unusual volumes. | MX | — | None |
 | R7.13 | One page summarising several environments, each opening its own dashboard. | MX | — | None |
-| R7.14 | The workers connected, the code version each runs, and when each was last heard from. | M1 | #45 | Partial: `fcon workers` lists them; no dashboard page |
+| R7.14 | The workers connected, the code version each runs, and when each was last heard from. | M1 | #45, #173 | Done: `fcon workers` (#45) and the dashboard's Workers page (#173) |
 | R7.15 | A task's log and the dashboard's charts come from the product's own stored data; no separate logging or metrics system is needed. | M1 | #86 | Done |
 | R7.16 | A partition is shown in business words ("Shop 12 · 18 Oct"), not as a key string. | M1 | #35 | Partial: business names built; no page shows them |
 | R7.17 | A run that delivered nothing says why: nothing had changed, or the flow was paused, or it was waiting. | M1 | #44, #36, #86 | Partial: delivery reasons (#36) and a skipped run's reason (#44) recorded; a run's page shows its tasks' states and errors (#86), not yet the reason in words |
