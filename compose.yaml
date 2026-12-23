@@ -7,6 +7,9 @@ name: feather-connect
 services:
   db:
     image: postgres:18
+    # Without it Postgres is the container's first process, takes a health check that timed out for a
+    # crashed child of its own, and restarts under every test running then.
+    init: true
     environment:
       POSTGRES_USER: feather
       POSTGRES_PASSWORD: feather
