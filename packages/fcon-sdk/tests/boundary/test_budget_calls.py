@@ -154,6 +154,25 @@ class TestTheBlockOfCalls:
 
         assert [ask.want for ask in supervisor.asked] == [50, 50]
 
+    def test_a_grant_ending_before_it_can_be_used_is_waited_out_and_asked_again_before_the_call(
+        self, api: _Api, steady: SteadyClock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Codex round 1, level 2: else the call is paid from a window that has ended and lands in the next one."""
+        slept: list[float] = []
+
+        def sleep(seconds: float) -> None:
+            slept.append(seconds)
+            steady.now += seconds
+
+        monkeypatch.setattr("fcon_sdk.boundary.web.sleep", sleep)
+        supervisor = Supervisor(Grant(50, 0.3), Grant(50, 10.0))
+
+        WebClient(asker=supervisor).request("GET", url(api))
+
+        assert supervisor.asked == [Ask(50, cost=1, calls=0), Ask(50, cost=1, calls=0)]
+        assert slept == [pytest.approx(0.3)]
+        assert api.answered == 1
+
     def test_a_call_that_costs_nothing_never_asks(self, api: _Api, steady: SteadyClock) -> None:
         supervisor = Supervisor()
 
