@@ -9,7 +9,7 @@ from decimal import Decimal
 import parse
 from behave import given, register_type, then, when
 
-from pages.approvals import RULES_IN_WORDS
+from pages.approval_rules import RULES_IN_WORDS
 from pages.price_project import TILLS
 
 FIRST_ITEM = 1001  # the number of the first item of store 12's list, which the words name

@@ -138,8 +138,12 @@ class DeliveryCommands:
         if not result.ended_well():
             raise AssertionError("the %s of %s was not set; %r" % (setting, route, result))
 
+    def clear_setting(self, route, setting):
+        """`fcon settings clear` of the route's setting; what the command answered."""
+        return self._fcon([SETTINGS, CLEAR, self._route(route), setting])
+
     def _clear(self, route, setting):
-        result = self._fcon([SETTINGS, CLEAR, self._route(route), setting])
+        result = self.clear_setting(route, setting)
         if not result.ended_well():
             raise AssertionError("the %s of %s was not cleared; %r" % (setting, route, result))
 
@@ -321,10 +325,12 @@ class DeliveryCommands:
             self.server.add_token(CHECKER, OPERATOR, CHECKER, approver=True, user_is_approver=True)
         return self.server.tokens[CHECKER]
 
-    def make_token(self, token, user, role, approver_user, right):
-        """An administrator makes the token `token` for `user` (an approver, or not), with the right to decide holds or not."""
+    def make_token(self, token, user, role, approver_user, right, personal_data=False):  # noqa: PLR0913 - a token's parts
+        """An administrator makes the token `token` for `user` (an approver, or not), with the right to decide holds or
+        not, and to see personal data or not."""
         self.environment()
-        self.server.add_token(token, role, user, approver=right, user_is_approver=approver_user)
+        self.server.add_token(token, role, user, approver=right, user_is_approver=approver_user,
+                              personal_data=personal_data)  # fmt: skip
         self.scenario_token = token
 
     def holds_command(self, arguments, token):

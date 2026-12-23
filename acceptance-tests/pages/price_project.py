@@ -102,7 +102,7 @@ prices_flow = fc.Flow(
     "%(prices_flow)s",
     prices,
     to=[fc.Route(%(tills_class)s("%(tills)s", replaces_store=%(replaces)r), name="%(tills)s",
-                 write_mode="%(write_mode)s")],
+                 write_mode="%(write_mode)s"%(approval)s)],
 )
 '''
 
@@ -127,6 +127,15 @@ def price_in_euros(change, ctx):
     rate = Decimal((FOLDER / "%(rate_file)s").read_text(encoding="utf-8"))
     euros = (change.record["%(price)s"] * rate).quantize(Decimal("0.01"))
     return replace(change, record={**change.record, "%(price)s": euros})
+'''
+
+
+_CLEARANCE_NEEDS_APPROVAL = '''
+
+@prices_flow.route("%(tills)s").needs_approval
+def clearance_items(change):
+    """A person approves every change of a clearance item."""
+    return change.op == "upsert" and change.record["clearance"]
 '''
 
 
@@ -161,6 +170,9 @@ class PriceProject(dp.DeliveryProject):
         self.only_for_sale = False  # the route leaves out the items not for sale
         self.in_euros = False  # the route turns each price into euros at the day's rate
         self.readable = False  # the hub can read the tills' values
+        self.flow_rules = {}  # the rules the flow itself gives its route: name -> its line
+        self.rules_required = False  # the flow marks them required
+        self.clearance_needs_approval = False  # the flow's own code says clearance items need approval
         self.stores = {}  # store -> item -> ItemPrice, as the source has them now
         self._changed_stores = set()  # the stores changed at the source since the last read
         self.removed = []  # the items the scenario took away last
@@ -182,12 +194,22 @@ class PriceProject(dp.DeliveryProject):
             "replaces": self.replaces_store,
             "write_mode": "replace_slice" if self.replaces_store else "upsert",
             "tills_class": "ReadableTills" if self.readable else "Tills",
+            "approval": self._approval_code(),
         }  # fmt: skip
+
+    def _approval_code(self):
+        """The route's `approval=`, holding the flow's own rules; nothing when it has none."""
+        if not self.flow_rules:
+            return ""
+        lines = ", ".join("%r: fc.Rule(%r, required=%r)" % (name, line, self.rules_required)
+                          for name, line in self.flow_rules.items())  # fmt: skip
+        return ", approval=fc.Approval(rules={%s})" % lines
 
     def _module(self, names):
         """The code of the package's module: the tills, the prices and their route."""
         module = _MODULE % names
         module += _ONLY_FOR_SALE % names if self.only_for_sale else ""
+        module += _CLEARANCE_NEEDS_APPROVAL % names if self.clearance_needs_approval else ""
         return module + (_IN_EUROS % names if self.in_euros else "")
 
     def give_prices(self, replaces_store=False, only_for_sale=False, in_euros=False, readable=False):
@@ -198,6 +220,22 @@ class PriceProject(dp.DeliveryProject):
         self.readable = readable
         self._record()
         self.world.screen.note("%s %s recorded: the prices go to the tills" % (dp.PACKAGE, self.version_text()))
+
+    def give_prices_with_rule(self, rule, required=False):
+        """As setup: the project, its flow giving its route that rule (a name and its line), required or not; recorded."""
+        self.flow_rules = dict([rule])
+        self.rules_required = required
+        self.give_prices()
+
+    def give_prices_with_precondition(self):
+        """As setup: the project, its flow's own code saying clearance items need approval; recorded."""
+        self.clearance_needs_approval = True
+        self.give_prices()
+
+    def install_with_rule(self, rule):
+        """A new version of the package, its flow giving its route that rule instead, recorded."""
+        self.flow_rules = dict([rule])
+        self.install_new_version()
 
     def set_rate(self, rate):
         """The day's rate the route's transform turns prices into euros with, from now on."""

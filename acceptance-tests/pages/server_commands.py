@@ -120,6 +120,8 @@ _EXPIRES_EARLIER = """
     SET created_at = created_at - make_interval(days => %(days)s), expires_at = expires_at - make_interval(days => %(days)s)
     WHERE name = %(name)s RETURNING id
 """
+# The user's right to see personal data, which no command grants yet: `fcon users` has no flag for it.
+_USER_SEES_PERSONAL_DATA = "UPDATE fcon.user SET is_personal_data_reader = true WHERE name = %(name)s RETURNING id"
 _TASK_STATE = "SELECT state FROM fcon.task WHERE id = %(id)s"
 
 
@@ -240,11 +242,21 @@ class ServerCommands:
             extra = [APPROVER_FLAG] if approver else []
             self.users.add_with_given_password(name, role, GIVEN_PASSWORD % name, extra=extra)
 
+    def _may_see_personal_data(self, name):
+        """The user `name` may see personal data, written to the environment's database."""
+        with psycopg.connect(self.world.scenario_database, autocommit=True) as connection:
+            given = connection.execute(_USER_SEES_PERSONAL_DATA, {"name": name}).fetchall()
+        assert len(given) == 1, "no user %s to give the right to" % name
+        self.world.screen.note("%s may see personal data (the right given in the database)" % name)
+
     def add_token(self, name, role, user, expires_in_days=None, approver=False, user_is_approver=False,
                   publish=False, personal_data=False):  # fmt: skip
         """`fcon tokens add <name> --user <user> --role <role> [--approver] [--publish] [--personal-data]`, the user
-        added first (an approver, when asked): the token it printed, kept."""
+        added first (an approver, when asked): the token it printed, kept. A token never sees more than its user, so
+        one that may see personal data has its user given that right too."""
         self._user(user, role, approver=user_is_approver)
+        if personal_data:
+            self._may_see_personal_data(user)
         arguments = [TOKENS, ADD, name, USER_FLAG, user, ROLE_FLAG, role]
         if expires_in_days is not None:
             arguments += [EXPIRES_FLAG, str(expires_in_days)]

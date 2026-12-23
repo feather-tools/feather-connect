@@ -11,10 +11,10 @@ from decimal import Decimal
 import parse
 from behave import given, register_type, then, when
 
-from pages.approvals import BY_GROUP, EVERY_RECORD, NEVER
+from pages.approval_rules import CHANGED_AT_DESTINATION, EVERY_RECORD
 from pages.delivery_project import LEDGER
 from pages.order_ledger_project import LINE
-from pages.price_project import DEPARTMENT, ITEM, TILLS
+from pages.price_project import ITEM, TILLS
 
 STORE = 12  # the store of an item the words name no store for
 FIRST_ITEM = 1001  # the number of the first item of its list
@@ -67,7 +67,7 @@ def _waits_at(context, item, price, later=()):
     context.price_project.note_received()
     for each in (price, *later):
         _change_price(context, item, each)
-    _ok(context.approvals.price_waits(TILLS, str(item), price, behind=len(later)))
+    _ok(context.approvals.price_waits(TILLS, str(item), price, behind=len(later) or None))
 
 
 # -- what waits already -------------------------------------------------------------------
@@ -105,19 +105,13 @@ def step_item_waits_with_two_behind(context, item, price, first, second):
     _waits_at(context, item, price, [first, second])
 
 
-@given('the operator has set "{route:QText}" to approve by department')
-def step_approves_by_department(context, route):
-    context.approvals.by_group(route, DEPARTMENT)
-
-
 @given('the changes of the department "{department:QText}" wait for approval on "{route:QText}"')
 def step_department_waits(context, department, route):
-    """The tills get the department's items before the route asks for approval: its mode is set again after that."""
-    context.approvals.set_mode(route, NEVER)
-    context.price_project.stock_tills(
-        STORE, DAIRY_ITEMS, FIRST_ITEM, dict.fromkeys(range(FIRST_ITEM, FIRST_ITEM + DAIRY_ITEMS), EARLIER_PRICE)
-    )
-    context.approvals.set_mode(route, BY_GROUP)
+    """The tills get the department's items before the route asks for approval."""
+    with context.approvals.letting_all_go(route):
+        context.price_project.stock_tills(
+            STORE, DAIRY_ITEMS, FIRST_ITEM, dict.fromkeys(range(FIRST_ITEM, FIRST_ITEM + DAIRY_ITEMS), EARLIER_PRICE)
+        )
     _change_price(context, FIRST_ITEM, "110.00")
     _ok(context.approvals.department_waits(route, department))
 
@@ -320,7 +314,7 @@ def step_item_still_waits(context, item, price, count):
 @then('item {item:d} waits for approval on "{route:QText}" again, at {now:TillPrice} now and at {price:TillPrice} if '
       "approved")  # fmt: skip
 def step_item_waits_again(context, item, route, now, price):
-    _ok(context.approvals.price_waits_over(route, str(item), now, price))
+    _ok(context.approvals.price_waits_over(route, str(item), now, price, why=CHANGED_AT_DESTINATION))
 
 
 @then('the hold of "{department:QText}" has {count:d} later change behind it')
@@ -335,4 +329,4 @@ def step_records_set_aside(context, count, route, reason):
 
 @then('the delete of item {item:d} waits for approval on "{route:QText}"')
 def step_delete_waits(context, item, route):
-    _ok(context.approvals.delete_waits(route, str(item)))
+    _ok(context.approvals.delete_waits_again(route, str(item)))
