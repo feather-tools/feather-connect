@@ -203,6 +203,11 @@ class AttemptRow:
 
 
 @dataclass(frozen=True)
+class Started:
+    block_started: int | None
+
+
+@dataclass(frozen=True)
 class ErrorRow:
     error_message: str | None
 
@@ -376,6 +381,17 @@ class Shop:
         with self.store.transaction(self.tenant) as tx:
             tx.execute(_NEXT_DAY)
             budgets.wake(tx, "shop-api")
+
+    def blocks_started(self, delivery_id: UUID) -> list[int | None]:
+        """Each attempt's block started, which makes it maybe sent to the next attempt."""
+        with self.store.transaction(self.tenant) as tx:
+            found = tx.fetch_all(
+                Started,
+                "SELECT block_started FROM fcon.delivery_attempt"
+                " WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s ORDER BY number",
+                {"id": delivery_id},
+            )
+        return [row.block_started for row in found]
 
     def delivery_state(self, delivery_id: UUID) -> str | None:
         with self.store.transaction(self.tenant) as tx:
@@ -574,6 +590,24 @@ class TestABudgetedDelivery:
             AttemptRow("retried", is_chargeable=False, error_message=f"waiting for budget shop-api until {midnight}")
         ]
         assert len(shop.api.called) == 2
+
+    def test_a_block_that_waited_before_its_first_call_is_not_maybe_sent(self, shop: Shop):
+        """Adversarial round 7, L1-4: else its next try finds before it writes, a call more than the block needed."""
+        shop.limits(per_day=100)
+        shop.used(100)  # today's window full: the block waits before its first call
+        delivery_id = shop.seal_levels(1)
+
+        shop.deliver(shop.claim(["deliver"]))
+
+        assert shop.blocks_started(delivery_id) == [None]
+
+    def test_a_block_that_waited_after_a_call_may_have_been_sent(self, shop: Shop):
+        shop.limits(per_day=2)
+        delivery_id = shop.seal_levels(1, 2, 3)
+
+        shop.deliver(shop.claim(["deliver"]))
+
+        assert shop.blocks_started(delivery_id) == [0]
 
     def test_a_reverse_reaching_its_limit_stays_reversing_and_its_task_waits(self, shop: Shop):
         delivery_id = shop.seal_levels(1, 2)
