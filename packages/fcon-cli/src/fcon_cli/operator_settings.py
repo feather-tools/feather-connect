@@ -83,6 +83,9 @@ def _note(value: InForce, *, waits_whole: bool) -> str:
         "required by the code" if value.is_required else "",
         f"the code's is {value.code}" if value.code is not None else "",
         f"the operator's, {value.too_loose}, is looser" if value.too_loose is not None else "",
+        ""
+        if value.lapsed is None
+        else f"the operator's, {value.lapsed}, no longer applies: the flow has no such precondition now",
     )
     return "; ".join(note for note in notes if note)
 

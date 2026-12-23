@@ -29,7 +29,7 @@ from enum import StrEnum
 from typing import Any, LiteralString
 from uuid import UUID
 
-from fcon_sdk.core.gate_policy import RULE, Required
+from fcon_sdk.core.gate_policy import RULE, Required, has_lapsed
 from fcon_server.catalog.approval_settings import RouteApproval, applied_lines, refuse_what_cannot_apply
 from fcon_server.catalog.known_settings import Kind, Setting, SettingRefusedError, check, setting_named, settings_of
 from fcon_server.catalog.waiting import flows_in_code, unready
@@ -52,7 +52,8 @@ class InForce:
     """One setting's value in force, where it comes from, and, for an operator's, who set it and when.
 
     `code` is the code's own value under an operator's. `is_required` says the flow requires this
-    or stricter; `too_loose` is an operator's value a newer version of the flow overrules.
+    or stricter; `too_loose` is an operator's value a newer version of the flow overrules, and
+    `lapsed` one that changes a precondition the flow has no more.
     """
 
     setting: str
@@ -63,6 +64,7 @@ class InForce:
     code: str | None = None
     is_required: bool = False
     too_loose: str | None = None
+    lapsed: str | None = None
 
 
 @dataclass(frozen=True)
@@ -244,6 +246,8 @@ def _in_force(entry: _Entry, setting: Setting, value: _Value | None, required: M
     below = replace(_below_the_operator(entry, setting), is_required=setting.name in required)
     if value is None or value.value is None:
         return below
+    if has_lapsed(setting.name, value.value, {name: str(line) for name, line in entry.code.items()}):
+        return replace(below, lapsed=value.value)
     applies = required.get(setting.name, value.value)
     if applies == below.value != value.value:
         return replace(below, too_loose=value.value)

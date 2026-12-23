@@ -16,7 +16,17 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Literal, cast
 
-from fcon_sdk.core.gate import MassDelete, Mode, Off, Rule, read_mode, read_rule, stricter_limits, stricter_rule
+from fcon_sdk.core.gate import (
+    FlowCode,
+    MassDelete,
+    Mode,
+    Off,
+    Rule,
+    read_mode,
+    read_rule,
+    stricter_limits,
+    stricter_rule,
+)
 
 MODE = "approval"
 GROUP = "approval-group"
@@ -134,12 +144,23 @@ class Policy:
         return hashlib.sha256(json.dumps(said, sort_keys=True).encode()).hexdigest()
 
 
+def has_lapsed(setting: str, line: str, flow: Mapping[str, str]) -> bool:
+    """Whether an operator's `line` changes a precondition the flow has no more, so says nothing now (owner, 23-Dec-2026)."""
+    return (
+        setting.startswith(RULE)
+        and isinstance(read_rule(line), FlowCode)
+        and not isinstance(read_rule(flow.get(setting, "off")), FlowCode)
+    )
+
+
 def policy_in_force(flow: Mapping[str, str], operator: Mapping[str, str], required: Required) -> Policy:
     """The policy the flow's settings and the operator's over them make, the stricter where the flow requires its own.
 
     Settings about anything else may be among them. So a new version of the flow that asks for
-    more is never undercut by what an operator set before it.
+    more is never undercut by what an operator set before it. What an operator set of a precondition
+    the flow no longer has is left out (`has_lapsed`).
     """
+    operator = {setting: line for setting, line in operator.items() if not has_lapsed(setting, line, flow)}
     chosen = {**DEFAULTS, **flow, **operator}
     limits = read_limits(chosen)
     if required.mass_delete:

@@ -60,7 +60,9 @@ def test_the_operators_values_go_over_the_flows():
 @pytest.mark.parametrize(
     ("flow", "left"), [({}, {}), ({"approval-rule.clearance": "any new"}, {"clearance": "any new"})]
 )
-def test_an_operators_change_to_a_precondition_lapses_once_the_flow_has_none(flow: dict[str, str], left: dict[str, str]):
+def test_an_operators_change_to_a_precondition_lapses_once_the_flow_has_none(
+    flow: dict[str, str], left: dict[str, str]
+):
     """The owner's decision of 23-Dec-2026: a delivery never stops for a precondition that is gone."""
     assert rules(policy(flow, {"approval-rule.clearance": "flow code, hold group"})) == left
 
