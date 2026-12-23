@@ -65,11 +65,30 @@ def step_prices_to_unreadable_tills(context, route):
     context.price_project.give_prices()
 
 
+@given('a dataset of prices, split by store, delivered to the route "{route:QText}", whose flow holds a price that '
+       "moves more than {percent:d}%")  # fmt: skip
+def step_flow_holds_price_moves(context, route, percent):
+    _tills(route)
+    context.price_project.give_prices_with_rule(rules.price_moves(percent))
+
+
+@given('a dataset of prices, split by store, delivered to the route "{route:QText}", whose flow requires approval for a '
+       "price below {limit:TillPrice}")  # fmt: skip
+def step_flow_requires_price_below(context, route, limit):
+    _tills(route)
+    context.price_project.give_prices_with_rule(rules.price_below(limit), required=True)
+
+
 @given('a dataset of prices, split by store, delivered to the route "{route:QText}", whose flow says clearance items '
        "need approval")  # fmt: skip
 def step_flow_says_clearance_items(context, route):
     _tills(route)
     context.price_project.give_prices_with_precondition()
+
+
+@given("a new version of the flow requires approval for a price below {limit:TillPrice}")
+def step_new_version_requires(context, limit):
+    context.price_project.install_with_rule(rules.price_below(limit))
 
 
 # -- the tills, stocked while nothing waits --------------------------------------------------
@@ -92,6 +111,43 @@ def step_tills_hold_clearance_item(context, count, store, item, price):
 @given("the operator has switched that rule off")
 def step_rule_switched_off(context):
     context.approvals.set_rule(TILLS, rules.CLEARANCE_ITEMS, rules.OFF)
+
+
+@given("the operator has set that limit to {percent:d}%")
+def step_limit_set_to_percent(context, percent):
+    context.approvals.hold_price_moves(TILLS, percent)
+
+
+@given("the operator has set that limit to {percent:d}%, then cleared it")
+def step_limit_set_then_cleared(context, percent):
+    context.approvals.hold_price_moves(TILLS, percent)
+    context.approvals.clear_rule(TILLS, rules.PRICE_MOVES)
+
+
+@given("the operator has set that limit to {limit:TillPrice}")
+def step_limit_set_to_price(context, limit):
+    context.approvals.hold_price_below(TILLS, limit)
+
+
+@when("the operator sets that limit to {limit:TillPrice}")
+def step_operator_sets_limit(context, limit):
+    context.approvals.try_rule(TILLS, *rules.price_below(limit))
+
+
+@then("the change is refused, because the flow requires at least {limit:TillPrice}")
+def step_loosening_refused(context, limit):
+    _ok(context.approvals.loosening_refused(limit))
+
+
+@then('the settings of "{route:QText}" show {operators:d}% as the operator\'s and {flows:d}% as the flow\'s')
+def step_settings_show_both(context, route, operators, flows):
+    name, line = rules.price_moves(operators)
+    _ok(context.approvals.shows_rule(route, name, line, rules.price_moves(flows)[1]))
+
+
+@given('the operator has set "{route:QText}" to no approval')
+def step_no_approval(context, route):
+    context.approvals.set_mode(route, rules.NEVER)
 
 
 # -- the prices change ---------------------------------------------------------------------------
