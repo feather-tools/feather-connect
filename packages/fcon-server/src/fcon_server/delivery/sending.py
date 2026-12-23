@@ -191,21 +191,6 @@ def mark_block_started(tx: Transaction, attempt: Started, block: int, lease: tim
     tx.execute(_BLOCK_STARTED, {"id": found.id, "block": block, "lease": lease})
 
 
-_BLOCK_NOT_STARTED = """
-    UPDATE fcon.delivery_attempt SET block_started = NULL WHERE tenant_id = %(tenant_id)s AND id = %(id)s
-"""
-
-
-def unmark_block_started(tx: Transaction, attempt: Started) -> None:
-    """Records that the attempt's block reached nothing: it ended waiting for its budget before its first call.
-
-    So the next attempt sends it as never sent, without finding it first (adversarial round 7: the
-    find would be a call more than the block needs, and could make it never fit its window).
-    """
-    found = check_running(tx, attempt)
-    tx.execute(_BLOCK_NOT_STARTED, {"id": found.id})
-
-
 @dataclass(frozen=True)
 class BlockToSend:
     """A block not done yet, and whether an earlier attempt may have sent it."""

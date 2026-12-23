@@ -591,20 +591,11 @@ class TestABudgetedDelivery:
         ]
         assert len(shop.api.called) == 2
 
-    def test_a_block_that_waited_before_its_first_call_is_not_maybe_sent(self, shop: Shop):
-        """Adversarial round 7, L1-4: else its next try finds before it writes, a call more than the block needed."""
+    def test_a_block_that_waited_before_any_counted_call_may_still_have_been_sent(self, shop: Shop):
+        """Adversarial round 8, L1-3: a call counted as 0 may have reached the destination, so the block is found first."""
         shop.limits(per_day=100)
-        shop.used(100)  # today's window full: the block waits before its first call
+        shop.used(100)  # today's window full: the block waits before its first counted call
         delivery_id = shop.seal_levels(1)
-
-        shop.deliver(shop.claim(["deliver"]))
-
-        assert shop.blocks_started(delivery_id) == [None]
-
-    def test_a_block_that_waited_after_a_call_may_have_been_sent(self, shop: Shop):
-        shop.limits(per_day=100)
-        shop.used(98)  # room for 2 of the block's 3 calls
-        delivery_id = shop.seal_levels(1, 2, 3)
 
         shop.deliver(shop.claim(["deliver"]))
 
