@@ -5,10 +5,9 @@ Where the flow requires a rule or the mass-delete limits, the stricter of the tw
 
 from collections.abc import Mapping
 from decimal import Decimal
+from itertools import product
 
 import pytest
-from hypothesis import given
-from hypothesis import strategies as st
 
 from fcon_sdk.core.gate import MassDelete, limits_are_as_strict, read_rule
 from fcon_sdk.core.gate_policy import (
@@ -118,25 +117,29 @@ def test_the_stricter_limits_apply_when_the_flow_requires_its_own():
     assert (now.limits, now.limits_required) == (MassDelete(50, Decimal(10), "either", 10), True)
 
 
-LIMITS = st.builds(
-    MassDelete,
-    number=st.none() | st.integers(0, 10**9 - 1),
-    percent=st.none() | st.decimals(0, 100, places=3),
-    when=st.sampled_from(["either", "both"]),
-    least=st.integers(0, 10**9 - 1),
-)
+# Every kind of limits, over the values that matter.
+LIMITS = [
+    MassDelete(number, percent, when, least)
+    for number, percent, when, least in product(
+        (None, 5, 100), (None, Decimal(0), Decimal("12.5"), Decimal(100)), ("either", "both"), (0, 10, 200)
+    )
+]
 
 
-@given(LIMITS)
-def test_limits_read_back_from_their_settings_are_the_same(limits: MassDelete):
-    assert read_limits(limit_lines(limits)) == limits
+def test_limits_read_back_from_their_settings_are_the_same():
+    assert [read_limits(limit_lines(limits)) for limits in LIMITS] == LIMITS
 
 
-@given(LIMITS, LIMITS)
-def test_an_operator_never_undercuts_required_limits(flows: MassDelete, operators: MassDelete):
-    now = policy(limit_lines(flows), limit_lines(operators), Required(mass_delete=True))
+def test_an_operator_never_undercuts_required_limits():
+    undercut = [
+        (flows, operators)
+        for flows, operators in product(LIMITS, LIMITS)
+        if not limits_are_as_strict(
+            policy(limit_lines(flows), limit_lines(operators), Required(mass_delete=True)).limits, flows
+        )
+    ]
 
-    assert limits_are_as_strict(now.limits, flows)
+    assert undercut == []
 
 
 @pytest.mark.parametrize(

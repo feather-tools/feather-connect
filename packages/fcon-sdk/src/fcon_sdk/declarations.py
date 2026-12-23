@@ -5,6 +5,7 @@ what is wrong and how to fix it (R1.10); making one connects nowhere and reads n
 Behaviour beyond the defaults is a function the developer attaches: `@dataset.transform`
 (change -> change or `Skip`), `@route.transform` (change -> change, a list of changes,
 `Skip` or `Delete()`) and `@route.transform_table` (a block's upserts as an Arrow table -> a table). They are kept in order here; the in-memory engine (#51) and the host run them.
+What of a route waits for a person is its `approval` and `@route.needs_approval` (`fcon_sdk.approval`).
 A table of slices (`Slices`, a `Slice` per row, such as a store) lists a dataset's slices in
 code: a dataset read from it has a slice per row, read through the row's source, and a route over
 it fans out to a route per row, named `<route>-<row>`, sending to the row's destination (#94).
@@ -17,10 +18,13 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
-from typing import Literal, cast
+from typing import Literal, cast, overload
 
+from fcon_sdk.approval import Approval, Check, Precondition, approval_required, approval_settings
 from fcon_sdk.change_detection import ChangeDetection, Cursor, Events, Full
 from fcon_sdk.connectors import DELETES, REPEAT_SAFE, Destination, Source, implements
+from fcon_sdk.core.gate import Mode, Scope
+from fcon_sdk.core.gate_policy import Required
 from fcon_sdk.core.partitions import Scheme
 from fcon_sdk.core.schedules import TOO_LONG, TOO_SHORT, WHAT_A_SCHEDULE_IS, ScheduleError, read_schedule
 from fcon_sdk.core.shape import Shape, read_shape
@@ -389,7 +393,9 @@ class Route:
 
     `write_mode` "append" needs a `dedupe_key`; `priority` orders its work beside other routes'.
     A route whose `destination` is a table of slices needs a name; its flow fans it out to a route
-    per row (`fanned_out`), each sharing its settings and its transforms.
+    per row (`fanned_out`), each sharing its settings and its transforms. `approval` says which
+    changes wait for a person: an `Approval`, or its mode alone, such as "every-record"; without one,
+    only a mass delete waits.
     """
 
     destination: Destination | Slices
@@ -399,8 +405,10 @@ class Route:
     write_mode: WriteMode = "upsert"
     dedupe_key: str | None = None
     renamed_from: str | None = None
+    approval: Approval | Mode | Literal["always", "per-record"] | None = None
     transforms: list[Transform] = field(default_factory=list[Transform], init=False)
     table_transforms: list[Transform] = field(default_factory=list[Transform], init=False)
+    preconditions: dict[str, Precondition] = field(default_factory=dict[str, Precondition], init=False)
     fanned_from: str | None = field(default=None, init=False)
 
     def __post_init__(self) -> None:
@@ -419,6 +427,8 @@ class Route:
             )
         if self.renamed_from is not None and check_name("route", self.renamed_from) == self.name:
             raise _refuse(where, "renamed-from-itself", "it is renamed from its own name", "Leave out renamed_from.")
+        if self.approval is not None and not isinstance(self.approval, Approval):
+            self.approval = Approval(mode=self.approval)
 
     def _checked_name(self) -> str:
         """The route's name, its own or its destination's, once its destination, or each row's, is checked."""
@@ -478,9 +488,11 @@ class Route:
                 priority=self.priority,
                 write_mode=self.write_mode,
                 dedupe_key=self.dedupe_key,
+                approval=self.approval,
             )
             route.transforms = self.transforms  # one list: a transform attached later reaches every row
             route.table_transforms = self.table_transforms
+            route.preconditions = self.preconditions
             route.fanned_from = self.local_name
             routes.append(route)
         return tuple(routes)
@@ -512,13 +524,66 @@ class Route:
         self.table_transforms.append(function)
         return function
 
+    @overload
+    def needs_approval(self, function: Check, /) -> Check: ...
+
+    @overload
+    def needs_approval(self, /, *, hold: Scope = "change", required: bool = False) -> Callable[[Check], Check]: ...
+
+    def needs_approval(
+        self, function: Check | None = None, /, *, hold: Scope = "change", required: bool = False
+    ) -> Check | Callable[[Check], Check]:
+        """Attaches a precondition: `fn(change)`, the change as the route would send it, is true when a person must approve it.
+
+        It is a rule of the route named after the function, with hyphens, which an operator can
+        switch off by that name. `hold` says how much waits with the change: only it, its "group"
+        or the whole "delivery"; a `required` one can't be switched off::
+
+            @tills.needs_approval(required=True)
+            def clearance_items(change):
+                return change.op == "upsert" and change.record["category"] == "clearance"
+
+        It should not read the clock or random values: a retry asks it again.
+        """
+
+        def attach(function: Check) -> Check:
+            self._refuse_on_one_row()
+            precondition = Precondition(function, hold, required)
+            name = precondition.name
+            if name in self.preconditions or (self._approval is not None and name in self._approval.rules):
+                raise _refuse(
+                    f"route {self.name}",
+                    "rule-named-twice",
+                    f"two of its approval rules are named {name}",
+                    "Give each its own name: a precondition's is its function's.",
+                )
+            self.preconditions[name] = precondition
+            return function
+
+        return attach if function is None else attach(function)
+
+    @property
+    def approval_settings(self) -> dict[str, str]:
+        """What the flow says of approval, as the route's settings (`fcon_sdk.core.gate_policy`); empty when it says nothing."""
+        return approval_settings(self._approval, self.preconditions)
+
+    @property
+    def approval_required(self) -> Required:
+        """Which of its approval rules the flow requires, and whether it requires its mass-delete limits."""
+        return approval_required(self._approval, self.preconditions)
+
+    @property
+    def _approval(self) -> Approval | None:
+        """The approval, always an `Approval` or None once the route is made."""
+        return self.approval if isinstance(self.approval, Approval) else None
+
     def _refuse_on_one_row(self) -> None:
-        """Refuses a transform attached to one row's route: it would reach every row's, which share one list."""
+        """Refuses a transform or precondition attached to one row's route: it would reach every row's, which share one list."""
         if self.fanned_from is not None:
             raise _refuse(
                 f"route {self.name}",
                 "transform-on-fanned-route",
-                "a transform is attached to one row's route, and every row's route shares it",
+                "a function is attached to one row's route, and every row's route shares it",
                 f"Attach it to the table's route, {self.fanned_from}, and check the row there if it is for one row.",
             )
 

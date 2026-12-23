@@ -7,7 +7,9 @@ write mode and parent; what a flow waits for (`ready`). A dataset read from a ta
 (`slices`), and its flow lists the rows' slices with their schedules, which the scheduler reads. A source's or destination's own settings are described by its
 `settings_schema` (JSON Schema, a secret by its name only), so the server checks an operator's
 values without importing the code. The code's values of operator settings go under `settings`:
-a flow's `schedule` and a cursor's overlap as the dataset's `look-back`. A connector's
+a flow's `schedule`, a cursor's overlap as the dataset's `look-back`, and a route's approval, a
+line per rule. What of that approval is required is the route's `approval_required`; neither is
+written for a route that says nothing of it. A connector's
 `connection` is written only when it names one, so the definitions (and their checksum) of code
 that names none are unchanged (connection-secrets decision 1). A connector bound from a connector
 package's stream or operation (`fcon_sdk.kit`) also has its `binding` (package, version, stream or
@@ -32,6 +34,7 @@ from typing import cast
 
 from fcon_sdk.change_detection import Cursor, Events, length_setting
 from fcon_sdk.connectors import Destination, Source, implements
+from fcon_sdk.core.gate_policy import Required
 from fcon_sdk.core.shape import shape_json
 from fcon_sdk.declarations import Dataset, Flow, Ready, Route, Slices
 from fcon_sdk.errors import FlowCodeError
@@ -219,6 +222,10 @@ def _route(full: Callable[[str], str], flow: Flow, route: Route) -> Item:
     item: Item = {"name": full(route.local_name)}
     if route.renamed_from:
         item["renamed_from"] = full(route.renamed_from)
+    if settings := route.approval_settings:
+        item["settings"] = settings
+    if (required := route.approval_required) != Required():
+        item["approval_required"] = required.as_json()
     parent = route.parent
     return item | {
         "flow": full(flow.name),
