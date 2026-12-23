@@ -6,7 +6,6 @@ from decimal import Decimal
 import pytest
 
 from fcon_sdk.core.gate import (
-    MODES,
     MassDelete,
     ModeError,
     is_as_strict,
@@ -200,7 +199,3 @@ def test_a_word_that_is_no_mode_is_refused():
         "'sometimes' is not an approval mode: it is one of exceptions, every-record, every-delivery, by-group,"
         " never or watch"
     )
-
-
-def test_the_modes_start_with_the_default():
-    assert MODES[0] == "exceptions"

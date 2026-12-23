@@ -2,18 +2,28 @@
 
 A route's rules are settings, each one line of text, the same from the flow and from the operator
 (design decision 5): `read_rule` reads one, `str` writes it in its one canonical spelling. The
-worker and the in-memory engine judge with these same rules, on each piece as it would be sent.
+worker and the in-memory engine judge with these same rules, on each piece as it would be sent:
+`why_held` says why a rule holds one, `why_mass_delete` why a delivery's deletes wait. A required
+rule can only be made stricter: `is_as_strict` and `limits_are_as_strict` check an operator's
+value, and `stricter_rule` and `stricter_limits` give what applies when a delivery is judged.
 Pure rules: never reads a database or the clock, and never logs, since a reason holds record values.
 """
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from enum import Enum
 from fractions import Fraction
 from typing import Literal, assert_never, cast
 
 from fcon_sdk.changes import Op, Record
+
+type Mode = Literal["exceptions", "every-record", "every-delivery", "by-group", "never", "watch"]
+"""What waits on a route: `exceptions`, what a rule or the mass-delete limits hold; `never` and `watch`, only what a
+required rule holds, `watch` counting the rest; the others, every change, decided one by one or together."""
+
+MODES: tuple[Mode, ...] = ("exceptions", "every-record", "every-delivery", "by-group", "never", "watch")
+_EARLIER_MODES: dict[str, Mode] = {"always": "every-delivery", "per-record": "every-record"}  # still taken
 
 type Scope = Literal["change", "group", "delivery"]
 """How much waits when a rule matches: the change, its whole group, or the whole delivery."""
@@ -35,6 +45,23 @@ _OUT_OF_BOUNDS = re.compile(rf"(?P<field>.+?) +(?P<side>below|above) +(?P<limit>
 _CHANGES = re.compile(r"(?P<field>.+?) +changes")
 _ANY_OF = re.compile(r"any +(?P<what>new|update|delete)")
 _FLOW_CODE = re.compile(r"flow +code")
+
+
+class ModeError(ValueError):
+    """A text that is not an approval mode; its message lists them."""
+
+    def __init__(self, text: str) -> None:
+        super().__init__(f"{text!r} is not an approval mode: it is one of {', '.join(MODES[:-1])} or {MODES[-1]}")
+
+
+def read_mode(text: str) -> Mode:
+    """The mode a text names, an earlier version's `always` and `per-record` included; raises `ModeError` for no mode."""
+    for mode in MODES:
+        if mode == text:
+            return mode
+    if text in _EARLIER_MODES:
+        return _EARLIER_MODES[text]
+    raise ModeError(text)
 
 
 class RuleError(ValueError):
@@ -339,3 +366,110 @@ def _is_same(earlier: object, value: object) -> bool:
     if isinstance(earlier, Decimal | float) or isinstance(value, Decimal | float):
         return str(earlier) == str(value)  # NaN is not equal to itself, and comparing a signalling one raises
     return earlier == value
+
+
+_WIDEST: dict[Scope, int] = {"change": 0, "group": 1, "delivery": 2}
+
+
+def is_as_strict(rule: Rule, required: Rule) -> bool:
+    """Whether `rule` holds at least all that `required` does, and as much around it.
+
+    Only two rules of one kind about one field compare, a percentage never with an amount: for any
+    other two the answer is no, even where one happens to hold more.
+    """
+    return _matches_as_much(rule, required) and _WIDEST[rule.scope] >= _WIDEST[required.scope]
+
+
+def _matches_as_much(rule: Rule, required: Rule) -> bool:
+    """Whether every change `required` matches, `rule` matches too, whatever each then holds."""
+    match rule, required:
+        case _, Off():
+            return True
+        case Moves(), Moves():
+            same_measure = (rule.field, rule.is_percent) == (required.field, required.is_percent)
+            return same_measure and rule.over <= required.over
+        case OutOfBounds(), OutOfBounds():
+            if (rule.field, rule.side) != (required.field, required.side):
+                return False
+            return rule.limit >= required.limit if rule.side == "below" else rule.limit <= required.limit
+        case _:
+            return replace(rule, scope=required.scope) == required
+
+
+def stricter_rule(flows: Rule, operators: Rule) -> Rule:
+    """The rule that applies when the flow requires `flows` and the operator set `operators` in its place.
+
+    The one that matches more, holding as much as either asks. Where the two don't compare, as after
+    a new version of the flow changed the rule's kind, it is the flow's: the one it requires.
+    """
+    if _matches_as_much(operators, flows):
+        stricter = operators
+    elif _matches_as_much(flows, operators):
+        stricter = flows
+    else:
+        return flows
+    return replace(stricter, scope=max(flows.scope, operators.scope, key=_WIDEST.__getitem__))
+
+
+@dataclass(frozen=True)
+class MassDelete:
+    """What a mass delete is: over `number` records, over `percent` of what the destination has, or over both.
+
+    `when` says whether passing either limit is enough or both are needed; a limit of None is not
+    set, and with neither set nothing is a mass delete. Fewer deletes than `least` never are one.
+    """
+
+    number: int | None = 100
+    percent: Decimal | None = Decimal(10)
+    when: Literal["either", "both"] = "either"
+    least: int = 10
+
+    @property
+    def needs_both(self) -> bool:
+        """Whether both limits are set and have to be passed."""
+        return self.when == "both" and self.number is not None and self.percent is not None
+
+    def ways(self) -> list[tuple[int, Decimal]]:
+        """The ways to be a mass delete: each a number of records and a percentage, both to be passed.
+
+        The smallest number that counts is part of each way's number, so two sets of limits compare
+        way by way. More than everything can't be deleted, so a share of 100% or more is no way.
+        """
+        below_least = max(self.least - 1, 0)
+        by_number = [] if self.number is None else [(max(self.number, below_least), Decimal(0))]
+        by_share = [] if self.percent is None else [(below_least, self.percent)]
+        ways = [(by_number[0][0], by_share[0][1])] if self.needs_both else by_number + by_share
+        return [(over, percent) for over, percent in ways if percent < 100]
+
+
+def why_mass_delete(limits: MassDelete, deletes: int, held: int) -> str | None:
+    """Why a delivery's deletes wait, out of the records the destination holds in the slice; None when they may go."""
+    is_mass_delete = any(
+        deletes > number and deletes * 100 > Fraction(percent) * held for number, percent in limits.ways()
+    )
+    return f"would delete {deletes} of {held} records" if is_mass_delete else None
+
+
+def limits_are_as_strict(limits: MassDelete, required: MassDelete) -> bool:
+    """Whether `limits` hold every delivery `required` does: each way to pass the required ones passes one of these."""
+    return all(
+        any(number <= required_number and percent <= required_percent for number, percent in limits.ways())
+        for required_number, required_percent in required.ways()
+    )
+
+
+def stricter_limits(flows: MassDelete, operators: MassDelete) -> MassDelete:
+    """The limits that apply when the flow requires `flows` and the operator set `operators`: the stricter of the two.
+
+    When each is stricter in part, the lower of each limit applies, so what either would hold is held.
+    """
+    if limits_are_as_strict(operators, flows):
+        return operators
+    if limits_are_as_strict(flows, operators):
+        return flows
+    return MassDelete(
+        number=min((each.number for each in (flows, operators) if each.number is not None), default=None),
+        percent=min((each.percent for each in (flows, operators) if each.percent is not None), default=None),
+        when="both" if flows.needs_both and operators.needs_both else "either",
+        least=min(flows.least, operators.least),
+    )
