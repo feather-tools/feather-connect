@@ -83,6 +83,17 @@ def test_records_sent_in_several_blocks_are_all_found(warehouse: Ledger, tenant:
     assert amounts(warehouse, "1001#0", "1003#0") == {"1001#0": "10.00", "1003#0": "30.00"}
 
 
+def test_a_block_of_answers_that_is_not_needed_is_not_read(warehouse: Ledger, tenant: Context, set_setting: SetSetting):
+    set_setting(tenant, warehouse.route_id, "batch-size", "1")
+    warehouse.apply(warehouse.seal(an_order(1001), an_order(1002, amount="20.00")))
+    unreadable = """
+        UPDATE fcon.delivery_answer SET data = 'x' WHERE tenant_id = %(tenant_id)s AND block_number = 0
+    """
+    warehouse.run(lambda tx: tx.execute(unreadable))
+
+    assert amounts(warehouse, "1002#0") == {"1002#0": "20.00"}
+
+
 def test_a_record_already_there_when_it_was_sent_counts_as_sent(warehouse: Ledger):
     send(warehouse, warehouse.seal(an_order(1001)), "already_current")
 
@@ -161,6 +172,16 @@ def test_a_change_of_a_delivery_being_reversed_is_left_out(store: Store, tenant:
     delivery_id = route.seal(an_order(1001))
     route.apply(delivery_id)
     route.run(lambda tx: operating.reverse(tx, delivery_id, "posted twice"))
+
+    assert sent(route, "1001#0") == {}
+
+
+def test_a_delete_being_reversed_is_left_out(store: Store, tenant: Context):
+    route = reversible_route(store, tenant)
+    route.apply(route.seal(an_order(1001), an_order(1002)))
+    later = route.seal(an_order(1002), slices=DAY)
+    route.apply(later)
+    route.run(lambda tx: operating.reverse(tx, later, "deleted by mistake"))
 
     assert sent(route, "1001#0") == {}
 
