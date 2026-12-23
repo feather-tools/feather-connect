@@ -40,8 +40,8 @@ def _checked(kind: str, name: str) -> str:
     return name
 
 
-def _project_files(folder: Path, package: str | None) -> tuple[str, dict[str, str]]:
-    """The new project's name and files, for a folder with none; `UsedWronglyError` when it has no usable name."""
+def package_name(folder: Path, package: str | None) -> str:
+    """A new project's package name: `package`, else the folder's; `UsedWronglyError` when it cannot name a package."""
     name = package or folder.name
     if not _PACKAGE.fullmatch(name):
         raise UsedWronglyError(
@@ -50,6 +50,12 @@ def _project_files(folder: Path, package: str | None) -> tuple[str, dict[str, st
             f"{name!r} cannot name a package",
             "Give the package a name with --package: a letter, then up to 63 of a-z, 0-9 and -, such as shop-flows.",
         )
+    return name
+
+
+def _project_files(folder: Path, package: str | None) -> tuple[str, dict[str, str]]:
+    """The new project's name and files, for a folder with none; `UsedWronglyError` when it has no usable name."""
+    name = package_name(folder, package)
     names = {"package": name}
     module = name.replace("-", "_")
     return name, {

@@ -1,0 +1,144 @@
+"""`fcon new --template <name>`: a new project, copied from a template installed beside `fcon` (R13.11, R13.18).
+
+A template is a package that names a module under the entry point group `fcon.templates`; the
+module holds a complete project in its folder `project/` (change template-sap-product-feed,
+design decisions 1 and 2). The copy writes every file of it into the folder and makes it the
+developer's own: the template's module folder (`src/sap_product_feed`) takes the new module's
+name, the template's module name is replaced in every text file, and its package name in
+`pyproject.toml`. The template's names are read from its own `pyproject.toml`, never assumed.
+"""
+
+import re
+import tomllib
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
+from importlib import resources
+from importlib.metadata import entry_points
+from importlib.resources.abc import Traversable
+from pathlib import Path, PurePosixPath
+
+from fcon_cli.project.findings import Report, UsedWronglyError
+from fcon_cli.project.layout import LOCAL_FILE, PYPROJECT, find_root, load
+from fcon_cli.project.new import package_name
+
+TEMPLATE_GROUP = "fcon.templates"  # the entry point group a template package names its module under
+TEMPLATE_PROJECT = "project"  # the folder of a template's module that holds its project
+
+
+@dataclass(frozen=True)
+class Names:
+    """A project's package name (`sap-product-feed`) and its module's (`sap_product_feed`)."""
+
+    package: str
+
+    @property
+    def module(self) -> str:
+        """The module's name: the package's, with `-` as `_`."""
+        return self.package.replace("-", "_")
+
+
+def installed_templates() -> dict[str, Traversable]:
+    """The project of each template installed beside `fcon`, by its name in the entry point group `fcon.templates`."""
+    return {each.name: resources.files(each.value) / TEMPLATE_PROJECT for each in entry_points(group=TEMPLATE_GROUP)}
+
+
+def _template_project(template: str, templates: Mapping[str, Traversable]) -> Traversable:
+    """The project of the template named `template`; `UsedWronglyError`, naming the templates there are, when none is."""
+    if template in templates:
+        return templates[template]
+    there_are = ", ".join(sorted(templates))
+    raise UsedWronglyError(
+        "no-such-template",
+        f"template {template}",
+        f"there is no template {template}",
+        f"Name one of the templates installed: {there_are}." if templates else "No template is installed beside fcon.",
+    )
+
+
+def _refuse_a_project(start: Path) -> None:
+    """Raises `UsedWronglyError` when `start`, or a folder above it, already holds a project."""
+    root = find_root(start)
+    if root is None:
+        return
+    held = load(root, Report("new")).package or root.name
+    raise UsedWronglyError(
+        "exists",
+        str(root),
+        f"the folder already holds the project {held}",
+        "Start a project from a template in an empty folder of its own.",
+    )
+
+
+def _files(folder: Traversable, at: PurePosixPath) -> Iterator[tuple[PurePosixPath, Traversable]]:
+    """Every file under `folder` but compiled Python, by its path relative to the template's project."""
+    for entry in sorted(folder.iterdir(), key=lambda each: each.name):
+        path = at / entry.name
+        if entry.name == "__pycache__" or entry.name.endswith(".pyc"):
+            continue
+        if entry.is_dir():
+            yield from _files(entry, path)
+        else:
+            yield path, entry
+
+
+def _copied(path: PurePosixPath, content: bytes, old: Names, new: Names) -> str | bytes:
+    """A file of the template as the copy writes it: a text file with the `old` names replaced by the `new`; else as it is."""
+    try:
+        text = content.decode("utf-8")
+    except UnicodeDecodeError:
+        return content
+    text = text.replace("\r\n", "\n").replace(old.module, new.module)
+    if path == PurePosixPath(PYPROJECT):
+        named = re.compile(rf'^name = "{re.escape(old.package)}"$', re.MULTILINE)
+        text = named.sub(f'name = "{new.package}"', text, count=1)
+    return text
+
+
+def _planned(start: Path, project: Traversable, old: Names, new: Names) -> dict[str, str | bytes]:
+    """What the copy writes, by path relative to `start`; `UsedWronglyError` for a path leaving it, or a file that exists."""
+    planned: dict[str, str | bytes] = {}
+    inside = start.resolve()
+    for path, entry in _files(project, PurePosixPath()):
+        target = PurePosixPath(*(new.module if part == old.module else part for part in path.parts)).as_posix()
+        if not (start / target).resolve().is_relative_to(inside):
+            raise UsedWronglyError(
+                "path-outside",
+                target,
+                f"the template's file {target} would be written outside the folder",
+                "Use another template, or ask its authors to keep its files inside its project.",
+            )
+        if (start / target).exists():
+            raise UsedWronglyError(
+                "exists",
+                target,
+                f"{target} exists already, and fcon new never writes over a file",
+                "Start the project in an empty folder, or move the file away first.",
+            )
+        planned[target] = _copied(path, entry.read_bytes(), old, new)
+    return planned
+
+
+def from_template(start: Path, template: str, package: str | None, templates: Mapping[str, Traversable]) -> Report:
+    """`fcon new --template <template>`: the template's project copied into `start`, named after it or `package`.
+
+    Raises `UsedWronglyError`, having written nothing, for a template not in `templates`, a name
+    that cannot name a package, a folder holding a project, a file that exists or a path leaving it.
+    """
+    report = Report("new")
+    project = _template_project(template, templates)
+    old = Names(tomllib.loads((project / PYPROJECT).read_text(encoding="utf-8"))["project"]["name"])
+    new = Names(package_name(start, package))
+    _refuse_a_project(start)
+    planned = _planned(start, project, old, new)
+    for path, content in planned.items():
+        (start / path).parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(content, str):
+            (start / path).write_text(content, encoding="utf-8", newline="\n")
+        else:
+            (start / path).write_bytes(content)
+    report.lines.append(
+        f"made the project {new.package} from the template {template}; "
+        f"keep {LOCAL_FILE} for your own settings and secrets."
+    )
+    report.data = {"package": new.package, "files": list(planned)}
+    return report

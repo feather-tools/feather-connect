@@ -1,0 +1,148 @@
+"""Tests of `fcon new --template <name>`: the copy of a template's project, renamed, and the refusals (template-sap-product-feed, design 1 and 2).
+
+Most tests copy a small template of their own, `demo-feed`, given to `from_template` as a folder;
+the tests through the command line use the templates installed beside `fcon`.
+"""
+
+import json
+import zipfile
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+from fcon_cli.project.findings import UsedWronglyError
+from fcon_cli.project.from_template import from_template
+
+type Fcon = Callable[..., tuple[int, str]]  # the `fcon` fixture (conftest.py)
+
+DEMO_PYPROJECT = '[project]\nname = "demo-feed"\nversion = "0.1.0"\ndependencies = ["fcon-sdk"]\n'
+DEMO_FLOWS = '"""The flows of demo_feed."""\n\nfrom demo_feed import helpers\n'
+
+
+@pytest.fixture
+def demo(tmp_path: Path) -> Path:
+    """The project of the template `demo-feed`: its package `demo-feed`, its module `demo_feed`."""
+    project = tmp_path / "templates" / "demo-feed" / "project"
+    (project / "src/demo_feed").mkdir(parents=True)
+    (project / "tests").mkdir()
+    (project / "pyproject.toml").write_text(DEMO_PYPROJECT, encoding="utf-8")
+    (project / "fcon.toml").write_text("contract = 1\n", encoding="utf-8")
+    (project / "src/demo_feed/__init__.py").write_text('"""demo_feed."""\n', encoding="utf-8")
+    (project / "src/demo_feed/flows.py").write_text(DEMO_FLOWS, encoding="utf-8")
+    (project / "tests/test_flows.py").write_text("from demo_feed.flows import helpers\n", encoding="utf-8")
+    return project
+
+
+@pytest.fixture
+def folder(tmp_path: Path) -> Path:
+    """An empty folder named shop-feed."""
+    made = tmp_path / "shop-feed"
+    made.mkdir()
+    return made
+
+
+def test_the_copy_is_named_after_its_folder(demo: Path, folder: Path) -> None:
+    report = from_template(folder, "demo-feed", None, {"demo-feed": demo})
+    assert report.ok
+    assert 'name = "shop-feed"' in (folder / "pyproject.toml").read_text(encoding="utf-8")
+    assert (folder / "src/shop_feed/flows.py").read_text(encoding="utf-8") == DEMO_FLOWS.replace(
+        "demo_feed", "shop_feed"
+    )
+    assert (folder / "tests/test_flows.py").read_text(encoding="utf-8") == "from shop_feed.flows import helpers\n"
+    assert not (folder / "src/demo_feed").exists()
+
+
+def test_an_unknown_template_is_named_with_the_templates_there_are(demo: Path, folder: Path) -> None:
+    with pytest.raises(UsedWronglyError) as refused:
+        from_template(folder, "demo-fed", None, {"demo-feed": demo, "other-feed": demo})
+    finding = refused.value.finding
+    assert finding.code == "no-such-template"
+    assert "there is no template demo-fed" in finding.message
+    assert "demo-feed, other-feed" in finding.fix
+    assert list(folder.iterdir()) == []
+
+
+def test_with_no_template_installed_it_says_so(folder: Path) -> None:
+    with pytest.raises(UsedWronglyError) as refused:
+        from_template(folder, "demo-feed", None, {})
+    assert refused.value.finding.fix == "No template is installed beside fcon."
+
+
+def test_a_folder_holding_a_project_is_left_as_it_was(demo: Path, folder: Path) -> None:
+    (folder / "fcon.toml").write_text("contract = 1\n", encoding="utf-8")
+    (folder / "pyproject.toml").write_text('[project]\nname = "shop-feed"\nversion = "0.1.0"\n', encoding="utf-8")
+    before = {path: path.read_bytes() for path in folder.rglob("*")}
+    with pytest.raises(UsedWronglyError) as refused:
+        from_template(folder, "demo-feed", None, {"demo-feed": demo})
+    assert refused.value.finding.message == "the folder already holds the project shop-feed"
+    assert {path: path.read_bytes() for path in folder.rglob("*")} == before
+
+
+def test_a_project_without_a_package_name_is_named_by_its_folder(demo: Path, folder: Path) -> None:
+    (folder / "fcon.toml").write_text("contract = 1\n", encoding="utf-8")
+    with pytest.raises(UsedWronglyError) as refused:
+        from_template(folder, "demo-feed", None, {"demo-feed": demo})
+    assert refused.value.finding.message == "the folder already holds the project shop-feed"
+
+
+def test_a_file_that_exists_stops_the_copy_before_anything_is_written(demo: Path, folder: Path) -> None:
+    (folder / "tests").mkdir()
+    (folder / "tests/test_flows.py").write_text("# mine\n", encoding="utf-8")
+    with pytest.raises(UsedWronglyError) as refused:
+        from_template(folder, "demo-feed", None, {"demo-feed": demo})
+    assert refused.value.finding.code == "exists"
+    assert "tests/test_flows.py exists already" in refused.value.finding.message
+    assert sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*")) == ["tests", "tests/test_flows.py"]
+    assert (folder / "tests/test_flows.py").read_text(encoding="utf-8") == "# mine\n"
+
+
+def test_compiled_python_is_not_copied(demo: Path, folder: Path) -> None:
+    (demo / "src/demo_feed/__pycache__").mkdir()
+    (demo / "src/demo_feed/__pycache__/flows.cpython-314.pyc").write_bytes(b"\x00compiled")
+    (demo / "src/demo_feed/stray.pyc").write_bytes(b"\x00compiled")
+    from_template(folder, "demo-feed", None, {"demo-feed": demo})
+    assert list(folder.rglob("*.pyc")) == []
+    assert not (folder / "src/shop_feed/__pycache__").exists()
+
+
+def test_a_file_that_is_not_text_is_copied_as_it_is(demo: Path, folder: Path) -> None:
+    (demo / "logo.png").write_bytes(b"\x89PNG\r\n\xff demo_feed")
+    from_template(folder, "demo-feed", None, {"demo-feed": demo})
+    assert (folder / "logo.png").read_bytes() == b"\x89PNG\r\n\xff demo_feed"
+
+
+def test_a_path_leaving_the_folder_is_refused(tmp_path: Path, folder: Path) -> None:
+    archive = tmp_path / "escaping.zip"  # a zip's paths may climb, as a folder's cannot
+    with zipfile.ZipFile(archive, "w") as made:
+        made.writestr("project/pyproject.toml", DEMO_PYPROJECT)
+        made.writestr("project/../outside.txt", "escaped\n")
+    escaping = zipfile.Path(zipfile.ZipFile(archive), "project/")
+    with pytest.raises(UsedWronglyError) as refused:
+        from_template(folder, "demo-feed", None, {"demo-feed": escaping})
+    assert refused.value.finding.code == "path-outside"
+    assert list(folder.iterdir()) == []
+    assert not (folder.parent / "outside.txt").exists()
+
+
+def test_the_command_line_refuses_a_template_it_does_not_have(
+    folder: Path, monkeypatch: pytest.MonkeyPatch, fcon: Fcon
+) -> None:
+    monkeypatch.chdir(folder)
+    code, output = fcon("new", "--template", "no-such-feed", "--json")
+    assert code == 2
+    assert [each["code"] for each in json.loads(output)["findings"]] == ["no-such-template"]
+    assert list(folder.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "arguments", [("new", "--template", "demo-feed", "flow", "orders-sync"), ("new", "flow"), ("new",)]
+)
+def test_new_takes_a_template_or_a_kind_and_a_name(
+    folder: Path, monkeypatch: pytest.MonkeyPatch, fcon: Fcon, arguments: tuple[str, ...]
+) -> None:
+    monkeypatch.chdir(folder)
+    code, output = fcon(*arguments, "--json")
+    assert code == 2
+    assert [each["code"] for each in json.loads(output)["findings"]] == ["usage"]
+    assert list(folder.iterdir()) == []
