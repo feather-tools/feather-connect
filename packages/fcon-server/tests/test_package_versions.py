@@ -79,7 +79,9 @@ def test_a_version_being_installed_is_named(store: Store, tenant: Context):
     a_version(store, tenant, "1.3")
     install(store, operator(tenant), InstallAsked("shop-flows", "1.3"))
 
-    assert shown(store, tenant).installing == ("1.3",)
+    page = shown(store, tenant)
+
+    assert (page.installing, page.is_without_worker) == (("1.3",), True)
 
 
 def test_a_package_never_switched_is_read_at_version_0(store: Store, tenant: Context):

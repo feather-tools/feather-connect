@@ -70,7 +70,7 @@ def test_a_version_not_installed_names_the_problem(store: Store, tenant: Context
     a_version(store, tenant, "1.3")
 
     assert preview(store, tenant).problems == (
-        Problem("shop-flows 1.3 is not installed", "Install it first: fcon install shop-flows 1.3."),
+        Problem("shop-flows 1.3 is not installed", "Install it first: fcon install shop-flows 1.3.", is_command=True),
     )
 
 
@@ -110,6 +110,14 @@ def test_a_version_on_or_on_its_way_has_nothing_to_confirm(store: Store, tenant:
     switch(store, operator(tenant), "shop-flows", "1.3")
 
     assert (preview(store, tenant).already, preview(store, tenant, "1.2").already) == ("on its way", "on")
+
+
+def test_a_switch_in_progress_it_would_replace_is_named(store: Store, tenant: Context):
+    installed(store, tenant, "1.3")
+    installed(store, tenant, "1.4")
+    switch(store, operator(tenant), "shop-flows", "1.4")
+
+    assert preview(store, tenant).replaces == "1.4"
 
 
 def test_a_preview_writes_nothing(store: Store, tenant: Context, database_url: str):
