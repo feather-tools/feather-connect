@@ -445,6 +445,19 @@ class _Session:
         """Sends the host one frame."""
         write_frame(self.host.outgoing, {"type": kind, **fields}, body, self.block_cap)
 
+    def _block_counted(self, reported: JsonValue, cursor: JsonValue) -> None:
+        """Counts a written block's calls against the task's budget, and its progress when its cursor moved on.
+
+        A try after a wait starts from the last cursor, so a block with no cursor, or the same one,
+        would be read again: it is no progress (adversarial round 3, convention 19).
+        """
+        if self.calls is not None:
+            self.calls.count_reported(reported)
+            if self.resumes and cursor is not None and cursor != self.position:
+                self.calls.progressed()
+        if cursor is not None:
+            self.position = cursor
+
     def write_block(self, dataset: Dataset, checks: DatasetChecks, frame: Frame) -> None:
         """Checks a block again and writes what passes, fenced by the task's lease; answers the host with the cancel flag.
 
@@ -494,12 +507,7 @@ class _Session:
                 first.reason,
             )
         reported = _count(frame.header.get("calls"))
-        if self.calls is not None:
-            self.calls.count_reported(frame.header.get("calls"))
-            if self.resumes and cursor is not None and cursor != self.position:  # a try after a wait starts here
-                self.calls.progressed()  # a block with no cursor, or the same one, would be read again: no progress
-        if cursor is not None:
-            self.position = cursor
+        self._block_counted(frame.header.get("calls"), cursor)
         self.done = replace(
             self.done,
             blocks=self.done.blocks + 1,
