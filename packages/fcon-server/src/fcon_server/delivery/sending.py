@@ -31,7 +31,7 @@ route's time limit.
 import json
 import logging
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -533,9 +533,19 @@ _RECORDS_BLOCKS = """
 """
 
 
-def _records_blocks(tx: Transaction, delivery: Delivery) -> list[_RecordsBlock]:
-    """The records blocks of the delivery's version, in the order the read wrote them."""
-    return tx.fetch_all(_RecordsBlock, _RECORDS_BLOCKS, {"version_id": delivery.version_id})
+def _records_of_version(tx: Transaction, version_id: UUID | None) -> Iterator[tuple[int, int, BlockRecord]]:
+    """The version's records in the order the read wrote them, those left out aside: each one's block, row and record."""
+    for stored in tx.fetch_all(_RecordsBlock, _RECORDS_BLOCKS, {"version_id": version_id}):
+        left_out = set(stored.left_out_rows)
+        for row, record in enumerate(decode_records(stored.data)):
+            if row not in left_out:
+                yield stored.number, row, record
+
+
+def keys_of_version(tx: Transaction, dataset_id: UUID, version_id: UUID) -> list[str]:
+    """The key of every record the version changes."""
+    key_field = dataset_of(tx, dataset_id).key_field
+    return [record_key(record.fields, key_field) for _, _, record in _records_of_version(tx, version_id)]
 
 
 def _change(key: str, record: BlockRecord, key_field: str, where: tuple[int, int], commit_number: int) -> Change:
@@ -549,21 +559,10 @@ def _all_changes(tx: Transaction, delivery: Delivery, attempt: Started) -> list[
     """Every change of the delivery's version, in the order the read wrote them; read once per attempt."""
     if "changes" not in attempt.cache:
         key_field = dataset_of(tx, delivery.dataset_id).key_field
-        changes: list[Change] = []
-        for stored in _records_blocks(tx, delivery):
-            left_out = set(stored.left_out_rows)
-            changes += [
-                _change(
-                    record_key(record.fields, key_field),
-                    record,
-                    key_field,
-                    (stored.number, row),
-                    delivery.commit_number,
-                )
-                for row, record in enumerate(decode_records(stored.data))
-                if row not in left_out
-            ]
-        attempt.cache["changes"] = changes
+        attempt.cache["changes"] = [
+            _change(record_key(record.fields, key_field), record, key_field, (number, row), delivery.commit_number)
+            for number, row, record in _records_of_version(tx, delivery.version_id)
+        ]
     found: list[Change] = attempt.cache["changes"]
     return found
 

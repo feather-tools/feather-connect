@@ -8,12 +8,17 @@ rule only. `holds` checks who asks; this module reads what the hold keeps, in th
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from decimal import Decimal
+from typing import Literal
 from uuid import UUID
 
 from fcon_sdk.changes import Op, Record
 from fcon_server.delivery import kept
+from fcon_server.delivery.following import Following
 from fcon_server.delivery.kept import KeptChange, KnownFrom
 from fcon_server.store.transaction import Transaction
+
+type CurrentIs = Literal["read", "last sent", "not known"]
+_IS: dict[KnownFrom, CurrentIs] = {"destination": "read", "last sent": "last sent", "not known": "not known"}
 
 
 @dataclass(frozen=True)
@@ -22,7 +27,8 @@ class ChangeShown:
 
     `why` holds the values that matched, or without the right to see them the rule's own text; it is
     None for a change that waits only with the others. `record` is None for a delete and `current`
-    for a record the destination lacks; both, with `known_from`, for one who may not see them.
+    for a record the destination lacks; both, with `current_is`, how that is known, for one who may not
+    see them. `behind` is how many later changes of the record wait behind it.
     """
 
     key: str
@@ -31,7 +37,8 @@ class ChangeShown:
     why: str | None = field(repr=False)
     record: dict[str, object] | None = field(repr=False)
     current: dict[str, object] | None = field(repr=False)
-    known_from: KnownFrom | None
+    current_is: CurrentIs | None
+    behind: int
 
 
 def _plain(record: Record | None) -> dict[str, object] | None:
@@ -41,12 +48,12 @@ def _plain(record: Record | None) -> dict[str, object] | None:
     return {name: str(value) if isinstance(value, Decimal) else value for name, value in record.items()}
 
 
-def _shown(change: KeptChange, *, may_see_personal_data: bool) -> ChangeShown:
+def _shown(change: KeptChange, behind: int, *, may_see_personal_data: bool) -> ChangeShown:
     """The change as this caller may see it."""
     if not may_see_personal_data:
-        return ChangeShown(change.key, change.op, change.rule, change.line, None, None, None)
+        return ChangeShown(change.key, change.op, change.rule, change.line, None, None, None, behind)
     records = _plain(change.record), _plain(change.current)
-    return ChangeShown(change.key, change.op, change.rule, change.why, *records, change.known_from)
+    return ChangeShown(change.key, change.op, change.rule, change.why, *records, _IS[change.known_from], behind)
 
 
 @dataclass(frozen=True)
@@ -79,8 +86,13 @@ def _of_delivery_hold(tx: Transaction, delivery_id: UUID) -> Iterable[KeptChange
 
 
 def changes_of(
-    tx: Transaction, hold_id: UUID, held_whole: UUID | None, *, may_see_personal_data: bool
+    tx: Transaction, hold_id: UUID, held_whole: UUID | None, following: Following, *, may_see_personal_data: bool
 ) -> list[ChangeShown]:
-    """What the waiting hold would change; `held_whole` is the delivery it holds as one, None for a hold of records."""
+    """What the waiting hold would change; `held_whole` is the delivery it holds as one, None for a hold of records.
+
+    `following` says what waits behind it.
+    """
     found = _of_records_hold(tx, hold_id) if held_whole is None else _of_delivery_hold(tx, held_whole)
-    return [_shown(change, may_see_personal_data=may_see_personal_data) for change in found]
+    return [
+        _shown(change, following.by_key[change.key], may_see_personal_data=may_see_personal_data) for change in found
+    ]

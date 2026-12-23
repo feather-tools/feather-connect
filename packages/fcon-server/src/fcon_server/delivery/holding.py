@@ -40,16 +40,17 @@ class ToHold:
 
 
 @dataclass(frozen=True)
-class _Id:
-    """A row's id."""
+class _Open:
+    """A hold still to be decided."""
 
     id: UUID
+    row_version: int
 
 
 # The delivery's hold still to be decided: of one group when `per_group`, whose records all carry its
 # digest. Locked, so an approver deciding it meanwhile is waited for, and what is held then gets a new one.
 _OPEN_HOLD = """
-    SELECT h.id FROM fcon.hold h
+    SELECT h.id, h.row_version FROM fcon.hold h
     WHERE h.tenant_id = %(tenant_id)s AND h.delivery_id = %(delivery_id)s AND h.kind = 'records' AND h.state = 'waiting'
         AND (NOT %(per_group)s OR EXISTS (
             SELECT FROM fcon.waiting_record w
@@ -61,8 +62,12 @@ _OPEN_HOLD = """
 def _hold(tx: Transaction, delivery: Delivery, group: str | None, *, per_group: bool) -> UUID:
     """The delivery's open hold of records, or of this group's, made when there is none."""
     params = {"delivery_id": delivery.id, "group": group, "per_group": per_group}
-    found = tx.fetch_one(_Id, _OPEN_HOLD, params)
-    return found.id if found is not None else _new_hold(tx, delivery, "records")
+    found = tx.fetch_one(_Open, _OPEN_HOLD, params)
+    if found is None:
+        return _new_hold(tx, delivery, "records")
+    # A new row version: an approver who read the hold before looks at what it holds now, too.
+    tx.update(HOLD, {"id": found.id}, {"state": "waiting"}, found.row_version)
+    return found.id
 
 
 def _new_hold(tx: Transaction, delivery: Delivery, kind: str) -> UUID:

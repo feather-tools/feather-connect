@@ -1,143 +1,30 @@
-"""Holds: a delivery, or some of its records, waiting for an approver (design decisions 7 and 9, nine rounds).
+"""Holds as an approver sees them: the list, and one with what it would change (design decisions 7 and 9, nine rounds).
 
-Only a caller with the approver grant decides, lists or looks at one (`require_hold_approver`). Deciding takes
-the hold's row and closes it as approved or rejected, saying who and why; then:
-
-- a delivery hold: approved, held → waiting with full tries, and what was kept of it is what goes;
-  rejected, held → skipped with the reason, and a catch-up when part of it may have been sent, or it
-  superseded another, and it is not a catch-up itself (rounds 9, 10);
-- a records hold: approved, a `released` delivery of its changes still waiting, each as it was kept,
-  at the highest of their commits (with none left it closes and sends nothing); rejected, each
-  record set aside as "rejected".
-
-What waits is held by `holding`, when the delivery is first tried (approval-gate, decision 3).
+Only a caller with the approver grant lists or looks at one (`require_hold_approver`). What waits is held
+by `holding`, when the delivery is first tried (approval-gate, decision 3); what an approver then
+decides of it is `deciding`'s.
 """
 
-from dataclasses import dataclass, replace
+from collections import Counter
+from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
 from fcon_sdk.core.partitions import Scheme, business_name
-from fcon_server.delivery import behind, kept, ledger
+from fcon_server.delivery.deciding import NoSuchHoldError
+from fcon_server.delivery.following import Following, behind_delivery, behind_records
 from fcon_server.delivery.hold_changes import ChangeShown, changes_of
-from fcon_server.delivery.operating import catch_up_after, superseded_another, was_partly_sent
-from fcon_server.delivery.order import lock_slices
-from fcon_server.delivery.releasing import Waiting, release, set_aside_waiting
 from fcon_server.delivery.routes import dataset_of
-from fcon_server.store.tables import HOLD
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Caller, require_hold_approver
-
-
-class NoSuchHoldError(LookupError):
-    """The tenant has no hold of this id."""
-
-
-class HoldDecidedError(Exception):
-    """The hold is no longer waiting: decided, or withdrawn."""
-
-
-@dataclass(frozen=True)
-class _Hold:
-    """A hold's row, locked for its decision."""
-
-    id: UUID
-    kind: str
-    route_id: UUID | None
-    dataset_id: UUID
-    delivery_id: UUID | None
-    state: str
-    row_version: int
-
-
-_HOLD = """
-    SELECT id, kind, route_id, dataset_id, delivery_id, state, row_version FROM fcon.hold
-    WHERE tenant_id = %(tenant_id)s AND id = %(id)s
-"""
-
-
-@dataclass(frozen=True)
-class Decided:
-    """What a decision did: the hold's state now, and the delivery it made (a released one, or a catch-up), if any."""
-
-    hold_id: UUID
-    state: str
-    made: UUID | None
-
-
-def decide(store: Store, caller: Caller, hold_id: UUID, *, approve: bool, reason: str) -> Decided:
-    """Approves or rejects the waiting hold, for an approver, saying why; the audit records keep the reason.
-
-    Raises `NotAllowedError` or `GrantMissingError` (audited), `NoSuchHoldError`, or
-    `HoldDecidedError` for a hold no longer waiting.
-    """
-    require_hold_approver(store, caller)
-    with store.transaction(replace(caller.context, reason=reason)) as tx:
-        found = tx.fetch_one(_Hold, _HOLD, {"id": hold_id})
-        if found is None:
-            raise NoSuchHoldError(f"no hold {hold_id}")
-        if found.delivery_id is not None:
-            delivery = ledger.read(tx, found.delivery_id)
-            lock_slices(tx, [(delivery.route_id, delivery.partition_id)])
-        hold = tx.fetch_one(_Hold, _HOLD + " FOR UPDATE", {"id": hold_id})
-        if hold is None or hold.state != "waiting":
-            raise HoldDecidedError(f"the hold {hold_id} is {found.state if hold is None else hold.state}")
-        state = "approved" if approve else "rejected"
-        closed = {"state": state, "decided_by": caller.context.actor, "decided_at": tx.now(), "reason": reason}
-        tx.update(HOLD, {"id": hold.id}, closed, hold.row_version)
-        if hold.kind == "delivery":
-            made = _decide_delivery(tx, hold, approve=approve, reason=reason)
-        else:
-            made = _decide_records(tx, hold, approve=approve, reason=reason)
-            if hold.route_id is not None:
-                behind.release_freed(tx, hold.route_id)
-    return Decided(hold_id, state, made)
-
-
-def _decide_delivery(tx: Transaction, hold: _Hold, *, approve: bool, reason: str) -> UUID | None:
-    """Moves the held delivery on: waiting when approved; skipped when rejected, with a catch-up when it needs one."""
-    if hold.delivery_id is None:  # pragma: no cover - a delivery hold names its delivery (a CHECK)
-        raise NoSuchHoldError(f"the hold {hold.id} names no delivery")
-    delivery = ledger.read(tx, hold.delivery_id, held=True)
-    if approve:
-        ledger.move(tx, delivery, "waiting")
-        return None
-    ledger.move(tx, delivery, "skipped", {"reason": reason})
-    if delivery.kind != "catch_up" and (was_partly_sent(tx, delivery.id) or superseded_another(tx, delivery.id)):
-        return catch_up_after(tx, delivery)
-    return None
-
-
-_WAITING_OF_HOLD = """
-    SELECT w.id, w.route_id, d.id AS delivery_id, w.version_id, w.block_number, w.row_index, w.key, w.row_version,
-        coalesce(v.commit_number, d.commit_number) AS commit_number, w.change_id, w.kept_block_id
-    FROM fcon.waiting_record w
-    LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = w.version_id
-    JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = coalesce(w.origin_delivery_id, w.delivery_id)
-    WHERE w.tenant_id = %(tenant_id)s AND w.hold_id = %(hold_id)s AND w.state = 'waiting'
-    ORDER BY w.id FOR UPDATE OF w
-"""
-
-
-def _decide_records(tx: Transaction, hold: _Hold, *, approve: bool, reason: str) -> UUID | None:
-    """Releases the hold's records still waiting into one delivery, or sets them aside as rejected."""
-    records = tx.fetch_all(Waiting, _WAITING_OF_HOLD, {"hold_id": hold.id})
-    if not records or hold.delivery_id is None:
-        return None
-    if not approve:
-        for record in records:
-            set_aside_waiting(tx, hold.dataset_id, record, "rejected", reason)
-        kept.drop_decided(tx, [record.kept_block_id for record in records])
-        return None
-    delivery = ledger.read(tx, hold.delivery_id)
-    return release(tx, delivery.dataset_id, delivery.partition_id, records, "kept")
 
 
 @dataclass(frozen=True)
 class HoldShown:
     """A hold as `fcon holds` lists it: its route, slice and version, state, who decided and why.
 
-    Who decided is by name: a user's, or a token's and its user's ("ci of alice").
+    Who decided is by name: a user's, or a token's and its user's ("ci of alice"). A decision names the
+    `row_version` its approver read.
     """
 
     id: UUID
@@ -148,12 +35,14 @@ class HoldShown:
     state: str
     decided_by: str | None
     reason: str | None
+    row_version: int
 
 
 @dataclass(frozen=True)
 class HoldWithChanges(HoldShown):
-    """A hold as `fcon holds show` shows it: as in the list, and what of it still waits."""
+    """A hold as `fcon holds show` shows it: as in the list, what of it still waits, and how many later changes do behind it."""
 
+    behind: int
     changes: list[ChangeShown]
 
 
@@ -171,7 +60,9 @@ class _Listed:
     state: str
     decided_by: str | None
     reason: str | None
+    row_version: int
     delivery_id: UUID | None
+    route_id: UUID | None
 
 
 # Every hold of the tenant, or the one `id` names.
@@ -179,7 +70,7 @@ _LIST = """
     SELECT h.id, h.kind, e.name AS route, h.dataset_id, p."values", p.labels, v.number AS version, h.state,
         CASE WHEN u.name IS NULL THEN h.decided_by
             WHEN t.name IS NULL THEN u.name ELSE t.name || ' of ' || u.name END AS decided_by, h.reason,
-        h.delivery_id
+        h.row_version, h.delivery_id, h.route_id
     FROM fcon.hold h
     LEFT JOIN fcon.api_token t ON t.tenant_id = %(tenant_id)s AND h.decided_by = 'token:' || t.id::text
     LEFT JOIN fcon.user u ON u.tenant_id = %(tenant_id)s
@@ -205,7 +96,8 @@ def list_holds(store: Store, caller: Caller) -> list[HoldShown]:
 def _shown(row: _Listed, scheme: Scheme) -> HoldShown:
     """The hold as it is shown, its slice by its business name."""
     name = None if row.values is None else business_name(scheme, row.values, row.labels)
-    return HoldShown(row.id, row.kind, row.route, name, row.version, row.state, row.decided_by, row.reason)
+    decided = (row.state, row.decided_by, row.reason, row.row_version)
+    return HoldShown(row.id, row.kind, row.route, name, row.version, *decided)
 
 
 def show_hold(store: Store, caller: Caller, hold_id: UUID) -> HoldWithChanges:
@@ -220,8 +112,17 @@ def show_hold(store: Store, caller: Caller, hold_id: UUID) -> HoldWithChanges:
         if found is None:
             raise NoSuchHoldError(f"no hold {hold_id}")
         shown = _shown(found, dataset_of(tx, found.dataset_id).scheme)
+        if found.state != "waiting":
+            return HoldWithChanges(**vars(shown), behind=0, changes=[])
         held_whole = found.delivery_id if found.kind == "delivery" else None
+        following = _following(tx, found)
         may_see = caller.may_see_personal_data
-        waits = found.state == "waiting"
-        changes = changes_of(tx, hold_id, held_whole, may_see_personal_data=may_see) if waits else []
-    return HoldWithChanges(**vars(shown), changes=changes)
+        changes = changes_of(tx, hold_id, held_whole, following, may_see_personal_data=may_see)
+    return HoldWithChanges(**vars(shown), behind=following.count, changes=changes)
+
+
+def _following(tx: Transaction, hold: _Listed) -> Following:
+    """What waits behind the hold."""
+    if hold.kind == "delivery" and hold.delivery_id is not None:
+        return behind_delivery(tx, hold.delivery_id)
+    return Following(0, Counter()) if hold.route_id is None else behind_records(tx, hold.id, hold.route_id)
