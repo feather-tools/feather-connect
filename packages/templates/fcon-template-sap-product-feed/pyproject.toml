@@ -17,6 +17,23 @@ sap-product-feed = "fcon_template_sap_product_feed"
 requires = ["uv_build>=0.13.8,<0.14"]
 build-backend = "uv_build"
 
+# The project folder is data the wheel carries whole: a maintainer's secrets and what the tools
+# generated when they ran it in place stay out of the sdist and the wheel (the sdist's excludes
+# apply to the wheel too). `fcon.local.example.toml` is kept; uv_build has no "but keep" pattern, so
+# a `.env.example` would be left out too.
+[tool.uv.build-backend]
+source-exclude = [
+  "fcon.local.toml",
+  ".env",
+  ".env.*",
+  ".venv",
+  ".pytest_cache",
+  ".ruff_cache",
+  "dist",
+  "build",
+  "*.egg-info",
+]
+
 [tool.deptry]
 # Run from this directory: uv run --directory packages/templates/fcon-template-sap-product-feed deptry .
 # The project is data the command copies: its imports are the copy's dependencies, not this package's.
