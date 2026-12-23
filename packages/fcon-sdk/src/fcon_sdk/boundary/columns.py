@@ -12,6 +12,7 @@ server's block format (ADR 0021), which imports it unchanged.
 # pyright: reportUnknownArgumentType=false
 
 import json
+from collections.abc import Callable
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
@@ -90,8 +91,12 @@ def _untagged(members: dict[str, Any]) -> Any:
     return members
 
 
-def value_of(field: Any, value: Any) -> Any:
-    """A column's value as it went in: JSON text read back, decimals as decimals."""
+def value_of(field: Any, value: Any, number: Callable[[str], object] = Decimal) -> Any:
+    """A column's value as it went in: JSON text read back, decimals as decimals.
+
+    A float in JSON text comes back as `number` reads it: a decimal, as stored and read records
+    have it, unless what crosses must keep its type (`float`).
+    """
     if value is not None and field.metadata == JSON_TEXT:
-        return json.loads(value, parse_float=Decimal, object_hook=_untagged)
+        return json.loads(value, parse_float=number, object_hook=_untagged)
     return value

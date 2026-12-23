@@ -54,6 +54,7 @@ def names_in(text: str, what: str) -> frozenset[str]:
 def record_in(row: Mapping[str, Any], fields: Mapping[str, Any]) -> dict[str, object] | None:
     """The record a row holds in the columns `fields`, with only the fields it has; None when it holds none.
 
+    Every value keeps its type, a float too: a piece judged first is written as it would have been.
     Raises `ProtocolError` for absent fields that don't fit the row: not a list of names, one the
     block has no column of, or one that holds a value.
     """
@@ -64,4 +65,4 @@ def record_in(row: Mapping[str, Any], fields: Mapping[str, Any]) -> dict[str, ob
         raise ProtocolError("a record has a value in a field it does not have")
     if row[ABSENT] is None:
         return None
-    return {name: value_in(field, row[name]) for name, field in fields.items() if name not in absent}
+    return {name: value_in(field, row[name], float) for name, field in fields.items() if name not in absent}
