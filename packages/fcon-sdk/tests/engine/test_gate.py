@@ -1,7 +1,8 @@
-"""The approval gate of the in-memory engine (engine/gate.py): what of a delivery waits, why, and what goes.
+"""The approval gate of the in-memory engine (engine/gate.py, deciding.py): what of a delivery waits, why, and what goes.
 
 The rules themselves are tested with `core.gate` and `core.gate_judging`; here, that the engine
-judges a delivery as a worker does: its pieces as they would be sent, against what is at the destination.
+judges a delivery as a worker does: its pieces as they would be sent, against what is at the destination;
+and that a test approves or rejects what waits, as an approver would.
 """
 
 from collections.abc import Mapping, Sequence
@@ -415,6 +416,14 @@ def test_a_later_change_of_a_waiting_group_waits_behind_it() -> None:
     assert [(each.key, each.behind) for each in result.holds("tills")] == [("1001", 1)]
 
 
+def test_a_group_of_another_slice_does_not_wait_behind() -> None:
+    approval = fc.Approval(mode="by-group", group="department")
+    shop = Shop(_route(approval), _item(1001, department="dairy"))
+    shop.run()
+    shop.change(2001, "5.00", store=14, department="dairy")
+    assert [(each.key, each.behind) for each in shop.run().holds("tills")] == [("1001", 0), ("2001", 0)]
+
+
 def test_a_change_that_waits_behind_another_is_no_part_of_a_later_mass_delete() -> None:
     approval = fc.Approval(rules={"price-moves": "price moves over 30%"})
     shop = _full_shop(_route(approval))
@@ -445,3 +454,298 @@ def test_a_required_rule_holds_in_every_mode(mode: str) -> None:
     approval = fc.Approval(mode="never" if mode == "never" else "watch", rules=rules)
     result = Shop(_route(approval), _item(1001, "0.00"), _item(1002)).run()
     assert (_sent(result), len(result.holds("tills"))) == ([("upsert", "1002")], 1)
+
+
+# -- approved by the test ----------------------------------------------------------------------------
+
+
+def _waiting_price(tills: MemoryDestination | None = None) -> Shop:
+    """A shop where the change of item 1001 from 100.00 to 200.00 waits."""
+    shop = Shop(_route(MOVES, tills))
+    shop.run()
+    shop.change(1001, "200.00")
+    shop.run()
+    return shop
+
+
+def _prices(result: RunResult) -> list[tuple[str, object]]:
+    return [(each.key, (each.record or {}).get("price")) for each in result.received("tills")]
+
+
+def test_an_approved_change_goes_with_the_next_run() -> None:
+    shop = _waiting_price()
+    shop.engine.approve(shop.flow, "tills", "1001")
+    result = shop.run()
+    assert _prices(result) == [("1001", Decimal("200.00"))]
+    assert (result.holds("tills"), shop.tills.records["1001#0"]["price"]) == ([], Decimal("200.00"))
+
+
+def test_an_approved_change_goes_as_it_was_shown() -> None:
+    shop, rate = Shop(_route(fc.Approval(mode="every-record")), _item(1001)), [Decimal(2)]
+
+    @shop.flow.route("tills").transform
+    def in_euros(change: fc.Change, ctx: fc.Context) -> fc.Change:
+        record = change.record or {}
+        return replace(change, record={**record, "price": Decimal(str(record["price"])) * rate[0]})
+
+    shop.run()
+    rate[0] = Decimal(3)
+    shop.engine.approve(shop.flow, "tills")
+    assert _prices(shop.run()) == [("1001", Decimal("200.00"))]
+
+
+def test_one_change_is_approved_and_the_other_still_waits() -> None:
+    shop = Shop(_route(fc.Approval(mode="every-record")))
+    shop.run()
+    shop.engine.approve(shop.flow, "tills", "1002")
+    result = shop.run()
+    assert (_sent(result), [each.key for each in result.holds("tills")]) == ([("upsert", "1002")], ["1001"])
+    shop.engine.approve(shop.flow, "tills", "1001")
+    assert _sent(shop.run()) == [("upsert", "1001")]
+
+
+def test_changes_approved_apart_and_not_sent_yet_go_one_after_the_other() -> None:
+    shop = Shop(_route(fc.Approval(mode="every-record")))
+    shop.run()
+    shop.engine.approve(shop.flow, "tills", "1002")
+    shop.engine.approve(shop.flow, "tills", "1001")
+    assert _sent(shop.run()) == [("upsert", "1002"), ("upsert", "1001")]
+
+
+def test_changes_approved_together_go_in_their_original_order() -> None:
+    shop = Shop(_route(fc.Approval(mode="every-record")), _item(1003))
+    for item in (1001, 1002):
+        shop.run()
+        shop.change(item, "5.00")
+    shop.run()
+    shop.engine.approve(shop.flow, "tills")
+    assert _sent(shop.run()) == [("upsert", "1003"), ("upsert", "1001"), ("upsert", "1002")]
+
+
+def test_every_approved_piece_of_a_split_record_goes_in_blocks_of_the_engines_size() -> None:
+    shop = Shop(_route(fc.Approval(mode="every-record")), _item(1001), block_size=1)
+
+    @shop.flow.route("tills").transform
+    def per_size(change: fc.Change, ctx: fc.Context) -> object:
+        return [change, change]
+
+    shop.run()
+    shop.engine.approve(shop.flow, "tills", "1001")
+    result = shop.run()
+    assert [each.change_id for each in result.received("tills")] == ["1001#0", "1001#1"]
+    assert [each.block_no for each in result.ledger("tills")] == [0, 1]
+
+
+def test_an_approved_delete_deletes() -> None:
+    shop = _full_shop()
+    for item in range(1001, 1021):
+        shop.source.delete(str(item))
+    shop.run()
+    shop.engine.approve(shop.flow, "tills")
+    assert (len(_sent(shop.run())), shop.tills.records) == (20, {})
+
+
+def test_a_delivery_approved_whole_goes_and_the_next_waits_in_its_turn() -> None:
+    shop = Shop(_route(fc.Approval(mode="every-delivery")))
+    shop.run()
+    shop.change(1001, "110.00")
+    shop.run()
+    shop.engine.approve(shop.flow, "tills")
+    result = shop.run()
+    assert _prices(result) == [("1001", Decimal("100.00")), ("1002", Decimal("100.00"))]
+    assert [each.state for each in result.deliveries("tills")] == ["applied", "held"]
+
+
+def test_a_delivery_approved_whole_has_all_its_tries() -> None:
+    shop = Shop(_route(fc.Approval(mode="every-delivery", rules=MOVES.rules), Readable("tills", failures=5)))
+    shop.run()
+    shop.tills.faults.retries = 5
+    shop.engine.approve(shop.flow, "tills")
+    assert shop.run().deliveries("tills")[0].state == "applied"
+
+
+def test_a_replaced_slice_approved_loses_its_records() -> None:
+    shop = _full_shop(_replacing())
+    for item in range(1001, 1021):
+        shop.source.delete(str(item))
+    shop.run()
+    shop.engine.approve(shop.flow, "tills")
+    result = shop.run()
+    assert (_sent(result), shop.tills.records, result.holds("tills")) == ([], {}, [])
+
+
+def test_a_whole_delivery_approved_still_says_which_deletes_the_destination_skips() -> None:
+    shop = Shop(_route(fc.Approval(mode="every-delivery"), KeepsDeletes("tills")), _item(1001))
+    shop.run()
+    shop.engine.approve(shop.flow, "tills")
+    shop.run()
+    shop.source.delete("1001")
+    shop.run()
+    shop.engine.approve(shop.flow, "tills")
+    assert [(each.key, each.status) for each in shop.run().ledger("tills")] == [("1001", "skipped")]
+
+
+# -- rejected by the test ----------------------------------------------------------------------------
+
+
+def test_a_rejected_change_is_set_aside_with_the_reason_and_never_goes() -> None:
+    shop = _waiting_price()
+    shop.engine.reject(shop.flow, "tills", "1001", reason="mistyped")
+    result = shop.run()
+    assert (_sent(result), result.holds("tills")) == ([], [])
+    assert [(each.key, each.reason, each.route) for each in result.set_aside("tills")] == [
+        ("1001", "mistyped", "tills")
+    ]
+    assert shop.run().set_aside("tills") == []
+
+
+def test_a_split_record_rejected_is_set_aside_once() -> None:
+    shop = Shop(_route(fc.Approval(mode="every-record")), _item(1001))
+
+    @shop.flow.route("tills").transform
+    def per_size(change: fc.Change, ctx: fc.Context) -> object:
+        return [change, change]
+
+    shop.run()
+    shop.engine.reject(shop.flow, "tills", reason="mistyped")
+    assert [each.key for each in shop.run().set_aside("tills")] == ["1001"]
+
+
+def test_a_delivery_rejected_whole_is_skipped_with_the_reason_and_the_next_goes() -> None:
+    shop = _full_shop(_replacing())
+    for item in range(1002, 1012):
+        shop.source.delete(str(item))
+    shop.run()
+    for item in range(1002, 1012):
+        shop.change(item, "100.00")
+    shop.change(1001, "110.00")
+    shop.run()
+    shop.engine.reject(shop.flow, "tills", reason="the file was cut short")
+    result = shop.run()
+    assert [(each.state, each.reason) for each in result.deliveries("tills")][1:] == [
+        ("skipped", "the file was cut short"),
+        ("applied", None),
+    ]
+    assert (len(shop.tills.records), shop.tills.records["1001#0"]["price"]) == (20, Decimal("110.00"))
+
+
+@pytest.mark.parametrize("reason", ["", "  "])
+def test_rejecting_asks_for_a_reason(reason: str) -> None:
+    shop = _waiting_price()
+    with pytest.raises(fc.FlowCodeError) as refused:
+        shop.engine.reject(shop.flow, "tills", "1001", reason=reason)
+    assert refused.value.code == "reason-needed"
+
+
+# -- what waited behind goes next ----------------------------------------------------------------------
+
+
+def test_the_approved_change_goes_first_then_the_one_behind_it() -> None:
+    shop = _waiting_price()
+    shop.change(1001, "210.00")
+    shop.run()
+    shop.engine.approve(shop.flow, "tills", "1001")
+    result = shop.run()
+    assert _prices(result) == [("1001", Decimal("200.00")), ("1001", Decimal("210.00"))]
+    assert result.holds("tills") == []
+
+
+def test_after_a_rejection_only_the_newest_change_behind_goes() -> None:
+    shop = _waiting_price()
+    for price in ("130.00", "120.00"):
+        shop.change(1001, price)
+        shop.run()
+    shop.engine.reject(shop.flow, "tills", "1001", reason="mistyped")
+    assert _prices(shop.run()) == [("1001", Decimal("120.00"))]
+
+
+def test_a_change_behind_is_judged_like_any_other() -> None:
+    shop = _waiting_price()
+    shop.change(1001, "300.00")
+    shop.run()
+    shop.engine.reject(shop.flow, "tills", "1001", reason="mistyped")
+    result = shop.run()
+    assert (_sent(result), _waits(result)) == (
+        [],
+        [("1001", "upsert", "price moves from 100.00 to 300.00, more than 30%")],
+    )
+
+
+def test_a_change_behind_waits_until_every_piece_in_front_is_decided() -> None:
+    shop = Shop(_route(fc.Approval(mode="by-group", group="size")), _item(1001))
+
+    @shop.flow.route("tills").transform
+    def per_size(change: fc.Change, ctx: fc.Context) -> object:
+        return [replace(change, record={**(change.record or {}), "size": size}) for size in ("small", "large")]
+
+    shop.run()
+    shop.change(1001, "110.00")
+    assert [each.behind for each in shop.run().holds("tills")] == [1, 1]
+    shop.engine.approve(shop.flow, "tills", "1001")
+    result = shop.run()
+    assert [each.change_id for each in result.received("tills")] == ["1001#0", "1001#1"]
+    assert [each.record["price"] for each in result.holds("tills") if each.record] == [Decimal("110.00")] * 2
+
+
+def test_what_waits_behind_a_group_goes_once_all_of_the_group_is_decided() -> None:
+    items = _item(1001, department="dairy"), _item(1002, department="dairy")
+    shop = Shop(_route(fc.Approval(mode="by-group", group="department")), *items)
+    shop.run()
+    shop.change(1003, "5.00", department="dairy")
+    shop.change(1003, "6.00", department="dairy")
+    assert [(each.key, each.behind) for each in shop.run().holds("tills")] == [("1001", 1), ("1002", 1)]
+    shop.engine.approve(shop.flow, "tills", "1001")
+    assert [(each.key, each.behind) for each in shop.run().holds("tills")] == [("1002", 1)]
+    shop.engine.approve(shop.flow, "tills", "1002")
+    assert [each.key for each in shop.run().holds("tills")] == ["1003"]
+
+
+# -- a decision about nothing ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("route", "keys", "code"),
+    [("tills", ["1002"], "nothing-waits"), ("tills", ["1001", "9"], "nothing-waits"), ("web", [], "no-such-route")],
+)
+def test_a_decision_about_what_does_not_wait_is_refused(route: str, keys: list[str], code: str) -> None:
+    shop = _waiting_price()
+    with pytest.raises(fc.FlowCodeError) as refused:
+        shop.engine.approve(shop.flow, route, *keys)
+    assert refused.value.code == code
+    assert [each.key for each in shop.run().holds("tills")] == ["1001"]
+
+
+def test_a_decision_where_nothing_waits_at_all_is_refused() -> None:
+    shop = Shop()
+    with pytest.raises(fc.FlowCodeError) as refused:
+        shop.engine.approve(shop.flow, "tills")
+    assert (refused.value.code, refused.value.fix) == (
+        "nothing-waits",
+        "Run the flow first; result.holds(route) lists what waits.",
+    )
+
+
+def test_part_of_a_delivery_that_waits_whole_cannot_be_decided() -> None:
+    shop = Shop(_route(fc.Approval(mode="every-delivery")))
+    shop.run()
+    with pytest.raises(fc.FlowCodeError) as refused:
+        shop.engine.approve(shop.flow, "tills", "1001")
+    assert refused.value.code == "waits-whole"
+    shop.engine.approve(shop.flow, "tills", "1001", "1002")
+    assert len(_sent(shop.run())) == 2
+
+
+def test_deletes_held_as_the_dataset_was_read_cannot_be_decided_here() -> None:
+    source = MemorySource([_item(1001), _item(1002)], key="item")
+    flow = fc.Flow(
+        "price-sync",
+        fc.Dataset("prices", source=source, key="item", change=fc.Full()),
+        to=[MemoryDestination("tills")],
+    )
+    engine = MemoryEngine(ControlledClock())
+    engine.run(flow)
+    source.remove("1002")
+    assert [each.key for each in engine.run(flow).holds("tills")] == ["1002"]
+    with pytest.raises(fc.FlowCodeError) as refused:
+        engine.approve(flow, "tills", "1002")
+    assert refused.value.code == "nothing-waits"
