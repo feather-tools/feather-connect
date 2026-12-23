@@ -532,6 +532,8 @@ def _ended_early(sending_: _Sending, ending: DeliverEnding) -> str:
         if ending.outcome == TOKEN_REJECTED:
             return _rejected(tx, sending_, ending.reason or "")
         if ending.waited is not None:
+            if ending.calls_made == 0:  # nothing reached the destination: the next try sends it as never sent
+                sending.unmark_block_started(tx, sending_.attempt)
             return _waiting(tx, sending_, ending.waited, ending.reason or "")
         kind: ErrorKind = "lasting" if ending.outcome == "lasting" else "passing"
         reason = OVER_TIME if crash is not None else ending.reason or ""

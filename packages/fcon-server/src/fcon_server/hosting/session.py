@@ -809,6 +809,7 @@ class DeliverEnding:
     retry_after: timedelta | None = None
     crash: Crash | None = None
     waited: MustWait | None = None  # the wait the supervisor answered, for a block ended waiting for its budget
+    calls_made: int | None = None  # the calls the host reported for the block; None when it reported one wrong
 
 
 def _checked_skipped(keys: set[str], answered: set[str], skipped: list[str]) -> None:
@@ -880,10 +881,13 @@ def _deliver_fields(request: DeliverRequest, block: ChangeBlock) -> dict[str, ob
     }
 
 
-def _block_ended(frame: Frame, request: DeliverRequest, redactor: Redactor, calls: Calls | None) -> DeliverEnding:
+def _block_ended(
+    frame: Frame, request: DeliverRequest, redactor: Redactor, calls: Calls | None, made: int | None
+) -> DeliverEnding:
     """How the host says a block could not be sent, its block of calls settled; raises `ProtocolError` for an end it may not say.
 
     A block ended `waiting` waits for the wait the supervisor answered, whatever the host says of it.
+    `made` is the calls the host reported for the block before its end, the end's added.
     """
     ends = _BLOCK_ENDS | (_SIGNED_IN_ENDS if request.sign_in is not None else frozenset[str]())
     said = _said_end(frame, ends | (_BUDGETED_ENDS if calls is not None else frozenset[str]()), "block", redactor)
@@ -892,7 +896,15 @@ def _block_ended(frame: Frame, request: DeliverRequest, redactor: Redactor, call
     waited = calls.waiting() if said.outcome == "waiting" else None
     calls.settle_reported(frame.header.get("calls"))
     reason = said.reason if waited is None else _waiting_reason(waited)
-    return DeliverEnding(cast(DeliverOutcome, said.outcome), reason=reason, retry_after=said.retry_after, waited=waited)
+    made = _made(made, frame.header.get("calls"))
+    return DeliverEnding(
+        cast(DeliverOutcome, said.outcome), reason=reason, retry_after=said.retry_after, waited=waited, calls_made=made
+    )
+
+
+def _made(made: int | None, reported: JsonValue) -> int | None:
+    """The calls made for a block so far, with those a frame `reported`; None once one was reported wrong."""
+    return None if made is None or not is_count(reported, 0) else made + cast(int, reported)
 
 
 def _block_answer(  # noqa: PLR0913  # the host, the block and its request, and what logs and answers the host's asks
@@ -908,6 +920,7 @@ def _block_answer(  # noqa: PLR0913  # the host, the block and its request, and 
     Raises `ProtocolError` for anything else it sends (a lookup too, without `lookups`; an ask for
     calls without `calls`), and `_Lasting` for a lookup's answer over the block cap.
     """
+    made: int | None = 0  # the calls reported for the block: none means nothing reached the destination
     while (frame := _next_frame(host, request.block_cap)) is not None:
         match frame.type:
             case "log":
@@ -916,6 +929,7 @@ def _block_answer(  # noqa: PLR0913  # the host, the block and its request, and 
                 kind, body, fields = lookup_answer(lookups, frame, request.block_cap)
                 write_frame(host.outgoing, {"type": kind, **fields}, body, request.block_cap)
             case "calls":
+                made = _made(made, frame.header.get("calls"))
                 _answer_calls(host, calls, frame, request.block_cap)
             case "outcomes":
                 outcomes, pieces = _checked_outcomes(block, frame.body, request.block_cap, package_log.redactor)
@@ -925,7 +939,7 @@ def _block_answer(  # noqa: PLR0913  # the host, the block and its request, and 
                         calls.progressed()
                 return DeliverEnding("done", outcomes, pieces)
             case "end":
-                return _block_ended(frame, request, package_log.redactor, calls)
+                return _block_ended(frame, request, package_log.redactor, calls, made)
             case "crash":
                 return DeliverEnding("crashed", crash=host.ended())
             case other:

@@ -602,7 +602,8 @@ class TestABudgetedDelivery:
         assert shop.blocks_started(delivery_id) == [None]
 
     def test_a_block_that_waited_after_a_call_may_have_been_sent(self, shop: Shop):
-        shop.limits(per_day=2)
+        shop.limits(per_day=100)
+        shop.used(98)  # room for 2 of the block's 3 calls
         delivery_id = shop.seal_levels(1, 2, 3)
 
         shop.deliver(shop.claim(["deliver"]))
