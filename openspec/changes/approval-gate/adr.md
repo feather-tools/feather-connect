@@ -5,7 +5,7 @@
 
 ## Review Summary
 
-[0048 Changes waiting for approval are kept as sent](../../../adr/0048-changes-waiting-for-approval-are-kept-as-sent.md)
+[0049 Changes waiting for approval are kept as sent](../../../adr/0049-changes-waiting-for-approval-are-kept-as-sent.md)
 is new: it changes issue #31 point 9 and adds an exception to convention 14, both agreed by the owner.
 
 ## In-Force ADRs Reviewed

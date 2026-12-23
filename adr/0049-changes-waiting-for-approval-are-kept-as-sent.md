@@ -1,4 +1,4 @@
-# 0048. A change waiting for approval is kept as it would be sent, and the approval sends that copy
+# 0049. A change waiting for approval is kept as it would be sent, and the approval sends that copy
 
 - Status: accepted (the owner, 23-Dec-2026)
 - Date: 2026-12-23

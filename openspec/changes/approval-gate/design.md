@@ -97,7 +97,7 @@ retried delivery still needs it. A piece holding one of the connection's secrets
 storing the secret, so its record is set aside, saying so; on a route that replaces slices, where a record
 left out would be deleted, the delivery fails instead, saying why.
 
-This changes #31 point 9 ("never copy it") and adds to convention 14's exceptions, so it is ADR 0048.
+This changes #31 point 9 ("never copy it") and adds to convention 14's exceptions, so it is ADR 0049.
 
 Rejected: transforming again and holding again when the result differs (an approver may never finish);
 a JSON column per waiting record (it puts personal data in the audit log).
