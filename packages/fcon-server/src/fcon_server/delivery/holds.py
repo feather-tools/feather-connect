@@ -16,7 +16,7 @@ from fcon_sdk.core.partitions import Scheme, business_name
 from fcon_server.catalog.known_settings import Kind, length_of, setting_named
 from fcon_server.delivery.deciding import NoSuchHoldError
 from fcon_server.delivery.following import Following, behind_delivery, behind_records
-from fcon_server.delivery.hold_changes import ChangeShown, changes_of
+from fcon_server.delivery.hold_changes import ChangeShown, changes_of, place_of
 from fcon_server.delivery.routes import dataset_of, route
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Caller, require_hold_approver
@@ -49,6 +49,7 @@ class HoldWithChanges(HoldShown):
 
     behind: int
     changes: list[ChangeShown]
+    next: str | None = None  # where the next page of its changes starts; None on the last
 
 
 @dataclass(frozen=True)
@@ -127,8 +128,10 @@ def _shown(row: _Listed, scheme: Scheme, waiting_too_long: bool) -> HoldShown:
     return HoldShown(row.id, row.kind, row.route, name, row.version, *decided)
 
 
-def show_hold(store: Store, caller: Caller, hold_id: UUID) -> HoldWithChanges:
-    """One hold with what it would change, for an approver; a decided one has nothing left to change.
+def show_hold(store: Store, caller: Caller, hold_id: UUID, start: str | None = None) -> HoldWithChanges:
+    """One hold with a page of what it would change, from `start`, a page's `next`; for an approver.
+
+    A decided one has nothing left to change.
 
     The records' values are shown only to one who may see personal data. Raises `NotAllowedError` or
     `GrantMissingError` (audited), and `NoSuchHoldError`, for another tenant's too.
@@ -145,8 +148,8 @@ def show_hold(store: Store, caller: Caller, hold_id: UUID) -> HoldWithChanges:
         held_whole = found.delivery_id if found.kind == "delivery" else None
         following = _following(tx, found)
         may_see = caller.may_see_personal_data
-        changes = changes_of(tx, hold_id, held_whole, following, may_see_personal_data=may_see)
-    return HoldWithChanges(**vars(shown), behind=following.count, changes=changes)
+        page = changes_of(tx, hold_id, held_whole, following, place_of(start), may_see_personal_data=may_see)
+    return HoldWithChanges(**vars(shown), behind=following.count, changes=page.changes, next=page.next)
 
 
 def _following(tx: Transaction, hold: _Listed) -> Following:

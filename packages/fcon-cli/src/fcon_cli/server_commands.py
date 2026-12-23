@@ -106,6 +106,7 @@ def add_parsers(commands: Any) -> None:
         help="decide it only as fcon holds show showed it, at the row version it gave: refused if it changed since",
     )
     holds.add_argument("--reason", help="why (needed to reject, to approve a delete, and in a protected environment)")
+    holds.add_argument("--from", dest="start", metavar="PLACE", help="show the page of the hold that starts here")
     budget_command.add_parser(commands)
     publishing = commands.add_parser(
         "publish", help="publish a package file to an environment's registry (an operator's or a publishing token)"
@@ -195,11 +196,13 @@ def _listed_holds(env: Environment) -> list[Json]:
     return cast(list[Json], call(env, "GET", "/api/v1/holds").get("holds", []))
 
 
-def holds(env: Environment, report: Report, decision: str | None, hold: UUID | None, asked: Json) -> None:
+def holds(  # noqa: PLR0913  # the command's own arguments, as the parser gives them
+    env: Environment, report: Report, decision: str | None, hold: UUID | None, asked: Json, start: str | None = None
+) -> None:
     """`fcon holds`: the holds, waiting ones first; or one shown, or approved or rejected, whole or in part.
 
     `asked` is what a decision says besides: its `rule`, `keys` and `reason`, and the `row_version` the
-    hold was shown at, None to decide what waits now.
+    hold was shown at, None to decide what waits now. `start` is where the page `show` gives starts, None for the first.
     """
     if decision is None:
         listed = _listed_holds(env)
@@ -212,7 +215,7 @@ def holds(env: Environment, report: Report, decision: str | None, hold: UUID | N
         report.closing = None if rows else "no holds."
         return
     if decision == "show":
-        _show_hold(env, report, hold)
+        _show_hold(env, report, hold, start)
         return
     if hold is None:
         raise UsedWronglyError(
@@ -251,14 +254,18 @@ def _hold_state(hold: Json) -> str:
     return "waiting too long" if hold["waiting_too_long"] else hold["state"]
 
 
-def _show_hold(env: Environment, report: Report, hold: UUID | None) -> None:
-    """`fcon holds show`: what the hold would change, a line for each change still waiting, then how to decide just that."""
+def _show_hold(env: Environment, report: Report, hold: UUID | None, start: str | None) -> None:
+    """`fcon holds show`: a page of what the hold would change, a line for each change still waiting, from `start`.
+
+    Then where the next page is, if any, and how to decide just what was shown.
+    """
     if hold is None:
         raise UsedWronglyError(
             "hold-not-named", "fcon holds show", "showing a hold needs its id",
             f"Run: fcon holds show <hold id> --env {env.name}",
         )  # fmt: skip
-    shown = cast(Json, call(env, "GET", f"/api/v1/holds/{quote(str(hold))}")["hold"])
+    page = "" if start is None else f"?from={quote(start)}"
+    shown = cast(Json, call(env, "GET", f"/api/v1/holds/{quote(str(hold))}{page}")["hold"])
     report.data = {"hold": shown}
     rows = [
         (
@@ -277,10 +284,15 @@ def _show_hold(env: Environment, report: Report, hold: UUID | None) -> None:
     behind = f", {shown['behind']} later one(s) behind" if shown["behind"] else ""
     waits = f"{len(rows)} change(s) wait{behind}" if rows else "nothing of it waits"
     report.closing = f"the hold {hold} is {shown['state']}: {waits}."
+    if shown.get("next"):
+        report.closing = (
+            f"the hold {hold} is {shown['state']}: {len(rows)} change(s) shown here; more wait{behind}. The next page:\n"
+            f"  fcon holds show {hold} --env {env.name} --from {shown['next']}\n"
+        )
     if shown["state"] == "waiting":
         as_shown = f"{hold} --env {env.name} --as-shown {shown['row_version']}"
         report.closing += (
-            f" To decide it as shown here:\n"
+            f"{'' if report.closing.endswith(chr(10)) else ' '}To decide it as shown here:\n"
             f"  fcon holds approve {as_shown}\n"
             f"  fcon holds reject {as_shown} --reason <why>"
         )
@@ -319,7 +331,7 @@ def _run(args: argparse.Namespace, env: Environment, report: Report, cwd: Path) 
             asked: Json = {
                 "rule": args.rule, "keys": args.key or [], "reason": args.reason, "row_version": args.as_shown,
             }  # fmt: skip
-            holds(env, report, args.decision, args.hold, asked)
+            holds(env, report, args.decision, args.hold, asked, args.start)
         case "budgets":
             budget_command.budgets(env, report, args)
         case "publish":

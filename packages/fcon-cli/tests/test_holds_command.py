@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from server_kit import Ledger, a_catalog, an_order, kept_of
 
-from fcon_server.delivery import sending
+from fcon_server.delivery import hold_changes, sending
 from fcon_server.delivery.holding import ToHold
 from fcon_server.delivery.listing import route_name
 from fcon_server.store.context import Context
@@ -200,6 +200,23 @@ def test_a_shown_hold_ends_with_the_commands_that_decide_it_as_shown(
         ["holds", "approve", hold["id"], *as_shown],
         ["holds", "reject", hold["id"], *as_shown, "--reason", "<why>"],
     ]
+
+
+@pytest.mark.usefixtures("staging")
+def test_a_shown_hold_names_the_command_for_its_next_page(
+    fcon: Fcon, orders_held: Ledger, make_token: Callable[..., str], monkeypatch: pytest.MonkeyPatch
+):
+    approver(make_token, monkeypatch)
+    monkeypatch.setattr(hold_changes, "HOLD_PAGE", 2)
+    hold = hold_of(fcon, orders_held)
+
+    _, first = fcon("holds", "show", hold["id"], "--env", "staging")
+    [next_page] = [line.split() for line in first.splitlines() if "--from" in line]
+    _, second = fcon(*next_page[next_page.index("fcon") + 1 :], "--json")
+
+    assert "2 change(s) shown here; more wait" in first
+    assert [each["key"] for each in json.loads(second)["hold"]["changes"]] == ["1003"]
+    assert commands_in(first)[0][:2] == ["holds", "approve"]
 
 
 @pytest.mark.usefixtures("staging")

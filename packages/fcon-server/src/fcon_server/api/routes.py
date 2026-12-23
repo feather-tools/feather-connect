@@ -386,9 +386,14 @@ def _add_holds(routes: APIRouter, environment: Environment) -> None:
         return {"holds": holds.list_holds(_store(request), caller)}
 
     @routes.get("/holds/{hold_id}")
-    def shown_hold(request: Request, caller: Calling, hold_id: UUID) -> dict[str, holds.HoldWithChanges]:
-        """One hold with what it would change, for an approver; the values only with the right to see personal data."""
-        return {"hold": holds.show_hold(_store(request), caller, hold_id)}
+    def shown_hold(
+        request: Request, caller: Calling, hold_id: UUID, start: Annotated[str | None, Query(alias="from")] = None
+    ) -> dict[str, holds.HoldWithChanges]:
+        """One hold with a page of what it would change, from the place an earlier page's `next` gave; for an approver.
+
+        The values only with the right to see personal data.
+        """
+        return {"hold": holds.show_hold(_store(request), caller, hold_id, start)}
 
     @routes.post("/holds/{hold_id}/approve")
     def approve(

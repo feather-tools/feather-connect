@@ -195,6 +195,32 @@ def of_whole_delivery(tx: Transaction, delivery_id: UUID, number: int | None = N
     return [KeptBlock(block.number, decode_kept(block.data)) for block in found]
 
 
+@dataclass(frozen=True)
+class BlockPlace:
+    """Which kept block a delivery's block `number` is, without its data."""
+
+    id: UUID
+    number: int
+
+
+_WHOLE_FROM = """
+    SELECT k.id, k.block_number AS number FROM fcon.kept_change_block k
+    WHERE k.tenant_id = %(tenant_id)s AND k.delivery_id = %(delivery_id)s
+        AND (k.block_number, k.id) >= (%(number)s, %(id)s)
+        AND NOT EXISTS (
+            SELECT FROM fcon.waiting_record w WHERE w.tenant_id = %(tenant_id)s AND w.kept_block_id = k.id)
+    ORDER BY k.block_number, k.id
+"""
+
+
+def whole_blocks_from(tx: Transaction, delivery_id: UUID, number: int, block_id: UUID) -> list[BlockPlace]:
+    """The kept blocks of a delivery that waits, or was approved, as one, from block `number` and kept block `block_id` on.
+
+    Gives where each is, not its data, so a caller reads one at a time.
+    """
+    return tx.fetch_all(BlockPlace, _WHOLE_FROM, {"delivery_id": delivery_id, "number": number, "id": block_id})
+
+
 _BY_ID = """
     SELECT id, block_number AS number, data FROM fcon.kept_change_block
     WHERE tenant_id = %(tenant_id)s AND id = ANY(%(ids)s)

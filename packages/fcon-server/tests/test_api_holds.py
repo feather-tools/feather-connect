@@ -16,7 +16,7 @@ from httpx2 import Response
 from server_kit import Ledger, a_catalog, an_order, kept_of
 
 from fcon_server.app import create_app
-from fcon_server.delivery import sending
+from fcon_server.delivery import hold_changes, sending
 from fcon_server.delivery.holding import ToHold
 from fcon_server.signing import SecretKeys
 from fcon_server.store.context import Context
@@ -228,6 +228,23 @@ def test_a_whole_deliverys_changes_are_shown_until_it_is_decided(api: TestClient
     decide(api, token, before, "approve")
 
     assert ([each["key"] for each in before["changes"]], shown(api, token, hold_id)["changes"]) == (["1001"], [])
+
+
+def test_a_page_of_a_hold_says_where_the_next_starts(
+    api: TestClient, make_token: MakeToken, price_held: Ledger, monkeypatch: pytest.MonkeyPatch
+):
+    token = make_token(Role.OPERATOR, may_decide_holds=True)
+    monkeypatch.setattr(hold_changes, "HOLD_PAGE", 0)
+    first = shown(api, token, hold_of(price_held))
+    monkeypatch.setattr(hold_changes, "HOLD_PAGE", 1)
+
+    answer = api.get(f"/api/v1/holds/{hold_of(price_held)}", params={"from": first["next"]}, headers=as_(token))
+
+    assert (first["changes"], first["next"] is not None) == ([], True)
+    assert ([each["key"] for each in answer.json()["hold"]["changes"]], answer.json()["hold"]["next"]) == (
+        ["1001"],
+        None,
+    )
 
 
 def test_a_hold_is_shown_to_an_approver_only(api: TestClient, make_token: MakeToken, price_held: Ledger):
