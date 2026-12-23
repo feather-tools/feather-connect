@@ -380,6 +380,29 @@ def test_a_retry_by_hand_gives_the_task_its_rerun_after_a_rejected_token_again(
     assert row == Rerun(False)
 
 
+@dataclass(frozen=True)
+class BudgetWaits:
+    budget_waits_without_progress: int
+
+
+def test_a_retry_by_hand_counts_the_tasks_budget_waits_without_progress_afresh(
+    store: Store, tenant: Context, flow_id: UUID, force_task: ForceTask
+):
+    """Adversarial round 3, L2-8: else the retry the failure's message advises fails at its first budget wait."""
+    task_id = failed_deliver_task(store, tenant, flow_id, force_task)
+    force_task(tenant, task_id, budget_waits_without_progress=3)
+
+    retry_by_hand(store, tenant, task_id)
+
+    with store.transaction(tenant) as tx:
+        row = tx.fetch_one(
+            BudgetWaits,
+            "SELECT budget_waits_without_progress FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+            {"id": task_id},
+        )
+    assert row == BudgetWaits(0)
+
+
 def test_a_retry_is_audited(store: Store, tenant: Context, flow_id: UUID, force_task: ForceTask):
     task_id = failed_deliver_task(store, tenant, flow_id, force_task)
 
