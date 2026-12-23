@@ -31,7 +31,7 @@
 - [x] 3.8 Kept changes: written in blocks, sent untransformed on approval, deleted only once rejected, replaced or in an ended delivery (a paused and a retried one included); one holding a secret set aside, or its delivery failed on a route that replaces slices
 - [x] 3.13 The value read again just before an approved write: as seen, already there, changed, unreadable; a whole delivery sent back to wait
 - [ ] 3.9 Deciding by rule or by key at the hold's row version; two approvers at once; another tenant's hold
-- [ ] 3.10 The in-memory engine and `fcon data deliver` apply the same gate; the contract suite gets the shared scenarios
+- [x] 3.10 The in-memory engine and `fcon data deliver` apply the same gate; the contract suite gets the shared scenarios
 - [ ] 3.11 Children kept waiting while their parent waits for approval; a rejected record sent again held again, its set-aside row closed
 - [ ] 3.12 The cost of the counting pass and of a large hold measured on 100,000 records, the numbers written in design.md
 
