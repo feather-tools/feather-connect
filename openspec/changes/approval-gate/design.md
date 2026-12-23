@@ -221,6 +221,10 @@ held one's own reason, whatever the route's mode is now.
 A reason is needed to reject; to approve a delete or anything the mass-delete guard held, a slice's
 replacement included; and in a protected environment.
 
+A flow's own test decides with the in-memory engine's `approve` and `reject`: an approval there needs no reason, even
+for deletes, and the deletes the dataset's `delete_cap` stopped can't be approved, as that limit is not the route's
+(owner, 23-Dec-2026).
+
 On the command line: `fcon holds show <hold>` and `fcon holds approve|reject <hold> [--rule <name>] [--key <key>]...
 [--reason <text>]`; without a rule or key, all of it. With `--json`, `show` answers `{"hold": {…, "behind", "changes":
 [{"key", "op", "rule", "why", "current", "current_is", "record", "behind"}]}}`: `current` is what the destination
