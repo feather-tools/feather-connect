@@ -166,7 +166,7 @@ def load_sender(folder: Path, name: str, environ: Mapping[str, str]) -> Sender:
     if found is None:
         raise ProblemError(problems.route_not_in_project(name, str(folder)))
     flow, route = found
-    shaping = RouteShaping(route.transforms, route.table_transforms, flow.dataset.key_field)
+    shaping = RouteShaping.of(route, route.connector, flow.dataset.key_field)
     return _sender(project, route.local_name, route.connector, environ, shaping)
 
 
