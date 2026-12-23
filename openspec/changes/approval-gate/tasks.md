@@ -27,7 +27,7 @@
 - [x] 3.5 The host: the `shape` frame, unmasked, with each piece's absent fields; the `deliver` frame with ready pieces; the `current` frame; all checked as untrusted; the deletes of a destination that skips them dropped (#146)
 - [x] 3.6 `Destination.current`, its test kit check, and the Postgres connector's; the last value sent, read from the ledger
 - [x] 3.7 The deliver task: the full pass and its kept verdict, judging a block, holds committed before the write, a resumed attempt, a crash between the two; a whole delivery moved from applying to held, and its attempt and task ended; a hold made before this version kept and held once more; no catch-up for a held attempt; the listing's reason
-- [ ] 3.14 What waits behind: the changes of a waiting key or group taken out, released once the one in front is decided, the newest of each key; the ledger's move from held to superseded taken out again
+- [x] 3.14 What waits behind: the changes of a waiting key or group taken out, released once the one in front is decided, the newest of each key; the ledger's move from held to superseded taken out again
 - [x] 3.8 Kept changes: written in blocks, sent untransformed on approval, deleted only once rejected, replaced or in an ended delivery (a paused and a retried one included); one holding a secret set aside, or its delivery failed on a route that replaces slices
 - [ ] 3.13 The value read again just before an approved write: as seen, already there, changed, unreadable; a whole delivery sent back to wait
 - [ ] 3.9 Deciding by rule or by key at the hold's row version; two approvers at once; another tenant's hold

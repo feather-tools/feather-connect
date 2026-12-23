@@ -87,6 +87,7 @@ class Counts:
     set_aside: int = 0
     waiting_approval: int = 0
     waiting_parent: int = 0
+    waiting_earlier: int = 0
     replaced: int = 0
 
 
@@ -165,6 +166,7 @@ class _DeliveryRow:
     set_aside: int
     waiting_for_approval: int
     waiting_for_parent: int
+    waiting_for_earlier: int
     replaced: int
 
 
@@ -172,7 +174,7 @@ _DELIVERIES = """
     SELECT d.id, d.partition_id, p."values", p.labels, v.number AS version, d.commit_number, d.kind, d.content,
         d.state, CASE WHEN d.state = 'held' THEN coalesce(d.verdict ->> 'why', d.reason) ELSE d.reason END AS reason,
         d.replay_of_id, d.superseded_by_id, d.applied, d.already_current, d.refused, d.set_aside,
-        d.waiting_for_approval, d.waiting_for_parent, d.replaced
+        d.waiting_for_approval, d.waiting_for_parent, d.waiting_for_earlier, d.replaced
     FROM fcon.delivery d
     JOIN fcon.partition p ON p.tenant_id = %(tenant_id)s AND p.id = d.partition_id
     LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = d.version_id
@@ -239,6 +241,7 @@ def deliveries(tx: Transaction, name: str) -> RouteDeliveries:
                 row.set_aside,
                 row.waiting_for_approval,
                 row.waiting_for_parent,
+                row.waiting_for_earlier,
                 row.replaced,
             ),
             attempts=attempts.get(row.id, []),

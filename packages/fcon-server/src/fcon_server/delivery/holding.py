@@ -27,11 +27,15 @@ from fcon_server.store.transaction import Transaction
 
 @dataclass(frozen=True)
 class ToHold:
-    """A change to hold: as it is kept, the digest of the group it waits with (None when it waits alone), the rules it matched."""
+    """A change to hold: as it is kept, the digest of the group it waits with (None when it waits alone), the rules it matched.
+
+    `origin_delivery_id` is the delivery its record first came in, when it was released into this one.
+    """
 
     change: KeptChange
     group: str | None = None
     matched: tuple[str, ...] = ()
+    origin_delivery_id: UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -100,6 +104,7 @@ def take_out(tx: Transaction, attempt: Started, block: int, held: Sequence[ToHol
             {
                 "route_id": delivery.route_id,
                 "delivery_id": delivery.id,
+                "origin_delivery_id": each.origin_delivery_id,
                 "version_id": each.change.version_id,
                 "block_number": each.change.block_number,
                 "row_index": each.change.row_index,

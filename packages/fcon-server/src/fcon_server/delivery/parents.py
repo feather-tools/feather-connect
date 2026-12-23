@@ -27,7 +27,7 @@ from fcon_server.delivery.order import Started
 from fcon_server.delivery.releasing import Waiting, release, set_aside_waiting
 from fcon_server.delivery.routes import route
 from fcon_server.delivery.sending import Change, running_delivery
-from fcon_server.store.tables import DELIVERY, WAITING_RECORD
+from fcon_server.delivery.taking_out import keys_taken_out, take_out
 from fcon_server.store.transaction import Transaction
 
 PARENT_LOCK_CLASS = 37  # the advisory lock class of per-parent-key locks; route-and-slice locks' is 36
@@ -80,33 +80,6 @@ def _parent_key(change: Change, link_field: str) -> str | None:
     return None if change.op == "delete" or value is None else str(value)
 
 
-@dataclass(frozen=True)
-class _Count:
-    """A delivery's count of records waiting for a parent, and its row version."""
-
-    waiting_for_parent: int
-    row_version: int
-
-
-@dataclass(frozen=True)
-class _Where:
-    """Where a waiting record points: its block and row."""
-
-    block_number: int
-    row_index: int
-
-
-_TAKEN_OUT = """
-    SELECT block_number, row_index FROM fcon.waiting_record
-    WHERE tenant_id = %(tenant_id)s AND delivery_id = %(delivery_id)s AND waits_for = 'parent'
-"""
-
-
-def _taken_out(tx: Transaction, delivery_id: UUID) -> set[tuple[int, int]]:
-    """The records an earlier attempt of the delivery took out to wait for a parent, by block and row."""
-    return {(row.block_number, row.row_index) for row in tx.fetch_all(_Where, _TAKEN_OUT, {"delivery_id": delivery_id})}
-
-
 def split_children(tx: Transaction, attempt: Started, changes: Sequence[Change]) -> list[Change]:
     """The changes of a child block whose parent reached the parent route; the rest wait for it.
 
@@ -122,41 +95,15 @@ def split_children(tx: Transaction, attempt: Started, changes: Sequence[Change])
     linked = [(change, _parent_key(change, found.link_field)) for change in changes]
     keys = _lock_keys(tx, parent.id, [key for _, key in linked if key is not None])
     present = _present(tx, parent.id, keys)
-    taken_out = _taken_out(tx, delivery.id)
-    linked = [(change, key) for change, key in linked if (change.block_number, change.row_index) not in taken_out]
-    going = [change for change, key in linked if key is None or key in present]
-    waiting = [(change, key) for change, key in linked if key is not None and key not in present]
-    for change, key in waiting:
-        tx.insert(
-            WAITING_RECORD,
-            {
-                "route_id": delivery.route_id,
-                "delivery_id": delivery.id,
-                "version_id": delivery.version_id,
-                "block_number": change.block_number,
-                "row_index": change.row_index,
-                "key": change.key,
-                "waits_for": "parent",
-                "parent_key": key,
-                "parent_route_id": parent.id,
-                "state": "waiting",
-            },
-        )
-    if waiting:
-        now = tx.fetch_one(
-            _Count,
-            "SELECT waiting_for_parent, row_version FROM fcon.delivery WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
-            {"id": delivery.id},
-        )
-        if now is None:  # pragma: no cover - the delivery is locked by this transaction
-            raise LookupError(delivery.id)
-        tx.update(
-            DELIVERY,
-            {"id": delivery.id},
-            {"waiting_for_parent": now.waiting_for_parent + len(waiting)},
-            now.row_version,
-        )
-    return going
+    taken_out = keys_taken_out(tx, delivery.id, "parent")
+    linked = [(change, key) for change, key in linked if change.key not in taken_out]
+    waiting = [
+        (change, {"parent_key": key, "parent_route_id": parent.id})
+        for change, key in linked
+        if key is not None and key not in present
+    ]
+    take_out(tx, delivery, "parent", waiting)
+    return [change for change, key in linked if key is None or key in present]
 
 
 _HAS_CHILDREN = """
@@ -213,10 +160,10 @@ class _Child:
 
 
 _CHILD_COLUMNS = """
-    w.id, w.route_id, w.delivery_id, w.version_id, w.block_number, w.row_index, w.key, w.row_version,
+    w.id, w.route_id, d.id AS delivery_id, w.version_id, w.block_number, w.row_index, w.key, w.row_version,
     coalesce(v.commit_number, d.commit_number) AS commit_number, d.dataset_id, d.partition_id, w.parent_key
     FROM fcon.waiting_record w
-    JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = w.delivery_id
+    JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = coalesce(w.origin_delivery_id, w.delivery_id)
     LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = w.version_id
 """
 _WAITING_FOR = (

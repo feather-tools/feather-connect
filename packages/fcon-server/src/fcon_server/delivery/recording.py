@@ -27,7 +27,7 @@ from uuid import UUID
 
 from fcon_sdk.core.keys import block_key
 from fcon_server.data.blocks import BlockRecord, encode_records
-from fcon_server.delivery import kept, ledger, order, parents, resending
+from fcon_server.delivery import behind, kept, ledger, order, parents, resending
 from fcon_server.delivery.ledger import Delivery, DeliveryState
 from fcon_server.delivery.order import Started, lock_slices
 from fcon_server.delivery.routes import route
@@ -339,7 +339,7 @@ _OPEN_SET_ASIDE = """
 _WAITING = """
     SELECT w.id, w.row_version, w.kept_block_id FROM fcon.waiting_record w
     LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = w.version_id
-    JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = w.delivery_id
+    JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = coalesce(w.origin_delivery_id, w.delivery_id)
     WHERE w.tenant_id = %(tenant_id)s AND w.route_id = %(route_id)s AND w.state = 'waiting' AND w.key = ANY(%(keys)s)
         AND coalesce(v.commit_number, d.commit_number) < %(commit_number)s
     ORDER BY w.id FOR UPDATE OF w
@@ -355,7 +355,9 @@ def _replace_older(tx: Transaction, delivery: Delivery, keys: list[str]) -> None
     waiting = tx.fetch_all(_Open, _WAITING, params)
     for found in waiting:
         tx.update(WAITING_RECORD, {"id": found.id}, {"state": "replaced"}, found.row_version)
-    kept.drop_decided(tx, [found.kept_block_id for found in waiting])
+    if waiting:
+        kept.drop_decided(tx, [found.kept_block_id for found in waiting])
+        behind.release_freed(tx, delivery.route_id)
     for found in tx.fetch_all(_Open, _OPEN_SET_ASIDE, params):
         tx.update(SET_ASIDE_RECORD, {"id": found.id}, {"state": "replaced"}, found.row_version)
 

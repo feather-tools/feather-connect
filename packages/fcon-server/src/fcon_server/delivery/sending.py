@@ -350,7 +350,7 @@ class _ReleasedKept:
 
 # In the order they would have gone: of the delivery each was taken out of, its block, and the row in it.
 _RELEASED_KEPT = """
-    SELECT w.kept_block_id, w.kept_row, w.delivery_id AS from_delivery_id
+    SELECT w.kept_block_id, w.kept_row, coalesce(w.origin_delivery_id, w.delivery_id) AS from_delivery_id
     FROM fcon.waiting_record w
     JOIN fcon.kept_change_block k ON k.tenant_id = %(tenant_id)s AND k.id = w.kept_block_id
     JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = w.delivery_id
@@ -587,10 +587,9 @@ class _Released:
 
 _RELEASED = """
     SELECT w.key, w.version_id, w.block_number, w.row_index, coalesce(v.commit_number, d.commit_number)
-        AS commit_number, v.number, v.state, w.delivery_id AS from_delivery_id,
-        d.content = 'state' AS from_state
+        AS commit_number, v.number, v.state, d.id AS from_delivery_id, d.content = 'state' AS from_state
     FROM fcon.waiting_record w
-    JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = w.delivery_id
+    JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = coalesce(w.origin_delivery_id, w.delivery_id)
     LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = w.version_id
     WHERE w.tenant_id = %(tenant_id)s AND w.released_delivery_id = %(delivery_id)s
     UNION ALL

@@ -18,7 +18,7 @@ from typing import Any
 from uuid import UUID
 
 from fcon_sdk.core.partitions import Scheme, business_name
-from fcon_server.delivery import kept, ledger
+from fcon_server.delivery import behind, kept, ledger
 from fcon_server.delivery.hold_changes import ChangeShown, changes_of
 from fcon_server.delivery.operating import catch_up_after, superseded_another, was_partly_sent
 from fcon_server.delivery.order import lock_slices
@@ -89,6 +89,8 @@ def decide(store: Store, caller: Caller, hold_id: UUID, *, approve: bool, reason
             made = _decide_delivery(tx, hold, approve=approve, reason=reason)
         else:
             made = _decide_records(tx, hold, approve=approve, reason=reason)
+            if hold.route_id is not None:
+                behind.release_freed(tx, hold.route_id)
     return Decided(hold_id, state, made)
 
 
@@ -107,11 +109,11 @@ def _decide_delivery(tx: Transaction, hold: _Hold, *, approve: bool, reason: str
 
 
 _WAITING_OF_HOLD = """
-    SELECT w.id, w.route_id, w.delivery_id, w.version_id, w.block_number, w.row_index, w.key, w.row_version,
+    SELECT w.id, w.route_id, d.id AS delivery_id, w.version_id, w.block_number, w.row_index, w.key, w.row_version,
         coalesce(v.commit_number, d.commit_number) AS commit_number, w.change_id, w.kept_block_id
     FROM fcon.waiting_record w
     LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = w.version_id
-    JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = w.delivery_id
+    JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = coalesce(w.origin_delivery_id, w.delivery_id)
     WHERE w.tenant_id = %(tenant_id)s AND w.hold_id = %(hold_id)s AND w.state = 'waiting'
     ORDER BY w.id FOR UPDATE OF w
 """

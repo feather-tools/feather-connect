@@ -10,7 +10,7 @@ never reads a database, never asks a destination, and never logs, since a reason
 """
 
 import hashlib
-from collections.abc import Iterator, Mapping
+from collections.abc import Container, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from typing import cast
 
@@ -118,10 +118,21 @@ def group_digest(value: object) -> str:
     return hashlib.sha256(canonical_json([value]).encode()).hexdigest()
 
 
-def group_of(policy: Policy, piece: Piece) -> str:
+def _group_of(policy: Policy, piece: Piece) -> str:
     """The digest of the piece's group: the field's value it sends, else the one its record has at the destination."""
     current: Mapping[str, object] = {} if isinstance(piece.current, NoRecord) else piece.current
     return group_digest({**current, **(piece.record or {})}.get(policy.group))
+
+
+def waiting_group(policy: Policy, piece: Piece, waiting: Container[str]) -> str | None:
+    """The digest of the piece's group when it is one of those `waiting` already, whatever the mode is now; else None.
+
+    The piece then waits behind it (design decision 7).
+    """
+    if policy.group == BY_SLICE:
+        return None
+    digest = _group_of(policy, piece)
+    return digest if digest in waiting else None
 
 
 @dataclass(frozen=True)
@@ -217,7 +228,7 @@ def judge(policy: Policy, verdict: Verdict, piece: Piece, *, clears_absent: bool
     is_mass_deleted = verdict.mass_delete is not None and piece.op == "delete"
     if is_mass_deleted:
         matched = (MASS_DELETE, *matched)
-    group = group_of(policy, piece) if _groups_by_field(policy) else None
+    group = _group_of(policy, piece) if _groups_by_field(policy) else None
     if policy.mode != "by-group" and group not in verdict.groups:
         group = None
     if is_mass_deleted and _holds(policy, is_required=policy.limits_required):
@@ -263,7 +274,7 @@ class Tally:
             if match.holds == "delivery" or (match.holds is not None and self._replaces_slices):
                 self._whole_by = self._whole_by or match.name
             elif match.holds == "group":
-                self._groups.setdefault(group_of(self._policy, piece), match.name)
+                self._groups.setdefault(_group_of(self._policy, piece), match.name)
 
     def removed(self, holdings: Holdings) -> frozenset[str]:
         """The source keys a slice's replacement leaves out, which the destination then no longer has."""

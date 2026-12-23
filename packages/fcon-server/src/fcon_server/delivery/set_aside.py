@@ -116,11 +116,11 @@ class _Carried:
 
 
 _CARRIED = """
-    SELECT w.id, w.route_id, w.version_id, w.block_number, w.row_index, w.key, w.delivery_id, w.row_version,
+    SELECT w.id, w.route_id, w.version_id, w.block_number, w.row_index, w.key, d.id AS delivery_id, w.row_version,
         coalesce(v.commit_number, d.commit_number) AS commit_number
     FROM fcon.waiting_record w
     LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = w.version_id
-    JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = w.delivery_id
+    JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = coalesce(w.origin_delivery_id, w.delivery_id)
     WHERE w.tenant_id = %(tenant_id)s AND w.released_delivery_id = %(delivery_id)s AND w.state = 'released'
     ORDER BY w.id FOR UPDATE OF w
 """

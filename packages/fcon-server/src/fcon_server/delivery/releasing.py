@@ -19,7 +19,9 @@ from fcon_server.store.transaction import Transaction
 
 @dataclass(frozen=True)
 class Waiting:
-    """A waiting record as releasing or setting aside needs it: where it points, its key, its version's commit.
+    """A waiting record as releasing or setting aside needs it: where it points, its key, its record's commit.
+
+    `delivery_id` is the delivery its record first came in, whatever released it since.
 
     One waiting for approval also has its change id and the block that keeps it.
     """
@@ -37,6 +39,17 @@ class Waiting:
     kept_block_id: UUID | None = None
 
 
+def newest_of(tx: Transaction, records: Sequence[Waiting]) -> list[Waiting]:
+    """The newest of the records per change id, or per key where nothing is kept; the older ones are replaced."""
+    newest: dict[str, Waiting] = {}
+    for record in sorted(records, key=lambda each: (each.commit_number or 0, each.id)):
+        copy_of = record.change_id or record.key
+        if (older := newest.get(copy_of)) is not None:
+            tx.update(WAITING_RECORD, {"id": older.id}, {"state": "replaced"}, older.row_version)
+        newest[copy_of] = record
+    return list(newest.values())
+
+
 def release(
     tx: Transaction, dataset_id: UUID, partition_id: UUID, records: Sequence[Waiting], content: Content
 ) -> UUID | None:
@@ -48,16 +61,11 @@ def release(
     a later release makes a new delivery (round 10). Of two copies of one, only the newer goes; the
     older is replaced.
     """
-    newest: dict[str, Waiting] = {}
-    for record in sorted(records, key=lambda each: (each.commit_number or 0, each.id)):
-        copy_of = record.change_id or record.key
-        if (older := newest.get(copy_of)) is not None:
-            tx.update(WAITING_RECORD, {"id": older.id}, {"state": "replaced"}, older.row_version)
-        newest[copy_of] = record
-    commit = max(record.commit_number or 0 for record in newest.values())
+    newest = newest_of(tx, records)
+    commit = max(record.commit_number or 0 for record in newest)
     new = NewDelivery(partition_id, None, commit, "released", content)
     made = add_delivery(tx, dataset_id, route(tx, records[0].route_id), new)
-    for record in newest.values():
+    for record in newest:
         values = {"state": "released", "released_delivery_id": made}
         tx.update(WAITING_RECORD, {"id": record.id}, values, record.row_version)
     return made

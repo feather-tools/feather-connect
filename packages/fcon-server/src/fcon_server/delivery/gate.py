@@ -33,10 +33,11 @@ from fcon_sdk.core.gate_judging import (
     judges_pieces,
     needs_current,
     needs_whole,
+    waiting_group,
 )
 from fcon_sdk.core.gate_policy import BY_SLICE, MOST_RECORDS, Policy
 from fcon_sdk.core.keys import change_id, key_of
-from fcon_server.delivery import holding, holdings, ledger, outgoing, parents, recording, sending, verdicts
+from fcon_server.delivery import behind, holding, holdings, ledger, outgoing, parents, recording, sending, verdicts
 from fcon_server.delivery.gate_host import CannotReadError, GateHost, Written
 from fcon_server.delivery.holding import ToHold
 from fcon_server.delivery.holdings import SliceHoldings
@@ -94,6 +95,15 @@ class _Read:
 
 
 @dataclass(frozen=True)
+class _Looked:
+    """A block read and shaped, and what the destination has of its pieces, where judging them needs it."""
+
+    read: _Read
+    shaped: ShapedBlock
+    known: Mapping[str, _Known]
+
+
+@dataclass(frozen=True)
 class _JudgedPiece:
     """A piece, what the policy says of it and what the destination has."""
 
@@ -133,7 +143,10 @@ def judged(
         if approval == "as kept":
             return gate
         gate.taken_out = sending.taken_out(tx, delivery.id)
-        is_judged = gate.needs_whole(tx) or judges_pieces(found.policy) or bool(gate.taken_out)
+        may_follow = behind.may_follow(tx, delivery)
+        gate.waiting_groups = behind.waiting_groups(tx, delivery) if may_follow else {}
+        may_leave_out = bool(gate.taken_out) or may_follow
+        is_judged = gate.needs_whole(tx) or judges_pieces(found.policy) or may_leave_out
     if approval == "not seen":
         gate.hold_whole(gate.count(), on_held, because=NOT_SEEN)
         return "held"
@@ -141,7 +154,7 @@ def judged(
         return None
     if gate.is_whole_needed and gate.waits_whole(on_held):
         return "held"
-    return gate if judges_pieces(found.policy) or gate.taken_out or gate.verdict.mass_delete is not None else None
+    return gate if judges_pieces(found.policy) or may_leave_out or gate.verdict.mass_delete is not None else None
 
 
 class Gate:
@@ -159,6 +172,7 @@ class Gate:
         self._policy: Policy = found.policy
         self._holdings: SliceHoldings | None = None
         self.taken_out: set[str] = set()  # the change ids an earlier attempt took out
+        self.waiting_groups: dict[str, int] = {}  # the slice's groups that wait, each with the commit it waits from
         self.is_whole_needed = False
         self.verdict = Verdict()
 
@@ -208,11 +222,9 @@ class Gate:
         """
         tally = Tally(self._policy, replaces_slices=self._route.replaces_slices)
         for number in self._numbers(done_too=self._route.replaces_slices):
-            read = self._read(BlockToSend(number, maybe_sent=False))
-            shaped = self._shape(read)
-            known = self._look_up(read.block, shaped.pieces) if needs_current(self._policy) else {}
-            for piece in shaped.pieces:
-                tally.add(key_of(piece.change_id), _as_piece(piece, shaped, known))
+            looked = self._look_at(BlockToSend(number, maybe_sent=False))
+            for piece in looked.shaped.pieces:
+                tally.add(key_of(piece.change_id), _as_piece(piece, looked.shaped, looked.known))
         with self._store.transaction(self._context) as tx:
             there = self._what_is_there(tx)
         removed = [each for key in sorted(tally.removed(there.held)) for each in there.pieces[key]]
@@ -241,8 +253,8 @@ class Gate:
         blocks: list[NewKeptBlock] = []
         numbers = self._numbers()
         for number in numbers:
-            read = self._read(BlockToSend(number, maybe_sent=False))
-            changes = self._kept_of(read, verdict, matched, unkept)
+            looked = self._look_at(BlockToSend(number, maybe_sent=False))
+            changes = self._kept_of(looked, verdict, matched, unkept)
             blocks.append(NewKeptBlock.of(number, changes))
         blocks += self._removals(counted, verdict, max(numbers, default=-1) + 1)
         with self._store.transaction(self._context) as tx:
@@ -252,10 +264,12 @@ class Gate:
         count = sum(block.row_count for block in blocks)
         _log.info("%s waits whole, %d change(s): %s", self._named(), count, verdict.why)
 
-    def _kept_of(self, read: _Read, verdict: Verdict, matched: Counter[str], unkept: list[Answer]) -> list[KeptChange]:
+    def _kept_of(
+        self, looked: _Looked, verdict: Verdict, matched: Counter[str], unkept: list[Answer]
+    ) -> list[KeptChange]:
         """The block's changes as they are kept; those holding a secret go to `unkept`, and what rules matched is counted."""
-        shaped = self._shape(read)
-        pieces = self._judge_all(read, shaped, verdict)
+        read = looked.read
+        pieces = self._judge_all(looked, verdict)
         held, secret = self._apart(pieces)
         held = self._with_what_is_there(read, held)
         unkept += [self._unkept(read, each) for each in secret]
@@ -263,7 +277,7 @@ class Gate:
             matched.update(each.said.matched)
         undeleted = [
             replace(_kept_as(change, self._delivery), op="delete", record=None, role="undeleted")
-            for change in _of_keys(read.changes, shaped.undeleted)
+            for change in _of_keys(read.changes, looked.shaped.undeleted)
         ]
         return [self._kept(read, each) for each in held] + undeleted
 
@@ -303,13 +317,13 @@ class Gate:
 
         A block an approver let go is written as it was kept.
         """
-        read = self._read(block)
+        looked = self._look_at(block)
+        read = looked.read
         if read.of.is_ready:
             undeleted = [outgoing.undeleted_answer(change) for change in read.of.undeleted]
             self._write(read, block, read.block.changes, [], undeleted)
             return
-        shaped = self._shape(read)
-        pieces = self._judge_all(read, shaped, self.verdict)
+        pieces = self._judge_all(looked, self.verdict)
         # A slice's replacement goes whole or waits whole, and this one goes.
         holds = not self._route.replaces_slices
         waits = [each for each in pieces if holds and each.said.waits]
@@ -318,8 +332,8 @@ class Gate:
         held = self._with_what_is_there(read, held)
         said = Counter(rule for each in going for rule in each.said.matched)
         answers = [self._unkept(read, each) for each in secret]
-        answers += [outgoing.undeleted_answer(change) for change in _of_keys(read.changes, shaped.undeleted)]
-        to_hold = [ToHold(self._kept(read, each), each.said.group, each.said.matched) for each in held]
+        answers += [outgoing.undeleted_answer(change) for change in _of_keys(read.changes, looked.shaped.undeleted)]
+        to_hold = [self._to_hold(read, each) for each in held]
         self._write(read, block, tuple(each.piece for each in going), to_hold, answers, said)
 
     def _write(  # noqa: PLR0913  # the block, what goes of it, what waits, and what is only recorded
@@ -372,14 +386,54 @@ class Gate:
     def _read(self, block: BlockToSend) -> _Read:
         """The block as it is stored, its lease renewed; children whose parent is not there wait, as without a gate.
 
-        What an approver let go is sent whole: its parents are there, or it would not have been judged.
+        So does what follows a waiting change of its record. What an approver let go is sent whole:
+        its parents are there, or it would not have been judged.
         """
         with self._store.transaction(self._context) as tx:
             sending.renew(tx, self._attempt)
             of = sending.block_changes(tx, self._attempt, block.number)
-            changes = of.changes if of.is_ready else parents.split_children(tx, self._attempt, of.changes)
+            changes = of.changes
+            if not of.is_ready:
+                changes = parents.split_children(tx, self._attempt, changes)
+                changes = behind.split_followers(tx, self._attempt, changes)
             to_send = outgoing.change_block(tx, self._delivery, block.number, block.maybe_sent, changes)
         return _Read(of, changes, to_send)
+
+    def _look_at(self, block: BlockToSend) -> _Looked:
+        """The block read and shaped, with what the destination has of its pieces where judging needs it.
+
+        What follows a waiting group is taken out, as it is only now that a piece's group is told. A
+        block an approver let go is only read.
+        """
+        read = self._read(block)
+        if read.of.is_ready:
+            return _Looked(read, ShapedBlock(()), {})
+        shaped = self._shape(read)
+        is_compared = needs_current(self._policy) or bool(self.waiting_groups)
+        looked = _Looked(read, shaped, self._look_up(read.block, shaped.pieces) if is_compared else {})
+        return self._without_followers(looked) if self.waiting_groups else looked
+
+    def _without_followers(self, looked: _Looked) -> _Looked:
+        """The block without the records that follow a waiting group: each is taken out whole, to be shaped again later."""
+        read, shaped = looked.read, looked.shaped
+        commits = {change.key: change.commit_number for change in read.changes}
+        groups: dict[str, str] = {}
+        for piece in shaped.pieces:
+            key = key_of(piece.change_id)
+            later = {digest for digest, commit in self.waiting_groups.items() if commit <= commits[key]}
+            digest = waiting_group(self._policy, _as_piece(piece, shaped, looked.known), later)
+            if digest is not None:
+                groups.setdefault(key, digest)
+        if not groups:
+            return looked
+        with self._store.transaction(self._context) as tx:
+            behind.take_out_followers(tx, self._attempt, read.changes, groups)
+        going = [change for change in read.changes if change.key not in groups]
+        pieces = tuple(piece for piece in shaped.pieces if key_of(piece.change_id) not in groups)
+        block = replace(
+            read.block, changes=tuple(each for each in read.block.changes if key_of(each.change_id) not in groups)
+        )
+        return replace(looked, read=replace(read, changes=going, block=block), shaped=replace(shaped, pieces=pieces))
 
     def _shape(self, read: _Read) -> ShapedBlock:
         """What the route's transforms make of the block."""
@@ -406,19 +460,19 @@ class Gate:
             known |= {each: _Known(record, "last sent") for each, record in sent.items()}
         return known
 
-    def _judge_all(self, read: _Read, shaped: ShapedBlock, verdict: Verdict) -> list[_JudgedPiece]:
+    def _judge_all(self, looked: _Looked, verdict: Verdict) -> list[_JudgedPiece]:
         """What the policy says of each piece no earlier attempt took out, compared with what the destination has."""
-        pieces = [piece for piece in shaped.pieces if piece.change_id not in self.taken_out]
-        known = self._look_up(read.block, pieces) if needs_current(self._policy) else {}
+        clears_absent = self._route.replaces_slices
         return [
             _JudgedPiece(
                 piece,
                 judge(
-                    self._policy, verdict, _as_piece(piece, shaped, known), clears_absent=self._route.replaces_slices
+                    self._policy, verdict, _as_piece(piece, looked.shaped, looked.known), clears_absent=clears_absent
                 ),
-                known.get(piece.change_id, _NOT_KNOWN),
+                looked.known.get(piece.change_id, _NOT_KNOWN),
             )
-            for piece in pieces
+            for piece in looked.shaped.pieces
+            if piece.change_id not in self.taken_out
         ]
 
     def _with_what_is_there(self, read: _Read, held: list[_JudgedPiece]) -> list[_JudgedPiece]:
@@ -455,6 +509,12 @@ class Gate:
     def _masked(self, record: Record | None) -> Record | None:
         """The record with the connection's secrets masked."""
         return cast(Record | None, self._host.mask.value(record))
+
+    def _to_hold(self, read: _Read, held: _JudgedPiece) -> ToHold:
+        """The piece as it is held, with where its record first came from."""
+        [source] = _of_keys(read.changes, [key_of(held.piece.change_id)])
+        origin_id = None if source.origin is None else source.origin.delivery_id
+        return ToHold(self._kept(read, held), held.said.group, held.said.matched, origin_id)
 
     def _kept(self, read: _Read, held: _JudgedPiece) -> KeptChange:
         """The piece as it is kept, with what the approver is shown."""

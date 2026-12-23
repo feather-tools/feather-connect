@@ -44,12 +44,37 @@ CREATE INDEX waiting_record_kept_block_id ON fcon.waiting_record (tenant_id, kep
 CREATE UNIQUE INDEX waiting_record_change_waits_once ON fcon.waiting_record (tenant_id, delivery_id, change_id)
     WHERE state = 'waiting';
 
+-- A later change of a record or a group that waits for approval waits behind it (decision 7): it
+-- waits for `earlier`, with the digest of the group it is behind, if it is one, and points to its
+-- record in its version, since it is shaped and judged only once the one in front is decided.
+-- A record sent again may have to wait again: `origin_delivery_id` is then the delivery it first came
+-- in, whose slice it is read from when it has no version. The delivery that took it out is
+-- `delivery_id`, as for every waiting record.
+ALTER TABLE fcon.waiting_record
+    ADD COLUMN origin_delivery_id uuid,
+    ADD CONSTRAINT waiting_record_of_origin FOREIGN KEY (tenant_id, origin_delivery_id)
+        REFERENCES fcon.delivery (tenant_id, id),
+    DROP CONSTRAINT waiting_record_waits_for,
+    ADD CONSTRAINT waiting_record_waits_for CHECK (waits_for IN ('approval', 'parent', 'earlier')),
+    DROP CONSTRAINT waiting_record_waits_for_what,
+    ADD CONSTRAINT waiting_record_waits_for_what CHECK (
+        CASE waits_for
+            WHEN 'approval' THEN hold_id IS NOT NULL
+            WHEN 'parent' THEN parent_key IS NOT NULL AND parent_route_id IS NOT NULL
+            ELSE true
+        END
+    );
+
+CREATE INDEX waiting_record_origin ON fcon.waiting_record (tenant_id, origin_delivery_id);
+
 -- What judging the whole delivery decided, before its first write, with the fingerprint of the
 -- policy it was judged under, so a resumed attempt judges it again only when that changed; and how
 -- many of its changes each rule matched, by the rule's name, held or only watched. Audited with the
 -- row, so never a record's key or value.
 -- A released delivery of kept changes has the content `kept`: it sends them as they were kept.
+-- `waiting_for_earlier` counts the records taken out of it to wait behind an earlier change.
 ALTER TABLE fcon.delivery
+    ADD COLUMN waiting_for_earlier bigint NOT NULL DEFAULT 0,
     ADD COLUMN verdict jsonb,
     ADD COLUMN verdict_policy text,
     ADD COLUMN matched_by_rule jsonb NOT NULL DEFAULT '{}',
