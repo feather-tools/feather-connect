@@ -20,8 +20,8 @@
 
 ## 3. What no scenario drives — each arrives with the inner test that needs it
 
-- [ ] 3.1 The migration (adds only): `kept_change_block`; the rule, group, change id and kept place of a waiting record; a delivery's verdict and its counts by rule; the content `kept`
-- [ ] 3.2 `fcon_sdk.core.gate`: the rule grammar, what each rule matches, the mass-delete limits, what is stricter; no database, no clock
+- [x] 3.1 The migration (adds only): `kept_change_block`; the rule, group, change id and kept place of a waiting record; a delivery's verdict and its counts by rule; the content `kept`
+- [x] 3.2 `fcon_sdk.core.gate`: the rule grammar, what each rule matches, the mass-delete limits, what is stricter; no database, no clock
 - [ ] 3.3 The flow library: `Route(approval=…)`, `@route.needs_approval`, their lines in the catalog; `fcon check` refuses a rule on a field that isn't a number
 - [ ] 3.4 The settings: the mode, the limits and the `approval-rule.<name>` settings; old values still taken; a required rule only stricter; a changed policy has waiting and failed deliveries judged again, none moved to held at once
 - [ ] 3.5 The host: the `shape` frame, unmasked, with each piece's absent fields; the `deliver` frame with ready pieces; the `current` frame; all checked as untrusted; the deletes of a destination that skips them dropped (#146)
