@@ -67,6 +67,22 @@ def test_an_approver_lists_the_holds(
 
 
 @pytest.mark.usefixtures("staging")
+def test_a_hold_nobody_decided_in_time_is_marked_in_the_list(
+    fcon: Fcon, held: Ledger, make_token: Callable[..., str], monkeypatch: pytest.MonkeyPatch
+):
+    approver(make_token, monkeypatch)
+    earlier = """UPDATE fcon.hold SET created_at = created_at - interval '3 days'
+        WHERE tenant_id = %(tenant_id)s AND route_id = %(id)s"""
+    held.run(lambda tx: tx.execute(earlier, {"id": held.route_id}))
+
+    hold = hold_of(fcon, held)
+    _, output = fcon("holds", "--env", "staging")
+
+    [line] = [each for each in output.splitlines() if hold["id"] in each]
+    assert (hold["waiting_too_long"], line.endswith("waiting too long")) == (True, True)
+
+
+@pytest.mark.usefixtures("staging")
 @pytest.mark.parametrize("decision", ["approve", "reject"])
 def test_an_approver_decides_a_hold_saying_why(
     fcon: Fcon, held: Ledger, make_token: Callable[..., str], monkeypatch: pytest.MonkeyPatch, decision: str

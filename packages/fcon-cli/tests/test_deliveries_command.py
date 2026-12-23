@@ -664,6 +664,18 @@ def test_the_deliveries_as_text_say_each_ones_state(fcon: Fcon, project: Path):
     assert code == 0 and "live  waiting" in out
 
 
+def test_the_deliveries_say_how_many_changes_a_watched_rule_matched(fcon: Fcon, project: Path):
+    set_setting("approval", "watch")
+    set_setting("approval-rule.low", "amount below 10.00")
+    read(fcon, project, "orders", {"order_id": 1001, "amount": 6}, {"order_id": 1002, "amount": 60})
+    fcon("data", "deliver", WAREHOUSE)
+
+    _, out, _ = fcon("data", "deliveries", WAREHOUSE)
+
+    assert "low: 1 matched" in out
+    assert [each["matched_by_rule"] for each in deliveries(fcon)] == [{"low": 1}]
+
+
 def test_a_record_is_followed_to_the_destination(fcon: Fcon, project: Path):
     read(fcon, project, "orders", {"order_id": 1001})
     fcon("data", "deliver", WAREHOUSE)

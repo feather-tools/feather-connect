@@ -474,6 +474,51 @@ def test_holds_are_listed_waiting_first_with_their_route_slice_and_version(wareh
     assert (listed[1].decided_by, listed[1].reason) == (warehouse.tenant.actor, "fine")
 
 
+def waiting_too_long(route: Ledger) -> bool:
+    [hold] = holds.list_holds(route.store, approver(route))
+    return hold.waiting_too_long
+
+
+def made_earlier(route: Ledger, hours: int) -> None:
+    """The route's holds as if they had been made so many hours earlier."""
+    query = """UPDATE fcon.hold SET created_at = created_at - make_interval(hours => %(hours)s)
+        WHERE tenant_id = %(tenant_id)s AND route_id = %(id)s"""
+    route.run(lambda tx: tx.execute(query, {"hours": hours, "id": route.route_id}))
+
+
+def test_a_hold_past_a_day_is_marked_as_waiting_too_long_until_it_is_decided(warehouse: Ledger):
+    held_whole(warehouse)
+    made_earlier(warehouse, 23)
+    before = waiting_too_long(warehouse)
+    made_earlier(warehouse, 2)
+    after = waiting_too_long(warehouse)
+    [hold] = hold_rows(warehouse)
+
+    deciding.decide(warehouse.store, approver(warehouse), hold.id, approve=True, reason="fine")
+
+    assert (before, after, waiting_too_long(warehouse)) == (False, True, False)
+
+
+def test_a_routes_own_limit_says_when_its_hold_waits_too_long(
+    warehouse: Ledger, set_setting: Callable[[Context, UUID, str, str], None]
+):
+    held_whole(warehouse)
+    made_earlier(warehouse, 5)
+    set_setting(warehouse.tenant, warehouse.route_id, "hold-alert-after", "4h")
+
+    assert waiting_too_long(warehouse)
+
+
+def test_a_hold_of_a_route_no_longer_in_the_code_waits_too_long_after_a_day(warehouse: Ledger):
+    held_whole(warehouse)
+    gone = "UPDATE fcon.catalog_entry SET is_in_code = false WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
+    warehouse.run(lambda tx: tx.execute(gone, {"id": warehouse.route_id}))
+    before = waiting_too_long(warehouse)
+    made_earlier(warehouse, 25)
+
+    assert (before, waiting_too_long(warehouse)) == (False, True)
+
+
 def test_the_stale_overwrite_guard_applies_to_a_replay(warehouse: Ledger):
     delivery_id = warehouse.seal(an_order(1001))
     warehouse.apply(delivery_id)

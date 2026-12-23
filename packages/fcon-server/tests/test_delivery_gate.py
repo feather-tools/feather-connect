@@ -37,7 +37,7 @@ from fcon_sdk.boundary.secrets import MASK, Redactor
 from fcon_sdk.changes import Change, ChangeBlock
 from fcon_sdk.core.keys import change_id
 from fcon_server.data.blocks import decode_records
-from fcon_server.delivery import gate, ledger, operating, recording, releasing, sending, starting
+from fcon_server.delivery import gate, ledger, listing, operating, recording, releasing, sending, starting
 from fcon_server.delivery.gate import CannotKeepError
 from fcon_server.delivery.gate_host import CannotReadError, Written
 from fcon_server.store.context import Context
@@ -208,6 +208,8 @@ def test_a_watched_rule_counts_what_it_matches_and_holds_nothing(route: NewRoute
 
     assert (shop.got, waiting(watched)) == ([("upsert", "1001")], [])
     assert matched(watched, delivery_id) == {"price-moves": 1}
+    shown = watched.run(lambda tx: listing.deliveries(tx, listing.route_name(tx, watched.route_id)))
+    assert [each.matched_by_rule for each in shown.deliveries] == [{"price-moves": 1}]
 
 
 def test_a_block_recorded_already_counts_its_matches_once(route: NewRoute):
