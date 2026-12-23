@@ -76,6 +76,15 @@ class TestChangesCrossing:
 
         assert decode_changes(encode_changes([priced, unpriced])) == [priced, unpriced]
 
+    def test_a_float_stays_a_float_beside_other_types_and_inside_a_value(self) -> None:
+        changes = [Change("1#0", "upsert", "1", {"rate": 0.5, "sizes": {"width": 1.5, "price": Decimal("9.50")}}, "k1")]
+        changes.append(Change("2#0", "upsert", "2", {"rate": Decimal("0.50")}, "k2"))
+
+        first, second = (change.record or {} for change in decode_changes(encode_changes(changes)))
+
+        assert (repr(first["rate"]), repr(second["rate"])) == ("0.5", "Decimal('0.50')")
+        assert repr(first["sizes"]) == "{'price': Decimal('9.50'), 'width': 1.5}"
+
     @pytest.mark.parametrize("record", [None, {}, {"note": None}], ids=["none", "no-fields", "only-nothing"])
     def test_a_delete_keeps_the_content_it_was_given(self, record: dict[str, object] | None) -> None:
         delete = Change("2#0", "delete", "2", record, "k2")
