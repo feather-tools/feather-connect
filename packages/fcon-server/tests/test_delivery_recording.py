@@ -446,6 +446,28 @@ def test_an_attempt_that_spends_no_try_is_kept_retried_at_the_routes_last_try(
     assert (state, attempt_states(warehouse, delivery_id)) == ("applying", ["retried"])
 
 
+def test_an_attempt_that_spends_no_try_never_fails_the_delivery_after_its_tries_were_lowered(
+    warehouse: Ledger, set_setting: SetSetting
+):
+    """Adversarial round 3, L2-9: else a budget wait fails the delivery while its task waits, never to start it."""
+    set_setting(warehouse.tenant, warehouse.route_id, "tries", "3")
+    delivery_id = warehouse.seal(an_order(1001))
+    for _ in range(2):
+        spent = warehouse.started(delivery_id)
+        warehouse.run(lambda tx, spent=spent: recording.fail(tx, spent, "passing", "timed out"))
+    attempt = warehouse.started(delivery_id)
+    warehouse.run(  # an operator lowers the route's tries meanwhile
+        lambda tx: tx.execute(
+            "UPDATE fcon.operator_setting SET value = '2' WHERE tenant_id = %(tenant_id)s AND entry_id = %(id)s",
+            {"id": warehouse.route_id},
+        )
+    )
+
+    state = warehouse.run(lambda tx: recording.fail(tx, attempt, "passing", "waiting for budget", chargeable=False))
+
+    assert state == "applying"
+
+
 def test_an_attempt_that_spends_no_try_is_kept_not_chargeable(warehouse: Ledger):
     delivery_id = warehouse.seal(an_order(1001))
     attempt = warehouse.started(delivery_id)
