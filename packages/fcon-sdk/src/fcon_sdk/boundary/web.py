@@ -161,28 +161,37 @@ def _elsewhere(url: str) -> Fail:
     return Fail(f"a signed-in call may go only to the side's base address, not {origin_of(url)}")
 
 
-class _WithinOrigin(urllib.request.HTTPRedirectHandler):
-    """Follows a signed-in call's redirect only within the side's base address's origin; refuses any other."""
+class _CountedRedirects(urllib.request.HTTPRedirectHandler):
+    """Pays for each redirect followed as another call (`pay`); for a signed-in call, only within its `origin`.
 
-    def __init__(self, origin: str) -> None:
+    The system answers each request a redirect makes, so each counts against the budget
+    (adversarial round 3: else one call paid for could reach the system twice, past the limit).
+    """
+
+    def __init__(self, pay: Callable[[], None], origin: str | None = None) -> None:
         super().__init__()
+        self._pay = pay
         self._origin = origin
 
     def redirect_request(  # noqa: PLR0913  # the base class's arguments
         self, req: urllib.request.Request, fp: Any, code: int, msg: str, headers: Any, newurl: str
     ) -> urllib.request.Request | None:  # Any: the base class's file and headers, passed on unread
-        """The request to follow the redirect with, when it stays within the origin; raises `Fail` when it leaves it."""
-        if origin_of(newurl) != self._origin:
+        """The request to follow the redirect with, paid for; raises `Fail` when it leaves the origin, `BudgetStop` when unpaid."""
+        if self._origin is not None and origin_of(newurl) != self._origin:
             raise _elsewhere(newurl)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        followed = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if followed is not None:
+            self._pay()
+        return followed
 
 
 class CallMeter:
     """The cost of the calls one task's web client made since the host last reported them, safe across threads.
 
     The host keeps it (on its `Wire`) and reports what it takes with each block, ask and end; the
-    package's `ctx.http` has no way to take or reset it (adversarial round 2: a connector that could
-    would report its calls unspent and have them given back).
+    package's `ctx.http` offers no public way to take or reset it (adversarial round 2: a connector
+    that did would report its calls unspent and have them given back). This guards against a buggy
+    package, not a hostile one, which could open its own sockets: that is host isolation's job.
     """
 
     def __init__(self) -> None:
@@ -213,13 +222,35 @@ class WebClient:
     ) -> None:
         self._meter = CallMeter() if meter is None else meter
         self._sign_in = sign_in
-        self._signed_opener = None if sign_in is None else urllib.request.build_opener(_WithinOrigin(sign_in.origin))
+        self._opener = urllib.request.build_opener(_CountedRedirects(self._redirected))
+        self._signed_opener = (
+            None
+            if sign_in is None
+            else urllib.request.build_opener(_CountedRedirects(self._redirected, sign_in.origin))
+        )
         self._asker = asker
+        self._is_closed = False
         self._calls_left = 0
         self._calls_end_at = 0.0  # on the steady clock
         self._lock = (
             threading.Lock()
         )  # held across a call's pay, ask and answer: a connector may call from many threads
+
+    def close(self) -> None:
+        """Ends the client with its task: what was left of its block is dropped, and it makes no more calls.
+
+        The supervisor gives back what the block did not spend when the task's block ends, so a
+        connector that kept this client must not spend it (adversarial round 3).
+        """
+        with self._lock:
+            self._is_closed = True
+            self._calls_left, self._calls_end_at = 0, 0.0
+
+    def _redirected(self) -> None:
+        """Pays for a redirect followed as another call of cost 1, and counts it."""
+        with self._lock:
+            self._pay(1)
+            self._meter.add(1)
 
     def _pay(self, cost: int) -> None:
         """Takes `cost` from the block's calls left, asking for a new block when too few are left or they ended.
@@ -228,8 +259,10 @@ class WebClient:
         A block granted with less time left than the margin is waited out, until its window ends,
         and asked for again, so no call is paid from a window that has ended; after
         `UNUSABLE_GRANTS` such waits the call fails, `BudgetNeverFits`, rather than wait for ever.
-        Called with the lock held.
+        Called with the lock held. Raises `Fail` once the client's task has ended (`close`).
         """
+        if self._is_closed:
+            raise Fail("this web client's task has ended: call through the ctx.http of the task at hand")
         asker = self._asker
         if asker is None or cost == 0:
             return
@@ -276,7 +309,7 @@ class WebClient:
         a budget, `BudgetWait` or `BudgetNeverFits` before a call the budget cannot pay for.
         """
         call = self._counted(method, url, headers, body, cost)
-        return self._sent(urllib.request.urlopen, call, timeout_s)
+        return self._sent(self._opener.open, call, timeout_s)
 
     def signed_in(  # noqa: PLR0913  # the parts of a call, each with a default; all but the first two by name
         self,

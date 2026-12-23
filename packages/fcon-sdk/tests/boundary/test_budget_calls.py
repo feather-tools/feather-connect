@@ -221,7 +221,7 @@ class TestTheBlockOfCalls:
 
         WebClient(asker=supervisor, meter=meter).request("GET", url(api).replace("/orders", "/moved"))
 
-        assert (len(supervisor.asked), meter.take(), api.answered) == (2, 2, 2)
+        assert (supervisor.asked[1].calls, meter.take(), api.answered) == (1, 1, 2)  # the first reported with the ask
 
     def test_a_client_whose_task_ended_makes_no_more_calls(self, api: _Api, steady: SteadyClock) -> None:
         """Adversarial round 3, L1-2: a connector keeping it would spend calls the supervisor gave back."""

@@ -346,6 +346,8 @@ def _run_read(task: ReadTask, wire: Wire) -> dict[str, object] | None:
         raise
     except (Exception, BudgetStop) as err:  # noqa: BLE001  # every error of the package's, and a budget's stop, classed as `ended` says
         ending = ended(err, "the source asked to try again")
+    finally:
+        http.close()  # a connector that kept it spends nothing the supervisor gives back
     return None if ending is None else ending | {"calls": wire.meter.take()}
 
 
@@ -466,6 +468,8 @@ def _run_deliver(task: DeliverTask, body: bytes, wire: Wire) -> tuple[str, bytes
         raise
     except (Exception, BudgetStop) as err:  # noqa: BLE001  # every error of the package's, and a budget's stop, classed as `ended` says
         return "end", b"", ended(err, "the destination asked to try again") | {"calls": wire.meter.take()}
+    finally:
+        http.close()  # a connector that kept it spends nothing the supervisor gives back
     pieces = _masked_pieces(wire.redactor, sent.changes)
     skipped = skipped_keys(block, sent)  # keys the supervisor sent: echoed as they came, to be matched
     answer = encode_outcomes(pieces, _masked_outcomes(wire.redactor, outcomes), skipped)
