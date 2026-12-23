@@ -601,6 +601,82 @@ def test_a_whole_delivery_approved_still_says_which_deletes_the_destination_skip
     assert [(each.key, each.status) for each in shop.run().ledger("tills")] == [("1001", "skipped")]
 
 
+# -- an approval holds only for the value that was seen -----------------------------------------------
+
+
+def _by_hand(shop: Shop, item: int, price: str) -> None:
+    """Someone changes the item's price at the tills."""
+    shop.tills.records[f"{item}#0"] = _item(item, price)
+
+
+def test_an_approved_change_waits_again_when_the_destination_changed_since() -> None:
+    shop = _waiting_price(Readable("tills"))
+    _by_hand(shop, 1001, "150.00")
+    shop.engine.approve(shop.flow, "tills", "1001")
+    result = shop.run()
+    assert (_sent(result), _waits(result)) == (
+        [],
+        [("1001", "upsert", "changed at the destination since it was approved")],
+    )
+    [hold] = result.holds("tills")
+    assert ((hold.current or {})["price"], (hold.record or {})["price"]) == (Decimal("150.00"), Decimal("200.00"))
+    shop.engine.approve(shop.flow, "tills", "1001")
+    assert _prices(shop.run()) == [("1001", Decimal("200.00"))]
+
+
+def test_what_is_behind_a_change_that_waits_again_waits_behind_it_again() -> None:
+    shop = _waiting_price(Readable("tills"))
+    shop.change(1001, "210.00")
+    shop.run()
+    _by_hand(shop, 1001, "150.00")
+    shop.engine.approve(shop.flow, "tills", "1001")
+    result = shop.run()
+    assert (_sent(result), [each.behind for each in result.holds("tills")]) == ([], [1])
+
+
+def test_an_approved_change_the_destination_already_has_is_not_sent() -> None:
+    shop = _waiting_price(Readable("tills"))
+    shop.tills.records["1001#0"] = shop.source.records["1001"]
+    shop.engine.approve(shop.flow, "tills", "1001")
+    result = shop.run()
+    assert (_sent(result), result.holds("tills")) == ([], [])
+    assert [(each.key, each.status) for each in result.ledger("tills")] == [("1001", "already_current")]
+
+
+def test_a_delivery_approved_whole_waits_whole_again_for_one_change_at_the_destination() -> None:
+    shop = Shop(_route(fc.Approval(mode="every-delivery"), Readable("tills")))
+    shop.run()
+    _by_hand(shop, 1002, "150.00")
+    shop.engine.approve(shop.flow, "tills")
+    result = shop.run()
+    assert (result.deliveries("tills")[0].state, _sent(result)) == ("held", [])
+    assert _waits(result) == [
+        ("1001", "upsert", "every delivery needs approval"),
+        ("1002", "upsert", "changed at the destination since it was approved"),
+    ]
+
+
+class ReadableSlices(Readable, Slices):
+    """Tills that replace a store's prices whole, and can be read."""
+
+
+def test_a_replaced_slice_approved_goes_whole_though_the_destination_has_some_of_it() -> None:
+    route = fc.Route(ReadableSlices("tills"), write_mode="replace_slice", approval=fc.Approval(mode="every-delivery"))
+    shop = Shop(route)
+    shop.run()
+    _by_hand(shop, 1002, "100.00")
+    shop.engine.approve(shop.flow, "tills")
+    assert (_sent(shop.run()), len(shop.tills.records)) == ([("upsert", "1001"), ("upsert", "1002")], 2)
+
+
+def test_an_approved_change_waits_until_the_destination_can_be_read() -> None:
+    tills = Readable("tills")
+    shop = _waiting_price(tills)
+    tills.failures = 1
+    shop.engine.approve(shop.flow, "tills")
+    assert (_sent(shop.run()), shop.engine.clock.waited) == ([("upsert", "1001")], timedelta(minutes=1))
+
+
 # -- rejected by the test ----------------------------------------------------------------------------
 
 
