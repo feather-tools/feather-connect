@@ -129,8 +129,12 @@ class DeliveryCommands:
 
     # -- a route's settings ---------------------------------------------------------
 
+    def change_setting(self, route, setting, value):
+        """`fcon settings set` of the route's setting; what the command answered, a refusal included."""
+        return self._fcon([SETTINGS, SET, self._route(route), setting, value])
+
     def _set(self, route, setting, value):
-        result = self._fcon([SETTINGS, SET, self._route(route), setting, value])
+        result = self.change_setting(route, setting, value)
         if not result.ended_well():
             raise AssertionError("the %s of %s was not set; %r" % (setting, route, result))
 
@@ -305,7 +309,7 @@ class DeliveryCommands:
 
     # -- holds -------------------------------------------------------------------------------
 
-    def _environment(self):
+    def environment(self):
         """The environment `fcon holds` calls: the scenario's, or one started now on the scenario's database."""
         if self.server.environment is None:
             self.server.start(APPROVALS_ENVIRONMENT)
@@ -319,13 +323,13 @@ class DeliveryCommands:
 
     def make_token(self, token, user, role, approver_user, right):
         """An administrator makes the token `token` for `user` (an approver, or not), with the right to decide holds or not."""
-        self._environment()
+        self.environment()
         self.server.add_token(token, role, user, approver=right, user_is_approver=approver_user)
         self.scenario_token = token
 
-    def _holds_command(self, arguments, token):
+    def holds_command(self, arguments, token):
         """`fcon holds ...` against the environment, sending the token named."""
-        environment = self._environment()
+        environment = self.environment()
         settings = dict(self.server.settings)
         variable = "FCON_ENV_%s_TOKEN" % environment.upper().replace("-", "_")
         settings[variable] = self.server.tokens[token]
@@ -339,7 +343,7 @@ class DeliveryCommands:
         if token is None:
             self._checker()
             token = CHECKER
-        answer = self._holds_command([HOLDS, ENV_FLAG, self._environment(), JSON_FLAG], token)
+        answer = self.holds_command([HOLDS, ENV_FLAG, self.environment(), JSON_FLAG], token)
         if answer.exit_code != 0:
             raise AssertionError("the holds could not be listed; %r" % answer)
         return answer.json()
@@ -358,13 +362,13 @@ class DeliveryCommands:
         (the scenario's, when none); the hold found with that token's own listing, when asked."""
         token = token or self.scenario_token or self._approver()
         hold_id = self.hold(version, token if listed_with_token else None)[0]["id"]
-        return self._holds_command([HOLDS, decision, hold_id, ENV_FLAG, self._environment(), REASON_FLAG, reason],
-                                   token)  # fmt: skip
+        return self.holds_command([HOLDS, decision, hold_id, ENV_FLAG, self.environment(), REASON_FLAG, reason],
+                                  token)  # fmt: skip
 
     def _approver(self):
         """The deliveries scenarios' approver: a token that may decide holds, of a user who may."""
         if APPROVER not in self.server.tokens:
-            self._environment()
+            self.environment()
             self.server.add_token(APPROVER, OPERATOR, APPROVER, approver=True, user_is_approver=True)
         return APPROVER
 

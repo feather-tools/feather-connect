@@ -61,6 +61,7 @@ ROLE_FLAG = "--role"
 USER_FLAG = "--user"
 APPROVER_FLAG = "--approver"  # `fcon tokens add` and `fcon users add`: may decide holds (delivery-ledger)
 EXPIRES_FLAG = "--expires-in-days"
+PERSONAL_DATA_FLAG = "--personal-data"  # `fcon tokens add`: it may see personal data (server-commands)
 PUBLISH_FLAG = "--publish"  # `fcon tokens add`: a token that may only publish (package-registry)
 STATUS, RUNS, RETRY, CHECK = "status", "runs", "retry", "check"
 ENV_FLAG = "--env"
@@ -240,9 +241,9 @@ class ServerCommands:
             self.users.add_with_given_password(name, role, GIVEN_PASSWORD % name, extra=extra)
 
     def add_token(self, name, role, user, expires_in_days=None, approver=False, user_is_approver=False,
-                  publish=False):  # fmt: skip
-        """`fcon tokens add <name> --user <user> --role <role> [--approver] [--publish]`, the user added
-        first (an approver, when asked): the token it printed, kept."""
+                  publish=False, personal_data=False):  # fmt: skip
+        """`fcon tokens add <name> --user <user> --role <role> [--approver] [--publish] [--personal-data]`, the user
+        added first (an approver, when asked): the token it printed, kept."""
         self._user(user, role, approver=user_is_approver)
         arguments = [TOKENS, ADD, name, USER_FLAG, user, ROLE_FLAG, role]
         if expires_in_days is not None:
@@ -251,6 +252,8 @@ class ServerCommands:
             arguments.append(APPROVER_FLAG)
         if publish:
             arguments.append(PUBLISH_FLAG)
+        if personal_data:
+            arguments.append(PERSONAL_DATA_FLAG)
         printed = [line for line in self._admin(arguments).splitlines() if line.startswith(TOKEN_PREFIX)]
         assert len(printed) == 1, "`fcon tokens add` printed %d tokens" % len(printed)
         self.tokens[name] = printed[0]

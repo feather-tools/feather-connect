@@ -1,6 +1,6 @@
 ## 1. First-time setup — `acceptance-tests/` exists; only what this change adds
 
-- [ ] 1.1 Page objects for a dataset of prices split by store, its tills (200 items, readable or not, changed by hand), the route's rules and mode, holds shown and decided, and an approver with or without the personal-data right (pages/price_project.py, pages/approvals.py)
+- [x] 1.1 Page objects for a dataset of prices split by store, its tills (200 items, readable or not, changed by hand), the route's rules and mode, holds shown and decided, and an approver with or without the personal-data right (pages/price_project.py, pages/approvals.py)
 
 ## 2. Step definitions — one task per group of pending steps; each = fails for the right reason → implement → passes → commit
 
