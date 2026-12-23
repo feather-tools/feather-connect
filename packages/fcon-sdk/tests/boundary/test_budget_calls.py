@@ -19,6 +19,7 @@ import pytest
 from fcon_sdk.boundary.context import Wire, ask_calls
 from fcon_sdk.boundary.frames import ProtocolError, read_frame, write_frame
 from fcon_sdk.boundary.web import Ask, BudgetNeverFits, BudgetStop, BudgetWait, CallMeter, Grant, WebClient
+from fcon_sdk.changes import Fail
 from fcon_sdk.values import JsonValue
 
 MIDNIGHT = datetime(2026, 12, 22, tzinfo=UTC)
@@ -26,11 +27,15 @@ ASK = Ask(50, cost=1, calls=0)
 
 
 class _Ok(BaseHTTPRequestHandler):
-    """Answers every call 200, and counts them."""
+    """Answers every call 200, but `/moved`, which redirects to `/orders`, and counts them."""
 
     def do_GET(self) -> None:  # noqa: V105  # http.server calls it
         cast(_Api, self.server).answered += 1
-        self.send_response(200)
+        if self.path == "/moved":
+            self.send_response(302)
+            self.send_header("Location", "/orders")
+        else:
+            self.send_response(200)
         self.end_headers()
 
     def log_message(self, format: str, *args: object) -> None:  # the base class's name
@@ -208,6 +213,25 @@ class TestTheBlockOfCalls:
     def test_the_package_has_no_public_way_to_reset_the_calls_counted(self) -> None:
         """Adversarial round 2, L1-1: a connector calling it would report nothing spent, and get its calls back."""
         assert not hasattr(WebClient(), "take_calls")
+
+    def test_a_redirect_followed_is_paid_for_and_counted_as_another_call(self, api: _Api, steady: SteadyClock) -> None:
+        """Adversarial round 3, L1-6: else one call paid for reaches the system twice, past the limit."""
+        supervisor = Supervisor(Grant(1, 10.0), Grant(1, 10.0))
+        meter = CallMeter()
+
+        WebClient(asker=supervisor, meter=meter).request("GET", url(api).replace("/orders", "/moved"))
+
+        assert (len(supervisor.asked), meter.take(), api.answered) == (2, 2, 2)
+
+    def test_a_client_whose_task_ended_makes_no_more_calls(self, api: _Api, steady: SteadyClock) -> None:
+        """Adversarial round 3, L1-2: a connector keeping it would spend calls the supervisor gave back."""
+        client = WebClient(asker=Supervisor(Grant(10, 10.0)))
+        client.request("GET", url(api))
+        client.close()
+
+        with pytest.raises(Fail, match="this web client's task has ended"):
+            client.request("GET", url(api))
+        assert api.answered == 1
 
     def test_a_call_that_costs_nothing_never_asks(self, api: _Api, steady: SteadyClock) -> None:
         supervisor = Supervisor()

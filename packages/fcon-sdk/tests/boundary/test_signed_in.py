@@ -174,6 +174,16 @@ def test_a_redirect_within_the_base_address_is_followed(apis: tuple[Api, Api]):
     assert (answer.status, [path for path, _ in side.asked]) == (200, ["/here", "/ok"])
 
 
+def test_a_redirect_followed_is_counted_as_another_call(apis: tuple[Api, Api]):
+    """Adversarial round 3, L1-6: the system answers two requests, so the budget counts two."""
+    side, _ = apis
+    meter = CallMeter()
+
+    client(side, meter=meter).signed_in("GET", f"{side.address}/here")
+
+    assert meter.take() == 2
+
+
 def test_a_turned_down_token_is_rejected(apis: tuple[Api, Api]):
     side, _ = apis
 
