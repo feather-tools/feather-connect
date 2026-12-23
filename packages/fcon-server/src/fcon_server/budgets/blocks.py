@@ -12,6 +12,7 @@ without an audit record. Times are the database's clock's (ADR 0029).
 
 import logging
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -67,8 +68,9 @@ class MustWait:
     `calls` and `priority` are the asking call's cost it had no room for, so the park looks again for
     room for that call (a take then grants what is left, adversarial round 2).
     `most_calls` is the calls the longest limited window the work would be parked for allows at that
-    priority, in `most_window`: work that has spent more than that since its last progress could
-    never finish, however its calls spread over shorter windows. A window no longer than `SHORT_WAIT_S` is waited in place, not
+    priority, in `most_window`, which started at `most_window_start`: work that has spent more than
+    that since its last progress, all in this one window, could never finish, however its calls
+    spread over shorter windows. A window no longer than `SHORT_WAIT_S` is waited in place, not
     parked, so it is not counted.
     """
 
@@ -81,14 +83,20 @@ class MustWait:
     most_window: Length | None = None
     waits_s: float = math.inf  # how long from the take until `until`, by the database's clock
     progressed: bool = False  # whether the task made progress since it was claimed, which the supervisor knows
+    most_window_start: datetime | None = None
 
-    def never_finishes(self, spent: int, cost: int) -> str | None:
+    def never_finishes(self, spent: int, cost: int, spent_from: Mapping[Length, datetime]) -> str | None:
         """Why work that spent `spent` calls since its last progress, and asks for a call of `cost`, never finishes; else None.
 
-        Waiting would replay those calls in the next window and stop at the same point, for ever
-        (convention 19). The reason says what to do.
+        `spent_from` is the windows the first of those calls was counted in. Waiting would replay
+        them in the next window and stop at the same point, for ever (convention 19), when they
+        were all spent in the longest window's current one; spread over two, they may fit after a
+        wait, and the task's waits without progress stop them if not (adversarial round 5). The
+        reason says what to do.
         """
         if self.most_calls is None or self.most_window is None or spent + cost <= self.most_calls:
+            return None
+        if spent_from.get(self.most_window) != self.most_window_start:
             return None
         return (
             f"never fits budget {self.budget} ({calls_per(self.most_calls, self.most_window)}): "
@@ -145,7 +153,18 @@ def _must_wait(  # noqa: PLR0913  # the budget, its limits and windows, which ar
     most = longest_allowance(limits, priority, PARKED_LENGTHS)
     most_calls, most_window = (None, None) if most is None else most
     waits_s = (first.ends_at - first.now).total_seconds()
-    return MustWait(budget, first.ends_at, first.length, calls, priority, most_calls, most_window, waits_s)
+    most_start = next((window.start for window in windows if window.length == most_window), None)
+    return MustWait(
+        budget,
+        first.ends_at,
+        first.length,
+        calls,
+        priority,
+        most_calls,
+        most_window,
+        waits_s,
+        most_window_start=most_start,
+    )
 
 
 def _count(tx: Transaction, budget: str, windows: list[Window], *, calls: int, priority: Priority) -> Block:

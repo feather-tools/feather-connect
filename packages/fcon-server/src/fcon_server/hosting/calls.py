@@ -23,7 +23,7 @@ from fcon_sdk.values import JsonValue, is_count
 from fcon_server import budgets
 from fcon_server.budgets import Block, Granted, MustWait, NeverFits, TaskBudget
 from fcon_server.budgets.limits import MOST_CALLS
-from fcon_server.budgets.rules import SHORT_WAIT_S
+from fcon_server.budgets.rules import SHORT_WAIT_S, Length
 from fcon_server.store.transaction import Store
 
 LONGEST_WANT = 50  # calls: a block is never bigger (design decision 5), so a want over it is taken as it
@@ -118,6 +118,7 @@ class Calls:
         self.spent = 0  # calls reported since the block was taken
         self.is_spent_unknown = False  # a count reported wrong: the block's spending is unknown, so none goes back
         self.since_progress = 0  # calls reported since the work last made progress that a wait keeps
+        self.spent_from: dict[Length, datetime] = {}  # the windows the first block since that progress was counted in
         self.made_progress = False  # since the task was claimed
         self.waits_without_progress = waits_without_progress  # the task's parks in a row before this claim
         self.waited_until = waited_until  # the end its last park waited for: woken early, it is the same wait
@@ -138,9 +139,11 @@ class Calls:
         taken = self._taken(min(ask.want, LONGEST_WANT), ask.cost)
         if isinstance(taken, Granted):
             self.block = taken.block
+            if not self.spent_from:
+                self.spent_from = dict(taken.block.windows)
             return {"granted": taken.block.calls, "for_s": taken.block.lasts_s}
         if isinstance(taken, MustWait):
-            never = taken.never_finishes(self.since_progress, ask.cost) or self._stuck(taken)
+            never = taken.never_finishes(self.since_progress, ask.cost, self.spent_from) or self._stuck(taken)
             if never is not None:
                 return {"never": never}
             self.waited = replace(taken, progressed=self.made_progress)
@@ -196,7 +199,7 @@ class Calls:
         `has_moved` False when the work is back where its claim started (a read's cursor cycling
         back): a try after a wait would replay from there, so the claim made no progress (round 4).
         """
-        self.since_progress = 0
+        self.since_progress, self.spent_from = 0, {}
         self.made_progress = has_moved
 
     def settle(self, calls: int) -> None:

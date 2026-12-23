@@ -131,8 +131,17 @@ def test_a_take_with_no_room_must_wait_until_the_full_window_ends(
     answer = take(store, tenant.tenant_id, "shop-api", "high", want=1, cost=1)
 
     assert isinstance(answer, MustWait)
+    midnight = next_midnight(database_url)
     assert replace(answer, waits_s=0.0) == MustWait(
-        "shop-api", next_midnight(database_url), "day", 1, "high", most_calls=5, most_window="day", waits_s=0.0
+        "shop-api",
+        midnight,
+        "day",
+        1,
+        "high",
+        most_calls=5,
+        most_window="day",
+        waits_s=0.0,
+        most_window_start=midnight - timedelta(days=1),
     )
     assert 0 < answer.waits_s <= 86400
 
