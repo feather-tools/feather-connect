@@ -655,6 +655,19 @@ def test_an_approved_change_the_destination_already_has_is_not_sent() -> None:
     assert [(each.key, each.status) for each in result.ledger("tills")] == [("1001", "already_current")]
 
 
+def test_a_record_first_approved_as_already_there_is_deleted_when_its_source_deletes_it() -> None:
+    shop = Shop(_route(fc.Approval(mode="every-record"), Readable("tills")), _item(1001))
+    shop.run()
+    shop.tills.records["1001#0"] = shop.source.records["1001"]
+    shop.engine.approve(shop.flow, "tills", "1001")
+    shop.run()
+    shop.source.delete("1001")
+    assert [(each.key, each.op) for each in shop.run().holds("tills")] == [("1001", "delete")]
+    shop.engine.approve(shop.flow, "tills", "1001")
+    shop.run()
+    assert shop.tills.records == {}
+
+
 def test_a_delivery_approved_whole_waits_whole_again_for_one_change_at_the_destination() -> None:
     shop = Shop(_route(fc.Approval(mode="every-delivery"), Readable("tills")))
     shop.run()

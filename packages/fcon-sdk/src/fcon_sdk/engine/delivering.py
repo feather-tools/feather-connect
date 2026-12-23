@@ -92,16 +92,21 @@ def _record(sending: Sending, delivery: Delivery, block: ChangeBlock, outcomes: 
         outcome = outcomes[change.change_id]
         entry = _entry(sending, delivery, block, change)
         sending.report.ledger.append(_answered(entry, outcome, found=change.change_id in found))
-        pieces = sending.store.pieces(sending.route_id, change.key)
         if outcome.status == "refused":
             reason = outcome.reason or "refused by the destination"
             sending.report.set_aside.append(SetAside(change.key, reason, sending.route_id[1]))
-        elif change.op == "delete":
-            pieces.pop(change.change_id, None)
-            _take(sending, delivery, change)
         else:
-            pieces[change.change_id] = outcome.dest_id or pieces.get(change.change_id)
+            _cross_reference(sending, change, outcome.dest_id)
             _take(sending, delivery, change)
+
+
+def _cross_reference(sending: Sending, change: Change, dest_id: str | None) -> None:
+    """Keeps which pieces the destination has of the change's record, as a later delete needs: the id it gave, if any."""
+    pieces = sending.store.pieces(sending.route_id, change.key)
+    if change.op == "delete":
+        pieces.pop(change.change_id, None)
+    else:
+        pieces[change.change_id] = dest_id or pieces.get(change.change_id)
 
 
 def _take(sending: Sending, delivery: Delivery, change: Change) -> None:
@@ -207,6 +212,7 @@ def _send_block(sending: Sending, delivery: Delivery, block_no: int, to_send: To
             for each in to_send.already_there:
                 entry = _entry(sending, delivery, block, each)
                 sending.report.ledger.append(replace(entry, status="already_current"))
+                _cross_reference(sending, each, dest_id=None)
                 sending.store.took(delivery, each)
             return True
     return False
