@@ -11,6 +11,7 @@ Pure rules: never reads a database or the clock, and never logs, since a reason 
 
 import re
 from dataclasses import dataclass, replace
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from enum import Enum
 from fractions import Fraction
@@ -361,9 +362,45 @@ def _shown(value: object) -> str:
 
 
 def _is_same(earlier: object, value: object) -> bool:
-    """Whether two values are the same whatever their types: 100 and 100.00 are, the texts 007 and 7 are not."""
-    if isinstance(earlier, str) and isinstance(value, str):
-        return earlier == value
+    """Whether two values are the same whatever their types: 100 and 100.00 are, the texts 007 and 7 are not.
+
+    A destination may keep a date sent as text in a column of dates, and the ledger keeps a date
+    and a decimal as text, inside a list or an object too: none of these is a change.
+    """
+    match earlier, value:
+        case str(), str():
+            return earlier == value
+        case (date(), _) | (_, date()):  # a time with its date is a date too
+            moment = _moment(earlier)
+            return moment is not None and moment == _moment(value)
+        case dict(), dict():
+            olds, news = cast(dict[str, object], earlier), cast(dict[str, object], value)
+            return olds.keys() == news.keys() and all(_is_same(olds[name], news[name]) for name in olds)
+        case list(), list():
+            items, others = cast(list[object], earlier), cast(list[object], value)
+            return len(items) == len(others) and all(map(_is_same, items, others, strict=True))
+        case _:
+            return _is_same_plain(earlier, value)
+
+
+def _moment(value: object) -> datetime | None:
+    """The moment a date, a time or its ISO 8601 text means, or None for anything else: a date is its midnight, no zone means UTC."""
+    match value:
+        case datetime():
+            return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+        case date():
+            return datetime(value.year, value.month, value.day, tzinfo=UTC)
+        case str():
+            try:
+                return _moment(datetime.fromisoformat(value))
+            except ValueError:
+                return None
+        case _:
+            return None
+
+
+def _is_same_plain(earlier: object, value: object) -> bool:
+    """Whether two values, not both texts nor either a date, are the same: as numbers when both are."""
     numbers = _number(earlier), _number(value)
     if None not in numbers:
         return numbers[0] == numbers[1]
