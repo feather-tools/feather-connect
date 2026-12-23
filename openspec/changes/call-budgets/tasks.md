@@ -24,7 +24,7 @@
 - [x] 3.5 The wire: the task's budget in the read, deliver and event frames; `calls` asks and answers; the web client's block with its lifetime; the wait and never raised as `BaseException`; the host's `waiting` ending (design 6, 7)
 - [x] 3.6 The supervisor: answering `calls` for reads, deliveries and event seals, giving back at every end, parking a read with its cursor and read lock, a delivery applying → waiting with its task, event seals handing events back untried (design 6, 8)
 - [x] 3.7 The leader's tick wakes due budget waiters (design 8)
-- [x] 3.8 `fcon budgets`, its API routes at the operator role, and the waiting line on the run's page and `fcon runs show`
+- [x] 3.8 `fcon budgets`, its API routes at the operator role, and the waiting line on the run's page and in `fcon runs`
 - [x] 3.9 Logs on `fcon.budgets`; docs: `docs/runbook.md` (work waiting on a budget, work refused as never fitting), `docs/architecture.md`, `docs/requirements.md` § 7 (R6.5, R6.12, R13.10, HC-07, HC-08; R13.2's call half), ADR 0048
 - [x] 3.10 A batch cut to fit: the smallest allowance, `budgets.batch_limit`, `order.start`'s most block size, the seal's capped claim, the task's log lines (design 9)
 

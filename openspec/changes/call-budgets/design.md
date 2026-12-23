@@ -170,7 +170,7 @@ budget's limits, and from the scheduler leader's tick for waits whose "not befor
 (every 5 seconds; a budget whose wake fails is logged and left to the next tick). The claim's
 fairness and priority then apply as for any queued task. Waking clears `waits_for_budget`; the
 column carries no check tying it to the waiting reason, so the previous release still wakes and
-parks tasks during a rolling deploy (convention 15). The run's page and `fcon runs show` print "waiting for budget shop-api until
+parks tasks during a rolling deploy (convention 15). The run's page and `fcon runs` print "waiting for budget shop-api until
 14:05" from those two columns.
 
 Rejected: each waiter checking every second (#42 round 1 level 2); waking in the sweeper (round
