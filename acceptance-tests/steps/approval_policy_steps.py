@@ -65,10 +65,33 @@ def step_prices_to_unreadable_tills(context, route):
     context.price_project.give_prices()
 
 
+@given('a dataset of prices, split by store, delivered to the route "{route:QText}", whose flow says clearance items '
+       "need approval")  # fmt: skip
+def step_flow_says_clearance_items(context, route):
+    _tills(route)
+    context.price_project.give_prices_with_precondition()
+
+
 # -- the tills, stocked while nothing waits --------------------------------------------------
 
 
+@given("the tills hold {count:d} items of store {store:d}, the clearance item {item:d} among them at {price:TillPrice}")
+def step_tills_hold_clearance_item(context, count, store, item, price):
+    project = context.price_project
+    with context.approvals.letting_all_go(TILLS):
+        project.stock(store, count, FIRST_ITEM, {item: price})
+        project.change_item(store, item, clearance=True)
+        project.deliver()
+    held = (project.items_held(store), project.price_held(item))
+    assert held == (count, Decimal(price)), "the tills have %d items, item %d at %s" % (held[0], item, held[1])
+
+
 # -- the operator's own ------------------------------------------------------------------------
+
+
+@given("the operator has switched that rule off")
+def step_rule_switched_off(context):
+    context.approvals.set_rule(TILLS, rules.CLEARANCE_ITEMS, rules.OFF)
 
 
 # -- the prices change ---------------------------------------------------------------------------
@@ -83,3 +106,29 @@ def step_hold_says_last_sent(context, price):
 
 
 # -- the developer's test of the flow (pages/flow_tests.py) --------------------------------------------
+
+
+@given('the developer\'s test gives the flow "{flow:QText}" item {item:d} at {price:TillPrice} and the clearance item '
+       '{clearance:d} at {low_price:TillPrice} from memory, sent to the destination "{destination:QText}"')  # fmt: skip
+def step_test_gives_items(context, flow, item, price, clearance, low_price, destination):  # noqa: PLR0913 - the words' parts
+    prices = context.flow_tests.gives_prices(flow, destination)
+    prices.give(item, price)
+    prices.give(clearance, low_price, clearance=True)
+
+
+@given('the route "{route:QText}" says clearance items need approval')
+def step_test_route_says_clearance(context, route):
+    prices = context.flow_tests.price_flow
+    assert route == prices.destination, "the flow's prices go to %r, not %r" % (prices.destination, route)
+    prices.clearance_needs_approval = True
+
+
+@then('"{destination:QText}" received item {item:d} only')
+def step_test_received_item(context, destination, item):
+    _ok(context.flow_tests.received(destination, [("upsert", item)]))
+
+
+@then('item {item:d} waits for approval on "{route:QText}"')
+def step_test_item_waits(context, item, route):
+    assert route == context.flow_tests.price_flow.destination, "the test's flow has no route %r" % route
+    _ok(context.flow_tests.holds([(item, "upsert")]))

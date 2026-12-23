@@ -12,7 +12,7 @@
 - [x] 2.6 approvals: approving sends what was shown, a split record's lines included; rejecting leaves the destination as it was; a rejected record sent again waits again (steps written, failing)
 - [x] 2.13 approvals: approved changes go in their original order; a value changed at the destination is asked about again, and one already there is not sent (steps written, failing)
 - [x] 2.7 approvals: the destination's own value, and the last value sent (steps written, failing)
-- [ ] 2.8 approvals: the designer's precondition, in a test of the flow; switched off by the operator
+- [x] 2.8 approvals: the designer's precondition, in a test of the flow; switched off by the operator (steps written, failing)
 - [ ] 2.9 approvals: the operator's override and its reset; a required rule, and a new version that asks for more
 - [ ] 2.10 approvals: no approval, every record, every delivery, by group, watch only
 - [ ] 2.11 approvals: a hold waiting too long; when a reason is needed
