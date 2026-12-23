@@ -1863,6 +1863,34 @@ def test_a_seal_whose_events_all_fit_its_window_says_nothing_of_a_split(shop: Sh
     assert lines == []
 
 
+def test_events_left_waiting_a_retry_are_no_split(shop: Shop, monkeypatch: pytest.MonkeyPatch):
+    """Adversarial round 8, L2-5: an event waiting out a try's wait would not have been claimed without a budget either."""
+
+    def two_calls_a_day(*_: object) -> BatchLimit:
+        return BatchLimit("shop-api", 2, "day")
+
+    monkeypatch.setattr("fcon_server.worker.event_seals.budgets.batch_limit", two_calls_a_day)
+    shop.set_setting(shop.tenant, shop.entry("fetched"), "fetch-batch-size", "1")
+    shop.holds({"1001": {"order_id": 1001, "status": "paid"}, "1002": {"order_id": 1002, "status": "paid"}})
+    shop.push("fetched", *[Event(f"evt-{n}", key="1001") for n in (1, 2)])
+    shop.push_only("fetched", Event("evt-later", key="1002"))  # stored, its "not before" still ahead
+    with psycopg.connect(shop.database_url) as connection:
+        connection.execute(
+            "UPDATE fcon.inbox_event SET not_before = now() + interval '1 day' WHERE event_id = 'evt-later'"
+        )
+
+    task = shop.sealed()
+
+    with shop.store.transaction(shop.tenant) as tx:
+        lines = tx.fetch_all(
+            Message,
+            "SELECT message FROM fcon.task_log_line WHERE tenant_id = %(tenant_id)s AND task_id = %(id)s"
+            " AND logger = 'fcon.budgets'",
+            {"id": task.id},
+        )
+    assert lines == []
+
+
 @dataclass(frozen=True)
 class Message:
     message: str
