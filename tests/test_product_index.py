@@ -119,6 +119,17 @@ def test_main_builds_into_the_folder_given(tmp_path: Path):
     assert runner.commands[0][-1] == str(tmp_path / "elsewhere")
 
 
+def test_a_relative_folder_is_taken_from_where_the_command_is_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    caller = tmp_path / "caller"
+    caller.mkdir()
+    monkeypatch.chdir(caller)
+    runner = Runner()
+
+    run_main(tmp_path / "checkout", "--folder", "wheels", runner=runner)
+
+    assert runner.commands[0][-1] == str(caller / "wheels")
+
+
 def test_a_failed_build_is_reported_and_nothing_is_served(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
     code = run_main(tmp_path, runner=Runner(fails="fcon-cli"))
 

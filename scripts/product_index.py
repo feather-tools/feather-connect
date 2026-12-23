@@ -78,7 +78,8 @@ def main(
     )
     parser.add_argument("--folder", type=Path, help="where the wheels go (default dist/product-index/)")
     args = parser.parse_args(argv)
-    folder: Path = args.folder or root / "dist" / "product-index"
+    # Absolute once, from where the command is run: `uv build` runs in the checkout, the rest here.
+    folder: Path = (args.folder or root / "dist" / "product-index").absolute()
     try:
         build_wheels(root, product_packages(root), folder, run)
     except subprocess.CalledProcessError as err:
