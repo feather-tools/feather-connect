@@ -173,6 +173,18 @@ class TestTheBlockOfCalls:
         assert slept == [pytest.approx(0.3)]
         assert api.answered == 1
 
+    def test_grants_that_keep_ending_before_they_can_be_used_fail_the_call_saying_why(
+        self, api: _Api, steady: SteadyClock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Convention 19: a worker too slow to reach its supervisor never waits out grants for ever."""
+        monkeypatch.setattr("fcon_sdk.boundary.web.sleep", lambda seconds: setattr(steady, "now", steady.now + seconds))
+        supervisor = Supervisor(*[Grant(50, 0.3)] * 4)
+
+        with pytest.raises(BudgetNeverFits, match="ended before a call could use them"):
+            WebClient(asker=supervisor).request("GET", url(api))
+
+        assert (len(supervisor.asked), api.answered) == (4, 0)
+
     def test_a_refused_replacement_block_leaves_nothing_of_the_old_one_to_spend(
         self, api: _Api, steady: SteadyClock
     ) -> None:
