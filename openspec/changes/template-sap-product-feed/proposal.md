@@ -81,3 +81,11 @@ to measure or alert on.
 - Docs: the template's README (the trial guide), `docs/project-commands.md` (`--template`),
   `docs/requirements.md` § 7 (R1.7, R13.11, R13.18, R13.19 as they apply).
 - Undoing it: remove the template package; `fcon new` without `--template` is unchanged.
+
+## The owner's answers (23-Dec-2026)
+
+The proposal and specs are approved, with the recommendations: (1) a local package index now,
+PyPI in #170; (2) every validity of a general price is its own row, keyed by SAP's price key;
+(3) the Postgres destination is two routes, one per table; (4) the README's deploy half is checked
+against a server and a worker started from this repository on one machine, and says what differs
+on a second machine.
