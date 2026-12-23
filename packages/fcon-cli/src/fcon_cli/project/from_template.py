@@ -94,8 +94,27 @@ def _copied(path: PurePosixPath, content: bytes, old: Names, new: Names) -> str 
     return text
 
 
+def _refuse_in_the_way(start: Path, target: PurePosixPath) -> None:
+    """Raises `UsedWronglyError` when the file `target` exists under `start`, or a file stands where one of its folders goes."""
+    for folder in reversed(target.parents[:-1]):
+        if (start / folder).exists() and not (start / folder).is_dir():
+            raise UsedWronglyError(
+                "exists",
+                folder.as_posix(),
+                f"{folder.as_posix()} is a file, and the copy needs a folder there",
+                "Start the project in an empty folder, or move the file away first.",
+            )
+    if (start / target).exists():
+        raise UsedWronglyError(
+            "exists",
+            target.as_posix(),
+            f"{target.as_posix()} exists already, and fcon new never writes over a file",
+            "Start the project in an empty folder, or move the file away first.",
+        )
+
+
 def _planned(start: Path, project: Traversable, old: Names, new: Names) -> dict[str, str | bytes]:
-    """What the copy writes, by path relative to `start`; `UsedWronglyError` for a path leaving it, or a file that exists."""
+    """What the copy writes, by path relative to `start`; `UsedWronglyError` for a path leaving it, or a file in the way."""
     planned: dict[str, str | bytes] = {}
     inside = start.resolve()
     for path, entry in _files(project, PurePosixPath()):
@@ -107,13 +126,7 @@ def _planned(start: Path, project: Traversable, old: Names, new: Names) -> dict[
                 f"the template's file {target} would be written outside the folder",
                 "Use another template, or ask its authors to keep its files inside its project.",
             )
-        if (start / target).exists():
-            raise UsedWronglyError(
-                "exists",
-                target,
-                f"{target} exists already, and fcon new never writes over a file",
-                "Start the project in an empty folder, or move the file away first.",
-            )
+        _refuse_in_the_way(start, PurePosixPath(target))
         planned[target] = _copied(path, entry.read_bytes(), old, new)
     return planned
 

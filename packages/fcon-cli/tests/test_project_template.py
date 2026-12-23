@@ -97,6 +97,15 @@ def test_a_file_that_exists_stops_the_copy_before_anything_is_written(demo: Path
     assert (folder / "tests/test_flows.py").read_text(encoding="utf-8") == "# mine\n"
 
 
+def test_a_file_where_the_copy_needs_a_folder_stops_it_before_anything_is_written(demo: Path, folder: Path) -> None:
+    (folder / "tests").write_text("# a file, not a folder\n", encoding="utf-8")
+    with pytest.raises(UsedWronglyError) as refused:
+        from_template(folder, "demo-feed", None, {"demo-feed": demo})
+    assert refused.value.finding.code == "exists"
+    assert "tests is a file" in refused.value.finding.message
+    assert [path.name for path in folder.iterdir()] == ["tests"]
+
+
 def test_compiled_python_is_not_copied(demo: Path, folder: Path) -> None:
     (demo / "src/demo_feed/__pycache__").mkdir()
     (demo / "src/demo_feed/__pycache__/flows.cpython-314.pyc").write_bytes(b"\x00compiled")
