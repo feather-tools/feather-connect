@@ -3,8 +3,8 @@ stores' tills by the route "tills", and the tills themselves.
 
 It extends the deliveries project (pages/delivery_project.py): the same folder of the scenario's own,
 built with `fcon build` and recorded the same way, with this module's code instead of the orders'. As
-the scenario says, the route replaces a store's prices as a whole, or leaves out the items not for
-sale, and the hub can read the tills' own values or not.
+the scenario says, the route replaces a store's prices as a whole, leaves out the items not for sale, or
+turns each price into euros at the day's rate, and the hub can read the tills' own values or not.
 
 The tills are a test destination (`fc.Destination`) that keeps every store's items in one JSON file,
 `tills.json`, by store and item, and adds a line to `received.jsonl` for each change it is sent, in
@@ -30,11 +30,13 @@ TILLS = "tills"
 ITEM, STORE, PRICE, DEPARTMENT = "item", "store", "price", "department"
 OTHER_PRICE = "50.00"  # the price of an item the scenario names no price for
 HELD_FILE = "tills.json"  # {"12": {"1001": {"item": 1001, "price": "100.00", ...}}}
+RATE_FILE = "day-rate.txt"  # the euros one unit of the source's prices is worth today, read by the route's transform
 RECEIVED_FILE = "received.jsonl"  # one line per change sent: {"op": "upsert", "item": "1001", "price": "110.00"}
 
 _MODULE = '''"""The prices of a chain of stores, sent to the stores' tills: version %(version)s."""
 
 import json
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 
@@ -115,6 +117,19 @@ def only_items_for_sale(change, ctx):
 '''
 
 
+_IN_EUROS = '''
+
+@prices_flow.route("%(tills)s").transform
+def price_in_euros(change, ctx):
+    """The tills get each price in euros, at the rate the folder's %(rate_file)s holds when the transform runs."""
+    if change.op == "delete":
+        return change
+    rate = Decimal((FOLDER / "%(rate_file)s").read_text(encoding="utf-8"))
+    euros = (change.record["%(price)s"] * rate).quantize(Decimal("0.01"))
+    return replace(change, record={**change.record, "%(price)s": euros})
+'''
+
+
 @dataclass(frozen=True)
 class ItemPrice:
     """One item of one store as the source has it: its price, as text with two decimals, and what describes it."""
@@ -144,6 +159,7 @@ class PriceProject(dp.DeliveryProject):
         self.routes = [TILLS]
         self.replaces_store = False
         self.only_for_sale = False  # the route leaves out the items not for sale
+        self.in_euros = False  # the route turns each price into euros at the day's rate
         self.readable = False  # the hub can read the tills' values
         self.stores = {}  # store -> item -> ItemPrice, as the source has them now
         self._changed_stores = set()  # the stores changed at the source since the last read
@@ -162,22 +178,31 @@ class PriceProject(dp.DeliveryProject):
         return {
             "package": dp.PACKAGE, "version": self.version_text(), "folder": str(self.warehouse), "prices": PRICES,
             "prices_flow": PRICES_FLOW, "tills": TILLS, "item": ITEM, "store": STORE, "price": PRICE,
-            "held_file": HELD_FILE, "received_file": RECEIVED_FILE, "replaces": self.replaces_store,
+            "held_file": HELD_FILE, "received_file": RECEIVED_FILE, "rate_file": RATE_FILE,
+            "replaces": self.replaces_store,
             "write_mode": "replace_slice" if self.replaces_store else "upsert",
             "tills_class": "ReadableTills" if self.readable else "Tills",
         }  # fmt: skip
 
     def _module(self, names):
         """The code of the package's module: the tills, the prices and their route."""
-        return _MODULE % names + (_ONLY_FOR_SALE % names if self.only_for_sale else "")
+        module = _MODULE % names
+        module += _ONLY_FOR_SALE % names if self.only_for_sale else ""
+        return module + (_IN_EUROS % names if self.in_euros else "")
 
-    def give_prices(self, replaces_store=False, only_for_sale=False, readable=False):
+    def give_prices(self, replaces_store=False, only_for_sale=False, in_euros=False, readable=False):
         """As setup: the project, its prices going to the tills, recorded in the scenario's catalog."""
         self.replaces_store = replaces_store
         self.only_for_sale = only_for_sale
+        self.in_euros = in_euros
         self.readable = readable
         self._record()
         self.world.screen.note("%s %s recorded: the prices go to the tills" % (dp.PACKAGE, self.version_text()))
+
+    def set_rate(self, rate):
+        """The day's rate the route's transform turns prices into euros with, from now on."""
+        (self.warehouse / RATE_FILE).write_text(rate, encoding="utf-8")
+        self.world.screen.note("the day's rate is %s" % rate)
 
     # -- the source -------------------------------------------------------------------
 

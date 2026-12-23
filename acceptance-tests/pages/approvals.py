@@ -39,7 +39,7 @@ DELETE = "delete"
 
 # A route's approval settings (design decision 5).
 MODE, GROUP = "approval", "approval-group"
-BY_GROUP, NEVER = "by-group", "never"
+BY_GROUP, EVERY_RECORD, NEVER = "by-group", "every-record", "never"
 MASS_DELETE_NUMBER, MASS_DELETE_SHARE, MASS_DELETE_WHEN = "mass-delete-number", "mass-delete-share", "mass-delete-when"
 WHEN_BOTH = "both"
 RULE_SETTING = "approval-rule.%s"
@@ -221,6 +221,27 @@ class Approvals:
             return None
         return "expected only record %s waiting on %s at %s, with %d later changes behind it: %r" % (
             key, route, price, behind, changes)  # fmt: skip
+
+    def records_wait(self, route, field, values):
+        """Why not exactly the changes whose records hold those values of the field wait on the route, if so."""
+        changes = self.changes_waiting(route)
+        if sorted((change.record or {}).get(field, "") for change in changes) == sorted(values):
+            return None
+        return "expected %r waiting on %s: %r" % (values, route, changes)
+
+    def delete_waits(self, route, key):
+        """Why not exactly one change, the record's delete, waits on the route, if so."""
+        changes = self.changes_waiting(route)
+        if [(change.key, change.op) for change in changes] == [(key, DELETE)]:
+            return None
+        return "expected only the delete of %s waiting on %s: %r" % (key, route, changes)
+
+    def set_aside_saying(self, route, count, reason):
+        """Why the route's set-aside records are not `count` open ones, each with that reason, if they are not."""
+        records = self.deliveries.set_aside(route)
+        if len(records) == count and all((each["state"], each["reason"]) == (dc.OPEN, reason) for each in records):
+            return None
+        return "expected %d records of %s set aside, saying %r: %r" % (count, route, reason, records)
 
     def only_price_waits(self, route, price):
         """Why not exactly one change waits on the route, one to that price, if so: the change a decision names."""
