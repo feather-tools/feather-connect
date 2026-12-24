@@ -18,7 +18,6 @@ from fcon_sdk.core.gate import NoRecord
 from fcon_server.data.blocks import decode_column, decode_records
 from fcon_server.delivery import holdings
 from fcon_server.delivery.last_sent import TAKEN, UNDONE, known_record, recorded
-from fcon_server.delivery.routes import Route
 from fcon_server.store.transaction import Transaction
 
 MOST_BLOCKS = 200  # blocks of answers one look goes back
@@ -62,7 +61,7 @@ _REFERENCES = """
 """
 
 
-def records_before(tx: Transaction, route: Route, sent: Mapping[str, SentAt]) -> dict[str, Record | NoRecord]:
+def records_before(tx: Transaction, route_id: UUID, sent: Mapping[str, SentAt]) -> dict[str, Record | NoRecord]:
     """What the destination had of each change's record when it was sent, by change id; for a route that sends changes.
 
     A change without a cross-reference was never taken, so its record was not there.
@@ -70,7 +69,7 @@ def records_before(tx: Transaction, route: Route, sent: Mapping[str, SentAt]) ->
     before: dict[str, Record | NoRecord] = dict.fromkeys(sent, NoRecord.NOT_THERE)
     sent_by: dict[UUID, set[str]] = {}
     further_back: dict[str, SentAt] = {}
-    params = {"route_id": route.id, "change_ids": list(sent), "undone": sorted(UNDONE)}
+    params = {"route_id": route_id, "change_ids": list(sent), "undone": sorted(UNDONE)}
     for reference in tx.fetch_all(_Reference, _REFERENCES, params):
         change_id = reference.change_id
         earlier = _delivery_before(reference, sent[change_id])
@@ -82,7 +81,7 @@ def records_before(tx: Transaction, route: Route, sent: Mapping[str, SentAt]) ->
         else:
             further_back[change_id] = sent[change_id]
     before.update(recorded(tx, sent_by, MOST_BLOCKS))
-    before.update(_looked_back(tx, route.id, further_back))
+    before.update(_looked_back(tx, route_id, further_back))
     return before
 
 

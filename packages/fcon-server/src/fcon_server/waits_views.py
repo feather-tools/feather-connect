@@ -40,7 +40,7 @@ _MODES_SAY: Mapping[Mode, str] = {
 }
 _NAMES = {
     MODE: "Mode",
-    GROUP: "Together",
+    GROUP: "Decided together",
     NUMBER: "Over this many records",
     SHARE: "Over this share of the slice",
     WHEN: "Either limit, or both",
@@ -150,7 +150,7 @@ def _held_text(subject: str, held: WouldHold) -> str:
 
 def _tried_text(tried: Tried) -> str:
     """What the value typed would have held."""
-    subject = tried.value if tried.setting.startswith(RULE) else f"With {tried.value}, these limits"
+    subject = f"'{tried.value}'" if tried.setting.startswith(RULE) else f"With {tried.value}, these limits"
     return f"{_held_text(subject, tried.would_hold)} Nothing is saved yet."
 
 
@@ -164,7 +164,8 @@ def _counted(week: LastWeek) -> str:
         else f"the newest {week.read:,} of the {_changes(week.sent)}"
     )
     return (
-        f"Counted from {which} this route sent in the last {DAYS} days, each beside the one sent before it."
+        f"The last {DAYS} days are how many changes would have waited, counted from {which} this route sent,"
+        " each beside the one sent before it."
         " A change held and never approved was not sent, so it is not among them."
     )
 

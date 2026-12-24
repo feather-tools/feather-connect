@@ -78,7 +78,7 @@ def test_a_delivery_shows_its_counts_attempts_and_answers(ledger: Ledger, client
 def looker(site: Site) -> Iterator[TestClient]:
     """olive, signed in, who may see personal data."""
     with psycopg.connect(site.url) as connection:
-        connection.execute("UPDATE fcon.user SET may_see_personal_data = true WHERE username = 'olive'")
+        connection.execute("UPDATE fcon.user SET is_personal_data_reader = true WHERE name = 'olive'")
     with signed_in(site) as client:
         yield client
 

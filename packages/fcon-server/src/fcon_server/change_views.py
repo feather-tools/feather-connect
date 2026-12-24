@@ -6,12 +6,13 @@ page of a delivery already made show a change the same way.
 """
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from fractions import Fraction
 
 from fcon_sdk.core.gate import value_text
+from fcon_server.delivery.kept import KnownFrom
 from fcon_server.delivery.seen import Missing, SeenChange, SeenField
 
 FIELDS_IN_LINE = 3
@@ -19,15 +20,7 @@ LONGEST_IN_LINE = 60
 LONGEST_SHOWN = 2_000  # characters of one value in a change's table
 NO_VALUE = "–"
 _BADGES = {"new": "level-info", "update": "state-running", "delete": "state-failed"}
-_KNOWN = {
-    "destination": "What is there now was read from the destination.",
-    "last sent": "What is there now is what this route sent last; it was not read.",
-    "not known": "What is there now is not known.",
-}
-_SOURCE_NOTES = {
-    Missing.NOT_THERE: "The source no longer has the record.",
-    Missing.NOT_KNOWN: "The source's record is no longer kept.",
-}
+_SOURCE_NOT_KEPT = "The source's record is no longer kept."
 WAITS_AGAIN = "The value at the destination changed after this was approved, so it waits again."
 
 
@@ -37,6 +30,43 @@ class Badge:
 
     text: str
     style: str
+
+
+@dataclass(frozen=True)
+class _Words:
+    """What a change is told in: the headings of its table's sides, and its notes."""
+
+    source: str
+    sent: str
+    now: str
+    known: Mapping[KnownFrom, str]
+    no_source: str
+    nothing_differs: str
+
+
+_WOULD_BE_SENT = _Words(
+    source="The source has",
+    sent="Would be sent",
+    now="There now",
+    known={
+        "destination": "What is there now was read from the destination.",
+        "last sent": "What is there now is what this route sent last; it was not read.",
+        "not known": "What is there now is not known.",
+    },
+    no_source="The source no longer has the record.",
+    nothing_differs="nothing it sends differs from what is there now",
+)
+_WAS_SENT = _Words(
+    source="The source had",
+    sent="Was sent",
+    now="There before",
+    known={
+        "last sent": "What was there before is what this route had sent last; it was not read.",
+        "not known": "What was there before is not known.",
+    },
+    no_source="The source no longer had the record.",
+    nothing_differs="nothing it sent differs from what was there before",
+)
 
 
 @dataclass(frozen=True)
@@ -70,23 +100,37 @@ class ChangeLine:
     known: str | None
     source_note: str | None
     behind: str | None
+    source_heading: str = _WOULD_BE_SENT.source
+    sent_heading: str = _WOULD_BE_SENT.sent
+    now_heading: str = _WOULD_BE_SENT.now
 
 
-def change_line(change: SeenChange) -> ChangeLine:
-    """The change's line."""
+def change_line(change: SeenChange, *, is_sent: bool = False) -> ChangeLine:
+    """The change's line, told as what would be sent, or as what was when `is_sent`."""
+    words = _WAS_SENT if is_sent else _WOULD_BE_SENT
     kind = change.kind or "update"
     return ChangeLine(
         title=change.title or change.key,
         key=change.key if change.title else None,
         badge=Badge(kind, _BADGES[kind]),
-        says=_says(change),
+        says=_says(change, words),
         why=None if change.is_changed_since else change.why,
         waits_again=WAITS_AGAIN if change.is_changed_since else None,
         fields=tuple(_field_line(each) for each in change.fields),
-        known=None if change.known_from is None else _KNOWN[change.known_from],
-        source_note=None if change.source_is is None else _SOURCE_NOTES[change.source_is],
+        known=None if change.known_from is None else words.known[change.known_from],
+        source_note=_source_note(change, words),
         behind=_behind(change.behind),
+        source_heading=words.source,
+        sent_heading=words.sent,
+        now_heading=words.now,
     )
+
+
+def _source_note(change: SeenChange, words: _Words) -> str | None:
+    """Why the source's record isn't shown; None when it is."""
+    if change.source_is is None:
+        return None
+    return words.no_source if change.source_is is Missing.NOT_THERE else _SOURCE_NOT_KEPT
 
 
 def _behind(count: int) -> str | None:
@@ -96,7 +140,7 @@ def _behind(count: int) -> str | None:
     return f"{count} later change{'' if count == 1 else 's'} of it wait{'s' if count == 1 else ''} behind."
 
 
-def _says(change: SeenChange) -> str:
+def _says(change: SeenChange, words: _Words) -> str:
     """What changes, in a few words: the fields that matter first, each with its value now and its new one."""
     if change.is_hidden:
         return ""
@@ -105,7 +149,7 @@ def _says(change: SeenChange) -> str:
     if change.kind == "new" or change.known_from == "not known":
         return _joined(_told([(each, each.sent) for each in change.fields]))
     moved = [_moved(each) for each in change.fields if each.is_changed]
-    return _joined(moved) if moved else "nothing it sends differs from what is there now"
+    return _joined(moved) if moved else words.nothing_differs
 
 
 def _told(sides: Sequence[tuple[SeenField, object]]) -> list[str]:

@@ -16,7 +16,6 @@ from fcon_sdk.changes import Record
 from fcon_sdk.core.gate import NoRecord
 from fcon_sdk.core.partitions import Values
 from fcon_server.delivery import operating, sent_before
-from fcon_server.delivery.routes import route
 from fcon_server.delivery.sent_before import SentAt, records_before, slice_before
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store
@@ -48,7 +47,7 @@ def sent_at(ledger: Ledger, delivery_id: UUID) -> SentAt:
 def before(ledger: Ledger, delivery_id: UUID, *keys: str) -> dict[str, Record | NoRecord]:
     """What was there of the records before the delivery."""
     at = sent_at(ledger, delivery_id)
-    found = ledger.run(lambda tx: records_before(tx, route(tx, ledger.route_id), {f"{key}#0": at for key in keys}))
+    found = ledger.run(lambda tx: records_before(tx, ledger.route_id, {f"{key}#0": at for key in keys}))
     return {change_id.removesuffix("#0"): record for change_id, record in found.items()}
 
 

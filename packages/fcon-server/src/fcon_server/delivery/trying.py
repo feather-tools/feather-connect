@@ -70,7 +70,7 @@ class Tried:
 class LastWeek:
     """The changes a route sent in its last 7 days, as its rules would have judged them.
 
-    `read` of the `sent` changes were judged. `rules` gives each rule in force by its setting,
+    The newest `read` of the `sent` changes were judged. `rules` gives each rule in force by its setting,
     `limits` the mass-delete limits in force together, `tried` the value typed.
     """
 
@@ -92,7 +92,7 @@ def last_week(store: Store, caller: Caller, name: str, typed: Typed | None) -> L
         found = route(tx, route_in_code(tx, name).id)
         value = None if typed is None else _checked(found, typed)
         since = tx.now() - timedelta(days=DAYS)
-        sent, deliveries = _read(tx, found.id, since)
+        read, sent, deliveries = _read(tx, found.id, since)
         past = _replaced(tx, found.id, deliveries) if found.replaces_slices else _changed(tx, found, deliveries)
         looked = _Look(found.policy, past, _matched(tx, found.id, since))
         tried = None
@@ -100,7 +100,7 @@ def last_week(store: Store, caller: Caller, name: str, typed: Typed | None) -> L
             version = read_version_of(tx, found.id, typed.setting)
             tried = Tried(typed.setting, value, looked.of_value(typed.setting, value), version)
     return LastWeek(
-        sum(len(each.pieces) for each in past),
+        read,
         sent,
         {RULE + name: looked.of_rule(name, each.rule) for name, each in found.policy.rules.items()},
         looked.of_limits(found.policy.limits),
@@ -192,11 +192,11 @@ class _Delivery:
         return (each for each in self.changes if each.is_taken)
 
 
-def _read(tx: Transaction, route_id: UUID, since: datetime) -> tuple[int, list[_Delivery]]:
-    """How many changes the route sent since then, and its deliveries read, oldest first."""
+def _read(tx: Transaction, route_id: UUID, since: datetime) -> tuple[int, int, list[_Delivery]]:
+    """How many changes were read, how many the route sent since then, and its deliveries read, oldest first."""
     params = {"route_id": route_id, "undone": sorted(UNDONE), "since": since, "most": MOST_CHANGES}
     deliveries: dict[UUID, _Delivery] = {}
-    sent = 0
+    read = sent = 0
     for block in tx.fetch_all(_Block, _BLOCKS, params):
         sent = block.sent
         kept = tx.fetch_one(_Data, _DATA, {"id": block.id}) if block.upto <= MOST_CHANGES else None
@@ -205,8 +205,9 @@ def _read(tx: Transaction, route_id: UUID, since: datetime) -> tuple[int, list[_
         place = SentAt(block.delivery_id, block.partition_id, block.at)
         delivery = deliveries.setdefault(block.delivery_id, _Delivery(place, block.is_state, block.blocks))
         delivery.read += 1
+        read = max(read, block.upto)
         delivery.changes += _sent_in(kept.data)
-    return sent, list(deliveries.values())
+    return read, sent, list(deliveries.values())
 
 
 def _sent_in(data: bytes) -> list[_Sent]:
@@ -242,7 +243,7 @@ def _changed(tx: Transaction, found: Route, deliveries: Sequence[_Delivery]) -> 
     for delivery in deliveries:
         for each in delivery.changes:
             first.setdefault(each.change_id, delivery.place)
-    there = records_before(tx, found, first)
+    there = records_before(tx, found.id, first)
     pieces: list[list[tuple[str, Piece]]] = []
     added: list[int] = []
     for delivery in deliveries:

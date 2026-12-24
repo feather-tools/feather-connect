@@ -1,8 +1,8 @@
 """One delivery as its page shows it: where it went, its counts, its attempts, what the destination answered (#174).
 
 For an operator or above (`SEE_DELIVERIES`). An answer is a record's key, its outcome, the
-destination's id of it and its reason, cleaned of secrets as it was written; what was sent is not
-read here. The answers are read a kept block at a time, `ANSWERS_PAGE` to a page and at most
+destination's id of it and its reason, cleaned of secrets as it was written, with what was sent as
+`sent_changes` shows it: its values only for one who may see personal data. The answers are read a kept block at a time, `ANSWERS_PAGE` to a page and at most
 `BLOCKS_READ` blocks to a look, so one for a key stops and says where to go on (dashboard-pages, Threats).
 """
 
@@ -16,6 +16,8 @@ from fcon_sdk.core.partitions import business_name
 from fcon_server.data.blocks import read_columns
 from fcon_server.delivery.listing import Counts
 from fcon_server.delivery.routes import dataset_of
+from fcon_server.delivery.seen import SeenChange
+from fcon_server.delivery.sent_changes import KeptAnswer, changes_sent
 from fcon_server.store.errors import NotFoundError
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Action, Caller, require
@@ -263,29 +265,36 @@ class AnswersWanted:
     key: str | None = None
     start: Place = field(default_factory=Place)
 
-    def takes(self, answer: AnswerShown) -> bool:
+    def takes(self, answer: KeptAnswer) -> bool:
         """Whether the answer is of the outcome and the key asked for."""
         return self.outcome in (None, answer.outcome) and self.key in (None, answer.key)
 
 
 @dataclass(frozen=True)
 class AnswersPage:
-    """A page of a delivery's answers, and where the next look starts: None when there is no more to read."""
+    """A page of a delivery's answers, and where the next look starts: None when there is no more to read.
+
+    `changes` is what was sent, of the same records in the same order, without a value unless
+    `sees_values`: the caller may see personal data.
+    """
 
     answers: tuple[AnswerShown, ...]
     next: str | None
+    changes: tuple[SeenChange, ...] = ()
+    sees_values: bool = False
 
 
 @dataclass(frozen=True)
 class _Block:
-    """A kept block of answers, without its data."""
+    """A kept block of answers, without its data, and when it was written."""
 
     id: UUID
     block_number: int
+    at: datetime
 
 
 _BLOCKS = """
-    SELECT id, block_number FROM fcon.delivery_answer
+    SELECT id, block_number, created_at AS at FROM fcon.delivery_answer
     WHERE tenant_id = %(tenant_id)s AND delivery_id = %(delivery_id)s
         AND (block_number, id) >= (%(block_number)s, %(answer_id)s)
     ORDER BY block_number, id LIMIT %(limit)s
@@ -300,7 +309,7 @@ class _Data:
 
 
 _BLOCK = "SELECT data FROM fcon.delivery_answer WHERE tenant_id = %(tenant_id)s AND delivery_id = %(delivery_id)s AND id = %(id)s"
-_COLUMNS = ["key", "op", "outcome", "dest_id", "reason"]  # never `payload`: what was sent
+_COLUMNS = ["change_id", "key", "sent_key", "op", "outcome", "dest_id", "reason"]
 
 
 @dataclass(frozen=True)
@@ -311,7 +320,7 @@ class _Found:
 
 
 def delivery_answers(store: Store, caller: Caller, delivery_id: UUID, wanted: AnswersWanted) -> AnswersPage:
-    """A page of what the destination answered for the delivery's changes, in the order they were sent.
+    """A page of what the destination answered for the delivery's changes, in the order they were sent, and what was sent.
 
     A block sent again gives each try's answers. For an operator or above; raises `NotFoundError`
     when the tenant has no such delivery. One whose answers are no longer kept gives none.
@@ -321,27 +330,43 @@ def delivery_answers(store: Store, caller: Caller, delivery_id: UUID, wanted: An
         there = "SELECT id FROM fcon.delivery WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
         if tx.fetch_one(_Found, there, {"id": delivery_id}) is None:
             raise NotFoundError
-        start = wanted.start
-        place = {"block_number": start.block_number, "answer_id": start.answer_id}
-        blocks = tx.fetch_all(_Block, _BLOCKS, {"delivery_id": delivery_id, **place, "limit": BLOCKS_READ + 1})
-        found: list[AnswerShown] = []
-        for block in blocks[:BLOCKS_READ]:
-            first = start.row if block.id == start.answer_id else 0
-            for row, answer in enumerate(_answers(tx, delivery_id, block.id)):
-                if row < first or not wanted.takes(answer):
-                    continue
-                if len(found) == ANSWERS_PAGE:
-                    return AnswersPage(tuple(found), Place(block.block_number, block.id, row).text)
-                found.append(answer)
+        found, following = _looked_through(tx, delivery_id, wanted, may_see=caller.may_see_personal_data)
+        changes = changes_sent(tx, delivery_id, found, may_see=caller.may_see_personal_data)
+    shown = tuple(_shown(each) for each in found)
+    return AnswersPage(shown, following, changes, sees_values=caller.may_see_personal_data)
+
+
+def _looked_through(
+    tx: Transaction, delivery_id: UUID, wanted: AnswersWanted, *, may_see: bool
+) -> tuple[list[KeptAnswer], str | None]:
+    """A page of the answers wanted, and where the next look starts, if there is more."""
+    start = wanted.start
+    place = {"block_number": start.block_number, "answer_id": start.answer_id}
+    blocks = tx.fetch_all(_Block, _BLOCKS, {"delivery_id": delivery_id, **place, "limit": BLOCKS_READ + 1})
+    found: list[KeptAnswer] = []
+    for block in blocks[:BLOCKS_READ]:
+        first = start.row if block.id == start.answer_id else 0
+        for row, answer in enumerate(_answers(tx, delivery_id, block, may_see=may_see)):
+            if row < first or not wanted.takes(answer):
+                continue
+            if len(found) == ANSWERS_PAGE:
+                return found, Place(block.block_number, block.id, row).text
+            found.append(answer)
     more = blocks[BLOCKS_READ:]
-    return AnswersPage(tuple(found), Place(more[0].block_number, more[0].id).text if more else None)
+    return found, Place(more[0].block_number, more[0].id).text if more else None
 
 
-def _answers(tx: Transaction, delivery_id: UUID, block_id: UUID) -> list[AnswerShown]:
-    """The answers of one kept block; none for a block cleaned up since it was listed."""
-    block = tx.fetch_one(_Data, _BLOCK, {"delivery_id": delivery_id, "id": block_id})
-    if block is None:  # pragma: no cover - the transaction's own snapshot, unless a day's partition was dropped
+def _answers(tx: Transaction, delivery_id: UUID, block: _Block, *, may_see: bool) -> list[KeptAnswer]:
+    """The answers of one kept block, with what was sent when `may_see`; none for a block cleaned up since it was listed."""
+    kept = tx.fetch_one(_Data, _BLOCK, {"delivery_id": delivery_id, "id": block.id})
+    if kept is None:  # pragma: no cover - the transaction's own snapshot, unless a day's partition was dropped
         return []
-    # pyarrow ships no type information: each row holds the five columns, texts or null
-    rows = cast(list[dict[str, Any]], read_columns(block.data, _COLUMNS).to_pylist())
-    return [AnswerShown(row["key"], row["op"], row["outcome"], row["dest_id"], row["reason"]) for row in rows]
+    columns = [*_COLUMNS, "payload"] if may_see else _COLUMNS
+    # pyarrow ships no type information: each row holds these columns, texts or null
+    rows = cast(list[dict[str, Any]], read_columns(kept.data, columns).to_pylist())
+    return [KeptAnswer(destination_id=row.pop("dest_id"), at=block.at, **row) for row in rows]
+
+
+def _shown(answer: KeptAnswer) -> AnswerShown:
+    """The answer as the page lists it."""
+    return AnswerShown(answer.key, answer.op, answer.outcome, answer.destination_id, answer.reason)

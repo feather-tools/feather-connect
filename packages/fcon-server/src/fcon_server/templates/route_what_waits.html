@@ -5,7 +5,7 @@
 {% include "_alert.html" %}
 {% if view.notice %}<p class="notice" role="status">{{ view.notice }}</p>{% endif %}
 {% if view.note %}<p class="note">{{ view.note }}</p>{% endif %}
-{% with caption = "What waits", heading = "What waits", lines = view.route, counts = false %}{% include "_waits_table.html" %}{% endwith %}
+{% with caption = "What waits", heading = "Setting", lines = view.route, counts = false %}{% include "_waits_table.html" %}{% endwith %}
 <section aria-labelledby="rules">
 <h2 id="rules">Rules</h2>
 {% if view.rules %}
@@ -20,8 +20,8 @@
 <div><label for="rule-value">{{ view.adding.label }}</label>
 <input id="rule-value" name="value" type="text" maxlength="200" required value="{{ view.adding.value }}" aria-describedby="rule-hint"></div>
 <button type="submit" class="outline">Try</button>
-<p id="rule-hint" class="detail">{{ view.adding.hint }}</p>
 </form>
+<p id="rule-hint" class="detail">{{ view.adding.hint }}</p>
 {% set open = view.adding %}{% include "_tried.html" %}
 </section>
 <section aria-labelledby="limits">

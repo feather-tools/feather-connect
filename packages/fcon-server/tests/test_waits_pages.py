@@ -91,7 +91,7 @@ def test_the_page_shows_what_waits_where_each_value_is_from_and_what_it_would_ha
 
     assert words(shown, ".tabs [aria-current=page]") == ["What waits"]
     assert row(shown, "Mode")[1:3] == ["exceptions what a rule or the mass-delete limits hold", "default"]
-    assert row(shown, "Together")[1:3] == ["slice", "default"]
+    assert row(shown, "Decided together")[1:3] == ["slice", "default"]
     assert row(shown, "price-moves")[1:4] == ["amount moves over 30%", "code", "1"]
     dear = row(shown, "dear")
     assert (dear[1], dear[3]) == ("amount above 150", "1")
@@ -99,10 +99,7 @@ def test_the_page_shows_what_waits_where_each_value_is_from_and_what_it_would_ha
     assert row(shown, "Over this many records")[1:3] == ["100", "default"]
     assert row(shown, "Over this share of the slice")[1] == "10%"
     said = words(shown, "main > p")
-    assert (
-        "Counted from the 4 changes this route sent in the last 7 days, each beside the one sent before it."
-        in " ".join(said)
-    )
+    assert "counted from the 4 changes this route sent, each beside the one sent before it." in " ".join(said)
     assert "These limits would have held none of the changes of the last 7 days." in words(shown, "section p")
 
 
@@ -112,7 +109,7 @@ def test_the_page_says_when_it_counted_only_the_newest(shop: Shop, client: TestC
 
     said = " ".join(words(page(client, shop.path), "main > p"))
 
-    assert "Counted from the newest 2 of the 4 changes this route sent" in said
+    assert "counted from the newest 2 of the 4 changes this route sent" in said
 
 
 def test_a_route_with_no_rule_and_nothing_sent_says_so(site: Site, client: TestClient):
@@ -171,7 +168,9 @@ def test_a_rule_is_added_after_it_was_tried(site: Site, client: TestClient):
 
     shown = try_value(client, shop, rule="price", value="amount moves over 30%")
 
-    assert tried(shown) == ["amount moves over 30% would have held 1 change of the last 7 days. Nothing is saved yet."]
+    assert tried(shown) == [
+        "'amount moves over 30%' would have held 1 change of the last 7 days. Nothing is saved yet."
+    ]
     assert site.audited("fcon.operator_setting") == []
     saved = press(client, shown, "Save price")
     assert (saved.status_code, saved.headers["location"]) == (303, f"{shop.path}?changed=approval-rule.price")
@@ -223,7 +222,7 @@ def test_the_mode_and_what_waits_together_are_changed(shop: Shop, client: TestCl
     shown = page(client, together.headers["location"])
     assert saved.status_code == 303
     assert row(shown, "Mode")[1].startswith("watch only what the flow requires; the rest is counted")
-    assert row(shown, "Together")[1] == "department The default: slice"
+    assert row(shown, "Decided together")[1] == "department The default: slice"
 
 
 def test_a_limit_is_tried_and_saved(shop: Shop, client: TestClient):
@@ -313,7 +312,7 @@ def test_a_protected_environment_asks_why(shop: Shop):
         shown = try_value(client, shop, rule="price", value="any new")
         refused = press(client, shown, "Save price")
         assert alert_of(refused)[0] == 400
-        assert "any new would have held" in refused.text  # tried again, to give the reason
+        assert "any new&#39; would have held" in refused.text  # tried again, to give the reason
         saved = press(client, shown, "Save price", reason="prices jumped")
 
     assert saved.status_code == 303

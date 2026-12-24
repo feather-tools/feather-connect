@@ -1,5 +1,5 @@
 {#- A delivery's page: where it went, its counts, its attempts and what the destination answered for each
-    record (dashboard-pages, #174). `changes` is the place of what was sent. -#}
+    record, and what was sent of the same records, with nothing to decide (dashboard-pages, #174, #188). -#}
 {% extends "app.html" %}
 {% block content %}
 {% include "_alert.html" %}
@@ -73,7 +73,18 @@
 {% else %}
 <p>{{ view.no_answer }}</p>
 {% endif %}
-{% if view.more or view.first %}<p class="paging">{% if view.first %}<a href="{{ view.first.href }}">{{ view.first.text }}</a>{% endif %}{% if view.more %}<a href="{{ view.more.href }}" rel="next">{{ view.more.text }}</a>{% endif %}</p>{% endif %}
 </section>
-{% block changes %}<p class="detail">{{ view.not_shown }}</p>{% endblock %}
+<section aria-labelledby="sent">
+<h2 id="sent">What was sent</h2>
+{% if view.changes %}
+<p class="detail">{{ view.sent_note }}</p>
+<ul class="changes-list">
+{% for line in view.changes %}<li>{% include "_change_line.html" %}</li>
+{% endfor %}
+</ul>
+{% else %}
+<p>{{ view.no_change }}</p>
+{% endif %}
+</section>
+{% if view.more or view.first %}<p class="paging">{% if view.first %}<a href="{{ view.first.href }}">{{ view.first.text }}</a>{% endif %}{% if view.more %}<a href="{{ view.more.href }}" rel="next">{{ view.more.text }}</a>{% endif %}</p>{% endif %}
 {% endblock %}
