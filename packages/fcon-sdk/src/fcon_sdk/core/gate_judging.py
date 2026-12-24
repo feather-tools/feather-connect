@@ -244,6 +244,10 @@ def judge(policy: Policy, verdict: Verdict, piece: Piece, *, clears_absent: bool
     return Judged(matched=matched)
 
 
+# A record a slice's replacement leaves out: a delete of what is there, its content not read.
+_LEFT_OUT = Piece("delete", None, NoRecord.NOT_KNOWN)
+
+
 @dataclass(frozen=True)
 class Holdings:
     """What the destination has of the delivery's slice, as far as the route sent it: how many source records.
@@ -270,6 +274,10 @@ class Tally:
     def add(self, key: str, piece: Piece) -> None:
         """Counts one piece of the source record `key`; records are counted, not the pieces they are split into."""
         (self._deleted if piece.op == "delete" else self._sent).add(key)
+        self._add_matches(piece)
+
+    def _add_matches(self, piece: Piece) -> None:
+        """Notes what the rules matching `piece` hold: the whole delivery, or the piece's group."""
         for match in _matches(self._policy, piece, clears_absent=self._replaces_slices):
             if match.holds == "delivery" or (match.holds is not None and self._replaces_slices):
                 self._whole_by = self._whole_by or match.name
@@ -294,6 +302,9 @@ class Tally:
         if holdings.count is None and limits_hold and policy.limits.ways():
             # Said whatever else holds it, so an approver must give a reason (Codex review, round 1).
             mass_delete = NOT_KNOWN_HOW_MANY
+        if self.removed(holdings):
+            # A record left out is deleted, so a rule about deletes judges it too (Codex review, round 2).
+            self._add_matches(_LEFT_OUT)
         why = self._why_whole(mass_delete if limits_hold else None)
         return Verdict(why is not None, why, mass_delete, self._groups)
 

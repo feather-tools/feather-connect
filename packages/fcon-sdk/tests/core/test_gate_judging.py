@@ -345,6 +345,17 @@ def test_any_match_holds_a_replacement_whole():
     assert found == Verdict(is_whole=True, why="a change matches the rule moves")
 
 
+@pytest.mark.parametrize("required", [False, True])
+def test_a_record_a_replacement_leaves_out_is_a_delete_its_rules_judge(required: bool):
+    found = verdict(rules(gone="any delete", required=required), sent(2000, 199), holding(200), replaces=True)
+
+    assert found == Verdict(is_whole=True, why="a change matches the rule gone")
+
+
+def test_a_replacement_that_leaves_nothing_out_is_no_delete_to_its_rules():
+    assert verdict(rules(gone="any delete"), sent(2000, 200), holding(200), replaces=True) == Verdict()
+
+
 def test_a_replacement_waits_when_what_it_replaces_is_not_known():
     found = verdict(policy(), sent(2000, 1), Holdings(None), replaces=True)
 
