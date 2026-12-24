@@ -59,8 +59,8 @@ changed says only that it did. Nothing can ask for the plain value yet. A field 
 recorded definition of the dataset named it personal, since old versions still hold it; definitions
 are kept unchanged. A dataset with none readable masks every field but the key. What a route sent or
 would send (a delivery's changes, a hold) is made by its transform, which may have renamed a
-personal field, so none of its values shows without the right to see personal data (decision 10):
-keys, kinds, reasons and counts do.
+personal field, so none of its values shows without the right to see personal data (decision 10),
+nor the personal part of its slice's name: keys, kinds, reasons and counts do.
 
 Rejected: masking in the template (the next page forgets it); the grant that shows them (R10.5
 records each look; it is #83's); masking the payload by field name.

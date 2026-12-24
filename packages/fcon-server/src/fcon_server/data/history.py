@@ -20,7 +20,7 @@ from uuid import UUID
 
 from fcon_server.data.blocks import decode_column, decode_records
 from fcon_server.data.browsing import DatasetHead, the_dataset
-from fcon_server.data.masking import HIDDEN, Personal, personal_of
+from fcon_server.data.masking import HIDDEN, Personal, destination_id, personal_of
 from fcon_server.data.versions import Dataset, partitions
 from fcon_server.delivery.routes import routes_of
 from fcon_server.store.errors import NotFoundError
@@ -322,7 +322,8 @@ class _Event:
     at: datetime
 
 
-# What the destination took, what was set aside, what waits: the newest of them is how it stands.
+# What the destination took, what was set aside, what waits, what was let go and is on its way or stopped: the newest
+# of them is how it stands. One let go that the destination took is among the taken.
 _LAST = """
     SELECT * FROM (
         SELECT 'taken' AS what, d.state, NULL AS waits_for, NULL AS reason, x.destination_id AS dest_id, x.is_deleted,
@@ -336,6 +337,15 @@ _LAST = """
         UNION ALL
         SELECT 'waiting', state, waits_for, NULL, NULL, false, delivery_id, updated_at FROM fcon.waiting_record
         WHERE tenant_id = %(tenant_id)s AND route_id = %(route_id)s AND key = %(key)s AND state = 'waiting'
+        UNION ALL
+        SELECT 'released', d.state, NULL, d.reason, NULL, false, d.id, greatest(w.updated_at, d.updated_at)
+        FROM fcon.waiting_record w
+        JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = w.released_delivery_id
+        WHERE w.tenant_id = %(tenant_id)s AND w.route_id = %(route_id)s AND w.key = %(key)s AND w.state = 'released'
+            AND d.state <> 'applied' AND NOT EXISTS (
+                SELECT FROM fcon.cross_reference x
+                WHERE x.tenant_id = %(tenant_id)s AND x.route_id = %(route_id)s AND x.key = %(key)s
+                    AND x.delivery_id = d.id)
     ) each ORDER BY at DESC, what LIMIT 1
 """
 _SET_ASIDE = {
@@ -356,6 +366,8 @@ def _outcome(last: _Event) -> str:
         return _SET_ASIDE[last.state]
     if last.what == "waiting":
         return _WAITS_FOR.get(last.waits_for or "", "waiting")
+    if last.what == "released":
+        return _OF_DELIVERY[last.state]
     if last.state in ("reversing", "reversed"):
         return last.state
     return "deleted" if last.is_deleted else "applied"
@@ -472,11 +484,10 @@ def _as_may_be_seen(line: OnRoute, sent: _Sent) -> OnRoute:
         line = replace(line, delivery_id=None, reason=None)
     if sent.may_see_personal_data:
         return line
-    is_told = line.sent_as is not None and (line.sent_as == sent.key or line.sent_as != line.dest_id)
     return replace(
         line,
         sent_as=None if line.sent_as is None else HIDDEN,
-        dest_id=line.dest_id if is_told or line.dest_id is None else HIDDEN,
+        dest_id=destination_id(line.dest_id, sent.key, line.sent_as),
     )
 
 

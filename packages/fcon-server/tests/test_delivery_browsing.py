@@ -6,6 +6,7 @@ from datetime import timedelta
 from uuid import UUID
 
 import pytest
+from data_kit import define_also
 from delivery_kit import answer, fail
 from server_kit import Ledger, a_catalog, an_order
 
@@ -246,6 +247,20 @@ def test_records_set_aside_at_read_are_listed_on_each_route_and_have_none(shop: 
     [shown] = browsing.set_aside_page(shop.store, shop.operator, shop.name("lake")).records
 
     assert (shown.key, shown.slice, shown.partition_id, shown.has_route) == ("1009", None, None, False)
+
+
+def test_a_slices_personal_part_is_hidden_in_a_routes_lists_without_the_right(shop: Shop):
+    ledger = shop.ledger()
+    answer(ledger, ledger.seal(an_order(1001)), "1001")
+    define_also(ledger, personal=["ordered_at"])
+
+    def slices(caller: Caller) -> tuple[str, str | None]:
+        [delivery] = browsing.route_deliveries(shop.store, caller, shop.name()).deliveries
+        [record] = browsing.set_aside_page(shop.store, caller, shop.name()).records
+        return delivery.slice, record.slice
+
+    assert slices(shop.operator) == ("****", "****")
+    assert slices(replace(shop.operator, may_see_personal_data=True)) == ("18 Oct 2026", "18 Oct 2026")
 
 
 def test_set_aside_records_narrow_to_a_state(shop: Shop):

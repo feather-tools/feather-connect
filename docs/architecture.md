@@ -572,9 +572,13 @@ bounded number of stored blocks and versions, then offers to look further or say
 
 **Personal data.** On the Data pages each field a dataset's definition names as personal, now or
 in any older definition, and the person key, reads `****` for everyone, in a slice's name too
-(`data.masking`). What a route sends is made by its transforms, which may have renamed such a field:
+(`data.masking`). On the Routes, delivery and Holds pages, in `fcon holds` and in the holds API, a
+slice's name is whole for a person with the personal-data right only. What a route sends is made by its transforms, which may have renamed such a field:
 so a hold and a delivery show values only to a person with the personal-data right, and the others
-see keys, kinds of change, rules and counts. The right, like the approver's, is given on the Users
+see keys, kinds of change, rules and counts, and `****` for a destination's id that is a key a
+transform made. What was there before a change sent is what the route had sent last (at most 200
+blocks of answers back): what an approver was shown is deleted once the changes are sent (ADR 0049).
+The right, like the approver's, is given on the Users
 page or with `fcon users`, and is read with each request. The server's access log leaves out an
 address's query, which may hold a key searched for.
 

@@ -155,7 +155,7 @@ def holds_page(store: Store, caller: Caller, narrowed: HoldsFilter, after: HoldK
     require_hold_approver(store, caller)
     with store.transaction(caller.context) as tx:
         found = _page(tx, narrowed, after)
-        shown = shown_of(tx, found[:PAGE])
+        shown = shown_of(tx, found[:PAGE], may_see=caller.may_see_personal_data)
         said = {row.id: row for row in tx.fetch_all(_Said, _SAID, {"ids": [row.id for row in found[:PAGE]]})}
         waiting = tx.fetch_one(_Count, _HOW_MANY_WAIT)
         routes = tuple(row.name for row in tx.fetch_all(_Name, _ROUTES))

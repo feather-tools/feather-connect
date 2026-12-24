@@ -40,7 +40,7 @@
 </tbody>
 </table>
 {% else %}
-<p>{{ view.not_sent_yet }}</p>
+<p>{{ view.not_tried }}</p>
 {% endif %}
 </section>
 <section aria-labelledby="answers">
@@ -82,8 +82,17 @@
 {% for line in view.changes %}<li>{% include "_change_line.html" %}</li>
 {% endfor %}
 </ul>
-{% else %}
+{% elif not view.left_out %}
 <p>{{ view.no_change }}</p>
+{% endif %}
+{% if view.left_out %}
+<p>{{ view.left_out.says }}</p>
+{% if view.left_out.changes %}
+<ul class="changes-list left-out">
+{% for line in view.left_out.changes %}<li>{% include "_change_line.html" %}</li>
+{% endfor %}
+</ul>
+{% endif %}
 {% endif %}
 </section>
 {% if view.more or view.first %}<p class="paging">{% if view.first %}<a href="{{ view.first.href }}">{{ view.first.text }}</a>{% endif %}{% if view.more %}<a href="{{ view.more.href }}" rel="next">{{ view.more.text }}</a>{% endif %}</p>{% endif %}

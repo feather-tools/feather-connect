@@ -2,9 +2,11 @@
 
 The approval gate compares a change with what is there as it is sent (`last_sent`); a page that looks
 back compares it with what was there then. A change's cross-reference names the last delivery that sent
-it and the one before; for a change sent again since, the earlier answers of its slice are looked
-through, newest first. At most `MOST_BLOCKS` blocks of answers are read either way, and what they
-don't tell, or the retention has deleted, is `NoRecord.NOT_KNOWN`. Reads only, never a destination;
+it and the one before; for a change sent again since, the route's earlier answers are looked through,
+newest first, in every slice, since a record that moved was sent from another. What a superseded delivery
+sent was there until the one after it. At most `MOST_BLOCKS` blocks of answers are read either way, of at
+most `MOST_DELIVERIES` deliveries, and what they don't tell, or the retention has deleted, is
+`NoRecord.NOT_KNOWN`. Reads only, never a destination;
 what it gives is record data.
 """
 
@@ -17,10 +19,13 @@ from fcon_sdk.changes import Record
 from fcon_sdk.core.gate import NoRecord
 from fcon_server.data.blocks import decode_column, decode_records
 from fcon_server.delivery import holdings
-from fcon_server.delivery.last_sent import TAKEN, UNDONE, known_record, recorded
+from fcon_server.delivery.last_sent import TAKEN, known_record, recorded
 from fcon_server.store.transaction import Transaction
 
 MOST_BLOCKS = 200  # blocks of answers one look goes back
+MOST_DELIVERIES = 1_000  # the route's deliveries they are looked for in, those made last before the look
+# What such a delivery sent was, or is being, taken back: from when, its last move says.
+_TAKEN_BACK = ("reversing", "reversed")
 
 
 @dataclass(frozen=True)
@@ -69,7 +74,7 @@ def records_before(tx: Transaction, route_id: UUID, sent: Mapping[str, SentAt]) 
     before: dict[str, Record | NoRecord] = dict.fromkeys(sent, NoRecord.NOT_THERE)
     sent_by: dict[UUID, set[str]] = {}
     further_back: dict[str, SentAt] = {}
-    params = {"route_id": route_id, "change_ids": list(sent), "undone": sorted(UNDONE)}
+    params = {"route_id": route_id, "change_ids": list(sent), "undone": list(_TAKEN_BACK)}
     for reference in tx.fetch_all(_Reference, _REFERENCES, params):
         change_id = reference.change_id
         earlier = _delivery_before(reference, sent[change_id])
@@ -102,10 +107,18 @@ def _delivery_before(reference: _Reference, sent: SentAt) -> UUID | NoRecord:
 
 @dataclass(frozen=True)
 class _Answers:
-    """A block of a delivery's answers, and when it was written."""
+    """A block of a delivery's answers, when it was written, and the delivery's state, with when it came to it."""
 
     id: UUID
     at: datetime
+    state: str
+    since: datetime
+
+    def was_there(self, at: datetime) -> bool | None:
+        """Whether what it sent was still there at `at`; None when that is not known, as it was being taken back or was later."""
+        if self.state not in _TAKEN_BACK:
+            return True
+        return False if self.state == "reversed" and self.since < at else None
 
 
 @dataclass(frozen=True)
@@ -116,39 +129,48 @@ class _Data:
 
 
 _EARLIER = """
-    SELECT a.id, a.created_at AS at FROM fcon.delivery d
+    SELECT a.id, a.created_at AS at, d.state, d.updated_at AS since FROM (
+        SELECT e.id, e.state, e.created_at, e.updated_at FROM fcon.delivery e
+        WHERE e.tenant_id = %(tenant_id)s AND e.route_id = %(route_id)s AND e.created_at < %(before)s
+        ORDER BY e.created_at DESC, e.id DESC LIMIT %(deliveries)s
+    ) d
     JOIN fcon.delivery_answer a ON a.tenant_id = %(tenant_id)s AND a.delivery_id = d.id
-    WHERE d.tenant_id = %(tenant_id)s AND d.route_id = %(route_id)s AND d.partition_id = ANY(%(partition_ids)s)
-        AND d.state <> ALL(%(undone)s) AND a.created_at < %(before)s
+        AND a.created_at >= d.created_at AND a.created_at < %(before)s
     ORDER BY a.created_at DESC, a.id DESC LIMIT %(limit)s
 """
 _DATA = "SELECT data FROM fcon.delivery_answer WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
 
 
 def _looked_back(tx: Transaction, route_id: UUID, sent: Mapping[str, SentAt]) -> dict[str, Record | NoRecord]:
-    """What the slices' earlier answers say was there of each record, looked through newest first; one they don't tell is left out."""
+    """What the route's earlier answers say was there of each record, looked through newest first; one they don't tell is left out."""
     if not sent:
         return {}
     found: dict[str, Record | NoRecord] = {}
     params = {
         "route_id": route_id,
-        "partition_ids": sorted({each.partition_id for each in sent.values()}),
-        "undone": sorted(UNDONE),
+        "deliveries": MOST_DELIVERIES,
         "before": max(each.at for each in sent.values()),
         "limit": MOST_BLOCKS,
     }
     for block in tx.fetch_all(_Answers, _EARLIER, params):
-        wanted = {change_id for change_id, each in sent.items() if change_id not in found and block.at < each.at}
+        wanted = {
+            change_id: was_there
+            for change_id, each in sent.items()
+            if change_id not in found and block.at < each.at and (was_there := block.was_there(each.at)) is not False
+        }
         kept = tx.fetch_one(_Data, _DATA, {"id": block.id}) if wanted else None
-        if kept is None or wanted.isdisjoint(decode_column(kept.data, "change_id")):
+        if kept is None or wanted.keys().isdisjoint(decode_column(kept.data, "change_id")):
             continue
         for answer in (each.fields for each in decode_records(kept.data)):
             if answer["change_id"] in wanted and answer["outcome"] in TAKEN:
-                is_delete = answer["op"] == "delete"
-                found[str(answer["change_id"])] = (
-                    NoRecord.NOT_THERE if is_delete else known_record(str(answer["payload"]))
-                )
+                change_id = str(answer["change_id"])
+                found[change_id] = _as_sent(answer) if wanted[change_id] else NoRecord.NOT_KNOWN
     return found
+
+
+def _as_sent(answer: Mapping[str, object]) -> Record | NoRecord:
+    """What the destination had once it took the change."""
+    return NoRecord.NOT_THERE if answer["op"] == "delete" else known_record(str(answer["payload"]))
 
 
 @dataclass(frozen=True)

@@ -159,7 +159,10 @@ def test_a_change_already_sent_is_told_as_what_was():
     was = change_line(seen(kept_change(known_from="last sent"), Missing.NOT_THERE, None, 0), is_sent=True)
 
     assert (was.sent_heading, was.now_heading) == ("Was sent", "There before")
-    assert was.known == "What was there before is what this route had sent last; it was not read."
+    assert (
+        was.known
+        == "What was there before is what this route had sent last; the destination may have held something else."
+    )
     assert was.source_note == "The source no longer had the record."
     same = change_line(seen(kept_change(current=MILK, known_from="last sent"), {}, None, 0), is_sent=True)
     assert same.says == "nothing it sent differs from what was there before"

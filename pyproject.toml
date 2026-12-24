@@ -172,7 +172,7 @@ ignore_names = [
     "shows_isolation",
     "style",
     "no_answer",  # the Routes pages' view fields (#174), likewise
-    "not_sent_yet",
+    "not_tried",
     "not_shown",
     "pause",
     "switch_note",

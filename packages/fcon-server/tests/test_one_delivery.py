@@ -1,18 +1,21 @@
 """One delivery as its page shows it: its counts, its attempts, and what the destination answered (dashboard-pages, #174)."""
 
 from collections.abc import Callable
+from dataclasses import replace
 from uuid import UUID, uuid4
 
 import pytest
+from data_kit import define_also
 from delivery_kit import answer, fail
+from gate_kit import Shop, approve, deliver, new_route, reject
 from server_kit import Ledger, an_order
 
-from fcon_server.delivery import listing, one_delivery, resending
-from fcon_server.delivery.one_delivery import AnswersWanted, Place, place_of
+from fcon_server.delivery import holds, listing, one_delivery, resending
+from fcon_server.delivery.one_delivery import AnswersWanted, Place, WaitingHolds, place_of
 from fcon_server.store.context import Context
 from fcon_server.store.errors import NotFoundError
 from fcon_server.store.tables import DELIVERY
-from fcon_server.store.transaction import Transaction
+from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Caller, NotAllowedError, Role
 
 pytestmark = pytest.mark.database
@@ -185,3 +188,45 @@ def test_no_delivery_or_another_tenants_is_not_found(warehouse: Ledger, new_tena
             one_delivery.show_delivery(warehouse.store, caller, each)
         with pytest.raises(NotFoundError):
             one_delivery.delivery_answers(warehouse.store, caller, each, AnswersWanted())
+
+
+def test_a_slices_personal_part_is_hidden_without_the_right(warehouse: Ledger):
+    delivery_id = warehouse.seal(an_order(1001))
+    define_also(warehouse, personal=["ordered_at"])
+
+    hidden = one_delivery.show_delivery(warehouse.store, operator(warehouse), delivery_id)
+    reader = replace(operator(warehouse), may_see_personal_data=True)
+    whole = one_delivery.show_delivery(warehouse.store, reader, delivery_id)
+
+    assert (hidden.slice, whole.slice) == ("****", "18 Oct 2026")
+
+
+def test_a_delivery_held_whole_counts_what_its_hold_holds_and_names_it_to_an_approver(store: Store, tenant: Context):
+    orders = new_route(store, tenant)({"approval": "every-delivery"})
+    held = deliver(orders, Shop(), an_order(1001), an_order(1002))
+    approver = replace(operator(orders), may_decide_holds=True)
+
+    shown = one_delivery.show_delivery(store, approver, held)
+    others = one_delivery.show_delivery(store, operator(orders), held)
+
+    [hold] = holds.list_holds(store, approver)
+    assert (shown.state, shown.counts.waiting_approval, shown.holds) == ("held", 2, WaitingHolds(1, hold.id))
+    assert (others.counts.waiting_approval, others.holds, others.decision) == (2, None, None)
+
+    approve(orders)
+    shown = one_delivery.show_delivery(store, approver, held)
+    assert (shown.counts.waiting_approval, shown.holds, shown.decision) == (0, None, "approved")
+
+
+def test_a_rejected_delivery_and_one_released_say_what_was_decided(store: Store, tenant: Context):
+    whole = new_route(store, tenant)({"approval": "every-delivery"})
+    held = deliver(whole, Shop(), an_order(1001))
+    reject(whole)
+    assert one_delivery.show_delivery(store, operator(whole), held).decision == "rejected"
+
+    by_record = new_route(store, tenant)({"approval": "every-record"})
+    first = deliver(by_record, Shop(), an_order(1001))
+    released = approve(by_record)
+    assert released is not None
+    decisions = [one_delivery.show_delivery(store, operator(by_record), each).decision for each in (first, released)]
+    assert decisions == [None, "approved"]

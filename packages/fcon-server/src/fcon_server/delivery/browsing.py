@@ -13,13 +13,13 @@ from datetime import datetime
 from typing import Any, LiteralString
 from uuid import UUID
 
-from fcon_sdk.core.partitions import Scheme, business_name
 from fcon_server.catalog.in_force import entries_by_name
 from fcon_server.catalog.known_settings import NONE, Kind
 from fcon_server.catalog.operator_settings import EntrySettings, InForce
 from fcon_server.connections.named import connector_name
 from fcon_server.dashboard.paging import Key
-from fcon_server.delivery.listing import Counts
+from fcon_server.data.masking import SliceNames, slice_names
+from fcon_server.delivery.listing import WAITING_NOW, Counts
 from fcon_server.delivery.routes import dataset_of
 from fcon_server.store.errors import NotFoundError
 from fcon_server.store.transaction import Store, Transaction
@@ -344,15 +344,6 @@ _LAST_ATTEMPT: LiteralString = """
         ORDER BY t.number DESC LIMIT 1
     ) a ON true
 """
-# What of a delivery's records waits now, for what: its own counts say how many were ever taken out of it to wait.
-WAITING_NOW: LiteralString = """
-    (SELECT count(*) FROM fcon.waiting_record w WHERE w.tenant_id = %(tenant_id)s AND w.delivery_id = d.id
-        AND w.state = 'waiting' AND w.waits_for = 'approval') AS waiting_for_approval,
-    (SELECT count(*) FROM fcon.waiting_record w WHERE w.tenant_id = %(tenant_id)s AND w.delivery_id = d.id
-        AND w.state = 'waiting' AND w.waits_for = 'parent') AS waiting_for_parent,
-    (SELECT count(*) FROM fcon.waiting_record w WHERE w.tenant_id = %(tenant_id)s AND w.delivery_id = d.id
-        AND w.state = 'waiting' AND w.waits_for = 'earlier') AS waiting_for_earlier
-"""
 _DELIVERIES_READ: LiteralString = """
     SELECT d.id, d.created_at AS made_at, d.partition_id, p."values", p.labels, v.number AS version, d.kind, d.state,
         CASE WHEN d.state = 'held' THEN coalesce(d.verdict ->> 'why', d.reason) ELSE d.reason END AS reason,
@@ -407,18 +398,18 @@ def route_deliveries(
         route = route_in_code(tx, name)
         params = {"route_id": route.id, **_page_params(narrowed or Narrowed(), before)}
         rows = tx.fetch_all(_Delivery, _DELIVERIES, params)
-        scheme = dataset_of(tx, route.dataset_id).scheme
-    shown = tuple(_delivery_row(row, scheme) for row in rows[:PAGE])
+        names = slice_names(tx, dataset_of(tx, route.dataset_id), may_see=caller.may_see_personal_data)
+    shown = tuple(_delivery_row(row, names) for row in rows[:PAGE])
     return DeliveriesPage(shown, Key(shown[-1].made_at, shown[-1].id) if len(rows) > PAGE else None)
 
 
-def _delivery_row(row: _Delivery, scheme: Scheme) -> DeliveryRow:
-    """The delivery as it is listed, its slice by its business name."""
+def _delivery_row(row: _Delivery, names: SliceNames) -> DeliveryRow:
+    """The delivery as it is listed, its slice by its business name for the caller."""
     return DeliveryRow(
         id=row.id,
         made_at=row.made_at,
         partition_id=row.partition_id,
-        slice=business_name(scheme, row.values, row.labels),
+        slice=names.of(row.values, row.labels),
         version=row.version,
         kind=row.kind,
         state=row.state,
@@ -552,9 +543,9 @@ def set_aside_page(
         route = route_in_code(tx, name)
         params = {"route_id": route.id, "dataset_id": route.dataset_id, **_page_params(narrowed or Narrowed(), before)}
         rows = tx.fetch_all(_SetAside, _SET_ASIDE, params)
-        scheme = dataset_of(tx, route.dataset_id).scheme
+        names = slice_names(tx, dataset_of(tx, route.dataset_id), may_see=caller.may_see_personal_data)
         people = names_of(tx, {row.changed_by for row in rows})
-    shown = tuple(_set_aside_row(row, scheme, people) for row in rows[:PAGE])
+    shown = tuple(_set_aside_row(row, names, people) for row in rows[:PAGE])
     return SetAsidePage(shown, Key(shown[-1].set_aside_at, shown[-1].id) if len(rows) > PAGE else None)
 
 
@@ -584,13 +575,13 @@ def set_aside_key(store: Store, caller: Caller, name: str, record_id: UUID) -> s
     return None if found is None else found.key
 
 
-def _set_aside_row(row: _SetAside, scheme: Scheme, people: Mapping[str, str]) -> SetAsideRow:
-    """The record as it is listed, its slice by its business name and who changed it last by theirs."""
+def _set_aside_row(row: _SetAside, names: SliceNames, people: Mapping[str, str]) -> SetAsideRow:
+    """The record as it is listed, its slice by its business name for the caller and who changed it last by theirs."""
     return SetAsideRow(
         id=row.id,
         set_aside_at=row.set_aside_at,
         key=row.key,
-        slice=None if row.values is None else business_name(scheme, row.values, row.labels),
+        slice=None if row.values is None else names.of(row.values, row.labels),
         partition_id=row.partition_id,
         reason_kind=row.reason_kind,
         reason=row.reason,

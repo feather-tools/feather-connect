@@ -13,11 +13,12 @@ from bs4 import BeautifulSoup
 from data_kit import name_of
 from delivery_kit import UNKNOWN, answer, fail
 from fastapi.testclient import TestClient
-from gate_kit import Shop, approve, deliver, new_route
+from gate_kit import Shop, approve, deliver, new_route, reject, send, waiting_holds
 from pages_kit import Site, a_site, alert_of, fact, form_of, page, press, row, signed_in, soup, text_of, words
 from server_kit import Ledger, a_catalog, an_order
 
-from fcon_server.delivery import listing, operating
+from fcon_server.delivery import ledger as states
+from fcon_server.delivery import listing, operating, sent_changes
 from fcon_server.store.transaction import Transaction
 
 pytestmark = pytest.mark.database
@@ -95,6 +96,96 @@ def test_what_waits_for_approval_is_counted_as_it_is_now(client: TestClient, sit
     assert [waiting_in(each, delivery_id) for each in (listed, listed_after)] == ["2", "0"]
 
 
+def let_decide(site: Site) -> None:
+    """Gives olive the right to decide holds."""
+    with psycopg.connect(site.url) as connection:
+        connection.execute("UPDATE fcon.user SET is_hold_approver = true WHERE name = 'olive'")
+
+
+def test_a_delivery_held_whole_leads_an_approver_to_its_hold(site: Site):
+    orders = new_route(site.store, site.context)({"approval": "every-delivery"})
+    held = deliver(orders, Shop(), an_order(1001), an_order(1002))
+    route = name_of(orders, orders.route_id)
+    [hold] = waiting_holds(orders)
+
+    with signed_in(site) as olive:
+        unlinked = page(olive, f"/deliveries/{held}")
+        let_decide(site)
+        shown, listed = page(olive, f"/deliveries/{held}"), page(olive, f"/routes/{route}")
+        assert (fact(shown, "Waiting for approval"), fact(shown, "Decided in")) == ("2", "its hold")
+        assert [str(each["href"]) for each in shown.select(".facts a[href^='/holds']")] == [f"/holds/{hold}"]
+        assert waiting_in(listed, held) == "2"
+        assert fact(unlinked, "Waiting for approval") == "2" and "/holds/" not in str(unlinked.main)
+
+
+def test_a_delivery_with_more_than_one_hold_leads_to_its_routes(site: Site):
+    orders = new_route(site.store, site.context)({"approval": "by-group", "approval-group": "order_id"})
+    held = deliver(orders, Shop(), an_order(1001), an_order(1002))
+    assert len(waiting_holds(orders)) == 2
+
+    let_decide(site)
+    with signed_in(site) as approver:
+        [link] = page(approver, f"/deliveries/{held}").select(".facts a[href^='/holds']")
+
+    assert (text_of(link), link["href"]) == ("2 holds", f"/holds?route={name_of(orders, orders.route_id)}")
+
+
+def test_a_rejected_delivery_says_that_nothing_was_or_will_be_sent(client: TestClient, site: Site):
+    orders = new_route(site.store, site.context)({"approval": "every-delivery"})
+    held = deliver(orders, Shop(), an_order(1001))
+    reject(orders)
+
+    said = text_of(page(client, f"/deliveries/{held}"))
+
+    assert "Nothing was sent: an approver rejected the delivery." in said
+    assert "No answer: nothing was sent." in said
+    assert " yet" not in said
+
+
+def test_a_skipped_delivery_says_that_nothing_was_sent(ledger: Ledger, client: TestClient):
+    delivery_id = ledger.seal(an_order(1001))
+    ledger.run(lambda tx: states.move(tx, ledger.read(delivery_id), "skipped", {"reason": "the route was restarted"}))
+
+    said = text_of(page(client, f"/deliveries/{delivery_id}"))
+
+    assert "Nothing was sent: the delivery is skipped." in said and "Never tried." in said
+
+
+def test_what_an_approver_let_go_says_that_what_they_were_shown_is_not_kept(site: Site, looker: TestClient):
+    orders, shop = new_route(site.store, site.context)({"approval": "every-record"}), Shop()
+    deliver(orders, shop, an_order(1001))
+    released = approve(orders)
+    assert released is not None
+    send(orders, shop, orders.started(released))
+
+    assert "A person approved them." in text_of(page(looker, f"/deliveries/{released}"))
+
+
+def test_what_replacing_a_slice_removed_is_said_and_listed(
+    site: Site, looker: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    dataset_id, routes = a_catalog(site.store, site.context, {"archive": {"write_mode": "replace_slice"}})
+    archive = Ledger(site.store, site.context, dataset_id, routes["archive"])
+    archive.apply(archive.seal(an_order(1001), an_order(1002, amount="12.00"), an_order(1003)))
+    second = archive.seal(an_order(1001), slices=[{"day": "2026-10-18"}])
+    archive.apply(second)
+
+    whole = page(looker, f"/deliveries/{second}")
+    monkeypatch.setattr(sent_changes, "LEFT_OUT_SHOWN", 1)
+    first = page(looker, f"/deliveries/{second}")
+    one = page(looker, f"/deliveries/{second}?key=1003")
+    drop = "DELETE FROM fcon.delivery_answer WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s"
+    archive.run(lambda tx: tx.execute(drop, {"id": second}))
+    gone = page(looker, f"/deliveries/{second}")
+
+    assert "Replacing the slice also removed 2 records the delivery left out." in text_of(whole)
+    lines = [text_of(each) for each in whole.select(".left-out summary")]
+    assert lines[0].startswith("1002 delete") and "amount 12.00" in lines[0] and len(lines) == 2
+    assert "left out; 1 of them here, and a look for a record's key finds any other." in text_of(first)
+    assert "removed 1 record the delivery left out." in text_of(one) and "No change matches" not in text_of(one)
+    assert "which ones can no longer be told here" in text_of(gone)
+
+
 def waiting_in(shown: BeautifulSoup, delivery_id: UUID) -> str:
     """How many changes of the delivery its line in the route's list says wait."""
     [line] = [each for each in shown.select("tbody tr") if each.select(f"a[href='/deliveries/{delivery_id}']")]
@@ -130,7 +221,10 @@ def test_what_was_sent_is_shown_beside_what_was_there_before_it(ledger: Ledger, 
     assert heads == ["Field", "The source had", "Was sent", "There before"]
     [amount] = [each for each in changed.select("tbody tr") if text_of(each).startswith("amount")]
     assert [text_of(each) for each in amount.select("td")] == ["110.00", "110.00", "100.00"]
-    assert "What was there before is what this route had sent last; it was not read." in text_of(changed)
+    assert "What was there before is what this route had sent last; the destination may have held something" in text_of(
+        changed
+    )
+    assert "What was there before" not in text_of(new)  # nothing was
     assert shown.select(".changes-list form, .changes-list button") == []  # nothing to approve
     assert "<i>7</i>" not in str(shown)
 

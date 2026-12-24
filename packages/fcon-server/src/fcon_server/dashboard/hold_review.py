@@ -117,7 +117,7 @@ def review_hold(store: Store, caller: Caller, hold_id: UUID, asked: Asked) -> Ho
         facts = tx.fetch_one(_Facts, _FACTS, {"id": hold_id})
         if found is None or facts is None:
             raise NoSuchHoldError(f"no hold {hold_id}")
-        [shown] = shown_of(tx, [found])
+        [shown] = shown_of(tx, [found], may_see=caller.may_see_personal_data)
         base = HoldReview(
             shown, found.delivery_id, found.created_at, facts.decided_at, facts.went, _decided(facts.decided_totals)
         )
