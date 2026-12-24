@@ -213,8 +213,8 @@ class RoutesView:
     next: Link | None
     first: Link | None
     at_read: tuple[AtReadLine, ...]
+    empty: str
     never: str = NEVER
-    empty: str = "No route yet. Routes appear here once a package that declares one is switched on."
 
 
 def _count(number: int, href: str) -> Link:
@@ -247,6 +247,9 @@ def _at_read_line(found: SetAsideAtRead) -> AtReadLine:
     return AtReadLine(Link(found.dataset, where), f"{found.records:,}")
 
 
+_NO_ROUTE = "No route yet. Routes appear here once a package that declares one is switched on."
+
+
 def routes_view(who: Who, page: RoutesPage, after: str) -> RoutesView:
     """The Routes page for `who`, the page of the routes after the name `after` (empty for the first)."""
     return RoutesView(
@@ -255,6 +258,7 @@ def routes_view(who: Who, page: RoutesPage, after: str) -> RoutesView:
         next=None if page.after is None else Link("Next routes", address(ROUTES_PATH, ((AFTER_FIELD, page.after),))),
         first=Link("First routes", ROUTES_PATH) if after else None,
         at_read=tuple(_at_read_line(each) for each in page.set_aside_at_read),
+        empty=f"No route comes after {after}." if after else _NO_ROUTE,
     )
 
 

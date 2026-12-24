@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 from server_kit import Ledger, a_catalog, an_order, kept_of
 
+from fcon_sdk.core.gate_judging import group_digest
 from fcon_server.delivery import hold_changes, sending
 from fcon_server.delivery.holding import ToHold
 from fcon_server.delivery.listing import route_name
@@ -159,6 +160,37 @@ def test_an_approver_decides_part_of_a_hold(
     assert f"part of the hold {hold['id']} is approved{one}; 2 change(s) still wait." in by_rule
     assert f"part of the hold {hold['id']} is rejected{one}; 1 change(s) still wait." in one_key
     assert f"the hold {hold['id']} is approved{one}." in the_last
+    _, listed_after = fcon("holds", "--env", "staging")
+    _, shown_after = fcon("holds", "show", hold["id"], "--env", "staging")
+    assert [" ".join(line.split()[-6:]) for line in listed_after.splitlines() if line.startswith(hold["id"])] == [
+        "in parts: 2 approved, 1 rejected"
+    ]
+    assert f"the hold {hold['id']} is decided in parts: 2 approved, 1 rejected: nothing of it waits." in shown_after
+
+
+@pytest.mark.usefixtures("staging")
+def test_holds_of_one_slice_are_told_apart_by_their_group(
+    fcon: Fcon, store: Store, make_token: Callable[..., str], monkeypatch: pytest.MonkeyPatch
+):
+    settings = {"approval": "by-group", "approval-group": "customer"}
+    dataset_id, routes = a_catalog(store, DEFAULT, {"tills": {"settings": settings}})
+    route = Ledger(store, DEFAULT, dataset_id, routes["tills"])
+    attempt = route.started(route.seal(an_order(1001), {**an_order(1002), "customer": "Bo"}))
+    changes = route.run(lambda tx: sending.block_changes(tx, attempt, 0)).changes
+    held = [kept_of(change) for change in changes]
+    route.take_out(
+        attempt, *(ToHold(each, group_digest((each.record or {})["customer"])) for each in held), per_group=True
+    )
+    approver(make_token, monkeypatch)
+    name = route.run(lambda tx: route_name(tx, route.route_id))
+
+    holds = [each for each in listed(fcon) if each["route"] == name]
+    _, output = fcon("holds", "--env", "staging")
+    _, shown = fcon("holds", "show", holds[0]["id"], "--env", "staging")
+
+    assert [each["group"] for each in holds] == ["customer 1", "customer 2"]
+    assert "GROUP" in output and "customer 2" in output
+    assert f"the hold {holds[0]['id']} of customer 1 is waiting: 1 change(s) shown here" in shown
 
 
 # As it was shown.

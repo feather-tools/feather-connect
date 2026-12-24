@@ -44,14 +44,6 @@ class Asked:
 
 
 @dataclass(frozen=True)
-class DecidedInAll:
-    """How many changes the decisions of a hold of records approved, and how many they rejected."""
-
-    approved: int
-    rejected: int
-
-
-@dataclass(frozen=True)
 class HoldReview:
     """A hold's page: what it is of, how much of its delivery went, its groups and a page of its changes.
 
@@ -59,8 +51,8 @@ class HoldReview:
     pages beside it start. `grouped_by` is the route's group field, None when it has none.
     `may_delete_unseen` marks a delivery held as one whose deletes could not be counted; `gone` names a
     few of the records a mass delete would delete. `unkept` is how many of its changes were not kept, so
-    can't be shown; None for a whole delivery kept nothing of. Once decided it has no changes, `totals`
-    are those of its last decision, and `decided` what all its decisions came to, None when not known.
+    can't be shown; None for a whole delivery kept nothing of. Once decided it has no changes, and `totals`
+    are those of its last decision, which `last` holds while part of it still waits.
     """
 
     hold: HoldShown
@@ -85,7 +77,7 @@ class HoldReview:
     behind: int = 0
     sees_values: bool = True
     unkept: int | None = 0
-    decided: DecidedInAll | None = None
+    last: Totals | None = None
     is_route_in_code: bool = True
 
 
@@ -99,8 +91,13 @@ class _Facts:
     went: int
 
 
+# What went of the delivery: what it sent itself, and what of it was let go since, in deliveries of its own.
 _FACTS = """
-    SELECT h.decided_at, h.decided_totals, d.partition_id, coalesce(d.applied + d.already_current, 0)::integer AS went
+    SELECT h.decided_at, h.decided_totals, d.partition_id, (coalesce(d.applied + d.already_current, 0) + coalesce((
+        SELECT sum(r.applied + r.already_current) FROM fcon.delivery r WHERE r.tenant_id = %(tenant_id)s AND r.id IN (
+            SELECT w.released_delivery_id FROM fcon.waiting_record w WHERE w.tenant_id = %(tenant_id)s
+                AND w.delivery_id = h.delivery_id AND w.waits_for = 'approval')
+        ), 0))::integer AS went
     FROM fcon.hold h LEFT JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = h.delivery_id
     WHERE h.tenant_id = %(tenant_id)s AND h.id = %(id)s
 """
@@ -117,46 +114,20 @@ def review_hold(store: Store, caller: Caller, hold_id: UUID, asked: Asked) -> Ho
         facts = tx.fetch_one(_Facts, _FACTS, {"id": hold_id})
         if found is None or facts is None:
             raise NoSuchHoldError(f"no hold {hold_id}")
-        [shown] = shown_of(tx, [found])
+        [shown] = shown_of(tx, [found], may_see=caller.may_see_personal_data)
         base = HoldReview(
             shown, found.delivery_id, found.created_at, facts.decided_at, facts.went, _decided(facts.decided_totals)
         )
         base = replace(base, is_route_in_code=found.is_route_in_code)
         if found.state != "waiting":
-            return replace(base, decided=_decided_in_all(tx, hold_id))
+            return base
+        base = replace(base, last=None if facts.decided_totals is None else base.totals)
         return _waiting(tx, base, found, facts, asked, may_see=caller.may_see_personal_data)
 
 
 def _decided(totals: dict[str, int] | None) -> Totals:
     """The totals of the hold's last decision, none for one before they were kept."""
     return Totals(0, 0, 0, 0) if totals is None else Totals(**totals)
-
-
-@dataclass(frozen=True)
-class _Outcomes:
-    """How many of a hold's changes were approved, rejected, and in all."""
-
-    approved: int
-    rejected: int
-    changes: int
-
-
-# An approved change is released into a delivery, and says which even when that gave it back; a rejected one
-# is set aside. One replaced by a newer change of its record may have been either, or decided by no one.
-_OUTCOMES = """
-    SELECT count(w.released_delivery_id) AS approved,
-        count(*) FILTER (WHERE w.released_delivery_id IS NULL AND w.state = 'set_aside') AS rejected,
-        count(*) AS changes
-    FROM fcon.waiting_record w WHERE w.tenant_id = %(tenant_id)s AND w.hold_id = %(id)s
-"""
-
-
-def _decided_in_all(tx: Transaction, hold_id: UUID) -> DecidedInAll | None:
-    """What the hold's decisions came to; None when it held no records, or what became of one is not known."""
-    found = tx.fetch_one(_Outcomes, _OUTCOMES, {"id": hold_id})
-    if found is None or not found.changes or found.approved + found.rejected < found.changes:
-        return None
-    return DecidedInAll(found.approved, found.rejected)
 
 
 @dataclass(frozen=True)

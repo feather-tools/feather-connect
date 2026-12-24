@@ -3,7 +3,8 @@
 {% extends "app.html" %}
 {% block content %}
 {% include "_alert.html" %}
-<p class="lead opening">{{ view.opening }}{% if view.went %} {{ view.went }}{% endif %}{% for badge in view.badges %} <span class="badge {{ badge.style }}">{{ badge.text }}</span>{% endfor %}</p>
+{% if view.notice %}<p class="notice" role="status">{{ view.notice }}</p>{% endif %}
+<p class="lead opening">{{ view.opening }}{% if view.went %} {{ view.went }}{% endif %}{% if view.before %} {{ view.before }}{% endif %}{% for badge in view.badges %} <span class="badge {{ badge.style }}">{{ badge.text }}</span>{% endfor %}</p>
 {% if view.mass_delete %}
 <div class="alert mass-delete">
 <strong>{{ view.mass_delete }}</strong>

@@ -100,6 +100,17 @@ def test_the_fields_show_the_three_sides():
 @pytest.mark.parametrize(
     ("known_from", "known"),
     [
+        ("destination", "The destination was asked, and has no such record."),
+        ("last sent", "This route has sent no such record there; the destination was not asked."),
+    ],
+)
+def test_of_a_new_record_it_says_how_it_is_known_not_to_be_there(known_from: str, known: str):
+    assert line(current=None, known_from=known_from).known == known
+
+
+@pytest.mark.parametrize(
+    ("known_from", "known"),
+    [
         ("destination", "What is there now was read from the destination."),
         ("last sent", "What is there now is what this route sent last; it was not read."),
         ("not known", "What is there now is not known."),

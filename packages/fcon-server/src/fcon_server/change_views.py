@@ -122,13 +122,28 @@ def change_line(change: SeenChange, *, is_sent: bool = False) -> ChangeLine:
         why=None if change.is_changed_since else change.why,
         waits_again=WAITS_AGAIN if change.is_changed_since else None,
         fields=tuple(_field_line(each) for each in change.fields),
-        known=None if change.known_from is None else words.known[change.known_from],
+        known=_known(change, words),
         source_note=_source_note(change, words),
         behind=_behind(change.behind),
         source_heading=words.source,
         sent_heading=words.sent,
         now_heading=words.now,
     )
+
+
+_NEW: Mapping[KnownFrom, str] = {
+    "destination": "The destination was asked, and has no such record.",
+    "last sent": "This route has sent no such record there; the destination was not asked.",
+}
+
+
+def _known(change: SeenChange, words: _Words) -> str | None:
+    """How what is or was there is known; None for one who may not see it, and where a change sent put the record there first."""
+    if change.known_from is None or (words is _WAS_SENT and change.kind == "new"):
+        return None
+    if change.kind == "new" and change.known_from in _NEW:
+        return _NEW[change.known_from]
+    return words.known[change.known_from]
 
 
 def _source_note(change: SeenChange, words: _Words) -> str | None:
