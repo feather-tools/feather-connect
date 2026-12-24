@@ -22,9 +22,9 @@ from fcon_server.delivery import browsing, trying
 from fcon_server.delivery.trying import Typed
 from fcon_server.pages import render
 from fcon_server.route_views import what_waits_path
-from fcon_server.run_pages import caller_of, only_plain_names, store_of, who_of
+from fcon_server.run_pages import as_sentence, caller_of, only_plain_names, store_of, who_of
 from fcon_server.run_views import ROUTES_PATH, address
-from fcon_server.setting_forms import Pressed, answer_change, refusal_text, shown, write_setting
+from fcon_server.setting_forms import Pressed, answer_change, shown, write_setting
 from fcon_server.setting_views import CHANGED_FIELD, CLEAR_CHANGE, EDIT_FIELD, Asked
 
 WAITS_PATH = ROUTES_PATH + "/{name}/what-waits"
@@ -41,7 +41,7 @@ def _waits_page(
         week = trying.last_week(store, caller, name, typed)
     except SettingRefusedError as refusal:
         week = trying.last_week(store, caller, name, None)
-        alert, status_code = alert or refusal_text(refusal), 400
+        alert, status_code = alert or as_sentence(SettingRefusedError(views.refused_text(refusal))), 400
     view = views.waits_view(who_of(request), route, week, asked, alert)
     return render("route_what_waits.html", view, status_code, request=request)
 
@@ -72,8 +72,15 @@ def _changed(request: Request, name: str, setting: str, pressed: Pressed) -> Res
         asked = Asked(edit=setting, typed=pressed.value, version=pressed.version)
         return _waits_page(request, name, asked, text, status)
 
+    def write() -> None:
+        """Makes the change; a refused value is told of in this page's names."""
+        try:
+            write_setting(request, Kind.ROUTE, name, setting, pressed)
+        except SettingRefusedError as refusal:
+            raise SettingRefusedError(views.refused_text(refusal)) from refusal
+
     return answer_change(
-        lambda: write_setting(request, Kind.ROUTE, name, setting, pressed),
+        write,
         views.called(setting),
         address(what_waits_path(name), ((CHANGED_FIELD, setting),)),
         refused,

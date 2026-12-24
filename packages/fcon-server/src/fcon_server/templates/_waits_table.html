@@ -21,7 +21,7 @@
 <label for="new-value">{{ open.label }}</label>
 {% if open.options %}<select id="new-value" name="value">
 {% for choice in open.options %}<option value="{{ choice.value }}"{% if choice.is_chosen %} selected{% endif %}>{{ choice.text }}</option>{% endfor %}
-</select>{% else %}<input id="new-value" name="value" type="text" maxlength="200" value="{{ open.value }}" aria-describedby="new-value-hint">
+</select>{% else %}<input id="new-value" name="value" type="text" maxlength="300" value="{{ open.value }}" aria-describedby="new-value-hint">
 <p id="new-value-hint" class="detail">{{ open.hint }}</p>{% endif %}
 {% if open.save.asks_reason %}<label for="{{ open.save.reason_id }}">Reason</label>
 <input id="{{ open.save.reason_id }}" name="reason" type="text" maxlength="500">{% endif %}
@@ -32,7 +32,7 @@
 {% for name, value in open.fields %}<input type="hidden" name="{{ name }}" value="{{ value }}">
 {% endfor %}
 <label for="new-value">{{ open.label }}</label>
-<input id="new-value" name="value" type="text" maxlength="200" value="{{ open.value }}" aria-describedby="new-value-hint">
+<input id="new-value" name="value" type="text" maxlength="300" value="{{ open.value }}" aria-describedby="new-value-hint">
 <p id="new-value-hint" class="detail">{{ open.hint }}</p>
 <p class="form-actions"><button type="submit" class="outline">Try</button> <a href="{{ open.path }}">Cancel</a></p>
 </form>

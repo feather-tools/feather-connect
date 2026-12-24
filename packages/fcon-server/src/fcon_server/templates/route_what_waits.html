@@ -4,7 +4,8 @@
 {% block content %}
 {% include "_alert.html" %}
 {% if view.notice %}<p class="notice" role="status">{{ view.notice }}</p>{% endif %}
-{% if view.note %}<p class="note">{{ view.note }}</p>{% endif %}
+{% for note in view.notes %}<p class="note">{{ note }}</p>
+{% endfor %}
 {% with caption = "What waits", heading = "Setting", lines = view.route, counts = false %}{% include "_waits_table.html" %}{% endwith %}
 <section aria-labelledby="rules">
 <h2 id="rules">Rules</h2>
@@ -18,7 +19,7 @@
 <div><label for="rule-name">Name</label>
 <input id="rule-name" name="rule" type="text" maxlength="64" required value="{{ view.new_name }}"></div>
 <div><label for="rule-value">{{ view.adding.label }}</label>
-<input id="rule-value" name="value" type="text" maxlength="200" required value="{{ view.adding.value }}" aria-describedby="rule-hint"></div>
+<input id="rule-value" name="value" type="text" maxlength="300" required value="{{ view.adding.value }}" aria-describedby="rule-hint"></div>
 <button type="submit" class="outline">Try</button>
 </form>
 <p id="rule-hint" class="detail">{{ view.adding.hint }}</p>
@@ -29,5 +30,5 @@
 <p>{{ view.limits_would_hold }}</p>
 {% with caption = "Mass deletes", heading = "Limit", lines = view.limits, counts = false %}{% include "_waits_table.html" %}{% endwith %}
 </section>
-<p class="detail">{{ view.counted }}</p>
+<p class="detail">{{ view.counted }}{% if view.withheld %} {{ view.withheld }}{% endif %}</p>
 {% endblock %}
