@@ -127,6 +127,13 @@ def test_the_log_is_narrowed_to_one_name(office: Office):
     assert office.lines(AuditFilter(name="nobody")) == []
 
 
+@pytest.mark.usefixtures("daily")
+def test_what_a_package_declares_is_named_by_its_entry_and_its_version(office: Office):
+    items = {item for _, _, item in office.said(AuditFilter(by=SYSTEM))}
+
+    assert {"flow shop.daily", "definition of flow shop.daily", "package version 1.0 of shop"} <= items
+
+
 @pytest.mark.usefixtures("ben")
 def test_the_log_is_narrowed_to_an_action_and_a_kind(office: Office):
     set_role(office.store, office.ann, "ben", Role.OPERATOR)

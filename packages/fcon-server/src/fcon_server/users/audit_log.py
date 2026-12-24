@@ -54,6 +54,8 @@ _KINDS: Mapping[str, _Kind] = {
     "fcon.api_token": _Kind("API token", ("name",)),
     "fcon.tenant": _Kind("permission", without_id=True),
     "fcon.catalog_entry": _Kind("", ("kind", "name")),
+    "fcon.catalog_definition": _Kind("definition", of="entry_id", without_id=True),
+    "fcon.package_version": _Kind("package version", ("version",), of="package"),
     "fcon.operator_setting": _Kind("setting", ("setting",), of="entry_id"),
     "fcon.connection_setting": _Kind("setting", ("setting",), of="connection", of_word="connection "),
     "fcon.connection_secret": _Kind("secret", ("secret",), of="connection", of_word="connection "),
@@ -178,13 +180,13 @@ _BY: Mapping[str, LiteralString] = {
     SYSTEM: " AND a.created_by LIKE 'system:%%'",
     EVERYONE: "",
 }
-# The actors a typed name stands for: a user, a token, or an actor as the log keeps it.
-_BY_NAME: LiteralString = """
-    AND a.created_by IN (
-        SELECT 'user:' || u.id FROM fcon.user u WHERE u.tenant_id = %(tenant_id)s AND u.name = %(user)s
-        UNION ALL SELECT 'token:' || t.id FROM fcon.api_token t WHERE t.tenant_id = %(tenant_id)s AND t.name = %(name)s
-        UNION ALL SELECT %(name)s)
+# The actors a typed name stands for besides one as the log keeps it: a user, a token.
+_ACTORS = """
+    SELECT 'user:' || u.id AS actor FROM fcon.user u WHERE u.tenant_id = %(tenant_id)s AND u.name = %(user)s
+    UNION ALL SELECT 'token:' || t.id FROM fcon.api_token t WHERE t.tenant_id = %(tenant_id)s AND t.name = %(name)s
 """
+# The actors are looked up first and given as values, so that the index by actor is used, however long the log.
+_BY_ACTORS: LiteralString = " AND a.created_by = ANY(%(actors)s::text[])"
 # The rows an item's typed name or id stands for, in each table: found among the rows of today, and, for
 # those that can be removed, among the log's own records of them. A refused change of a setting or a
 # version is kept under "name/setting" or "name/version": '0' is the character after '/'.
@@ -250,18 +252,32 @@ def audit_page(store: Store, caller: Caller, narrowed: AuditFilter, before: UUID
     if before is not None:
         query += " AND a.id < %(before)s"
     with store.transaction(caller.context) as tx:
+        if narrowed.name.strip():
+            params["actors"] = _actors(tx, narrowed.name.strip())
         params |= {"before": before, "naming": _NAMING, "limit": PAGE + 1}
         found = tx.fetch_all(_Record, query + _NEWEST, params)
         lines = _lines(tx, found[:PAGE])
     return AuditPage(lines, lines[-1].id if len(found) > PAGE else None)
 
 
+@dataclass(frozen=True)
+class _Actor:
+    """An actor, as the log keeps it."""
+
+    actor: str
+
+
+def _actors(tx: Transaction, name: str) -> list[str]:
+    """The actors the typed `name` stands for: a user's, a token's, and itself."""
+    return [name, *(row.actor for row in tx.fetch_all(_Actor, _ACTORS, {"name": name, "user": normal_name(name)}))]
+
+
 def _narrowed(narrowed: AuditFilter) -> tuple[LiteralString, dict[str, object]]:
-    """The records narrowed so, without the records that only note a use: the query and its values."""
+    """The records narrowed so, without the records that only note a use: the query and its values, but for `actors`."""
     query = _RECORDS + _NOT_ONLY_A_USE
-    name, item = narrowed.name.strip(), narrowed.item.strip()
-    params: dict[str, object] = {"name": name, "user": normal_name(name)}
-    query += _BY_NAME if name else _BY[narrowed.by]
+    item = narrowed.item.strip()
+    params: dict[str, object] = {}
+    query += _BY_ACTORS if narrowed.name.strip() else _BY[narrowed.by]
     if narrowed.action is not None:
         query += " AND a.action = %(action)s"
         params["action"] = ACTIONS[narrowed.action]
