@@ -135,3 +135,14 @@ def test_a_whole_deliverys_page_leaves_out_what_a_rejection_dropped_while_it_was
     monkeypatch.setattr(hold_changes.kept, "read", lambda tx, ids: {})  # every block rejected and dropped meanwhile
 
     assert holds.show_hold(orders.store, approver(orders), hold_id).changes == []
+
+
+@pytest.mark.parametrize("text", [None, "", "x.y.z", "1.not-a-block.2", "99999999999999999999.0.0"])
+def test_a_place_that_does_not_read_back_is_the_first(text: str | None):
+    assert hold_changes.place_of(text) == hold_changes.place_of(None)
+
+
+def test_a_place_reads_back_as_it_was_written():
+    place = hold_changes.Place(3, UUID("01a2a746-7f07-7343-af9d-1a79577197b5"), 7)
+
+    assert hold_changes.place_of(place.text) == place

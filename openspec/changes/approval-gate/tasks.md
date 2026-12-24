@@ -39,8 +39,8 @@
 
 ## 4. Completion
 
-- [ ] 4.1 The end-of-change checks (outside-in-tdd § Reconcile): ruff, pyright strict, vulture, deptry per package, pytest with 100% coverage, the dependency audit
+- [x] 4.1 The end-of-change checks (outside-in-tdd § Reconcile): ruff, pyright strict, vulture, deptry per package, pytest with 100% coverage, the dependency audit
 - [x] 4.2 Docs: `docs/architecture.md`, `docs/runbook.md`, `docs/server-commands.md`, `docs/project-commands.md`, `docs/requirements.md` § 7 (R6.7, R6.14, R8.3, R9.2), AGENTS.md convention 14
-- [ ] 4.3 The security checklist and the code review (AGENTS.md § Review guidelines), its findings triaged
-- [ ] 4.4 Run the full suite: every scenario passes, zero pending or undefined steps
+- [x] 4.3 The security checklist and the code review (AGENTS.md § Review guidelines), its findings triaged
+- [x] 4.4 Run the full suite: every scenario passes, zero pending or undefined steps
 - [ ] 4.5 Archive the change as the branch's last commit, after the owner has watched the review videos
