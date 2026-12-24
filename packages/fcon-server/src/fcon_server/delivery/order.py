@@ -87,12 +87,17 @@ class _Blocker:
     state: str
 
 
-# An earlier delivery not done for ordering, or another one applying; ties at one commit go by id.
+# An earlier delivery not done for ordering, or another one applying; ties at one commit go by id. One
+# applying already passed the first test when it started, so it resumes behind none but another applying:
+# a release made since at an earlier commit waits for it, crashed or not, never the two for each other.
 _BLOCKER = """
     SELECT id, state FROM fcon.delivery
     WHERE tenant_id = %(tenant_id)s AND route_id = %(route_id)s AND partition_id = %(partition_id)s
         AND id <> %(id)s
-        AND (((commit_number, id) < (%(commit_number)s, %(id)s) AND state <> ALL(%(done)s)) OR state = 'applying')
+        AND (
+            ((commit_number, id) < (%(commit_number)s, %(id)s) AND state <> ALL(%(done)s) AND %(is_applying)s IS FALSE)
+            OR state = 'applying'
+        )
     ORDER BY commit_number, id LIMIT 1
 """
 
@@ -201,6 +206,7 @@ def _order_params(delivery: Delivery) -> dict[str, object]:
         "partition_id": delivery.partition_id,
         "commit_number": delivery.commit_number,
         "done": sorted(DONE_FOR_ORDERING),
+        "is_applying": delivery.state == "applying",
     }
 
 

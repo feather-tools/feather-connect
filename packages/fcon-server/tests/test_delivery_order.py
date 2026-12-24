@@ -235,6 +235,23 @@ def test_a_start_ends_an_attempt_whose_lease_passed_as_crashed(route: Route, dat
     )
 
 
+def test_a_delivery_applying_resumes_ahead_of_an_earlier_one_made_since_and_that_one_waits(
+    route: Route, database_url: str
+):
+    # An approver releasing records of commit 1 while commit 2 applies makes such a one (Codex review, round 2).
+    earlier = route.seal(an_order(1001))
+    applying = route.seal(an_order(1001, amount="12.00"))
+    route.move(earlier, "skipped")
+    route.start(applying)
+    end_lease(database_url, applying)
+    with psycopg.connect(database_url) as connection:
+        connection.execute(b"UPDATE fcon.delivery SET state = 'waiting' WHERE id = %s", [earlier])
+
+    resumed = route.start(applying)
+
+    assert (resumed, route.start(earlier)) == (Started(applying, 2, 5000), WaitingBehind(applying, "applying"))
+
+
 def test_a_delivery_done_is_not_started(route: Route):
     delivery_id = route.seal(an_order(1001))
     route.move(delivery_id, "skipped")
