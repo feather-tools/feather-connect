@@ -1,4 +1,4 @@
-"""Managing users (design points 2 and 10): list, disable, enable and a new role.
+"""Managing users (design points 2 and 10): list, disable, enable, a new role and a person's grants.
 
 Each is audited through the store. Disabling ends every session at once; the
 last active administrator is never disabled or demoted, checked in the same
@@ -8,7 +8,7 @@ transaction as the change.
 import threading
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import psycopg
@@ -17,17 +17,23 @@ from psycopg.rows import dict_row
 
 from fcon_server.store.clock import FixedClock
 from fcon_server.store.context import Context
+from fcon_server.store.errors import ChangedBySomeoneElseError
 from fcon_server.store.ids import new_id
 from fcon_server.store.transaction import ConnectionSource, Store
 from fcon_server.users.accounts import AddedUser, NewUser, add_user
 from fcon_server.users.managing import (
+    PAGE,
+    Grants,
     LastAdministratorError,
     ListedUser,
     NoSuchUserError,
     disable_user,
     enable_user,
     list_users,
+    set_grants,
     set_role,
+    show_user,
+    users_page,
 )
 from fcon_server.users.rights import Caller, NotAllowedError, Role
 from fcon_server.users.sessions import Attempt, sign_in, signed_in
@@ -112,15 +118,64 @@ def making_operator(name: str) -> Act:
     return lambda store, clock, caller: set_role(store, caller, name, Role.OPERATOR)
 
 
+def granting(name: str) -> Act:
+    return lambda store, clock, caller: set_grants(store, caller, name, Grants(may_decide_holds=True))
+
+
+def showing(name: str) -> Act:
+    return lambda store, clock, caller: show_user(store, caller, name)
+
+
+def paging(store: Store, clock: FixedClock, caller: Caller) -> object:
+    return users_page(store, caller)
+
+
 # -- the list ---------------------------------------------------------------
 
 
 @pytest.mark.usefixtures("ben")
 def test_the_list_names_every_user_with_role_and_state(fixed_store: Store, admin: Caller):
     assert list_users(fixed_store, admin) == [
-        ListedUser("ann", None, Role.ADMINISTRATOR, "active"),
-        ListedUser("ben@example.com", "Ben", Role.OPERATOR, "active"),
+        ListedUser("ann", None, Role.ADMINISTRATOR, "active", False, False, NOW, "system:cli", None, 1),
+        ListedUser("ben@example.com", "Ben", Role.OPERATOR, "active", False, False, NOW, "system:cli", None, 1),
     ]
+
+
+def test_the_list_says_when_a_user_was_last_seen(
+    fixed_store: Store, clock: FixedClock, admin: Caller, ben: AddedUser, database_url: str
+):
+    """The latest of their sessions, not the last one made."""
+    for _ in range(2):
+        session_of(fixed_store, clock, admin.context, "ben@example.com", "ben-own-password-1")
+    later = NOW + timedelta(minutes=10)
+    with psycopg.connect(database_url) as connection:
+        connection.execute(
+            "UPDATE fcon.session SET last_seen_at = %s WHERE id = (SELECT id FROM fcon.session WHERE user_id = %s LIMIT 1)",
+            (later, ben.id),
+        )
+
+    assert [listed.last_seen_at for listed in list_users(fixed_store, admin)] == [None, later]
+
+
+@pytest.mark.usefixtures("ann")
+def test_a_page_of_users_leads_to_the_next(fixed_store: Store, admin: Caller):
+    for number in range(PAGE):
+        add_user(fixed_store, admin, NewUser(f"user-{number:02}", PASSWORD))
+
+    first = users_page(fixed_store, admin)
+    second = users_page(fixed_store, admin, first.next_after)
+
+    assert (len(first.users), first.users[0].name, first.next_after) == (PAGE, "ann", "user-23")
+    assert ([user.name for user in second.users], second.next_after) == (["user-24"], None)
+
+
+def test_one_user_says_who_added_them_by_name(fixed_store: Store, admin: Caller, ann: AddedUser):
+    as_ann = replace(admin, context=replace(admin.context, actor=f"user:{ann.id}"))
+    add_user(fixed_store, as_ann, NewUser("cat", PASSWORD))
+
+    shown = show_user(fixed_store, admin, "cat")
+
+    assert (shown.name, shown.added_by, shown.added_at, shown.role) == ("cat", "ann", NOW, Role.VIEWER)
 
 
 def test_the_list_is_in_name_order(fixed_store: Store, admin: Caller):
@@ -145,8 +200,11 @@ def test_the_list_has_only_the_tenants_users(fixed_store: Store, admin: Caller, 
         disabling("ben@example.com"),
         enabling("ben@example.com"),
         making_viewer("ben@example.com"),
+        granting("ben@example.com"),
+        showing("ben@example.com"),
+        paging,
     ],
-    ids=["list", "disable", "enable", "set-role"],
+    ids=["list", "disable", "enable", "set-role", "set-grants", "show", "page"],
 )
 @pytest.mark.usefixtures("ben")
 def test_only_an_administrator_manages_users(fixed_store: Store, clock: FixedClock, admin: Caller, act: Act):
@@ -241,8 +299,10 @@ def test_the_name_is_matched_whatever_its_case(fixed_store: Store, clock: FixedC
         disabling("nobody"),
         enabling("nobody"),
         making_viewer("nobody"),
+        granting("nobody"),
+        showing("nobody"),
     ],
-    ids=["disable", "enable", "set-role"],
+    ids=["disable", "enable", "set-role", "set-grants", "show"],
 )
 @pytest.mark.usefixtures("ann")
 def test_a_name_nobody_has_is_no_such_user(fixed_store: Store, clock: FixedClock, admin: Caller, act: Act):
@@ -286,6 +346,96 @@ def test_an_administrator_can_be_demoted_while_another_is_left(
     set_role(fixed_store, admin, "ann", Role.OPERATOR)
 
     assert user(database_url, ann)["role"] == "operator"
+
+
+# -- a person's grants ------------------------------------------------------
+
+
+@pytest.mark.usefixtures("ben")
+def test_a_grant_is_given_and_taken_back(fixed_store: Store, admin: Caller):
+    seen = []
+    for grants in (Grants(may_decide_holds=True), Grants(may_see_personal_data=True), Grants(may_decide_holds=False)):
+        assert set_grants(fixed_store, admin, "ben@example.com", grants)
+        shown = show_user(fixed_store, admin, "ben@example.com")
+        seen.append((shown.may_decide_holds, shown.may_see_personal_data))
+
+    assert seen == [(True, False), (True, True), (False, True)]
+
+
+def test_a_grant_is_audited_as_the_caller(fixed_store: Store, admin: Caller, ben: AddedUser, database_url: str):
+    set_grants(fixed_store, admin, "ben@example.com", Grants(may_see_personal_data=True))
+
+    [record] = audit(database_url, admin.context, "update")
+    assert (record["row_key"], record["created_by"], record["after"]["is_personal_data_reader"]) == (
+        str(ben.id),
+        "system:cli",
+        True,
+    )
+
+
+@pytest.mark.usefixtures("ben")
+def test_a_grant_given_twice_changes_nothing(fixed_store: Store, admin: Caller):
+    changed = [
+        set_grants(fixed_store, admin, "ben@example.com", Grants(may_decide_holds=True, may_see_personal_data=False))
+        for _ in range(2)
+    ]
+
+    assert changed == [True, False]
+
+
+def test_a_grant_holds_from_the_users_next_page_and_ends_no_session(
+    fixed_store: Store, clock: FixedClock, admin: Caller, ben: AddedUser
+):
+    cookie = session_of(fixed_store, clock, admin.context, "ben@example.com", "ben-own-password-1")
+
+    set_grants(fixed_store, admin, "ben@example.com", Grants(may_decide_holds=True, may_see_personal_data=True))
+
+    found = signed_in(fixed_store, clock, admin.context, cookie)
+    assert found is not None
+    assert (found.caller.is_hold_approver, found.caller.is_personal_data_reader) == (True, True)
+
+
+# -- changed since it was read ----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "act",
+    [
+        lambda store, clock, caller, read: disable_user(store, clock, caller, "ben@example.com", read),
+        lambda store, clock, caller, read: set_role(store, caller, "ben@example.com", Role.VIEWER, read),
+        lambda store, clock, caller, read: set_grants(
+            store, caller, "ben@example.com", Grants(may_decide_holds=True), read
+        ),
+    ],
+    ids=["disable", "set-role", "set-grants"],
+)
+def test_a_user_changed_since_they_were_read_is_left_as_they_are(
+    fixed_store: Store, clock: FixedClock, admin: Caller, ben: AddedUser, database_url: str, act: Callable[..., object]
+):
+    read = show_user(fixed_store, admin, "ben@example.com").row_version
+    set_role(fixed_store, admin, "ben@example.com", Role.DEVELOPER, read)
+    before = user(database_url, ben)
+
+    with pytest.raises(ChangedBySomeoneElseError):
+        act(fixed_store, clock, admin, read)
+
+    assert user(database_url, ben) == before
+
+
+@pytest.mark.usefixtures("ben")
+def test_enabling_a_user_changed_since_they_were_read_is_refused(fixed_store: Store, clock: FixedClock, admin: Caller):
+    disable_user(fixed_store, clock, admin, "ben@example.com")
+
+    with pytest.raises(ChangedBySomeoneElseError):
+        enable_user(fixed_store, admin, "ben@example.com", 1)
+
+
+@pytest.mark.usefixtures("ben")
+def test_what_was_asked_for_already_is_no_conflict(fixed_store: Store, admin: Caller):
+    """Two administrators asking for the same thing: the second changes nothing and is not refused."""
+    set_role(fixed_store, admin, "ben@example.com", Role.VIEWER, 1)
+
+    assert set_role(fixed_store, admin, "ben@example.com", Role.VIEWER, 1) is False
 
 
 # -- always an administrator ------------------------------------------------
