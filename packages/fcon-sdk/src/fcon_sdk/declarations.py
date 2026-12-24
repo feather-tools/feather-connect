@@ -30,6 +30,7 @@ from fcon_sdk.core.schedules import TOO_LONG, TOO_SHORT, WHAT_A_SCHEDULE_IS, Sch
 from fcon_sdk.core.shape import Shape, read_shape
 from fcon_sdk.errors import FlowCodeError
 from fcon_sdk.partitioning import ByKeyHash, ByValue, Split, checked_zone, scheme_of, splits_of
+from fcon_sdk.review import Review, bad_review
 from fcon_sdk.values import Partition, is_count
 
 type OnInvalid = Literal["set_aside", "fail_version"]
@@ -412,7 +413,8 @@ class Route:
     A route whose `destination` is a table of slices needs a name; its flow fans it out to a route
     per row (`fanned_out`), each sharing its settings, its budget and its transforms. `approval` says
     which changes wait for a person: an `Approval`, or its mode alone, such as "every-record"; without
-    one, only a mass delete waits.
+    one, only a mass delete waits. `review` says which field names a record to the person who
+    approves its change, and which fields matter most to them: a `Review`.
     """
 
     destination: Destination | Slices
@@ -424,6 +426,7 @@ class Route:
     renamed_from: str | None = None
     approval: Approval | Mode | Literal["always", "per-record"] | None = None
     budget: str | None = None
+    review: Review | None = None
     transforms: list[Transform] = field(default_factory=list[Transform], init=False)
     table_transforms: list[Transform] = field(default_factory=list[Transform], init=False)
     preconditions: dict[str, Precondition] = field(default_factory=dict[str, Precondition], init=False)
@@ -449,6 +452,9 @@ class Route:
             self.approval = Approval(mode=self.approval)
         if self.budget is not None:
             check_budget_name(self.budget)
+        review = cast(object, self.review)  # the code that made it is not type-checked
+        if review is not None and not isinstance(review, Review):
+            raise bad_review(where, review)
 
     def _checked_name(self) -> str:
         """The route's name, its own or its destination's, once its destination, or each row's, is checked."""
@@ -510,6 +516,7 @@ class Route:
                 dedupe_key=self.dedupe_key,
                 approval=self.approval,
                 budget=self.budget,
+                review=self.review,
             )
             route.transforms = self.transforms  # one list: a transform attached later reaches every row
             route.table_transforms = self.table_transforms

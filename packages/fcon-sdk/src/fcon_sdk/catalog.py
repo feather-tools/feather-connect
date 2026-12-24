@@ -244,6 +244,7 @@ def _route(full: Callable[[str], str], flow: Flow, route: Route) -> Item:
             "table_transforms": [_qualified(each) for each in route.table_transforms],
         }
         | ({} if route.budget is None else {"budget": route.budget})
+        | ({} if route.review is None else {"review": route.review.as_json()})
     )
 
 
