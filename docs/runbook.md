@@ -532,8 +532,9 @@ only there (other routes and slices go on).
 
 - **First checks:** `fcon data deliveries <route>` lists the slice's deliveries; the failed one
   shows its attempts, each with the error kind and message, and the ones behind it say which
-  version they wait behind. `fcon data set-aside <route>` lists records refused one by one. The
-  route's page shows the same, and its Set aside tab sends a record again or dismisses it with a
+  version they wait behind. `fcon data set-aside <route>` lists records refused one by one. On
+  the dashboard the route's page groups its failed deliveries by error, a delivery's own page says
+  which version it waits behind, and the Set aside tab sends a record again or dismisses it with a
   reason; one set aside as it was read has no route, so it can only be dismissed.
 - **What to do:** if the cause is fixed (a password, a missing field at the destination),
   `fcon data retry <delivery id>`. If a newer version holds the slice's whole state, `fcon data
@@ -578,7 +579,9 @@ fewer than 10.
   administrator gives it on the Users page, or with `fcon users set-grants <name> --personal-data
   yes`.
 - **Too much waits, or too little:** the route's What waits tab says how many of the last 7 days'
-  changes each rule or limit would have held, and tries a value before it is saved.
+  changes each rule or limit would have held, and tries a value before it is saved. It gives no number
+  for a rule with a limit to someone without the personal-data right, where the dataset has personal
+  fields. "No change read sends its field" means the rule's field is misspelled, or no longer sent.
 - **To stop the gate at once:** `fcon settings set <route> approval never --reason "..."`, or the
   same mode on the What waits tab. A rule or limit the flow requires stays.
 - **Going back to the version before the gate:** decide every waiting hold first. That version

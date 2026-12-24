@@ -152,7 +152,8 @@ until #83 (no one could check what they approve).
 ### 11. A hold is grouped and ordered from what it keeps, up to a limit
 
 The page groups by reason, by the route's group field, or by record; a hold is of one slice, so by
-slice is the list's own row. Groups by reason are counted in the database. Groups by a field, and
+slice is the list's own row. Where each group waits under a hold of its own, the list, the title and
+`fcon holds` name the group, or only number it for one without the right to see personal data. Groups by reason are counted in the database. Groups by a field, and
 the biggest change first, need the kept changes themselves: they are read for a hold of up to 5,000
 changes; a bigger one shows its changes as kept, 200 a page, and says so. The biggest change is the
 one whose named field moved by the largest share. An approver without the right to see personal data
@@ -180,9 +181,11 @@ it).
 
 For each rule and the mass-delete limits, as typed and before saving, the last 7 days' answered
 changes of the route are judged by the gate's own functions, each record against the one sent before
-it, and each rule counted alone, whatever the route's mode. At most 20,000 changes are read, newest
+it, and each rule counted alone, whatever the route's mode: in `never` and `watch` the page says these
+are what the rules would match. All are judged in one look over the changes. At most 20,000 changes are read, newest
 deliveries first, and the page says how many. The flow's own precondition runs only in its package's
-code, so its number is the count kept as deliveries were judged, or "not known".
+code, so its number is the count kept as deliveries were judged, or "not known". A rule about a field
+that no change read sends says so.
 
 Rejected: running the package's code for a preview (a host start for a look); only the counts kept
 under the rules in force (says nothing of a value not saved yet, which is what #171 asks).
@@ -197,6 +200,10 @@ under the rules in force (says nothing of a value not saved yet, which is what #
   (tests: each page and action, an administrator without the grant included).
 - A value reaches an approver without the right to see personal data: in a line, a title, a group's
   name, a reason, an address (tests: each).
+- An operator without that right finds a value by trying one limit after another: on a route whose
+  dataset names personal fields they get no count of a rule with a limit (`above`, `below`, `moves
+  over`), tried or in force. A transform may have renamed the field, so none is told apart. Rules
+  without a limit and the mass-delete limits keep their counts (test).
 - A form names a key or a group that is not in the hold: refused, nothing decided (test).
 - Another tenant's route, delivery, hold, record, user, token or audit record is named in an address:
   every query carries the request's tenant; 404 (tests: each).
@@ -208,7 +215,8 @@ under the rules in force (says nothing of a value not saved yet, which is what #
   service's rule, shown on the page).
 - A token used at a high rate fills the audit log: at most one record an hour.
 - A page is made to read without end: lists are 25 a page, stored blocks and versions looked through
-  are capped, and a search takes 200 characters at most.
+  are capped, a search takes 200 characters at most, and a setting's value 300, refused before a rule
+  is read out of it (tests).
 - Names, keys and reasons hold HTML: templates escape everything, the SVG included (tests).
 - Another site posts a form: the gate checks the form token and the Origin for every POST.
 

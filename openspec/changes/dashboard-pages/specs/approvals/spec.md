@@ -32,7 +32,7 @@ Then it lists the hold of store 12 on "tills", with 40 changes, because they "wo
 ```
 
 ### Requirement: A hold's page says what would happen
-The system SHALL start a hold's page with how many changes wait, where they go and how many others of the delivery already went, then show each change as one line, the biggest first, opening to what the source has, what would be sent and what the destination has, and say how the destination's value is known.
+The system SHALL start a hold's page with how many changes wait, where they go, how many others of the delivery already went and what of the hold was decided before, then show each change as one line, the biggest first, opening to what the source has, what would be sent and what the destination has, and say how the destination's value is known.
 
 #### Scenario: A doubled price waits
 
@@ -125,7 +125,7 @@ Then the hold on "tills" is approved once
 ```
 
 ### Requirement: An operator chooses what waits on the route's page
-The system SHALL let an operator pick a route's mode, set, switch off or reset each of its rules and limits, and say where each value comes from and which the flow requires. Beside each rule it says how many of the last 7 days' changes that rule would have held, before anything is saved.
+The system SHALL let an operator pick a route's mode, set, switch off or reset each of its rules and limits, and say where each value comes from and which the flow requires. Beside each rule it says how many of the last 7 days' changes that rule would have held, before anything is saved. To someone who may not see personal data it gives no such number for a rule with a limit, where the dataset has personal fields.
 
 #### Scenario: A 30% limit tried before it is saved
 

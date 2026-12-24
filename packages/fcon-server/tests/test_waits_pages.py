@@ -15,10 +15,11 @@ from gate_kit import DAY, PRICE_MOVES, prices
 from pages_kit import Site, a_site, alert_of, form_of, page, press, row, signed_in, words
 from server_kit import Ledger, a_catalog
 
-from fcon_server.catalog.known_settings import Kind
+from fcon_server.catalog.known_settings import Kind, UnknownSettingError
 from fcon_server.catalog.operator_settings import clear_setting, set_setting
 from fcon_server.delivery import listing, trying
 from fcon_server.users.rights import Role
+from fcon_server.waits_views import refused_text
 
 pytestmark = pytest.mark.database
 
@@ -367,6 +368,10 @@ def test_a_value_that_cannot_be_saved_is_refused_when_tried(site: Site, client: 
     assert status == 400
     assert said in alert
     assert site.audited("fcon.operator_setting") == []
+
+
+def test_a_refusal_that_is_not_of_the_value_keeps_its_words():
+    assert refused_text(UnknownSettingError(Kind.ROUTE, "colour")) == "a route has no setting named colour"
 
 
 def test_a_refused_save_keeps_what_was_typed(shop: Shop, client: TestClient):
