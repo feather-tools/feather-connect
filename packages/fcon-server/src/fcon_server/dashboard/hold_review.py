@@ -23,6 +23,7 @@ from fcon_server.delivery.parts import group_field
 from fcon_server.delivery.seen import Missing, SeenChange, biggest_move, hidden, seen
 from fcon_server.delivery.sources import SliceOf, review_of, sources_of
 from fcon_server.store.transaction import Store, Transaction
+from fcon_server.users.names import names_of
 from fcon_server.users.rights import Caller, require_hold_approver
 
 type By = Literal["reason", "field", "record"]
@@ -52,7 +53,8 @@ class HoldReview:
     `may_delete_unseen` marks a delivery held as one whose deletes could not be counted; `gone` names a
     few of the records a mass delete would delete. `unkept` is how many of its changes were not kept, so
     can't be shown; None for a whole delivery kept nothing of. Once decided it has no changes, and `totals`
-    are those of its last decision, which `last` holds while part of it still waits.
+    are those of its last decision, which `last` holds while part of it still waits;
+    `decided_by` is the name a page shows who took that one by.
     """
 
     hold: HoldShown
@@ -78,6 +80,7 @@ class HoldReview:
     sees_values: bool = True
     unkept: int | None = 0
     last: Totals | None = None
+    decided_by: str | None = None
     is_route_in_code: bool = True
 
 
@@ -85,6 +88,7 @@ class HoldReview:
 class _Facts:
     """What the hold's own rows add to its line in the list."""
 
+    decided_by: str | None
     decided_at: datetime | None
     decided_totals: dict[str, int] | None
     partition_id: UUID | None
@@ -93,7 +97,7 @@ class _Facts:
 
 # What went of the delivery: what it sent itself, and what of it was let go since, in deliveries of its own.
 _FACTS = """
-    SELECT h.decided_at, h.decided_totals, d.partition_id, (coalesce(d.applied + d.already_current, 0) + coalesce((
+    SELECT h.decided_by, h.decided_at, h.decided_totals, d.partition_id, (coalesce(d.applied + d.already_current, 0) + coalesce((
         SELECT sum(r.applied + r.already_current) FROM fcon.delivery r WHERE r.tenant_id = %(tenant_id)s AND r.id IN (
             SELECT w.released_delivery_id FROM fcon.waiting_record w WHERE w.tenant_id = %(tenant_id)s
                 AND w.delivery_id = h.delivery_id AND w.waits_for = 'approval')
@@ -118,7 +122,9 @@ def review_hold(store: Store, caller: Caller, hold_id: UUID, asked: Asked) -> Ho
         base = HoldReview(
             shown, found.delivery_id, found.created_at, facts.decided_at, facts.went, _decided(facts.decided_totals)
         )
-        base = replace(base, is_route_in_code=found.is_route_in_code)
+        by = facts.decided_by
+        name = None if by is None else names_of(tx, [by])[by]
+        base = replace(base, decided_by=name, is_route_in_code=found.is_route_in_code)
         if found.state != "waiting":
             return base
         base = replace(base, last=None if facts.decided_totals is None else base.totals)

@@ -755,6 +755,10 @@ div.alert {
   white-space: normal;
 }
 
+.wide .long {
+  min-width: 7rem;
+}
+
 .wide td.time,
 .wide th.time {
   width: 7.5rem;
@@ -766,6 +770,10 @@ div.alert {
 
 /* The Administration pages (dashboard-pages, issue 176): the button that opens a form to add, the form
    under it, a new token shown once, and values as the audit log keeps them. */
+
+table + .opens {
+  margin-top: 1rem;
+}
 
 .opens a.button {
   padding: 0.5rem 0.875rem;
@@ -913,6 +921,10 @@ div.alert {
   padding-left: 1.25rem;
 }
 
+.detail + .changes-list {
+  margin-top: 0.75rem;
+}
+
 .changes-list {
   margin: 0;
   padding: 0;
@@ -935,6 +947,10 @@ div.alert {
 .change-line summary {
   cursor: pointer;
   overflow-wrap: anywhere;
+}
+
+.change-line summary .detail {
+  display: inline;
 }
 
 .change-line .says,

@@ -6,7 +6,7 @@ Numbers are grouped by thousands; times are in UTC.
 """
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import astuple, dataclass
 from datetime import timedelta
 from urllib.parse import quote
 
@@ -194,6 +194,20 @@ def _note(box: Box) -> str:
     return ", ".join([state, *(f"{_number(count)} {what}" for count, what in work if count)])
 
 
+LONGEST_NOTE = 32  # characters of a note that fit in a box
+_MORE = "and more"
+
+
+def _fitted(note: str) -> str:
+    """A note as it fits in a box: whole parts, the last ones left out and said to be; the table under the picture has all."""
+    if len(note) <= LONGEST_NOTE:
+        return note
+    parts = note.split(", ")
+    while len(parts) > 1 and len(", ".join([*parts, _MORE])) > LONGEST_NOTE:
+        parts.pop()
+    return _cut(", ".join([*parts, _MORE]), LONGEST_NOTE)
+
+
 def _style(box: Box) -> str:
     """The class a box is coloured by: off, failed, busy (paused, held or records set aside), or as every other."""
     if not box.is_on:
@@ -215,7 +229,7 @@ def _box_view(who: Who, box: Box) -> BoxView:
     """A box for `who`."""
     note = _note(box)
     link = _named(who, box.kind, box.name)
-    return BoxView(box.name, _cut(box.name, LONGEST_LABEL), _cut(note, 30), link.href, _style(box), box.x, box.y)
+    return BoxView(box.name, _cut(box.name, LONGEST_LABEL), _fitted(note), link.href, _style(box), box.x, box.y)
 
 
 def _line_view(line: Line) -> LineView:
@@ -276,7 +290,8 @@ FLOW_COLUMNS = ("New", "Changed", "Deleted", "Unchanged", "Applied", "Refused", 
 class CountsView:
     """The Record counts page: the period and flow chosen, and the counts by flow, dataset and route, a total under each.
 
-    `no_day` says that no day was chosen, `nothing` that the code declares no such flow, in the counts' place.
+    `is_shared` says that flows read a dataset together, so their rows come to more than All; `no_day` that no
+    day was chosen, `nothing` that the code declares no such flow, in the counts' place.
     """
 
     shell: Shell
@@ -287,6 +302,7 @@ class CountsView:
     by_flow: tuple[CountLine, ...]
     by_dataset: tuple[CountLine, ...]
     by_route: tuple[CountLine, ...]
+    is_shared: bool
     no_day: str | None
     nothing: str | None
     flow_columns: tuple[str, ...] = FLOW_COLUMNS
@@ -329,6 +345,12 @@ def _span(period: Period) -> str:
     return f"{when(period.starts_at)} to {when(period.ends_at)}"
 
 
+def _is_shared(counted: Counts) -> bool:
+    """Whether the flows' records come to more than those of all: a dataset two of them read is in both rows."""
+    of_flows = zip(*(astuple(each.received) for each in counted.flows), strict=True)
+    return any(sum(counts) > whole for counts, whole in zip(of_flows, astuple(counted.received), strict=False))
+
+
 def counts_view(who: Who, counted: Counts, flow: str | None) -> CountsView:
     """The Record counts page for `who`."""
     period = counted.period
@@ -363,6 +385,7 @@ def counts_view(who: Who, counted: Counts, flow: str | None) -> CountsView:
         by_flow=(*flows, _total(_whole(counted.received, counted.sent), is_beside=False)),
         by_dataset=(*datasets, _total(_received(counted.received), is_beside=False)),
         by_route=(*routes, _total(_sent(counted.sent), is_beside=True)),
+        is_shared=_is_shared(counted),
         no_day="No day was chosen, so this is today." if period.lacks_day else None,
         nothing=None if flow is None or counted.flows else _undeclared(flow),
     )

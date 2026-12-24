@@ -195,8 +195,8 @@ def _counted(week: LastWeek, verb: str) -> str:
         else f"the newest {week.read:,} of the {_changes(week.sent)}"
     )
     return (
-        f"The last {DAYS} days are how many changes would have been {verb}, counted from {which} this route sent,"
-        " each beside the one sent before it."
+        f"Last {DAYS} days: how many of {which} this route sent would have been {verb},"
+        " each set beside the one sent before it."
         " A change held and never approved was not sent, so it is not among them."
     )
 

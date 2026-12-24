@@ -56,7 +56,7 @@ def test_a_hold_of_no_route_slice_or_delivery_links_to_none():
 @pytest.mark.parametrize("state", STATES)
 def test_every_state_a_hold_can_be_in_has_a_name_and_a_page(state: str):
     hold, decided_at = a_hold(state=state, decided_by="olive"), None if state == "waiting" else NOW
-    line = HoldLine(hold, (), 1, NOW, decided_at)
+    line = HoldLine(hold, (), 1, NOW, decided_at, "Olive Grant")
     review = HoldReview(hold, UUID(int=2), NOW, decided_at, 0, Totals(1, 1, 0, 0))
 
     listed = holds_view(OPERATOR, HoldsPage((line,), None, 0, ()), NOW, HoldsFilter(state=state), "")

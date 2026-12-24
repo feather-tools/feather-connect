@@ -195,6 +195,9 @@ def test_todays_records_by_flow_dataset_and_route(olive: TestClient):
     assert row(shown, "shop.warehouse") == ["shop.warehouse", "shop.orders", *"201100"]
     assert row(shown, "shop.report-folder") == ["shop.report-folder", "shop.orders", *"000030"]
     assert words(shown, "tr.total")[0] == "All 3 0 0 0 2 1 1 3 0"
+    both = "A dataset that more than one flow reads is in each flow's row, and once in All."
+    assert both in words(shown, "main p")
+    assert both not in words(page(olive, "/record-counts?flow=shop.daily-report"), "main p")
 
 
 def test_a_days_counts_keep_the_day_in_the_address(vera: TestClient):
