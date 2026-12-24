@@ -5,6 +5,7 @@ import base64
 import os
 
 from pages.accessibility import AccessibilityCheck
+from pages.administration_pages import AuditPages, RegistryPages, TokensPage, UsersPages
 from pages.another_site import AnotherSite
 from pages.approvals import Approvals
 from pages.audit_log import AuditLog
@@ -144,6 +145,10 @@ def before_scenario(context, scenario):
     context.first_admin = FirstAdministrator(context.world)
     context.user_commands = UserCommands(context.world)
     context.audit_log = AuditLog(context.world)
+    context.users_pages = UsersPages(context.world)
+    context.tokens_page = TokensPage(context.world)
+    context.audit_pages = AuditPages(context.world)
+    context.registry_pages = RegistryPages(context.world)
     context.own_product = OwnProduct(context.world)
     context.accessibility = AccessibilityCheck()
     context.terminal = Terminal(context.world)

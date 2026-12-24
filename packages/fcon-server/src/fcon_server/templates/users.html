@@ -1,0 +1,47 @@
+{#- The Users page: everyone who signs in, and the form that adds one when the address opens it. -#}
+{% extends "app.html" %}
+{% block content %}
+{% include "_alert.html" %}
+{% if view.adding %}
+<section class="adding" aria-labelledby="add-heading">
+<h2 id="add-heading">Add a user</h2>
+<form method="post" action="{{ view.adding.action }}">
+{{ csrf_field() }}
+<label for="user-name">Name</label>
+<input id="user-name" name="name" type="text" maxlength="64" required autocomplete="off" value="{{ view.adding.typed.name }}">
+<label for="user-role">Role</label>
+<select id="user-role" name="role">
+{% for choice in view.adding.roles %}<option value="{{ choice.value }}"{% if choice.is_chosen %} selected{% endif %}>{{ choice.text }}</option>{% endfor %}
+</select>
+<p class="tick"><input id="user-holds" name="holds" type="checkbox" value="yes"{% if view.adding.typed.may_decide_holds %} checked{% endif %}> <label for="user-holds">May approve held deliveries</label></p>
+<p class="tick"><input id="user-personal-data" name="personal_data" type="checkbox" value="yes"{% if view.adding.typed.may_see_personal_data %} checked{% endif %}> <label for="user-personal-data">May see personal data</label></p>
+<label for="first-password">First password</label>
+<input id="first-password" name="password" type="password" required autocomplete="new-password" aria-describedby="password-hint">
+<p class="detail" id="password-hint">{{ view.adding.password_hint }}</p>
+<label for="first-password-again">First password again</label>
+<input id="first-password-again" name="password_again" type="password" required autocomplete="new-password">
+<p class="form-actions"><button type="submit">Add user</button> <a href="{{ view.adding.cancel_href }}">Cancel</a></p>
+</form>
+</section>
+{% else %}
+<p class="opens"><a class="button" href="{{ view.add_href }}">Add a user</a></p>
+{% endif %}
+<table class="compact">
+<caption class="visually-hidden">Users</caption>
+<thead><tr><th scope="col">User</th><th scope="col">Role</th><th scope="col">Approves held deliveries</th><th scope="col">Sees personal data</th><th scope="col">State</th><th scope="col">Added</th><th scope="col">Last seen</th></tr></thead>
+<tbody>
+{% for line in view.lines %}
+<tr>
+<th scope="row"><a href="{{ line.href }}">{{ line.name }}</a>{% if line.display_name %} <span class="detail">{{ line.display_name }}</span>{% endif %}</th>
+<td>{{ line.role }}</td>
+<td>{{ line.decides_holds }}</td>
+<td>{{ line.sees_personal_data }}</td>
+<td><span class="badge {{ line.state_style }}">{{ line.state }}</span></td>
+<td class="time">{{ line.added }}</td>
+<td class="time">{{ line.last_seen }}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% include "_paging.html" %}
+{% endblock %}

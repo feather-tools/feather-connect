@@ -228,4 +228,26 @@ ignore_names = [
     "parse_shard",  # scripts/acceptance_shards.py: called by acceptance-tests/run_acceptance.py, outside vulture's paths
     "assign",
     "allow_reuse_address",  # scripts/product_index.py: read by socketserver when the index binds its port
+    # The Administration pages' fields that only their templates print (dashboard-pages, issue 176).
+    "add_href",
+    "credentials",
+    "decides_holds",
+    "expires",
+    "last_seen",
+    "last_used",
+    "make_href",
+    "most_days",
+    "no_fields",
+    "none_listed",
+    "password_hint",
+    "remove_href",
+    "revoke_href",
+    "rights",
+    "role_form",
+    "roles",
+    "same_item",
+    "sees_personal_data",
+    "state_style",
+    "switch_heading",
+    "switch_text",
 ]

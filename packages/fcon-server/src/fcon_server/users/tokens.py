@@ -1,6 +1,6 @@
 """API tokens (server-commands, design decision 1; ADR 0032): made, listed and revoked, and found for a request.
 
-An administrator makes a token on the server's machine (`fcon tokens`); a program sends it to the
+An administrator makes a token on the server's machine (`fcon tokens`) or on the dashboard's page; a program sends it to the
 API as `Authorization: Bearer <token>`. A token is `fcon_` and 43 URL-safe characters (32 random
 bytes), shown once; `fcon.api_token` keeps only its SHA-256, a secret column the audit log never
 shows. A token has a name unique in its tenant, a role (viewer, operator or developer: never the
@@ -13,20 +13,26 @@ fresh on each request, within the request's tenant only. The token acts with the
 role and the user's role now; it may see personal data only when both it and its user may; a
 disabled user's token, or one with no user, is refused like an unknown one.
 
+When a token was last used is kept to the hour: a request writes it when the time kept is older
+than that, so a busy token adds at most one audit record an hour (dashboard-pages, design
+decision 5). That write never stands in the request's way.
+
 A token may also be made to only publish package versions (package-registry, design decision 7):
 its scope is `publish` instead of `all`, it is an operator's or above, for a user who may publish,
 and the rights check refuses it every other action.
 """
 
+import contextlib
 import hashlib
 import re
 import secrets
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
+from typing import LiteralString
 from uuid import UUID
 
 from fcon_server.store.context import Context
-from fcon_server.store.errors import AlreadyExistsError
+from fcon_server.store.errors import AlreadyExistsError, StoreError
 from fcon_server.store.tables import API_TOKEN
 from fcon_server.store.transaction import Store
 from fcon_server.users.accounts import ACTIVE as USER_ACTIVE
@@ -39,6 +45,8 @@ RANDOM_BYTES = 32  # 43 URL-safe characters: a 256-bit token can't be guessed (d
 LONGEST = len(PREFIX) + 43
 DAYS = 90  # how long a token lasts unless told (design decision 1)
 MOST_DAYS = 365
+USED_EVERY = timedelta(hours=1)  # a token's last use is written at most this often
+PAGE = 25  # tokens a page shows
 NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 ACTIVE, REVOKED, EXPIRED = "active", "revoked", "expired"
 ALL, PUBLISH = "all", "publish"  # a token's scope: all its role allows, or only publishing
@@ -72,7 +80,10 @@ class MadeToken:
 
 @dataclass(frozen=True)
 class ListedToken:
-    """A token as the list shows it, never the token itself: `user` is None for one made before tokens had users."""
+    """A token as the list shows it, never the token itself: `user` is None for one made before tokens had users.
+
+    `last_used_at` is to the hour, and None for one never used.
+    """
 
     name: str
     user: str | None
@@ -80,8 +91,10 @@ class ListedToken:
     may_see_personal_data: bool
     expires_at: datetime
     state: str
-    may_decide_holds: bool = False
-    may_only_publish: bool = False
+    may_decide_holds: bool
+    may_only_publish: bool
+    made_at: datetime
+    last_used_at: datetime | None
 
 
 class TokenNameNotAllowedError(Exception):
@@ -255,6 +268,8 @@ class _Presented:
     is_personal_data_reader: bool
     user_is_hold_approver: bool
     scope: str
+    last_used_at: datetime | None
+    row_version: int
 
     def caller(self, context: Context, now: datetime) -> Caller | None:
         """The caller the token acts as at `now`: the lower role, both grants and its scope; None unless both are live."""
@@ -275,7 +290,7 @@ class _Presented:
 _BY_HASH = """
     SELECT t.id, t.role, t.is_personal_data_allowed, t.is_hold_approver, t.expires_at, t.revoked_at,
         u.role AS user_role, u.state AS user_state, u.is_personal_data_reader,
-        u.is_hold_approver AS user_is_hold_approver, t.scope
+        u.is_hold_approver AS user_is_hold_approver, t.scope, t.last_used_at, t.row_version
     FROM fcon.api_token t
     JOIN fcon.user u ON u.tenant_id = t.tenant_id AND u.id = t.user_id
     WHERE t.tenant_id = %(tenant_id)s AND u.tenant_id = %(tenant_id)s AND t.token_hash = %(token_hash)s
@@ -287,16 +302,41 @@ class _Listed(_Token):
     """A token's row as the list reads it, with its user's name."""
 
     user_name: str | None
+    created_at: datetime
+    last_used_at: datetime | None
+
+    def shown(self, now: datetime) -> ListedToken:
+        """The token as the list shows it at `now`."""
+        return ListedToken(
+            self.name,
+            self.user_name,
+            Role(self.role),
+            self.is_personal_data_allowed,
+            self.expires_at,
+            self.state(now),
+            self.is_hold_approver,
+            self.scope == PUBLISH,
+            self.created_at,
+            self.last_used_at,
+        )
 
 
-_ALL = """
+_TOKENS: LiteralString = """
     SELECT t.id, t.name, t.role, t.is_personal_data_allowed, t.is_hold_approver, t.expires_at, t.revoked_at,
-        t.row_version, t.scope, u.name AS user_name
+        t.row_version, t.scope, u.name AS user_name, t.created_at, t.last_used_at
     FROM fcon.api_token t
     LEFT JOIN fcon.user u ON u.tenant_id = %(tenant_id)s AND u.id = t.user_id
     WHERE t.tenant_id = %(tenant_id)s
-    ORDER BY t.name COLLATE "und-x-icu"
 """
+_ALL = _TOKENS + ' ORDER BY t.name COLLATE "und-x-icu"'
+_PAGE_AFTER = (
+    _TOKENS
+    + """
+        AND (%(after)s::text IS NULL OR t.name COLLATE "und-x-icu" > %(after)s)
+    ORDER BY t.name COLLATE "und-x-icu" LIMIT %(limit)s
+"""
+)
+_ONE = _TOKENS + " AND t.name = %(name)s"
 
 
 def token_caller(store: Store, context: Context, token: str) -> Caller | None:
@@ -311,7 +351,21 @@ def token_caller(store: Store, context: Context, token: str) -> Caller | None:
     with store.transaction(context) as tx:
         found = tx.fetch_one(_Presented, _BY_HASH, {"token_hash": _hash(token)})
         now = tx.now()
-    return None if found is None else found.caller(context, now)
+    caller = None if found is None else found.caller(context, now)
+    if found is not None and caller is not None:
+        _note_use(store, caller.context, found, now)
+    return caller
+
+
+def _note_use(store: Store, context: Context, token: _Presented, now: datetime) -> None:
+    """Writes, as the token, that it was used at `now`, unless the time kept is less than `USED_EVERY` old.
+
+    A write that fails, such as one another request made first, changes nothing for this request.
+    """
+    if token.last_used_at is not None and now - token.last_used_at < USED_EVERY:
+        return
+    with contextlib.suppress(StoreError), store.transaction(context) as tx:
+        tx.update(API_TOKEN, {"id": token.id}, {"last_used_at": now}, token.row_version)
 
 
 def revoke_token(store: Store, caller: Caller, name: str) -> bool:
@@ -334,18 +388,33 @@ def list_tokens(store: Store, caller: Caller) -> list[ListedToken]:
     """The tenant's tokens, sorted by name, each with its state; for an administrator. Never a token or its hash."""
     require(store, caller, Action.MANAGE_TOKENS)
     with store.transaction(caller.context) as tx:
-        found = tx.fetch_all(_Listed, _ALL)
         now = tx.now()
-    return [
-        ListedToken(
-            row.name,
-            row.user_name,
-            Role(row.role),
-            row.is_personal_data_allowed,
-            row.expires_at,
-            row.state(now),
-            row.is_hold_approver,
-            row.scope == PUBLISH,
-        )
-        for row in found
-    ]
+        return [row.shown(now) for row in tx.fetch_all(_Listed, _ALL)]
+
+
+@dataclass(frozen=True)
+class TokensPage:
+    """A page of the tokens by name, and the name the next page starts after; None when there is none."""
+
+    tokens: tuple[ListedToken, ...]
+    next_after: str | None
+
+
+def tokens_page(store: Store, caller: Caller, after: str | None = None) -> TokensPage:
+    """The page of tokens by name after the name `after` (else the first); for an administrator."""
+    require(store, caller, Action.MANAGE_TOKENS)
+    with store.transaction(caller.context) as tx:
+        now = tx.now()
+        found = [row.shown(now) for row in tx.fetch_all(_Listed, _PAGE_AFTER, {"after": after, "limit": PAGE + 1})]
+    shown = tuple(found[:PAGE])
+    return TokensPage(shown, shown[-1].name if len(found) > PAGE else None)
+
+
+def show_token(store: Store, caller: Caller, name: str) -> ListedToken:
+    """The token `name` as the list shows it; for an administrator. Raises `NoSuchTokenError`."""
+    require(store, caller, Action.MANAGE_TOKENS)
+    with store.transaction(caller.context) as tx:
+        found = tx.fetch_one(_Listed, _ONE, {"name": name})
+        if found is None:
+            raise NoSuchTokenError(name)
+        return found.shown(tx.now())

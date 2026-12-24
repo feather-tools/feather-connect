@@ -1,0 +1,70 @@
+{#- The Registry page: the package indexes in the order they are asked, and the registry's limits. -#}
+{% extends "app.html" %}
+{% block content %}
+{% include "_alert.html" %}
+<h2>Package indexes, asked in this order</h2>
+{% if view.indexes %}
+<table class="compact">
+<caption class="visually-hidden">Package indexes</caption>
+<thead><tr><th scope="col">Address</th><th scope="col">Credentials</th><th scope="col">Added</th><th scope="col"><span class="visually-hidden">Remove</span></th></tr></thead>
+<tbody>
+{% for line in view.indexes %}
+<tr>
+<th scope="row" class="kept">{{ line.url }}</th>
+<td class="kept">{{ line.credentials }}</td>
+<td>{{ line.added }}</td>
+<td><a href="{{ line.remove_href }}">Remove<span class="visually-hidden"> {{ line.url }}</span></a></td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}
+<p>{{ view.none_listed }}</p>
+{% endif %}
+{% if view.adding %}
+<section class="adding" aria-labelledby="add-heading">
+<h2 id="add-heading">Add an index</h2>
+<form method="post" action="{{ view.adding.action }}">
+{{ csrf_field() }}
+<label for="index-url">Address</label>
+<input id="index-url" name="url" type="text" inputmode="url" maxlength="2000" required placeholder="https://" value="{{ view.adding.url }}" aria-describedby="index-url-hint">
+<p class="detail" id="index-url-hint">Over HTTPS. A user name or password goes in the fields below, never in the address.</p>
+<label for="index-username">User name</label>
+<input id="index-username" name="username" type="text" maxlength="200" autocomplete="off" value="{{ view.adding.username }}">
+<label for="index-password">Password</label>
+<input id="index-password" name="password" type="password" autocomplete="new-password" aria-describedby="index-password-hint">
+<p class="detail" id="index-password-hint">Never shown again.</p>
+<p class="form-actions"><button type="submit">Add index</button> <a href="{{ view.adding.cancel_href }}">Cancel</a></p>
+</form>
+</section>
+{% else %}
+<p class="opens"><a class="button" href="{{ view.add_href }}">Add an index</a></p>
+{% endif %}
+<h2>Limits</h2>
+<table class="compact values">
+<caption class="visually-hidden">Limits</caption>
+<thead><tr><th scope="col">Limit</th><th scope="col">In force</th><th scope="col">Used now</th><th scope="col"><span class="visually-hidden">Change</span></th></tr></thead>
+<tbody>
+{% for line in view.limits %}
+<tr>
+<th scope="row">{{ line.text }}</th>
+<td>{{ line.now }}</td>
+<td>{{ line.used }}</td>
+<td class="changes">
+{% if line.editing %}
+<form class="change" method="post" action="{{ line.editing.action }}">
+{{ csrf_field() }}
+<input type="hidden" name="version" value="{{ line.editing.version }}">
+<label for="edit-value">New limit, {{ line.editing.unit }}</label>
+<input id="edit-value" name="value" type="text" inputmode="numeric" maxlength="7" required value="{{ line.editing.value }}">
+<p class="form-actions"><button type="submit">Save</button> <a href="{{ line.editing.cancel_href }}">Cancel</a></p>
+</form>
+{% else %}
+<a href="{{ line.edit_href }}">Edit<span class="visually-hidden"> {{ line.text }}</span></a>
+{% endif %}
+</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% endblock %}

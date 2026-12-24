@@ -159,9 +159,13 @@ def lock_and_measure(tx: Transaction) -> tuple[Limits, int]:
     The row is added first if it is missing, so two publishes measuring at once take turns, and
     the second sees the first's file.
     """
-    limits = lock_limits(tx)
+    return lock_limits(tx), stored_bytes(tx)
+
+
+def stored_bytes(tx: Transaction) -> int:
+    """The bytes the tenant keeps, incomplete files' included, read under no lock: to show, not to check."""
     measured = tx.fetch_one(_Stored, _STORED)
-    return limits, 0 if measured is None else measured.stored
+    return 0 if measured is None else measured.stored
 
 
 def kept_under(tx: Transaction, sha256: str) -> int:
