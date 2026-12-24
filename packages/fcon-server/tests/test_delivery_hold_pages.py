@@ -124,3 +124,14 @@ def test_a_page_leaves_out_what_a_decision_dropped_while_it_was_read(route: NewR
     monkeypatch.setattr(hold_changes.kept, "read", lambda tx, ids: {})  # every block decided and dropped meanwhile
 
     assert holds.show_hold(orders.store, approver(orders), hold_id).changes == []
+
+
+def test_a_whole_deliverys_page_leaves_out_what_a_rejection_dropped_while_it_was_read(
+    route: NewRoute, monkeypatch: pytest.MonkeyPatch
+):
+    orders = route({"approval": "every-delivery"})
+    deliver(orders, Shop(), *(an_order(int(key)) for key in FIVE), block_size=2)
+    [hold_id] = waiting_holds(orders)
+    monkeypatch.setattr(hold_changes.kept, "read", lambda tx, ids: {})  # every block rejected and dropped meanwhile
+
+    assert holds.show_hold(orders.store, approver(orders), hold_id).changes == []

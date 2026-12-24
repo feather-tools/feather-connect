@@ -38,6 +38,17 @@ def test_a_kept_change_reads_back_as_it_would_be_sent():
     assert decode_kept(encode_kept([PRICED])) == [PRICED]
 
 
+@pytest.mark.parametrize("cross_referenced", [True, False, None])
+def test_whether_the_route_holds_a_cross_reference_is_kept_so_a_kind_counted_again_is_the_same(
+    cross_referenced: bool | None,
+):
+    new = replace(PRICED, cross_referenced=cross_referenced)
+
+    [again] = decode_kept(encode_kept([new]))
+
+    assert (again.cross_referenced, again.kind) == (cross_referenced, new.kind)
+
+
 def test_a_field_one_change_lacks_stays_absent_beside_one_that_has_it():
     without = replace(PRICED, change_id="1002#0", key="1002", record={"item": 1002}, current=None)
 

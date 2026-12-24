@@ -133,7 +133,8 @@ def _of_delivery_hold(tx: Transaction, delivery_id: UUID, start: Place) -> list[
         at = Place(block.number, block.id, 0)
         found += [
             (replace(at, row=row), change)
-            for row, change in enumerate(kept.read(tx, [block.id])[block.id])
+            # A block a rejection dropped since it was listed was decided meanwhile: none of it waits now.
+            for row, change in enumerate(kept.read(tx, [block.id]).get(block.id, []))
             if change.role != "undeleted" and (at.block_number, at.kept_block_id, row) >= astuple(start)
         ]
         if len(found) > HOLD_PAGE:

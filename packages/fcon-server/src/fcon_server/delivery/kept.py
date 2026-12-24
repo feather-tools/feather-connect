@@ -69,7 +69,8 @@ class KeptChange:
     line: str | None = None
     why: str | None = field(default=None, repr=False)
     role: Role = "sent"
-    # Whether the route has the record's cross-reference; None when not told. Never kept: only `kind` reads it.
+    # Whether the route has the record's cross-reference; None when not told. Kept, so `kind` is the same when
+    # a delivery held as one is kept once more (adversarial review, round 3).
     cross_referenced: bool | None = field(default=None, repr=False, compare=False)
 
     @property
@@ -92,6 +93,7 @@ _KINDS: tuple[ChangeKind, ...] = ("new", "update", "delete")
 _TEXTS = ("change_id", "key", "op", "sent_key", "known_from", "rule", "line", "why", "role")
 _NUMBERS = ("commit_number", "block_number", "row_index")
 _VERSION = "version_id"
+_CROSSED = "cross_referenced"
 _SIDES = ("record", "current")  # each side's fields are columns named `<side>:<field>`, so the two never meet
 
 
@@ -111,6 +113,8 @@ def encode_kept(changes: Sequence[KeptChange]) -> bytes:
                 for name in _NUMBERS]  # fmt: skip
     versions = [None if change.version_id is None else str(change.version_id) for change in changes]
     columns.append((pa.field(_VERSION, pa.string()), pa.array(versions, pa.string())))
+    crossed = [change.cross_referenced for change in changes]
+    columns.append((pa.field(_CROSSED, pa.bool_()), pa.array(crossed, pa.bool_())))
     return write_columns([each for each, _ in columns], [array for _, array in columns])
 
 
@@ -128,6 +132,7 @@ def decode_kept(data: bytes) -> list[KeptChange]:
         KeptChange(
             **{name: row[name] for name in (*_TEXTS, *_NUMBERS)},
             version_id=None if row[_VERSION] is None else UUID(row[_VERSION]),
+            cross_referenced=row.get(_CROSSED),  # a block kept before it was has none
             record=record("record", row),
             current=record("current", row),
         )
