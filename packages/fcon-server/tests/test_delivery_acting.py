@@ -5,17 +5,18 @@ from dataclasses import dataclass, replace
 from uuid import uuid4
 
 import pytest
+from delivery_kit import answer
 from server_kit import Ledger, a_catalog, an_order
 
 from fcon_server.api.environment import Environment, NeedsAReasonError
-from fcon_server.delivery import acting, listing, recording, sending
+from fcon_server.delivery import acting, listing
 from fcon_server.delivery.acting import NeedsWhyError, SetAsideRead
 from fcon_server.delivery.browsing import SetAsideRow, set_aside_page
 from fcon_server.delivery.operating import OperationRefusedError
 from fcon_server.store.context import Context
 from fcon_server.store.errors import ChangedBySomeoneElseError, NotFoundError
 from fcon_server.store.tables import SET_ASIDE_RECORD
-from fcon_server.store.transaction import Store, Transaction
+from fcon_server.store.transaction import Store
 from fcon_server.users.rights import Caller, NotAllowedError, Role
 
 pytestmark = pytest.mark.database
@@ -33,16 +34,7 @@ def name_of(warehouse: Ledger) -> str:
 
 def refused_once(warehouse: Ledger) -> SetAsideRead:
     """Order 1001 refused by the warehouse and set aside, as the route's page reads it."""
-    attempt = warehouse.started(warehouse.seal(an_order(1001)))
-
-    def send(tx: Transaction) -> None:
-        for block in sending.blocks_to_send(tx, attempt):
-            changes = sending.block_changes(tx, attempt, block.number).changes
-            answers = [recording.Answer.to(each, "refused", reason="unknown product") for each in changes]
-            recording.block_done(tx, attempt, block.number, answers)
-        recording.finish(tx, attempt)
-
-    warehouse.run(send)
+    answer(warehouse, warehouse.seal(an_order(1001)), "1001")
     row = the_record(warehouse)
     return SetAsideRead(name_of(warehouse), row.id, row.row_version)
 

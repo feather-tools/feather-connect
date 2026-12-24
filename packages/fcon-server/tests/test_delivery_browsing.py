@@ -6,12 +6,13 @@ from datetime import timedelta
 from uuid import UUID
 
 import pytest
+from delivery_kit import answer, fail
 from server_kit import Ledger, a_catalog, an_order
 
 from fcon_server.catalog.known_settings import Kind
 from fcon_server.catalog.operator_settings import set_setting
 from fcon_server.dashboard.paging import Key
-from fcon_server.delivery import browsing, recording, sending
+from fcon_server.delivery import browsing
 from fcon_server.delivery.browsing import Narrowed
 from fcon_server.store.context import Context
 from fcon_server.store.errors import NotFoundError
@@ -67,30 +68,6 @@ def shop(store: Store, new_tenant: Callable[[], Context]) -> Shop:
         )
     assert named is not None
     return Shop(store, context, dataset_id, routes, named.name.split(".")[0])
-
-
-def answer(ledger: Ledger, delivery_id: UUID, *refused: str) -> None:
-    """Sends the delivery, the destination refusing the records of these keys."""
-    attempt = ledger.started(delivery_id)
-
-    def send(tx: Transaction) -> None:
-        for block in sending.blocks_to_send(tx, attempt):
-            answers = [
-                recording.Answer.to(each, "refused", reason=f"no customer of {each.key}")
-                if each.key in refused
-                else recording.Answer.to(each, "applied", dest_id=f"E-{each.key}")
-                for each in sending.block_changes(tx, attempt, block.number).changes
-            ]
-            recording.block_done(tx, attempt, block.number, answers)
-        recording.finish(tx, attempt)
-
-    ledger.run(send)
-
-
-def fail(ledger: Ledger, delivery_id: UUID, message: str) -> None:
-    """Tries the delivery once, which fails for good, saying `message`."""
-    attempt = ledger.started(delivery_id)
-    ledger.run(lambda tx: recording.fail(tx, attempt, "lasting", message))
 
 
 # -- the routes --------------------------------------------------------------------------------
@@ -252,7 +229,7 @@ def test_a_routes_set_aside_records_come_newest_first_with_their_slice(shop: Sho
     assert (newest.key, newest.slice, newest.reason, newest.state, newest.has_route) == (
         "1002",
         "19 Oct 2026",
-        "no customer of 1002",
+        "unknown product",
         "open",
         True,
     )

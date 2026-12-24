@@ -4,9 +4,10 @@ from collections.abc import Callable
 from uuid import UUID, uuid4
 
 import pytest
+from delivery_kit import answer, fail
 from server_kit import Ledger, an_order
 
-from fcon_server.delivery import listing, one_delivery, recording, resending, sending
+from fcon_server.delivery import listing, one_delivery, resending
 from fcon_server.delivery.one_delivery import AnswersWanted, Place, place_of
 from fcon_server.store.context import Context
 from fcon_server.store.errors import NotFoundError
@@ -19,29 +20,6 @@ pytestmark = pytest.mark.database
 
 def operator(warehouse: Ledger) -> Caller:
     return Caller(warehouse.tenant, Role.OPERATOR)
-
-
-def answer(warehouse: Ledger, delivery_id: UUID, *refused: str) -> None:
-    """Sends the delivery, the destination refusing the records of these keys."""
-    attempt = warehouse.started(delivery_id)
-
-    def send(tx: Transaction) -> None:
-        for block in sending.blocks_to_send(tx, attempt):
-            answers = [
-                recording.Answer.to(each, "refused", reason="unknown product")
-                if each.key in refused
-                else recording.Answer.to(each, "applied", dest_id=f"W-{each.key}")
-                for each in sending.block_changes(tx, attempt, block.number).changes
-            ]
-            recording.block_done(tx, attempt, block.number, answers)
-        recording.finish(tx, attempt)
-
-    warehouse.run(send)
-
-
-def fail(warehouse: Ledger, delivery_id: UUID) -> None:
-    attempt = warehouse.started(delivery_id)
-    warehouse.run(lambda tx: recording.fail(tx, attempt, "lasting", "no answer"))
 
 
 def answers(warehouse: Ledger, delivery_id: UUID, wanted: AnswersWanted | None = None) -> one_delivery.AnswersPage:
@@ -62,7 +40,7 @@ def test_a_delivery_shows_where_it_went_its_counts_and_its_attempts(warehouse: L
     [attempt] = shown.attempts
     assert (attempt.number, attempt.state, attempt.error) == (1, "succeeded", None)
     assert attempt.ended_at is not None and attempt.ended_at >= attempt.started_at
-    assert (shown.failed_task, shown.waits_behind, shown.superseded_by, shown.replay_of) == (None, None, None, None)
+    assert (shown.last_task, shown.waits_behind, shown.superseded_by, shown.replay_of) == (None, None, None, None)
 
 
 def test_a_waiting_delivery_names_the_one_it_waits_behind(warehouse: Ledger):
@@ -95,7 +73,7 @@ def test_a_superseded_delivery_names_the_one_that_superseded_it(warehouse: Ledge
     assert (shown.superseded_by.id, shown.superseded_by.version) == (second, 2)
 
 
-def test_a_failed_delivery_names_its_failed_task_to_retry(warehouse: Ledger):
+def test_a_failed_delivery_names_its_last_task_to_retry(warehouse: Ledger):
     delivery_id = warehouse.seal(an_order(1001))
     fail(warehouse, delivery_id)
 
@@ -109,8 +87,9 @@ def test_a_failed_delivery_names_its_failed_task_to_retry(warehouse: Ledger):
     warehouse.run(give_up)
     after = one_delivery.show_delivery(warehouse.store, operator(warehouse), delivery_id)
 
-    assert before.failed_task is None
-    assert after.failed_task is not None and after.failed_task.row_version == 1
+    assert before.last_task is not None and before.last_task.state == "queued"
+    assert after.last_task is not None
+    assert (after.last_task.id, after.last_task.state) == (before.last_task.id, "failed")
 
 
 def test_the_answers_show_each_records_outcome_and_never_what_was_sent(warehouse: Ledger):
