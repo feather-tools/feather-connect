@@ -1,5 +1,6 @@
 """A hold's waiting changes are shown a page at a time, paged by where each is kept (convention 14; approval-gate, decision 9)."""
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -7,10 +8,11 @@ import pytest
 from gate_kit import DAY, OVER_TWO, PRICE_MOVES, NewRoute, Shop, approver, deliver, new_route, prices, waiting_holds
 from server_kit import Ledger, an_order
 
-from fcon_server.delivery import deciding, hold_changes, holds
+from fcon_server.delivery import deciding, hold_changes, holds, kept
 from fcon_server.delivery.hold_changes import Totals
+from fcon_server.delivery.kept import KeptChange
 from fcon_server.store.context import Context
-from fcon_server.store.transaction import Store
+from fcon_server.store.transaction import Store, Transaction
 
 pytestmark = pytest.mark.database
 
@@ -118,10 +120,15 @@ def decided_totals(route: Ledger, hold_id: UUID) -> object:
     return None if found is None else found.decided_totals
 
 
+def nothing_kept(_tx: Transaction, _block_ids: Collection[UUID]) -> dict[UUID, list[KeptChange]]:
+    """Reads blocks that were all dropped after the page found them: none is there any more."""
+    return {}
+
+
 def test_a_page_leaves_out_what_a_decision_dropped_while_it_was_read(route: NewRoute, monkeypatch: pytest.MonkeyPatch):
     orders = five_held(route)
     [hold_id] = waiting_holds(orders)
-    monkeypatch.setattr(hold_changes.kept, "read", lambda tx, ids: {})  # every block decided and dropped meanwhile
+    monkeypatch.setattr(kept, "read", nothing_kept)  # every block decided and dropped meanwhile
 
     assert holds.show_hold(orders.store, approver(orders), hold_id).changes == []
 
@@ -132,7 +139,7 @@ def test_a_whole_deliverys_page_leaves_out_what_a_rejection_dropped_while_it_was
     orders = route({"approval": "every-delivery"})
     deliver(orders, Shop(), *(an_order(int(key)) for key in FIVE), block_size=2)
     [hold_id] = waiting_holds(orders)
-    monkeypatch.setattr(hold_changes.kept, "read", lambda tx, ids: {})  # every block rejected and dropped meanwhile
+    monkeypatch.setattr(kept, "read", nothing_kept)  # every block rejected and dropped meanwhile
 
     assert holds.show_hold(orders.store, approver(orders), hold_id).changes == []
 
