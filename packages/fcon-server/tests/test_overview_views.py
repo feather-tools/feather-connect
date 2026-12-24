@@ -58,7 +58,7 @@ def test_a_box_is_coloured_and_noted_by_its_state_and_work(box: Box, style: str,
     [
         (OpenWork(failed=3, set_aside=1), "on, 3 failed, 1 set aside"),
         (OpenWork(failed=3, set_aside=1, waiting=2), "on, 3 failed, and more"),
-        (OpenWork(failed=3, held=2, set_aside=1, waiting=2), "on, 3 failed, 2 held, and more"),
+        (OpenWork(failed=3, held=2, set_aside=1, waiting=2), "on, 3 failed, and more"),
     ],
 )
 def test_a_note_too_long_for_its_box_keeps_whole_parts_the_most_urgent_first(work: OpenWork, note: str):

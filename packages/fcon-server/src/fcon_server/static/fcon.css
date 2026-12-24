@@ -755,8 +755,10 @@ div.alert {
   white-space: normal;
 }
 
+/* Its names break where they are marked to, and within a word only when a part is wider than its cell can be. */
 .wide .long {
   min-width: 7rem;
+  overflow-wrap: break-word;
 }
 
 .wide td.time,

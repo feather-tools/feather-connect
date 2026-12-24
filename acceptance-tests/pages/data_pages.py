@@ -8,7 +8,7 @@ scenario's database, the one its dataset is recorded in and `fcon data read` rea
 What the pages hold (openspec/changes/dashboard-pages, design decisions 1 to 4):
 
 - The sidebar's item "Data" leads to a table captioned "Datasets": Dataset (a link to its page), Flow, Slices,
-  Last version, Last changed.
+  Newest version, Last changed.
 - A dataset's page has the tabs "Slices" and "Settings", a box "Record's key" with a button "Follow record", and
   a table captioned "Slices": Slice (its business name, a link to its page), Version, Records, Last changed.
 - A slice's page has a form of two version numbers, "Compare version" and "with", a button "Compare", and a

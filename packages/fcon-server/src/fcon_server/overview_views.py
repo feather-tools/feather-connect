@@ -194,7 +194,7 @@ def _note(box: Box) -> str:
     return ", ".join([state, *(f"{_number(count)} {what}" for count, what in work if count)])
 
 
-LONGEST_NOTE = 32  # characters of a note that fit in a box
+LONGEST_NOTE = 28  # characters of a note that fit in a box
 _MORE = "and more"
 
 

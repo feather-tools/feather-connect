@@ -272,6 +272,7 @@ ignore_names = [
     "limits_would_hold",
     "new_name",
     "no_rule",
-    "is_shared", "no_day",
+    "is_shared",
+    "no_day",
     "withheld",
 ]
