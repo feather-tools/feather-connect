@@ -40,7 +40,7 @@ A route says what waits for a person (issue #171; the operator's side is in
 `docs/server-commands.md` § Holds):
 
 ```python
-from fcon_sdk import Approval, MassDelete, Rule
+from fcon_sdk import Approval, MassDelete, Review, Rule
 
 prices = Route(Tills(), approval=Approval(
     rules={"price-moves": "price moves over 30%", "no-free-items": Rule("price below 1.00", required=True)},
@@ -56,6 +56,17 @@ Each becomes a route setting an operator can change; one marked `required` can o
 stricter. `fcon check` refuses a rule about a number (`moves over`, `below`, `above`) on a field the
 dataset's shape says is not a number (`rule-not-on-a-number`), and a rule it can't read (`bad-rule`,
 `bad-approval-mode`, `bad-mass-delete`).
+
+A route can also say how its changes are shown to the approver, with `review`:
+
+```python
+prices = Route(Tills(), review=Review(title="name", fields=("price", "vat_rate")))
+```
+
+`title` is the field a record is shown by, before its key; `fields` are those that matter most, shown
+first, and what the biggest change is counted by. Both name fields of what the route sends, and both
+may be left out: a record is then shown by its key, with every field that changes. Something that is
+not a `Review` is refused (`bad-review`).
 
 `fcon run`, a flow's test and `fcon data deliver` apply the same gate: what waits is in the result's
 `holds(route)` (and `held` in the counts). A test decides it with the engine's

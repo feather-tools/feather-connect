@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: The Holds pages are an approver's
-The system SHALL show the holds, and let anyone decide one, only to a person given the right to decide holds, whatever their role.
+The system SHALL show the holds, and let anyone decide one, only to an operator or above who has been given the right to decide holds: neither the role nor the right is enough alone, an administrator's role included.
 
 #### Scenario: An operator who is no approver is refused
 
@@ -95,7 +95,7 @@ And item 1002 still waits for approval on "tills"
 ```
 
 ### Requirement: A decision is confirmed before anything is sent
-The system SHALL say what a decision will do, with how many changes of each kind it covers, before an approver makes it. Deletes are never approved together with other changes, but on their own.
+The system SHALL say what a decision will do, with how many changes of each kind it covers, before an approver makes it. Deletes are never approved together with other changes, but on their own; of a delivery held as one, which is decided whole, they need a tick of their own.
 
 #### Scenario: A price and forty deletes
 
