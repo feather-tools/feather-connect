@@ -61,6 +61,15 @@ class AttemptBlocks:
         self.delivery = delivery
         self.taken_out: set[str] = set()  # the change ids an earlier attempt took out to wait for approval
 
+    @property
+    def replaces_slice(self) -> bool:
+        """Whether the delivery replaces its slice: its route's way, and it holds the slice's state.
+
+        A released delivery holds only some records, so it replaces nothing, on any route (adversarial
+        review, round 5).
+        """
+        return self.route.replaces_slices and self.delivery.content == "state"
+
     def numbers(self, *, done_too: bool = False) -> list[int]:
         """The numbers of the delivery's blocks still to send, or of every one."""
         with self.store.transaction(self.context) as tx:
@@ -99,7 +108,7 @@ class AttemptBlocks:
     ) -> None:
         """Commits what waits, has the rest written, and records every answer."""
         says_the_whole = read.block.kind in {"complete", "starting"}  # a slice's state, or a route's starting one
-        clears_slice = self.route.replaces_slices and says_the_whole and read.is_whole
+        clears_slice = self.replaces_slice and says_the_whole and read.is_whole
         is_written = bool(going) or clears_slice
         with self.store.transaction(self.context) as tx:
             if is_written:

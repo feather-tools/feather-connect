@@ -33,12 +33,25 @@ from gate_kit import (
 )
 from server_kit import Ledger, a_catalog, an_order
 
+from fcon_sdk.boundary.judging import ShapedBlock
 from fcon_sdk.boundary.secrets import MASK, Redactor
 from fcon_sdk.changes import Change, ChangeBlock
 from fcon_sdk.core.keys import change_id
 from fcon_server.data.blocks import decode_records
-from fcon_server.delivery import gate, ledger, listing, operating, outgoing, recording, releasing, sending, starting
+from fcon_server.delivery import (
+    gate,
+    ledger,
+    listing,
+    operating,
+    outgoing,
+    recording,
+    releasing,
+    routes,
+    sending,
+    starting,
+)
 from fcon_server.delivery.gate import CannotKeepError, ShapedOtherwiseError
+from fcon_server.delivery.gate_blocks import AttemptBlocks
 from fcon_server.delivery.gate_host import CannotReadError, Written
 from fcon_server.store.context import Context
 from fcon_server.store.tables import WAITING_RECORD
@@ -254,6 +267,27 @@ def _released_again(tx: Transaction, route: Ledger) -> UUID:
 
 
 _OF_ROUTE = "SELECT id FROM fcon.delivery WHERE tenant_id = %(tenant_id)s AND route_id = %(id)s"
+
+
+def replaces_slice(on: Ledger, shop: Shop, delivery_id: UUID) -> bool:
+    """Whether the gate takes the delivery, started, to replace its slice."""
+    attempt = on.started(delivery_id)
+    return on.run(
+        lambda tx: (
+            AttemptBlocks(
+                on.store, on.tenant, attempt, shop, routes.route(tx, on.route_id), ledger.read(tx, delivery_id)
+            ).replaces_slice
+        )
+    )
+
+
+def test_a_slices_state_replaces_it_and_a_release_of_some_of_its_records_does_not(route: NewRoute):
+    shop, price_list, other_list = Shop(), *(replacing(route, {"approval": "every-delivery"}) for _ in range(2))
+    price_list.seal(an_order(1001))
+    released = price_list.run(lambda tx: _released_again(tx, price_list))
+
+    assert replaces_slice(other_list, shop, other_list.seal(an_order(1001))) is True
+    assert replaces_slice(price_list, shop, released) is False
 
 
 def test_the_routes_own_precondition_holds_what_it_says_yes_to(route: NewRoute):
@@ -601,6 +635,17 @@ def test_a_replacement_sent_to_another_key_than_it_was_judged_for_fails(route: N
         deliver(price_list, shop, an_order(1001))
 
     assert shop.got == []
+
+
+def test_what_was_judged_is_told_by_the_pieces_that_go_whatever_was_taken_out_of_the_block():
+    piece = Change("1001#0", "upsert", "1001", {"amount": "5.00"}, "idem")
+    sent = ShapedBlock((piece,), preconditions={"1001#0": frozenset({"clearance"})})
+    with_a_follower = ShapedBlock(
+        (piece,), skipped=("1002",), preconditions={**sent.preconditions, "1003#0": frozenset({"clearance"})}
+    )
+
+    assert gate.shaped_digest(with_a_follower) == gate.shaped_digest(sent)
+    assert gate.shaped_digest(ShapedBlock((piece,))) != gate.shaped_digest(sent)
 
 
 def test_a_resumed_attempt_compares_its_blocks_with_what_the_first_one_judged(route: NewRoute):

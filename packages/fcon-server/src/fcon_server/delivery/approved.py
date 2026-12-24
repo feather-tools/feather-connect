@@ -89,7 +89,7 @@ class Approved:
         lacks then is what it removed itself (adversarial review, round 2).
         """
         numbers = self._blocks.numbers()
-        if self._blocks.route.replaces_slices and len(numbers) < len(self._blocks.numbers(done_too=True)):
+        if self._blocks.replaces_slice and len(numbers) < len(self._blocks.numbers(done_too=True)):
             return False
         changed: dict[str, KeptChange] = {}
         for number in numbers:
@@ -136,7 +136,7 @@ class Approved:
             self._read_again(read) if self._blocks.delivery.content == "kept" else ReadAgain(frozenset(self._already))
         )
         # A slice's replacement is written whole: a record left out would be removed.
-        already = frozenset[str]() if self._blocks.route.replaces_slices else again.already
+        already = frozenset[str]() if self._blocks.replaces_slice else again.already
         stays = {*already, *again.changed, *self._blocks.taken_out}
         by_id = {change.change_id: change for change in read.changes}
         answers = [_already_there(change) for change in read.changes if change.change_id in already]

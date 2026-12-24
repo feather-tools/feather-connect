@@ -190,8 +190,8 @@ class Gate:
         """Whether the delivery has to be judged whole, told from what it could delete at most."""
         at_most: int | None = 0
         if can_be_mass_delete(self._policy, MOST_RECORDS):
-            at_most = self._what_is_there(tx).held.count if self._route.replaces_slices else self._most_deletes(tx)
-        self.is_whole_needed = needs_whole(self._policy, at_most, replaces_slices=self._route.replaces_slices)
+            at_most = self._what_is_there(tx).held.count if self._blocks.replaces_slice else self._most_deletes(tx)
+        self.is_whole_needed = needs_whole(self._policy, at_most, replaces_slices=self._blocks.replaces_slice)
         return self.is_whole_needed
 
     def _most_deletes(self, tx: Transaction) -> int:
@@ -201,7 +201,7 @@ class Gate:
     def _what_is_there(self, tx: Transaction) -> SliceHoldings:
         """What the destination has of the slice, read once per attempt."""
         if self._holdings is None:
-            read = holdings.replaced if self._route.replaces_slices else holdings.referenced
+            read = holdings.replaced if self._blocks.replaces_slice else holdings.referenced
             self._holdings = read(tx, self._delivery)
         return self._holdings
 
@@ -230,10 +230,10 @@ class Gate:
 
         A replacement is compared with what its slice had, so the blocks an earlier attempt sent count too.
         """
-        tally = Tally(self._policy, replaces_slices=self._route.replaces_slices)
-        for number in self._blocks.numbers(done_too=self._route.replaces_slices):
+        tally = Tally(self._policy, replaces_slices=self._blocks.replaces_slice)
+        for number in self._blocks.numbers(done_too=self._blocks.replaces_slice):
             looked = self._look_at(BlockToSend(number, maybe_sent=False), for_whole=True)
-            self._judged_as[number] = _digest(looked.shaped)
+            self._judged_as[number] = shaped_digest(looked.shaped)
             for piece in looked.shaped.pieces:
                 tally.add(key_of(piece.change_id), _as_piece(piece, looked.shaped, looked.known))
         with self._blocks.store.transaction(self._blocks.context) as tx:
@@ -330,7 +330,7 @@ class Gate:
         read = looked.read
         pieces = self._judge_all(looked, self.verdict)
         # A slice's replacement goes whole or waits whole, and this one goes.
-        holds = not self._route.replaces_slices
+        holds = not self._blocks.replaces_slice
         waits = [each for each in pieces if holds and each.said.waits]
         going = [each for each in pieces if not (holds and each.said.waits)]
         held, secret = self._apart(waits)
@@ -344,7 +344,7 @@ class Gate:
     def _as_judged(self, number: int, shaped: ShapedBlock) -> None:
         """Raises `ShapedOtherwiseError` when block `number` is shaped otherwise than when the delivery was judged whole."""
         judged_as = self._judged_as.get(number)
-        if judged_as is not None and judged_as != _digest(shaped):
+        if judged_as is not None and judged_as != shaped_digest(shaped):
             raise ShapedOtherwiseError(
                 f"block {number}: the route's transforms answered otherwise when sending than when judging"
                 " the whole delivery, so it is not sent. A transform must give the same answer for the same"
@@ -362,7 +362,7 @@ class Gate:
         shaped = self._shape(read)
         compares = needs_current(self._policy)
         if for_whole:
-            compares = whole_needs_current(self._policy, replaces_slices=self._route.replaces_slices)
+            compares = whole_needs_current(self._policy, replaces_slices=self._blocks.replaces_slice)
         is_compared = compares or bool(self.waiting_groups)
         looked = _Looked(read, shaped, self._look_up(read.block, shaped.pieces) if is_compared else {})
         return self._without_followers(looked) if self.waiting_groups else looked
@@ -429,7 +429,7 @@ class Gate:
     def _said_of(self, looked: _Looked, piece: Change, verdict: Verdict) -> Judged:
         """What the policy says of the piece; one of a record rejected before waits whatever it says, for that reason."""
         judged_as = _as_piece(piece, looked.shaped, looked.known)
-        said = judge(self._policy, verdict, judged_as, clears_absent=self._route.replaces_slices)
+        said = judge(self._policy, verdict, judged_as, clears_absent=self._blocks.replaces_slice)
         if key_of(piece.change_id) not in self.rejected_before:
             return said
         return replace(said, waits=True, line=REJECTED_BEFORE, why=REJECTED_BEFORE)
@@ -456,7 +456,7 @@ class Gate:
         """
         can_be_kept = [each for each in held if not self._holds_a_secret(each.piece)]
         secret = [each for each in held if self._holds_a_secret(each.piece)]
-        if secret and self._route.replaces_slices:
+        if secret and self._blocks.replaces_slice:
             raise CannotKeepError(f"{len(secret)} record(s) of the slice can't wait: {HOLDS_A_SECRET}")
         return can_be_kept, secret
 
@@ -519,9 +519,14 @@ def _kept_as(source: sending.Change, delivery: Delivery) -> KeptChange:
     return KeptChange(change_id(source.key), source.key, source.op, source.key, source.fields, *where)
 
 
-def _digest(shaped: ShapedBlock) -> str:
-    """What a block's transforms made of it, as one hash: its pieces and their keys, the keys sent nothing, the preconditions."""
-    pieces = [[each.change_id, each.op, each.key, each.record] for each in shaped.pieces]
-    preconditions = {change: sorted(names) for change, names in shaped.preconditions.items()}
-    said = canonical_json([pieces, sorted(shaped.skipped), sorted(shaped.undeleted), preconditions])
-    return hashlib.sha256(said.encode()).hexdigest()
+def shaped_digest(shaped: ShapedBlock) -> str:
+    """What a block's transforms made of the pieces that go, as one hash: each piece, its key and its preconditions.
+
+    Only the pieces that remain count: a record taken out of the block afterwards, following a waiting
+    group, is shaped when judging and not when sending (adversarial review, round 5).
+    """
+    pieces = [
+        [each.change_id, each.op, each.key, each.record, sorted(shaped.preconditions.get(each.change_id, ()))]
+        for each in shaped.pieces
+    ]
+    return hashlib.sha256(canonical_json(pieces).encode()).hexdigest()
