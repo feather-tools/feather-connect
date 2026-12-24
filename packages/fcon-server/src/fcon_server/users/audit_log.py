@@ -326,9 +326,12 @@ class _Field:
     after: str | None
 
 
+# The digest a group of changes is known by is left out: a value with few possible ones could be guessed from it.
 _FIELDS = """
     WITH record AS MATERIALIZED (
-        SELECT a.action, a.before, a.after FROM fcon.audit a WHERE a.tenant_id = %(tenant_id)s AND a.id = %(id)s)
+        SELECT a.action, a.before - 'group_digest' #- '{verdict,groups}' AS before,
+            a.after - 'group_digest' #- '{verdict,groups}' AS after
+        FROM fcon.audit a WHERE a.tenant_id = %(tenant_id)s AND a.id = %(id)s)
     SELECT coalesce(was.key, now.key) AS name, left(was.value, %(longest)s) AS before,
         left(now.value, %(longest)s) AS after
     FROM (SELECT each.key, each.value FROM record, jsonb_each_text(record.before) AS each) AS was

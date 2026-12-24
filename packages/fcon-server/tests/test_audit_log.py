@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
+from psycopg.types.json import Jsonb
 
 from fcon_server.catalog.definitions import read_definitions
 from fcon_server.catalog.operator_settings import clear_setting, set_setting
@@ -280,6 +281,25 @@ def test_a_secret_an_old_record_holds_is_still_not_shown(office: Office, databas
         )
 
     assert "leaked" not in repr(audit_record(office.store, office.ann, record_id))
+
+
+def test_a_groups_digest_is_never_shown(office: Office, database_url: str):
+    record_id = new_id()
+    verdict = {"why": "4 deletes", "groups": {"ab" * 32: "low"}}
+    after = Jsonb({"verdict": verdict, "group_digest": "ab" * 32, "rule": "low"})
+    with psycopg.connect(database_url) as connection:
+        connection.execute(
+            "INSERT INTO fcon.audit (tenant_id, id, created_at, created_by, request_id, table_name, action, row_key, after)"
+            " VALUES (%s, %s, %s, 'user:x', 'r', 'fcon.delivery', 'insert', 'x', %s)",
+            [office.ann.context.tenant_id, record_id, NOW, after],
+        )
+
+    shown = audit_record(office.store, office.ann, record_id)
+
+    assert [(field.name, field.after) for field in shown.fields] == [
+        ("rule", "low"),
+        ("verdict", '{"why": "4 deletes"}'),
+    ]
 
 
 def test_a_long_value_is_cut(office: Office):
