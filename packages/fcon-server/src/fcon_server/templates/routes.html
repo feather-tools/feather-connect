@@ -9,15 +9,15 @@
 <tbody>
 {% for line in view.lines %}
 <tr>
-<th scope="row"><a href="{{ line.href }}">{{ line.name }}</a></th>
-<td><a href="{{ line.dataset.href }}">{{ line.dataset.text }}</a></td>
-<td>{% if line.destination %}{% set link = line.destination %}{% include "_link.html" %}{% endif %}</td>
+<th scope="row" class="long"><a href="{{ line.href }}">{{ line.name }}</a></th>
+<td class="long"><a href="{{ line.dataset.href }}">{{ line.dataset.text }}</a></td>
+<td class="long">{% if line.destination %}{% set link = line.destination %}{% include "_link.html" %}{% endif %}</td>
 <td>{% set standing = line.standing %}{% include "_route_state.html" %}</td>
 <td class="number">{{ line.waiting }}</td>
 {{ number(line.holds) }}
 {{ number(line.failed) }}
 {{ number(line.set_aside) }}
-<td>{% if line.last %}<a href="{{ line.last.href }}" class="time">{{ line.last.made_at }}</a> <span class="badge state-{{ line.last.state }}">{{ line.last.state }}</span>{% else %}{{ view.never }}{% endif %}</td>
+<td class="time">{% if line.last %}<a href="{{ line.last.href }}">{{ line.last.made_at }}</a> <span class="badge state-{{ line.last.state }}">{{ line.last.state }}</span>{% else %}{{ view.never }}{% endif %}</td>
 </tr>
 {% endfor %}
 </tbody>

@@ -28,7 +28,7 @@
 {% for line in view.lines %}
 <tr>
 <th scope="row" class="time">{{ line.at }}</th>
-<td>{{ line.who }}</td>
+<td class="long">{{ line.who }}</td>
 <td>{{ line.did }}</td>
 <td class="kept">{{ line.item }}</td>
 <td class="kept">{{ line.reason }}</td>

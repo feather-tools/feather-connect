@@ -6,6 +6,7 @@ with the page and the refusal's text; nothing done twice for a second press, and
 another person's overwritten.
 """
 
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -104,6 +105,14 @@ def test_the_routes_show_how_each_stands_its_open_work_and_its_last_delivery(sho
     assert listed[LAST].endswith("UTC applied")
     assert words(shown, ".sidebar [aria-current=page]") == ["Routes"]
     assert [str(each["href"]) for each in shown.select("td.number a")] == [f"{shop.path}/set-aside?state=open"]
+
+
+def test_only_the_names_of_the_routes_table_may_break_within_a_word(shop: Shop, client: TestClient):
+    shown = page(client, "/routes")
+
+    assert words(shown, "tbody .long") == row(shown, shop.name)[: DESTINATION + 1]
+    stylesheet = client.get("/static/fcon.css").text
+    assert [rule for rule in re.findall(r"([^{}]*)\{[^}]*overflow-wrap: anywhere", stylesheet) if ".wide" in rule] == []
 
 
 def test_the_routes_say_where_the_records_set_aside_as_they_were_read_are(shop: Shop, client: TestClient):

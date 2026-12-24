@@ -41,8 +41,8 @@
 <tbody>
 {% for line in view.lines %}
 <tr>
-<th scope="row">{{ line.name }}</th>
-<td>{% if line.owner.href %}<a href="{{ line.owner.href }}">{{ line.owner.text }}</a>{% else %}{{ line.owner.text }}{% endif %}</td>
+<th scope="row" class="long">{{ line.name }}</th>
+<td class="long">{% if line.owner.href %}<a href="{{ line.owner.href }}">{{ line.owner.text }}</a>{% else %}{{ line.owner.text }}{% endif %}</td>
 <td>{{ line.role }}</td>
 <td>{{ line.scope }}</td>
 <td class="time">{{ line.made }}</td>
