@@ -502,7 +502,6 @@ class RecordView:
     last_changed: int
     fields_heading: str
     fields: tuple[tuple[str, str], ...]
-    shows_sent: bool
     routes: tuple[RouteLine, ...]
     lines: tuple[HistoryLine, ...]
     newest: Link | None
@@ -561,7 +560,6 @@ def record_view(who: Who, found: History, start: str = "") -> RecordView:
         last_changed=found.last_changed_by,
         fields_heading="The record now" if found.is_present else "The record as it was deleted",
         fields=tuple(found.fields.items()),
-        shows_sent=who.may(Action.SEE_DELIVERIES),
         routes=tuple(_route_line(who, each) for each in found.routes),
         lines=tuple(_history_line(name, each) for each in found.versions),
         newest=Link(NEWEST, address(path, key)) if start else None,

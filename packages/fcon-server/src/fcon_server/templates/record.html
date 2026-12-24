@@ -24,12 +24,12 @@
 {% if view.routes %}
 <table class="compact values">
 <caption>On its routes</caption>
-<thead><tr><th scope="col">Route</th>{% if view.shows_sent %}<th scope="col">Sent as</th>{% endif %}<th scope="col">Destination’s id</th><th scope="col">Last outcome</th><th scope="col">When</th></tr></thead>
+<thead><tr><th scope="col">Route</th><th scope="col">Sent as</th><th scope="col">Destination’s id</th><th scope="col">Last outcome</th><th scope="col">When</th></tr></thead>
 <tbody>
 {% for line in view.routes %}
 <tr>
 <th scope="row">{% if line.route.href %}<a href="{{ line.route.href }}">{{ line.route.text }}</a>{% else %}{{ line.route.text }}{% endif %}</th>
-{% if view.shows_sent %}<td>{{ line.sent_as }}</td>{% endif %}
+<td>{{ line.sent_as }}</td>
 <td>{{ line.dest_id }}</td>
 <td><span class="badge state-{{ line.state }}">{{ line.outcome }}</span>{% if line.more %} <span class="detail">{{ line.more }}</span>{% endif %}{% if line.reason %} <span class="detail">{{ line.reason }}</span>{% endif %}</td>
 <td>{% if line.href %}<a href="{{ line.href }}">{{ line.at }}</a>{% else %}{{ line.at }}{% endif %}</td>

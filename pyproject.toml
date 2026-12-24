@@ -176,7 +176,6 @@ ignore_names = [
     "first_version",
     "second_version",
     "fields_heading",
-    "shows_sent",
     "no_fields",
     "no_routes",
     "pytestmark",  # pytest reads a test module's marks from it

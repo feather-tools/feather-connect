@@ -16,8 +16,8 @@ What the pages hold (openspec/changes/dashboard-pages, design decisions 1 to 4):
 - Two versions compared are a table captioned "Between version 1 and version 2" with one body per record: its
   key, what happened to it, then a line per field that differs, with its value at each version. A personal value
   is `****`, and a personal field that differs says "changed".
-- A record's page has the tables "The record now" (Field, Value), "On its routes" (Route, Destination's id, Last
-  outcome, When) and "History" (Version, Slice, Change, What changed, When). A key the dataset never had is
+- A record's page has the tables "The record now" (Field, Value), "On its routes" (Route, Sent as, Destination's id,
+  Last outcome, When) and "History" (Version, Slice, Change, What changed, When). A key the dataset never had is
   answered 404 with the dataset's page, whose alert says so.
 - The settings are the table of a flow's page (pages/flow_pages.py); a viewer has no Edit in it.
 

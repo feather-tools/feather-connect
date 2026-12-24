@@ -176,10 +176,10 @@ def test_an_applied_record_shows_the_destinations_id_and_when(warehouse: Ledger)
     [route] = followed(warehouse).routes
 
     assert (route.outcome, route.dest_id, route.at is not None) == ("applied", "W-1002", True)
-    assert (route.delivery_id, route.sent_as, route.reason) == (None, None, None)  # an operator's
+    assert (route.sent_as, route.delivery_id) == ("1002", None)  # the delivery is an operator's
 
 
-def test_an_operator_sees_the_delivery_and_what_it_was_sent_as(warehouse: Ledger):
+def test_an_operator_sees_the_delivery_too(warehouse: Ledger):
     delivery_id = warehouse.seal(an_order(1001), an_order(1002))
     warehouse.apply(delivery_id)
 

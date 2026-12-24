@@ -349,7 +349,7 @@ def test_a_record_is_found_by_its_key_and_followed(orders: Ledger, vera: TestCli
     )
     assert row(shown, "amount") == ["amount", "12.00"]
     route = row(shown, name_of(orders, orders.route_id))
-    assert (route[1:3], route[-1].endswith("UTC")) == (["W-1002", "applied"], True)
+    assert (route[1:4], route[-1].endswith("UTC")) == (["1002", "W-1002", "applied"], True)
     assert row(shown, "2")[1:4] == ["18 Oct 2026", "changed", "amount"]
     assert row(shown, "1")[1:4] == ["18 Oct 2026", "added", ""]
 
@@ -371,9 +371,10 @@ def test_only_an_operator_sees_why_the_destination_refused_a_record(
 
     seen, known = page(vera, address), page(olive, address)
 
-    assert row(seen, route)[1:3] == ["", "refused set aside, waiting for an operator"]
+    assert row(seen, route)[1:4] == ["1002", "", "refused set aside, waiting for an operator"]
     assert row(known, route)[1:4] == ["1002", "", "refused set aside, waiting for an operator credit limit exceeded"]
     assert [each for each in links(known) if each.startswith("/deliveries/")]
+    assert not [each for each in links(seen) if each.startswith("/deliveries/")]
 
 
 def test_a_moved_and_a_deleted_record_say_so(orders: Ledger, vera: TestClient):

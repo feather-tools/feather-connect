@@ -4,8 +4,8 @@ Record state says which slice the record is in and which version changed it last
 back from there through the slice's versions, `LOOKED_THROUGH` a page (dashboard-pages, design
 decision 4), and goes on in the slice a record came from where a version says it moved. It stops
 where versions are no longer kept. Only the key column of a block is read until one holds the key.
-Personal values are hidden (`masking`). What the destination was sent it as, and its own reason,
-are an operator's: they are the destination's and the transform's own text (decision 1).
+Personal values are hidden (`masking`). The destination's own reason for a refusal is an
+operator's, as the delivery is: it is the destination's own text (decision 1).
 """
 
 from collections.abc import Sequence
@@ -77,7 +77,8 @@ class RecordVersion:
 class OnRoute:
     """What came of the record on a route: in words, when, the destination's id of it, and, for an operator, more.
 
-    `sent_as` and `reason` are None for a caller who may not see deliveries, as when there is none.
+    `sent_as` is the key the destination got, None when its delivery's answers no longer say. `reason` and
+    `delivery_id` are None for a caller who may not see deliveries, as when there is none.
     """
 
     route: str
@@ -362,10 +363,10 @@ def _on_routes(tx: Transaction, dataset: Dataset, key: str, *, may_see_deliverie
         if last is None:
             shown.append(OnRoute(route.name, "not sent yet"))
             continue
-        line = OnRoute(route.name, _outcome(last), last.at, last.dest_id)
-        if may_see_deliveries and last.delivery_id is not None:
-            sent_as = _sent_as(tx, last.delivery_id, key)
-            line = replace(line, delivery_id=last.delivery_id, sent_as=sent_as, reason=last.reason)
+        sent_as = None if last.delivery_id is None else _sent_as(tx, last.delivery_id, key)
+        line = OnRoute(route.name, _outcome(last), last.at, last.dest_id, sent_as=sent_as)
+        if may_see_deliveries:
+            line = replace(line, delivery_id=last.delivery_id, reason=last.reason)
         shown.append(line)
     return tuple(shown)
 
