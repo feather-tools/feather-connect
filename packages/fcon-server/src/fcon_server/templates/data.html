@@ -1,0 +1,24 @@
+{#- The Data page: every dataset, its flow, its slices, its last version (dashboard-pages). -#}
+{% extends "app.html" %}
+{% block content %}
+{% if view.lines %}
+<table class="compact">
+<caption class="visually-hidden">Datasets</caption>
+<thead><tr><th scope="col">Dataset</th><th scope="col">Flow</th><th scope="col" class="number">Slices</th><th scope="col" class="number">Last version</th><th scope="col">Last changed</th></tr></thead>
+<tbody>
+{% for line in view.lines %}
+<tr>
+<th scope="row"><a href="{{ line.href }}">{{ line.name }}</a>{% if line.note %} <span class="detail">{{ line.note }}</span>{% endif %}</th>
+<td>{{ line.flows }}</td>
+<td class="number">{{ line.slices }}</td>
+<td class="number">{{ line.version }}</td>
+<td>{{ line.last_changed }}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}
+<p>{{ view.empty }}</p>
+{% endif %}
+{% include "_first_next.html" %}
+{% endblock %}

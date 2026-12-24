@@ -19,7 +19,7 @@ from fcon_server.store.tables import CATALOG_DEFINITION, HOLD, PACKAGE_VERSION, 
 from fcon_server.store.transaction import Transaction
 from fcon_server.users.rights import Caller, Role
 
-DAY_18, DAY_19 = {"day": "2026-10-18"}, {"day": "2026-10-19"}
+DAY_18 = {"day": "2026-10-18"}
 
 
 @dataclass(frozen=True)

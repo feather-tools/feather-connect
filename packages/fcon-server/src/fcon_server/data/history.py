@@ -329,25 +329,28 @@ def _outcome(last: _Event) -> str:
 
 
 @dataclass(frozen=True)
-class _Answers:
-    """A block of a delivery's answers."""
+class _AnswerBlock:
+    """A block of a delivery's answers, without its bytes."""
 
-    data: bytes
+    id: UUID
 
 
 _ANSWERS = """
-    SELECT data FROM fcon.delivery_answer
+    SELECT id FROM fcon.delivery_answer
     WHERE tenant_id = %(tenant_id)s AND delivery_id = %(delivery_id)s ORDER BY block_number DESC LIMIT %(limit)s
 """
+_ANSWER = "SELECT data FROM fcon.delivery_answer WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
 _ANSWER_BLOCKS = 40  # of one delivery, looked through for what the record was sent as
 
 
 def _sent_as(tx: Transaction, delivery_id: UUID, key: str) -> str | None:
     """The key the destination was sent for the record, from the delivery's answers; None when not found among them."""
-    for block in tx.fetch_all(_Answers, _ANSWERS, {"delivery_id": delivery_id, "limit": _ANSWER_BLOCKS}):
-        for each, sent in zip(decode_column(block.data, "key"), decode_column(block.data, "sent_key"), strict=True):
-            if each == key:
-                return None if sent is None else str(sent)
+    for block in tx.fetch_all(_AnswerBlock, _ANSWERS, {"delivery_id": delivery_id, "limit": _ANSWER_BLOCKS}):
+        data = b"".join(each.data for each in tx.fetch_all(_Data, _ANSWER, {"id": block.id}))
+        keys = decode_column(data, "key")
+        if key in keys:
+            sent = decode_column(data, "sent_key")[keys.index(key)]
+            return None if sent is None else str(sent)
     return None
 
 
@@ -417,10 +420,8 @@ def follow_record(store: Store, caller: Caller, name: str, key: str, start: Plac
 
 def _content_now(tx: Transaction, dataset: Dataset, key: str, newest: Place) -> dict[str, Any]:
     """The record's fields as the version that last changed it holds them; none when that version is no longer kept."""
-    for version in tx.fetch_all(
-        _Version, _VERSIONS, {"slice_id": newest.slice_id, "before": newest.before, "limit": 1}
-    ):
-        held = _Looking(tx, dataset, key).held_by(version.id) if version.state == "sealed" else None
-        if held is not None:
-            return held.fields
-    return {}
+    version = tx.fetch_one(_Version, _VERSIONS, {"slice_id": newest.slice_id, "before": newest.before, "limit": 1})
+    if version is None or version.state != "sealed":
+        return {}
+    held = _Looking(tx, dataset, key).held_by(version.id)
+    return {} if held is None else held.fields

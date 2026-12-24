@@ -1,0 +1,66 @@
+{#- One record followed: as it is now, what came of it on each route, and each version that changed it (dashboard-pages). -#}
+{% extends "app.html" %}
+{% block content %}
+<dl class="facts">
+<div><dt>Dataset</dt><dd><a href="{{ view.dataset.href }}">{{ view.dataset.text }}</a></dd></div>
+<div><dt>Slice</dt><dd><a href="{{ view.slice.href }}">{{ view.slice.text }}</a></dd></div>
+<div><dt>State</dt><dd>{{ view.state }}</dd></div>
+<div><dt>Last changed</dt><dd>version {{ view.last_changed }}</dd></div>
+</dl>
+<h2>{{ view.fields_heading }}</h2>
+{% if view.fields %}
+<table class="compact values">
+<thead><tr><th scope="col">Field</th><th scope="col">Value</th></tr></thead>
+<tbody>
+{% for name, value in view.fields %}
+<tr><th scope="row">{{ name }}</th><td class="value">{{ value }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}
+<p>{{ view.no_fields }}</p>
+{% endif %}
+<h2>On its routes</h2>
+{% if view.routes %}
+<table class="compact">
+<thead><tr><th scope="col">Route</th>{% if view.shows_sent %}<th scope="col">Sent as</th>{% endif %}<th scope="col">Destination’s id</th><th scope="col">Last outcome</th><th scope="col">When</th></tr></thead>
+<tbody>
+{% for line in view.routes %}
+<tr>
+<th scope="row">{% if line.route.href %}<a href="{{ line.route.href }}">{{ line.route.text }}</a>{% else %}{{ line.route.text }}{% endif %}</th>
+{% if view.shows_sent %}<td>{{ line.sent_as }}</td>{% endif %}
+<td>{{ line.dest_id }}</td>
+<td><span class="badge state-{{ line.state }}">{{ line.outcome }}</span>{% if line.more %} <span class="detail">{{ line.more }}</span>{% endif %}{% if line.reason %} <span class="detail">{{ line.reason }}</span>{% endif %}</td>
+<td>{% if line.href %}<a href="{{ line.href }}">{{ line.at }}</a>{% else %}{{ line.at }}{% endif %}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}
+<p>{{ view.no_routes }}</p>
+{% endif %}
+<h2>History</h2>
+{% if view.lines %}
+<table class="compact">
+<thead><tr><th scope="col">Version</th><th scope="col">Slice</th><th scope="col">Change</th><th scope="col">What changed</th><th scope="col">When</th></tr></thead>
+<tbody>
+{% for line in view.lines %}
+<tr>
+<th scope="row"><a href="{{ line.href }}">{{ line.number }}</a></th>
+<td>{{ line.slice }}</td>
+<td><span class="badge state-{{ line.change }}">{{ line.change }}</span></td>
+<td>{{ line.what }}</td>
+<td>{{ line.read_at }}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% elif not view.ended %}
+<p>{{ view.empty }}</p>
+{% endif %}
+{% if view.ended %}<p class="detail">{{ view.ended }}</p>{% endif %}
+<p class="paging">
+{% if view.newest %}<a href="{{ view.newest.href }}">{{ view.newest.text }}</a>{% endif %}
+{% if view.further %}<a href="{{ view.further.href }}" rel="next">{{ view.further.text }}</a>{% endif %}
+</p>
+{% endblock %}

@@ -703,3 +703,31 @@ div.alert {
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
+
+/* The Data pages (dashboard-pages, #175): what happened to a record, and to a version on a route;
+   the two versions to compare; one record's fields kept together. */
+
+.state-applied,
+.state-added {
+  background: var(--ok-bg);
+  color: var(--ok-text);
+}
+
+.state-refused,
+.state-deleted {
+  background: var(--bad-bg);
+  color: var(--bad-text);
+}
+
+.state-changed {
+  background: var(--busy-bg);
+  color: var(--busy-text);
+}
+
+.pair input {
+  width: 6rem;
+}
+
+.differences .value {
+  overflow-wrap: anywhere;
+}

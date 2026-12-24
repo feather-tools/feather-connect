@@ -188,6 +188,21 @@ def test_an_operator_sees_the_delivery_and_what_it_was_sent_as(warehouse: Ledger
     assert (route.delivery_id, route.sent_as) == (delivery_id, "1002")
 
 
+def test_a_record_in_an_earlier_block_of_the_answers_is_found(warehouse: Ledger, database_url: str):
+    first = warehouse.seal(an_order(1002))
+    warehouse.apply(first)
+    second = warehouse.seal(an_order(1003))
+    warehouse.apply(second)
+    with psycopg.connect(database_url) as connection:  # the first delivery's answers in two blocks
+        connection.execute(
+            "UPDATE fcon.delivery_answer SET delivery_id = %s, block_number = 1 WHERE delivery_id = %s", [first, second]
+        )
+
+    [route] = followed(warehouse, caller=operator_of(warehouse)).routes
+
+    assert route.sent_as == "1002"
+
+
 def test_a_deleted_record_is_deleted_at_the_destination(warehouse: Ledger):
     warehouse.apply(warehouse.seal(an_order(1001), an_order(1002), slices=[DAY_18]))
     warehouse.apply(warehouse.seal(an_order(1001), slices=[DAY_18]))

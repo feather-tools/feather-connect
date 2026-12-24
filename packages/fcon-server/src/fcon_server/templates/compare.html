@@ -1,0 +1,46 @@
+{#- Two versions of a slice compared, record by record and field by field, personal values hidden (dashboard-pages). -#}
+{% extends "app.html" %}
+{% block content %}
+{% include "_alert.html" %}
+{% if not view.alert %}
+<dl class="facts">
+{% for name, count in view.counts %}
+<div><dt>{{ name }}</dt><dd>{{ count }}</dd></div>
+{% endfor %}
+</dl>
+<form class="filter" method="get" action="{{ view.action }}">
+<input type="hidden" name="from" value="{{ view.first_version }}">
+<input type="hidden" name="to" value="{{ view.second_version }}">
+<label for="only">Show</label>
+<select id="only" name="only">
+{% for choice in view.choices %}<option value="{{ choice.value }}"{% if choice.is_chosen %} selected{% endif %}>{{ choice.text }}</option>{% endfor %}
+</select>
+<button type="submit">Show</button>
+</form>
+{% if view.records %}
+<table class="compact differences">
+<caption>Between version {{ view.first_version }} and version {{ view.second_version }}</caption>
+<thead><tr><th scope="col">Record</th><th scope="col">Change</th><th scope="col">Field</th><th scope="col">Version {{ view.first_version }}</th><th scope="col">Version {{ view.second_version }}</th></tr></thead>
+{% for record in view.records %}
+<tbody>
+{% for field in record.fields %}
+<tr>
+{% if loop.first %}
+<th scope="rowgroup" rowspan="{{ record.fields|length }}"><a href="{{ record.href }}">{{ record.key }}</a></th>
+<td rowspan="{{ record.fields|length }}"><span class="badge state-{{ record.change }}">{{ record.change }}</span></td>
+{% endif %}
+<td>{{ field.name }}</td>
+<td class="value">{{ field.before }}</td>
+<td class="value">{{ field.after }}{% if field.is_hidden %} <span class="detail">changed</span>{% endif %}</td>
+</tr>
+{% endfor %}
+</tbody>
+{% endfor %}
+</table>
+{% if view.hidden %}<p class="detail">{{ view.hidden }}</p>{% endif %}
+{% else %}
+<p>{{ view.empty }}</p>
+{% endif %}
+{% include "_first_next.html" %}
+{% endif %}
+{% endblock %}
