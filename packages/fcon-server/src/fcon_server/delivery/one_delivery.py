@@ -1,0 +1,349 @@
+"""One delivery as its page shows it: where it went, its counts, its attempts, what the destination answered (#174).
+
+For an operator or above (`SEE_DELIVERIES`). An answer is a record's key, its outcome, the
+destination's id of it and its reason, cleaned of secrets as it was written; what was sent is not
+read here. The answers are read a kept block at a time, `ANSWERS_PAGE` to a page and at most
+`BLOCKS_READ` blocks to a look, so one for a key stops and says where to go on (dashboard-pages, Threats).
+"""
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, cast
+from uuid import UUID
+
+from fcon_sdk.core.order import DONE_FOR_ORDERING
+from fcon_sdk.core.partitions import business_name
+from fcon_server.data.blocks import read_columns
+from fcon_server.delivery.listing import Counts
+from fcon_server.delivery.routes import dataset_of
+from fcon_server.store.errors import NotFoundError
+from fcon_server.store.transaction import Store, Transaction
+from fcon_server.users.rights import Action, Caller, require
+
+ANSWERS_PAGE = 25  # answers a page shows
+BLOCKS_READ = 20  # blocks of answers one look reads
+
+
+@dataclass(frozen=True)
+class Attempt:
+    """A try at the delivery: its number, when it ran, its state, and the error it ended with."""
+
+    number: int
+    state: str
+    started_at: datetime
+    ended_at: datetime | None
+    error_kind: str | None
+    error: str | None
+
+
+@dataclass(frozen=True)
+class Other:
+    """Another delivery this one names: its id, and its version's number when it has one."""
+
+    id: UUID
+    version: int | None
+
+
+@dataclass(frozen=True)
+class FailedTask:
+    """The task that gave the delivery up, which a retry requeues: its id and row version."""
+
+    id: UUID
+    row_version: int
+
+
+@dataclass(frozen=True)
+class ShownDelivery:
+    """A delivery: its route, dataset and slice, its version, state and why, its counts, its attempts, and those it names.
+
+    `waits_behind` is the one it waits behind; `failed_task` what a retry requeues, None when there is nothing to retry.
+    """
+
+    id: UUID
+    made_at: datetime
+    route: str
+    is_route_in_code: bool
+    dataset: str
+    partition_id: UUID
+    slice: str
+    version: int | None
+    kind: str
+    state: str
+    reason: str | None
+    counts: Counts
+    attempts: tuple[Attempt, ...]
+    waits_behind: Other | None
+    superseded_by: Other | None
+    replay_of: Other | None
+    failed_task: FailedTask | None
+
+
+@dataclass(frozen=True)
+class _Row:
+    """A delivery as the query reads it."""
+
+    id: UUID
+    made_at: datetime
+    route_id: UUID
+    route: str
+    is_route_in_code: bool
+    dataset_id: UUID
+    dataset: str
+    partition_id: UUID
+    values: dict[str, Any]
+    labels: dict[str, str]
+    version: int | None
+    commit_number: int
+    kind: str
+    state: str
+    reason: str | None
+    superseded_by_id: UUID | None
+    replay_of_id: UUID | None
+    applied: int
+    already_current: int
+    refused: int
+    set_aside: int
+    waiting_for_approval: int
+    waiting_for_parent: int
+    waiting_for_earlier: int
+    replaced: int
+
+
+_DELIVERY = """
+    SELECT d.id, d.created_at AS made_at, d.route_id, r.name AS route, r.is_in_code AS is_route_in_code, d.dataset_id,
+        ds.name AS dataset, d.partition_id, p."values", p.labels, v.number AS version, d.commit_number, d.kind, d.state,
+        CASE WHEN d.state = 'held' THEN coalesce(d.verdict ->> 'why', d.reason) ELSE d.reason END AS reason,
+        d.superseded_by_id, d.replay_of_id, d.applied, d.already_current, d.refused, d.set_aside,
+        d.waiting_for_approval, d.waiting_for_parent, d.waiting_for_earlier, d.replaced
+    FROM fcon.delivery d
+    JOIN fcon.catalog_entry r ON r.tenant_id = %(tenant_id)s AND r.id = d.route_id
+    JOIN fcon.catalog_entry ds ON ds.tenant_id = %(tenant_id)s AND ds.id = d.dataset_id
+    JOIN fcon.partition p ON p.tenant_id = %(tenant_id)s AND p.id = d.partition_id
+    LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = d.version_id
+    WHERE d.tenant_id = %(tenant_id)s AND d.id = %(id)s
+"""
+_ATTEMPTS = """
+    SELECT number, state, started_at, ended_at, error_kind, error_message AS error FROM fcon.delivery_attempt
+    WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s ORDER BY number
+"""
+_OTHER = """
+    SELECT d.id, v.number AS version FROM fcon.delivery d
+    LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = d.version_id
+    WHERE d.tenant_id = %(tenant_id)s AND d.id = %(id)s
+"""
+# What a waiting delivery waits behind, as `order.start` finds it: an earlier one of its slice not done, else one applying.
+_BLOCKER = """
+    SELECT d.id, v.number AS version FROM fcon.delivery d
+    LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = d.version_id
+    WHERE d.tenant_id = %(tenant_id)s AND d.route_id = %(route_id)s AND d.partition_id = %(partition_id)s
+        AND d.id <> %(id)s
+        AND (((d.commit_number, d.id) < (%(commit_number)s, %(id)s) AND d.state <> ALL(%(done)s)) OR d.state = 'applying')
+    ORDER BY d.commit_number, d.id LIMIT 1
+"""
+# The delivery's newest task, when it failed: a newer one, still open or done, leaves nothing to retry.
+_FAILED_TASK = """
+    SELECT t.id, t.row_version FROM (
+        SELECT id, row_version, state FROM fcon.task
+        WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s ORDER BY created_at DESC, id DESC LIMIT 1
+    ) t WHERE t.state = 'failed'
+"""
+
+
+def show_delivery(store: Store, caller: Caller, delivery_id: UUID) -> ShownDelivery:
+    """The delivery `delivery_id`, for an operator or above; raises `NotFoundError` when the tenant has none."""
+    require(store, caller, Action.SEE_DELIVERIES)
+    with store.transaction(caller.context) as tx:
+        row = tx.fetch_one(_Row, _DELIVERY, {"id": delivery_id})
+        if row is None:
+            raise NotFoundError
+        attempts = tuple(tx.fetch_all(Attempt, _ATTEMPTS, {"id": row.id}))
+        scheme = dataset_of(tx, row.dataset_id).scheme
+        return ShownDelivery(
+            id=row.id,
+            made_at=row.made_at,
+            route=row.route,
+            is_route_in_code=row.is_route_in_code,
+            dataset=row.dataset,
+            partition_id=row.partition_id,
+            slice=business_name(scheme, row.values, row.labels),
+            version=row.version,
+            kind=row.kind,
+            state=row.state,
+            reason=row.reason,
+            counts=_counts(row),
+            attempts=attempts,
+            waits_behind=_waits_behind(tx, row),
+            superseded_by=_other(tx, row.superseded_by_id),
+            replay_of=_other(tx, row.replay_of_id),
+            failed_task=tx.fetch_one(FailedTask, _FAILED_TASK, {"id": row.id}) if row.state == "failed" else None,
+        )
+
+
+def _counts(row: _Row) -> Counts:
+    """The delivery's counts of changes."""
+    return Counts(
+        row.applied,
+        row.already_current,
+        row.refused,
+        row.set_aside,
+        row.waiting_for_approval,
+        row.waiting_for_parent,
+        row.waiting_for_earlier,
+        row.replaced,
+    )
+
+
+def _waits_behind(tx: Transaction, row: _Row) -> Other | None:
+    """The delivery a waiting one waits behind; None when it could start, or isn't waiting."""
+    if row.state != "waiting":
+        return None
+    place = {"route_id": row.route_id, "partition_id": row.partition_id, "commit_number": row.commit_number}
+    return tx.fetch_one(Other, _BLOCKER, {**place, "id": row.id, "done": sorted(DONE_FOR_ORDERING)})
+
+
+def _other(tx: Transaction, delivery_id: UUID | None) -> Other | None:
+    """The other delivery named; None for none."""
+    return None if delivery_id is None else tx.fetch_one(Other, _OTHER, {"id": delivery_id})
+
+
+# -- the destination's answers -----------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class AnswerShown:
+    """What the destination answered for one change: the record's key, what was asked of it, the outcome and why."""
+
+    key: str
+    op: str
+    outcome: str
+    destination_id: str | None
+    reason: str | None
+
+
+_LONGEST_PLACE = 80
+
+
+_BEFORE_ALL = UUID(int=0)
+
+
+@dataclass(frozen=True)
+class Place:
+    """Where a page of answers starts: the delivery's block, the kept block of its answers, and the row in it.
+
+    `text` is how a page says where the next one starts; `place_of` reads it back.
+    """
+
+    block_number: int = 0
+    answer_id: UUID = _BEFORE_ALL
+    row: int = 0
+
+    @property
+    def text(self) -> str:
+        """The place as one word, `<block>.<answers' id>.<row>`."""
+        return f"{self.block_number}.{self.answer_id}.{self.row}"
+
+
+def place_of(text: str | None) -> Place:
+    """The place `Place.text` wrote; the first one for none, or for one that does not read back."""
+    parts = (text or "").split(".")
+    if len(parts) != 3 or len(text or "") > _LONGEST_PLACE:  # a place's three parts
+        return Place()
+    block, answer_id, row = parts
+    if not (block.isdecimal() and row.isdecimal() and len(block) + len(row) <= 12):  # as many digits as a place has
+        return Place()
+    try:
+        return Place(int(block), UUID(answer_id), int(row))
+    except ValueError:
+        return Place()
+
+
+@dataclass(frozen=True)
+class AnswersWanted:
+    """Which answers a page asks for: of one outcome, of one record's key, from a place on."""
+
+    outcome: str | None = None
+    key: str | None = None
+    start: Place = field(default_factory=Place)
+
+    def takes(self, answer: AnswerShown) -> bool:
+        """Whether the answer is of the outcome and the key asked for."""
+        return self.outcome in (None, answer.outcome) and self.key in (None, answer.key)
+
+
+@dataclass(frozen=True)
+class AnswersPage:
+    """A page of a delivery's answers, and where the next look starts: None when there is no more to read."""
+
+    answers: tuple[AnswerShown, ...]
+    next: str | None
+
+
+@dataclass(frozen=True)
+class _Block:
+    """A kept block of answers, without its data."""
+
+    id: UUID
+    block_number: int
+
+
+_BLOCKS = """
+    SELECT id, block_number FROM fcon.delivery_answer
+    WHERE tenant_id = %(tenant_id)s AND delivery_id = %(delivery_id)s
+        AND (block_number, id) >= (%(block_number)s, %(answer_id)s)
+    ORDER BY block_number, id LIMIT %(limit)s
+"""
+
+
+@dataclass(frozen=True)
+class _Data:
+    """A block's bytes."""
+
+    data: bytes
+
+
+_BLOCK = "SELECT data FROM fcon.delivery_answer WHERE tenant_id = %(tenant_id)s AND delivery_id = %(delivery_id)s AND id = %(id)s"
+_COLUMNS = ["key", "op", "outcome", "dest_id", "reason"]  # never `payload`: what was sent
+
+
+@dataclass(frozen=True)
+class _Found:
+    """That a delivery is there."""
+
+    id: UUID
+
+
+def delivery_answers(store: Store, caller: Caller, delivery_id: UUID, wanted: AnswersWanted) -> AnswersPage:
+    """A page of what the destination answered for the delivery's changes, in the order they were sent.
+
+    A block sent again gives each try's answers. For an operator or above; raises `NotFoundError`
+    when the tenant has no such delivery. One whose answers are no longer kept gives none.
+    """
+    require(store, caller, Action.SEE_DELIVERIES)
+    with store.transaction(caller.context) as tx:
+        there = "SELECT id FROM fcon.delivery WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
+        if tx.fetch_one(_Found, there, {"id": delivery_id}) is None:
+            raise NotFoundError
+        start = wanted.start
+        place = {"block_number": start.block_number, "answer_id": start.answer_id}
+        blocks = tx.fetch_all(_Block, _BLOCKS, {"delivery_id": delivery_id, **place, "limit": BLOCKS_READ + 1})
+        found: list[AnswerShown] = []
+        for block in blocks[:BLOCKS_READ]:
+            first = start.row if block.id == start.answer_id else 0
+            for row, answer in enumerate(_answers(tx, delivery_id, block.id)):
+                if row < first or not wanted.takes(answer):
+                    continue
+                if len(found) == ANSWERS_PAGE:
+                    return AnswersPage(tuple(found), Place(block.block_number, block.id, row).text)
+                found.append(answer)
+    more = blocks[BLOCKS_READ:]
+    return AnswersPage(tuple(found), Place(more[0].block_number, more[0].id).text if more else None)
+
+
+def _answers(tx: Transaction, delivery_id: UUID, block_id: UUID) -> list[AnswerShown]:
+    """The answers of one kept block; none for a block cleaned up since it was listed."""
+    block = tx.fetch_one(_Data, _BLOCK, {"delivery_id": delivery_id, "id": block_id})
+    if block is None:  # pragma: no cover - the transaction's own snapshot, unless a day's partition was dropped
+        return []
+    # pyarrow ships no type information: each row holds the five columns, texts or null
+    rows = cast(list[dict[str, Any]], read_columns(block.data, _COLUMNS).to_pylist())
+    return [AnswerShown(row["key"], row["op"], row["outcome"], row["dest_id"], row["reason"]) for row in rows]
