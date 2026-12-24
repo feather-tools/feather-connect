@@ -72,14 +72,16 @@ LEFT_OUT_SHOWN = 25  # records a replacement removed that a page shows; a look f
 
 @dataclass(frozen=True)
 class LeftOut:
-    """What a slice's replacement removed by leaving it out: the first `LEFT_OUT_SHOWN`, as deletes, and how many in all.
+    """What a slice's replacement removed by leaving it out: the first `LEFT_OUT_SHOWN`, as deletes, and of how many records.
 
-    `count` is None when it is not known: what the slice had, or what was sent, is no longer all kept, or is too
-    much to read for a page.
+    A record a transform split was several there, so `changes` may be more than `count`; `are_all` says that none
+    is left out of them. `count` is None when it is not known: what the slice had, or what was sent, is no longer
+    all kept, or is too much to read for a page.
     """
 
     changes: tuple[SeenChange, ...] = ()
     count: int | None = None
+    are_all: bool = True
 
 
 @dataclass(frozen=True)
@@ -167,10 +169,11 @@ def _left_out(tx: Transaction, delivery_id: UUID, of: _Of, was: _Slice, wanted: 
         return None
     first = sorted(gone, key=lambda each: (each[1].key, each[0]))[:LEFT_OUT_SHOWN]
     changes = [_removed(change_id, held, of, may_see=wanted.may_see) for change_id, held in first]
+    count, are_all = len({held.key for _, held in gone}), len(first) == len(gone)
     if wanted.may_see:
         review = review_of(tx, of.route_id)
-        return LeftOut(tuple(seen(each, Missing.NOT_THERE, review, 0) for each in changes), len(gone))
-    return LeftOut(tuple(hidden(each, 0) for each in changes), len(gone))
+        return LeftOut(tuple(seen(each, Missing.NOT_THERE, review, 0) for each in changes), count, are_all)
+    return LeftOut(tuple(hidden(each, 0) for each in changes), count, are_all)
 
 
 @dataclass(frozen=True)

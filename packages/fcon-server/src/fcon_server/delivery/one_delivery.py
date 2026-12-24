@@ -16,7 +16,7 @@ from uuid import UUID
 from fcon_sdk.core.order import DONE_FOR_ORDERING
 from fcon_server.data.blocks import read_columns
 from fcon_server.data.masking import destination_id, slice_names
-from fcon_server.delivery.listing import WAITING_NOW, Counts
+from fcon_server.delivery.listing import OPEN_NOW, Counts
 from fcon_server.delivery.routes import dataset_of
 from fcon_server.delivery.seen import SeenChange
 from fcon_server.delivery.sent_changes import KeptAnswer, LeftOut, Wanted, sent_by
@@ -134,7 +134,7 @@ _DELIVERY_READ: LiteralString = """
     SELECT d.id, d.created_at AS made_at, d.route_id, r.name AS route, r.is_in_code AS is_route_in_code, d.dataset_id,
         ds.name AS dataset, d.partition_id, p."values", p.labels, v.number AS version, d.commit_number, d.kind, d.state,
         CASE WHEN d.state = 'held' THEN coalesce(d.verdict ->> 'why', d.reason) ELSE d.reason END AS reason,
-        d.superseded_by_id, d.replay_of_id, d.applied, d.already_current, d.refused, d.set_aside, d.replaced,
+        d.superseded_by_id, d.replay_of_id, d.applied, d.already_current, d.refused, d.replaced,
         CASE
             WHEN EXISTS (SELECT FROM fcon.waiting_record w WHERE w.tenant_id = %(tenant_id)s
                 AND w.released_delivery_id = d.id AND w.waits_for = 'approval') THEN 'approved'
@@ -150,7 +150,7 @@ _DELIVERY_FROM: LiteralString = """
     LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = d.version_id
     WHERE d.tenant_id = %(tenant_id)s AND d.id = %(id)s
 """
-_DELIVERY = _DELIVERY_READ + WAITING_NOW + _DELIVERY_FROM
+_DELIVERY = _DELIVERY_READ + OPEN_NOW + _DELIVERY_FROM
 _ATTEMPTS = """
     SELECT number, state, started_at, ended_at, error_kind, error_message AS error FROM fcon.delivery_attempt
     WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s ORDER BY number

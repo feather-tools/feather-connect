@@ -131,9 +131,13 @@ APPROVED_NOTE = (
 )
 NOTHING_SENT = "Nothing has been sent yet."
 NEVER_SENT = "Nothing was sent: the delivery is {state}."
+MAY_HAVE_SENT = (
+    "The delivery is {state}. It was tried and no answer was kept, so the destination may have taken some of it."
+)
 REJECTED = "Nothing was sent: an approver rejected the delivery."
 NOT_TRIED, NEVER_TRIED = "Not tried yet.", "Never tried."
 NOTHING_ANSWERED = "No answer: nothing was sent."
+NO_ANSWER_KEPT = "No answer was kept."
 _NO_LONGER_SENT = ("skipped", "superseded", "lost")  # a delivery in these states is not tried again
 LEFT_OUT_UNKNOWN = (
     "Replacing the slice also removed any record the delivery left out; which ones can no longer be told here."
@@ -224,14 +228,23 @@ def _version_link(delivery: ShownDelivery, placed: Link) -> Link | None:
     return Link(str(delivery.version), address(f"{placed.href}/compare", compared))
 
 
-def _sent_nothing(delivery: ShownDelivery) -> str | None:
-    """That a delivery that is not tried again sent nothing, and why; None for one that sent something, or may yet."""
+def _is_over_unanswered(delivery: ShownDelivery) -> bool:
+    """Whether the delivery is not tried again and the destination answered nothing of it."""
     counts = delivery.counts
-    if delivery.state not in _NO_LONGER_SENT or counts.applied + counts.already_current + counts.refused:
-        return None
-    if delivery.state == "skipped" and delivery.decision == "rejected":
-        return REJECTED
-    return NEVER_SENT.format(state=delivery.state)
+    return delivery.state in _NO_LONGER_SENT and not counts.applied + counts.already_current + counts.refused
+
+
+def _was_tried(delivery: ShownDelivery) -> bool:
+    """Whether an attempt may have sent something of it: any but one that held it for approval instead."""
+    return any(each.state != "held" for each in delivery.attempts)
+
+
+def _unanswered(delivery: ShownDelivery) -> str:
+    """What a delivery that is over without an answer sent: perhaps some when it was tried, else nothing, and why."""
+    if _was_tried(delivery):
+        return MAY_HAVE_SENT.format(state=delivery.state)
+    is_rejected = delivery.state == "skipped" and delivery.decision == "rejected"
+    return REJECTED if is_rejected else NEVER_SENT.format(state=delivery.state)
 
 
 def _no_answer(delivery: ShownDelivery, asked: AnswersAsked, page: AnswersPage) -> str:
@@ -240,7 +253,9 @@ def _no_answer(delivery: ShownDelivery, asked: AnswersAsked, page: AnswersPage) 
         return NONE_SO_FAR
     if asked != AnswersAsked():
         return NO_MATCH
-    return NO_ANSWER if _sent_nothing(delivery) is None else NOTHING_ANSWERED
+    if not _is_over_unanswered(delivery):
+        return NO_ANSWER
+    return NO_ANSWER_KEPT if _was_tried(delivery) else NOTHING_ANSWERED
 
 
 def _no_change(delivery: ShownDelivery, asked: AnswersAsked, page: AnswersPage) -> str:
@@ -252,7 +267,7 @@ def _no_change(delivery: ShownDelivery, asked: AnswersAsked, page: AnswersPage) 
     counts = delivery.counts
     if counts.applied + counts.already_current + counts.refused:
         return NOT_KEPT
-    return _sent_nothing(delivery) or NOTHING_SENT
+    return _unanswered(delivery) if _is_over_unanswered(delivery) else NOTHING_SENT
 
 
 def _sent_note(delivery: ShownDelivery, page: AnswersPage) -> str:
@@ -268,9 +283,9 @@ def _left_out(left_out: LeftOut | None) -> LeftOutShown | None:
         return None
     if left_out.count is None:
         return LeftOutShown(LEFT_OUT_UNKNOWN, ())
-    count, listed = left_out.count, len(left_out.changes)
+    count = left_out.count
     says = f"Replacing the slice also removed {count:,} record{'' if count == 1 else 's'} the delivery left out"
-    more = "." if listed == count else f"; {listed} of them here, and a look for a record's key finds any other."
+    more = "." if left_out.are_all else "; the first of them are here, and a look for a record's key finds any other."
     return LeftOutShown(says + more, tuple(change_line(each, is_sent=True) for each in left_out.changes))
 
 

@@ -79,7 +79,7 @@ def route_name(tx: Transaction, route_id: UUID) -> str:
 
 @dataclass(frozen=True)
 class Counts:
-    """A delivery's counts of changes, as `block_done` added them up; of those that wait, how many do now (`WAITING_NOW`)."""
+    """A delivery's counts of changes, as `block_done` added them up; of those that wait or are set aside, how many are now (`OPEN_NOW`)."""
 
     applied: int = 0
     already_current: int = 0
@@ -173,9 +173,11 @@ class _DeliveryRow:
     matched_by_rule: dict[str, int]
 
 
-# What of a delivery's records waits now, for what: its own counts say how many were ever taken out of it to wait.
+# What of a delivery's records is set aside now, or waits, and for what: its own counts say how many ever were.
 # All that a delivery held whole keeps to be decided waits for approval, though none was taken out.
-WAITING_NOW: LiteralString = """
+OPEN_NOW: LiteralString = """
+    (SELECT count(*) FROM fcon.set_aside_record s WHERE s.tenant_id = %(tenant_id)s AND s.delivery_id = d.id
+        AND s.state = 'open') AS set_aside,
     (SELECT count(*) FROM fcon.waiting_record w WHERE w.tenant_id = %(tenant_id)s AND w.delivery_id = d.id
         AND w.state = 'waiting' AND w.waits_for = 'approval')
     + CASE WHEN d.state <> 'held' THEN 0 ELSE (
@@ -191,8 +193,8 @@ WAITING_NOW: LiteralString = """
 _DELIVERIES_READ: LiteralString = """
     SELECT d.id, d.partition_id, p."values", p.labels, v.number AS version, d.commit_number, d.kind, d.content,
         d.state, CASE WHEN d.state = 'held' THEN coalesce(d.verdict ->> 'why', d.reason) ELSE d.reason END AS reason,
-        d.replay_of_id, d.superseded_by_id, d.applied, d.already_current, d.refused, d.set_aside,
-        d.replaced, d.matched_by_rule,
+        d.replay_of_id, d.superseded_by_id, d.applied, d.already_current, d.refused, d.replaced,
+        d.matched_by_rule,
 """
 _DELIVERIES_OF: LiteralString = """
     FROM fcon.delivery d
@@ -201,7 +203,7 @@ _DELIVERIES_OF: LiteralString = """
     WHERE d.tenant_id = %(tenant_id)s AND d.route_id = %(route_id)s
     ORDER BY p.starts_at NULLS FIRST, p.values_key, d.commit_number, d.id
 """
-_DELIVERIES = _DELIVERIES_READ + WAITING_NOW + _DELIVERIES_OF
+_DELIVERIES = _DELIVERIES_READ + OPEN_NOW + _DELIVERIES_OF
 
 
 @dataclass(frozen=True)
