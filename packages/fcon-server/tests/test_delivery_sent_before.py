@@ -1,7 +1,7 @@
 """What the destination had of a record just before a change of it was sent (dashboard-pages, design decision 13; #188).
 
 Read from what the ledger kept: the last delivery's own answers, or those of the slice's earlier
-deliveries; not known once they are no longer kept, or further back than a look goes.
+deliveries, in whatever slice; not known once they are no longer kept, or further back than a look goes.
 """
 
 from dataclasses import dataclass
@@ -15,7 +15,8 @@ from server_kit import Ledger, a_catalog, an_order
 from fcon_sdk.changes import Record
 from fcon_sdk.core.gate import NoRecord
 from fcon_sdk.core.partitions import Values
-from fcon_server.delivery import operating, sent_before
+from fcon_server.delivery import ledger as ledger_of
+from fcon_server.delivery import operating, recording, sending, sent_before
 from fcon_server.delivery.sent_before import SentAt, records_before, slice_before
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store
@@ -147,20 +148,49 @@ def test_what_a_reversed_delivery_sent_was_not_there(store: Store, tenant: Conte
     assert amount(before(shop, third, "1001")["1001"]) == "11.00"
 
 
-def test_what_a_delivery_being_reversed_sent_is_passed_over(store: Store, tenant: Context):
-    shop = reversible(store, tenant)
-    delivered(shop, an_order(1001))
-    later = delivered(shop, an_order(1001, amount="12.00"))
-    third = delivered(shop, an_order(1001, amount="13.00"))
-    undo = "UPDATE fcon.delivery SET state = 'superseded' WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
-    shop.run(lambda tx: tx.execute(undo, {"id": later}))
+def test_what_a_delivery_being_reversed_sent_may_be_there_or_not(warehouse: Ledger):
+    delivered(warehouse, an_order(1001))
+    later = delivered(warehouse, an_order(1001, amount="12.00"))
+    third = delivered(warehouse, an_order(1001, amount="13.00"))
+    undo = "UPDATE fcon.delivery SET state = 'reversing' WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
+    warehouse.run(lambda tx: tx.execute(undo, {"id": later}))
 
-    assert amount(before(shop, third, "1001")["1001"]) == "10.00"
+    assert before(warehouse, third, "1001") == {"1001": NoRecord.NOT_KNOWN}
 
 
-def test_a_look_goes_back_so_many_blocks_and_no_further(warehouse: Ledger, monkeypatch: pytest.MonkeyPatch):
+@pytest.mark.parametrize("sent_since", [False, True])
+def test_what_a_superseded_delivery_sent_was_there(warehouse: Ledger, sent_since: bool):
+    """Of two records at 1.00 it sent one at 2.00, then failed, and the next took its place."""
+    delivered(warehouse, an_order(1001, amount="1.00"), an_order(1002, amount="1.00"))
+    partly = warehouse.seal(an_order(1001, amount="2.00"), an_order(1002, amount="2.00"))
+    attempt = warehouse.started(partly)
+    of_1001, of_1002 = warehouse.run(lambda tx: sending.block_changes(tx, attempt, 0)).changes
+    taken = [recording.Answer.to(of_1001, "applied"), recording.Answer.to(of_1002, "unanswered")]
+    warehouse.run(lambda tx: recording.block_done(tx, attempt, 0, taken))
+    warehouse.run(lambda tx: recording.fail(tx, attempt, "lasting", "no answer"))
+    warehouse.run(lambda tx: ledger_of.move(tx, warehouse.read(partly), "superseded"))
+    third = delivered(warehouse, an_order(1001, amount="3.00"), an_order(1002, amount="3.00"))
+    if sent_since:
+        delivered(warehouse, an_order(1001, amount="4.00"), an_order(1002, amount="4.00"))
+
+    now = before(warehouse, third, "1001", "1002")
+
+    assert (amount(now["1001"]), amount(now["1002"])) == ("2.00", "1.00")
+
+
+def test_a_record_sent_from_another_slice_in_between_was_as_that_one_sent_it(warehouse: Ledger):
+    delivered(warehouse, an_order(1001, amount="1.00"))
+    delivered(warehouse, an_order(1001, amount="2.00", day="2026-10-19"))
+    third = delivered(warehouse, an_order(1001, amount="3.00"))
+    delivered(warehouse, an_order(1001, amount="4.00"))
+
+    assert amount(before(warehouse, third, "1001")["1001"]) == "2.00"
+
+
+@pytest.mark.parametrize("limit", ["MOST_BLOCKS", "MOST_DELIVERIES"])
+def test_a_look_goes_back_so_many_blocks_and_no_further(warehouse: Ledger, monkeypatch: pytest.MonkeyPatch, limit: str):
     _, second, *_ = [delivered(warehouse, an_order(1001, amount=f"{number}.00")) for number in range(1, 5)]
-    monkeypatch.setattr(sent_before, "MOST_BLOCKS", 0)
+    monkeypatch.setattr(sent_before, limit, 0)
 
     assert before(warehouse, second, "1001") == {"1001": NoRecord.NOT_KNOWN}
 
