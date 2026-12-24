@@ -384,7 +384,7 @@ def test_a_moved_and_a_deleted_record_say_so(orders: Ledger, vera: TestClient):
     gone = page(vera, f"{path_of(orders)}/record?key=1002")
     moved = page(vera, f"{path_of(orders)}/record?key=1001")
 
-    assert (fact(gone, "State"), words(gone, "h2")[0]) == ("deleted", "The record as it was deleted")
+    assert (fact(gone, "State"), words(gone, "caption")[0]) == ("deleted", "The record as it was deleted")
     assert row(moved, "1")[1:4] == ["19 Oct 2026", "changed", "moved from 18 Oct 2026"]
 
 

@@ -7,9 +7,9 @@
 <div><dt>State</dt><dd>{{ view.state }}</dd></div>
 <div><dt>Last changed</dt><dd>version {{ view.last_changed }}</dd></div>
 </dl>
-<h2>{{ view.fields_heading }}</h2>
 {% if view.fields %}
 <table class="compact values">
+<caption>{{ view.fields_heading }}</caption>
 <thead><tr><th scope="col">Field</th><th scope="col">Value</th></tr></thead>
 <tbody>
 {% for name, value in view.fields %}
@@ -18,11 +18,12 @@
 </tbody>
 </table>
 {% else %}
+<h2>{{ view.fields_heading }}</h2>
 <p>{{ view.no_fields }}</p>
 {% endif %}
-<h2>On its routes</h2>
 {% if view.routes %}
-<table class="compact">
+<table class="compact values">
+<caption>On its routes</caption>
 <thead><tr><th scope="col">Route</th>{% if view.shows_sent %}<th scope="col">Sent as</th>{% endif %}<th scope="col">Destination’s id</th><th scope="col">Last outcome</th><th scope="col">When</th></tr></thead>
 <tbody>
 {% for line in view.routes %}
@@ -37,11 +38,12 @@
 </tbody>
 </table>
 {% else %}
+<h2>On its routes</h2>
 <p>{{ view.no_routes }}</p>
 {% endif %}
-<h2>History</h2>
 {% if view.lines %}
-<table class="compact">
+<table class="compact values">
+<caption>History</caption>
 <thead><tr><th scope="col">Version</th><th scope="col">Slice</th><th scope="col">Change</th><th scope="col">What changed</th><th scope="col">When</th></tr></thead>
 <tbody>
 {% for line in view.lines %}
@@ -55,8 +57,9 @@
 {% endfor %}
 </tbody>
 </table>
-{% elif not view.ended %}
-<p>{{ view.empty }}</p>
+{% else %}
+<h2>History</h2>
+{% if not view.ended %}<p>{{ view.empty }}</p>{% endif %}
 {% endif %}
 {% if view.ended %}<p class="detail">{{ view.ended }}</p>{% endif %}
 <p class="paging">

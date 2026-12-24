@@ -18,7 +18,7 @@
 <button type="submit">Show</button>
 </form>
 {% if view.records %}
-<table class="compact differences">
+<table class="compact values">
 <caption>Between version {{ view.first_version }} and version {{ view.second_version }}</caption>
 <thead><tr><th scope="col">Record</th><th scope="col">Change</th><th scope="col">Field</th><th scope="col">Version {{ view.first_version }}</th><th scope="col">Version {{ view.second_version }}</th></tr></thead>
 {% for record in view.records %}

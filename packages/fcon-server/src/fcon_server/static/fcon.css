@@ -705,7 +705,7 @@ div.alert {
 }
 
 /* The Data pages (dashboard-pages, #175): what happened to a record, and to a version on a route;
-   the two versions to compare; one record's fields kept together. */
+   the two versions to compare. */
 
 .state-applied,
 .state-added {
@@ -726,8 +726,4 @@ div.alert {
 
 .pair input {
   width: 6rem;
-}
-
-.differences .value {
-  overflow-wrap: anywhere;
 }
