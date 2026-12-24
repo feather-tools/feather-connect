@@ -6,6 +6,7 @@ with the page and the refusal's text; nothing done twice for a second press, and
 another person's overwritten.
 """
 
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -70,6 +71,13 @@ def a_shop(site: Site, context: Context | None = None) -> Shop:
     return Shop(site, ledger, ledger.run(lambda tx: listing.route_name(tx, routes["erp"])))
 
 
+def set_aside_at_read(shop: Shop, key: str = "1009", dataset_id: UUID | None = None) -> None:
+    """An order of the shop's dataset, or of another, set aside as it was read."""
+    place = {"dataset_id": dataset_id or shop.ledger.dataset_id, "key": key, "block_number": 0, "row_index": 0}
+    why = {"reason_kind": "invalid", "reason": "no date", "state": "open"}
+    shop.ledger.run(lambda tx: tx.insert(SET_ASIDE_RECORD, place | why))
+
+
 @pytest.fixture
 def shop(empty_database_url: str) -> Shop:
     return a_shop(a_site(empty_database_url))
@@ -97,6 +105,48 @@ def test_the_routes_show_how_each_stands_its_open_work_and_its_last_delivery(sho
     assert listed[LAST].endswith("UTC applied")
     assert words(shown, ".sidebar [aria-current=page]") == ["Routes"]
     assert [str(each["href"]) for each in shown.select("td.number a")] == [f"{shop.path}/set-aside?state=open"]
+
+
+def test_only_the_names_of_the_routes_table_may_break_within_a_word(shop: Shop, client: TestClient):
+    shown = page(client, "/routes")
+
+    assert words(shown, "tbody .long") == row(shown, shop.name)[: DESTINATION + 1]
+    stylesheet = client.get("/static/fcon.css").text
+    assert [rule for rule in re.findall(r"([^{}]*)\{[^}]*overflow-wrap: anywhere", stylesheet) if ".wide" in rule] == []
+
+
+def test_the_routes_say_where_the_records_set_aside_as_they_were_read_are(shop: Shop, client: TestClient):
+    set_aside_at_read(shop)
+    unsent, _ = a_catalog(shop.site.store, shop.site.context, {})
+    set_aside_at_read(shop, "1010", unsent)
+
+    shown = page(client, "/routes")
+
+    dataset = shop.name.split(".")[0] + ".orders"
+    [sent] = shown.select("#set-aside-at-read a")
+    assert (text_of(sent), sent["href"]) == (dataset, f"{shop.path}/set-aside?state=open")
+    listed = words(shown, "#set-aside-at-read li")
+    assert f"{dataset} : 1" in listed
+    assert [each.endswith(": 1, which no route sends") for each in listed].count(True) == 1
+    assert row(shown, shop.name)[SET_ASIDE] == "0"
+    assert not page(client, f"{shop.path}/settings").select("#set-aside-at-read")
+
+
+def test_a_destination_without_a_connection_shows_its_connectors_name(shop: Shop, client: TestClient):
+    folder = {"destination": {"class": "fcon_files.CsvFolder"}}
+    a_catalog(shop.site.store, shop.site.context, {"report": folder, "nowhere": {}})
+
+    shown = page(client, "/routes")
+
+    [report, nowhere] = [each for each in words(shown, "tbody th") if not each.endswith(".erp")][::-1]
+    assert (row(shown, report)[DESTINATION], row(shown, nowhere)[DESTINATION]) == ("CsvFolder", "")
+    route = page(client, f"/routes/{report}")
+    assert fact(route, "Destination") == "CsvFolder"
+    assert not route.select("a[href^='/connections/']")
+
+
+def test_an_address_no_route_can_have_shows_the_first_page(shop: Shop, client: TestClient):
+    assert words(page(client, "/routes?after=%00"), "tbody th") == [shop.name]
 
 
 def test_the_routes_are_25_a_page_by_name(shop: Shop, client: TestClient):
@@ -304,9 +354,10 @@ def test_a_set_aside_record_is_sent_again_once(shop: Shop, client: TestClient):
     answers = [press(client, read, f"Send again {HTML}") for _ in range(2)]
 
     assert listed[1:3] == ["18 Oct 2026", f"refused {UNKNOWN} <i>"]
-    assert [each.headers["location"] for each in answers] == [f"{shop.path}/set-aside?state=open&done=sent-again"] * 2
-    shown = page(client, answers[0].headers["location"])
-    assert "is being sent again" in words(shown, ".notice")[0]
+    [location] = {each.headers["location"] for each in answers}
+    assert location.startswith(f"{shop.path}/set-aside?state=open&done=sent-again&record=")
+    shown = page(client, location)
+    assert words(shown, ".notice") == [f"Record {HTML} is being sent again, in a delivery of its own."]
     after = row(page(client, f"{shop.path}/set-aside"), HTML)
     assert (after[4], after[5]) == ("being sent again", "")
     assert len(shop.ledger.deliveries()) == 2
@@ -321,8 +372,14 @@ def test_a_set_aside_record_is_dismissed_with_a_reason(shop: Shop, client: TestC
 
     assert alert_of(asked) == (400, "Dismissing a set-aside record needs a reason.")
     shown = page(client, done.headers["location"])
-    assert words(shown, ".notice") == ["The record is dismissed."]
+    assert words(shown, ".notice") == [f"Record {HTML} is dismissed."]
+    assert row(shown, HTML)[2] == f"refused {UNKNOWN} <i>"
     assert row(shown, HTML)[4] == "dismissed by olive: a test order"
+
+
+@pytest.mark.parametrize("record", ["", "&record=no-id", "&record=00000000-0000-0000-0000-000000000001"])
+def test_an_address_alone_says_nothing_was_done(shop: Shop, client: TestClient, record: str):
+    assert not page(client, f"{shop.path}/set-aside?done=dismissed{record}").select(".notice")
 
 
 def test_a_record_someone_else_dismissed_is_shown_as_it_is(shop: Shop, client: TestClient):
@@ -347,9 +404,7 @@ def test_a_closed_record_is_not_sent_again(shop: Shop, client: TestClient):
 
 
 def test_a_record_set_aside_as_it_was_read_can_only_be_dismissed(shop: Shop, client: TestClient):
-    place = {"dataset_id": shop.ledger.dataset_id, "key": "1009", "block_number": 0, "row_index": 0}
-    why = {"reason_kind": "invalid", "reason": "no date", "state": "open"}
-    shop.ledger.run(lambda tx: tx.insert(SET_ASIDE_RECORD, place | why))
+    set_aside_at_read(shop)
 
     shown = page(client, f"{shop.path}/set-aside")
 
@@ -406,7 +461,7 @@ def test_a_setting_is_changed_and_given_back(shop: Shop, client: TestClient):
 
     assert row(changed, "tries")[1:3][0] == "8 The default: 6"
     assert row(changed, "tries")[2].startswith("operator: olive, ")
-    assert words(changed, ".notice") == [f"{shop.name}: the change to tries is kept."]
+    assert words(changed, ".notice") == ["Saved the change to tries."]
     assert row(after, "tries")[1:3] == ["6", "default"]
 
 

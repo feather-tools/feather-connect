@@ -76,6 +76,11 @@ def _flow_choices(flows: Sequence[str], chosen: str | None) -> tuple[Choice, ...
     return (Choice("", "All flows", chosen is None), *(Choice(name, name, name == chosen) for name in flows))
 
 
+def _undeclared(flow: str) -> str:
+    """What a page narrowed to a flow says when the code declares none of that name."""
+    return f"The code declares no flow {flow}."
+
+
 def _number(count: int) -> str:
     """A number grouped by thousands, as `1,204`."""
     return f"{count:,}"
@@ -90,7 +95,7 @@ def look_lines(who: Who, found: Attention) -> tuple[LookLine, ...]:
     holds = HOLDS_PATH if who.may_decide_holds and who.may(Action.DECIDE_HOLDS) else ""
     return (
         LookLine(Link("Deliveries failed", routes), found.failed),
-        LookLine(Link("Records set aside", routes), found.set_aside),
+        LookLine(Link("Records set aside, as they were read or sent", routes), found.set_aside),
         LookLine(Link("Holds waiting for a person", holds), found.held),
         LookLine(Link("Flows waiting for their data", READINESS_PATH), found.flows_waiting),
     )
@@ -239,7 +244,7 @@ def picture_view(who: Who, picture: Picture, flow: str | None) -> PictureView:
     if picture.is_too_big:
         nothing = "There are too many boxes to draw at once. Choose a flow."
     elif flow is not None:
-        nothing = f"The code declares no flow {flow}."
+        nothing = _undeclared(flow)
     else:
         nothing = "No flow yet. Flows appear here once a package that declares one is switched on."
     return PictureView(
@@ -269,7 +274,10 @@ FLOW_COLUMNS = ("New", "Changed", "Deleted", "Unchanged", "Applied", "Refused", 
 
 @dataclass(frozen=True)
 class CountsView:
-    """The Record counts page: the period and flow chosen, and the counts by flow, dataset and route, a total under each."""
+    """The Record counts page: the period and flow chosen, and the counts by flow, dataset and route, a total under each.
+
+    `no_day` says that no day was chosen, `nothing` that the code declares no such flow, in the counts' place.
+    """
 
     shell: Shell
     periods: tuple[Choice, ...]
@@ -279,6 +287,8 @@ class CountsView:
     by_flow: tuple[CountLine, ...]
     by_dataset: tuple[CountLine, ...]
     by_route: tuple[CountLine, ...]
+    no_day: str | None
+    nothing: str | None
     flow_columns: tuple[str, ...] = FLOW_COLUMNS
     received_columns: tuple[str, ...] = RECEIVED_COLUMNS
     sent_columns: tuple[str, ...] = SENT_COLUMNS
@@ -328,7 +338,12 @@ def counts_view(who: Who, counted: Counts, flow: str | None) -> CountsView:
         CountLine(_named(who, Kind.FLOW, each.flow), None, _whole(each.received, each.sent)) for each in counted.flows
     ]
     datasets = [
-        CountLine(_named(who, Kind.DATASET, each.dataset), None, _received(each.received)) for each in counted.datasets
+        CountLine(
+            _named(who, Kind.DATASET, each.dataset) if each.is_in_code else Link(each.dataset, ""),
+            None,
+            _received(each.received),
+        )
+        for each in counted.datasets
     ]
     routes = [
         CountLine(_named(who, Kind.ROUTE, each.route), _named(who, Kind.DATASET, each.dataset), _sent(each.sent))
@@ -348,6 +363,8 @@ def counts_view(who: Who, counted: Counts, flow: str | None) -> CountsView:
         by_flow=(*flows, _total(_whole(counted.received, counted.sent), is_beside=False)),
         by_dataset=(*datasets, _total(_received(counted.received), is_beside=False)),
         by_route=(*routes, _total(_sent(counted.sent), is_beside=True)),
+        no_day="No day was chosen, so this is today." if period.lacks_day else None,
+        nothing=None if flow is None or counted.flows else _undeclared(flow),
     )
 
 
@@ -406,15 +423,18 @@ def readiness_view(who: Who, page: PeriodsPage, flow: str | None, before: str) -
     older = None
     if page.older is not None:
         older = Link("Older periods", address(READINESS_PATH, (*fields, (BEFORE_FIELD, page.older.text()))))
+    empty = "No period to show."
+    if flow is not None and flow not in page.flows:
+        empty = f"No flow {flow} waits for its data."
+    elif not page.flows:
+        empty = "No flow waits for its data: each runs on its schedule or by hand."
     return ReadinessView(
         shell=_place(who, "Readiness", READINESS_PATH, (*fields, (BEFORE_FIELD, before))),
         flows=_flow_choices(page.flows, flow),
         lines=tuple(_period_line(who, each) for each in page.periods),
         older=older,
         newest=Link("Newest periods", address(READINESS_PATH, fields)) if before else None,
-        empty="No period to show."
-        if page.flows
-        else "No flow waits for its data: each runs on its schedule or by hand.",
+        empty=empty,
     )
 
 
@@ -548,7 +568,7 @@ def search_view(who: Who, typed: str, found: Found) -> SearchView:
     elif len(typed.strip()) > LONGEST_SEARCH:
         nothing = f"Search for {LONGEST_SEARCH} characters at most."
     elif not found.names and not found.records:
-        nothing = f"Nothing is named “{typed.strip()}”, and no record has exactly this key."
+        nothing = f"Nothing you may open is named “{typed.strip()}”, and no record has exactly this key."
     return SearchView(
         shell=_place(who, "Search", SEARCH_PATH, ((SEARCH_FIELD, typed),)),
         typed=typed,

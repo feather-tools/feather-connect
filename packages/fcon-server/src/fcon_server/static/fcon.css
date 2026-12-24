@@ -738,15 +738,26 @@ div.alert {
   padding: 0.25rem 0.625rem;
 }
 
-.compact .long,
-.wide th,
-.wide td {
+/* A cell that holds a name, an item or a reason may be one long word, and breaks anywhere; every other word stays whole. */
+.compact .long {
   overflow-wrap: anywhere;
 }
 
-/* A table of many columns: a time takes two lines, so the table fits a page 1280 pixels wide. */
+/* A table of many columns, for a page 1280 pixels wide: its cells stand closer, and a column with a time takes
+   only the width of its two lines, which leaves the names room to stay whole. */
+.wide th,
+.wide td {
+  padding-left: 0.5rem;
+  padding-right: 0.5rem;
+}
+
 .wide .time {
   white-space: normal;
+}
+
+.wide td.time,
+.wide th.time {
+  width: 7.5rem;
 }
 
 .pair input {

@@ -4,26 +4,15 @@ The routes read through `fcon_server.users.audit_log`, which refuses anyone but 
 and audits the refusal. Nothing here changes anything.
 """
 
-from uuid import UUID
-
 from fastapi import APIRouter, Request
 from fastapi.responses import Response
-from starlette.exceptions import HTTPException
 
 from fcon_server import audit_views as views
 from fcon_server.administration_forms import asked_text, page_of
 from fcon_server.pages import render
-from fcon_server.run_pages import caller_of, store_of, who_of
+from fcon_server.run_pages import caller_of, id_in, id_or_none, store_of, who_of
 from fcon_server.run_views import AUDIT_PATH, BEFORE_FIELD
 from fcon_server.users.audit_log import ACTIONS, KINDS, PEOPLE, AuditFilter, audit_page, audit_record
-
-
-def _id_or_none(text: str) -> UUID | None:
-    """The id written as `text`, or None for one that is not an id."""
-    try:
-        return UUID(text)
-    except ValueError:
-        return None
 
 
 def _narrowed(request: Request) -> AuditFilter:
@@ -49,7 +38,7 @@ def router() -> APIRouter:
 
         def found() -> Response:
             """The page the address asks for."""
-            narrowed, before = _narrowed(request), _id_or_none(request.query_params.get(BEFORE_FIELD, ""))
+            narrowed, before = _narrowed(request), id_or_none(request.query_params.get(BEFORE_FIELD, ""))
             records = audit_page(store_of(request), caller_of(request), narrowed, before)
             return render("audit.html", views.audit_view(who_of(request), records, narrowed, before), request=request)
 
@@ -58,9 +47,7 @@ def router() -> APIRouter:
     @routes.get(AUDIT_PATH + "/{record}")
     def audit_record_page(request: Request, record: str) -> Response:
         """One record, field by field."""
-        record_id = _id_or_none(record)
-        if record_id is None:
-            raise HTTPException(404)
+        record_id = id_in(record)
 
         def found() -> Response:
             """The record's page."""

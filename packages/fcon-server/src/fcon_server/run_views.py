@@ -336,7 +336,7 @@ def overview_view(who: Who, overview: Overview, records: tuple[Tile, ...], look:
         Tile("waiting", str(overview.waiting_total), "tasks waiting"),
     )
     waiting = [WaitingLine(f"{KIND_NAMES[kind]} tasks", count) for kind, count in overview.waiting.items()]
-    waiting.append(WaitingLine("Deliveries on hold", overview.on_hold))
+    waiting.append(WaitingLine("Whole deliveries on hold", overview.on_hold))
     empty = not (overview.workers_all or overview.waiting_total or overview.failed_runs or overview.on_hold)
     return OverviewView(
         shell=shell(who, current=OVERVIEW_PATH, heading="Overview", path=OVERVIEW_PATH, tabs=OVERVIEW_TABS),

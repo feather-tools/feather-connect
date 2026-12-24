@@ -2,6 +2,7 @@
 {% extends "app.html" %}
 {% block content %}
 {% include "_alert.html" %}
+{% if view.notice %}<p class="notice" role="status">{{ view.notice }}</p>{% endif %}
 <h2>Package indexes, asked in this order</h2>
 {% if view.indexes %}
 <table class="compact">

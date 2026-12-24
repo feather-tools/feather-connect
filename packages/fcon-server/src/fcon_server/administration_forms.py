@@ -8,18 +8,19 @@ commands that make them (`fcon users`, `fcon tokens`, `fcon registry`) ask none 
 """
 
 from collections.abc import Callable, Mapping
-from typing import cast
+from typing import Annotated, cast
 
-from fastapi import Request
+from fastapi import Depends, Request
 from fastapi.responses import RedirectResponse, Response
 from starlette.exceptions import HTTPException
 
 from fcon_server.api.environment import is_plain_text
-from fcon_server.run_pages import CHANGED_SINCE_READ, as_sentence
+from fcon_server.run_pages import CHANGED_SINCE_READ, as_sentence, plain
 from fcon_server.setting_forms import Refused, shown
 from fcon_server.store.clock import Clock
 from fcon_server.store.errors import ChangedBySomeoneElseError, NotFoundError
 from fcon_server.users.managing import NoSuchUserError
+from fcon_server.users.rights import Role
 from fcon_server.users.tokens import NoSuchTokenError
 
 ADD_FIELD, YES = "add", "yes"  # `?add=yes` opens a page's form to add
@@ -47,6 +48,29 @@ def typed_text(text: str) -> str:
     if not is_plain_text(text, LONGEST_TEXT):
         raise HTTPException(400)
     return text
+
+
+def _name_in(name: str) -> str:
+    """The name in an address, or "", which nobody has, for one no name can be."""
+    return plain(name)
+
+
+NameInAddress = Annotated[str, Depends(_name_in)]
+
+
+class RoleRefusedError(Exception):
+    """The role a form gives is not one."""
+
+    def __init__(self) -> None:
+        super().__init__("choose one of the roles in the list")
+
+
+def role_in(typed: str) -> Role:
+    """The role a form gives; raises `RoleRefusedError` for one that is none, which its own list can't send."""
+    try:
+        return Role(typed)
+    except ValueError:
+        raise RoleRefusedError from None
 
 
 def page_of(work: Callable[[], Response]) -> Response:

@@ -95,11 +95,12 @@ def test_the_list_says_when_a_token_was_last_used(site: Site, client: TestClient
         ({"name": "ci", "user": "olive", "days": "soon"}, (400, "Type for how many days it works")),
         ({"name": "ci", "user": "olive", "days": "9999"}, (400, "A token lasts from 1 to 365 days, not 9999.")),
         ({"name": "ci", "user": "nobody"}, (400, "Choose the person the token acts as.")),
-        ({"name": "ci", "user": "vera", "publish": "yes"}, (400, "A token that may only publish")),
+        ({"name": "ci", "user": "vera", "publish": "yes"}, (400, "The token ci would be a viewer's: a token that may")),
         ({"name": "ci", "user": "olive", "role": "administrator"}, (400, "A token is a viewer's")),
+        ({"name": "ci", "user": "olive", "role": "king"}, (400, "Choose one of the roles in the list.")),
         ({"name": "taken", "user": "olive"}, (409, "A token is named taken already.")),
     ],
-    ids=["name", "days", "too-long", "user", "publish", "administrator", "taken"],
+    ids=["name", "days", "too-long", "user", "publish", "administrator", "role", "taken"],
 )
 def test_a_token_refused_leaves_the_form_open(
     site: Site, client: TestClient, typed: dict[str, str], refusal: tuple[int, str]
@@ -109,7 +110,7 @@ def test_a_token_refused_leaves_the_form_open(
     answer = send(client, page(client, ADD), "Make token", **typed)
 
     status, alert = alert_of(answer)
-    assert (status, refusal[1].lower() in alert.lower()) == (refusal[0], True), alert
+    assert (status, alert.startswith(refusal[1])) == (refusal[0], True), alert
     form = form_of(soup(answer.text), "Make token")
     assert [field["value"] for field in form.select("input[name=name]")] == [typed["name"]]
 
@@ -187,8 +188,9 @@ def test_a_token_the_tenant_has_not_is_not_found(site: Site, client: TestClient)
     make_token(site.store, other, NewToken("theirs", "zed", Role.VIEWER))
     confirm = page_with_a_form(client)
 
-    assert client.get("/tokens/theirs/revoke").status_code == 404
-    assert client.post("/tokens/theirs/revoke", data=confirm).status_code == 404
+    for name in ("theirs", "%00"):
+        assert client.get(f"/tokens/{name}/revoke").status_code == 404
+        assert client.post(f"/tokens/{name}/revoke", data=confirm).status_code == 404
     revoke_token(site.store, other, "theirs")  # still theirs to revoke
 
 

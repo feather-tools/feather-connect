@@ -170,7 +170,7 @@ def _refuse_new(new: NewToken) -> None:
     if not 1 <= new.expires_in_days <= MOST_DAYS:
         raise ExpiryOutOfRangeError(new.expires_in_days)
     if new.may_only_publish and new.role.rank < RIGHTS[Action.PUBLISH].rank:
-        raise PublishingNeedsAnOperatorError(f"{new.name} would be {_with_article(new.role)}'s token")
+        raise PublishingNeedsAnOperatorError(f"the token {new.name} would be {_with_article(new.role)}'s")
 
 
 def make_token(store: Store, caller: Caller, new: NewToken) -> MadeToken:
@@ -193,7 +193,7 @@ def make_token(store: Store, caller: Caller, new: NewToken) -> MadeToken:
             if user.state != USER_ACTIVE:
                 raise UserDisabledError(user_name)
             if new.may_only_publish and Role(user.role).rank < RIGHTS[Action.PUBLISH].rank:
-                raise PublishingNeedsAnOperatorError(f"{user_name} is {_with_article(Role(user.role))}")
+                raise PublishingNeedsAnOperatorError(f"the user {user_name} is {_with_article(Role(user.role))}")
             expires_at = tx.now() + timedelta(days=new.expires_in_days)
             tx.insert(
                 API_TOKEN,

@@ -191,6 +191,14 @@ def test_a_right_is_given_and_taken_back(client: TestClient, right: str, named: 
     assert seen == ["no", "yes", "no"]
 
 
+def test_one_who_lacks_only_the_right_to_approve_is_told_so(client: TestClient):
+    answer = client.get("/holds")
+
+    assert answer.status_code == 403
+    assert "needs the right to approve held deliveries" in answer.text
+    assert "Your role does not allow" not in answer.text
+
+
 def test_a_viewer_s_right_to_approve_says_when_it_counts(client: TestClient):
     counts = "It counts once they are an operator or above."
 
@@ -244,14 +252,23 @@ def test_a_user_leads_to_what_they_did(client: TestClient):
 def test_a_user_the_tenant_has_not_is_not_found(site: Site, client: TestClient):
     add_user(site.store, elsewhere(site), NewUser("zed", PASSWORD))
 
-    assert [client.get(f"/users/{name}").status_code for name in ("nobody", "zed")] == [404, 404]
+    assert {client.get(f"/users/{name}").status_code for name in ("nobody", "zed", "%00", "x" * 201)} == {404}
 
 
 def test_a_change_of_a_user_the_tenant_has_not_is_not_found(client: TestClient):
     form = form_of(page(client, OLIVE), "Change role")
     sent = {str(field["name"]): str(field["value"]) for field in form.select("input")}
 
-    assert client.post("/users/nobody/role", data=sent | {"role": "viewer"}).status_code == 404
+    for name in ("nobody", "%00"):
+        assert client.post(f"/users/{name}/role", data=sent | {"role": "viewer"}).status_code == 404
+
+
+def test_a_role_that_is_none_is_refused_on_the_page(client: TestClient):
+    added = send(client, page(client, "/users?add=yes"), "Add user", name="ben", role="king", **DOUBLE)
+    changed = send(client, page(client, OLIVE), "Change role", role="king")
+
+    assert alert_of(added) == alert_of(changed) == (400, "Choose one of the roles in the list.")
+    assert form_of(soup(added.text), "Add user").select("input[value=ben]")
 
 
 def test_a_name_that_holds_html_is_only_text(site: Site, client: TestClient):

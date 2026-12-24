@@ -63,7 +63,9 @@ def test_with_no_index_listed_libraries_come_from_pypi(client: TestClient):
 def test_an_index_added_is_listed_without_its_password(site: Site, client: TestClient):
     answer = send(client, page(client, ADD), "Add index", url=TEAM, username="ci", password="hunter2-hunter2")
 
-    assert (answer.status_code, answer.headers["location"]) == (303, "/registry")
+    assert (answer.status_code, answer.headers["location"]) == (303, "/registry?changed=added")
+    says = "The package index is added: libraries are looked for there after the others."
+    assert words(page(client, answer.headers["location"]), ".notice") == [says]
     text = client.get("/registry").text
     cells = row(soup(text), TEAM)
     assert (cells[1], cells[2].endswith("by ann")) == ("ci, password set", True)
@@ -127,9 +129,20 @@ def test_removing_the_only_index_says_where_libraries_then_come_from(site: Site,
 
     answer = send(client, confirm, f"Remove {TEAM}")
 
-    assert (answer.status_code, answer.headers["location"]) == (303, "/registry")
+    assert (answer.status_code, answer.headers["location"]) == (303, "/registry?changed=removed")
     assert page(client, "/registry").select("tbody a[href$=remove]") == []
-    assert send(client, confirm, f"Remove {TEAM}").status_code == 404  # pressed twice: it is gone
+
+
+def test_an_index_removed_by_a_press_made_twice_ends_on_the_registry(site: Site, client: TestClient):
+    confirm = page(client, listed(site))
+
+    answers = [send(client, confirm, f"Remove {TEAM}") for _ in range(2)]
+
+    assert [(each.status_code, each.headers["location"]) for each in answers] == [
+        (303, "/registry?changed=removed")
+    ] * 2
+    assert words(page(client, "/registry?changed=removed"), ".notice") == ["The package index is removed."]
+    assert [each[1] for each in site.audited("fcon.package_index")] == ["insert", "delete"]
 
 
 def test_removing_one_of_two_says_nothing_of_pypi(site: Site, client: TestClient):
@@ -155,7 +168,24 @@ def test_an_index_the_tenant_has_not_is_not_found(site: Site, client: TestClient
     form = form_of(page(client, path), f"Remove {TEAM}")
     sent = {str(field["name"]): str(field["value"]) for field in form.select("input")}
     away = f"/registry/indexes/{theirs.id}/remove"
-    assert (client.get(away).status_code, client.post(away, data=sent).status_code) == (404, 404)
+    assert (client.get(away).status_code, client.post(away, data=sent).status_code) == (404, 303)
+    assert show_registry(site.store, other).indexes == (theirs,)
+    assert len(show_registry(site.store, site.as_role(Role.ADMINISTRATOR)).indexes) == 1
+
+
+@pytest.mark.parametrize("index", ["x", "%00"])
+def test_an_index_s_address_that_holds_no_id_is_not_found(site: Site, client: TestClient, index: str):
+    form = form_of(page(client, listed(site)), f"Remove {TEAM}")
+    sent = {str(field["name"]): str(field["value"]) for field in form.select("input")}
+    path = f"/registry/indexes/{index}/remove"
+
+    assert (client.get(path).status_code, client.post(path, data=sent).status_code) == (404, 404)
+
+
+def test_an_index_with_no_address_says_that_it_is_needed(client: TestClient):
+    answer = send(client, page(client, "/registry?add=yes"), "Add index")
+
+    assert alert_of(answer) == (400, "The package index's address is needed.")
 
 
 # -- the limits ----------------------------------------------------------------------------------
@@ -188,6 +218,8 @@ def test_a_limit_is_changed_in_its_unit(client: TestClient, edit: str, name: str
 
     assert answer.status_code == 303
     assert limit(client, name)[0] == shown
+    says = f"Saved the change to {name[0].lower()}{name[1:]}."
+    assert words(page(client, answer.headers["location"]), ".notice") == [says]
 
 
 @pytest.mark.parametrize("typed", ["", "0", "ten", "1000001", "99999999", "²", "-1"])

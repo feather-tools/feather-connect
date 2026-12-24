@@ -116,12 +116,25 @@ def only_plain_names(request: Request) -> None:
         raise HTTPException(404)
 
 
-def id_in(text: str) -> UUID:
-    """The id in an address; one that is not an id answers not found."""
+def plain(text: str) -> str:
+    """A text an address gives, or "" for one no name can be: with NUL, which Postgres refuses, or another control character."""
+    return text if is_plain_text(text, len(text)) else ""
+
+
+def id_or_none(text: str) -> UUID | None:
+    """The id written as `text`, or None for one that is not an id."""
     try:
         return UUID(text)
     except ValueError:
-        raise HTTPException(404) from None
+        return None
+
+
+def id_in(text: str) -> UUID:
+    """The id in an address; one that is not an id answers not found."""
+    found = id_or_none(text)
+    if found is None:
+        raise HTTPException(404)
+    return found
 
 
 def _query(request: Request, name: str) -> str:

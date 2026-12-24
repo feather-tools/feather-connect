@@ -104,6 +104,11 @@ def connection_of(definition: Schema) -> str | None:
     return None if connector is None else connector.get("connection")
 
 
+def connector_name(connector: Schema) -> str:
+    """The connector's own name, its class without its module; "" when the definition holds none."""
+    return str(connector.get("class", "")).rpartition(".")[2]
+
+
 def of_slice(definition: Schema, values: Mapping[str, object] | None) -> Schema:
     """The definition a slice is read with: a table dataset's with its row's source as its source; else as it is.
 

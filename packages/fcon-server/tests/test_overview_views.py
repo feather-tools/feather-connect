@@ -112,7 +112,7 @@ def test_a_period_leads_to_the_run_it_started():
     [
         (" ", "Type part of a name, or a record's whole key."),
         ("o" * (LONGEST_SEARCH + 1), "Search for 200 characters at most."),
-        ("gone", "Nothing is named “gone”, and no record has exactly this key."),
+        ("gone", "Nothing you may open is named “gone”, and no record has exactly this key."),
     ],
 )
 def test_a_search_says_why_it_shows_nothing(typed: str, nothing: str):

@@ -22,7 +22,7 @@ from fcon_server.catalog.known_settings import Kind
 from fcon_server.dashboard.picture import picture
 from fcon_server.overview_views import drawn
 from fcon_server.pages import render
-from fcon_server.run_pages import caller_of, clock_of, store_of, who_of
+from fcon_server.run_pages import caller_of, clock_of, plain, store_of, who_of
 from fcon_server.run_views import FLOWS_PATH, address
 from fcon_server.setting_forms import Pressed, answer_change, shown, write_setting
 from fcon_server.setting_views import CHANGED_FIELD, CLEAR_CHANGE, EDIT_FIELD, Asked, words_of
@@ -98,7 +98,7 @@ def router() -> APIRouter:
         """A flow: its switch, its settings in force and their sources, with the form the address opens."""
         query = request.query_params
         asked = Asked(edit=query.get(EDIT_FIELD, ""), changed=query.get(CHANGED_FIELD, ""))
-        return shown(lambda: _flow_page(request, name, asked))
+        return shown(lambda: _flow_page(request, plain(name), asked))
 
     @routes.post(FLOW_PATH + "/switch")
     def switch_form(  # noqa: PLR0913  # the address's name and the form's four fields
@@ -110,7 +110,7 @@ def router() -> APIRouter:
         reason: Annotated[str, Form()] = "",
     ) -> Response:
         """Switches the flow on or off, from the list or from its page."""
-        return _switched(request, name, Pressed(to, version, reason), in_list=seen_on == views.THE_LIST)
+        return _switched(request, plain(name), Pressed(to, version, reason), in_list=seen_on == views.THE_LIST)
 
     @routes.post(FLOW_PATH + "/settings/{setting}")
     def setting_form(  # noqa: PLR0913  # the address's two names and the form's four fields
@@ -124,6 +124,6 @@ def router() -> APIRouter:
     ) -> Response:
         """Sets the schedule or its time zone to the value typed, or clears the operator's value."""
         new = None if change == CLEAR_CHANGE else value
-        return _setting_changed(request, name, setting, Pressed(new, version, reason))
+        return _setting_changed(request, plain(name), setting, Pressed(new, version, reason))
 
     return routes

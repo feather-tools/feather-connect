@@ -11,6 +11,7 @@ route the code does not declare, and for a setting not changed here.
 """
 
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import timedelta
 from typing import Annotated, Literal
 
@@ -26,7 +27,18 @@ from fcon_server.delivery.acting import SetAsideRead
 from fcon_server.delivery.browsing import Narrowed
 from fcon_server.flow_views import SWITCH
 from fcon_server.pages import render
-from fcon_server.run_pages import act, caller_of, clock_of, environment_of, id_in, only_plain_names, store_of, who_of
+from fcon_server.run_pages import (
+    act,
+    caller_of,
+    clock_of,
+    environment_of,
+    id_in,
+    id_or_none,
+    only_plain_names,
+    plain,
+    store_of,
+    who_of,
+)
 from fcon_server.run_views import AFTER_FIELD, BEFORE_FIELD, ROUTES_PATH, STATE_FIELD, address
 from fcon_server.setting_forms import Pressed, answer_change, shown, write_setting
 from fcon_server.setting_views import CHANGED_FIELD, CLEAR_CHANGE, EDIT_FIELD, Asked, words_of
@@ -43,12 +55,6 @@ def _one_of(text: str, allowed: tuple[str, ...]) -> str | None:
     return text if text in allowed else None
 
 
-def _plain(request: Request, name: str) -> str:
-    """A field of the address's query; "" for none, and for one with a NUL, which the database can hold in no text."""
-    text = request.query_params.get(name, "")
-    return "" if "\0" in text else text
-
-
 def _before(text: str) -> str:
     """The key an older page starts at, as its address carries it; "" for one that does not read back."""
     key = parse_key(text)
@@ -60,7 +66,7 @@ def _before(text: str) -> str:
 
 def _routes_page(request: Request) -> Response:
     """The page of the routes after the name the address gives."""
-    after = _plain(request, AFTER_FIELD)
+    after = plain(request.query_params.get(AFTER_FIELD, ""))
     page = browsing.routes_page(store_of(request), caller_of(request), after or None)
     return render("routes.html", views.routes_view(who_of(request), page, after), request=request)
 
@@ -71,7 +77,7 @@ def _route_page(
     """A route with its failures by error and a page of its deliveries, narrowed as the address asks."""
     store, caller, query = store_of(request), caller_of(request), request.query_params
     route = browsing.show_route(store, caller, name)
-    error = _plain(request, views.ERROR_FIELD)[:_LONGEST_ERROR_ID]
+    error = plain(request.query_params.get(views.ERROR_FIELD, ""))[:_LONGEST_ERROR_ID]
     narrowed = Narrowed(_one_of(query.get(STATE_FIELD, ""), views.DELIVERY_STATES), error or None)
     before = _before(query.get(BEFORE_FIELD, ""))
     read = views.RouteDeliveries(
@@ -90,8 +96,11 @@ def _set_aside_page(
     """A page of the route's set-aside records as `asked`, with a refusal's text if any."""
     store, caller = store_of(request), caller_of(request)
     route = browsing.show_route(store, caller, name)
-    page = browsing.set_aside_page(store, caller, name, Narrowed(asked.state), parse_key(asked.before))
-    view = views.set_aside_view(who_of(request), route, page, asked, alert)
+    read = views.RouteSetAside(
+        page=browsing.set_aside_page(store, caller, name, Narrowed(asked.state), parse_key(asked.before)),
+        acted_on=None if asked.record is None else browsing.set_aside_key(store, caller, name, asked.record),
+    )
+    view = views.set_aside_view(who_of(request), route, read, asked, alert)
     return render("route_set_aside.html", view, status_code, request=request)
 
 
@@ -122,8 +131,11 @@ def router() -> APIRouter:
     def set_aside_page(request: Request, name: str) -> Response:
         """The route's set-aside records, newest first."""
         query = request.query_params
-        done = query.get(views.DONE_FIELD, "")
-        asked = _set_aside_asked(query.get(STATE_FIELD, ""), query.get(BEFORE_FIELD, ""), done)
+        asked = replace(
+            _set_aside_asked(query.get(STATE_FIELD, ""), query.get(BEFORE_FIELD, "")),
+            done=query.get(views.DONE_FIELD, ""),
+            record=id_or_none(query.get(views.RECORD_FIELD, "")),
+        )
         return shown(lambda: _set_aside_page(request, name, asked))
 
     @routes.get(SETTINGS_PATH)
@@ -195,7 +207,8 @@ def _moved(
     def work(caller: Caller) -> str:
         """Makes the move and gives the page that shows it."""
         move(caller)
-        return address(views.set_aside_path(read.route), (*asked.fields, (views.DONE_FIELD, asked.done)))
+        done = ((views.DONE_FIELD, asked.done), (views.RECORD_FIELD, str(read.id)))
+        return address(views.set_aside_path(read.route), (*asked.fields, *done))
 
     def refused(text: str, status: int) -> Response:
         """The page as it is now, answering the refusal."""

@@ -272,4 +272,5 @@ ignore_names = [
     "limits_would_hold",
     "new_name",
     "no_rule",
+    "no_day",
 ]

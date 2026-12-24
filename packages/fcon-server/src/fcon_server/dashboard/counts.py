@@ -24,11 +24,12 @@ type Named = Literal["today", "24h", "day"]
 
 @dataclass(frozen=True)
 class Period:
-    """The period counted: how it was asked for, and its start and end, the end left out."""
+    """The period counted: how it was asked for, and its start and end, the end left out; `lacks_day` when a day was asked for and none written."""
 
     named: Named
     starts_at: datetime
     ends_at: datetime
+    lacks_day: bool = False
 
 
 def period_of(named: str, day: str, now: datetime) -> Period:
@@ -41,7 +42,8 @@ def period_of(named: str, day: str, now: datetime) -> Period:
     today = now.astimezone(UTC).date()
     chosen = _day(day) if named == "day" else None
     start = datetime.combine(chosen or today, time(), UTC)
-    return Period("today" if chosen is None else "day", start, min(start + timedelta(days=1), max(now, start)))
+    ends_at = min(start + timedelta(days=1), max(now, start))
+    return Period("today" if chosen is None else "day", start, ends_at, lacks_day=named == "day" and chosen is None)
 
 
 def _day(text: str) -> date | None:
@@ -78,10 +80,11 @@ class Sent:
 
 @dataclass(frozen=True)
 class DatasetCount:
-    """A dataset's records received."""
+    """A dataset's records received, and whether the code still declares it."""
 
     dataset: str
     received: Received
+    is_in_code: bool = True
 
 
 @dataclass(frozen=True)
@@ -106,7 +109,7 @@ class FlowCount:
 class Counts:
     """The period's counts, by flow, dataset and route and in all, and every flow's name.
 
-    A dataset two flows read counts once in all. A dataset the code no longer declares goes by its id,
+    A dataset two flows read counts once in all. A dataset the code no longer declares keeps its name,
     and a route it no longer declares counts in the total only.
     """
 
@@ -168,7 +171,9 @@ _SET_ASIDE_AT_READ = """
 """
 # How many records a delivery not ended is of: its version's changes; the records released to it, or
 # sent again; or, for one of a slice's whole state, the slice's records now. Those not answered yet
-# wait, or failed with it. `delivery` counts its own answers and the records it holds back.
+# wait, or failed with it. `delivery` counts its own answers and the records it holds back. The
+# records held back and set aside are each read once and joined to the period's deliveries: one
+# delivery may have most of them, and a look at them for each delivery would read them all every time.
 _ROUTES = """
     WITH made AS (
         SELECT d.id, d.route_id, d.state, d.applied, d.already_current, d.refused,
@@ -187,26 +192,42 @@ _ROUTES = """
                     SELECT count(*) FROM fcon.set_aside_record s
                     WHERE s.tenant_id = %(tenant_id)s AND s.released_delivery_id = d.id)
             END - (d.applied + d.already_current + d.refused + d.replaced
-                + d.waiting_for_approval + d.waiting_for_parent) AS unanswered,
-            (SELECT count(*) FROM fcon.waiting_record w
-                WHERE w.tenant_id = %(tenant_id)s AND w.delivery_id = d.id AND w.state = 'waiting') AS held_back,
-            (SELECT count(*) FROM fcon.set_aside_record s
-                WHERE s.tenant_id = %(tenant_id)s AND s.delivery_id = d.id AND s.state = 'open') AS set_aside
+                + d.waiting_for_approval + d.waiting_for_parent + d.waiting_for_earlier) AS unanswered
         FROM fcon.delivery d
         WHERE d.tenant_id = %(tenant_id)s AND d.created_at >= %(starts_at)s AND d.created_at < %(ends_at)s
+    ), held_back AS (
+        SELECT w.delivery_id, count(*) AS records FROM fcon.waiting_record w JOIN made ON made.id = w.delivery_id
+        WHERE w.tenant_id = %(tenant_id)s AND w.state = 'waiting' GROUP BY w.delivery_id
+    ), set_aside AS (
+        SELECT s.delivery_id, count(*) AS records FROM fcon.set_aside_record s JOIN made ON made.id = s.delivery_id
+        WHERE s.tenant_id = %(tenant_id)s AND s.state = 'open' GROUP BY s.delivery_id
     )
-    SELECT route_id, sum(applied)::bigint AS applied, sum(already_current)::bigint AS already_current,
-        sum(refused)::bigint AS refused, sum(set_aside)::bigint AS still_set_aside,
-        (sum(held_back) + coalesce(sum(greatest(unanswered, 0)) FILTER (WHERE state <> 'failed'), 0))::bigint AS waiting,
-        coalesce(sum(greatest(unanswered, 0)) FILTER (WHERE state = 'failed'), 0)::bigint AS failed
+    SELECT made.route_id, sum(made.applied)::bigint AS applied, sum(made.already_current)::bigint AS already_current,
+        sum(made.refused)::bigint AS refused, coalesce(sum(set_aside.records), 0)::bigint AS still_set_aside,
+        (coalesce(sum(held_back.records), 0)
+            + coalesce(sum(greatest(made.unanswered, 0)) FILTER (WHERE made.state <> 'failed'), 0))::bigint AS waiting,
+        coalesce(sum(greatest(made.unanswered, 0)) FILTER (WHERE made.state = 'failed'), 0)::bigint AS failed
     FROM made
-    GROUP BY route_id
+    LEFT JOIN held_back ON held_back.delivery_id = made.id
+    LEFT JOIN set_aside ON set_aside.delivery_id = made.id
+    GROUP BY made.route_id
 """
 
 
-def _received(tx: Transaction, params: Mapping[str, object], entries: Sequence[Entry]) -> dict[str, Received]:
-    """What was read in the period of each dataset, by name; of one the code no longer declares, under its id."""
-    names = {each.id: each.name for each in entries}
+@dataclass(frozen=True)
+class _Dataset:
+    """A dataset's name, whether the code still declares it or not."""
+
+    id: UUID
+    name: str
+
+
+_DATASETS = "SELECT id, name FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND kind = 'dataset'"
+
+
+def _received(tx: Transaction, params: Mapping[str, object]) -> dict[str, Received]:
+    """What was read in the period of each dataset, by name, those the code no longer declares included."""
+    names = {each.id: each.name for each in tx.fetch_all(_Dataset, _DATASETS)}
     found: dict[str, Received] = {}
 
     def add(dataset: str, more: Received) -> None:
@@ -215,7 +236,7 @@ def _received(tx: Transaction, params: Mapping[str, object], entries: Sequence[E
 
     for row in tx.fetch_all(_OfDataset, _VERSIONS, params) + tx.fetch_all(_OfDataset, _SET_ASIDE_AT_READ, params):
         counted = Received(row.new, row.changed, row.deleted, row.unchanged, row.set_aside)
-        add(names.get(row.dataset_id, str(row.dataset_id)), counted)
+        add(names[row.dataset_id], counted)
     for each in tx.fetch_all(_Unchanged, _UNCHANGED, params):
         add(each.dataset, Received(unchanged=each.unchanged))
     return found
@@ -243,11 +264,12 @@ def counts(store: Store, caller: Caller, period: Period, flow: str | None = None
     params = {"starts_at": period.starts_at, "ends_at": period.ends_at}
     with store.transaction(caller.context) as tx:
         entries = entries_in_code(tx)
-        received = _received(tx, params, entries)
+        received = _received(tx, params)
         of_route = {row.route_id: _own(row) for row in tx.fetch_all(_OfRoute, _ROUTES, params)}
     flows = [each for each in entries if each.kind == Kind.FLOW]
     chosen = [each for each in flows if flow in (None, each.name)]
-    datasets = {each.dataset for each in chosen} if flow is not None else _known(entries, Kind.DATASET) | set(received)
+    in_code = _known(entries, Kind.DATASET)
+    datasets = {each.dataset for each in chosen} if flow is not None else in_code | set(received)
     routes = [each for each in entries if each.kind == Kind.ROUTE and flow in (None, each.definition.get("flow"))]
     by_dataset = {
         name: received.get(name, Received()) for name in sorted(name for name in datasets if name is not None)
@@ -260,7 +282,7 @@ def counts(store: Store, caller: Caller, period: Period, flow: str | None = None
             FlowCount(each.name, by_dataset.get(each.dataset or "", Received()), _of(each, routes, sent))
             for each in chosen
         ),
-        tuple(DatasetCount(name, counted) for name, counted in by_dataset.items()),
+        tuple(DatasetCount(name, counted, name in in_code) for name, counted in by_dataset.items()),
         tuple(RouteCount(each.name, each.dataset or "", sent[each.id]) for each in routes),
         _added(by_dataset.values()),
         _sent([*sent.values(), *gone]),

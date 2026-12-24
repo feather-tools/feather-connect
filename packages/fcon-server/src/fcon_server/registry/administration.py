@@ -109,6 +109,8 @@ def index_address(url: str) -> str:
     Allowed: HTTPS, or plain HTTP to this machine; a host; no username or password (they are
     given apart, so the password is sealed), query or fragment; printable, at most 2000 characters.
     """
+    if not url:
+        raise IndexAddressNotAllowedError("is needed")
     if len(url) > LONGEST_ADDRESS or not _PLAIN.fullmatch(url):
         raise IndexAddressNotAllowedError(f"is not one line of at most {LONGEST_ADDRESS} printable characters")
     if not is_allowed_address(url):

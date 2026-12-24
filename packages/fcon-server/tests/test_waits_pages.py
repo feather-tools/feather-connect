@@ -175,7 +175,7 @@ def test_a_rule_is_added_after_it_was_tried(site: Site, client: TestClient):
     saved = press(client, shown, "Save price")
     assert (saved.status_code, saved.headers["location"]) == (303, f"{shop.path}?changed=approval-rule.price")
     after = page(client, saved.headers["location"])
-    assert words(after, ".notice") == [f"{shop.name}: the change to the rule price is kept."]
+    assert words(after, ".notice") == ["Saved the change to the rule price."]
     assert (row(after, "price")[1], row(after, "price")[3]) == ("amount moves over 30%", "1")
 
 

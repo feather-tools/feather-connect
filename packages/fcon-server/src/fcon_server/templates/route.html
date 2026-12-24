@@ -8,7 +8,7 @@
 <div><dt>State</dt><dd>{% set standing = view.standing %}{% include "_route_state.html" %}</dd></div>
 <div><dt>Set by</dt><dd>{{ view.set_by }}</dd></div>
 <div><dt>Dataset</dt><dd><a href="{{ view.dataset.href }}">{{ view.dataset.text }}</a></dd></div>
-{% if view.destination %}<div><dt>Destination</dt><dd><a href="{{ view.destination.href }}">{{ view.destination.text }}</a></dd></div>{% endif %}
+{% if view.destination %}<div><dt>Destination</dt><dd>{% set link = view.destination %}{% include "_link.html" %}</dd></div>{% endif %}
 <div><dt>Flow</dt><dd><a href="{{ view.flow.href }}">{{ view.flow.text }}</a></dd></div>
 <div><dt>Write mode</dt><dd>{{ view.write_mode }}</dd></div>
 </dl>

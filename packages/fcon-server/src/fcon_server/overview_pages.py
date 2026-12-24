@@ -18,7 +18,7 @@ from fcon_server.dashboard.picture import picture
 from fcon_server.dashboard.search import search
 from fcon_server.events.periods import periods_page
 from fcon_server.pages import render
-from fcon_server.run_pages import caller_of, clock_of, store_of, who_of
+from fcon_server.run_pages import caller_of, clock_of, plain, store_of, who_of
 from fcon_server.run_views import (
     BEFORE_FIELD,
     BUDGETS_PATH,
@@ -31,8 +31,8 @@ from fcon_server.run_views import (
 
 
 def _asked(request: Request, name: str) -> str:
-    """A field of the address, empty when it has none; without NUL, which no name holds and Postgres refuses."""
-    return request.query_params.get(name, "").replace("\0", "")
+    """A field of the address, empty when it has none or one no name can be."""
+    return plain(request.query_params.get(name, ""))
 
 
 def router() -> APIRouter:
