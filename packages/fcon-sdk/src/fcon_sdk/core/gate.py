@@ -38,12 +38,16 @@ WHAT_A_RULE_IS = (
     " each but 'off' may end in ', hold group' or ', hold delivery'"
 )
 
-_SCOPE = re.compile(r"(?P<rule>.*?) *, *hold +(?P<scope>group|delivery)")
+LONGEST_RULE = 300  # characters: a field's name with room for the rest
+
+# What comes before a run of spaces never ends in one, and the run is taken whole (`++`), so a line of many
+# spaces is tried from one place, not from each of them.
+_SCOPE = re.compile(r"(?P<rule>.*?)(?<! ) *+, *+hold ++(?P<scope>group|delivery)")
 # A limit's digits are bounded: more of them is a typing mistake.
 _NUMBER = r"\d{1,15}(?:\.\d{1,10})?"
-_MOVES = re.compile(rf"(?P<field>.+?) +moves +over +(?P<over>{_NUMBER})(?P<percent> *%)?", re.ASCII)
-_OUT_OF_BOUNDS = re.compile(rf"(?P<field>.+?) +(?P<side>below|above) +(?P<limit>-?{_NUMBER})", re.ASCII)
-_CHANGES = re.compile(r"(?P<field>.+?) +changes")
+_MOVES = re.compile(rf"(?P<field>.+?)(?<! ) ++moves ++over ++(?P<over>{_NUMBER})(?P<percent> *%)?", re.ASCII)
+_OUT_OF_BOUNDS = re.compile(rf"(?P<field>.+?)(?<! ) ++(?P<side>below|above) ++(?P<limit>-?{_NUMBER})", re.ASCII)
+_CHANGES = re.compile(r"(?P<field>.+?)(?<! ) ++changes")
 _ANY_OF = re.compile(r"any +(?P<what>new|update|delete)")
 _FLOW_CODE = re.compile(r"flow +code")
 
@@ -66,10 +70,13 @@ def read_mode(text: str) -> Mode:
 
 
 class RuleError(ValueError):
-    """A text that is not a rule; its message says what one is."""
+    """A text that is not a rule; its message says what one is, or how long one can be."""
 
     def __init__(self, text: str) -> None:
-        super().__init__(f"{text!r} is not a rule: a rule is {WHAT_A_RULE_IS}")
+        if len(text) > LONGEST_RULE:
+            super().__init__(f"a rule of {len(text):,} characters is too long: a rule has at most {LONGEST_RULE}")
+        else:
+            super().__init__(f"{text!r} is not a rule: a rule is {WHAT_A_RULE_IS}")
 
 
 def _number_text(number: Decimal) -> str:
@@ -165,8 +172,11 @@ type Rule = Moves | OutOfBounds | Changes | AnyOf | FlowCode | Off
 def read_rule(text: str) -> Rule:
     """The rule a line spells; raises `RuleError`, saying what a rule is, for anything else.
 
-    Spaces around words are free, except inside a field's name, which is kept as it is written.
+    Spaces around words are free, except inside a field's name, which is kept as it is written. One
+    longer than `LONGEST_RULE` is refused before it is looked into.
     """
+    if len(text) > LONGEST_RULE:
+        raise RuleError(text)
     line = text.strip()
     if not line.isprintable():  # one line, with no tab or control character a list would show wrongly
         raise RuleError(text)

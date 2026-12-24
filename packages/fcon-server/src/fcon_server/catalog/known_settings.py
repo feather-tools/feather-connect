@@ -16,7 +16,7 @@ from enum import StrEnum
 from functools import cache
 from zoneinfo import available_timezones
 
-from fcon_sdk.core.gate import MODES, WHAT_A_RULE_IS, ModeError, RuleError, read_mode, read_rule
+from fcon_sdk.core.gate import LONGEST_RULE, MODES, WHAT_A_RULE_IS, ModeError, RuleError, read_mode, read_rule
 from fcon_sdk.core.gate_policy import (
     DEFAULTS,
     GROUP,
@@ -25,8 +25,10 @@ from fcon_sdk.core.gate_policy import (
     NUMBER,
     RULE,
     SHARE,
+    WHAT_A_GROUP_IS,
     WHAT_A_SHARE_IS,
     WHEN,
+    is_group,
     is_rule_name,
     read_share,
     share_text,
@@ -34,6 +36,8 @@ from fcon_sdk.core.gate_policy import (
 from fcon_sdk.core.schedules import TOO_LONG, TOO_SHORT, WHAT_A_SCHEDULE_IS, ScheduleError, read_schedule
 
 NONE = "none"
+LONGEST_VALUE = LONGEST_RULE  # characters of any setting's value: a rule is the longest there is
+_QUOTED = 60  # characters of a value a refusal repeats
 
 
 class Kind(StrEnum):
@@ -231,11 +235,11 @@ class ApprovalGroup(ValueType):
 
     def _canonical(self, text: str) -> str | None:
         """The text, when it is one line that names something."""
-        return text if text and text.isprintable() else None
+        return text if is_group(text) else None
 
     def _expected(self) -> str:
         """What a group is."""
-        return "slice, or the name of a field, such as department"
+        return WHAT_A_GROUP_IS
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -394,11 +398,16 @@ class UnknownSettingError(SettingRefusedError):
         self.setting = setting
 
 
+def quoted(value: str) -> str:
+    """A value in quotes as a refusal repeats it: a long one cut short."""
+    return repr(value if len(value) <= _QUOTED else f"{value[:_QUOTED]}…")
+
+
 class BadValueError(SettingRefusedError):
     """The value is not one of the setting's type; `expected` says, as a sentence, what is."""
 
     def __init__(self, value: str, setting: str, expected: str) -> None:
-        super().__init__(f"{value!r} is not a {setting}")
+        super().__init__(f"{quoted(value)} is not {_article(setting).lower()} {setting}")
         self.value = value
         self.setting = setting
         self.expected = expected
@@ -438,9 +447,13 @@ def check(kind: Kind, setting: str, value: str) -> str:
     """The value's canonical spelling for the setting `setting` of a `kind`.
 
     Raises `DecidedByCodeError` for a name the code decides, `UnknownSettingError` for a setting
-    the kind does not have, and `BadValueError` for a value not of the setting's type.
+    the kind does not have, and `BadValueError` for a value not of the setting's type, or longer
+    than any is, which is refused before it is looked into.
     """
     known = setting_named(kind, setting)
+    if len(value) > LONGEST_VALUE:
+        expected = f"{_article(setting)} {setting} is at most {LONGEST_VALUE} characters long."
+        raise BadValueError(value, setting, expected)
     canonical = known.type.canonical(value)
     if canonical is None:
         raise BadValueError(value, setting, f"{_article(setting)} {setting} is {known.type.expected_for(value)}.")
