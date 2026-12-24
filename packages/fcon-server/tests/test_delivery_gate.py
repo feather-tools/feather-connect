@@ -231,7 +231,8 @@ def test_every_released_record_may_be_a_delete(route: NewRoute):
 
     send(prices_out, shop, prices_out.started(released))
 
-    assert (shop.shaped, shop.got) == (1, [("upsert", "1001")])
+    # Judged whole, then shaped again as it is sent and compared with what was judged.
+    assert (shop.shaped, shop.got) == (2, [("upsert", "1001")])
 
 
 def _released_again(tx: Transaction, route: Ledger) -> UUID:
@@ -324,6 +325,19 @@ def test_an_approved_change_goes_as_it_was_kept_and_is_not_judged_again(route: N
     state = send(prices_out, shop, prices_out.started(released))
 
     assert (state, shop.got, shop.shaped, waiting(prices_out)) == ("applied", [("upsert", "1001")], shaped, [])
+
+
+def test_an_approved_release_whose_kept_changes_are_gone_is_not_reversed_unseen(route: NewRoute):
+    shop, prices_out = Shop(), route({"approval": "every-record"}, destination={"can_reverse": True})
+    deliver(prices_out, shop, an_order(1001))
+    released = approve(prices_out)
+    assert released is not None
+    send(prices_out, shop, prices_out.started(released))  # applied, and what was kept of it then dropped
+
+    with pytest.raises(operating.OperationRefusedError, match="no longer kept"):
+        prices_out.run(lambda tx: operating.reverse(tx, released, "wrong"))
+
+    assert prices_out.read(released).state == "applied"
 
 
 def test_both_lines_of_a_split_order_go_once_approved(route: NewRoute):
@@ -559,6 +573,51 @@ def test_a_replacement_shaped_otherwise_when_sent_than_when_judged_fails_and_sen
         deliver(price_list, shop, an_order(1001))
 
     assert shop.got == []
+
+
+def otherwise_from(change_number: int) -> tuple[Shop, list[str]]:
+    """A shop whose transform makes the amount 0.50, not 5.00, from its `change_number`th change shaped on."""
+    passes: list[str] = []
+
+    def cheaper_later(change: Change) -> list[Change]:
+        passes.append(change.key)
+        amount = "5.00" if len(passes) < change_number else "0.50"
+        return [replace(change, record={**(change.record or {}), "amount": amount})]
+
+    return Shop(shape_of=cheaper_later), passes
+
+
+def test_a_resumed_attempt_compares_its_blocks_with_what_the_first_one_judged(route: NewRoute):
+    shop, _ = otherwise_from(2)
+    price_list = replacing(route, {"approval-rule.low": "amount below 1.00", **NO_LIMITS})
+    delivery_id = price_list.seal(an_order(1001))
+    first = price_list.started(delivery_id)
+    judged(price_list, shop, first)  # judged whole, then cut short before its block is sent
+    price_list.run(lambda tx: recording.fail(tx, first, "passing", "cut short"))
+
+    with pytest.raises(ShapedOtherwiseError):
+        send(price_list, shop, price_list.started(delivery_id))
+
+    assert shop.got == []
+
+
+def test_a_delivery_judged_whole_with_nothing_held_is_sent_through_the_gate_and_compared(route: NewRoute):
+    shop, prices_out = Shop(), route(OVER_TWO, transforms=["shop.cheaper"])
+    deliver(prices_out, shop, *(an_order(each) for each in range(1001, 1005)))
+    shop.shape_of = otherwise_from(4)[0].shape_of  # judging shapes the three changes, sending them again
+
+    with pytest.raises(ShapedOtherwiseError):
+        deliver(prices_out, shop, *prices(o1001="11.00", o1002="11.00", o1003="11.00"))
+
+
+def test_a_whole_hold_kept_from_otherwise_shaped_blocks_fails_and_keeps_nothing(route: NewRoute):
+    shop, _ = otherwise_from(2)
+    price_list = replacing(route, {"approval": "every-delivery"})
+
+    with pytest.raises(ShapedOtherwiseError):
+        deliver(price_list, shop, an_order(1001))
+
+    assert kept_changes(price_list) == []
 
 
 def test_records_a_replacement_leaves_out_are_shown_as_removed(route: NewRoute):

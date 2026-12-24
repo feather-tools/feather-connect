@@ -164,7 +164,9 @@ def judged(
         return None
     if gate.is_whole_needed and gate.waits_whole(on_held):
         return "held"
-    return gate if judges_pieces(found.policy) or may_leave_out or gate.verdict.mass_delete is not None else None
+    # Judged whole, each block is sent through the gate, which tells one shaped otherwise since (adversarial review).
+    sends_through = judges_pieces(found.policy) or may_leave_out or gate.is_whole_needed
+    return gate if sends_through or gate.verdict.mass_delete is not None else None
 
 
 class Gate:
@@ -209,6 +211,7 @@ class Gate:
             earlier = verdicts.kept_verdict(tx, self._delivery.id)
         if earlier is not None and earlier.policy == self._policy.fingerprint:
             self.verdict = earlier.verdict
+            self._judged_as = dict(earlier.shaped)
             return False
         counted = self.count()
         if counted.verdict.is_whole:
@@ -217,7 +220,8 @@ class Gate:
         self.verdict = counted.verdict
         with self._blocks.store.transaction(self._blocks.context) as tx:
             sending.renew(tx, self._blocks.attempt)
-            verdicts.keep_verdict(tx, self._delivery.id, KeptVerdict(counted.verdict, self._policy.fingerprint))
+            kept_verdict = KeptVerdict(counted.verdict, self._policy.fingerprint, self._judged_as)
+            verdicts.keep_verdict(tx, self._delivery.id, kept_verdict)
             verdicts.add_matched(tx, self._delivery.id, self._matched_by_removal(counted))
         return False
 
@@ -254,13 +258,18 @@ class Gate:
         numbers = self._blocks.numbers()
         for number in numbers:
             looked = self._look_at(BlockToSend(number, maybe_sent=False))
+            self._as_judged(number, looked.shaped)
             changes = self._kept_of(looked, verdict, matched, unkept)
             blocks.append(NewKeptBlock.of(number, changes))
         blocks += self._removals(counted, verdict, max(numbers, default=-1) + 1)
         with self._blocks.store.transaction(self._blocks.context) as tx:
             recording.set_aside_unsent(tx, self._blocks.attempt, unkept)
             holding.hold_whole(
-                tx, self._blocks.attempt, blocks, KeptVerdict(verdict, self._policy.fingerprint), matched
+                tx,
+                self._blocks.attempt,
+                blocks,
+                KeptVerdict(verdict, self._policy.fingerprint, self._judged_as),
+                matched,
             )
             on_held(tx)
         count = sum(block.row_count for block in blocks)
@@ -317,13 +326,7 @@ class Gate:
     def send(self, block: BlockToSend) -> None:
         """Sends one block: what waits of it is committed first, then the rest is written and answered."""
         looked = self._look_at(block)
-        judged_as = self._judged_as.get(block.number)
-        if judged_as is not None and judged_as != _digest(looked.shaped):
-            raise ShapedOtherwiseError(
-                f"block {block.number}: the route's transforms answered otherwise when sending than when judging"
-                " the whole delivery, so it is not sent. A transform must give the same answer for the same"
-                " record: read what it depends on from the record, then retry the delivery"
-            )
+        self._as_judged(block.number, looked.shaped)
         read = looked.read
         pieces = self._judge_all(looked, self.verdict)
         # A slice's replacement goes whole or waits whole, and this one goes.
@@ -337,6 +340,16 @@ class Gate:
         answers += [outgoing.undeleted_answer(change) for change in _of_keys(read.changes, looked.shaped.undeleted)]
         to_hold = [self._to_hold(read, each) for each in held]
         self._blocks.write(read, block, tuple(each.piece for each in going), to_hold, answers, said)
+
+    def _as_judged(self, number: int, shaped: ShapedBlock) -> None:
+        """Raises `ShapedOtherwiseError` when block `number` is shaped otherwise than when the delivery was judged whole."""
+        judged_as = self._judged_as.get(number)
+        if judged_as is not None and judged_as != _digest(shaped):
+            raise ShapedOtherwiseError(
+                f"block {number}: the route's transforms answered otherwise when sending than when judging"
+                " the whole delivery, so it is not sent. A transform must give the same answer for the same"
+                " record: read what it depends on from the record, then retry the delivery"
+            )
 
     def _look_at(self, block: BlockToSend, *, for_whole: bool = False) -> _Looked:
         """The block read and shaped, with what the destination has of its pieces where judging needs it.
@@ -473,7 +486,7 @@ class Gate:
             record=held.piece.record,
             current=self._masked(held.known.record),
             known_from=held.known.known_from,
-            cross_referenced=bool(held.piece.dest_ids.get(held.piece.change_id)),
+            cross_referenced=held.piece.change_id in held.piece.dest_ids,
             rule=held.said.rule,
             line=held.said.line,
             why=None if why is None else self._blocks.host.mask.text(why),

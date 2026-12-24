@@ -310,19 +310,39 @@ def _refuse_reverse(tx: Transaction, delivery: Delivery, found: Route) -> None:
             raise OperationRefusedError(f"delivery {clash.id} of the same kind and commit is open")
 
 
+@dataclass(frozen=True)
+class _Gone:
+    """A change released into a delivery whose kept copy was dropped."""
+
+    id: UUID
+
+
+_KEPT_GONE = """
+    SELECT id FROM fcon.waiting_record
+    WHERE tenant_id = %(tenant_id)s AND released_delivery_id = %(delivery_id)s AND kept_block_id IS NULL
+    LIMIT 1
+"""
+
+
 def reverse(tx: Transaction, delivery_id: UUID, reason: str) -> None:
     """Starts undoing an applied delivery at its destination, saying why: applied → reversing.
 
     A state delivery is pinned again until its reverse ends, so its slice stays readable.
 
-    Raises `OperationRefusedError` when the destination cannot reverse, when another delivery of
-    the slice was applied or reversed after this one, while a later one is applying or has a
+    Raises `OperationRefusedError` when the destination cannot reverse, when what an approval sent
+    is no longer kept, when another delivery of the slice was applied or reversed after this one, while a later one is applying or has a
     block done, or when an open delivery of its kind stands at its commit.
     """
     delivery = _locked(tx, delivery_id)
     if delivery.state != "applied":
         raise ledger.StateMoveError(f"a {delivery.state} delivery cannot be reversed")
     _refuse_reverse(tx, delivery, route(tx, delivery.route_id))
+    if delivery.content == "kept" and tx.fetch_one(_Gone, _KEPT_GONE, {"delivery_id": delivery.id}) is not None:
+        # Undoing sends what was approved again, and it is no longer kept (adversarial review, round 1).
+        raise OperationRefusedError(
+            f"delivery {delivery.id} sent approved changes that are no longer kept, so it can't be undone from "
+            "here: undo them at the destination"
+        )
     values: dict[str, object] = {"reason": reason}
     if delivery.content == "state":  # its pin went at applied; the reverse reads the state again
         values["pin_id"] = pin(tx, delivery.dataset_id, delivery.commit_number, pin_reason(delivery.id))

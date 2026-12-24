@@ -93,7 +93,7 @@ def test_an_approver_decides_a_hold_saying_why(
     code, output = fcon("holds", decision, hold["id"], "--env", "staging", "--reason", "looked at it")
 
     assert code == 0, output
-    assert f"{'approved' if decision == 'approve' else 'rejected'}." in output
+    assert f"{'approved' if decision == 'approve' else 'rejected'}: 1 change(s) in all" in output
     decided = next(each for each in listed(fcon) if each["id"] == hold["id"])
     assert (decided["reason"], decided["decided_by"].startswith("test-")) == ("looked at it", True)
 

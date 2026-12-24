@@ -52,12 +52,12 @@ def outcomes_of(destination: Destination, ctx: Context, block: ChangeBlock, *, r
 
     A reverse never asks `find()`: what it would find is what the delivery wrote, still to be
     undone. A block with nothing to send is not written, unless it says the slice has no records
-    (a complete one). Raises `Retry` when an answer leaves a change out, and what the destination raises.
+    (a complete one, or a route's starting one). Raises `Retry` when an answer leaves a change out, and what the destination raises.
     """
     if reversing:
         return outcomes_or_retry(block, destination.reverse(ctx, block))
     found, rest = find_before_write(destination, ctx, block)
-    says_the_slice_is_empty = block.kind == "complete" and not block.changes
+    says_the_slice_is_empty = block.kind in {"complete", "starting"} and not block.changes
     if not rest.changes and not says_the_slice_is_empty:
         return found
     return Outcomes({**found, **outcomes_or_retry(rest, destination.write(ctx, rest))})

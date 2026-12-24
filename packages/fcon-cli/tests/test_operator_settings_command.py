@@ -435,5 +435,6 @@ def test_a_routes_settings_name_the_rules_an_operator_may_add(database: str, cap
 
     assert err.splitlines()[0] == "error: a route has no setting named approval-rule.Price."
     assert err.splitlines()[1].endswith(
-        "keep-answers, and approval-rule.<name>, its name a letter, then up to 63 of a-z, 0-9 and -, such as price-moves"
+        "keep-answers, call-priority, and approval-rule.<name>, its name a letter, then up to 63 of a-z, 0-9 and -,"
+        " such as price-moves"
     )

@@ -98,7 +98,8 @@ class AttemptBlocks:
         matched: Counter[str] | None = None,
     ) -> None:
         """Commits what waits, has the rest written, and records every answer."""
-        clears_slice = self.route.replaces_slices and read.block.kind == "complete" and read.is_whole
+        says_the_whole = read.block.kind in {"complete", "starting"}  # a slice's state, or a route's starting one
+        clears_slice = self.route.replaces_slices and says_the_whole and read.is_whole
         is_written = bool(going) or clears_slice
         with self.store.transaction(self.context) as tx:
             if is_written:

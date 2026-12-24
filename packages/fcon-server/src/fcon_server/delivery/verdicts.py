@@ -8,8 +8,8 @@ so none of it holds a record's key or value. Read by `gate`, `sending` and `hold
 """
 
 from collections.abc import Mapping
-from dataclasses import dataclass
-from typing import Any, Literal
+from dataclasses import dataclass, field
+from typing import Any, Literal, cast
 from uuid import UUID
 
 from psycopg.types.json import Jsonb
@@ -22,14 +22,20 @@ from fcon_server.store.transaction import Transaction
 
 @dataclass(frozen=True)
 class KeptVerdict:
-    """A delivery's verdict, and the fingerprint of the policy it was judged under."""
+    """A delivery's verdict, the fingerprint of the policy it was judged under, and each block's shaped digest.
+
+    `shaped` is what the route's transforms made of each block as it was judged, by the block's
+    number, so a later attempt that shapes a block otherwise is told (adversarial review, round 1).
+    """
 
     verdict: Verdict
     policy: str
+    shaped: Mapping[int, str] = field(default_factory=dict[int, str])
 
     def as_values(self) -> dict[str, object]:
         """The delivery's columns that keep it."""
-        return {"verdict": Jsonb(self.verdict.as_json()), "verdict_policy": self.policy}
+        shaped = {str(number): digest for number, digest in self.shaped.items()}
+        return {"verdict": Jsonb({**self.verdict.as_json(), "shaped": shaped}), "verdict_policy": self.policy}
 
 
 @dataclass(frozen=True)
@@ -61,7 +67,10 @@ def kept_verdict(tx: Transaction, delivery_id: UUID) -> KeptVerdict | None:
     row = _row(tx, delivery_id)
     if row.verdict is None or row.verdict_policy is None:
         return None
-    return KeptVerdict(Verdict.from_json(row.verdict), row.verdict_policy)
+    shaped = cast(dict[str, str], row.verdict.get("shaped", {}))
+    return KeptVerdict(
+        Verdict.from_json(row.verdict), row.verdict_policy, {int(number): each for number, each in shaped.items()}
+    )
 
 
 def keep_verdict(tx: Transaction, delivery_id: UUID, judged: KeptVerdict) -> None:

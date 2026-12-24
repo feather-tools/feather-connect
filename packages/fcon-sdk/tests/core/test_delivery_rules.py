@@ -158,7 +158,9 @@ class Listening(fc.Destination):
         return fc.Outcomes.all_applied(block)
 
 
-@pytest.mark.parametrize(("kind", "written"), [("complete", [(0, "complete")]), ("changes", [])])
+@pytest.mark.parametrize(
+    ("kind", "written"), [("complete", [(0, "complete")]), ("starting", [(0, "starting")]), ("changes", [])]
+)
 def test_only_a_slices_complete_records_are_written_when_there_are_none(
     ctx: fc.Context, kind: BlockKind, written: list[tuple[int, str]]
 ):
