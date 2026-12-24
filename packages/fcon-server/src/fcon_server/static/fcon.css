@@ -957,3 +957,45 @@ div.alert {
   margin-bottom: 1rem;
   padding: 1.25rem;
 }
+
+/* What waits (dashboard-pages, #188): a rule or a limit tried on the last 7 days, then saved. */
+
+.waits select {
+  width: 100%;
+}
+
+.add-rule {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.5rem 0.75rem;
+  margin-bottom: 0.5rem;
+}
+
+.add-rule label {
+  display: block;
+}
+
+.add-rule input {
+  width: 20rem;
+  max-width: 100%;
+  margin: 0;
+}
+
+.add-rule button {
+  margin: 0;
+  padding: 0.5rem 1rem;
+}
+
+.tried-value {
+  max-width: 44rem;
+  margin: 0.75rem 0;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+}
+
+.tried-value .tried {
+  margin: 0 0 0.5rem;
+  font-weight: 600;
+}

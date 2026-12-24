@@ -1,13 +1,15 @@
-"""What a delivery's page prints: where it went, its counts, its attempts and the destination's answers (dashboard-pages, #174).
+"""What a delivery's page prints: where it went, its counts, its attempts, the destination's answers and what was sent (dashboard-pages, #174, #188).
 
 `delivery_view` takes what `fcon_server.delivery.one_delivery` read and gives a frozen dataclass of
-texts, addresses and forms, so the template only prints. What was sent is not shown. A failed
+texts, addresses and forms, so the template only prints. What was sent is told as a hold tells
+what would be (`change_views`), with nothing to decide. A failed
 delivery whose task failed too has Retry: its task belongs to no run, so it has no page of its own.
 """
 
 from dataclasses import dataclass, replace
 from typing import get_args
 
+from fcon_server.change_views import ChangeLine, change_line
 from fcon_server.delivery.one_delivery import AnswersPage, Attempt, Other, ShownDelivery
 from fcon_server.delivery.recording import Outcome
 from fcon_server.route_views import choices, delivery_path, route_path, slice_link, state_words
@@ -97,15 +99,24 @@ class DeliveryView:
     key: str
     answers: tuple[AnswerLine, ...]
     no_answer: str
+    sent_note: str
+    changes: tuple[ChangeLine, ...]
+    no_change: str
     more: Link | None
     first: Link | None
     alert: str | None
     not_sent_yet: str = "Not tried yet."
-    not_shown: str = "What was sent is not shown here: a route may have renamed a personal field."
 
 
 NO_ANSWER = "No answer yet, or its answers are no longer kept."
 NO_MATCH = "No answer matches."
+SENT_NOTE = (
+    "The records answered above: open one for what was sent, beside its source's record then and what was there before."
+)
+HIDDEN_NOTE = "What was sent is shown only to people who may see personal data. Here is each record's key and what was done with it."
+NOTHING_SENT = "Nothing has been sent yet."
+NOT_KEPT = "What was sent is no longer kept."
+NO_CHANGE = "No change matches."
 NONE_SO_FAR = "None so far: there are more answers to look through."
 
 
@@ -189,6 +200,16 @@ def _no_answer(asked: AnswersAsked, page: AnswersPage) -> str:
     return NO_ANSWER if asked == AnswersAsked() else NO_MATCH
 
 
+def _no_change(delivery: ShownDelivery, asked: AnswersAsked, page: AnswersPage) -> str:
+    """What the page says when it shows nothing that was sent."""
+    if page.next is not None:
+        return NONE_SO_FAR
+    if page.answers or asked != AnswersAsked():
+        return NO_CHANGE
+    counts = delivery.counts
+    return NOT_KEPT if counts.applied + counts.already_current + counts.refused else NOTHING_SENT
+
+
 def delivery_view(
     who: Who, delivery: ShownDelivery, page: AnswersPage, asked: AnswersAsked, alert: str | None
 ) -> DeliveryView:
@@ -231,6 +252,9 @@ def delivery_view(
             for each in page.answers
         ),
         no_answer=_no_answer(asked, page),
+        sent_note=SENT_NOTE if page.sees_values else HIDDEN_NOTE,
+        changes=tuple(change_line(each, is_sent=True) for each in page.changes),
+        no_change=_no_change(delivery, asked, page),
         more=None if following is None else Link("More answers", address(path, following.fields)),
         first=Link("First answers", address(path, replace(asked, after="").fields)) if asked.after else None,
         alert=alert,

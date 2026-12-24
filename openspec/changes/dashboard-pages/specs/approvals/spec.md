@@ -132,7 +132,7 @@ The system SHALL let an operator pick a route's mode, set, switch off or reset e
 ```gherkin
 Given a dataset of prices, split by store, delivered to the route "tills"
 And the tills hold 200 items of store 12, item 1001 among them at 100.00
-And item 1001 of store 12 has changed to 200.00 yesterday and gone to the tills
+And item 1001 of store 12 has changed to 200.00 and the prices were delivered
 And an operator is signed in to the dashboard
 When the operator tries a limit of 30% on the price of "tills" on its page
 Then the page says the rule would have held 1 change of the last 7 days

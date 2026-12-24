@@ -10,7 +10,7 @@
 {% if line.fields %}
 <table class="compact">
 <caption class="visually-hidden">Fields of {{ line.title }}</caption>
-<thead><tr><th scope="col">Field</th><th scope="col">The source has</th><th scope="col">Would be sent</th><th scope="col">There now</th></tr></thead>
+<thead><tr><th scope="col">Field</th><th scope="col">{{ line.source_heading }}</th><th scope="col">{{ line.sent_heading }}</th><th scope="col">{{ line.now_heading }}</th></tr></thead>
 <tbody>
 {% for field in line.fields %}
 <tr{% if field.is_changed %} class="is-changed"{% endif %}>

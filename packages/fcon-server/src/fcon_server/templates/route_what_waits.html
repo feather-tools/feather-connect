@@ -1,0 +1,33 @@
+{#- What of a route waits for a person: its mode, its rules and its mass-delete limits, each tried on the last
+    7 days before it is saved (dashboard-pages, #188). -#}
+{% extends "app.html" %}
+{% block content %}
+{% include "_alert.html" %}
+{% if view.notice %}<p class="notice" role="status">{{ view.notice }}</p>{% endif %}
+{% if view.note %}<p class="note">{{ view.note }}</p>{% endif %}
+{% with caption = "What waits", heading = "Setting", lines = view.route, counts = false %}{% include "_waits_table.html" %}{% endwith %}
+<section aria-labelledby="rules">
+<h2 id="rules">Rules</h2>
+{% if view.rules %}
+{% with caption = "Rules", heading = "Rule", lines = view.rules, counts = true %}{% include "_waits_table.html" %}{% endwith %}
+{% else %}
+<p>{{ view.no_rule }}</p>
+{% endif %}
+<h3>Add a rule</h3>
+<form class="add-rule" method="get" action="{{ view.adding.path }}">
+<div><label for="rule-name">Name</label>
+<input id="rule-name" name="rule" type="text" maxlength="64" required value="{{ view.new_name }}"></div>
+<div><label for="rule-value">{{ view.adding.label }}</label>
+<input id="rule-value" name="value" type="text" maxlength="200" required value="{{ view.adding.value }}" aria-describedby="rule-hint"></div>
+<button type="submit" class="outline">Try</button>
+</form>
+<p id="rule-hint" class="detail">{{ view.adding.hint }}</p>
+{% set open = view.adding %}{% include "_tried.html" %}
+</section>
+<section aria-labelledby="limits">
+<h2 id="limits">Mass deletes</h2>
+<p>{{ view.limits_would_hold }}</p>
+{% with caption = "Mass deletes", heading = "Limit", lines = view.limits, counts = false %}{% include "_waits_table.html" %}{% endwith %}
+</section>
+<p class="detail">{{ view.counted }}</p>
+{% endblock %}

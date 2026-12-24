@@ -54,7 +54,7 @@ def router() -> APIRouter:
 
     @routes.get(DELIVERY_PATH)
     def delivery_page(request: Request, delivery_id: str) -> Response:
-        """A delivery: its counts, its attempts and what the destination answered."""
+        """A delivery: its counts, its attempts, what the destination answered and what was sent."""
         return shown(lambda: _delivery_page(request, id_in(delivery_id)))
 
     @routes.post(DELIVERY_PATH + "/retry")

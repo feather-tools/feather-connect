@@ -23,10 +23,10 @@ from fcon_server.data.blocks import decode_column, decode_records
 from fcon_server.delivery.routes import route
 from fcon_server.store.transaction import Transaction
 
-_TAKEN = frozenset({"applied", "already_current"})  # the destination holds what was sent
+TAKEN = frozenset({"applied", "already_current"})  # the destination holds what was sent
 # A delivery in one of these states sent the change, but what the destination holds since is not
 # known: a reverse puts back what was there before, and what supersedes a delivery sends its own.
-_NO_LONGER_THE_LAST = frozenset({"reversing", "reversed", "superseded"})
+UNDONE = frozenset({"reversing", "reversed", "superseded"})
 
 
 @dataclass(frozen=True)
@@ -78,12 +78,12 @@ def last_sent(tx: Transaction, route_id: UUID, change_ids: Collection[str]) -> d
     for reference in tx.fetch_all(_Reference, _REFERENCES, params):
         if reference.is_left_out:
             continue
-        if reference.delivery_state in _NO_LONGER_THE_LAST:
+        if reference.delivery_state in UNDONE:
             del records[reference.change_id]
         elif not reference.is_deleted:
             del records[reference.change_id]  # not known, until an answer says what was sent
             sent_by.setdefault(reference.delivery_id, set()).add(reference.change_id)
-    records.update(_recorded(tx, sent_by))
+    records.update(recorded(tx, sent_by))
     return records
 
 
@@ -109,13 +109,16 @@ _BLOCKS = """
 _DATA = "SELECT data FROM fcon.delivery_answer WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
 
 
-def _recorded(tx: Transaction, sent_by: dict[UUID, set[str]]) -> Iterator[tuple[str, Record]]:
+def recorded(
+    tx: Transaction, sent_by: dict[UUID, set[str]], most_blocks: int | None = None
+) -> Iterator[tuple[str, Record]]:
     """Each change id with its record as its delivery's answers keep it; one no answer is kept of is left out.
 
     Reads one block at a time, so only one is ever in memory, and no more of a delivery once all
-    its changes are found. The last answer counts, of a change the delivery sent twice.
+    its changes are found. The last answer counts, of a change the delivery sent twice. A page that
+    looks says `most_blocks` to look through; what is further on is left out too.
     """
-    for block in tx.fetch_all(_AnswerBlock, _BLOCKS, {"delivery_ids": list(sent_by)}):
+    for block in tx.fetch_all(_AnswerBlock, _BLOCKS, {"delivery_ids": list(sent_by)})[:most_blocks]:
         wanted = sent_by[block.delivery_id]
         if not wanted:
             continue
@@ -124,12 +127,12 @@ def _recorded(tx: Transaction, sent_by: dict[UUID, set[str]]) -> Iterator[tuple[
             continue
         for answer in reversed([record.fields for record in decode_records(found.data)]):
             change_id = str(answer["change_id"])
-            if change_id in wanted and answer["outcome"] in _TAKEN:
+            if change_id in wanted and answer["outcome"] in TAKEN:
                 wanted.remove(change_id)
-                yield change_id, _known(str(answer["payload"]))
+                yield change_id, known_record(str(answer["payload"]))
 
 
-def _known(payload: str) -> Record:
+def known_record(payload: str) -> Record:
     """The recorded fields, without any whose name or value holds the mask of a secret."""
     record = cast(dict[str, object], json.loads(payload))
     if MASK not in payload:
