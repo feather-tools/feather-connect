@@ -153,6 +153,12 @@ def test_a_line_that_is_no_rule_is_refused_saying_what_one_is():
     assert "'price moves over 30%'" in error.fix
 
 
+def test_a_rule_too_long_is_refused_saying_how_long_one_can_be():
+    error = refused("bad-rule", fc.Approval, rules={"price-moves": "p" * 300 + " changes"})
+
+    assert error.fix == "A rule is at most 300 characters."
+
+
 @pytest.mark.parametrize("line", [30, None])
 def test_a_rule_that_is_no_text_is_refused(line: Any):
     refused("bad-rule", fc.Approval, rules={"price-moves": line})
@@ -216,6 +222,6 @@ def test_a_limit_that_is_none_is_refused_naming_it(limits: Any, said: str):
     assert error.message.startswith(f"{said} is ")
 
 
-@pytest.mark.parametrize("group", ["", " ", "a\nb", 3])
+@pytest.mark.parametrize("group", ["", " ", "a\nb", "d" * 101, 3])
 def test_a_group_that_names_no_field_is_refused(group: Any):
     refused("bad-approval-group", fc.Approval, group=group)

@@ -11,6 +11,7 @@ from datetime import datetime
 from urllib.parse import quote
 from uuid import UUID
 
+from fcon_sdk.core.gate_judging import EVERY_DELIVERY
 from fcon_server.change_views import Badge, ChangeLine, change_line
 from fcon_server.dashboard.hold_list import STATES, HoldLine, HoldsFilter, HoldsPage
 from fcon_server.dashboard.hold_review import By, HoldReview
@@ -43,14 +44,18 @@ VERSION_FIELD, DECISION_FIELD, WHAT_FIELD = "version", "decision", "what"
 APPROVE, REJECT = "approve", "reject"
 SELECTED = "selected"
 NAMES_SHOWN = 10
+DONE_FIELD = "done"
+_DONE = {APPROVE: "Approved", REJECT: "Rejected"}
 NOT_KEPT = "{} would do was not kept when it was held, so it can't be shown here; it can still be decided."
 EVERY_CHANGE = "Every change waits for a person"
+WITH_THE_DELIVERY = "Waits with the rest of its delivery"
 _STATES = {  # each state's name, and its badge's style
     "waiting": ("Waiting", "level-warning"),
     "approved": ("Approved", "state-succeeded"),
     "rejected": ("Rejected", "state-failed"),
     "withdrawn": ("Withdrawn", ""),
 }
+_IN_PARTS = ("Decided in parts", "")  # some of it approved, some rejected
 
 
 def hold_path(hold_id: UUID) -> str:
@@ -61,6 +66,12 @@ def hold_path(hold_id: UUID) -> str:
 def _count(number: int, one: str, many: str | None = None) -> str:
     """A number of things, as `1 change` or `2,000 changes`."""
     return f"{number:,} {one if number == 1 else many or f'{one}s'}"
+
+
+def _of_slice(hold: HoldShown, unsplit: str = "The whole dataset") -> str:
+    """The hold's slice, and its group where it is of one: two holds of one slice are told apart by it."""
+    slice_ = hold.slice or unsplit
+    return slice_ if hold.group is None else f"{slice_}, {hold.group}"
 
 
 def _route_link(who: Who, route: str | None, *, is_in_code: bool) -> Link | None:
@@ -78,7 +89,7 @@ class HoldRow:
     """A hold as a table row shows it."""
 
     href: str
-    slice: str
+    slice: str = field(repr=False)
     route: str
     route_href: str | None
     why: str
@@ -109,7 +120,7 @@ def _why(line: HoldLine) -> str:
 
 
 def _decided(hold: HoldShown, decided_at: datetime | None) -> str | None:
-    """Who decided the hold and when; when alone for a withdrawn one, which nobody did; None while it waits."""
+    """Who decided the hold last and when; when alone for a withdrawn one, which nobody did; None while it waits."""
     if decided_at is None:
         return None
     if hold.state == "withdrawn":
@@ -117,16 +128,25 @@ def _decided(hold: HoldShown, decided_at: datetime | None) -> str | None:
     return f"by {hold.decided_by}, {when(decided_at)}"
 
 
+def _in_parts(hold: HoldShown) -> str | None:
+    """How much was approved and rejected of a hold that ended decided in parts; None for any other."""
+    in_all = hold.decided
+    if hold.state not in ("approved", "rejected") or in_all is None or not in_all.is_in_parts:
+        return None
+    return f"{_count(in_all.approved, 'change')} approved, {in_all.rejected:,} rejected"
+
+
 def _hold_row(who: Who, line: HoldLine, now: datetime) -> HoldRow:
     """A hold's row."""
     hold = line.hold
-    badges = [Badge(*_STATES[hold.state])]
+    in_parts, decided = _in_parts(hold), _decided(hold, line.decided_at)
+    badges = [Badge(*(_STATES[hold.state] if in_parts is None else _IN_PARTS))]
     if hold.waiting_too_long:
         badges.append(Badge("Waiting too long", "level-error"))
     route = _route_link(who, hold.route, is_in_code=line.is_route_in_code)
     return HoldRow(
         href=hold_path(hold.id),
-        slice=hold.slice or "The whole dataset",
+        slice=_of_slice(hold),
         route=hold.route or "",
         route_href=None if route is None else route.href,
         why=_why(line),
@@ -134,7 +154,7 @@ def _hold_row(who: Who, line: HoldLine, now: datetime) -> HoldRow:
         since=when(line.held_at),
         waited=lasted(now - line.held_at) if line.decided_at is None else None,
         badges=tuple(badges),
-        decided=_decided(hold, line.decided_at),
+        decided=decided if in_parts is None else f"{in_parts}, the last {decided}",
     )
 
 
@@ -209,6 +229,7 @@ class HoldView:
     shell: Shell
     opening: str
     went: str | None
+    before: str | None
     route: Link | None
     facts: tuple[tuple[str, str], ...]
     delivery: Link | None
@@ -230,6 +251,7 @@ class HoldView:
     selection: Decision | None
     previous: Link | None
     next: Link | None
+    notice: str | None
     alert: str | None
 
 
@@ -258,14 +280,14 @@ def _opening(review: HoldReview) -> str:
 
 def _was_decided(review: HoldReview) -> str:
     """How the hold ended: how much was approved and rejected in all where it is known, else by the last decision."""
-    name, in_all, last = _STATES[review.hold.state][0], review.decided, review.totals.changes
+    name, in_all, last = _STATES[review.hold.state][0], review.hold.decided, review.totals.changes
     if review.hold.state == "withdrawn":
         return f"{name}: nobody decided it"
     if in_all is None:
         in_parts = "" if review.hold.kind == "delivery" else " by its last decision"
         return f"{name}: {_count(last, 'change')}{in_parts}" if last else name
-    if in_all.approved and in_all.rejected:
-        return f"Decided in parts: {_count(in_all.approved, 'change')} approved, {in_all.rejected:,} rejected"
+    if (in_parts := _in_parts(review.hold)) is not None:
+        return f"{_IN_PARTS[0]}: {in_parts}"
     return f"{name}: {_count(in_all.approved + in_all.rejected, 'change')}"
 
 
@@ -276,6 +298,25 @@ def _went(review: HoldReview) -> str | None:
     if not review.went:
         return "Nothing else of the delivery has gone."
     return f"{_count(review.went, 'other')} of the delivery already went."
+
+
+def _before(review: HoldReview) -> str | None:
+    """How much of a hold that still waits was approved and rejected already; None when nothing was."""
+    in_all = review.hold.decided
+    if review.hold.state != "waiting" or in_all is None or not in_all.approved + in_all.rejected:
+        return None
+    said = [_count(in_all.approved, "change was approved", "changes were approved")] if in_all.approved else []
+    if in_all.rejected:
+        said.append(f"{in_all.rejected:,} {'was' if in_all.rejected == 1 else 'were'} rejected")
+    return f"Of this hold, {' and '.join(said)} before."
+
+
+def _notice(review: HoldReview, done: str) -> str | None:
+    """What the decision just made of a part of the hold did; None after any other."""
+    if done not in _DONE or review.hold.state != "waiting" or review.last is None:
+        return None
+    waits = _count(review.totals.changes, "change still waits", "changes still wait")
+    return f"{_DONE[done]} {_count(review.last.changes, 'change')} of the hold: {_kinds(review.last)}. {waits}."
 
 
 def _notes(review: HoldReview) -> tuple[str, ...]:
@@ -301,12 +342,18 @@ def _notes(review: HoldReview) -> tuple[str, ...]:
 def _facts(review: HoldReview, now: datetime) -> tuple[tuple[str, str], ...]:
     """The hold's facts under its opening sentence."""
     hold = review.hold
-    facts = [("Slice", hold.slice or "The whole dataset"), ("Held at", when(review.held_at))]
+    facts = [("Slice", hold.slice or "The whole dataset")]
+    if hold.group is not None:
+        facts.append(("Group", hold.group))
+    facts.append(("Held at", when(review.held_at)))
     if review.decided_at is None:
         facts.append(("Waiting for", lasted(now - review.held_at)))
     if hold.version is not None:
         facts.append(("Version", str(hold.version)))
-    is_all_of_it = review.decided is None or review.decided.approved + review.decided.rejected == review.totals.changes
+    in_all = hold.decided
+    is_all_of_it = (
+        hold.state == "waiting" or in_all is None or in_all.approved + in_all.rejected == review.totals.changes
+    )
     if (kinds := _kinds(review.totals)) and is_all_of_it:
         facts.append(("Changes", kinds))
     return tuple(facts)
@@ -325,16 +372,22 @@ def _bys(review: HoldReview) -> tuple[MenuItem, ...]:
     )
 
 
-def _group_name(group: ChangeGroup, number: int, grouped_by: str | None) -> tuple[str, str | None]:
-    """What a group is called, and its rule's text; a value nobody may see here is only numbered."""
+def _group_name(
+    group: ChangeGroup, number: int, grouped_by: str | None, unruled: str = EVERY_CHANGE
+) -> tuple[str, str | None]:
+    """What a group is called, and its rule's text; a value nobody may see here is only numbered.
+
+    `unruled` is why changes wait that no rule of their own holds.
+    """
     if group.group is None:
-        return (EVERY_CHANGE, None) if group.rule in (None, NO_RULE) else (group.rule, group.says)
+        return (unruled, None) if group.rule in (None, NO_RULE) else (group.rule, group.says)
     return (group.says, None) if group.says is not None else (f"{grouped_by} {number}", None)
 
 
 def _group_line(review: HoldReview, group: ChangeGroup, number: int) -> GroupLine:
     """A group's row."""
-    name, says = _group_name(group, number, review.grouped_by)
+    waits_with_it = review.hold.kind == "delivery" and review.whole_why != EVERY_DELIVERY
+    name, says = _group_name(group, number, review.grouped_by, WITH_THE_DELIVERY if waits_with_it else EVERY_CHANGE)
     if group.group is None:
         only = group.rule or NO_RULE
         part = ((RULE_FIELD, only),)
@@ -381,8 +434,8 @@ def _heading(review: HoldReview) -> str:
     return f"{len(review.changes):,} of {_count(review.shown, 'change')}{order}"
 
 
-def hold_view(who: Who, review: HoldReview, now: datetime, alert: str | None = None) -> HoldView:
-    """A hold's page, with a refused decision's text if any."""
+def hold_view(who: Who, review: HoldReview, now: datetime, alert: str | None = None, done: str = "") -> HoldView:
+    """A hold's page, with a refused decision's text if any, or what was `done` to a part of it just before."""
     hold, asked = review.hold, review.asked
     is_in_parts = hold.state == "waiting" and hold.kind != "delivery"
     lines = [change_line(each) for each in review.changes]
@@ -396,13 +449,14 @@ def hold_view(who: Who, review: HoldReview, now: datetime, alert: str | None = N
         shell=shell(
             who,
             current=HOLDS_PATH,
-            heading=f"Hold of {hold.slice or 'the whole dataset'}",
+            heading=f"Hold of {_of_slice(hold, 'the whole dataset')}",
             path=hold_path(hold.id),
-            crumbs=(Link("Holds", HOLDS_PATH), Link(hold.slice or "The whole dataset", hold_path(hold.id))),
+            crumbs=(Link("Holds", HOLDS_PATH), Link(_of_slice(hold), hold_path(hold.id))),
             fields=fields,
         ),
         opening=_opening(review),
         went=_went(review),
+        before=_before(review),
         route=_route_link(who, hold.route, is_in_code=review.is_route_in_code),
         facts=_facts(review, now),
         delivery=_delivery_link(who, review.delivery_id),
@@ -427,6 +481,7 @@ def hold_view(who: Who, review: HoldReview, now: datetime, alert: str | None = N
         selection=_selection(review) if is_in_parts and lines else None,
         previous=previous,
         next=following,
+        notice=_notice(review, done),
         alert=alert,
     )
 
@@ -518,11 +573,11 @@ def confirm_view(  # who, the hold, what is asked of it, what that covers, and a
             path=hold_path(hold.id),
             crumbs=(
                 Link("Holds", HOLDS_PATH),
-                Link(hold.slice or "The whole dataset", back),
+                Link(_of_slice(hold), back),
                 Link(word, back),
             ),
         ),
-        opening=f"{hold.slice or 'The whole dataset'}, to {hold.route}. Nothing has been decided yet.",
+        opening=f"{_of_slice(hold)}, to {hold.route}. This changes nothing yet.",
         facts=_confirm_facts(asking.part, covered),
         names=_names(asking.part.keys),
         waits_on=f"{_count(left, 'other change waits', 'other changes wait')} on." if left else None,

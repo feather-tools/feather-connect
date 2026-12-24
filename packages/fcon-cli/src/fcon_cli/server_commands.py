@@ -227,10 +227,13 @@ def holds(  # noqa: PLR0913  # the command's own arguments, as the parser gives 
         listed = _listed_holds(env)
         report.data = {"holds": listed}
         rows = [
-            (h["id"], h["kind"], h["route"] or "", h["slice"] or "", str(h["version"] or ""), _hold_state(h))
+            (
+                *(h["id"], h["kind"], h["route"] or "", h["slice"] or "", h.get("group") or ""),
+                *(str(h["version"] or ""), _hold_state(h)),
+            )
             for h in listed
         ]
-        report.lines += _table([("HOLD", "KIND", "ROUTE", "SLICE", "VERSION", "STATE"), *rows]) if rows else []
+        report.lines += _table([("HOLD", "KIND", "ROUTE", "SLICE", "GROUP", "VERSION", "STATE"), *rows]) if rows else []
         report.closing = None if rows else "no holds."
         return
     if decision == "show":
@@ -280,7 +283,10 @@ def _decide(env: Environment, decision: str, hold: UUID, asked: Json) -> Json:
 
 
 def _hold_state(hold: Json) -> str:
-    """The hold's state as the list says it, one nobody decided in time marked."""
+    """The hold's state in words: one nobody decided in time is marked, and one decided in parts says how much of each."""
+    parts = hold.get("decided")
+    if hold["state"] in ("approved", "rejected") and parts and parts["approved"] and parts["rejected"]:
+        return f"decided in parts: {parts['approved']} approved, {parts['rejected']} rejected"
     return "waiting too long" if hold["waiting_too_long"] else hold["state"]
 
 
@@ -319,7 +325,9 @@ def _show_hold(env: Environment, report: Report, hold: UUID | None, by: ShownBy)
     waits = f"{len(rows)} change(s) wait" if rows else "nothing of it waits"
     if shown.get("totals"):
         waits = f"{len(rows)} change(s) shown here{_how_much(shown['totals'])}"
-    report.closing = f"the hold {hold} is {shown['state']}: {waits}{behind}."
+    of_group = f" of {shown['group']}" if shown.get("group") else ""
+    state = "waiting" if shown["state"] == "waiting" else _hold_state(shown)
+    report.closing = f"the hold {hold}{of_group} is {state}: {waits}{behind}."
     decide = " To decide it as shown here:\n"
     if shown.get("next"):
         report.closing += f"\nThe next page:\n  fcon holds show {hold} --env {env.name} --from {shown['next']}\n"

@@ -7,9 +7,10 @@ from uuid import UUID
 import pytest
 
 from fcon_server.dashboard.hold_list import STATES, HoldLine, HoldsFilter, HoldsPage
-from fcon_server.dashboard.hold_review import DecidedInAll, HoldReview
+from fcon_server.dashboard.hold_review import HoldReview
 from fcon_server.delivery.deciding import Covered
 from fcon_server.delivery.hold_changes import Place, Totals
+from fcon_server.delivery.hold_facts import DecidedInAll
 from fcon_server.delivery.hold_groups import ChangeGroup
 from fcon_server.delivery.holds import HoldShown
 from fcon_server.delivery.parts import Group, Part
@@ -85,7 +86,7 @@ def test_a_withdrawn_hold_says_nobody_decided_it():
     ids=["at-once", "in-parts", "both-ways", "not-known"],
 )
 def test_a_decided_hold_says_what_its_decisions_came_to(decided: DecidedInAll | None, says: str):
-    review = HoldReview(a_hold(state="approved"), None, NOW, NOW, 0, Totals(1, 1, 0, 0), decided=decided)
+    review = HoldReview(a_hold(state="approved", decided=decided), None, NOW, NOW, 0, Totals(1, 1, 0, 0))
 
     assert hold_view(OPERATOR, review, NOW).opening == says
 
@@ -190,3 +191,51 @@ def test_many_named_records_are_named_in_part():
     assert view.names is not None
     assert view.names.startswith("Records 1000, 1001,")
     assert view.names.endswith("1009 and 3 others.")
+
+
+def test_a_hold_of_a_group_names_it_and_the_whole_dataset_too():
+    hold = a_hold(slice=None, group="department dairy")
+
+    view = hold_view(OPERATOR, HoldReview(hold, None, NOW, None, 0, Totals(1, 1, 0, 0)), NOW)
+
+    assert view.shell.heading == "Hold of the whole dataset, department dairy"
+    assert ("Group", "department dairy") in view.facts
+    assert "dairy" not in repr(hold)
+
+
+@pytest.mark.parametrize(
+    ("decided", "before"),
+    [
+        (DecidedInAll(0, 0), None),
+        (DecidedInAll(1, 0), "Of this hold, 1 change was approved before."),
+        (DecidedInAll(0, 1), "Of this hold, 1 was rejected before."),
+        (DecidedInAll(2, 2), "Of this hold, 2 changes were approved and 2 were rejected before."),
+        (None, None),
+    ],
+)
+def test_a_waiting_hold_says_what_of_it_was_decided_already(decided: DecidedInAll | None, before: str | None):
+    review = HoldReview(a_hold(decided=decided), None, NOW, None, 0, Totals(1, 1, 0, 0))
+
+    assert hold_view(OPERATOR, review, NOW).before == before
+
+
+@pytest.mark.parametrize(
+    ("done", "last", "state", "notice"),
+    [
+        (
+            "approve",
+            Totals(2, 0, 1, 1),
+            "waiting",
+            "Approved 2 changes of the hold: 1 update, 1 delete. 1 change still waits.",
+        ),
+        ("reject", Totals(1, 1, 0, 0), "waiting", "Rejected 1 change of the hold: 1 new. 1 change still waits."),
+        ("", Totals(1, 1, 0, 0), "waiting", None),
+        ("nonsense", Totals(1, 1, 0, 0), "waiting", None),
+        ("approve", None, "waiting", None),
+        ("approve", Totals(1, 1, 0, 0), "approved", None),
+    ],
+)
+def test_a_decision_on_a_part_is_told_once_it_is_made(done: str, last: Totals | None, state: str, notice: str | None):
+    review = HoldReview(a_hold(state=state), None, NOW, None, 0, Totals(1, 1, 0, 0), last=last)
+
+    assert hold_view(OPERATOR, review, NOW, done=done).notice == notice

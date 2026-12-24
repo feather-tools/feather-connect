@@ -634,3 +634,10 @@ def test_a_query_that_does_not_read_back_starts_from_the_first(orders: Ledger, v
     assert row(page(vera, f"{path_of(orders)}/record?key=1001&start=x"), "1")
     assert words(page(vera, "/data?after=%00"), "tbody th") == [name_of(orders)]
     assert words(page(vera, f"{slice_path(orders)}/compare?from=0&to=1&after=%00"), "tbody th")
+
+
+def test_a_list_asked_for_past_its_end_says_so_and_leads_back(vera: TestClient, orders: Ledger):
+    shown = page(vera, "/data?after=zzz")
+
+    assert "No dataset comes after zzz." in words(shown, "main p")
+    assert len(shown.select(".paging a")) == 1

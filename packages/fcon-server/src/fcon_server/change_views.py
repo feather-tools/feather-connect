@@ -131,10 +131,18 @@ def change_line(change: SeenChange, *, is_sent: bool = False) -> ChangeLine:
     )
 
 
+_NEW: Mapping[KnownFrom, str] = {
+    "destination": "The destination was asked, and has no such record.",
+    "last sent": "This route has sent no such record there; the destination was not asked.",
+}
+
+
 def _known(change: SeenChange, words: _Words) -> str | None:
     """How what is or was there is known; None for one who may not see it, and where a change sent put the record there first."""
     if change.known_from is None or (words is _WAS_SENT and change.kind == "new"):
         return None
+    if change.kind == "new" and change.known_from in _NEW:
+        return _NEW[change.known_from]
     return words.known[change.known_from]
 
 

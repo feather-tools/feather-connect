@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
 import pytest
+from data_kit import define_also
 from delivery_kit import answer, remove_held
 from gate_kit import DAY, NO_LIMITS, PRICE_MOVES, NewRoute, Shop, deliver, new_route, prices
 from server_kit import Ledger, an_order
@@ -313,3 +314,41 @@ def test_a_delivery_all_of_which_waits_has_no_answer_to_count(route: NewRoute):
 
     assert week(orders).sent == 0
     assert would_hold(orders, "amount above 1") == WouldHold(0)
+
+
+def test_no_run_of_limits_finds_a_value_for_one_who_may_not_see_personal_data(route: NewRoute):
+    orders = route({**PRICE_MOVES, "approval-rule.unit": "amount changes"})
+    define_also(orders, person_key="customer")
+    sent(orders, *prices(o1001="73421.50"))
+
+    limits = [would_hold(orders, f"amount {side} 73421.4") for side in ("above", "below", "moves over")]
+    reader = replace(Caller(orders.tenant, Role.OPERATOR), may_see_personal_data=True)
+    seen = trying.last_week(orders.store, reader, name_of(orders), Typed(RULE, "amount above 73421.4"))
+
+    assert limits == [WouldHold(None, is_withheld=True)] * 3
+    assert week(orders).rules == {
+        "approval-rule.price-moves": WouldHold(None, is_withheld=True),
+        "approval-rule.unit": WouldHold(0),
+    }
+    assert would_hold(orders, "any new") == WouldHold(1)
+    assert would_hold(orders, "10", "mass-delete-number") == WouldHold(0)
+    assert seen.tried is not None and seen.tried.would_hold == WouldHold(1)
+
+
+def test_a_rule_about_a_field_no_change_sends_is_told(warehouse: Ledger):
+    assert would_hold(warehouse, "AMOUNT changes") == WouldHold(0)  # nothing sent says nothing of a field
+
+    sent(warehouse, *prices(o1001="100.00"))
+
+    assert would_hold(warehouse, "AMOUNT changes") == WouldHold(0, is_unseen=True)
+    assert would_hold(warehouse, "amount changes") == WouldHold(0)
+
+
+def test_a_slice_replaced_whose_records_are_not_known_is_not_compared_by_a_field_it_clears(route: NewRoute):
+    orders = route(NO_LIMITS, write_mode="replace_slice")
+    sent(orders, *prices(o1001="100.00"), whole=True)
+    sent(orders, *prices(o1001="110.00"), whole=True)
+    forget = "DELETE FROM fcon.delivery_answer WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s"
+    orders.run(lambda tx: tx.execute(forget, {"id": orders.deliveries()[0]}))
+
+    assert would_hold(orders, "colour changes") == WouldHold(0, not_compared=1, is_unseen=True)

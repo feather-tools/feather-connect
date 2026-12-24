@@ -13,22 +13,34 @@ never a record's key or value.
 """
 
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from uuid import UUID
 
 from fcon_sdk.changes import Op, Record
-from fcon_sdk.core.gate import Changes, FlowCode, MassDelete, Moves, NoRecord, Piece, Rule, read_rule, why_held
-from fcon_sdk.core.gate_judging import Holdings, Tally, asks, judge
-from fcon_sdk.core.gate_policy import LIMITS, RULE, NamedRule, Policy, Required, limit_lines, read_limits
+from fcon_sdk.core.gate import (
+    AnyOf,
+    FlowCode,
+    MassDelete,
+    Moves,
+    NoRecord,
+    Off,
+    OutOfBounds,
+    Piece,
+    Rule,
+    read_rule,
+)
+from fcon_sdk.core.gate_judging import Apart, Holdings, Tally, asks
+from fcon_sdk.core.gate_policy import BY_SLICE, LIMITS, RULE, Policy, Required, limit_lines, read_limits
 from fcon_server.catalog.approval_settings import RouteApproval, refuse_what_cannot_apply
 from fcon_server.catalog.known_settings import Kind, UnknownSettingError, check
 from fcon_server.catalog.operator_settings import read_version_of
 from fcon_server.data.blocks import decode_records
+from fcon_server.data.masking import personal_of
 from fcon_server.delivery.browsing import route_in_code
 from fcon_server.delivery.holdings import referenced_by_slice
 from fcon_server.delivery.last_sent import TAKEN, UNDONE, known_record
-from fcon_server.delivery.routes import Route, route
+from fcon_server.delivery.routes import Route, dataset_of, route
 from fcon_server.delivery.sent_before import Held, SentAt, records_before, slice_before
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Action, Caller, require
@@ -47,13 +59,21 @@ class Typed:
 
 @dataclass(frozen=True)
 class WouldHold:
-    """How many of the changes a rule, or the limits, would have held; None when it is not known.
+    """How many of the changes a rule, or the limits, would have held; None when it is not known, or not said.
 
     `not_compared` counts those it could not be told of: what the destination had is no longer kept.
+    `is_withheld` marks a count this caller may not have: one limit after another, it would tell a value
+    that may be personal. `is_unseen` marks a rule about a field that no change read sends.
     """
 
     changes: int | None
     not_compared: int = 0
+    is_withheld: bool = False
+    is_unseen: bool = False
+
+    def plus(self, changes: int, not_compared: int) -> WouldHold:
+        """These with a delivery's more."""
+        return replace(self, changes=(self.changes or 0) + changes, not_compared=self.not_compared + not_compared)
 
 
 @dataclass(frozen=True)
@@ -94,18 +114,23 @@ def last_week(store: Store, caller: Caller, name: str, typed: Typed | None) -> L
         since = tx.now() - timedelta(days=DAYS)
         read, sent, deliveries = _read(tx, found.id, since)
         past = _replaced(tx, found.id, deliveries) if found.replaces_slices else _changed(tx, found, deliveries)
-        looked = _Look(found.policy, past, _matched(tx, found.id, since))
-        tried = None
-        if typed is not None and value is not None:
-            version = read_version_of(tx, found.id, typed.setting)
-            tried = Tried(typed.setting, value, looked.of_value(typed.setting, value), version)
-    return LastWeek(
-        read,
-        sent,
-        {RULE + name: looked.of_rule(name, each.rule) for name, each in found.policy.rules.items()},
-        looked.of_limits(found.policy.limits),
-        tried,
-    )
+        look = _Look(found.policy, past, _matched(tx, found.id, since), _may_count_values(tx, caller, found))
+        version = 0 if typed is None else read_version_of(tx, found.id, typed.setting)
+    rules, limits, would_hold = look.of("" if typed is None else typed.setting, value or "")
+    tried = None if typed is None or value is None else Tried(typed.setting, value, would_hold, version)
+    return LastWeek(read, sent, rules, limits, tried)
+
+
+def _may_count_values(tx: Transaction, caller: Caller, found: Route) -> bool:
+    """Whether the caller may be told how many changes are past a limit of a rule.
+
+    Someone who may not see personal data could find a value with limits close to each other. What a
+    transform calls a field is not known here, so on a dataset with personal fields no field is told apart.
+    """
+    if caller.may_see_personal_data or found.dataset_id is None:
+        return True
+    personal = personal_of(tx, found.dataset_id, dataset_of(tx, found.dataset_id).key_field)
+    return not personal.fields and not personal.is_unreadable
 
 
 def _checked(found: Route, typed: Typed) -> str:
@@ -336,62 +361,84 @@ def _matched(tx: Transaction, route_id: UUID, since: datetime) -> dict[str, int]
     return {each.rule: each.changes for each in found}
 
 
-NO_LIMITS = MassDelete(number=None, percent=None)
+_IN_FORCE, _TYPED = "in force", "typed"  # name the limits, and the value typed, while they are counted
+# Counts a delivery's deletes for any limits, and judges nothing by itself.
+NOTHING_WAITS = Policy("exceptions", BY_SLICE, MassDelete(number=None, percent=None), limits_required=False, rules={})
 
 
 @dataclass(frozen=True)
 class _Look:
-    """The deliveries looked back at, the route's policy now, and what each rule matched as they were judged."""
+    """The deliveries looked back at, the route's policy now, what each rule matched as they were judged, and the caller's right."""
 
     policy: Policy
     past: Sequence[_Past]
     matched: Mapping[str, int]
+    may_count_values: bool
 
-    def of_value(self, setting: str, value: str) -> WouldHold:
-        """What a rule's or a limit's value would have held, the other limits as they are in force."""
+    def of(self, setting: str, value: str) -> tuple[dict[str, WouldHold], WouldHold, WouldHold]:
+        """What each rule in force would have held, by its setting; the limits in force; and `value` typed for `setting`."""
+        rules: dict[str, Rule] = {RULE + name: each.rule for name, each in self.policy.rules.items()}
+        limits = {_IN_FORCE: self.policy.limits}
         if setting.startswith(RULE):
-            return self.of_rule(setting.removeprefix(RULE), read_rule(value))
-        return self.of_limits(read_limits({**limit_lines(self.policy.limits), setting: value}))
+            rules[_TYPED] = read_rule(value)
+        elif setting:
+            limits[_TYPED] = read_limits({**limit_lines(self.policy.limits), setting: value})
+        by_rule, by_limits = _counted(self.past, self._judged(rules), limits, self.policy.group)
+        fields = self._fields_sent()
+        told = {
+            key: self._told(setting if key == _TYPED else key, rule, by_rule.get(key), fields)
+            for key, rule in rules.items()
+        }
+        typed = told.pop(_TYPED, None) or by_limits.get(_TYPED, WouldHold(None))
+        return told, by_limits[_IN_FORCE], typed
 
-    def of_rule(self, name: str, rule: Rule) -> WouldHold:
-        """What the rule alone would have held; for the flow's own code, what it matched as the deliveries were judged."""
+    def _judged(self, rules: Mapping[str, Rule]) -> dict[str, Rule]:
+        """The rules to count: not the flow's own code, which can't be asked, nor one whose count the caller may not have."""
+        return {
+            key: rule
+            for key, rule in rules.items()
+            if not isinstance(rule, FlowCode) and (self.may_count_values or not isinstance(rule, Moves | OutOfBounds))
+        }
+
+    def _told(self, setting: str, rule: Rule, counted: WouldHold | None, fields: Collection[str]) -> WouldHold:
+        """What is said of a rule: its count; for the flow's own code, what it matched as the deliveries were judged."""
         if isinstance(rule, FlowCode):
-            is_asked = name in asks(self.policy)
-            return WouldHold(self.matched.get(name, 0 if is_asked else None))
-        return self._held_by(NO_LIMITS, {name: NamedRule(rule, is_required=False)})
+            name = setting.removeprefix(RULE)
+            return WouldHold(self.matched.get(name, 0 if name in asks(self.policy) else None))
+        is_unseen = not isinstance(rule, AnyOf | Off) and bool(fields) and rule.field not in fields
+        return replace(counted or WouldHold(None, is_withheld=True), is_unseen=is_unseen)
 
-    def of_limits(self, limits: MassDelete) -> WouldHold:
-        """What the mass-delete limits alone would have held."""
-        return self._held_by(limits, {})
-
-    def _held_by(self, limits: MassDelete, rules: Mapping[str, NamedRule]) -> WouldHold:
-        """What a policy of only these limits and rules would have held."""
-        policy = Policy("exceptions", self.policy.group, limits, limits_required=False, rules=rules)
-        held = not_compared = 0
-        for delivery in self.past:
-            if limits.ways() and delivery.held.count is None:
-                not_compared += len(delivery.pieces)
-                continue
-            told = [(key, piece) for key, piece in delivery.pieces if not _is_untold(policy, piece)]
-            not_compared += len(delivery.pieces) - len(told)
-            held += _held_of(policy, delivery, told)
-        return WouldHold(held, not_compared)
+    def _fields_sent(self) -> frozenset[str]:
+        """The names of the fields the changes read send."""
+        pieces = (piece for delivery in self.past for _, piece in delivery.pieces)
+        return frozenset(name for piece in pieces for name in piece.record or {})
 
 
-def _is_untold(policy: Policy, piece: Piece) -> bool:
-    """Whether a rule would hold the piece only because what the destination had is no longer known."""
-    return piece.current is NoRecord.NOT_KNOWN and any(
-        isinstance(each.rule, Moves | Changes) and why_held(name, each.rule, piece) is not None
-        for name, each in policy.rules.items()
-    )
+def _counted(
+    past: Sequence[_Past], rules: Mapping[str, Rule], limits: Mapping[str, MassDelete], group: str
+) -> tuple[dict[str, WouldHold], dict[str, WouldHold]]:
+    """What each of the rules, and each of the limits, would have held of the deliveries, looked at once; by their names here."""
+    by_rule = dict.fromkeys(rules, WouldHold(0))
+    by_limits = dict.fromkeys(limits, WouldHold(0))
+    for delivery in past:
+        apart = Apart(rules, group, replaces_slices=delivery.replaces)
+        tally = Tally(NOTHING_WAITS, replaces_slices=delivery.replaces)
+        for key, piece in delivery.pieces:
+            apart.add(key, piece)
+            tally.add(key, piece)
+        for name, held in apart.held(delivery.held).items():
+            by_rule[name] = by_rule[name].plus(held.changes, held.not_compared)
+        for name, each in limits.items():
+            by_limits[name] = by_limits[name].plus(*_held_of(each, delivery, tally))
+    return by_rule, by_limits
 
 
-def _held_of(policy: Policy, delivery: _Past, pieces: Sequence[tuple[str, Piece]]) -> int:
-    """How many changes of the delivery the policy holds, those a replacement leaves out counted when it waits whole."""
-    tally = Tally(policy, replaces_slices=delivery.replaces)
-    for key, piece in pieces:
-        tally.add(key, piece)
-    verdict = tally.verdict(delivery.held)
-    if verdict.is_whole:
-        return len(pieces) + len(tally.removed(delivery.held))
-    return sum(judge(policy, verdict, piece, clears_absent=delivery.replaces).waits for _, piece in pieces)
+def _held_of(limits: MassDelete, delivery: _Past, tally: Tally) -> tuple[int, int]:
+    """How many changes of the delivery the limits alone would have held, and how many they can't be told of."""
+    if limits.ways() and delivery.held.count is None:
+        return 0, len(delivery.pieces)
+    if tally.why_mass_delete(limits, delivery.held) is None:
+        return 0, 0
+    if delivery.replaces:  # it waits whole, with the records it leaves out
+        return len(delivery.pieces) + len(tally.removed(delivery.held)), 0
+    return sum(piece.op == "delete" for _, piece in delivery.pieces), 0

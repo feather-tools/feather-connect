@@ -282,6 +282,9 @@ fcon holds reject <hold> --env <name> [<part>] [--as-shown <row version>] --reas
 <part>: [--rule <name>] [--group <group>] [--key <key>]... [--kind changes] [--kind deletes]
 ```
 
+- The list says how a hold decided in parts ended, such as `decided in parts: 2 approved, 1
+  rejected`, and names the group of a hold of one group (`GROUP`), so two holds of one slice can be
+  told apart: `department dairy`, or `department 2` without the personal-data right.
 - `show` lists each waiting change: its key, the change, what the destination has now (`THERE NOW`)
   and how that is known (`current_is`: `read` from the destination, `last sent` by this route, or
   `not known`), what would be sent (`WOULD BE`), how many later changes wait behind it, the rule
@@ -320,12 +323,14 @@ The route's settings decide what waits (`fcon settings set <route> <setting> <va
 | Setting | Values | Default |
 |---|---|---|
 | `approval` | `exceptions` (what a rule or the mass-delete guard matches), `every-record`, `every-delivery`, `by-group`, `never`, `watch` (count matches, hold nothing) | `exceptions` |
-| `approval-group` | `slice`, or a field's name | `slice` |
+| `approval-group` | `slice`, or a field's name of at most 100 characters | `slice` |
 | `mass-delete-number`, `mass-delete-share` | a count, a share such as `10%`, or `none` | 100, 10% |
 | `mass-delete-when` | `either` limit, or `both` | `either` |
 | `mass-delete-least` | fewer deletes than this never count | 10 |
 | `approval-rule.<name>` | one rule: `price moves over 30%`, `price moves over 5.00`, `price below 1.00`, `price above 9999`, `unit changes`, `any new`, `any update`, `any delete`, `flow code` (the flow's own precondition), or `off`; each may end `, hold group` or `, hold delivery` | none |
 | `hold-alert-after` | how long a hold waits before it is marked waiting too long | `1d` |
+
+A setting's value has at most 300 characters.
 
 **A route with no approval setting now holds a mass delete**: the default `exceptions` mode
 has the mass-delete guard. Set `approval` to `never` to send everything, as before. A rule or a
@@ -401,7 +406,7 @@ asked for is at most 300 characters; neither it nor a reason holds a control cha
 | `GET /api/v1/runs?flow=<name>&limit=<1-100>` | | `{"runs": [...]}` |
 | `GET /api/v1/tasks/<id>` | | the task |
 | `POST /api/v1/tasks/<id>/retry` | `{"row_version": N, "reason": "...", "on_switched_on_version": false}` | the task, queued |
-| `GET /api/v1/holds` | | `{"holds": [...]}`, waiting ones first |
+| `GET /api/v1/holds` | | `{"holds": [...]}`, waiting ones first, each with its `group` and with how much was `decided` so far (`approved`, `rejected`), null where it has none or it is not known |
 | `GET /api/v1/holds/<id>?from=<place>&by=<reason or field>` | | `{"hold": {...}}`, a page of its changes, its `totals`, and its `groups` when asked |
 | `POST /api/v1/holds/<id>/approve`, `.../reject` | `{"row_version": N, "reason": "...", "rule": "...", "group": "...", "keys": [...], "kinds": ["changes", "deletes"]}`, the part's fields each optional | what was decided |
 | `POST /api/v1/check` | `{"catalog": {...}, "settings": {"<full name>": ["<setting>", ...]}}` | `{"findings": [...]}` |

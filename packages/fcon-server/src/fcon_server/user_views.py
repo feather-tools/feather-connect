@@ -236,7 +236,7 @@ def _rights(user: ListedUser) -> tuple[RightLine, ...]:
             PERSONAL_DATA,
             (
                 "Sees personal data",
-                "Sees the personal values in what waits for approval; others see them as ****.",
+                "Sees the values of what waits for approval and of what was sent; others see no value there.",
                 "the right to see personal data",
             ),
             is_given=user.may_see_personal_data,

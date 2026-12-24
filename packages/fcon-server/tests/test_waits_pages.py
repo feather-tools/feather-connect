@@ -6,17 +6,20 @@ tried before it is saved, which writes nothing; set, switched off and reset, wit
 
 from collections.abc import Iterator
 
+import psycopg
 import pytest
 from bs4 import BeautifulSoup
+from data_kit import define_also
 from fastapi.testclient import TestClient
 from gate_kit import DAY, PRICE_MOVES, prices
 from pages_kit import Site, a_site, alert_of, form_of, page, press, row, signed_in, words
 from server_kit import Ledger, a_catalog
 
-from fcon_server.catalog.known_settings import Kind
+from fcon_server.catalog.known_settings import Kind, UnknownSettingError
 from fcon_server.catalog.operator_settings import clear_setting, set_setting
 from fcon_server.delivery import listing, trying
 from fcon_server.users.rights import Role
+from fcon_server.waits_views import refused_text
 
 pytestmark = pytest.mark.database
 
@@ -91,13 +94,13 @@ def test_the_page_shows_what_waits_where_each_value_is_from_and_what_it_would_ha
 
     assert words(shown, ".tabs [aria-current=page]") == ["What waits"]
     assert row(shown, "Mode")[1:3] == ["exceptions what a rule or the mass-delete limits hold", "default"]
-    assert row(shown, "Decided together")[1:3] == ["slice", "default"]
+    assert row(shown, "Group")[1:3] == ["slice a delivery is of one slice", "default"]
     assert row(shown, "price-moves")[1:4] == ["amount moves over 30%", "code", "1"]
     dear = row(shown, "dear")
     assert (dear[1], dear[3]) == ("amount above 150", "1")
     assert dear[2].startswith("operator: olive, ")
-    assert row(shown, "Over this many records")[1:3] == ["100", "default"]
-    assert row(shown, "Over this share of the slice")[1] == "10%"
+    assert row(shown, "Number limit")[1:3] == ["100 the most records a delivery deletes without waiting", "default"]
+    assert row(shown, "Share limit")[1].startswith("10% ")
     said = words(shown, "main > p")
     assert "counted from the 4 changes this route sent, each beside the one sent before it." in " ".join(said)
     assert "These limits would have held none of the changes of the last 7 days." in words(shown, "section p")
@@ -130,7 +133,7 @@ def test_what_the_flow_requires_is_marked_and_not_switched_off(site: Site, clien
     shown = page(client, shop.path)
 
     assert row(shown, "price-moves required by the flow")[1] == "amount moves over 30%"
-    assert row(shown, "Over this many records required by the flow")[1] == "100"
+    assert row(shown, "Number limit required by the flow")[1].startswith("100 ")
     assert [each for each in words(shown, "main button") if each.startswith("Switch off")] == []
 
 
@@ -222,7 +225,9 @@ def test_the_mode_and_what_waits_together_are_changed(shop: Shop, client: TestCl
     shown = page(client, together.headers["location"])
     assert saved.status_code == 303
     assert row(shown, "Mode")[1].startswith("watch only what the flow requires; the rest is counted")
-    assert row(shown, "Decided together")[1] == "department The default: slice"
+    assert row(shown, "Group")[1] == (
+        "department changes with the same department are decided together The default: slice"
+    )
 
 
 def test_a_limit_is_tried_and_saved(shop: Shop, client: TestClient):
@@ -236,7 +241,10 @@ def test_a_limit_is_tried_and_saved(shop: Shop, client: TestClient):
     saved = press(client, shown, "Save mass-delete-share")
 
     after = page(client, saved.headers["location"])
-    assert row(after, "Over this share of the slice")[1] == "none The default: 10%"
+    assert row(after, "Share limit")[1].startswith("none ") and row(after, "Share limit")[1].endswith(
+        "The default: 10%"
+    )
+    assert words(after, ".notice") == ["Saved the change to the share limit."]
 
 
 def test_changes_nothing_is_left_to_compare_with_are_told(shop: Shop, client: TestClient):
@@ -258,8 +266,78 @@ def test_the_flows_own_check_says_how_it_is_counted_or_that_it_is_not_known(site
 
     assert row(shown, "is-odd")[3] == "not known"
     [said] = tried(shown)
-    assert said.startswith("How many changes the flow's own check would have held is not known")
+    assert said.startswith("How many changes the flow's own check would have matched is not known")
     assert said.endswith("it was not asked in the last 7 days. Nothing is saved yet.")
+
+
+@pytest.mark.parametrize("mode", ["never", "watch"])
+def test_in_a_mode_that_holds_little_the_page_says_what_would_match(site: Site, client: TestClient, mode: str):
+    shop = Shop(
+        site, {**PRICE_MOVES, "approval": mode}, approval_required={"rules": ["price-moves"], "mass_delete": False}
+    )
+    two_moves(shop)
+
+    shown = try_value(client, shop, rule="dear", value="amount above 150")
+    required = try_value(client, shop, edit="approval-rule.price-moves", value="amount moves over 10%")
+
+    assert words(shown, ".note") == [
+        (
+            f"In the mode {mode} only a rule or a limit the flow requires makes anything wait:"
+            " the counts of the others are what they would match."
+        )
+    ]
+    assert tried(shown)[0].startswith("'amount above 150' would have matched 1 change")
+    assert tried(required)[0].startswith("'amount moves over 10%' would have held 1 change")
+    assert "These limits would have matched none of the changes of the last 7 days." in words(shown, "section p")
+    assert "how many changes would have been matched" in " ".join(words(shown, "main > p"))
+
+
+def test_a_route_without_a_rule_in_such_a_mode_says_a_new_one_holds_nothing(site: Site, client: TestClient):
+    shown = page(client, Shop(site, {"approval": "never"}).path)
+
+    assert "No rule yet. One added below holds nothing in the mode never." in words(shown, "section p")
+
+
+def test_a_rule_about_a_field_nothing_sends_says_so(shop: Shop, client: TestClient):
+    two_moves(shop)
+
+    shown = try_value(client, shop, rule="price", value="AMOUNT moves over 5.00")
+    press(client, shown, "Save price")
+
+    assert "none of the changes of the last 7 days. No change read sends its field: check its name." in tried(shown)[0]
+    assert row(page(client, shop.path), "price")[1] == "AMOUNT moves over 5.00 No change read sends its field"
+    assert row(shown, "price-moves")[1] == "amount moves over 30%"
+
+
+def test_a_limit_on_personal_data_gives_no_count_to_one_who_may_not_see_it(shop: Shop, client: TestClient):
+    define_also(shop.ledger, personal=["customer"])
+    shop.set("approval-rule.new", "any new")
+    two_moves(shop)
+
+    shown = try_value(client, shop, rule="price", value="amount above 150")
+
+    assert row(shown, "price-moves")[3] == "not shown"
+    assert row(shown, "new")[3] == "2"
+    assert tried(shown)[0].startswith(
+        "How many changes it would have held is not shown: the dataset has personal fields"
+    )
+    assert "one limit after another would tell their values" in " ".join(words(shown, "main > p"))
+    assert press(client, shown, "Save price").status_code == 303
+
+
+def test_a_reader_of_personal_data_has_every_count(shop: Shop):
+    define_also(shop.ledger, personal=["customer"])
+    two_moves(shop)
+    with psycopg.connect(shop.site.url) as connection:
+        connection.execute("UPDATE fcon.user SET is_personal_data_reader = true WHERE name = 'olive'")
+
+    with signed_in(shop.site) as client:
+        shown = try_value(client, shop, rule="price", value="amount above 150")
+
+    assert (row(shown, "price-moves")[3], tried(shown)[0][:46]) == (
+        "1",
+        "'amount above 150' would have held 1 change of",
+    )
 
 
 # -- what is refused ---------------------------------------------------------------------------
@@ -274,7 +352,11 @@ def test_the_flows_own_check_says_how_it_is_counted_or_that_it_is_not_known(site
             "the flow requires at least 'amount moves over 30%'",
         ),
         ("rule=Price!&value=any+new", "A rule's name is a letter, then up to 63 of a-z, 0-9 and -"),
-        ("rule=price&value=", "is not a approval-rule.price"),
+        ("rule=price&value=", "The rule price cannot be '': it is one of"),
+        ("edit=mass-delete-number&value=x", "The number limit cannot be 'x': it is a whole number from 0 up, or none."),
+        ("edit=mass-delete-number&value=500", "The number limit cannot be '500': the flow requires at least"),
+        ("rule=x&value=a" + "+" * 5000, "The rule x cannot be"),
+        ("rule=x&value=flow+code", "The flow has no precondition x: give another rule, or off."),
     ],
 )
 def test_a_value_that_cannot_be_saved_is_refused_when_tried(site: Site, client: TestClient, asked: str, said: str):
@@ -286,6 +368,10 @@ def test_a_value_that_cannot_be_saved_is_refused_when_tried(site: Site, client: 
     assert status == 400
     assert said in alert
     assert site.audited("fcon.operator_setting") == []
+
+
+def test_a_refusal_that_is_not_of_the_value_keeps_its_words():
+    assert refused_text(UnknownSettingError(Kind.ROUTE, "colour")) == "a route has no setting named colour"
 
 
 def test_a_refused_save_keeps_what_was_typed(shop: Shop, client: TestClient):

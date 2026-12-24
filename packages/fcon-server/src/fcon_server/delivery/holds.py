@@ -7,7 +7,7 @@ decides of it is `deciding`'s.
 
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any, LiteralString
 from uuid import UUID
@@ -17,6 +17,7 @@ from fcon_server.data.masking import SliceNames, slice_names
 from fcon_server.delivery.deciding import NoSuchHoldError
 from fcon_server.delivery.following import Following, behind_delivery, behind_records
 from fcon_server.delivery.hold_changes import ChangeShown, Totals, changes_of, place_of, totals_of
+from fcon_server.delivery.hold_facts import DecidedInAll, facts_of
 from fcon_server.delivery.hold_groups import By, ChangeGroup, groups_of
 from fcon_server.delivery.parts import group_field
 from fcon_server.delivery.routes import dataset_of, route
@@ -30,7 +31,8 @@ class HoldShown:
 
     Who decided is by name: a user's, or a token's and its user's ("ci of alice"). A decision names the
     `row_version` its approver read. `waiting_too_long` marks one nobody decided within its route's
-    `hold-alert-after`; it waits all the same.
+    `hold-alert-after`; it waits all the same. `group` and `decided` are those of a hold of records
+    (`hold_facts`): the group it is of, on a route approved by group, and what its decisions came to so far.
     """
 
     id: UUID
@@ -43,9 +45,11 @@ class HoldShown:
     reason: str | None
     row_version: int
     waiting_too_long: bool
+    group: str | None = field(default=None, repr=False)
+    decided: DecidedInAll | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class HoldWithChanges(HoldShown):
     """A hold as `fcon holds show` shows it: as in the list, what of it still waits, and how many later changes do behind it."""
 
@@ -110,12 +114,15 @@ def list_holds(store: Store, caller: Caller) -> list[HoldShown]:
 def shown_of(tx: Transaction, found: Sequence[Listed], *, may_see: bool) -> list[HoldShown]:
     """The holds read, each as it is shown: its slice by its business name, and marked when it waits too long.
 
-    A part of the name taken from a personal field is hidden unless the caller `may_see` personal data.
+    A part of the name taken from a personal field, and a group's value, are given only to a caller who `may_see`
+    personal data.
     """
     names = {each: slice_names(tx, dataset_of(tx, each), may_see=may_see) for each in {row.dataset_id for row in found}}
     limits = {each: _alert_after(tx, each) for each in {row.route_id for row in found if row.state == "waiting"}}
     now = tx.now()
-    return [_shown(row, names[row.dataset_id], _is_late(row, limits, now)) for row in found]
+    facts = facts_of(tx, [row.id for row in found], may_see=may_see)
+    shown = [_shown(row, names[row.dataset_id], _is_late(row, limits, now)) for row in found]
+    return [replace(each, **vars(facts[each.id])) if each.id in facts else each for each in shown]
 
 
 _ALERT_AFTER = "hold-alert-after"

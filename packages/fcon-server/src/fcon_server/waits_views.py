@@ -10,9 +10,11 @@ held. No text here holds a record's key or value.
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from fcon_sdk.core.gate import MODES, Mode
-from fcon_sdk.core.gate_policy import GROUP, LEAST, LIMITS, MODE, NUMBER, RULE, SHARE, WHEN, is_rule_name
-from fcon_server.catalog.known_settings import Kind, setting_named
+from fcon_sdk.core.gate import MODES, Mode, read_mode
+from fcon_sdk.core.gate_judging import HOLDS_ONLY_WHAT_IS_REQUIRED
+from fcon_sdk.core.gate_policy import BY_SLICE, GROUP, LEAST, LIMITS, MODE, NUMBER, RULE, SHARE, WHEN, is_rule_name
+from fcon_server.catalog.approval_settings import LooserThanRequiredError
+from fcon_server.catalog.known_settings import BadValueError, Kind, SettingRefusedError, quoted, setting_named
 from fcon_server.catalog.operator_settings import InForce, Layer
 from fcon_server.delivery.browsing import ShownRoute
 from fcon_server.delivery.trying import DAYS, LastWeek, Tried, WouldHold
@@ -26,7 +28,6 @@ from fcon_server.setting_views import (
     below_text,
     saved_text,
     source_text,
-    words_of,
 )
 
 RULE_FIELD, VALUE_FIELD = "rule", "value"  # a new rule's name, and the value typed, in the address
@@ -41,13 +42,18 @@ _MODES_SAY: Mapping[Mode, str] = {
 }
 _NAMES = {
     MODE: "Mode",
-    GROUP: "Decided together",
-    NUMBER: "Over this many records",
-    SHARE: "Over this share of the slice",
-    WHEN: "Either limit, or both",
-    LEAST: "Never for fewer than",
+    GROUP: "Group",
+    NUMBER: "Number limit",
+    SHARE: "Share limit",
+    WHEN: "Limits to pass",
+    LEAST: "Smallest number that counts",
 }
-_ALSO_CALLED = {MODE: "mode", GROUP: "group"}  # in a sentence, where the setting's own name says little
+_LIMITS_SAY = {
+    NUMBER: "the most records a delivery deletes without waiting",
+    SHARE: "the largest share of the slice it deletes without waiting",
+    WHEN: "either: passing one of the two is enough; both: only passing both",
+    LEAST: "a delivery that deletes fewer records never waits for them",
+}
 WAITS_WHOLE = "This route replaces whole slices, so whatever waits makes its whole delivery wait."
 
 
@@ -62,10 +68,21 @@ def is_tried(setting: str) -> bool:
 
 
 def called(setting: str) -> str:
-    """What a sentence calls the setting: "mode", "mass delete share", "rule price-moves"."""
+    """What a sentence calls the setting, as its row does: "mode", "share limit", "rule price-moves"."""
     if setting.startswith(RULE):
         return f"rule {setting.removeprefix(RULE)}"
-    return _ALSO_CALLED.get(setting, words_of(setting))
+    return _NAMES[setting].lower()
+
+
+def refused_text(refusal: SettingRefusedError) -> str:
+    """Why a value was not taken, in this page's names: "the share limit cannot be 'x': it is a percentage from..."."""
+    if isinstance(refusal, LooserThanRequiredError):
+        return str(refusal).replace(refusal.setting, called(refusal.setting), 1)
+    if not isinstance(refusal, BadValueError):
+        return str(refusal)
+    _, is_said, what = refusal.expected.partition(f"{refusal.setting} is ")
+    why = f": it is {what}" if is_said else f". {refusal.expected}"
+    return f"the {called(refusal.setting)} cannot be {quoted(refusal.value)}{why}"
 
 
 @dataclass(frozen=True)
@@ -113,18 +130,19 @@ class WaitsView:
     """A route's What waits page."""
 
     shell: Shell
-    note: str | None
+    notes: tuple[str, ...]
     route: tuple[WaitLine, ...]
     rules: tuple[WaitLine, ...]
     limits: tuple[WaitLine, ...]
     limits_would_hold: str
     counted: str
+    withheld: str | None
     adding: Open
     new_name: str
     asks_reason: bool
     notice: str | None
     alert: str | None
-    no_rule: str = "No rule yet. Add one below: it holds the changes it matches until a person approves them."
+    no_rule: str
 
 
 # -- what would have been held -----------------------------------------------------------------
@@ -135,27 +153,39 @@ def _changes(count: int) -> str:
     return f"{count:,} change{'' if count == 1 else 's'}"
 
 
-def _held_text(subject: str, held: WouldHold) -> str:
-    """How many of the last days' changes the subject would have held, and how many could not be told."""
+_WITHHELD = (
+    "How many changes {} is not shown: the dataset has personal fields, which you may not see, and one limit"
+    " after another would tell their values."
+)
+
+
+def _held_text(subject: str, verb: str, held: WouldHold) -> str:
+    """How many of the last days' changes the subject would have held, or `matched`, and what could not be told."""
+    if held.is_withheld:
+        return _WITHHELD.format(f"it would have {verb}")
     if held.changes is None:
         return (
-            "How many changes the flow's own check would have held is not known: only the flow's code can tell,"
+            f"How many changes the flow's own check would have {verb} is not known: only the flow's code can tell,"
             f" and it was not asked in the last {DAYS} days."
         )
     count = _changes(held.changes) if held.changes else "none of the changes"
-    text = f"{subject} would have held {count} of the last {DAYS} days."
+    text = f"{subject} would have {verb} {count} of the last {DAYS} days."
     if held.not_compared:
         text += f" {_changes(held.not_compared)} could not be compared: what was there before is no longer known."
     return text
 
 
-def _tried_text(tried: Tried) -> str:
-    """What the value typed would have held."""
+def _tried_text(tried: Tried, verb: str) -> str:
+    """What the value typed would have held, or `matched`, and that no change sends its field when none does."""
     subject = f"'{tried.value}'" if tried.setting.startswith(RULE) else f"With {tried.value}, these limits"
-    return f"{_held_text(subject, tried.would_hold)} Nothing is saved yet."
+    unseen = f" {_UNSEEN}: check its name." if tried.would_hold.is_unseen else ""
+    return f"{_held_text(subject, verb, tried.would_hold)}{unseen} Nothing is saved yet."
 
 
-def _counted(week: LastWeek) -> str:
+_UNSEEN = "No change read sends its field"
+
+
+def _counted(week: LastWeek, verb: str) -> str:
     """What the numbers were counted from."""
     if not week.sent:
         return f"This route sent nothing in the last {DAYS} days, so there is nothing to count from."
@@ -165,7 +195,7 @@ def _counted(week: LastWeek) -> str:
         else f"the newest {week.read:,} of the {_changes(week.sent)}"
     )
     return (
-        f"The last {DAYS} days are how many changes would have waited, counted from {which} this route sent,"
+        f"The last {DAYS} days are how many changes would have been {verb}, counted from {which} this route sent,"
         " each beside the one sent before it."
         " A change held and never approved was not sent, so it is not among them."
     )
@@ -182,6 +212,16 @@ class _Page:
     asked: Asked
     week: LastWeek
     protected: bool
+    mode: Mode
+
+    @property
+    def holds_only_what_is_required(self) -> bool:
+        """Whether the mode makes a rule or a limit the flow does not require hold nothing."""
+        return self.mode in HOLDS_ONLY_WHAT_IS_REQUIRED
+
+    def verb(self, *, is_required: bool) -> str:
+        """What a rule or the limits do to the changes they match, in a sentence: held, or only matched in this mode."""
+        return "matched" if self.holds_only_what_is_required and not is_required else "held"
 
     @property
     def path(self) -> str:
@@ -237,7 +277,14 @@ def _open(page: _Page, value: InForce) -> Open | None:
     label = f"New value of the {called(value.setting)}"
     if is_tried(value.setting):
         tried = page.week.tried
-        text, save = (None, None) if tried is None else (_tried_text(tried), _saving(page, value, tried))
+        text, save = (
+            (None, None)
+            if tried is None
+            else (
+                _tried_text(tried, page.verb(is_required=value.is_required)),
+                _saving(page, value, tried),
+            )
+        )
         return Open(page.path, fields, label, typed, hint, text, save)
     version = value.read_version if page.asked.version is None else page.asked.version
     save = ActionForm(
@@ -280,6 +327,26 @@ def _clear(page: _Page, value: InForce, problem: str | None) -> ActionForm | Non
     return page.form(value, f"Use {whose}", fields, f"for {name}")
 
 
+def _says(page: _Page, value: InForce) -> str | None:
+    """What the value in force means, beside it; of a rule only that nothing sends its field."""
+    if value.setting == MODE:
+        return _MODES_SAY[page.mode]
+    if value.setting == GROUP:
+        whole = value.value == BY_SLICE
+        return "a delivery is of one slice" if whole else f"changes with the same {value.value} are decided together"
+    held = page.week.rules.get(value.setting)
+    return _UNSEEN if held is not None and held.is_unseen else _LIMITS_SAY.get(value.setting)
+
+
+def _cell(held: WouldHold | None) -> str:
+    """A rule's count of the last days, or that it isn't known or shown; empty for one that is off."""
+    if held is None:
+        return ""
+    if held.changes is None:
+        return "not shown" if held.is_withheld else "not known"
+    return f"{held.changes:,}"
+
+
 def _line(page: _Page, value: InForce) -> WaitLine:
     """The setting's row."""
     setting, problem = value.setting, _problem(value)
@@ -289,12 +356,12 @@ def _line(page: _Page, value: InForce) -> WaitLine:
     return WaitLine(
         name=_NAMES.get(setting, _short(setting)),
         value=value.value,
-        says=_MODES_SAY[value.value] if setting == MODE else None,  # pyright: ignore[reportArgumentType]  # a mode's own spelling
+        says=_says(page, value),
         below=None if _is_added(value) else below_text(value),
         problem=problem,
         is_required=value.is_required,
         source=source_text(value),
-        would_hold="" if held is None else "not known" if held.changes is None else f"{held.changes:,}",
+        would_hold=_cell(held),
         not_compared=f"{held.not_compared:,} not compared" if held is not None and held.not_compared else None,
         edit=Link("Edit", address(page.path, ((EDIT_FIELD, setting),))),
         editing=_open(page, value),
@@ -313,7 +380,7 @@ def _adding(page: _Page, new: str) -> Open:
         "Rule",
         (page.asked.typed or "") if new else "",
         _hint(not_there.setting if new else RULE + "new"),
-        None if tried is None else _tried_text(tried),
+        None if tried is None else _tried_text(tried, page.verb(is_required=False)),
         None if tried is None else _saving(page, not_there, tried),
     )
 
@@ -321,20 +388,43 @@ def _adding(page: _Page, new: str) -> Open:
 def waits_view(who: Who, route: ShownRoute, week: LastWeek, asked: Asked, alert: str | None) -> WaitsView:
     """The route's What waits page for `who`, the form open as `asked`, with a refusal's text if any."""
     name = route.entry.name
-    page = _Page(name, asked, week, who.protected)
+    mode = read_mode(next(each.value for each in route.entry.settings if each.setting == MODE))
+    page = _Page(name, asked, week, who.protected, mode)
     lines = {each.setting: _line(page, each) for each in route.entry.settings if is_settable(each.setting)}
     new = asked.edit.removeprefix(RULE) if asked.edit.startswith(RULE) and asked.edit not in lines else ""
     return WaitsView(
         shell=route_shell(who, name, page.path, "What waits"),
-        note=WAITS_WHOLE if route.entry.waits_whole else None,
+        notes=_notes(page, waits_whole=route.entry.waits_whole),
         route=(lines[MODE], lines[GROUP]),
         rules=tuple(line for setting, line in lines.items() if setting.startswith(RULE)),
         limits=tuple(lines[setting] for setting in LIMITS),
-        limits_would_hold=_held_text("These limits", week.limits),
-        counted=_counted(week),
+        limits_would_hold=_held_text("These limits", page.verb(is_required=lines[NUMBER].is_required), week.limits),
+        counted=_counted(week, page.verb(is_required=False)),
+        withheld=_WITHHELD.format(f"a rule with a limit would have {page.verb(is_required=False)}")
+        if any(each.is_withheld for each in week.rules.values())
+        else None,
         adding=_adding(page, new),
         new_name=new,
         asks_reason=who.protected,
         notice=saved_text(f"the {called(asked.changed)}") if is_settable(asked.changed) else None,
         alert=alert,
+        no_rule=_no_rule(page),
     )
+
+
+def _notes(page: _Page, *, waits_whole: bool) -> tuple[str, ...]:
+    """What the whole page should be read with: a delivery that waits whole, and a mode in which little waits."""
+    notes = [WAITS_WHOLE] if waits_whole else []
+    if page.holds_only_what_is_required:
+        notes.append(
+            f"In the mode {page.mode} only a rule or a limit the flow requires makes anything wait:"
+            " the counts of the others are what they would match."
+        )
+    return tuple(notes)
+
+
+def _no_rule(page: _Page) -> str:
+    """What a route without a rule says of adding one."""
+    if page.holds_only_what_is_required:
+        return f"No rule yet. One added below holds nothing in the mode {page.mode}."
+    return "No rule yet. Add one below: it holds the changes it matches until a person approves them."

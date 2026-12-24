@@ -17,9 +17,11 @@ from fcon_sdk.core.gate_policy import (
     MODE,
     MOST_RECORDS,
     RULE,
+    WHAT_A_GROUP_IS,
     WHAT_A_RULE_NAME_IS,
     WHAT_A_SHARE_IS,
     Required,
+    is_group,
     is_rule_name,
     limit_lines,
     read_share,
@@ -107,10 +109,8 @@ class Approval:
         if self.mode is not None:
             object.__setattr__(self, "mode", _checked_mode(self.mode))
         group = cast(object, self.group)  # the code that made it is not type-checked
-        if group is not None and not (isinstance(group, str) and group.strip() and group.isprintable()):
-            raise FlowCodeError(
-                "bad-approval-group", "Approval", f"the group is {group!r}", 'Give "slice", or a field\'s name.'
-            )
+        if group is not None and not (isinstance(group, str) and is_group(group)):
+            raise FlowCodeError("bad-approval-group", "Approval", f"the group is {group!r}", f"Give {WHAT_A_GROUP_IS}.")
         object.__setattr__(self, "rules", {name: _checked_rule(name, rule) for name, rule in self.rules.items()})
 
     def settings(self) -> dict[str, str]:
@@ -166,7 +166,9 @@ def _checked_rule(name: object, given: str | Rule) -> Rule:
     except RuleError:
         read = None
     if read is None:
-        raise FlowCodeError("bad-rule", where, f"{line!r} is not a rule", f"A rule is {gate.WHAT_A_RULE_IS}.")
+        is_long = isinstance(line, str) and len(line) > gate.LONGEST_RULE
+        said = f"at most {gate.LONGEST_RULE} characters" if is_long else gate.WHAT_A_RULE_IS
+        raise FlowCodeError("bad-rule", where, f"{line!r} is not a rule", f"A rule is {said}.")
     if isinstance(read, FlowCode):
         raise FlowCodeError(
             "bad-rule",

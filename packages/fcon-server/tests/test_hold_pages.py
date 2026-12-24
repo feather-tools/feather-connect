@@ -29,7 +29,7 @@ from server_kit import Ledger, an_order
 
 from fcon_sdk.core.gate_judging import group_digest
 from fcon_server.dashboard import hold_list, hold_review
-from fcon_server.delivery import deciding, hold_changes
+from fcon_server.delivery import deciding, hold_changes, hold_facts
 from fcon_server.delivery.parts import waiting_of
 from fcon_server.delivery.routes import route as route_of
 from fcon_server.delivery.starting import start_route
@@ -192,7 +192,92 @@ def test_a_hold_decided_in_parts_says_how_much_was_approved_and_rejected(client:
     pressed(client, confirmed(client, path, "Reject all"), "Reject 1 change", reason="too dear")
 
     assert words(page(client, path), ".opening") == ["Decided in parts: 2 changes approved, 1 rejected."]
-    assert row(page(client, "/holds"), "18 Oct 2026")[3] == "3"
+    _, _, _, changes, _, state = row(page(client, "/holds"), "18 Oct 2026")
+    assert changes == "3"
+    assert state.startswith("Decided in parts 2 changes approved, 1 rejected, the last by olive, ")
+
+
+def test_a_hold_part_of_which_was_decided_says_what_was_done_and_what_went(client: TestClient, route: NewRoute):
+    orders = three_moves(route)
+    path = path_of(orders)
+    done = pressed(client, confirmed(client, path, "Approve ticked", ("1001",)), "Send 1 change")
+    told = words(page(client, done.headers["location"]), ".notice")
+    pressed(client, confirmed(client, path, "Reject ticked", ("1002",)), "Reject 1 change", reason="too dear")
+    before = words(page(client, path), ".opening")
+    deliver_all(orders, Shop())
+
+    after = page(client, path)
+    assert told == ["Approved 1 change of the hold: 1 update. 2 changes still wait."]
+    assert "1 other of the delivery already went." in before[0]
+    assert words(after, ".opening")[0].endswith(
+        "2 others of the delivery already went. Of this hold, 1 change was approved and 1 was rejected before."
+    )
+    assert words(after, ".notice") == []
+
+
+def two_groups(route: NewRoute) -> Ledger:
+    """A route approved by department, its orders held in two holds of one slice: 1001 of dairy, 1002 of bakery."""
+    orders = route({"approval": "by-group", "approval-group": "department", **NO_LIMITS})
+    records = [{**an_order(1001), "department": "dairy"}, {**an_order(1002), "department": "bakery"}]
+    deliver(orders, Shop(), *records)
+    return orders
+
+
+def test_two_holds_of_one_slice_are_told_apart_by_their_group(client: TestClient, route: NewRoute, site: Site):
+    orders = two_groups(route)
+    paths = [f"/holds/{hold_id}" for hold_id in waiting_holds(orders)]
+    with signed_in(site, "ann") as ann:
+        with psycopg.connect(site.url) as connection:
+            connection.execute("UPDATE fcon.user SET is_hold_approver = true WHERE name = 'ann'")
+        unseen = [words(page(ann, each), "h1") for each in ("/holds", *paths)]
+        text = ann.get("/holds").text + "".join(ann.get(each).text for each in paths)
+        listed = words(page(ann, "/holds"), "tbody th")
+
+    assert words(page(client, "/holds"), "tbody th") == [
+        "18 Oct 2026, department dairy",
+        "18 Oct 2026, department bakery",
+    ]
+    assert [words(page(client, each), "h1") for each in paths] == [
+        ["Hold of 18 Oct 2026, department dairy"],
+        ["Hold of 18 Oct 2026, department bakery"],
+    ]
+    assert words(confirmed(client, paths[1], "Approve all"), "main > p")[0].startswith("18 Oct 2026, department bakery")
+    assert listed == ["18 Oct 2026, department 1", "18 Oct 2026, department 2"]
+    assert unseen[1:] == [["Hold of 18 Oct 2026, department 1"], ["Hold of 18 Oct 2026, department 2"]]
+    assert "dairy" not in text and "bakery" not in text
+
+
+def group_by(site: Site, orders: Ledger, field: str) -> None:
+    """Has the route's flow group by the field, as a new version of it would."""
+    with psycopg.connect(site.url) as connection:
+        connection.execute(
+            "UPDATE fcon.catalog_definition SET definition = jsonb_set(definition, '{settings,approval-group}',"
+            " to_jsonb(%s::text)) WHERE entry_id = %s",
+            [field, orders.route_id],
+        )
+
+
+def test_a_group_whose_value_cannot_be_told_is_numbered(
+    client: TestClient, route: NewRoute, site: Site, monkeypatch: pytest.MonkeyPatch
+):
+    orders = two_groups(route)
+    group_by(site, orders, "customer")
+    regrouped = words(page(client, "/holds"), "tbody th")
+    group_by(site, orders, "slice")
+    by_slice = words(page(client, "/holds"), "tbody th")
+    group_by(site, orders, "department")
+    monkeypatch.setattr(hold_facts, "MOST_BLOCKS", 0)
+
+    assert regrouped == ["18 Oct 2026, customer 1", "18 Oct 2026, customer 2"]
+    assert by_slice == ["18 Oct 2026, group 1", "18 Oct 2026, group 2"]
+    assert words(page(client, "/holds"), "tbody th") == ["18 Oct 2026, department 1", "18 Oct 2026, department 2"]
+
+
+def test_what_waits_only_with_its_delivery_is_not_said_to_wait_for_every_change(client: TestClient, route: NewRoute):
+    orders = route({**NO_LIMITS, "approval-rule.dear": "amount above 100, hold delivery"})
+    deliver(orders, Shop(), an_order(1001, amount="500.00"), an_order(1002))
+
+    assert words(page(client, path_of(orders)), ".groups tbody th a") == ["dear", "Waits with the rest of its delivery"]
 
 
 def test_a_hold_of_a_replaced_change_says_only_what_its_last_decision_covered(
@@ -436,7 +521,7 @@ def test_the_confirmation_changes_nothing_and_its_form_sends_the_change(client: 
     assert words(confirm, "h1") == ["Approve 3 changes"]
     assert len(waiting(orders)) == 3
     done = pressed(client, confirm, "Send 3 changes")
-    assert (done.status_code, done.headers["location"]) == (303, f"{path}?by=reason")
+    assert (done.status_code, done.headers["location"]) == (303, f"{path}?by=reason&done=approve")
     assert words(page(client, path), ".opening") == ["Approved: 3 changes."]
 
 

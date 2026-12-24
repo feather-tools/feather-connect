@@ -95,7 +95,8 @@ def _hold_page(
 ) -> Response:
     """The hold's page as asked, with a refused decision's text and status if any."""
     review = review_hold(store_of(request), caller_of(request), hold_id, asked)
-    view = views.hold_view(who_of(request), review, now_of(request), alert)
+    done = request.query_params.get(views.DONE_FIELD, "")
+    view = views.hold_view(who_of(request), review, now_of(request), alert, done)
     return render("hold.html", view, status_code, request=request)
 
 
@@ -172,7 +173,8 @@ def _decide(request: Request, hold_id: UUID, asking: Asking, reason: str) -> Res
         return _confirm_page(request, hold_id, _whole_kinds(asking), as_sentence(refusal), 400)
     except MixedApprovalError:
         return _confirm_page(request, hold_id, _whole_kinds(asking), DELETES_NOT_TICKED, 400)
-    back = address(views.hold_path(hold_id), ((views.BY_FIELD, asking.by),))
+    done = views.APPROVE if asking.approve else views.REJECT
+    back = address(views.hold_path(hold_id), ((views.BY_FIELD, asking.by), (views.DONE_FIELD, done)))
     return RedirectResponse(back, status_code=303)
 
 

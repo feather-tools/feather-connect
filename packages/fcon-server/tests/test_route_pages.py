@@ -501,3 +501,10 @@ def test_a_setting_not_changed_here_is_not_found(shop: Shop, client: TestClient,
     sent = {str(each["name"]): str(each.get("value", "")) for each in form.select("input")}
 
     assert client.post(f"{shop.path}/settings/{setting}", data=sent).status_code == 404
+
+
+def test_a_list_asked_for_past_its_end_says_so_and_leads_back(shop: Shop, client: TestClient):
+    shown = page(client, "/routes?after=zzz<b>")
+
+    assert "No route comes after zzz<b>." in words(shown, "main p")
+    assert words(shown, ".paging a") == ["First routes"]

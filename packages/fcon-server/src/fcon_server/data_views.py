@@ -124,7 +124,7 @@ class DatasetsView:
     lines: tuple[DatasetLine, ...]
     first: Link | None
     next: Link | None
-    empty: str = "No dataset yet. Datasets appear here once a package that declares one is switched on."
+    empty: str
 
 
 def _dataset_line(row: DatasetRow) -> DatasetLine:
@@ -140,6 +140,9 @@ def _dataset_line(row: DatasetRow) -> DatasetLine:
     )
 
 
+_NO_DATASET = "No dataset yet. Datasets appear here once a package that declares one is switched on."
+
+
 def datasets_view(who: Who, page: DatasetsPage, after: str | None) -> DatasetsView:
     """The Data page for `who`: the datasets after the name `after`."""
     fields = () if after is None else ((AFTER_FIELD, after),)
@@ -148,6 +151,7 @@ def datasets_view(who: Who, page: DatasetsPage, after: str | None) -> DatasetsVi
         lines=tuple(_dataset_line(row) for row in page.datasets),
         first=None if after is None else Link(FIRST, DATA_PATH),
         next=None if page.next is None else Link(NEXT, address(DATA_PATH, ((AFTER_FIELD, page.next),))),
+        empty=_NO_DATASET if after is None else f"No dataset comes after {after}.",
     )
 
 
