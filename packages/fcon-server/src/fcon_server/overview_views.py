@@ -328,7 +328,12 @@ def counts_view(who: Who, counted: Counts, flow: str | None) -> CountsView:
         CountLine(_named(who, Kind.FLOW, each.flow), None, _whole(each.received, each.sent)) for each in counted.flows
     ]
     datasets = [
-        CountLine(_named(who, Kind.DATASET, each.dataset), None, _received(each.received)) for each in counted.datasets
+        CountLine(
+            _named(who, Kind.DATASET, each.dataset) if each.is_in_code else Link(each.dataset, ""),
+            None,
+            _received(each.received),
+        )
+        for each in counted.datasets
     ]
     routes = [
         CountLine(_named(who, Kind.ROUTE, each.route), _named(who, Kind.DATASET, each.dataset), _sent(each.sent))

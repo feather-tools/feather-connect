@@ -9,15 +9,19 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from data_kit import name_of
+from gate_kit import NO_LIMITS, PRICE_MOVES, deliver, new_route, prices, waiting
+from gate_kit import Shop as Prices
 from overview_kit import Shop, a_shop, declare
 from server_kit import DATASET_DEFINITION, Ledger, a_catalog, an_order
 
 from fcon_server.dashboard.counts import Counts, Received, Sent, counts, period_of
+from fcon_server.delivery import behind, sending
 from fcon_server.engine.runs import NewRun, add_run
 from fcon_server.engine.tasks import NewTask, add_task
 from fcon_server.store.context import Context
 from fcon_server.store.tables import SET_ASIDE_RECORD
-from fcon_server.store.transaction import Store
+from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Caller, Role
 
 NOW = datetime(2026, 12, 7, 15, 30, tzinfo=UTC)
@@ -147,6 +151,23 @@ def test_a_delivery_held_for_approval_waits_whole(store: Store, tenant: Context,
 
 
 @pytest.mark.database
+def test_a_change_waiting_behind_an_earlier_one_counts_once(store: Store, tenant: Context):
+    route = new_route(store, tenant)({**PRICE_MOVES, **NO_LIMITS})
+    shop = Prices(has={"1#0": {"amount": "10.00"}, "2#0": {"amount": "10.00"}})
+    deliver(route, shop, *prices(**{"1": "20.00", "2": "10.00"}))  # the price of 1 waits
+    later = route.started(route.seal(*prices(**{"1": "21.00", "2": "11.00"})))
+
+    def take_out_the_followers(tx: Transaction) -> None:
+        for block in sending.blocks_to_send(tx, later):
+            behind.split_followers(tx, later, sending.block_changes(tx, later, block.number).changes)
+
+    route.run(take_out_the_followers)
+
+    assert waiting(route) == [("1", "price-moves"), ("1", None)]
+    assert counted(store, tenant).sent == Sent(applied=1, waiting=3)
+
+
+@pytest.mark.database
 def test_what_the_code_no_longer_declares_counts_in_all(store: Store, tenant: Context, warehouse: Ledger):
     warehouse.apply(warehouse.seal(an_order(1)))
     with store.transaction(tenant) as tx:
@@ -155,7 +176,8 @@ def test_what_the_code_no_longer_declares_counts_in_all(store: Store, tenant: Co
     found = counted(store, tenant)
 
     assert (found.flows, found.routes, found.received.new, found.sent.applied) == ((), (), 1, 1)
-    assert [each.dataset for each in found.datasets] == [str(warehouse.dataset_id)]
+    [gone] = found.datasets
+    assert (gone.dataset, gone.is_in_code) == (name_of(warehouse), False)
 
 
 @pytest.mark.database

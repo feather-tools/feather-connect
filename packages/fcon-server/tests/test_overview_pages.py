@@ -205,6 +205,18 @@ def test_a_viewers_counts_lead_to_the_datasets_alone(vera: TestClient):
     }
 
 
+def test_a_dataset_the_code_no_longer_declares_is_named_and_leads_nowhere(site: Site, olive: TestClient):
+    with site.store.transaction(site.context) as tx:
+        tx.execute(
+            "UPDATE fcon.catalog_entry SET is_in_code = false WHERE tenant_id = %(tenant_id)s AND name = 'shop.orders'"
+        )
+
+    shown = page(olive, "/record-counts")
+
+    assert row(shown, "shop.orders") == ["shop.orders", *"30000"]
+    assert "/data/shop.orders" not in [each["href"] for each in shown.select("tbody th a")]
+
+
 # -- readiness ---------------------------------------------------------------------------------
 
 
