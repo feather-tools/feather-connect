@@ -401,7 +401,11 @@ def test_a_page_of_tokens_leads_to_the_next(at_now: Store, tenant: Context):
     assert ([token.name for token in second.tokens], second.next_after) == (["ci-25"], None)
 
 
-@pytest.mark.parametrize("read", [tokens_page, lambda store, caller: show_token(store, caller, "ci")])
+def showing_ci(store: Store, caller: Caller) -> object:
+    return show_token(store, caller, "ci")
+
+
+@pytest.mark.parametrize("read", [tokens_page, showing_ci])
 def test_only_an_administrator_sees_the_tokens(at_now: Store, tenant: Context, read: Callable[..., object]):
     with pytest.raises(NotAllowedError):
         read(at_now, Caller(tenant, Role.DEVELOPER))

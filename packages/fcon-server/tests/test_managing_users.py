@@ -353,7 +353,7 @@ def test_an_administrator_can_be_demoted_while_another_is_left(
 
 @pytest.mark.usefixtures("ben")
 def test_a_grant_is_given_and_taken_back(fixed_store: Store, admin: Caller):
-    seen = []
+    seen: list[tuple[bool, bool]] = []
     for grants in (Grants(may_decide_holds=True), Grants(may_see_personal_data=True), Grants(may_decide_holds=False)):
         assert set_grants(fixed_store, admin, "ben@example.com", grants)
         shown = show_user(fixed_store, admin, "ben@example.com")
@@ -392,25 +392,30 @@ def test_a_grant_holds_from_the_users_next_page_and_ends_no_session(
 
     found = signed_in(fixed_store, clock, admin.context, cookie)
     assert found is not None
-    assert (found.caller.is_hold_approver, found.caller.is_personal_data_reader) == (True, True)
+    assert (found.caller.may_decide_holds, found.caller.may_see_personal_data) == (True, True)
 
 
 # -- changed since it was read ----------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "act",
-    [
-        lambda store, clock, caller, read: disable_user(store, clock, caller, "ben@example.com", read),
-        lambda store, clock, caller, read: set_role(store, caller, "ben@example.com", Role.VIEWER, read),
-        lambda store, clock, caller, read: set_grants(
-            store, caller, "ben@example.com", Grants(may_decide_holds=True), read
-        ),
-    ],
-    ids=["disable", "set-role", "set-grants"],
-)
+type ReadAct = Callable[[Store, FixedClock, Caller, int], object]
+
+
+def disabling_as_read(store: Store, clock: FixedClock, caller: Caller, read: int) -> object:
+    return disable_user(store, clock, caller, "ben@example.com", read)
+
+
+def making_viewer_as_read(store: Store, clock: FixedClock, caller: Caller, read: int) -> object:
+    return set_role(store, caller, "ben@example.com", Role.VIEWER, read)
+
+
+def granting_as_read(store: Store, clock: FixedClock, caller: Caller, read: int) -> object:
+    return set_grants(store, caller, "ben@example.com", Grants(may_decide_holds=True), read)
+
+
+@pytest.mark.parametrize("act", [disabling_as_read, making_viewer_as_read, granting_as_read])
 def test_a_user_changed_since_they_were_read_is_left_as_they_are(
-    fixed_store: Store, clock: FixedClock, admin: Caller, ben: AddedUser, database_url: str, act: Callable[..., object]
+    fixed_store: Store, clock: FixedClock, admin: Caller, ben: AddedUser, database_url: str, act: ReadAct
 ):
     read = show_user(fixed_store, admin, "ben@example.com").row_version
     set_role(fixed_store, admin, "ben@example.com", Role.DEVELOPER, read)
