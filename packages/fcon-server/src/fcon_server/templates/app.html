@@ -1,4 +1,4 @@
-{#- The shell of every page behind sign-in: the header, one plain sidebar, a warning when package hosts run unisolated, the breadcrumbs, the heading and Reload. -#}
+{#- The shell of every page behind sign-in: the header, the search box, one plain sidebar, a warning when package hosts run unisolated, the breadcrumbs, the heading and Reload, and the tabs of the pages beside this one. -#}
 {% extends "base.html" %}
 {% block body_attributes %} class="app"{% endblock %}
 {% block body %}
@@ -7,6 +7,11 @@
 <div class="bar">
 <p class="brand">{{ shell.product }}</p>
 <p class="environment">{{ shell.environment }}</p>
+<form class="find" method="get" action="{{ shell.search_path }}" role="search">
+<label class="visually-hidden" for="find">Name or record key</label>
+<input id="find" name="q" type="search" maxlength="200" placeholder="Name or record key">
+<button type="submit" class="outline">Search</button>
+</form>
 <p class="who">{{ shell.who }}</p>
 <form method="post" action="{{ shell.sign_out_path }}">
 {{ csrf_field() }}
@@ -40,6 +45,15 @@
 <button type="submit" class="quiet">Reload</button>
 </form>
 </div>
+{% if shell.tabs %}
+<nav class="narrowing tabs" aria-label="Beside this page">
+<ul>
+{% for tab in shell.tabs %}
+<li><a href="{{ tab.href }}"{% if tab.is_current %} aria-current="page"{% endif %}>{{ tab.text }}</a></li>
+{% endfor %}
+</ul>
+</nav>
+{% endif %}
 {% block content %}{% endblock %}
 </main>
 </div>

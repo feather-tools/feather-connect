@@ -70,6 +70,11 @@ class Action(StrEnum):
     SEE_FLOWS = "see flows"
     # Whether package hosts run unisolated, for the dashboard's warning (host-isolation, design decision 8).
     SEE_HOST_ISOLATION = "see whether package hosts run unisolated"
+    # The routes' deliveries, the set-aside records, the stored data and the audit log (dashboard-pages, design decision 1).
+    SEE_DELIVERIES = "see deliveries"
+    ACT_ON_SET_ASIDE = "send set-aside records again or dismiss them"
+    SEE_STORED_DATA = "see stored data"
+    SEE_AUDIT_LOG = "see the audit log"
 
 
 RIGHTS = {
@@ -98,6 +103,10 @@ RIGHTS = {
     Action.SEE_PACKAGE_VERSIONS: Role.OPERATOR,
     Action.SEE_FLOWS: Role.OPERATOR,
     Action.SEE_HOST_ISOLATION: Role.OPERATOR,
+    Action.SEE_DELIVERIES: Role.OPERATOR,
+    Action.ACT_ON_SET_ASIDE: Role.OPERATOR,
+    Action.SEE_STORED_DATA: Role.VIEWER,
+    Action.SEE_AUDIT_LOG: Role.ADMINISTRATOR,
 }
 
 

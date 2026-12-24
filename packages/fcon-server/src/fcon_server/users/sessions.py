@@ -90,6 +90,8 @@ class _Session:
     role: str
     state: str
     must_choose_password: bool
+    is_hold_approver: bool
+    is_personal_data_reader: bool
 
 
 @dataclass(frozen=True)
@@ -233,7 +235,8 @@ def sign_in(store: Store, clock: Clock, context: Context, attempt: Attempt) -> s
 
 _SESSION_BY_ID_HASH = """
     SELECT s.id, s.row_version, s.form_token, s.last_seen_at, s.expires_at,
-        u.id AS user_id, u.name, u.display_name, u.role, u.state, u.must_choose_password
+        u.id AS user_id, u.name, u.display_name, u.role, u.state, u.must_choose_password,
+        u.is_hold_approver, u.is_personal_data_reader
     FROM fcon.session s
     JOIN fcon.user u ON u.tenant_id = s.tenant_id AND u.id = s.user_id
     WHERE s.tenant_id = %(tenant_id)s AND u.tenant_id = %(tenant_id)s
@@ -269,7 +272,12 @@ def signed_in(store: Store, clock: Clock, context: Context, session_id: str, *, 
             tx.update(SESSION, key, {"last_seen_at": now}, session.row_version)  # unless another wrote it first
     role = Role(session.role)
     return SignedIn(
-        caller=Caller(as_user, role),
+        caller=Caller(
+            as_user,
+            role,
+            may_see_personal_data=session.is_personal_data_reader,
+            may_decide_holds=session.is_hold_approver,
+        ),
         session_id=session.id,
         user_id=session.user_id,
         name=session.name,

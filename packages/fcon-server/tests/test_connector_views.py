@@ -137,10 +137,14 @@ def test_the_list_is_under_connectors_in_the_menu() -> None:
         "Overview",
         "Runs",
         "Flows",
+        "Routes",
+        "Data",
+        "Holds",
         "Packages",
         "Connections",
         "Connectors",
         "Workers",
+        "Administration",
     ]
     assert [item.text for item in shell.menu if item.is_current] == ["Connectors"]
     assert (shell.heading, shell.title, shell.reload_path) == (

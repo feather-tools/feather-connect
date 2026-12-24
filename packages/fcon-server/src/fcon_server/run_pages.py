@@ -69,7 +69,14 @@ def who_of(request: Request) -> views.Who:
     """Who is signed in, and where, as the header shows it; and, for an operator or above, whether package hosts run unisolated."""
     signed_in = _signed_in(request)
     environment = environment_of(request)
-    who = views.Who(environment.name, signed_in.display_name or signed_in.name, signed_in.role, environment.protected)
+    who = views.Who(
+        environment.name,
+        signed_in.display_name or signed_in.name,
+        signed_in.role,
+        environment.protected,
+        may_decide_holds=signed_in.caller.may_decide_holds,
+        may_see_personal_data=signed_in.caller.may_see_personal_data,
+    )
     if who.may(Action.SEE_HOST_ISOLATION) and hosts_unisolated(store_of(request), caller_of(request)):
         return replace(who, unisolated=True)
     return who
