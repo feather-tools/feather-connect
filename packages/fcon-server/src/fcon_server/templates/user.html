@@ -1,0 +1,42 @@
+{#- A user's page: how they stand, and the forms that change their role, their rights and whether they may sign in. -#}
+{% extends "app.html" %}
+{% block content %}
+{% include "_alert.html" %}
+{% if view.notice %}<p class="notice" role="status">{{ view.notice }}</p>{% endif %}
+<dl class="facts">
+<div><dt>State</dt><dd><span class="badge {{ view.state_style }}">{{ view.state }}</span></dd></div>
+<div><dt>Role</dt><dd>{{ view.role }}</dd></div>
+{% if view.display_name %}<div><dt>Display name</dt><dd>{{ view.display_name }}</dd></div>{% endif %}
+{% for line in view.rights %}<div><dt>{{ line.text }}</dt><dd>{{ line.given }}</dd></div>
+{% endfor %}
+<div><dt>Added</dt><dd>{{ view.added }}</dd></div>
+<div><dt>Last seen</dt><dd>{{ view.last_seen }}</dd></div>
+<div><dt>Did</dt><dd><a href="{{ view.did.href }}">{{ view.did.text }}</a></dd></div>
+</dl>
+<form class="filter" method="post" action="{{ view.role_form.action }}">
+{{ csrf_field() }}
+<input type="hidden" name="version" value="{{ view.role_form.version }}">
+<label for="role">Role</label>
+<select id="role" name="role">
+{% for choice in view.role_form.roles %}<option value="{{ choice.value }}"{% if choice.is_chosen %} selected{% endif %}>{{ choice.text }}</option>{% endfor %}
+</select>
+<button type="submit">Change role</button>
+</form>
+<h2>Rights besides the role</h2>
+<table class="compact values">
+<caption class="visually-hidden">Rights besides the role</caption>
+<thead><tr><th scope="col">Right</th><th scope="col">Has it</th><th scope="col"><span class="visually-hidden">Change</span></th></tr></thead>
+<tbody>
+{% for line in view.rights %}
+<tr>
+<th scope="row">{{ line.text }} <span class="detail">{{ line.allows }}</span></th>
+<td>{{ line.given }}</td>
+<td class="row-actions">{% set form = line.form %}{% include "_action_form.html" %}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+<h2>{{ view.switch_heading }}</h2>
+<p>{{ view.switch_text }}</p>
+<div class="actions">{% set form = view.switch %}{% include "_action_form.html" %}</div>
+{% endblock %}
