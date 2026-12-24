@@ -33,7 +33,15 @@ from fcon_server.run_views import (
     shell,
     when,
 )
-from fcon_server.setting_views import Asked, SettingLine, SettingsPage, editable_line, shown_line, source_text
+from fcon_server.setting_views import (
+    Asked,
+    SettingLine,
+    SettingsPage,
+    editable_line,
+    saved_text,
+    shown_line,
+    source_text,
+)
 from fcon_server.users.rights import Action
 
 SWITCH = "on"  # the setting a flow's switch is
@@ -224,7 +232,7 @@ def _notice(flow: ShownFlow, changed: str) -> str | None:
     """The line after a change: how the switch stands, or the setting saved; only a setting changed here is repeated."""
     if changed == SWITCH:
         return switched_text(flow)
-    return f"Saved the change to {changed}." if changed in EDITABLE else None
+    return saved_text(changed) if changed in EDITABLE else None
 
 
 def flow_view(

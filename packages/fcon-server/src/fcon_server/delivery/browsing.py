@@ -17,6 +17,7 @@ from fcon_sdk.core.partitions import Scheme, business_name
 from fcon_server.catalog.in_force import entries_by_name
 from fcon_server.catalog.known_settings import NONE, Kind
 from fcon_server.catalog.operator_settings import EntrySettings, InForce
+from fcon_server.connections.named import connector_name
 from fcon_server.dashboard.paging import Key
 from fcon_server.delivery.listing import Counts
 from fcon_server.delivery.routes import dataset_of
@@ -52,7 +53,8 @@ class LastDelivery:
 class ShownRoute:
     """A route in the code: its settings in force, its flow, dataset and destination, what is open, its last delivery.
 
-    `destination` is the connection it sends through, None for a destination that needs none.
+    `destination` is the connection it sends through, None for a destination that needs none, and
+    `connector` the destination's own name.
     `paused_until` is None once a pause has ended, and for a route that is off.
     """
 
@@ -60,6 +62,7 @@ class ShownRoute:
     flow: str
     dataset: str
     destination: str | None
+    connector: str
     write_mode: str
     open: OpenWork
     last: LastDelivery | None
@@ -101,14 +104,14 @@ class _Declared:
     name: str
     flow: str
     dataset: str
-    destination: str | None
+    destination: dict[str, Any] | None
     write_mode: str
 
 
 # The routes in the code after the name `after`, or the one named `name`.
 _ROUTES = """
     SELECT e.id, e.name, coalesce(d.definition ->> 'flow', '') AS flow, coalesce(d.definition ->> 'dataset', '') AS dataset,
-        d.definition -> 'destination' ->> 'connection' AS destination, d.definition ->> 'write_mode' AS write_mode
+        d.definition -> 'destination' AS destination, d.definition ->> 'write_mode' AS write_mode
     FROM fcon.catalog_entry e
     JOIN fcon.catalog_definition d
         ON d.tenant_id = %(tenant_id)s AND d.package_version_id = e.package_version_id AND d.entry_id = e.id
@@ -183,7 +186,8 @@ def _shown_routes(tx: Transaction, declared: Sequence[_Declared]) -> tuple[Shown
             entry=entries[each.name],
             flow=each.flow,
             dataset=each.dataset,
-            destination=each.destination,
+            destination=(each.destination or {}).get("connection"),
+            connector=connector_name(each.destination or {}),
             write_mode=each.write_mode,
             open=_open_work(open_now[each.id]),
             last=last.get(each.id),
@@ -442,6 +446,7 @@ class SetAsideRow:
     """A record set aside: its key and slice, why, its state and version, and who changed it last, by name.
 
     `has_route` is false for one set aside as it was read, which no route can send again; its slice may not be known.
+    Dismissed, its `reason` is why it was, and `first_reason` why it was set aside, None when the audit log no longer says.
     """
 
     id: UUID
@@ -451,6 +456,7 @@ class SetAsideRow:
     partition_id: UUID | None
     reason_kind: str
     reason: str
+    first_reason: str | None
     state: str
     row_version: int
     changed_by: str
@@ -477,6 +483,7 @@ class _SetAside:
     labels: dict[str, str] | None
     reason_kind: str
     reason: str
+    first_reason: str | None
     state: str
     row_version: int
     changed_by: str
@@ -494,7 +501,7 @@ _NEWEST: LiteralString = " ORDER BY s.created_at DESC, s.id DESC LIMIT %(limit)s
 # The route's own, and those set aside as they were read, for every route of the dataset: each read by its own index.
 _SET_ASIDE_READ: LiteralString = """
     SELECT s.id, s.created_at AS set_aside_at, s.key, p.id AS partition_id, p."values", p.labels, s.reason_kind, s.reason,
-        s.state, s.row_version, s.updated_by AS changed_by, s.has_route
+        dismissed.first_reason, s.state, s.row_version, s.updated_by AS changed_by, s.has_route
     FROM (
 """
 _OF_THE_ROUTE: LiteralString = " AND s.route_id = %(route_id)s"
@@ -505,6 +512,12 @@ _WITH_ITS_SLICE: LiteralString = """
     LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = s.version_id
     LEFT JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = s.delivery_id
     LEFT JOIN fcon.partition p ON p.tenant_id = %(tenant_id)s AND p.id = coalesce(v.partition_id, d.partition_id)
+    LEFT JOIN LATERAL (
+        SELECT a.before ->> 'reason' AS first_reason FROM fcon.audit a
+        WHERE a.tenant_id = %(tenant_id)s AND a.table_name = 'fcon.set_aside_record' AND a.row_key = s.id::text
+            AND a.after ->> 'state' = 'dismissed'
+        ORDER BY a.id DESC LIMIT 1
+    ) dismissed ON s.state = 'dismissed'
     ORDER BY s.created_at DESC, s.id DESC LIMIT %(limit)s
 """
 _SET_ASIDE = (
@@ -535,6 +548,32 @@ def set_aside_page(
     return SetAsidePage(shown, Key(shown[-1].set_aside_at, shown[-1].id) if len(rows) > PAGE else None)
 
 
+@dataclass(frozen=True)
+class _RecordKey:
+    """The key of a record set aside."""
+
+    key: str
+
+
+_KEY = """
+    SELECT key FROM fcon.set_aside_record
+    WHERE tenant_id = %(tenant_id)s AND id = %(id)s
+        AND (route_id = %(route_id)s OR (route_id IS NULL AND dataset_id = %(dataset_id)s))
+"""
+
+
+def set_aside_key(store: Store, caller: Caller, name: str, record_id: UUID) -> str | None:
+    """The key of the record set aside on the route `name`, or as it was read of its dataset; None for no such record.
+
+    For an operator or above; raises `NotFoundError` when the code declares no route `name`.
+    """
+    require(store, caller, Action.SEE_DELIVERIES)
+    with store.transaction(caller.context) as tx:
+        route = route_in_code(tx, name)
+        found = tx.fetch_one(_RecordKey, _KEY, {"id": record_id, "route_id": route.id, "dataset_id": route.dataset_id})
+    return None if found is None else found.key
+
+
 def _set_aside_row(row: _SetAside, scheme: Scheme, people: Mapping[str, str]) -> SetAsideRow:
     """The record as it is listed, its slice by its business name and who changed it last by theirs."""
     return SetAsideRow(
@@ -545,6 +584,7 @@ def _set_aside_row(row: _SetAside, scheme: Scheme, people: Mapping[str, str]) ->
         partition_id=row.partition_id,
         reason_kind=row.reason_kind,
         reason=row.reason,
+        first_reason=row.first_reason,
         state=row.state,
         row_version=row.row_version,
         changed_by=people[row.changed_by],

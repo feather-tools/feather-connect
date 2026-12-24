@@ -140,7 +140,7 @@ def test_a_viewer_s_change_is_refused_and_audited(site: Site, path: str, fields:
     assert site.audited("fcon.tenant")[-1][1:] == ("refused", "not allowed to change settings")
 
 
-@pytest.mark.parametrize("name", ["shop-flows.nope", "nobody"])
+@pytest.mark.parametrize("name", ["shop-flows.nope", "nobody", "%00", "shop%00flows.daily"])
 def test_a_flow_the_code_does_not_declare_is_not_found(client: TestClient, name: str):
     assert client.get(f"/flows/{name}").status_code == 404
 
@@ -209,7 +209,7 @@ def test_a_switch_to_neither_on_nor_off_is_refused(site: Site, client: TestClien
     assert (answer.status_code, writes(site)) == (422, 0)
 
 
-@pytest.mark.parametrize("name", ["shop-flows.orders", "shop-flows.to-till"], ids=["dataset", "route"])
+@pytest.mark.parametrize("name", ["shop-flows.orders", "shop-flows.to-till", "%00"], ids=["dataset", "route", "nul"])
 @pytest.mark.parametrize(
     ("path", "fields"),
     [("switch", {"to": "off"}), ("settings/schedule", {"change": "set", "value": "every 1h"})],

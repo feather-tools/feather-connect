@@ -24,6 +24,7 @@ from fcon_server.setting_views import (
     SET_CHANGE,
     Asked,
     below_text,
+    saved_text,
     source_text,
     words_of,
 )
@@ -334,6 +335,6 @@ def waits_view(who: Who, route: ShownRoute, week: LastWeek, asked: Asked, alert:
         adding=_adding(page, new),
         new_name=new,
         asks_reason=who.protected,
-        notice=f"{name}: the change to the {called(asked.changed)} is kept." if is_settable(asked.changed) else None,
+        notice=saved_text(f"the {called(asked.changed)}") if is_settable(asked.changed) else None,
         alert=alert,
     )

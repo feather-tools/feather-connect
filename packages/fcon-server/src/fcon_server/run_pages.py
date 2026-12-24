@@ -115,12 +115,20 @@ def plain(text: str) -> str:
     return text if is_plain_text(text, len(text)) else ""
 
 
-def id_in(text: str) -> UUID:
-    """The id in an address; one that is not an id answers not found."""
+def id_or_none(text: str) -> UUID | None:
+    """The id written as `text`, or None for one that is not an id."""
     try:
         return UUID(text)
     except ValueError:
-        raise HTTPException(404) from None
+        return None
+
+
+def id_in(text: str) -> UUID:
+    """The id in an address; one that is not an id answers not found."""
+    found = id_or_none(text)
+    if found is None:
+        raise HTTPException(404)
+    return found
 
 
 def _query(request: Request, name: str) -> str:

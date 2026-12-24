@@ -11,7 +11,7 @@
 <tr>
 <th scope="row"><a href="{{ line.href }}">{{ line.name }}</a></th>
 <td><a href="{{ line.dataset.href }}">{{ line.dataset.text }}</a></td>
-<td>{% if line.destination %}<a href="{{ line.destination.href }}">{{ line.destination.text }}</a>{% endif %}</td>
+<td>{% if line.destination %}{% set link = line.destination %}{% include "_link.html" %}{% endif %}</td>
 <td>{% set standing = line.standing %}{% include "_route_state.html" %}</td>
 <td class="number">{{ line.waiting }}</td>
 {{ number(line.holds) }}
@@ -30,7 +30,7 @@
 <h2 id="at-read-heading">Set aside as they were read</h2>
 <p>These records are on no route: each route that sends their dataset lists them under Set aside.</p>
 <ul>
-{% for line in view.at_read %}<li>{% if line.dataset.href %}<a href="{{ line.dataset.href }}">{{ line.dataset.text }}</a>{% else %}{{ line.dataset.text }}{% endif %}: {{ line.says }}</li>
+{% for line in view.at_read %}<li>{% set link = line.dataset %}{% include "_link.html" %}: {{ line.says }}</li>
 {% endfor %}
 </ul>
 </section>

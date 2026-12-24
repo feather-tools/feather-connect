@@ -14,7 +14,7 @@ from typing import Any, Literal, cast
 from uuid import UUID
 
 from fcon_server.catalog.known_settings import Kind
-from fcon_server.connections.named import connection_of, connector_of, uses
+from fcon_server.connections.named import connection_of, connector_name, connector_of, uses
 from fcon_server.dashboard.in_code import Entry, OpenWork, entries_in_code, open_work
 from fcon_server.store.transaction import Store
 from fcon_server.users.rights import Action, Caller, require
@@ -95,7 +95,7 @@ def _systems(column: int, entry: Entry) -> list[Box]:
         if connection is not None:
             found.append(Box(column, "connection", connection))
         elif connector is not None:
-            found.append(Box(column, "connector", str(connector.get("class", "")).rpartition(".")[2] or "no source"))
+            found.append(Box(column, "connector", connector_name(connector) or "no source"))
     return found
 
 

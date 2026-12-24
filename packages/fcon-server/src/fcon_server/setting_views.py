@@ -20,6 +20,11 @@ def words_of(setting: str) -> str:
     return setting.replace("-", " ")
 
 
+def saved_text(what: str) -> str:
+    """The line after a change of a setting."""
+    return f"Saved the change to {what}."
+
+
 @dataclass(frozen=True)
 class Asked:
     """What an entry's page was asked for: the setting whose form is open, and what was just changed.

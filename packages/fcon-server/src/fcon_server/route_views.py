@@ -53,13 +53,13 @@ from fcon_server.setting_views import (
     SettingLine,
     SettingsPage,
     editable_line,
+    saved_text,
     shown_line,
     source_text,
-    words_of,
 )
 
 PAUSE = "paused-until"  # the setting a route's pause is
-ERROR_FIELD, DONE_FIELD = "error", "done"
+ERROR_FIELD, DONE_FIELD, RECORD_FIELD = "error", "done", "record"
 ROUTE_FIELD = "route"  # the holds' list narrowed to a route
 NEVER = "never"
 DELIVERY_STATES: tuple[str, ...] = get_args(DeliveryState.__value__)
@@ -73,8 +73,8 @@ LENGTHS = {
 }
 SENT_AGAIN, DISMISSED = "sent-again", "dismissed"  # what was just done to a set-aside record
 _DONE = {
-    SENT_AGAIN: "The record is being sent again, in a delivery of its own.",
-    DISMISSED: "The record is dismissed.",
+    SENT_AGAIN: "Record {} is being sent again, in a delivery of its own.",
+    DISMISSED: "Record {} is dismissed.",
 }
 
 
@@ -162,8 +162,10 @@ def _standing(route: ShownRoute) -> Standing:
 
 
 def _destination(route: ShownRoute) -> Link | None:
-    """The connection the route sends through, with its page; None for a destination that needs none."""
-    return None if route.destination is None else Link(route.destination, connection_path(route.destination))
+    """The connection the route sends through, with its page; the connector's own name when it needs none, as the flow picture names it."""
+    if route.destination is not None:
+        return Link(route.destination, connection_path(route.destination))
+    return Link(route.connector, "") if route.connector else None
 
 
 # -- the routes --------------------------------------------------------------------------------
@@ -507,11 +509,12 @@ class SetAsideView:
 
 @dataclass(frozen=True)
 class SetAsideAsked:
-    """How the page of the set-aside records was asked for: the state, where it starts, and what was just done."""
+    """How the page of the set-aside records was asked for: the state, where it starts, and what was just done to which record."""
 
     state: str | None = None
     before: str = ""
     done: str = ""
+    record: UUID | None = None
 
     @property
     def fields(self) -> Fields:
@@ -535,7 +538,7 @@ def _set_aside_form(who: Who, name: str, row: SetAsideRow, fields: Fields, what:
 
 
 def _set_aside_line(who: Who, route: ShownRoute, row: SetAsideRow, fields: Fields) -> SetAsideLine:
-    """A record's row; once dismissed, its reason is the one it was dismissed for."""
+    """A record's row: why it was set aside, and once dismissed, by whom and why."""
     is_open, is_dismissed, name = row.state == "open", row.state == "dismissed", route.entry.name
     placed = None
     if row.partition_id is not None and row.slice is not None:  # a record set aside as it was read may have neither
@@ -544,7 +547,7 @@ def _set_aside_line(who: Who, route: ShownRoute, row: SetAsideRow, fields: Field
         key=row.key,
         slice=placed,
         kind=state_words(row.reason_kind),
-        why="" if is_dismissed else row.reason,
+        why=row.first_reason or "" if is_dismissed else row.reason,
         at=when(row.set_aside_at),
         state=state_words(row.state),
         badge=row.state,
@@ -554,10 +557,19 @@ def _set_aside_line(who: Who, route: ShownRoute, row: SetAsideRow, fields: Field
     )
 
 
+@dataclass(frozen=True)
+class RouteSetAside:
+    """What the page read: a page of the records, and the key of the one just acted on, None for none."""
+
+    page: SetAsidePage
+    acted_on: str | None = None
+
+
 def set_aside_view(
-    who: Who, route: ShownRoute, page: SetAsidePage, asked: SetAsideAsked, alert: str | None
+    who: Who, route: ShownRoute, read: RouteSetAside, asked: SetAsideAsked, alert: str | None
 ) -> SetAsideView:
     """The page of the route's set-aside records for `who`, as `asked`, with a refusal's text if any."""
+    page = read.page
     path = set_aside_path(route.entry.name)
     older = None if page.older is None else replace(asked, before=page.older.text())
     return SetAsideView(
@@ -566,7 +578,7 @@ def set_aside_view(
         records=tuple(_set_aside_line(who, route, each, asked.fields) for each in page.records),
         older=None if older is None else Link("Older", address(path, older.fields)),
         newest=Link("Newest", address(path, replace(asked, before="").fields)) if asked.before else None,
-        notice=_DONE.get(asked.done),
+        notice=None if read.acted_on is None or asked.done not in _DONE else _DONE[asked.done].format(read.acted_on),
         alert=alert,
     )
 
@@ -605,6 +617,6 @@ def route_settings_view(who: Who, route: ShownRoute, asked: Asked, alert: str | 
             if each.setting != SWITCH
         ),
         asks_reason=who.protected,
-        notice=f"{name}: the change to {words_of(asked.changed)} is kept." if asked.changed in EDITABLE else None,
+        notice=saved_text(asked.changed) if asked.changed in EDITABLE else None,
         alert=alert,
     )
