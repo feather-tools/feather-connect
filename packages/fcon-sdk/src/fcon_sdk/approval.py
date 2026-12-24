@@ -165,8 +165,8 @@ def _checked_rule(name: object, given: str | Rule) -> Rule:
         read = read_rule(line) if isinstance(line, str) else None
     except RuleError:
         read = None
-    if read is None:
-        is_long = isinstance(line, str) and len(line) > gate.LONGEST_RULE
+    is_long = isinstance(line, str) and len(line if read is None else str(read)) > gate.LONGEST_RULE
+    if read is None or is_long:
         said = f"at most {gate.LONGEST_RULE} characters" if is_long else gate.WHAT_A_RULE_IS
         raise FlowCodeError("bad-rule", where, f"{line!r} is not a rule", f"A rule is {said}.")
     if isinstance(read, FlowCode):

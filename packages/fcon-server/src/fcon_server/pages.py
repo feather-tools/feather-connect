@@ -9,6 +9,7 @@ uses the same words for a wrong name and a wrong password.
 
 import hmac
 import logging
+import re
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from pathlib import Path
@@ -86,6 +87,16 @@ def csrf_field(context: TemplateContext) -> Markup:
 
 
 cast(dict[str, Any], templates.globals)["csrf_field"] = csrf_field
+
+
+def with_breaks(name: str) -> Markup:
+    """A name such as `shop.orders-to-warehouse` that a narrow cell breaks after a dot, dash, underscore or slash first."""
+    parts = [part for part in _PARTS.split(name) if part]
+    return Markup("<wbr>").join(parts)
+
+
+_PARTS = re.compile(r"(?<=[._/-])")
+cast(dict[str, Any], templates.filters)["with_breaks"] = with_breaks
 
 
 @dataclass(frozen=True)

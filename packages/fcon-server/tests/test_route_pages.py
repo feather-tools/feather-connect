@@ -22,6 +22,7 @@ from server_kit import Ledger, a_catalog, an_order
 from fcon_server.catalog.known_settings import Kind
 from fcon_server.catalog.operator_settings import set_setting
 from fcon_server.delivery import listing
+from fcon_server.pages import with_breaks
 from fcon_server.store.context import Context
 from fcon_server.store.tables import SET_ASIDE_RECORD
 from fcon_server.users.rights import Role
@@ -105,6 +106,10 @@ def test_the_routes_show_how_each_stands_its_open_work_and_its_last_delivery(sho
     assert listed[LAST].endswith("UTC applied")
     assert words(shown, ".sidebar [aria-current=page]") == ["Routes"]
     assert [str(each["href"]) for each in shown.select("td.number a")] == [f"{shop.path}/set-aside?state=open"]
+
+
+def test_a_routes_name_breaks_after_its_dots_and_dashes_first():
+    assert with_breaks("shop-1.orders_<b>/x") == "shop-<wbr>1.<wbr>orders_<wbr>&lt;b&gt;/<wbr>x"
 
 
 def test_only_the_names_of_the_routes_table_may_break_within_a_word(shop: Shop, client: TestClient):
@@ -375,6 +380,19 @@ def test_a_set_aside_record_is_dismissed_with_a_reason(shop: Shop, client: TestC
     assert words(shown, ".notice") == [f"Record {HTML} is dismissed."]
     assert row(shown, HTML)[2] == f"refused {UNKNOWN} <i>"
     assert row(shown, HTML)[4] == "dismissed by olive: a test order"
+
+
+def test_a_deliverys_set_aside_records_count_while_they_are_open(shop: Shop, client: TestClient):
+    shop.refused_order()
+    counted: list[str] = []
+    for _ in ("open", "dismissed"):
+        [line] = page(client, shop.path).select(".deliveries tbody tr")
+        delivery = page(client, str(line.select("th a")[0]["href"]))
+        counted += [text_of(line.select(".number")[2]), fact(delivery, "Set aside")]
+        if len(counted) == 2:
+            press(client, page(client, f"{shop.path}/set-aside"), f"Dismiss {HTML}", reason="a test order")
+
+    assert counted == ["1", "1", "0", "0"]
 
 
 @pytest.mark.parametrize("record", ["", "&record=no-id", "&record=00000000-0000-0000-0000-000000000001"])

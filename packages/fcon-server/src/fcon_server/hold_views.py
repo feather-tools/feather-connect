@@ -119,13 +119,13 @@ def _why(line: HoldLine) -> str:
     return "; ".join(line.why)
 
 
-def _decided(hold: HoldShown, decided_at: datetime | None) -> str | None:
+def _decided(line: HoldLine | HoldReview) -> str | None:
     """Who decided the hold last and when; when alone for a withdrawn one, which nobody did; None while it waits."""
-    if decided_at is None:
+    if line.decided_at is None:
         return None
-    if hold.state == "withdrawn":
-        return when(decided_at)
-    return f"by {hold.decided_by}, {when(decided_at)}"
+    if line.hold.state == "withdrawn":
+        return when(line.decided_at)
+    return f"by {line.decided_by}, {when(line.decided_at)}"
 
 
 def _in_parts(hold: HoldShown) -> str | None:
@@ -139,7 +139,7 @@ def _in_parts(hold: HoldShown) -> str | None:
 def _hold_row(who: Who, line: HoldLine, now: datetime) -> HoldRow:
     """A hold's row."""
     hold = line.hold
-    in_parts, decided = _in_parts(hold), _decided(hold, line.decided_at)
+    in_parts, decided = _in_parts(hold), _decided(line)
     badges = [Badge(*(_STATES[hold.state] if in_parts is None else _IN_PARTS))]
     if hold.waiting_too_long:
         badges.append(Badge("Waiting too long", "level-error"))
@@ -464,7 +464,7 @@ def hold_view(who: Who, review: HoldReview, now: datetime, alert: str | None = N
         notes=_notes(review),
         mass_delete=None if review.mass_delete is None else f"It {review.mass_delete}.",
         gone=tuple(_name(change_line(each)) for each in review.gone) if review.mass_delete is not None else (),
-        decided=_decided(hold, review.decided_at),
+        decided=_decided(review),
         reason=hold.reason,
         decision=_whole(review) if hold.state == "waiting" else None,
         bys=_bys(review) if hold.state == "waiting" else (),

@@ -102,7 +102,10 @@ def test_the_page_shows_what_waits_where_each_value_is_from_and_what_it_would_ha
     assert row(shown, "Number limit")[1:3] == ["100 the most records a delivery deletes without waiting", "default"]
     assert row(shown, "Share limit")[1].startswith("10% ")
     said = words(shown, "main > p")
-    assert "counted from the 4 changes this route sent, each beside the one sent before it." in " ".join(said)
+    assert (
+        "how many of the 4 changes this route sent would have been held, each set beside the one sent before it."
+        in " ".join(said)
+    )
     assert "These limits would have held none of the changes of the last 7 days." in words(shown, "section p")
 
 
@@ -112,7 +115,7 @@ def test_the_page_says_when_it_counted_only_the_newest(shop: Shop, client: TestC
 
     said = " ".join(words(page(client, shop.path), "main > p"))
 
-    assert "counted from the newest 2 of the 4 changes this route sent" in said
+    assert "how many of the newest 2 of the 4 changes this route sent" in said
 
 
 def test_a_route_with_no_rule_and_nothing_sent_says_so(site: Site, client: TestClient):
@@ -289,7 +292,7 @@ def test_in_a_mode_that_holds_little_the_page_says_what_would_match(site: Site, 
     assert tried(shown)[0].startswith("'amount above 150' would have matched 1 change")
     assert tried(required)[0].startswith("'amount moves over 10%' would have held 1 change")
     assert "These limits would have matched none of the changes of the last 7 days." in words(shown, "section p")
-    assert "how many changes would have been matched" in " ".join(words(shown, "main > p"))
+    assert "this route sent would have been matched," in " ".join(words(shown, "main > p"))
 
 
 def test_a_route_without_a_rule_in_such_a_mode_says_a_new_one_holds_nothing(site: Site, client: TestClient):

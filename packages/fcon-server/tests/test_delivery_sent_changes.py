@@ -123,6 +123,18 @@ def test_what_was_left_out_can_not_be_told_without_the_answers(archive: Ledger, 
     assert left_out(sent(archive, second)) == ([], None)
 
 
+def test_a_record_split_in_two_that_was_left_out_counts_once(store: Store, tenant: Context):
+    in_two = Shop(shape_of=lambda change: [replace(change, change_id=f"{change.key}#{part}") for part in (1, 2)])
+    orders = new_route(store, tenant)(
+        {"mass-delete-number": "none", "mass-delete-share": "none"}, write_mode="replace_slice"
+    )
+    deliver(orders, in_two, an_order(1001), an_order(1002))
+    second = orders.seal(an_order(1001), slices=DAY)
+    assert send(orders, in_two, orders.started(second)) == "applied"
+
+    assert left_out(sent(orders, second)) == ([("1002", "delete"), ("1002", "delete")], 1)
+
+
 def test_nothing_is_left_out_until_the_replacement_is_done(archive: Ledger):
     delivered(archive, an_order(1001), an_order(1002))
     second = archive.seal(an_order(1001), slices=DAY)

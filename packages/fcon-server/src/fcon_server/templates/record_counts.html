@@ -14,7 +14,8 @@
 {% if view.nothing %}<p>{{ view.nothing }}</p>{% else %}
 <p class="detail" id="counted-span">{{ view.span }}. What was read then, and what has become by now of the deliveries made then.</p>
 {% set caption, names, columns, lines = "By flow", ("Flow",), view.flow_columns, view.by_flow %}{% include "_counts_table.html" %}
-{% set caption, names, columns, lines = "Received, by dataset", ("Dataset",), view.received_columns, view.by_dataset %}{% include "_counts_table.html" %}
+{% if view.is_shared %}<p class="detail">A dataset that more than one flow reads is in each flow's row, and once in All.</p>
+{% endif %}{% set caption, names, columns, lines = "Received, by dataset", ("Dataset",), view.received_columns, view.by_dataset %}{% include "_counts_table.html" %}
 {% set caption, names, columns, lines = "Sent on, by route", ("Route", "Dataset"), view.sent_columns, view.by_route %}{% include "_counts_table.html" %}
 {% endif %}
 {% endblock %}

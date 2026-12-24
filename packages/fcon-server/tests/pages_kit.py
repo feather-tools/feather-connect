@@ -89,7 +89,8 @@ def signed_in(
 
 
 def soup(html: str) -> BeautifulSoup:
-    return BeautifulSoup(html, "html.parser")
+    """The page, without the marks where a name may break: they are no part of its text."""
+    return BeautifulSoup(html.replace("<wbr>", ""), "html.parser")
 
 
 def page(client: TestClient, path: str) -> BeautifulSoup:

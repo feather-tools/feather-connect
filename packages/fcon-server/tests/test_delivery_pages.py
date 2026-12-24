@@ -151,6 +151,18 @@ def test_a_skipped_delivery_says_that_nothing_was_sent(ledger: Ledger, client: T
     assert "Nothing was sent: the delivery is skipped." in said and "Never tried." in said
 
 
+def test_a_skipped_delivery_that_was_tried_may_have_sent_something(ledger: Ledger, client: TestClient):
+    """The answer never came, so nobody knows what the destination took of it."""
+    delivery_id = ledger.seal(an_order(1001))
+    fail(ledger, delivery_id, "timed out: the answer did not come")
+    ledger.run(lambda tx: states.move(tx, ledger.read(delivery_id), "skipped", {"reason": "given up"}))
+
+    said = text_of(page(client, f"/deliveries/{delivery_id}"))
+
+    assert "It was tried and no answer was kept, so the destination may have taken some of it." in said
+    assert "No answer was kept." in said and "othing was sent" not in said
+
+
 def test_what_an_approver_let_go_says_that_what_they_were_shown_is_not_kept(site: Site, looker: TestClient):
     orders, shop = new_route(site.store, site.context)({"approval": "every-record"}), Shop()
     deliver(orders, shop, an_order(1001))
@@ -181,7 +193,7 @@ def test_what_replacing_a_slice_removed_is_said_and_listed(
     assert "Replacing the slice also removed 2 records the delivery left out." in text_of(whole)
     lines = [text_of(each) for each in whole.select(".left-out summary")]
     assert lines[0].startswith("1002 delete") and "amount 12.00" in lines[0] and len(lines) == 2
-    assert "left out; 1 of them here, and a look for a record's key finds any other." in text_of(first)
+    assert "left out; the first of them are here, and a look for a record's key finds any other." in text_of(first)
     assert "removed 1 record the delivery left out." in text_of(one) and "No change matches" not in text_of(one)
     assert "which ones can no longer be told here" in text_of(gone)
 

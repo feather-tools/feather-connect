@@ -6,6 +6,7 @@ from a key, which says whether it is among the waiting holds, listed oldest firs
 ones, newest first (convention 14). `fcon holds` and the API still give every hold (`holds.list_holds`).
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
@@ -14,6 +15,7 @@ from fcon_sdk.core.gate_judging import MASS_DELETE
 from fcon_server.dashboard.paging import Key, parse_key
 from fcon_server.delivery.holds import HOLDS, HoldShown, Listed, shown_of
 from fcon_server.store.transaction import Store, Transaction
+from fcon_server.users.names import names_of
 from fcon_server.users.rights import Caller, require_hold_approver
 
 PAGE = 25
@@ -54,7 +56,7 @@ def hold_key(text: str | None) -> HoldKey | None:
 class HoldLine:
     """A hold as the list shows it: why it waits, or waited, how many changes it holds or held, and since when.
 
-    A decided one of a whole delivery held what its decision covered. `is_route_in_code` says whether its route has a page.
+    A decided one of a whole delivery held what its decision covered. `decided_by` is the name a page shows who decided it by. `is_route_in_code` says whether its route has a page.
     """
 
     hold: HoldShown
@@ -62,6 +64,7 @@ class HoldLine:
     changes: int
     held_at: datetime
     decided_at: datetime | None
+    decided_by: str | None = None
     is_route_in_code: bool = True
 
 
@@ -97,6 +100,7 @@ class _Said:
     """Why a hold waits, as its rows say, and how much it holds."""
 
     id: UUID
+    decided_by: str | None
     decided_at: datetime | None
     whole_why: str | None
     mass_delete: str | None
@@ -106,7 +110,7 @@ class _Said:
 
 # What still waits of a waiting hold; of a decided one, the rules of all it held and how much that was.
 _SAID = """
-    SELECT h.id, h.decided_at,
+    SELECT h.id, h.decided_by, h.decided_at,
         CASE WHEN h.kind = 'delivery' THEN d.verdict ->> 'why' END AS whole_why,
         d.verdict ->> 'mass_delete' AS mass_delete,
         (SELECT array_agg(DISTINCT w.rule ORDER BY w.rule) FROM fcon.waiting_record w
@@ -157,9 +161,10 @@ def holds_page(store: Store, caller: Caller, narrowed: HoldsFilter, after: HoldK
         found = _page(tx, narrowed, after)
         shown = shown_of(tx, found[:PAGE], may_see=caller.may_see_personal_data)
         said = {row.id: row for row in tx.fetch_all(_Said, _SAID, {"ids": [row.id for row in found[:PAGE]]})}
+        people = names_of(tx, {row.decided_by for row in said.values() if row.decided_by is not None})
         waiting = tx.fetch_one(_Count, _HOW_MANY_WAIT)
         routes = tuple(row.name for row in tx.fetch_all(_Name, _ROUTES))
-    lines = tuple(_line(hold, row, said[hold.id]) for hold, row in zip(shown, found, strict=False))
+    lines = tuple(_line(hold, row, said[hold.id], people) for hold, row in zip(shown, found, strict=False))
     last = found[PAGE - 1] if len(found) > PAGE else None
     following = None if last is None else HoldKey(last.state == "waiting", Key(last.created_at, last.id))
     return HoldsPage(lines, following, 0 if waiting is None else waiting.count, routes)
@@ -183,13 +188,14 @@ def _from(after: HoldKey | None) -> dict[str, object]:
     return {"at": None, "id": None} if after is None else {"at": after.key.at, "id": after.key.id}
 
 
-def _line(hold: HoldShown, row: Listed, said: _Said) -> HoldLine:
-    """A hold's line."""
+def _line(hold: HoldShown, row: Listed, said: _Said, people: Mapping[str, str]) -> HoldLine:
+    """A hold's line, who decided it by the name `people` gives."""
     if hold.kind == "delivery":
         why = () if said.whole_why is None else (said.whole_why,)
     else:
         why = tuple(_reason(rule, said.mass_delete) for rule in said.rules or [])
-    return HoldLine(hold, why, said.changes, row.created_at, said.decided_at, row.is_route_in_code)
+    decided_by = None if said.decided_by is None else people[said.decided_by]
+    return HoldLine(hold, why, said.changes, row.created_at, said.decided_at, decided_by, row.is_route_in_code)
 
 
 def _reason(rule: str | None, mass_delete: str | None) -> str:

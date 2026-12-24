@@ -9,8 +9,8 @@
 <tbody>
 {% for line in view.lines %}
 <tr>
-<th scope="row" class="long"><a href="{{ line.href }}">{{ line.name }}</a></th>
-<td class="long"><a href="{{ line.dataset.href }}">{{ line.dataset.text }}</a></td>
+<th scope="row" class="long"><a href="{{ line.href }}">{{ line.name | with_breaks }}</a></th>
+<td class="long"><a href="{{ line.dataset.href }}">{{ line.dataset.text | with_breaks }}</a></td>
 <td class="long">{% if line.destination %}{% set link = line.destination %}{% include "_link.html" %}{% endif %}</td>
 <td>{% set standing = line.standing %}{% include "_route_state.html" %}</td>
 <td class="number">{{ line.waiting }}</td>

@@ -400,6 +400,16 @@ def test_a_value_longer_than_any_is_refused_without_being_repeated_whole(setting
     assert len(str(refused.value)) < 100
 
 
+def test_a_rule_whose_spelling_is_longer_than_any_value_is_refused():
+    typed = "p" * 278 + " changes,hold delivery"
+    assert len(typed) == 300 and check(Kind.ROUTE, "approval-rule.price", typed[1:]) == typed[1:].replace(",", ", ")
+
+    with pytest.raises(BadValueError) as refused:
+        check(Kind.ROUTE, "approval-rule.price", typed)
+
+    assert refused.value.expected == "An approval-rule.price is at most 300 characters long."
+
+
 def test_a_rule_of_any_name_is_a_setting_that_is_off_until_it_is_set():
     assert setting_named(Kind.ROUTE, "approval-rule.price-moves").default == "off"
 

@@ -713,6 +713,11 @@ def test_a_whole_delivery_is_rejected_with_a_reason_that_its_page_shows(client: 
     assert fact(shown, "Reason") == "<i>wrong</i> day"
     assert fact(shown, "Decided").startswith("by olive, ")
 
+    name = "UPDATE fcon.user SET display_name = 'Olive Grant' WHERE tenant_id = %(tenant_id)s AND name = 'olive'"
+    orders.run(lambda tx: tx.execute(name))
+    assert fact(page(client, path), "Decided").startswith("by Olive Grant, ")
+    assert "by Olive Grant, " in text_of(page(client, "/holds?state=rejected"))
+
 
 def test_a_delivery_that_may_delete_unseen_says_so(client: TestClient, route: NewRoute, site: Site):
     shop, orders = Shop(), route(OVER_TWO, write_mode="replace_slice")
