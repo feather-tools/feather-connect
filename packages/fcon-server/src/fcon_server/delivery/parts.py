@@ -151,7 +151,7 @@ def _of_group(tx: Transaction, found: list[Held], group: Group, route_id: UUID |
     So no other field's values can be guessed at by naming one.
     """
     if group.field == group_field(tx, route_id):
-        changes = _kept_of(tx, found)
+        changes = kept_of(tx, found)
         found = [each for each in found if _is_of(changes.get(each.id), group)]
         if found:
             return found
@@ -166,11 +166,11 @@ def _is_of(change: KeptChange | None, group: Group) -> bool:
 def _deletes_of(tx: Transaction, found: Sequence[Held]) -> frozenset[UUID]:
     """Which of the waiting changes delete their record: as counted when they were held, else as they are kept."""
     counted = {each.id for each in found if each.change_kind == "delete"}
-    changes = _kept_of(tx, [each for each in found if each.change_kind is None])
+    changes = kept_of(tx, [each for each in found if each.change_kind is None])
     return frozenset(counted | {each for each, change in changes.items() if change.op == "delete"})
 
 
-def _kept_of(tx: Transaction, found: Sequence[Held]) -> dict[UUID, KeptChange]:
+def kept_of(tx: Transaction, found: Sequence[Held]) -> dict[UUID, KeptChange]:
     """What is kept of each of the waiting changes, by the row's id."""
     places = [
         (each.id, each.kept_block_id, each.kept_row)

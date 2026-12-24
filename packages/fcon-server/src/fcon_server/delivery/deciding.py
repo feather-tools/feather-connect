@@ -158,7 +158,7 @@ def covered(store: Store, caller: Caller, hold_id: UUID, part: Part, row_version
         if hold.kind == "delivery" and hold.delivery_id is not None:
             _check_whole(hold, part)
             totals = totals_of(tx, hold.id, hold.delivery_id, paged=False)
-            unseen = _may_delete_unseen(tx, hold.delivery_id)
+            unseen = may_delete_unseen(tx, hold.delivery_id)
             return Covered(totals.changes - totals.deletes, totals.deletes, totals.changes, True, unseen)
         waiting = waiting_of(tx, hold_id, locked=False)
         named = chosen(tx, waiting, part, hold.route_id)
@@ -235,7 +235,7 @@ def _decide_delivery(tx: Transaction, hold: _Hold, part: Part, decision: _Decisi
     return Decided(hold.id, decision.state, made, totals=totals)
 
 
-def _may_delete_unseen(tx: Transaction, delivery_id: UUID) -> bool:
+def may_delete_unseen(tx: Transaction, delivery_id: UUID) -> bool:
     """Whether how many records the delivery would delete could not be counted."""
     judged = verdicts.kept_verdict(tx, delivery_id)
     return judged is not None and NOT_KNOWN_HOW_MANY in (judged.verdict.why, judged.verdict.mass_delete)
@@ -243,7 +243,7 @@ def _may_delete_unseen(tx: Transaction, delivery_id: UUID) -> bool:
 
 def _deletes(tx: Transaction, delivery_id: UUID) -> bool:
     """Whether the delivery held as one deletes a record, one its slice's replacement leaves out too, or may do so unseen."""
-    if _may_delete_unseen(tx, delivery_id):
+    if may_delete_unseen(tx, delivery_id):
         return True
     blocks = kept.of_whole_delivery(tx, delivery_id)
     return any(change.op == "delete" and change.role != "undeleted" for block in blocks for change in block.changes)

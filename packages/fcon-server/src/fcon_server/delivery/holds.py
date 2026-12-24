@@ -151,14 +151,14 @@ def show_hold(store: Store, caller: Caller, hold_id: UUID, start: str | None = N
         if found.state != "waiting":
             return HoldWithChanges(**vars(shown), behind=0, changes=[])
         held_whole = found.delivery_id if found.kind == "delivery" else None
-        following = _following(tx, found)
+        following = following_of(tx, found)
         may_see = caller.may_see_personal_data
         page = changes_of(tx, hold_id, held_whole, following, place_of(start), may_see_personal_data=may_see)
         totals = totals_of(tx, hold_id, held_whole)
     return HoldWithChanges(**vars(shown), behind=following.count, changes=page.changes, next=page.next, totals=totals)
 
 
-def _following(tx: Transaction, hold: Listed) -> Following:
+def following_of(tx: Transaction, hold: Listed) -> Following:
     """What waits behind the hold."""
     if hold.kind == "delivery" and hold.delivery_id is not None:
         return behind_delivery(tx, hold.delivery_id)
