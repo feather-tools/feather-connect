@@ -31,13 +31,13 @@ from fcon_server.api.errors import ApiError, ApiRoute, bad_request
 from fcon_server.api.status import Status, environment_status
 from fcon_server.budgets.limits import ListedBudget, NewLimits, clear_limits, list_budgets, set_limits
 from fcon_server.catalog.definitions import CodeValueError, NotDefinitionsError, read_definitions
-from fcon_server.delivery import holds
+from fcon_server.delivery import deciding, holds
 from fcon_server.registry.indexes import Fetching
 from fcon_server.registry.installing import InstallAsked, InstallShown, install, wait_for_install
 from fcon_server.registry.publishing import Published, Registry, Upload, publish
 from fcon_server.registry.removing import Removed, uninstall, withdraw
 from fcon_server.registry.switching import PackageShown, cancel_switch, list_packages, restart_switch, switch
-from fcon_server.store.tables import PACKAGE_STATE, PUBLISHED_VERSION
+from fcon_server.store.tables import HOLD, PACKAGE_STATE, PUBLISHED_VERSION
 from fcon_server.store.transaction import Store
 from fcon_server.users.rights import Action, Caller, require, require_hold_approver
 
@@ -71,11 +71,11 @@ def _allowed(action: Action) -> Callable[[Request, Caller], None]:
     return allowed
 
 
-def _row_version(body: dict[str, object]) -> int:
-    """The body's `row_version`, a whole number; raises `ApiError` (422) for anything else."""
+def _row_version(body: dict[str, object], of: str = "the task's row_version, as fcon runs gives it") -> int:
+    """The body's `row_version`, a whole number; raises `ApiError` (422) for anything else, saying what to send."""
     row_version = body.get("row_version")
     if not isinstance(row_version, int) or isinstance(row_version, bool):
-        raise bad_request("row_version is not a whole number", "Send the task's row_version, as fcon runs gives it.")
+        raise bad_request("row_version is not a whole number", f"Send {of}.")
     return row_version
 
 
@@ -119,14 +119,28 @@ def _approver(request: Request, caller: Calling) -> None:
     require_hold_approver(_store(request), caller)
 
 
-def _decide(
-    request: Request, caller: Caller, hold_id: UUID, body: dict[str, object], *, approve: bool
-) -> holds.Decided:
-    """Decides the hold with the body's reason, which a decision needs."""
-    reason = _with_reason(caller, body).context.reason
-    if not reason:
-        raise bad_request("a decision needs a reason", "Say why with --reason.")
-    return holds.decide(_store(request), caller, hold_id, approve=approve, reason=reason)
+def _part(body: dict[str, object]) -> deciding.Part:
+    """The part of a hold the body names: the changes of a `rule`, or of the records of these `keys`; 422 otherwise."""
+    rule, keys = body.get("rule"), body.get("keys", [])
+    if rule is not None and (not isinstance(rule, str) or not rule):
+        raise bad_request("rule is not a rule's name", "Send the rule as the hold gives it, or leave it out.")
+    if not isinstance(keys, list) or not all(isinstance(key, str) for key in cast(list[object], keys)):
+        raise bad_request("keys is not a list of records' keys", 'Send ["<key>", ...], as the hold gives them.')
+    return deciding.Part(rule, frozenset(cast(list[str], keys)))
+
+
+def _decide(  # noqa: PLR0913  # the request, who asks, of what environment, and what is decided
+    request: Request, caller: Caller, environment: Environment, hold_id: UUID, body: dict[str, object], *, approve: bool
+) -> deciding.Decided:
+    """Decides the hold, or the part the body names, at the row version it names, with its reason where one is needed."""
+    row_version = _row_version(body, "the hold's row_version, as fcon holds --json gives it")
+    part = _part(body)
+    with_reason = _with_reason(caller, body)
+    require_a_reason(_store(request), with_reason, environment, (HOLD, str(hold_id)))
+    reason = with_reason.context.reason
+    return deciding.decide(
+        _store(request), with_reason, hold_id, part, approve=approve, reason=reason, row_version=row_version
+    )
 
 
 def _limits(body: dict[str, object]) -> NewLimits:
@@ -363,6 +377,39 @@ def _add_switching(routes: APIRouter, environment: Environment) -> None:
         return _switched(_store(request), with_reason, package, body)
 
 
+def _add_holds(routes: APIRouter, environment: Environment) -> None:
+    """Adds what an approver asks of holds: the list, one with what it would change, and its decision, whole or in part."""
+
+    @routes.get("/holds")
+    def listed_holds(request: Request, caller: Calling) -> dict[str, list[holds.HoldShown]]:
+        """The tenant's holds, waiting ones first; for an approver."""
+        return {"holds": holds.list_holds(_store(request), caller)}
+
+    @routes.get("/holds/{hold_id}")
+    def shown_hold(
+        request: Request, caller: Calling, hold_id: UUID, start: Annotated[str | None, Query(alias="from")] = None
+    ) -> dict[str, holds.HoldWithChanges]:
+        """One hold with a page of what it would change, from the place an earlier page's `next` gave; for an approver.
+
+        The values only with the right to see personal data.
+        """
+        return {"hold": holds.show_hold(_store(request), caller, hold_id, start)}
+
+    @routes.post("/holds/{hold_id}/approve")
+    def approve(
+        request: Request, caller: Calling, hold_id: UUID, _: Annotated[None, Depends(_approver)], body: Body
+    ) -> deciding.Decided:
+        """Approves the waiting hold, or the part the body names."""
+        return _decide(request, caller, environment, hold_id, body, approve=True)
+
+    @routes.post("/holds/{hold_id}/reject")
+    def reject(
+        request: Request, caller: Calling, hold_id: UUID, _: Annotated[None, Depends(_approver)], body: Body
+    ) -> deciding.Decided:
+        """Rejects the waiting hold, or the part the body names, with the body's reason."""
+        return _decide(request, caller, environment, hold_id, body, approve=False)
+
+
 def router(environment: Environment) -> APIRouter:
     """The API's routes, for the server's `environment`."""
     routes = APIRouter(prefix="/api/v1", dependencies=[Depends(api_caller)], route_class=ApiRoute)
@@ -406,25 +453,6 @@ def router(environment: Environment) -> APIRouter:
         with_reason = _with_reason(caller, body)
         return runs.retry(_store(request), with_reason, environment, task_id, row_version, on_switched_on_version=moved)
 
-    @routes.get("/holds")
-    def listed_holds(request: Request, caller: Calling) -> dict[str, list[holds.HoldShown]]:
-        """The tenant's holds, waiting ones first; for an approver."""
-        return {"holds": holds.list_holds(_store(request), caller)}
-
-    @routes.post("/holds/{hold_id}/approve")
-    def approve(
-        request: Request, caller: Calling, hold_id: UUID, _: Annotated[None, Depends(_approver)], body: Body
-    ) -> holds.Decided:
-        """Approves the waiting hold, with the body's reason."""
-        return _decide(request, caller, hold_id, body, approve=True)
-
-    @routes.post("/holds/{hold_id}/reject")
-    def reject(
-        request: Request, caller: Calling, hold_id: UUID, _: Annotated[None, Depends(_approver)], body: Body
-    ) -> holds.Decided:
-        """Rejects the waiting hold, with the body's reason."""
-        return _decide(request, caller, hold_id, body, approve=False)
-
     @routes.post("/check")
     def check(
         request: Request, caller: Calling, _: Annotated[None, Depends(_allowed(Action.CHECK_PROJECT))], body: Body
@@ -432,6 +460,7 @@ def router(environment: Environment) -> APIRouter:
         """What the environment finds wrong with the project the body sends."""
         return {"findings": check_project(_store(request), caller, environment, _project(body))}
 
+    _add_holds(routes, environment)
     _add_budget_routes(routes, environment)
     _add_publishing(routes, environment)
     _add_installing(routes, environment)

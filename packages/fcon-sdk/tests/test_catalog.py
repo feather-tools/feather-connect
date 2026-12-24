@@ -136,6 +136,35 @@ def test_a_route_item_names_its_table_transforms(orders: fc.Dataset, crm: fc.Des
     assert route["table_transforms"] == [f"{__name__}.whole_totals"]
 
 
+def is_new(change: fc.Change) -> bool:
+    """A precondition of a route."""
+    return change.maybe_sent
+
+
+def test_a_route_item_holds_what_its_flow_says_about_approval(orders: fc.Dataset, crm: fc.Destination):
+    rules = {"no-free-items": fc.Rule("price below 1.00", required=True)}
+    route = fc.Route(crm, approval=fc.Approval(mode="watch", rules=rules))
+    route.needs_approval(is_new)
+
+    written = item(catalog(fc.Flow("orders-sync", orders, to=[route])), "routes", "shop-flows.crm")
+
+    assert written["settings"] == {
+        "approval": "watch",
+        "approval-rule.no-free-items": "price below 1.00",
+        "approval-rule.is-new": "flow code",
+    }
+    assert written["approval_required"] == {"rules": ["no-free-items"], "mass_delete": False}
+
+
+def test_a_route_that_says_nothing_about_approval_leaves_its_definition_as_it_was(
+    orders: fc.Dataset, crm: fc.Destination
+):
+    written = item(catalog(fc.Flow("orders-sync", orders, to=[crm])), "routes", "shop-flows.crm")
+
+    assert "settings" not in written
+    assert "approval_required" not in written
+
+
 class Remembering(fc.Destination):
     """A destination that remembers an idempotency key for a day."""
 

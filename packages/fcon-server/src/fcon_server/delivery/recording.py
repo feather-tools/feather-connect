@@ -20,14 +20,14 @@ a resend still sees what it may have sent, but not counted among the tries (`cha
 """
 
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Literal
 from uuid import UUID
 
 from fcon_sdk.core.keys import block_key
 from fcon_server.data.blocks import BlockRecord, encode_records
-from fcon_server.delivery import ledger, order, parents, resending
+from fcon_server.delivery import behind, kept, ledger, order, parents, resending
 from fcon_server.delivery.ledger import Delivery, DeliveryState
 from fcon_server.delivery.order import Started, lock_slices
 from fcon_server.delivery.routes import route
@@ -156,9 +156,21 @@ def block_done(  # noqa: PLR0913  # the count left out and the masker are option
     not_kept = sum(not _set_aside(tx, delivery, answer) for answer in refused)
     counted = [answer for answer in cleaned if answer.change_id not in newer]
     _add_counts(tx, delivery, counted, len(newer) + replaced_before, not_kept)
-    _replace_older(tx, delivery, sorted({answer.key for answer in taken}))
+    _replace_older(tx, delivery, {answer.key: _commit(delivery, answer) for answer in taken})
     parents.release_children(tx, delivery.route_id, parent_keys)
     return True
+
+
+def set_aside_unsent(tx: Transaction, attempt: Started, answers: Sequence[Answer]) -> None:
+    """Sets the records of these refused answers aside and counts them, for a delivery that waits whole without them.
+
+    Checked as every sender's service is.
+    """
+    if not answers:
+        return
+    delivery = running_delivery(tx, attempt)
+    not_kept = sum(not _set_aside(tx, delivery, answer) for answer in answers)
+    _add_counts(tx, delivery, list(answers), 0, not_kept)
 
 
 def _commit(delivery: Delivery, answer: Answer) -> int:
@@ -308,39 +320,49 @@ def _add_counts(tx: Transaction, delivery: Delivery, answers: list[Answer], repl
 
 @dataclass(frozen=True)
 class _Open:
-    """An open set-aside record, or a waiting record, to replace."""
+    """An open set-aside record, or a waiting record, to replace; the block that keeps the latter's change, if one does."""
 
     id: UUID
     row_version: int
+    kept_block_id: UUID | None
 
 
 # Each one's own commit: its version's, else the delivery's that set it aside or took it out.
 _OPEN_SET_ASIDE = """
-    SELECT s.id, s.row_version FROM fcon.set_aside_record s
+    SELECT s.id, s.row_version, NULL::uuid AS kept_block_id FROM fcon.set_aside_record s
     LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = s.version_id
     LEFT JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = s.delivery_id
-    WHERE s.tenant_id = %(tenant_id)s AND s.route_id = %(route_id)s AND s.state = 'open' AND s.key = ANY(%(keys)s)
-        AND coalesce(v.commit_number, d.commit_number) < %(commit_number)s
+    JOIN unnest(%(keys)s::text[], %(commits)s::bigint[]) AS t (key, commit_number) ON t.key = s.key
+    WHERE s.tenant_id = %(tenant_id)s AND s.route_id = %(route_id)s AND s.state = 'open'
+        AND coalesce(v.commit_number, d.commit_number) < t.commit_number
     ORDER BY s.id FOR UPDATE OF s
 """
 _WAITING = """
-    SELECT w.id, w.row_version FROM fcon.waiting_record w
+    SELECT w.id, w.row_version, w.kept_block_id FROM fcon.waiting_record w
     LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = w.version_id
-    JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = w.delivery_id
-    WHERE w.tenant_id = %(tenant_id)s AND w.route_id = %(route_id)s AND w.state = 'waiting' AND w.key = ANY(%(keys)s)
-        AND coalesce(v.commit_number, d.commit_number) < %(commit_number)s
+    JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = coalesce(w.origin_delivery_id, w.delivery_id)
+    JOIN unnest(%(keys)s::text[], %(commits)s::bigint[]) AS t (key, commit_number) ON t.key = w.key
+    WHERE w.tenant_id = %(tenant_id)s AND w.route_id = %(route_id)s AND w.state = 'waiting'
+        AND coalesce(v.commit_number, d.commit_number) < t.commit_number
     ORDER BY w.id FOR UPDATE OF w
 """
 
 
-def _replace_older(tx: Transaction, delivery: Delivery, keys: list[str]) -> None:
-    """Replaces the route's open set-aside and waiting records of these keys older than the delivery (HC-10, round 2)."""
-    if not keys:
+def _replace_older(tx: Transaction, delivery: Delivery, taken: Mapping[str, int]) -> None:
+    """Replaces the route's open set-aside and waiting records older than the record taken of their key (HC-10, round 2).
+
+    `taken` has each key with its record's own commit, which in a released delivery is not the delivery's.
+    """
+    if not taken:
         return
-    params = {"route_id": delivery.route_id, "keys": keys, "commit_number": delivery.commit_number}
+    params = {"route_id": delivery.route_id, "keys": list(taken), "commits": list(taken.values())}
     # Waiting rows before set-aside rows: the order deciding a hold and setting a waiting record aside lock them in.
-    for found in tx.fetch_all(_Open, _WAITING, params):
+    waiting = tx.fetch_all(_Open, _WAITING, params)
+    for found in waiting:
         tx.update(WAITING_RECORD, {"id": found.id}, {"state": "replaced"}, found.row_version)
+    if waiting:
+        kept.drop_decided(tx, [found.kept_block_id for found in waiting])
+        behind.release_freed(tx, delivery.route_id)
     for found in tx.fetch_all(_Open, _OPEN_SET_ASIDE, params):
         tx.update(SET_ASIDE_RECORD, {"id": found.id}, {"state": "replaced"}, found.row_version)
 

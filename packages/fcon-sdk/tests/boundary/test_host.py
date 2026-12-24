@@ -11,6 +11,7 @@ import threading
 import uuid
 from collections.abc import Callable, Iterator
 from datetime import timedelta
+from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -755,6 +756,13 @@ def deliver_task(module: str, changes: list[Change] = CHANGES, **changed: object
     return task | changed, encode_changes(changes)
 
 
+def keeping_deleted(code: str) -> str:
+    """The warehouse's package `code`, its destination one that skips deletes."""
+    return code.replace(
+        "    settings = WarehouseSettings\n", '    settings = WarehouseSettings\n    deletes = "skip"\n'
+    )
+
+
 def answered(frames: list[Frame]) -> list[CrossingOutcome]:
     (outcomes,) = [frame for frame in frames if frame.type == "outcomes"]
     return decode_outcomes(outcomes.body).outcomes
@@ -779,6 +787,16 @@ class TestADelivery:
         outcomes = answered(host(deliver_task(package(WAREHOUSE))))
 
         assert outcomes[1].dest_id == "changes d-1:0 {'day': '2026-10-18'} in upsert {'order_id': 2}"
+
+    def test_a_field_a_change_does_not_have_reaches_the_destination_absent(self, package: WritePackage) -> None:
+        changes = [
+            Change("4#0", "upsert", "4", {"order_id": 4}, "k4"),
+            Change("5#0", "upsert", "5", {"note": "x"}, "k5"),
+        ]
+
+        outcomes = answered(host(deliver_task(package(WAREHOUSE), changes)))
+
+        assert [str(each.dest_id).split(" upsert ")[1] for each in outcomes] == ["{'order_id': 4}", "{'note': 'x'}"]
 
     def test_a_reason_holding_a_secret_crosses_masked(self, package: WritePackage) -> None:
         assert answered(host(deliver_task(package(WAREHOUSE))))[2].reason == "no stock with ****"
@@ -811,6 +829,42 @@ class TestADelivery:
 
     def test_a_source_key_the_route_transforms_skipped_is_answered_as_skipped(self, package: WritePackage) -> None:
         assert skipped(host(deliver_task(package(WAREHOUSE + SKIPS_TWO)))) == ["2"]
+
+    def test_a_delete_the_destination_skips_is_named_and_not_sent(self, package: WritePackage) -> None:
+        (_, frame) = host(deliver_task(package(keeping_deleted(WAREHOUSE))))
+
+        answer = decode_outcomes(frame.body)
+        assert ([each.change_id for each in answer.outcomes], answer.skipped, answer.undeleted) == (
+            ["1#0", "2#0"],
+            [],
+            ["3"],
+        )
+
+    @pytest.mark.parametrize("marked", ["ready", "reverse"])
+    def test_a_block_sent_as_it_is_keeps_its_deletes(self, package: WritePackage, marked: str) -> None:
+        outcomes = answered(host(deliver_task(package(keeping_deleted(WAREHOUSE)), CHANGES, **{marked: True})))
+
+        assert [each.change_id for each in outcomes] == ["1#0", "2#0", "3#0"]
+
+    def test_pieces_marked_ready_are_written_as_they_are(self, package: WritePackage) -> None:
+        kept = [Change("2#1", "upsert", "2-B", {"line": 2, "price": Decimal("9.50")}, "the-first-idem-key")]
+
+        (outcome,) = answered(host(deliver_task(package(WAREHOUSE + SPLIT_PER_LINE), kept, ready=True)))
+
+        assert (outcome.change_id, outcome.key, outcome.status) == ("2#1", "2-B", "applied")
+        assert "upsert {'line': 2, 'price': Decimal('9.50')}" in str(outcome.dest_id)
+
+    def test_a_ready_piece_an_earlier_try_sent_is_found_not_written_again(self, package: WritePackage) -> None:
+        kept = [Change("1#0", "upsert", "1", {"order_id": 1}, "k1", maybe_sent=True)]
+
+        (outcome,) = answered(host(deliver_task(package(WAREHOUSE), kept, ready=True)))
+
+        assert (outcome.status, outcome.dest_id) == ("already_current", "found-1")
+
+    def test_a_slice_left_with_no_records_is_written_as_one_empty_complete_block(self, package: WritePackage) -> None:
+        frames = host(deliver_task(package(WAREHOUSE), [], ready=True, kind="complete"))
+
+        assert [frame.header["message"] for frame in frames if frame.type == "log"] == ["writing 0 with ****"]
 
     def test_a_route_table_transform_shapes_the_upserts_by_the_datasets_key(self, package: WritePackage) -> None:
         outcomes = answered(host(deliver_task(package(WAREHOUSE + ROUNDED))))

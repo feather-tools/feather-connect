@@ -93,6 +93,27 @@ def test_orders_sync(fcon_engine, fcon_clock):
     assert len(result.ledger("dw")) == 3  # three attempts, one idempotency key
 ```
 
+What a route's approval holds waits in a flow's test as it does on the server, by the rules the
+flow's code gives; an operator's settings are not there. A test says what waits and why in one
+line, then approves or rejects it, and the next run sends what was approved:
+
+```python
+def test_clearance_items_wait(fcon_engine):
+    source = MemorySource([{"item": 1001}, {"item": 1002, "clearance": True}], key="item")
+    given = {"sources": {"prices": source}, "destinations": {"tills": MemoryDestination("tills")}}
+    result = fcon_engine.run(flow, **given)
+    assert [(each.key, each.rule) for each in result.holds("tills")] == [("1002", "clearance-items")]
+    fcon_engine.approve(flow, "tills", "1002")  # or reject(flow, "tills", "1002", reason="mistyped")
+    assert [change.key for change in fcon_engine.run(flow, **given).received("tills")] == ["1002"]
+```
+
+- **What waits** (`result.holds(route)`): each change's `key`, `op`, `reason` in words and `rule`,
+  the `record` that would be sent beside the `current` one, and how many later changes wait
+  `behind` it. A delivery that waits whole is `held` in `result.deliveries(route)`.
+- **Deciding**: `approve` and `reject` take the records' keys, or none for all that waits. What
+  was rejected is in the next run's `result.set_aside(route)`, with the reason.
+- **A mass delete waits unless the flow says otherwise**: a test in which a route has 20 records
+  and 10 are deleted sees the 10 wait. Fewer than 10 never do.
 - **The result** (`RunResult`): `counts`, `read_failure`, and per route `received`, `set_aside`,
   `holds`, `ledger` and `deliveries`.
 - **Memory connectors:** `MemorySource` (`put`, `remove`, `delete`), `MemoryDestination` (by
@@ -104,6 +125,8 @@ def test_orders_sync(fcon_engine, fcon_clock):
   record lost when the read resumes from any position it gave). Records given to the resend checks
   that share a key are sent as that key's pieces, as a route transform's split sends them
   (`1001#0`, `1001#1`): a destination's `find()` must search by `change_id`, never by the key,
-  or the check fails.
+  or the check fails. `check_current` is for a destination with `current`, which says what it has
+  now: asking changes nothing, a record not there or deleted is None, and one written is given
+  back with each field under the name it was sent with.
 - **The contract scenarios** (`fcon_sdk.testing.contract.CONTRACT_SCENARIOS`): what every engine
   must do; the in-memory engine passes them, and the Postgres engine will (issue 54).

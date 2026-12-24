@@ -87,12 +87,17 @@ class _Blocker:
     state: str
 
 
-# An earlier delivery not done for ordering, or another one applying; ties at one commit go by id.
+# An earlier delivery not done for ordering, or another one applying; ties at one commit go by id. One
+# applying already passed the first test when it started, so it resumes behind none but another applying:
+# a release made since at an earlier commit waits for it, crashed or not, never the two for each other.
 _BLOCKER = """
     SELECT id, state FROM fcon.delivery
     WHERE tenant_id = %(tenant_id)s AND route_id = %(route_id)s AND partition_id = %(partition_id)s
         AND id <> %(id)s
-        AND (((commit_number, id) < (%(commit_number)s, %(id)s) AND state <> ALL(%(done)s)) OR state = 'applying')
+        AND (
+            ((commit_number, id) < (%(commit_number)s, %(id)s) AND state <> ALL(%(done)s) AND %(is_applying)s IS FALSE)
+            OR state = 'applying'
+        )
     ORDER BY commit_number, id LIMIT 1
 """
 
@@ -152,7 +157,8 @@ def start(
     """Starts the delivery when its route and slice let it, inside the caller's transaction.
 
     A waiting delivery moves to applying; an applying one (cut short), or a reversing one, starts a
-    new attempt. A state delivery's first attempt reads its slice once and keeps its block count.
+    new attempt. A state delivery's first attempt reads its slice once and keeps its block count, one at
+    least on a route that replaces slices.
     The first attempt fixes the block size, the route's `batch-size`, or `most_block_size` when
     that is smaller (a budget's window, call-budgets design decision 9); later ones keep it, since
     a block's number is part of its changes' idempotency keys.
@@ -185,7 +191,9 @@ def start(
     if delivery.state == "waiting":
         values: dict[str, object] = {"block_size": block_size}
         if delivery.content == "state" and delivery.block_count is None:
-            values["block_count"] = -(-len(state_of(tx, delivery, cache)) // block_size)
+            blocks = -(-len(state_of(tx, delivery, cache)) // block_size)
+            # A slice left with no records is replaced by an empty block, or nothing would remove what was there.
+            values["block_count"] = max(blocks, 1) if settings.replaces_slices else blocks
         ledger.move(tx, delivery, "applying", values)
     return Started(delivery.id, _new_attempt(tx, delivery.id, lease), block_size, is_cut_to_fit, cache)
 
@@ -198,6 +206,7 @@ def _order_params(delivery: Delivery) -> dict[str, object]:
         "partition_id": delivery.partition_id,
         "commit_number": delivery.commit_number,
         "done": sorted(DONE_FOR_ORDERING),
+        "is_applying": delivery.state == "applying",
     }
 
 

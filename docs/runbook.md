@@ -535,6 +535,42 @@ only there (other routes and slices go on).
 - **When to escalate:** a delivery that fails again after a retry, with an error that names the
   product rather than the destination, goes to the developers with its attempts' output.
 
+### Changes wait for approval
+
+A route's approval gate holds unusual changes for a person and sends the rest (issue #171;
+`docs/server-commands.md` § Holds). **A route with no approval setting holds a mass delete**: by
+default 100 records or 10% of what the destination has, whichever is reached first, and never
+fewer than 10.
+
+- **First checks:** `fcon holds --env <name>` lists the holds; one past its route's
+  `hold-alert-after` (a day by default) says "waiting too long". `fcon holds show <hold>` says what
+  each change would do, what the destination has and why it waits. `fcon data deliveries <route>`
+  shows a held delivery with its own reason. The worker's `fcon.approvals` log lines give counts
+  and rules' names, never a key or a value.
+- **What waits behind it:** later changes of a waiting record or group wait behind it, and a
+  delivery waiting whole holds back the later ones of its slice; `show` counts them (`BEHIND`).
+  Other records and slices go on. A child record waits as long as its parent waits for approval.
+- **What to do:** decide it, `fcon holds approve|reject <hold> --reason "..."`, whole, by
+  `--rule` or by `--key`. A change that waits again after an approval, "changed at the destination
+  since it was approved", was changed there by someone else: look at the new value and decide
+  again. One that waits again every time is a field the destination changes on its own (a
+  timestamp, a counter): reject it and have the route stop sending that field, or drop the rule
+  that compares it.
+- **It waits whole, saying "how many records it would delete is not known":** a route that replaces
+  slices compares a replacement with what its last one sent, and those answers have expired
+  (`keep-answers`). Approve it after checking what the slice holds, or reject it.
+- **Fails, lasting, "record(s) of the slice can't wait: it needs approval and holds a secret of the
+  connection":** a slice's replacement
+  needs approval but a record of it holds one of the connection's secrets, which is never stored.
+  Fix the transform that puts the secret in the record, then `fcon data retry`. On a route that
+  doesn't replace slices such a record is set aside instead, saying the same.
+- **To stop the gate at once:** `fcon settings set <route> approval never --reason "..."`. A rule
+  or limit the flow requires stays.
+- **Going back to the version before the gate:** decide every waiting hold first. That version
+  ignores the kept changes, so an undecided hold of records is never sent.
+- **When to escalate:** a hold that shows no changes while it waits, or a delivery held with a
+  reason that names no rule.
+
 ### A delivery fails because a looked-up state is gone
 
 A route transform that looks up another dataset reads it as of the commit its delivery pinned

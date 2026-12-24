@@ -13,6 +13,10 @@ marks done. `block_changes` gives a block's changes:
 - `state`: the slice's present records as of the delivery's commit (the snapshot, pinned since
   the delivery was made), in key order, in blocks of the size fixed at the first attempt.
 - `records`: the records released into the delivery, each read from its version's block and row.
+- `kept`: the changes an approver let go, each as it was kept (`kept`), in the order they would have
+  gone without waiting; they are sent as they are, never through the transforms again.
+
+A whole delivery an approver let go keeps its content, and sends what was kept of it the same way.
 
 A delivery being reversed sends instead the pieces the ledger recorded the destination took,
 never running the route's transforms again.
@@ -27,7 +31,7 @@ route's time limit.
 import json
 import logging
 import threading
-from collections.abc import Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -39,7 +43,8 @@ from fcon_sdk.core.keys import change_id, record_key
 from fcon_sdk.core.sending import is_maybe_sent
 from fcon_server.data.blocks import BlockRecord, decode_records
 from fcon_server.data.snapshot import SnapshotError, slice_records_as_of
-from fcon_server.delivery import ledger
+from fcon_server.delivery import kept, ledger, verdicts
+from fcon_server.delivery.kept import KeptChange
 from fcon_server.delivery.ledger import Delivery
 from fcon_server.delivery.order import LEASE, Started
 from fcon_server.delivery.routes import dataset_of, route
@@ -231,12 +236,31 @@ class Change:
 
 
 @dataclass(frozen=True)
+class Approved:
+    """A change an approver let go, as it was kept, and the digest of the group it waited with, if one."""
+
+    change: KeptChange
+    group: str | None = None
+
+
+@dataclass(frozen=True)
 class BlockOfChanges:
-    """A block's changes to send, and how many were left out because the route holds them newer."""
+    """A block's changes to send, and how many were left out because the route holds them newer.
+
+    Where an approver let them go, they are pieces written as they are: `approved` has each as it was
+    kept, by its change id, and `undeleted` are the deletes the destination skips, which the ledger records.
+    """
 
     number: int
     changes: list[Change]
     replaced: int
+    approved: Mapping[str, Approved] | None = None
+    undeleted: tuple[Change, ...] = ()
+
+    @property
+    def is_ready(self) -> bool:
+        """Whether an approver let its changes go: they are never shaped or judged again."""
+        return self.approved is not None
 
 
 @dataclass(frozen=True)
@@ -274,20 +298,119 @@ def blocks_to_send(tx: Transaction, attempt: Started) -> list[BlockToSend]:
 def block_changes(tx: Transaction, attempt: Started, block: int) -> BlockOfChanges:
     """The changes of the delivery's block `block`, without those the route holds newer."""
     delivery = running_delivery(tx, attempt)
+    approved = None if delivery.state == "reversing" else _approved_changes(tx, delivery, block, attempt)
+    changes = _source_changes(tx, delivery, block, attempt) if approved is None else approved.changes
+    newer: set[str] = set()
+    if is_guarded(tx, delivery):
+        newer = held_newer(tx, delivery.route_id, [(change.change_id, change.commit_number) for change in changes])
+    going = [change for change in changes if change.change_id not in newer]
+    left_out = len(changes) - len(going)
+    if approved is None:
+        return BlockOfChanges(block, going, left_out)
+    return BlockOfChanges(block, going, left_out, approved.kept, approved.undeleted)
+
+
+def _source_changes(tx: Transaction, delivery: Delivery, block: int, attempt: Started) -> list[Change]:
+    """The changes of a block not kept for approval, before the route's transforms; a reverse's as recorded."""
     if delivery.state == "reversing":
-        changes = _recorded_pieces(tx, delivery, block)
-    elif delivery.content == "changes":
+        return _recorded_pieces(tx, delivery, block)
+    if delivery.content == "changes":
         changes = _version_changes(tx, delivery, block, attempt)
     elif delivery.content == "state":
         changes = _state_changes(tx, delivery, block, attempt)
     else:
         changes = _released_changes(tx, delivery, block, attempt.block_size)
-    changes = _with_last_content(tx, delivery, changes)
-    if not is_guarded(tx, delivery):
-        return BlockOfChanges(block, changes, 0)
-    newer = held_newer(tx, delivery.route_id, [(change.change_id, change.commit_number) for change in changes])
-    kept = [change for change in changes if change.change_id not in newer]
-    return BlockOfChanges(block, kept, len(changes) - len(kept))
+    return _with_last_content(tx, delivery, changes)
+
+
+@dataclass(frozen=True)
+class _ApprovedBlock:
+    """The kept changes of a block an approver let go: those to send, each as it was kept, and the deletes its destination skips."""
+
+    changes: list[Change]
+    kept: dict[str, Approved]
+    undeleted: tuple[Change, ...] = ()
+
+
+def _approved_changes(tx: Transaction, delivery: Delivery, block: int, attempt: Started) -> _ApprovedBlock | None:
+    """The block's changes as they were kept, when an approver let them go; None for a delivery nobody had to approve."""
+    if delivery.content == "kept":
+        return _released_kept_changes(tx, delivery, block, attempt.block_size)
+    if "is approved" not in attempt.cache:  # it can't change while the attempt runs: only a held delivery is decided
+        attempt.cache["is approved"] = verdicts.approval_of(tx, delivery) == "as kept"
+    if not attempt.cache["is approved"]:
+        return None
+    found = [each for stored in kept.of_whole_delivery(tx, delivery.id, block) for each in stored.changes]
+    changes = {
+        role: [_as_change(each, Origin(each.version_id, delivery.id)) for each in found if each.role == role]
+        for role in ("sent", "undeleted")
+    }
+    as_kept = {each.change_id: Approved(each) for each in found if each.role == "sent"}
+    return _ApprovedBlock(changes["sent"], as_kept, tuple(changes["undeleted"]))
+
+
+def _as_change(change: KeptChange, origin: Origin) -> Change:
+    """The kept change as the sender sends it: with its own change id, key and record."""
+    where = (change.block_number, change.row_index, change.commit_number)
+    record = dict(change.record or {})
+    return Change(change.change_id, change.key, change.op, record, *where, origin, sent_key=change.sent_key)
+
+
+@dataclass(frozen=True)
+class _ReleasedKept:
+    """Where a change released as it was kept is: its kept block and row, and the delivery it was taken out of."""
+
+    kept_block_id: UUID
+    kept_row: int
+    from_delivery_id: UUID
+    group_digest: str | None
+
+
+# In the order they would have gone: of the delivery each was taken out of, its block, and the row in it.
+_RELEASED_KEPT = """
+    SELECT w.kept_block_id, w.kept_row, coalesce(w.origin_delivery_id, w.delivery_id) AS from_delivery_id, w.group_digest
+    FROM fcon.waiting_record w
+    JOIN fcon.kept_change_block k ON k.tenant_id = %(tenant_id)s AND k.id = w.kept_block_id
+    JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = w.delivery_id
+    WHERE w.tenant_id = %(tenant_id)s AND w.released_delivery_id = %(delivery_id)s
+    ORDER BY d.commit_number, d.id, k.block_number, k.id, w.kept_row
+"""
+
+
+def _released_kept(tx: Transaction, delivery: Delivery) -> list[_ReleasedKept]:
+    """The kept changes released into the delivery, in the order they would have gone without waiting."""
+    return tx.fetch_all(_ReleasedKept, _RELEASED_KEPT, {"delivery_id": delivery.id})
+
+
+def _released_kept_changes(tx: Transaction, delivery: Delivery, block: int, size: int) -> _ApprovedBlock:
+    """The kept changes in the released delivery's block `block` of `size` changes."""
+    rows = _released_kept(tx, delivery)[block * size : (block + 1) * size]
+    blocks = kept.read(tx, {row.kept_block_id for row in rows})
+    found = [(row, blocks[row.kept_block_id][row.kept_row]) for row in rows]
+    changes = [_as_change(change, Origin(change.version_id, row.from_delivery_id)) for row, change in found]
+    return _ApprovedBlock(changes, {change.change_id: Approved(change, row.group_digest) for row, change in found})
+
+
+@dataclass(frozen=True)
+class _TakenOut:
+    """A change taken out of a delivery to wait for approval."""
+
+    change_id: str
+
+
+_TAKEN_OUT = """
+    SELECT change_id FROM fcon.waiting_record
+    WHERE tenant_id = %(tenant_id)s AND delivery_id = %(delivery_id)s AND waits_for = 'approval'
+        AND change_id IS NOT NULL
+"""
+
+
+def taken_out(tx: Transaction, delivery_id: UUID) -> set[str]:
+    """The change ids an attempt took out of the delivery to wait for approval, whatever was decided of them since.
+
+    A resumed attempt neither sends them nor holds them again (approval-gate, decision 7).
+    """
+    return {row.change_id for row in tx.fetch_all(_TakenOut, _TAKEN_OUT, {"delivery_id": delivery_id})}
 
 
 @dataclass(frozen=True)
@@ -337,12 +460,11 @@ def _with_last_content(tx: Transaction, delivery: Delivery, changes: list[Change
 
     The content is the delivery's slice as of the commit before the delete's own, read once per
     commit of the block and only for its deletes' keys, and kept no longer than the block; a key
-    the slice did not hold then keeps only its key. A reversing delivery's pieces go as the
-    ledger recorded them, so they are never given it. Raises `SnapshotError` when that state can
-    no longer be read.
+    the slice did not hold then keeps only its key. Raises `SnapshotError` when that state can no
+    longer be read.
     """
     deletes = [change for change in changes if change.op == "delete"]
-    if not deletes or delivery.state == "reversing":
+    if not deletes:
         return changes
     dataset = dataset_of(tx, delivery.dataset_id)
     keys_by_commit: dict[int, set[str]] = {}
@@ -365,9 +487,20 @@ def is_guarded(tx: Transaction, delivery: Delivery) -> bool:
     return not (delivery.content == "state" and route(tx, delivery.route_id).replaces_slices)
 
 
-def block_total(tx: Transaction, attempt: Started) -> int:
-    """How many blocks the started delivery sends in all, those done included."""
+def block_count(tx: Transaction, attempt: Started) -> int:
+    """How many blocks the delivery sends in all, those done already too."""
     return _block_count(tx, running_delivery(tx, attempt), attempt)
+
+
+def count_changes(tx: Transaction, attempt: Started, *, deletes_only: bool) -> int:
+    """How many changes the delivery carries before the route's transforms, or how many of them are deletes."""
+    delivery = running_delivery(tx, attempt)
+    if delivery.content == "changes":
+        changes = _all_changes(tx, delivery, attempt)
+        return sum(change.op == "delete" for change in changes) if deletes_only else len(changes)
+    if delivery.content == "state":  # what the slice has, never a delete
+        return 0 if deletes_only else len(state_of(tx, delivery, attempt.cache))
+    return len(_released(tx, delivery))  # each may be one: read as it is sent
 
 
 def _block_count(tx: Transaction, delivery: Delivery, attempt: Started) -> int:
@@ -376,7 +509,12 @@ def _block_count(tx: Transaction, delivery: Delivery, attempt: Started) -> int:
         return -(-len(_all_changes(tx, delivery, attempt)) // attempt.block_size)
     if delivery.block_count is not None:
         return delivery.block_count
-    rows = len(state_of(tx, delivery, attempt.cache)) if delivery.content == "state" else len(_released(tx, delivery))
+    if delivery.content == "kept":
+        rows = len(_released_kept(tx, delivery))
+    else:
+        rows = (
+            len(state_of(tx, delivery, attempt.cache)) if delivery.content == "state" else len(_released(tx, delivery))
+        )
     return -(-rows // attempt.block_size)
 
 
@@ -395,9 +533,19 @@ _RECORDS_BLOCKS = """
 """
 
 
-def _records_blocks(tx: Transaction, delivery: Delivery) -> list[_RecordsBlock]:
-    """The records blocks of the delivery's version, in the order the read wrote them."""
-    return tx.fetch_all(_RecordsBlock, _RECORDS_BLOCKS, {"version_id": delivery.version_id})
+def _records_of_version(tx: Transaction, version_id: UUID | None) -> Iterator[tuple[int, int, BlockRecord]]:
+    """The version's records in the order the read wrote them, those left out aside: each one's block, row and record."""
+    for stored in tx.fetch_all(_RecordsBlock, _RECORDS_BLOCKS, {"version_id": version_id}):
+        left_out = set(stored.left_out_rows)
+        for row, record in enumerate(decode_records(stored.data)):
+            if row not in left_out:
+                yield stored.number, row, record
+
+
+def keys_of_version(tx: Transaction, dataset_id: UUID, version_id: UUID) -> list[str]:
+    """The key of every record the version changes."""
+    key_field = dataset_of(tx, dataset_id).key_field
+    return [record_key(record.fields, key_field) for _, _, record in _records_of_version(tx, version_id)]
 
 
 def _change(key: str, record: BlockRecord, key_field: str, where: tuple[int, int], commit_number: int) -> Change:
@@ -411,21 +559,10 @@ def _all_changes(tx: Transaction, delivery: Delivery, attempt: Started) -> list[
     """Every change of the delivery's version, in the order the read wrote them; read once per attempt."""
     if "changes" not in attempt.cache:
         key_field = dataset_of(tx, delivery.dataset_id).key_field
-        changes: list[Change] = []
-        for stored in _records_blocks(tx, delivery):
-            left_out = set(stored.left_out_rows)
-            changes += [
-                _change(
-                    record_key(record.fields, key_field),
-                    record,
-                    key_field,
-                    (stored.number, row),
-                    delivery.commit_number,
-                )
-                for row, record in enumerate(decode_records(stored.data))
-                if row not in left_out
-            ]
-        attempt.cache["changes"] = changes
+        attempt.cache["changes"] = [
+            _change(record_key(record.fields, key_field), record, key_field, (number, row), delivery.commit_number)
+            for number, row, record in _records_of_version(tx, delivery.version_id)
+        ]
     found: list[Change] = attempt.cache["changes"]
     return found
 
@@ -468,10 +605,9 @@ class _Released:
 
 _RELEASED = """
     SELECT w.key, w.version_id, w.block_number, w.row_index, coalesce(v.commit_number, d.commit_number)
-        AS commit_number, v.number, v.state, w.delivery_id AS from_delivery_id,
-        d.content = 'state' AS from_state
+        AS commit_number, v.number, v.state, d.id AS from_delivery_id, d.content = 'state' AS from_state
     FROM fcon.waiting_record w
-    JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = w.delivery_id
+    JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = coalesce(w.origin_delivery_id, w.delivery_id)
     LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = w.version_id
     WHERE w.tenant_id = %(tenant_id)s AND w.released_delivery_id = %(delivery_id)s
     UNION ALL

@@ -1,16 +1,18 @@
 """The core's delivery rules: keys and idempotency keys, order, split pieces, `maybe_sent` and the order of `find()` calls (`fcon_sdk.core`)."""
 
 import hashlib
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
 
 import fcon_sdk as fc
+from fcon_sdk.changes import BlockKind
 from fcon_sdk.core.fingerprints import canonical_json, record_fingerprint
 from fcon_sdk.core.keys import block_key, change_id, idem_key, key_of, record_key
 from fcon_sdk.core.order import last_copies, may_start
 from fcon_sdk.core.partitions import Field, Scheme, partition_of
-from fcon_sdk.core.sending import find_before_write, is_maybe_sent, outcomes_or_retry
+from fcon_sdk.core.sending import find_before_write, is_maybe_sent, outcomes_of, outcomes_or_retry
 
 
 class SearchingApi(fc.Destination):
@@ -140,6 +142,40 @@ def test_find_is_asked_only_about_maybe_sent_changes_in_the_blocks_order(ctx: fc
     assert outcomes == {"1003#0": fc.Outcome("already_current", dest_id="api-3")}
     assert [each.change_id for each in remaining.changes] == ["1001#0", "1002#0"]
     assert remaining.block_key == block.block_key
+
+
+class Listening(fc.Destination):
+    """A destination that keeps the size and kind of each block it is told to write."""
+
+    repeat_safe = "update_by_key"
+
+    def __init__(self) -> None:
+        super().__init__("dw")
+        self.written: list[tuple[int, str]] = []
+
+    def write(self, ctx: fc.Context, block: fc.ChangeBlock) -> fc.Outcomes:
+        self.written.append((len(block.changes), block.kind))
+        return fc.Outcomes.all_applied(block)
+
+
+@pytest.mark.parametrize(
+    ("kind", "written"), [("complete", [(0, "complete")]), ("starting", [(0, "starting")]), ("changes", [])]
+)
+def test_only_a_slices_complete_records_are_written_when_there_are_none(
+    ctx: fc.Context, kind: BlockKind, written: list[tuple[int, str]]
+):
+    destination = Listening()
+
+    outcomes_of(destination, ctx, replace(block_of(), kind=kind), reversing=False)
+
+    assert destination.written == written
+
+
+def test_a_complete_block_found_whole_is_not_written_as_an_empty_one(ctx: fc.Context):
+    sent_before = SearchingApi({"1001#0": fc.Outcome("applied", dest_id="W-1")})
+    block = replace(block_of(change("1001", maybe_sent=True)), kind="complete")
+
+    assert outcomes_of(sent_before, ctx, block, reversing=False) == {"1001#0": fc.Outcome("applied", dest_id="W-1")}
 
 
 def test_a_destination_that_does_not_search_first_is_never_asked(crm: fc.Destination, ctx: fc.Context):

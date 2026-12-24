@@ -35,6 +35,12 @@ def test_a_destinations_methods_it_does_not_have_are_not_implemented(method: str
         getattr(fc.Destination("x"), method)(ctx, change)
 
 
+def test_a_destination_that_cannot_be_read_has_no_current(ctx: fc.Context):
+    assert not fc.implements(fc.Destination("x"), "current")
+    with pytest.raises(NotImplementedError):
+        fc.Destination("x").current(ctx, [])
+
+
 def test_implements_tells_a_connectors_own_methods(shop_api: fc.Source, crm: fc.Destination, warehouse: fc.Destination):
     assert fc.implements(shop_api, "read") and fc.implements(shop_api, "fetch")
     assert not fc.implements(shop_api, "list_all")

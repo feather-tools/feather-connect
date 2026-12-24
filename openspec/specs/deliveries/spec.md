@@ -311,27 +311,6 @@ When the user reads order 1003 again, with its amount changed, and delivers to t
 Then order 1003's set-aside record on the route "warehouse" is replaced
 ```
 
-### Requirement: Approval holds a delivery for a person
-The system SHALL hold each delivery of a route that needs approval until an approver approves it, which lets it go, or rejects it with a reason, which skips it; other slices of that route go on meanwhile.
-
-#### Scenario: An approved delivery goes
-
-```gherkin
-Given a dataset of orders, split by shop and by day, delivered to the route "warehouse", which needs approval
-And the user has read orders 1001, 1002 and 1003 of shop 12, ordered on 18 Oct 2026
-When an approver approves the hold on version 1, saying "checked the totals", and the user delivers to the warehouse
-Then the delivery of version 1 is applied
-```
-
-#### Scenario: A rejected delivery is skipped
-
-```gherkin
-Given a dataset of orders, split by shop and by day, delivered to the route "warehouse", which needs approval
-And the user has read orders 1001, 1002 and 1003 of shop 12, ordered on 18 Oct 2026
-When an approver rejects the hold on version 1, saying "wrong prices"
-Then the delivery of version 1 is skipped, saying "wrong prices"
-```
-
 ### Requirement: Each record's id at the destination is kept
 The system SHALL keep, per route, the id the destination gave each record, so a later change updates that record there, and let an operator look it up and correct it with a reason.
 

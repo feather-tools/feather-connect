@@ -112,6 +112,15 @@ class Stock(fc.Destination):
         return fc.Outcomes.all_applied(block)
 
 
+class Shelf(Stock):
+    # A stock whose levels can be read, a call a change.
+
+    def current(self, ctx, changes):
+        for change in changes:
+            ctx.http.request("GET", API + "/stock/" + change.key)
+        return {change.change_id: {"id": int(change.key), "count": 10} for change in changes}
+
+
 orders = fc.Dataset("orders", source=Pages(), key="id", change=fc.Full(), budget="shop-api")
 orders_flow = fc.Flow("orders-copy", orders, to=[MemoryDestination("orders-copy-destination")])
 heavy = fc.Dataset("heavy", source=Pages(cost=20), key="id", change=fc.Full(), budget="shop-api")
@@ -128,6 +137,9 @@ listed = fc.Dataset(
 listed_flow = fc.Flow("listed-copy", listed, to=[MemoryDestination("listed-copy-destination")], schedule="0 2 * * *")
 levels = fc.Dataset("levels", source=MemorySource([], key="id"), key="id", change=fc.Full())
 levels_flow = fc.Flow("levels-copy", levels, to=[fc.Route(Stock("stock"), budget="shop-api")])
+counts = fc.Dataset("counts", source=MemorySource([], key="id"), key="id", change=fc.Full())
+moves = fc.Approval(rules={"count-moves": "count moves over 50%%"})
+counts_flow = fc.Flow("counts-copy", counts, to=[fc.Route(Shelf("shelf"), budget="shop-api", approval=moves)])
 """
 
 
@@ -327,11 +339,15 @@ class Shop:
 
     def seal_levels(self, *ids: int) -> UUID:
         """Reads and seals stock levels of these ids, which makes a delivery to the route "stock"; gives it."""
-        read = start_read(self.store, self.tenant, Dataset(self.entry("levels"), "id"))
-        read.add([{"id": each} for each in ids])
+        return self.seal("levels", "stock", [{"id": each} for each in ids])
+
+    def seal(self, dataset: str, route: str, records: list[dict[str, object]]) -> UUID:
+        """Reads and seals these records of the dataset, which makes a delivery to its one route; gives it."""
+        read = start_read(self.store, self.tenant, Dataset(self.entry(dataset), "id"))
+        read.add(records)
         read.seal()
         with self.store.transaction(self.tenant) as tx:
-            found = tx.fetch_one(Id, _DELIVERY_OF_ROUTE, {"name": f"{self.package}.stock"})
+            found = tx.fetch_one(Id, _DELIVERY_OF_ROUTE, {"name": f"{self.package}.{route}"})
         assert found is not None
         return found.id
 
@@ -748,3 +764,31 @@ class TestABudgetedDelivery:
         assert (shop.task(claimed.id).state, shop.delivery_state(delivery_id)) == ("done", "applied")
         assert sorted(set(shop.api.called)) == ["POST /stock/1", "POST /stock/2", "POST /stock/3"]
         assert shop.used_today() == len(shop.api.called)
+
+
+class TestABudgetedDeliveryThroughTheApprovalGate:
+    """The gate's reading of the destination counts too, and a wait in the middle of it ends as a block's does."""
+
+    def test_reaching_its_limit_while_it_reads_it_waits_spending_no_try_and_sends_the_rest_once_woken(self, shop: Shop):
+        shop.limits(per_day=100)
+        shop.used(99)  # one call left today: the second record's level is not read
+        delivery_id = shop.seal("counts", "shelf", [{"id": 1, "count": 12}, {"id": 2, "count": 90}])
+        claimed = shop.claim(["deliver"])
+
+        shop.deliver(claimed)
+
+        task = shop.task(claimed.id)
+        assert (task.state, task.waits_for_budget, task.tries_spent) == ("waiting", "shop-api", 0)
+        assert (shop.delivery_state(delivery_id), shop.api.called) == ("waiting", ["GET /stock/1"])
+        shop.next_day()
+        shop.deliver(shop.claim(["deliver"]))
+        assert shop.delivery_state(delivery_id) == "applied"
+        assert [each for each in shop.api.called if each.startswith("POST")] == ["POST /stock/1"]  # 2 waits: 10 to 90
+
+    def test_its_reading_and_its_writes_are_all_counted(self, shop: Shop):
+        shop.limits(per_day=100)
+        delivery_id = shop.seal("counts", "shelf", [{"id": 1, "count": 12}])
+
+        shop.deliver(shop.claim(["deliver"]))
+
+        assert (shop.delivery_state(delivery_id), shop.used_today()) == ("applied", len(shop.api.called))

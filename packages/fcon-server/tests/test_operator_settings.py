@@ -14,6 +14,7 @@ from typing import Any
 import psycopg
 import pytest
 
+from fcon_server.catalog.approval_settings import LooserThanRequiredError
 from fcon_server.catalog.definitions import PackageDefinitions, read_definitions
 from fcon_server.catalog.known_settings import BadValueError, DecidedByCodeError, Kind, UnknownSettingError
 from fcon_server.catalog.operator_settings import (
@@ -598,3 +599,210 @@ def test_switching_a_flow_off_is_never_refused_for_what_it_waits_for(clocked: St
     record(clocked, Caller(tenant, Role.DEVELOPER), shop(flows=[WAITING]))
 
     assert set_setting(clocked, operator(tenant), "shop-flows.orders-sync", "on", "off", protected=False).value == "off"
+
+
+# -- a route's approval (approval-gate, design decision 5) -------------------
+
+TILLS = "shop-flows.tills"
+FREE = "approval-rule.no-free-items"
+MOVES = "approval-rule.price-moves"
+CLEARANCE = "approval-rule.clearance-items"
+
+
+def tills(version: str = "1.0", *, free: str = "price below 1.00", **item: object) -> PackageDefinitions:
+    """A route whose flow requires approval of free items and its mass-delete limits, and has two rules it does not."""
+    settings = {MOVES: "price moves over 30%", FREE: free, CLEARANCE: "flow code", "mass-delete-number": 50}
+    required = {"rules": ["no-free-items"], "mass_delete": True}
+    route = {"name": TILLS, "dataset": ORDERS, "settings": settings, "approval_required": required}
+    return shop(version, routes=[route | item])
+
+
+@pytest.fixture
+def with_tills(clocked: Store, tenant: Context) -> Context:
+    """A tenant where the package with the route `tills` has been recorded."""
+    record(clocked, Caller(tenant, Role.DEVELOPER), tills())
+    return tenant
+
+
+def set_tills(store: Store, context: Context, setting: str, value: str) -> str:
+    return set_setting(store, operator(context), TILLS, setting, value, protected=False).value
+
+
+def of_tills(store: Store, context: Context, setting: str) -> InForce:
+    return in_force(store, context, setting, TILLS)
+
+
+def test_a_routes_rules_are_shown_by_name_after_its_other_settings(clocked: Store, with_tills: Context):
+    set_tills(clocked, with_tills, "approval-rule.any-new", "any new")
+
+    shown = effective_settings(clocked, viewer(with_tills), TILLS).settings
+
+    assert [(each.setting, each.value, each.layer) for each in shown[-4:]] == [
+        ("approval-rule.any-new", "any new", Layer.OPERATOR),
+        (CLEARANCE, "flow code", Layer.CODE),
+        (FREE, "price below 1.00", Layer.CODE),
+        (MOVES, "price moves over 30%", Layer.CODE),
+    ]
+
+
+def test_an_operators_rule_that_was_cleared_is_shown_no_more(clocked: Store, with_tills: Context):
+    set_tills(clocked, with_tills, "approval-rule.any-new", "any new")
+    cleared = clear_setting(clocked, operator(with_tills), TILLS, "approval-rule.any-new", protected=False)
+
+    shown = effective_settings(clocked, viewer(with_tills), TILLS).settings
+
+    assert cleared.in_force == InForce("approval-rule.any-new", "off", Layer.DEFAULT)
+    assert "approval-rule.any-new" not in [each.setting for each in shown]
+
+
+def test_an_operators_value_is_shown_with_the_codes_under_it(clocked: Store, with_tills: Context):
+    set_tills(clocked, with_tills, MOVES, "price moves over 20%")
+
+    shown = of_tills(clocked, with_tills, MOVES)
+
+    assert (shown.value, shown.layer, shown.code) == ("price moves over 20%", Layer.OPERATOR, "price moves over 30%")
+
+
+def test_clearing_a_rule_puts_the_flows_own_back(clocked: Store, with_tills: Context):
+    set_tills(clocked, with_tills, MOVES, "off")
+    clear_setting(clocked, operator(with_tills), TILLS, MOVES, protected=False)
+
+    assert of_tills(clocked, with_tills, MOVES) == InForce(MOVES, "price moves over 30%", Layer.CODE, read_version=2)
+
+
+def test_what_the_flow_requires_is_shown_as_required(clocked: Store, with_tills: Context):
+    shown = effective_settings(clocked, viewer(with_tills), TILLS).settings
+
+    assert [each.setting for each in shown if each.is_required] == [
+        "mass-delete-number",
+        "mass-delete-share",
+        "mass-delete-when",
+        "mass-delete-least",
+        FREE,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("setting", "value", "required"),
+    [
+        (FREE, "price below 0.50", "price below 1.00"),
+        (FREE, "off", "price below 1.00"),
+        (FREE, "any new", "price below 1.00"),
+        ("mass-delete-number", "51", "a mass delete over 50 records or over 10%, counted from 10 deletes"),
+        ("mass-delete-share", "none", "a mass delete over 50 records or over 10%, counted from 10 deletes"),
+        ("mass-delete-when", "both", "a mass delete over 50 records or over 10%, counted from 10 deletes"),
+        ("mass-delete-least", "11", "a mass delete over 50 records or over 10%, counted from 10 deletes"),
+    ],
+)
+def test_loosening_what_the_flow_requires_is_refused_saying_what_it_requires(
+    clocked: Store, with_tills: Context, setting: str, value: str, required: str
+):
+    with pytest.raises(LooserThanRequiredError) as refused:
+        set_tills(clocked, with_tills, setting, value)
+
+    assert (refused.value.setting, refused.value.value, refused.value.required) == (setting, value, required)
+    assert of_tills(clocked, with_tills, setting).layer is not Layer.OPERATOR
+
+
+@pytest.mark.parametrize(
+    ("limits", "said"),
+    [
+        (
+            {"mass-delete-number": "50", "mass-delete-share": "5%", "mass-delete-when": "both"},
+            "a mass delete over 50 records and over 5%, counted from 10 deletes",
+        ),
+        ({"mass-delete-number": "none"}, "a mass delete over 10%, counted from 10 deletes"),
+        ({"mass-delete-share": "none"}, "a mass delete over 100 records, counted from 10 deletes"),
+    ],
+    ids=["both", "share-only", "number-only"],
+)
+def test_the_required_limits_are_said_as_they_are(clocked: Store, tenant: Context, limits: dict[str, str], said: str):
+    record(clocked, Caller(tenant, Role.DEVELOPER), tills(settings={FREE: "price below 1.00", **limits}))
+
+    with pytest.raises(LooserThanRequiredError) as refused:
+        set_tills(clocked, tenant, "mass-delete-least", "500")
+
+    assert refused.value.required == said
+
+
+def test_a_refused_loosening_is_audited(clocked: Store, with_tills: Context, database_url: str):
+    with pytest.raises(LooserThanRequiredError):
+        set_tills(clocked, with_tills, FREE, "price below 0.50")
+
+    [(row_key, _, reason, _, _)] = audit(database_url, with_tills, "refused")
+    assert (row_key, reason) == (
+        f"{TILLS}/{FREE}",
+        f"the {FREE} cannot be 'price below 0.50': the flow requires at least 'price below 1.00'.",
+    )
+
+
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [
+        (FREE, "price below 1.00"),
+        (FREE, "price below 2.00, hold delivery"),
+        ("mass-delete-number", "20"),
+        ("mass-delete-share", "5%"),
+        ("mass-delete-least", "0"),
+    ],
+)
+def test_what_is_as_strict_as_the_flow_requires_is_taken(clocked: Store, with_tills: Context, setting: str, value: str):
+    assert set_tills(clocked, with_tills, setting, value) == value
+    assert of_tills(clocked, with_tills, setting).layer is Layer.OPERATOR
+
+
+def test_a_rule_that_is_not_required_can_be_switched_off(clocked: Store, with_tills: Context):
+    assert set_tills(clocked, with_tills, MOVES, "off") == "off"
+
+
+def test_a_new_version_that_requires_more_is_shown_in_force_over_the_operators(clocked: Store, with_tills: Context):
+    set_tills(clocked, with_tills, FREE, "price below 2.00")
+    record(clocked, Caller(with_tills, Role.DEVELOPER), tills("1.1", free="price below 5.00"))
+
+    assert of_tills(clocked, with_tills, FREE) == InForce(
+        FREE, "price below 5.00", Layer.CODE, read_version=1, is_required=True, too_loose="price below 2.00"
+    )
+
+
+def test_one_limit_can_be_made_stricter_while_an_older_one_is_too_loose(clocked: Store, with_tills: Context):
+    set_tills(clocked, with_tills, "mass-delete-number", "40")
+    settings = {FREE: "price below 1.00", "mass-delete-number": 30}
+    record(clocked, Caller(with_tills, Role.DEVELOPER), tills("1.1", settings=settings))
+
+    assert set_tills(clocked, with_tills, "mass-delete-share", "5%") == "5%"
+    assert of_tills(clocked, with_tills, "mass-delete-number").value == "30"
+
+
+def test_a_precondition_switched_off_can_be_switched_on_again(clocked: Store, with_tills: Context):
+    set_tills(clocked, with_tills, CLEARANCE, "off")
+
+    assert set_tills(clocked, with_tills, CLEARANCE, "flow code, hold group") == "flow code, hold group"
+
+
+def test_a_change_to_a_precondition_a_new_version_no_longer_has_is_said_to_have_lapsed(
+    clocked: Store, with_tills: Context
+):
+    set_tills(clocked, with_tills, CLEARANCE, "flow code, hold group")
+    record(clocked, Caller(with_tills, Role.DEVELOPER), tills("1.1", settings={FREE: "price below 1.00"}))
+
+    assert of_tills(clocked, with_tills, CLEARANCE) == InForce(
+        CLEARANCE, "off", Layer.DEFAULT, read_version=1, lapsed="flow code, hold group"
+    )
+
+
+@pytest.mark.parametrize("setting", [MOVES, "approval-rule.of-the-operator"])
+def test_a_precondition_the_flow_does_not_have_is_refused(clocked: Store, with_tills: Context, setting: str):
+    with pytest.raises(BadValueError) as refused:
+        set_tills(clocked, with_tills, setting, "flow code")
+
+    name = setting.removeprefix("approval-rule.")
+    assert refused.value.expected == f"The flow has no precondition {name}: give another rule, or off."
+
+
+@pytest.mark.parametrize(("write_mode", "whole"), [("upsert", False), ("replace_slice", True)])
+def test_a_route_that_replaces_whole_slices_says_what_waits_waits_whole(
+    clocked: Store, tenant: Context, write_mode: str, whole: bool
+):
+    record(clocked, Caller(tenant, Role.DEVELOPER), tills(write_mode=write_mode))
+
+    assert effective_settings(clocked, viewer(tenant), TILLS).waits_whole is whole

@@ -27,6 +27,9 @@ An operator closing a readiness period (events-and-readiness design decision 8) 
 `insert` or `update` of `fcon.readiness_period` by `system:cli`, its `after` holding the
 period's start, its split value and `is_closed` true, with the reason given.
 
+A waiting record approved (approval-gate) is an `update` of `fcon.waiting_record`, by the approver's
+token, its `after` holding the state `released`.
+
 A package version published (package-registry) is an `update` of
 `fcon.published_version`, by its caller (a token is `token:<id>`), whose `after`
 holds the version, its file's checksum, its package's id and `published`; one installed, an
@@ -51,6 +54,10 @@ BY_THE_COMMAND_LINE = "system:cli"
 TOKEN_TABLE = "fcon.api_token"
 UPDATE = "update"
 BY_THE_TOKENS_COMMAND = "system:fcon-tokens"
+WAITING_TABLE = "fcon.waiting_record"
+HOLD_TABLE = "fcon.hold"
+RELEASED = "released"  # a waiting record approved: a delivery of its own sends it
+USER_TABLE = "fcon.user"
 TENANT_TABLE = "fcon.tenant"
 TASK_TABLE = "fcon.task"
 BY_A_TOKEN = "token:"
@@ -81,6 +88,29 @@ class AuditLog:
         if self.world.scenario_database is not None:
             return run_database.audit_records(None, self.world.scenario_database)
         return run_database.audit_records(self.world.audit_mark)
+
+    def _id_of(self, table, name):
+        """The id of the row of that name the scenario added to the table, as its audit record's key gives it."""
+        return next(r["row_key"] for r in self.records()
+                    if r["table_name"] == table and r["action"] == INSERT and r["after"].get("name") == name)  # fmt: skip
+
+    def records_released_by(self, token, user):
+        """The keys of the waiting records approved with the token, which belongs to the user."""
+        records = self.records()
+        made = next(r["after"] for r in records
+                    if r["table_name"] == TOKEN_TABLE and r["action"] == INSERT and r["after"].get("name") == token)  # fmt: skip
+        assert str(made["user_id"]) == self._id_of(USER_TABLE, user), "the token %s is not of %s" % (token, user)
+        by_token = BY_A_TOKEN + self._id_of(TOKEN_TABLE, token)
+        return [r["after"].get("key") for r in records
+                if r["table_name"] == WAITING_TABLE and r["action"] == UPDATE and r["created_by"] == by_token
+                and r["after"].get("state") == RELEASED]  # fmt: skip
+
+    def hold_decided_totals(self, hold_id):
+        """The totals the audit record of the hold's decision gives; None when no record gives them."""
+        found = [r["after"].get("decided_totals") for r in self.records()
+                 if r["table_name"] == HOLD_TABLE and r["action"] == UPDATE and str(hold_id) in str(r["row_key"])
+                 and r["after"].get("decided_totals") is not None]  # fmt: skip
+        return found[-1] if found else None
 
     def _show(self, records):
         return "the scenario's audit records:\n  %s" % "\n  ".join(

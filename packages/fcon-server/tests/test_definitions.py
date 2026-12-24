@@ -327,3 +327,42 @@ def test_an_unknown_setting_in_the_code_is_refused():
 
 def test_a_code_decided_name_among_the_settings_is_refused():
     assert isinstance(code_value_refusal({"key": "order_id"}).refused, DecidedByCodeError)
+
+
+# -- what a route's flow requires (approval-gate, design decision 5) ---------
+
+
+def a_route(**item: object) -> dict[str, Any]:
+    settings = {"approval-rule.no-free-items": "price below 1.00"}
+    return {
+        "package": "shop-flows",
+        "version": "1.0",
+        "routes": [{"name": "shop-flows.tills", "settings": settings, **item}],
+    }
+
+
+def test_what_a_routes_flow_requires_is_kept_whole():
+    required = {"rules": ["no-free-items"], "mass_delete": True}
+
+    assert read_definitions(a_route(approval_required=required)).definitions[0].body["approval_required"] == required
+
+
+@pytest.mark.parametrize(
+    "required",
+    [
+        "no-free-items",
+        {},
+        {"rules": ["no-free-items"]},
+        {"mass_delete": True},
+        {"rules": "no-free-items", "mass_delete": True},
+        {"rules": [["no-free-items"]], "mass_delete": True},
+        {"rules": [], "mass_delete": "yes"},
+        {"rules": ["price-moves"], "mass_delete": False},
+    ],
+    ids=["text", "empty", "no-limits", "no-rules", "rules-text", "rule-no-text", "limits-text", "rule-not-given"],
+)
+def test_requirements_that_are_not_ones_are_refused(required: object):
+    with pytest.raises(NotDefinitionsError) as refused:
+        read_definitions(a_route(approval_required=required))
+
+    assert str(refused.value) == "the approval_required of shop-flows.tills does not say what it requires"

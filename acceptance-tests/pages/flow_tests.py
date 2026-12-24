@@ -24,6 +24,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from pages.price_flow_test import PriceFlow
 from support import stack
 
 TIMEOUT_S = stack.COMMAND_TIMEOUT_S
@@ -288,6 +289,7 @@ class FlowTests:
         self.steps = []  # the test's lines before it writes what it saw
         self.result = None
         self.kit = None  # the connector kit's test, when the scenario writes one
+        self.price_flow = None  # the test of a flow of prices (pages/price_flow_test.py), when the scenario writes one
 
     # -- what the developer's test does ---------------------------------------
 
@@ -297,6 +299,11 @@ class FlowTests:
         self.flow, self.destinations, self.destination = flow, names, names[0]
         self.orders = [each if isinstance(each, str) else "%d" % each for each in orders]
         self.whole, self.delete_cap = whole, delete_cap
+
+    def gives_prices(self, flow, destination):
+        """A flow of prices instead of orders, sent to the destination; gives what its test is written from."""
+        self.price_flow = PriceFlow(flow, destination)
+        return self.price_flow
 
     def an_order(self, order, total=None, test=False, items=(), customer=None):
         """One order's arguments: its number, and its total, test mark, items and customer when given."""
@@ -379,6 +386,9 @@ class FlowTests:
         self.steps.append("    source.remove(%r)\n" % str(order))
 
     def runs(self):
+        if self.price_flow is not None:
+            self._write_flows(self.price_flow.flows_code())
+            return self._pytest(self.price_flow.test_code(SEEN_FILE), flows=True)
         self.has_run()
         return self._pytest(self._flow_test(), flows=True)
 
@@ -414,8 +424,7 @@ class FlowTests:
             change += ", allow_empty=True"  # deleting up to all of them: a read may find none left
         routes = ", ".join('Warehouse("%s")' % each for each in self.destinations)
         flows = {"change": change, "flow": self.flow, "routes": routes, "transforms": "".join(self.transforms)}
-        self._write("shop_flows/flows.py", _FLOWS % flows)
-        self._write("shop_flows/__init__.py", '"""The shop\'s flows."""\n')
+        self._write_flows(_FLOWS % flows)
         faults = "Faults(%s)" % ", ".join(self.faults)
         destinations = ", ".join(
             '"%s": MemoryDestination("%s"%s)' % (each, each, ", " + faults if each == self.destination else "")
@@ -430,6 +439,11 @@ class FlowTests:
             "steps": "".join(self.steps),
             "seen": SEEN_FILE,
         }
+
+    def _write_flows(self, code):
+        """The project's flows module, with that code."""
+        self._write("shop_flows/flows.py", code)
+        self._write("shop_flows/__init__.py", '"""The shop\'s flows."""\n')
 
     def _write(self, name, text):
         if self.folder is None:

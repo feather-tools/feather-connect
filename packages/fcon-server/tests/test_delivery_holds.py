@@ -12,20 +12,20 @@ from dataclasses import dataclass, replace
 from uuid import UUID
 
 import pytest
-from server_kit import Ledger, an_order
+from server_kit import Ledger, an_order, kept_of
 
+from fcon_sdk.core.gate_judging import EVERY_DELIVERY
 from fcon_server.catalog import operator_settings
-from fcon_server.delivery import holds, listing, operating, recording, resending, sending, set_aside, starting
-from fcon_server.delivery.holds import Decided, HoldDecidedError, NoSuchHoldError
-from fcon_server.delivery.sending import Change
+from fcon_server.delivery import deciding, holds, listing, operating, recording, resending, sending, set_aside, starting
+from fcon_server.delivery.deciding import Decided, HoldDecidedError, NoSuchHoldError
+from fcon_server.delivery.hold_changes import Totals
+from fcon_server.delivery.holding import ToHold
 from fcon_server.store.context import Context
 from fcon_server.store.tables import HOLD, SET_ASIDE_RECORD
 from fcon_server.store.transaction import Transaction
 from fcon_server.users.rights import Caller, GrantMissingError, NotAllowedError, Role
 
 pytestmark = pytest.mark.database
-
-type SetSetting = Callable[[Context, UUID, str, str], None]
 
 
 def approver(route: Ledger) -> Caller:
@@ -79,11 +79,11 @@ def one(route: Ledger, delivery_id: UUID) -> Shown:
     return next(row for row in shown(route) if row.id == delivery_id)
 
 
-@pytest.fixture
-def needs_approval(warehouse: Ledger, set_setting: SetSetting) -> Ledger:
-    """The route `warehouse`, every delivery of which an approver must let go."""
-    set_setting(warehouse.tenant, warehouse.route_id, "approval", "always")
-    return warehouse
+def held_whole(route: Ledger, amount: str = "10.00") -> UUID:
+    """Seals order 1001 with this amount and holds its delivery whole at its first try; gives the delivery."""
+    delivery_id = route.seal(an_order(1001, amount=amount))
+    route.hold_whole(delivery_id)
+    return delivery_id
 
 
 def failed(route: Ledger, delivery_id: UUID) -> UUID:
@@ -104,86 +104,88 @@ def switch_approval(route: Ledger, value: str) -> None:
 # Deciding a delivery hold.
 
 
-def test_an_approved_delivery_hold_lets_the_delivery_wait_again(needs_approval: Ledger):
-    delivery_id = needs_approval.seal(an_order(1001))
-    hold = hold_rows(needs_approval)[0]
+def test_an_approved_delivery_hold_lets_the_delivery_wait_again(warehouse: Ledger):
+    delivery_id = held_whole(warehouse)
+    hold = hold_rows(warehouse)[0]
 
-    decided = holds.decide(needs_approval.store, approver(needs_approval), hold.id, approve=True, reason="fine")
+    decided = deciding.decide(warehouse.store, approver(warehouse), hold.id, approve=True, reason="fine")
 
-    assert decided == Decided(hold.id, "approved", None)
-    assert one(needs_approval, delivery_id).state == "waiting"
-    assert hold_rows(needs_approval)[0].state == "approved"
-    assert hold_rows(needs_approval)[0].reason == "fine"
-    assert hold_rows(needs_approval)[0].decided_by == needs_approval.tenant.actor
+    assert decided == Decided(hold.id, "approved", None, totals=Totals(1, 0, 1, 0))
+    assert one(warehouse, delivery_id).state == "waiting"
+    assert hold_rows(warehouse)[0].state == "approved"
+    assert hold_rows(warehouse)[0].reason == "fine"
+    assert hold_rows(warehouse)[0].decided_by == warehouse.tenant.actor
 
 
-def test_a_rejected_delivery_hold_skips_the_delivery_with_no_catch_up(needs_approval: Ledger):
-    delivery_id = needs_approval.seal(an_order(1001))
-    hold = hold_rows(needs_approval)[0]
+def test_a_rejected_delivery_hold_skips_the_delivery_with_no_catch_up(warehouse: Ledger):
+    delivery_id = held_whole(warehouse)
+    hold = hold_rows(warehouse)[0]
 
-    decided = holds.decide(needs_approval.store, approver(needs_approval), hold.id, approve=False, reason="not now")
+    decided = deciding.decide(warehouse.store, approver(warehouse), hold.id, approve=False, reason="not now")
 
     assert decided.made is None
-    assert [(row.state, row.reason) for row in shown(needs_approval)] == [("skipped", "not now")]
-    assert one(needs_approval, delivery_id).state == "skipped"
+    assert [(row.state, row.reason) for row in shown(warehouse)] == [("skipped", "not now")]
+    assert one(warehouse, delivery_id).state == "skipped"
 
 
 def test_approving_a_held_delivery_that_had_failed_gives_it_full_tries(warehouse: Ledger):
     delivery_id = failed(warehouse, warehouse.seal(an_order(1001)))
-    switch_approval(warehouse, "always")
+    warehouse.run(lambda tx: operating.retry(tx, delivery_id))
+    warehouse.hold_whole(delivery_id)
     hold = hold_rows(warehouse)[0]
 
-    holds.decide(warehouse.store, approver(warehouse), hold.id, approve=True, reason="fine")
+    deciding.decide(warehouse.store, approver(warehouse), hold.id, approve=True, reason="fine")
 
-    assert (one(warehouse, delivery_id).state, one(warehouse, delivery_id).tries_from_attempt) == ("waiting", 2)
+    assert (one(warehouse, delivery_id).state, one(warehouse, delivery_id).tries_from_attempt) == ("waiting", 3)
     shown_attempts = warehouse.run(lambda tx: listing.deliveries(tx, name_of(warehouse))).deliveries[0].attempts
-    assert [(attempt.number, attempt.state) for attempt in shown_attempts] == [(1, "failed")]
+    assert [(attempt.number, attempt.state) for attempt in shown_attempts] == [(1, "failed"), (2, "held")]
 
 
 def test_rejecting_a_held_delivery_that_superseded_another_makes_a_catch_up(warehouse: Ledger):
     old = failed(warehouse, warehouse.seal(an_order(1001)))
     newer = warehouse.seal(an_order(1001, amount="20.00"), slices=[{"day": "2026-10-18"}])
     warehouse.run(lambda tx: operating.supersede(tx, old, newer))
-    switch_approval(warehouse, "always")
+    warehouse.hold_whole(newer)
     hold = hold_rows(warehouse)[0]
 
-    decided = holds.decide(warehouse.store, approver(warehouse), hold.id, approve=False, reason="no")
+    decided = deciding.decide(warehouse.store, approver(warehouse), hold.id, approve=False, reason="no")
 
     assert decided.made is not None
-    assert (one(warehouse, decided.made).kind, one(warehouse, decided.made).state) == ("catch_up", "held")
+    assert (one(warehouse, decided.made).kind, one(warehouse, decided.made).state) == ("catch_up", "waiting")
 
 
 def test_rejecting_a_held_catch_up_makes_no_further_catch_up(warehouse: Ledger):
     tried = failed(warehouse, warehouse.seal(an_order(1001)))
     catch_up = warehouse.run(lambda tx: operating.skip(tx, tried, "not this one"))
-    switch_approval(warehouse, "always")
+    assert catch_up is not None
+    warehouse.hold_whole(catch_up)
     hold = next(row for row in hold_rows(warehouse) if row.delivery_id == catch_up)
 
-    decided = holds.decide(warehouse.store, approver(warehouse), hold.id, approve=False, reason="no")
+    decided = deciding.decide(warehouse.store, approver(warehouse), hold.id, approve=False, reason="no")
 
     assert decided.made is None
     assert [row.kind for row in shown(warehouse)] == ["live", "catch_up"]
 
 
-def test_a_decided_hold_is_not_decided_again(needs_approval: Ledger):
-    needs_approval.seal(an_order(1001))
-    hold = hold_rows(needs_approval)[0]
-    holds.decide(needs_approval.store, approver(needs_approval), hold.id, approve=True, reason="fine")
+def test_a_decided_hold_is_not_decided_again(warehouse: Ledger):
+    held_whole(warehouse)
+    hold = hold_rows(warehouse)[0]
+    deciding.decide(warehouse.store, approver(warehouse), hold.id, approve=True, reason="fine")
 
     with pytest.raises(HoldDecidedError, match="approved"):
-        holds.decide(needs_approval.store, approver(needs_approval), hold.id, approve=False, reason="no")
+        deciding.decide(warehouse.store, approver(warehouse), hold.id, approve=False, reason="no")
 
 
-def test_another_tenants_hold_is_not_found(needs_approval: Ledger, new_tenant: Callable[[], Context]):
-    needs_approval.seal(an_order(1001))
-    hold = hold_rows(needs_approval)[0]
+def test_another_tenants_hold_is_not_found(warehouse: Ledger, new_tenant: Callable[[], Context]):
+    held_whole(warehouse)
+    hold = hold_rows(warehouse)[0]
     other = Caller(new_tenant(), Role.OPERATOR, may_decide_holds=True)
 
     with pytest.raises(NoSuchHoldError):
-        holds.decide(needs_approval.store, other, hold.id, approve=True, reason="fine")
+        deciding.decide(warehouse.store, other, hold.id, approve=True, reason="fine")
 
-    assert hold_rows(needs_approval)[0].state == "waiting"
-    assert holds.list_holds(needs_approval.store, other) == []
+    assert hold_rows(warehouse)[0].state == "waiting"
+    assert holds.list_holds(warehouse.store, other) == []
 
 
 @dataclass(frozen=True)
@@ -192,17 +194,17 @@ class Refused:
     reason: str
 
 
-def test_an_operator_without_the_approver_grant_is_refused_and_audited(needs_approval: Ledger):
-    needs_approval.seal(an_order(1001))
-    hold = hold_rows(needs_approval)[0]
-    operator = Caller(needs_approval.tenant, Role.OPERATOR)
+def test_an_operator_without_the_approver_grant_is_refused_and_audited(warehouse: Ledger):
+    held_whole(warehouse)
+    hold = hold_rows(warehouse)[0]
+    operator = Caller(warehouse.tenant, Role.OPERATOR)
 
     with pytest.raises(GrantMissingError, match="deciding holds needs the right to decide holds"):
-        holds.decide(needs_approval.store, operator, hold.id, approve=True, reason="fine")
+        deciding.decide(warehouse.store, operator, hold.id, approve=True, reason="fine")
     with pytest.raises(NotAllowedError):
-        holds.list_holds(needs_approval.store, Caller(needs_approval.tenant, Role.VIEWER, may_decide_holds=True))
+        holds.list_holds(warehouse.store, Caller(warehouse.tenant, Role.VIEWER, may_decide_holds=True))
 
-    refusals = needs_approval.run(
+    refusals = warehouse.run(
         lambda tx: tx.fetch_all(
             Refused,
             "SELECT created_by, reason FROM fcon.audit WHERE tenant_id = %(tenant_id)s AND action = 'refused'",
@@ -214,34 +216,28 @@ def test_an_operator_without_the_approver_grant_is_refused_and_audited(needs_app
 # Switching approval.
 
 
-@pytest.mark.parametrize("approval", ["always", "per-record"])  # per-record holds the whole delivery until #92
-def test_switching_approval_on_holds_waiting_and_failed_deliveries(warehouse: Ledger, approval: str):
+@pytest.mark.parametrize("approval", ["every-delivery", "always", "per-record", "by-group"])
+def test_switching_approval_on_leaves_waiting_and_failed_deliveries_as_they_are(warehouse: Ledger, approval: str):
     waiting = warehouse.seal(an_order(1001))
     other_slice = failed(warehouse, warehouse.seal(an_order(1002, day="2026-10-19")))
 
     switch_approval(warehouse, approval)
 
-    assert [one(warehouse, each).state for each in (waiting, other_slice)] == ["held", "held"]
-    assert sorted(row.delivery_id for row in hold_rows(warehouse) if row.delivery_id) == sorted([waiting, other_slice])
+    assert [one(warehouse, each).state for each in (waiting, other_slice)] == ["waiting", "failed"]
+    assert hold_rows(warehouse) == []
 
 
-def test_switching_approval_away_leaves_held_ones_held_and_says_approval_is_no_longer_required(
-    needs_approval: Ledger,
-):
-    delivery_id = needs_approval.seal(an_order(1001))
+def test_switching_approval_away_leaves_a_held_delivery_held_for_the_reason_it_was(warehouse: Ledger):
+    delivery_id = held_whole(warehouse)
 
-    switch_approval(needs_approval, "never")
+    switch_approval(warehouse, "never")
 
-    assert one(needs_approval, delivery_id).state == "held"
-    shown_now = needs_approval.run(lambda tx: listing.deliveries(tx, name_of(needs_approval))).deliveries[0]
-    assert shown_now.reason == "approval no longer required"
+    assert one(warehouse, delivery_id).state == "held"
+    shown_now = warehouse.run(lambda tx: listing.deliveries(tx, name_of(warehouse))).deliveries[0]
+    assert shown_now.reason == EVERY_DELIVERY
 
 
 # Holding records one by one.
-
-
-def a_change(key: str, row_index: int) -> Change:
-    return Change(f"c-{key}", key, "upsert", {}, 1, row_index, 0)
 
 
 @dataclass(frozen=True)
@@ -269,21 +265,14 @@ class Count:
 
 
 def records_held(route: Ledger, *keys: str) -> tuple[UUID, UUID]:
-    """Seals one order per key in one slice, delivers it holding the keys' records, in two calls; gives both ids."""
+    """Seals one order per key in one slice and delivers it holding them all, one by one; gives the delivery and hold."""
     delivery_id = route.seal(*(an_order(int(key)) for key in keys))
     attempt = route.started(delivery_id)
-    changes = [a_change(key, index) for index, key in enumerate(keys)]
-    first = route.run(lambda tx: holds.hold_records(tx, attempt, changes[:1]))
-    again = route.run(lambda tx: holds.hold_records(tx, attempt, changes[1:]))
-    assert first == again
-
-    def send_none(tx: Transaction) -> None:
-        for block in sending.blocks_to_send(tx, attempt):
-            recording.block_done(tx, attempt, block.number, [])
-        recording.finish(tx, attempt)
-
-    route.run(send_none)
-    return delivery_id, first
+    for change in route.run(lambda tx: sending.block_changes(tx, attempt, 0)).changes:
+        route.take_out(attempt, ToHold(kept_of(change)))
+    route.finish_without(attempt, *keys)
+    [hold] = [row for row in hold_rows(route) if row.delivery_id == delivery_id]
+    return delivery_id, hold.id
 
 
 def test_records_held_for_approval_wait_under_one_hold_of_the_delivery(warehouse: Ledger):
@@ -307,11 +296,11 @@ def test_an_approved_records_hold_sends_its_records_still_waiting_in_one_release
     delivery_id, hold_id = records_held(warehouse, "1001", "1002")
     warehouse.apply(warehouse.seal(an_order(1002, amount="30.00")))
 
-    decided = holds.decide(warehouse.store, approver(warehouse), hold_id, approve=True, reason="fine")
+    decided = deciding.decide(warehouse.store, approver(warehouse), hold_id, approve=True, reason="fine")
 
     assert decided.made is not None
     released = one(warehouse, decided.made)
-    assert (released.kind, released.content, released.state) == ("released", "records", "waiting")
+    assert (released.kind, released.content, released.state) == ("released", "kept", "waiting")
     assert released.commit_number == one(warehouse, delivery_id).commit_number
     assert [(row.key, row.state, row.released_delivery_id) for row in waiting_rows(warehouse)] == [
         ("1001", "released", decided.made),
@@ -324,7 +313,7 @@ def test_a_restart_withdraws_a_records_hold(warehouse: Ledger):
     warehouse.run(lambda tx: starting.start_route(tx, warehouse.route_id, "restarted"))
 
     with pytest.raises(HoldDecidedError, match="withdrawn"):
-        holds.decide(warehouse.store, approver(warehouse), hold_id, approve=True, reason="fine")
+        deciding.decide(warehouse.store, approver(warehouse), hold_id, approve=True, reason="fine")
 
 
 @dataclass(frozen=True)
@@ -349,9 +338,9 @@ def set_aside_rows(route: Ledger) -> list[SetAsideRow]:
 def test_a_rejected_records_hold_sets_its_records_aside(warehouse: Ledger):
     _, hold_id = records_held(warehouse, "1001", "1002")
 
-    decided = holds.decide(warehouse.store, approver(warehouse), hold_id, approve=False, reason="wrong amounts")
+    decided = deciding.decide(warehouse.store, approver(warehouse), hold_id, approve=False, reason="wrong amounts")
 
-    assert decided == Decided(hold_id, "rejected", None)
+    assert decided == Decided(hold_id, "rejected", None, totals=Totals(2, 0, 2, 0))
     assert [row.state for row in waiting_rows(warehouse)] == ["set_aside", "set_aside"]
     assert set_aside_rows(warehouse) == [
         SetAsideRow("1001", "rejected", "wrong amounts", "open"),
@@ -363,9 +352,9 @@ def test_a_records_hold_whose_records_are_all_gone_closes_with_no_delivery(wareh
     _, hold_id = records_held(warehouse, "1001")
     warehouse.apply(warehouse.seal(an_order(1001, amount="30.00")))
 
-    decided = holds.decide(warehouse.store, approver(warehouse), hold_id, approve=True, reason="fine")
+    decided = deciding.decide(warehouse.store, approver(warehouse), hold_id, approve=True, reason="fine")
 
-    assert decided == Decided(hold_id, "approved", None)
+    assert decided == Decided(hold_id, "approved", None, totals=Totals(0, 0, 0, 0))
 
 
 # A released delivery that ends unapplied gives its records back.
@@ -373,7 +362,7 @@ def test_a_records_hold_whose_records_are_all_gone_closes_with_no_delivery(wareh
 
 def released(route: Ledger) -> UUID:
     _, hold_id = records_held(route, "1001")
-    made = holds.decide(route.store, approver(route), hold_id, approve=True, reason="fine").made
+    made = deciding.decide(route.store, approver(route), hold_id, approve=True, reason="fine").made
     assert made is not None
     return made
 
@@ -470,19 +459,65 @@ def test_two_racing_set_asides_of_a_key_make_one_row(warehouse: Ledger):
 # Listing.
 
 
-def test_holds_are_listed_waiting_first_with_their_route_slice_and_version(needs_approval: Ledger):
-    needs_approval.seal(an_order(1001))
-    needs_approval.seal(an_order(1001, amount="20.00"))
-    first = hold_rows(needs_approval)[0]
-    holds.decide(needs_approval.store, approver(needs_approval), first.id, approve=True, reason="fine")
+def test_holds_are_listed_waiting_first_with_their_route_slice_and_version(warehouse: Ledger):
+    first_delivery = held_whole(warehouse)
+    first = hold_rows(warehouse)[0]
+    deciding.decide(warehouse.store, approver(warehouse), first.id, approve=True, reason="fine")
+    warehouse.finish_without(warehouse.started(first_delivery))
+    held_whole(warehouse, amount="20.00")
 
-    listed = holds.list_holds(needs_approval.store, approver(needs_approval))
+    listed = holds.list_holds(warehouse.store, approver(warehouse))
 
     assert [(each.kind, each.route, each.slice, each.version, each.state) for each in listed] == [
-        ("delivery", name_of(needs_approval), "18 Oct 2026", 2, "waiting"),
-        ("delivery", name_of(needs_approval), "18 Oct 2026", 1, "approved"),
+        ("delivery", name_of(warehouse), "18 Oct 2026", 2, "waiting"),
+        ("delivery", name_of(warehouse), "18 Oct 2026", 1, "approved"),
     ]
-    assert (listed[1].decided_by, listed[1].reason) == (needs_approval.tenant.actor, "fine")
+    assert (listed[1].decided_by, listed[1].reason) == (warehouse.tenant.actor, "fine")
+
+
+def waiting_too_long(route: Ledger) -> bool:
+    [hold] = holds.list_holds(route.store, approver(route))
+    return hold.waiting_too_long
+
+
+def made_earlier(route: Ledger, hours: int) -> None:
+    """The route's holds as if they had been made so many hours earlier."""
+    query = """UPDATE fcon.hold SET created_at = created_at - make_interval(hours => %(hours)s)
+        WHERE tenant_id = %(tenant_id)s AND route_id = %(id)s"""
+    route.run(lambda tx: tx.execute(query, {"hours": hours, "id": route.route_id}))
+
+
+def test_a_hold_past_a_day_is_marked_as_waiting_too_long_until_it_is_decided(warehouse: Ledger):
+    held_whole(warehouse)
+    made_earlier(warehouse, 23)
+    before = waiting_too_long(warehouse)
+    made_earlier(warehouse, 2)
+    after = waiting_too_long(warehouse)
+    [hold] = hold_rows(warehouse)
+
+    deciding.decide(warehouse.store, approver(warehouse), hold.id, approve=True, reason="fine")
+
+    assert (before, after, waiting_too_long(warehouse)) == (False, True, False)
+
+
+def test_a_routes_own_limit_says_when_its_hold_waits_too_long(
+    warehouse: Ledger, set_setting: Callable[[Context, UUID, str, str], None]
+):
+    held_whole(warehouse)
+    made_earlier(warehouse, 5)
+    set_setting(warehouse.tenant, warehouse.route_id, "hold-alert-after", "4h")
+
+    assert waiting_too_long(warehouse)
+
+
+def test_a_hold_of_a_route_no_longer_in_the_code_waits_too_long_after_a_day(warehouse: Ledger):
+    held_whole(warehouse)
+    gone = "UPDATE fcon.catalog_entry SET is_in_code = false WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
+    warehouse.run(lambda tx: tx.execute(gone, {"id": warehouse.route_id}))
+    before = waiting_too_long(warehouse)
+    made_earlier(warehouse, 25)
+
+    assert (before, waiting_too_long(warehouse)) == (False, True)
 
 
 def test_the_stale_overwrite_guard_applies_to_a_replay(warehouse: Ledger):
@@ -493,15 +528,27 @@ def test_the_stale_overwrite_guard_applies_to_a_replay(warehouse: Ledger):
     assert warehouse.run(lambda tx: sending.is_guarded(tx, warehouse.read(replay))) is True
 
 
+def shape_change_held(route: Ledger) -> UUID:
+    """A hold of the dataset's change of shape, which names no route and no delivery."""
+    values = {"kind": "shape_change", "dataset_id": route.dataset_id, "state": "waiting"}
+    return UUID(str(route.run(lambda tx: tx.insert(HOLD, values))["id"]))
+
+
+def test_a_hold_of_no_route_is_listed_and_waits_too_long_after_a_day(warehouse: Ledger):
+    hold_id = shape_change_held(warehouse)
+    before = waiting_too_long(warehouse)
+    older = """UPDATE fcon.hold SET created_at = created_at - interval '25 hours'
+        WHERE tenant_id = %(tenant_id)s AND id = %(id)s"""
+    warehouse.run(lambda tx: tx.execute(older, {"id": hold_id}))
+
+    assert (before, waiting_too_long(warehouse)) == (False, True)
+
+
 def test_a_hold_of_no_delivery_is_closed_by_its_decision_alone(warehouse: Ledger):
-    def shape_change(tx: Transaction) -> UUID:
-        values = {"kind": "shape_change", "dataset_id": warehouse.dataset_id, "state": "waiting"}
-        return UUID(str(tx.insert(HOLD, values)["id"]))
+    hold_id = shape_change_held(warehouse)
 
-    hold_id = warehouse.run(shape_change)
-
-    assert holds.decide(warehouse.store, approver(warehouse), hold_id, approve=True, reason="fine") == Decided(
-        hold_id, "approved", None
+    assert deciding.decide(warehouse.store, approver(warehouse), hold_id, approve=True, reason="fine") == Decided(
+        hold_id, "approved", None, totals=Totals(0, 0, 0, 0)
     )
 
 
@@ -549,11 +596,3 @@ def test_a_record_refused_in_a_released_delivery_is_sent_again_when_asked(wareho
 @dataclass(frozen=True)
 class Ids:
     id: UUID
-
-
-def test_switching_from_always_to_per_record_still_needs_approval(needs_approval: Ledger):
-    needs_approval.seal(an_order(1001))
-
-    switch_approval(needs_approval, "per-record")
-
-    assert needs_approval.run(lambda tx: listing.deliveries(tx, name_of(needs_approval))).deliveries[0].reason is None

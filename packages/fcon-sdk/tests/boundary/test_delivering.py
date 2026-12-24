@@ -56,6 +56,7 @@ def hub(**changed: Any) -> dict[str, Any]:
         "_fcon_idem": pa.array(["d:0:1"], pa.string()),
         "_fcon_known": pa.array(["{}"], pa.string()),
         "_fcon_maybe_sent": pa.array([False], pa.bool_()),
+        "_fcon_absent": pa.array(["[]"], pa.string()),
     }
     return columns | changed
 
@@ -68,6 +69,45 @@ class TestChangesCrossing:
         (crossed,) = decode_changes(encode_changes([LAST_CONTENT]))
 
         assert crossed.record == {"order_id": 1003, "total": 5}
+
+    def test_a_field_a_change_does_not_have_stays_absent(self) -> None:
+        priced = Change("1#0", "upsert", "1", {"sku": "A-1", "price": Decimal("9.50"), "note": None}, "k1")
+        unpriced = Change("2#0", "upsert", "2", {"sku": "A-2"}, "k2")
+
+        assert decode_changes(encode_changes([priced, unpriced])) == [priced, unpriced]
+
+    def test_a_float_stays_a_float_beside_other_types_and_inside_a_value(self) -> None:
+        changes = [Change("1#0", "upsert", "1", {"rate": 0.5, "sizes": {"width": 1.5, "price": Decimal("9.50")}}, "k1")]
+        changes.append(Change("2#0", "upsert", "2", {"rate": Decimal("0.50")}, "k2"))
+
+        first, second = (change.record or {} for change in decode_changes(encode_changes(changes)))
+
+        assert (repr(first["rate"]), repr(second["rate"])) == ("0.5", "Decimal('0.50')")
+        assert repr(first["sizes"]) == "{'price': Decimal('9.50'), 'width': 1.5}"
+
+    @pytest.mark.parametrize("record", [None, {}, {"note": None}], ids=["none", "no-fields", "only-nothing"])
+    def test_a_delete_keeps_the_content_it_was_given(self, record: dict[str, object] | None) -> None:
+        delete = Change("2#0", "delete", "2", record, "k2")
+
+        assert decode_changes(encode_changes([LAST_CONTENT, delete])) == [LAST_CONTENT, delete]
+
+    @pytest.mark.parametrize(
+        ("absent", "reason"),
+        [
+            ("{no", "a record's absent fields are not a list of names"),
+            ('{"price": 1}', "a record's absent fields are not a list of names"),
+            ("[1]", "a record's absent fields are not a list of names"),
+            ('["stock"]', "a record's absent field is not one of the block's"),
+            ('["price"]', "a record has a value in a field it does not have"),
+            (None, "a record has a value in a field it does not have"),
+        ],
+        ids=["not-json", "not-a-list", "not-names", "unknown", "with-a-value", "no-record-with-a-value"],
+    )
+    def test_absent_fields_that_do_not_fit_the_record_are_refused(self, absent: str | None, reason: str) -> None:
+        columns = hub(_fcon_absent=pa.array([absent], pa.string()), price=pa.array([950]))
+
+        with pytest.raises(ProtocolError, match=reason):
+            decode_changes(arrow_stream(pa.table(columns)))
 
     def test_no_changes_make_an_empty_body(self) -> None:
         assert encode_changes([]) == b""
@@ -115,6 +155,7 @@ def outcome_columns(**changed: Any) -> dict[str, Any]:
         "key": pa.array(["1"], pa.string()),
         "record": pa.array(['{"order_id": 1}'], pa.string()),
         "skipped_key": pa.array([None], pa.string()),
+        "undeleted_key": pa.array([None], pa.string()),
     }
     return columns | changed
 
@@ -140,6 +181,18 @@ class TestOutcomesCrossing:
         outcomes = Outcomes({"1001#1": Outcome("applied", dest_id="W-1")})
 
         assert decode_outcomes(encode_outcomes([LINE], outcomes, skipped=["1003"])).skipped == ["1003"]
+
+    def test_a_source_key_whose_delete_the_destination_skips_crosses_apart_from_the_skipped(self) -> None:
+        answer = decode_outcomes(encode_outcomes([], Outcomes(), skipped=["1003"], undeleted=["1004"]))
+
+        assert (answer.skipped, answer.undeleted) == (["1003"], ["1004"])
+
+    def test_a_key_said_both_skipped_and_not_deleted_is_refused(self) -> None:
+        nothing = {name: pa.array([None], pa.string()) for name in outcome_columns()}
+        columns = nothing | {name: pa.array(["1"], pa.string()) for name in ("skipped_key", "undeleted_key")}
+
+        with pytest.raises(ProtocolError, match="a source key crossed as skipped and as not deleted"):
+            decode_outcomes(arrow_stream(pa.table(columns)))
 
     def test_a_skipped_key_crossing_with_a_piece_is_refused(self) -> None:
         with pytest.raises(ProtocolError, match="a skipped key crossed with a piece"):

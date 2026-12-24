@@ -7,6 +7,7 @@ development hints (docker compose) only when the database is on this machine.
 from dataclasses import dataclass
 from enum import StrEnum
 
+from fcon_sdk.core.gate_policy import RULE, WHAT_A_RULE_NAME_IS
 from fcon_server import database
 from fcon_server.catalog.known_settings import Kind, settings_of
 from fcon_server.database import ICU_COLLATION, DatabaseAddress, DatabaseCheck
@@ -688,8 +689,9 @@ def recorded_with_other_definitions(package: str, version: str) -> Problem:
 
 
 def _settings_of(kind: Kind) -> str:
-    """Every setting of `kind`, in the list's order, as a line of what to do."""
-    return f"A {kind}'s settings: {', '.join(setting.name for setting in settings_of(kind))}"
+    """Every setting of `kind`, in the list's order, as a line of what to do; a route's rules by what names they may have."""
+    named = f"A {kind}'s settings: {', '.join(setting.name for setting in settings_of(kind))}"
+    return f"{named}, and {RULE}<name>, its name {WHAT_A_RULE_NAME_IS}" if kind is Kind.ROUTE else named
 
 
 def decided_by_code(name: str, kind: Kind, setting: str) -> Problem:
@@ -708,6 +710,13 @@ def bad_setting_value(value: str, setting: str, expected: str) -> Problem:
     """The problem when `value` is not a value of `setting`; `expected` says what is."""
     article = "an" if setting[0] in "aeiou" else "a"
     return Problem(Level.ERROR, f'"{value}" is not {article} {setting}.', (expected,))
+
+
+def looser_than_required(reason: str) -> Problem:
+    """The problem when an operator's value would hold less than the flow requires; `reason` says what it requires."""
+    return Problem(
+        Level.ERROR, f"{reason}.", ("Give one at least as strict; asking for less needs a new version of the flow.",)
+    )
 
 
 def kind_changed(reason: str) -> Problem:

@@ -6,6 +6,7 @@ import os
 
 from pages.accessibility import AccessibilityCheck
 from pages.another_site import AnotherSite
+from pages.approvals import Approvals
 from pages.audit_log import AuditLog
 from pages.budget_commands import BudgetCommands
 from pages.budget_project import BudgetProject
@@ -34,6 +35,7 @@ from pages.host_isolation import HostIsolation
 from pages.monitor import Monitor
 from pages.not_found_page import NotFoundPage
 from pages.oauth2_project import OAuth2Project
+from pages.order_ledger_project import OrderLedgerProject
 from pages.overview_page import OverviewPage
 from pages.package_installing import PackageInstalling
 from pages.package_pages import PackagePage, PackagesPage
@@ -41,6 +43,7 @@ from pages.package_publishing import PackagePublishing
 from pages.package_switching import PackageSwitching
 from pages.own_product import OwnProduct
 from pages.postgres_project import PostgresProject
+from pages.price_project import PriceProject
 from pages.sap_project import SapProject
 from pages.run_actions import RunActions
 from pages.run_monitoring import RunMonitoring
@@ -83,6 +86,7 @@ SCREEN_FEATURES = (
     "Running Work",
     "Server Commands",
     "Deliveries",
+    "Approvals",
     "Connections",
     "Events and Readiness",
     "Connector Packages",
@@ -167,6 +171,11 @@ def before_scenario(context, scenario):
     context.readiness = Readiness(context.world, context.events_project, context.scenario_engine)
     context.deliveries = DeliveryCommands(context.world, context.delivery_project, context.data_commands,
                                           context.server_commands)  # fmt: skip
+    context.price_project = PriceProject(context.world, context.catalog, context.data_commands, context.server_commands)
+    context.approvals = Approvals(context.price_project, context.server_commands)
+    context.order_ledger = OrderLedgerProject(context.world, context.catalog, context.data_commands,
+                                              context.server_commands)  # fmt: skip
+    context.ledger_approvals = Approvals(context.order_ledger, context.server_commands)
     context.event_commands = EventCommands(context.world, context.events_project, context.deliveries)
     context.connection_project = ConnectionProject(context.world, context.catalog)
     context.connections = ConnectionCommands(context.world, context.connection_project, context.audit_log,
@@ -246,6 +255,12 @@ def after_scenario(context, scenario):
     delivery_project = getattr(context, "delivery_project", None)
     if delivery_project is not None:
         delivery_project.close()  # the scenario's project and its warehouse's folder
+    price_project = getattr(context, "price_project", None)
+    if price_project is not None:
+        price_project.close()  # the scenario's price project and its tills
+    order_ledger = getattr(context, "order_ledger", None)
+    if order_ledger is not None:
+        order_ledger.close()  # the scenario's project of orders and its ledger
     connection_project = getattr(context, "connection_project", None)
     if connection_project is not None:
         connection_project.close()  # the scenario's package folder

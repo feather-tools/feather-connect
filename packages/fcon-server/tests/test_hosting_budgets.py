@@ -15,6 +15,7 @@ from uuid import uuid4
 from server_kit import BudgetService, ScriptedHost
 
 from fcon_sdk.boundary.delivering import encode_outcomes
+from fcon_sdk.boundary.judging import encode_current
 from fcon_sdk.changes import Change, ChangeBlock, Outcome
 from fcon_sdk.values import Partition
 from fcon_server.budgets import Block, Granted, MustWait, NeverFits
@@ -23,6 +24,7 @@ from fcon_server.data.versions import Dataset
 from fcon_server.engine.claims import ClaimedTask
 from fcon_server.engine.settings import default_settings
 from fcon_server.hosting.calls import Calls, cursor_key
+from fcon_server.hosting.judging import CurrentValues, run_current, run_shape
 from fcon_server.hosting.session import (
     DatasetChecks,
     DeliverEnding,
@@ -219,3 +221,39 @@ class TestABudgetedDelivery:
         ending = deliver(host, None)
 
         assert (ending.outcome, host.stopped_for) == ("lasting", "protocol")
+
+
+class TestABudgetedApprovalGate:
+    """What the approval gate asks a host counts against the route's budget too (approval-gate, decision 1)."""
+
+    def test_reading_what_the_destination_has_names_the_budget_and_gives_back_what_it_did_not_spend(self) -> None:
+        service = BudgetService([Granted(BLOCK)])
+        host = ScriptedHost(ask(), ({"type": "current", "calls": 1}, encode_current({"1#0": None})))
+        calls = Calls(service)
+
+        now = run_current(host, CLAIMED, DELIVER, CHANGES, calls=calls)
+
+        assert now == CurrentValues({"1#0": None})
+        assert host.told()[0].header["budget"] == "shop-api"
+        assert service.given_back == [(BLOCK, 9)]
+
+    def test_reading_is_no_progress_since_a_try_after_a_wait_reads_again(self) -> None:
+        calls = Calls(BudgetService([Granted(BLOCK)]))
+
+        run_current(
+            ScriptedHost(ask(), ({"type": "current", "calls": 1}, encode_current({"1#0": None}))),
+            CLAIMED,
+            DELIVER,
+            CHANGES,
+            calls=calls,
+        )
+
+        assert (calls.made_progress, calls.since_progress) == (False, 1)
+
+    def test_shaping_told_to_wait_ends_waiting_for_the_wait_the_supervisor_answered(self) -> None:
+        host = ScriptedHost(ask(), end("waiting"))
+
+        ending = run_shape(host, CLAIMED, DELIVER, CHANGES, preconditions=(), calls=Calls(BudgetService([WAIT])))
+
+        assert isinstance(ending, DeliverEnding)
+        assert (ending.outcome, ending.waited) == ("waiting", WAIT)

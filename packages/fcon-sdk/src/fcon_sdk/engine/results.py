@@ -9,13 +9,18 @@ except `holds`, which lists every hold still waiting for a person when the run e
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Literal
 
-from fcon_sdk.changes import Change, Op
+from fcon_sdk.changes import Change, Op, Record
 
 type LedgerStatus = str
 """What one change's attempt came to: applied, already_current, refused, skipped (a delete the
 destination does not apply) or unanswered (the attempt ended with no outcome: a retry, an error,
 a crash)."""
+
+
+type CurrentIs = Literal["read", "last sent"]
+"""How what the destination has of a waiting change is known: read from it, or taken from what the route last sent."""
 
 
 @dataclass(frozen=True)
@@ -42,11 +47,24 @@ class SetAside:
 
 @dataclass(frozen=True)
 class Hold:
-    """Work waiting for a person's decision: a record's change taken out of its version until it is approved."""
+    """A change waiting for a person, as an approver is shown it: the source record's key, what would be done, and why it waits.
+
+    `rule` is the rule that holds it, None when it waits only with others or because every change
+    does. `change_id` tells the pieces of a split record apart. `record` is what would be sent, None
+    for a delete; `current` what the destination has, None when it lacks it, and `current_is` how
+    that is known. `behind` counts the later changes of its record, its group or its slice that
+    wait behind it. A delete held as the dataset was read, over its `delete_cap`, has only the first three.
+    """
 
     key: str
     op: Op
     reason: str
+    rule: str | None = None
+    change_id: str | None = None
+    record: Record | None = None
+    current: Record | None = None
+    current_is: CurrentIs | None = None
+    behind: int = 0
 
 
 @dataclass(frozen=True)
@@ -76,13 +94,17 @@ class LedgerEntry:
 
 @dataclass(frozen=True)
 class DeliveryView:
-    """A delivery of one version to one route: its slice, the version's number there, its state and why."""
+    """A delivery of one version to one route: its slice, the version's number there, its state and why.
+
+    `matched` counts its changes each approval rule matched, held or, on a route that watches, only counted.
+    """
 
     delivery_id: str
     partition_key: str
     version_no: int
     state: str
     reason: str | None = None
+    matched: Mapping[str, int] = field(default_factory=dict[str, int])
 
 
 @dataclass(frozen=True)

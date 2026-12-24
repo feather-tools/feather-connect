@@ -128,13 +128,13 @@ def test_a_route_started_twice_at_one_commit_reuses_its_open_start(warehouse: Le
     assert ([row.kind for row in shown(warehouse)].count("starting"), len(starts(warehouse))) == (1, 2)
 
 
-def test_a_route_needing_approval_starts_held(warehouse: Ledger, set_setting: SetSetting):
+def test_a_route_needing_approval_starts_waiting_to_be_judged(warehouse: Ledger, set_setting: SetSetting):
     warehouse.seal(an_order(1001))
     set_setting(warehouse.tenant, warehouse.route_id, "approval", "always")
 
     warehouse.run(lambda tx: starting.start_route(tx, warehouse.route_id, "added"))
 
-    assert [row.state for row in shown(warehouse) if row.kind == "starting"] == ["held"]
+    assert [row.state for row in shown(warehouse) if row.kind == "starting"] == ["waiting"]
 
 
 def test_a_restart_skips_the_routes_open_deliveries(warehouse: Ledger):

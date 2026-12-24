@@ -258,15 +258,25 @@ class DataCommands:
         """`fcon data read` of those records, given as dicts, into a dataset split by shop and by day."""
         return self._read_records(dataset, [KEY_FLAG, key, BY_FLAG, SCHEME, TIME_ZONE_FLAG, TIME_ZONE], records, setup)
 
+    def read_whole_slice(self, dataset, key, field, value, lines):
+        """`fcon data read --complete` of one slice of a dataset split by the value of `field`: `lines`, one
+        JSON object each, are all its records, so one it had and is not among them is deleted; none empties it."""
+        flags = [KEY_FLAG, key, BY_FLAG, field, COMPLETE_FLAG, SLICE_FLAG, "%s=%s" % (field, value)]
+        return self._read_lines(dataset, flags if lines else [*flags, ALLOW_EMPTY_FLAG], lines)
+
     def _read_records(self, dataset, flags, records, setup):
+        result = self._read_lines(dataset, flags, [json.dumps(record) for record in records])
+        return self._as_setup(result) if setup else result
+
+    def _read_lines(self, dataset, flags, lines):
+        """`fcon data read <dataset> <file> <flags>`, the file holding `lines`."""
         handle, path = tempfile.mkstemp(prefix="fcon-records-", suffix=".jsonl")
         try:
             with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as file:
-                file.writelines(json.dumps(record) + "\n" for record in records)
-            result = self._run([READ, dataset, path, *flags])
+                file.writelines(line + "\n" for line in lines)
+            return self._run([READ, dataset, path, *flags])
         finally:
             os.remove(path)
-        return self._as_setup(result) if setup else result
 
     @staticmethod
     def sealed_numbers(result):

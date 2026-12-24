@@ -11,11 +11,13 @@ from dataclasses import dataclass
 from uuid import UUID
 
 import pytest
+from gate_kit import approver, waiting_holds
 from psycopg.types.json import Jsonb
-from server_kit import Ledger, a_catalog, an_order
+from server_kit import Ledger, a_catalog, an_order, kept_of
 
 from fcon_server.data.snapshot import SnapshotError
-from fcon_server.delivery import listing, parents, recording, sending
+from fcon_server.delivery import deciding, listing, operating, parents, recording, sending
+from fcon_server.delivery.holding import ToHold
 from fcon_server.delivery.order import Started
 from fcon_server.delivery.sending import Change
 from fcon_server.store.context import Context
@@ -177,6 +179,22 @@ def test_a_released_child_is_sent_from_its_version(family: Family):
     assert family.child.read(released.id).state == "applied"
 
 
+def test_a_record_sent_again_can_wait_for_its_parent_and_still_goes(family: Family):
+    first = child_waiting(family)
+    family.child.run(lambda tx: recording.block_done(tx, first, 0, []))
+    family.child.run(lambda tx: recording.finish(tx, first))
+    family.child.run(lambda tx: parents.release_children(tx, family.parent.route_id, ["1001"]))
+    again = family.child.started(family.child.deliveries()[-1])
+
+    assert split(family.child, again) == []
+    family.child.run(lambda tx: recording.block_done(tx, again, 0, []))
+    family.child.run(lambda tx: recording.finish(tx, again))
+    family.parent.apply(family.parent.deliveries()[0])
+    last = family.child.started(family.child.deliveries()[-1])
+
+    assert split(family.child, last) == ["1001"]
+
+
 def test_release_ready_children_releases_those_whose_parent_is_there(family: Family):
     child_waiting(family)
     parent_delivery = family.parent.deliveries()[0]
@@ -232,6 +250,80 @@ def test_a_child_waiting_past_the_routes_limit_is_set_aside_as_parent_missing(fa
         )
     )
     assert rows == [SetAsideRow("1001", "parent_missing", "parent 1001 missing")]
+
+
+def long_ago(family: Family) -> None:
+    """The child's records waiting as if they had for two days, past the route's limit."""
+    query = """UPDATE fcon.waiting_record SET created_at = created_at - interval '2 days'
+        WHERE tenant_id = %(tenant_id)s AND route_id = %(route_id)s"""
+    family.child.run(lambda tx: tx.execute(query, {"route_id": family.child.route_id}))
+
+
+def expired(family: Family) -> int:
+    return family.child.run(lambda tx: parents.expire_waiting_children(tx, family.child.route_id))
+
+
+def test_a_child_waits_past_the_limit_while_its_parent_waits_for_approval(family: Family):
+    child_waiting(family)
+    parent_delivery = family.parent.deliveries()[0]
+    attempt = family.parent.started(parent_delivery)
+    [change] = changes_of(family.parent, attempt)
+    family.parent.take_out(attempt, ToHold(kept_of(change)))
+    family.parent.finish_without(attempt, "1001")
+    long_ago(family)
+
+    assert expired(family) == 0
+    decide(family.parent, approve=True)
+    assert expired(family) == 0  # approved, and not sent yet
+    skip_waiting(family.parent)
+    assert expired(family) == 1
+
+
+def test_a_child_waits_past_the_limit_while_its_parent_waits_with_its_whole_delivery(family: Family):
+    child_waiting(family)
+    [parent_delivery] = family.parent.deliveries()
+    family.parent.hold_whole(parent_delivery)
+    long_ago(family)
+
+    assert expired(family) == 0
+    decide(family.parent, approve=True)
+    assert expired(family) == 0  # approved, and not sent yet
+    skip_waiting(family.parent)
+    assert expired(family) == 1
+
+
+def test_a_child_of_a_rejected_parent_is_set_aside_past_the_limit(family: Family):
+    child_waiting(family)
+    family.parent.hold_whole(family.parent.deliveries()[0])
+    long_ago(family)
+
+    decide(family.parent, approve=False)
+
+    assert expired(family) == 1
+
+
+def test_a_child_waiting_past_the_limit_does_not_wait_for_another_parent_that_does(family: Family):
+    family.parent.read_in(an_order(1001), an_order(1002))
+    attempt = family.child.started(family.child.deliveries()[0])
+    assert split(family.child, attempt) == []
+    parent_attempt = family.parent.started(family.parent.deliveries()[0])
+    [first, _] = changes_of(family.parent, parent_attempt)
+    family.parent.take_out(parent_attempt, ToHold(kept_of(first)))
+    long_ago(family)
+
+    assert expired(family) == 1
+
+
+def decide(route: Ledger, *, approve: bool) -> None:
+    [hold_id] = waiting_holds(route)
+    deciding.decide(route.store, approver(route), hold_id, approve=approve, reason="fine")
+
+
+def skip_waiting(route: Ledger) -> None:
+    """An operator skips every delivery of the route that waits to be sent."""
+    for delivery_id in route.deliveries():
+        if route.read(delivery_id).state == "waiting":
+            route.run(lambda tx, each=delivery_id: operating.skip(tx, each, "not now"))
 
 
 def test_a_child_within_the_routes_limit_keeps_waiting(family: Family):

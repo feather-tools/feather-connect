@@ -241,6 +241,65 @@ def test_two_flows_sending_one_dataset_and_change_stamps_are_warnings(project: P
     assert _codes(fcon) == [("warning", "dataset-shared"), ("warning", "cursor-misses-deletes")]
 
 
+_PRICES = """
+prices = fc.Dataset("prices", source=MemorySource(key="id"), key="id", change=fc.Full()%(shape)s)
+tills = fc.Route(MemoryDestination("tills"), approval=fc.Approval(rules={"unusual": "%(rule)s"}))
+prices_flow = fc.Flow("prices-sync", prices, to=[tills])
+"""
+_PRICE_SHAPE = ', shape={"id": int, "price": Decimal | None, "stock": int, "unit": str, "is_on_sale": bool}'
+
+
+def _priced(project: Path, rule: str, shape: str = _PRICE_SHAPE, more: str = "") -> None:
+    """Writes a flow whose route has one approval rule, its dataset with that shape."""
+    text = "from decimal import Decimal" + "\n\n" + _PRICES % {"shape": shape, "rule": rule} + more
+    _settings(project, '[settings.api]\nendpoint = "e"')
+    _flows(project, deletes="apply", more=text)
+
+
+@pytest.mark.parametrize("rule", ["unit moves over 30%", "is_on_sale below 1", "unit above 5, hold delivery"])
+def test_a_rule_about_a_number_on_a_field_that_is_none_is_an_error(project: Path, fcon: Fcon, rule: str) -> None:
+    _priced(project, rule)
+
+    assert _codes(fcon) == [("error", "rule-not-on-a-number")]
+
+
+def test_the_error_names_the_rule_with_its_field_and_what_it_is(project: Path, fcon: Fcon) -> None:
+    _priced(project, "unit moves over 30%")
+
+    _, output = fcon("check")
+
+    assert (
+        'error: route tills: the rule unusual, "unit moves over 30%", is about a number, and unit is a text' in output
+    )
+
+
+@pytest.mark.parametrize("rule", ["price moves over 30%", "stock below 1", "unit changes", "any new", "colour above 5"])
+def test_a_rule_that_fits_its_field_or_whose_field_the_shape_lacks_passes(project: Path, fcon: Fcon, rule: str) -> None:
+    _priced(project, rule)
+
+    assert _codes(fcon) == []
+
+
+def test_a_rule_about_a_number_passes_where_the_dataset_says_no_shape(project: Path, fcon: Fcon) -> None:
+    _priced(project, "unit moves over 30%", shape="")
+
+    assert _codes(fcon) == []
+
+
+@pytest.mark.parametrize("decorator", ["transform", "transform_table"])
+def test_a_rule_about_a_field_the_route_may_have_changed_passes(project: Path, fcon: Fcon, decorator: str) -> None:
+    changing = f"\n@tills.{decorator}\ndef to_number(change, ctx):\n    return change\n"
+    _priced(project, "unit moves over 30%", more=changing)
+
+    assert _codes(fcon) == []
+
+
+def test_a_line_that_is_no_rule_is_an_error(project: Path, fcon: Fcon) -> None:
+    _priced(project, "price jumps over 30%")
+
+    assert ("error", "bad-rule") in _codes(fcon)
+
+
 @pytest.mark.parametrize(("deletes", "words"), [("skip", "skips deletes"), ("soft", "marked as deleted")])
 def test_a_destination_that_does_not_apply_deletes_is_a_note(
     project: Path, fcon: Fcon, deletes: str, words: str

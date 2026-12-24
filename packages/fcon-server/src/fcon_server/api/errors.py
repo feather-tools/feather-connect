@@ -17,7 +17,13 @@ from starlette.responses import JSONResponse, Response
 
 from fcon_server.api.environment import NeedsAReasonError
 from fcon_server.budgets.limits import LimitsRefusedError
-from fcon_server.delivery.holds import HoldDecidedError, NoSuchHoldError
+from fcon_server.delivery.deciding import (
+    DecisionNeedsReasonError,
+    HoldDecidedError,
+    NoSuchHoldError,
+    NotDecidedInPartError,
+    NothingOfItWaitsError,
+)
 from fcon_server.engine.errors import StateMoveError
 from fcon_server.registry.install_refusals import VersionActionRefusedError
 from fcon_server.registry.refusals import PublishRefusedError
@@ -54,14 +60,30 @@ def _parameter_refused(err: RequestValidationError) -> ApiError:
     return bad_request(f"{where}: {first['msg']}", "See docs/server-commands.md for the API's parameters.")
 
 
-def _hold_error(err: GrantMissingError | NoSuchHoldError | HoldDecidedError) -> ApiError:
-    """The API's refusal of a hold's decision: no right to decide, no such hold, or decided already."""
+_HOLD_ERRORS = (
+    GrantMissingError,
+    NoSuchHoldError,
+    NothingOfItWaitsError,
+    NotDecidedInPartError,
+    DecisionNeedsReasonError,
+    HoldDecidedError,
+)
+
+
+def _hold_error(err: Exception) -> ApiError:
+    """The API's refusal of a hold's decision, one of `_HOLD_ERRORS`: no right, no such hold, no such part, or decided already."""
     if isinstance(err, GrantMissingError):
         return ApiError(
             403, "not-allowed", str(err), "Ask an administrator for a token with the right to decide holds."
         )
     if isinstance(err, NoSuchHoldError):
         return ApiError(404, "not-found", str(err), "Check the id: fcon holds lists them.")
+    if isinstance(err, NothingOfItWaitsError):
+        return ApiError(404, "nothing-waits", str(err), "See what waits: fcon holds show <hold>.")
+    if isinstance(err, NotDecidedInPartError):
+        return ApiError(422, "decided-whole", str(err), "Decide it without --rule or --key.")
+    if isinstance(err, DecisionNeedsReasonError):
+        return ApiError(422, "needs-a-reason", str(err), "Say why with --reason.")
     return ApiError(409, "hold-decided", str(err), "See the holds: fcon holds.")
 
 
@@ -121,7 +143,7 @@ def as_api_error(err: Exception) -> ApiError | None:
         return _not_allowed(err)
     if isinstance(err, (PublishRefusedError, VersionActionRefusedError, NotInstalledError)):
         return _registry_refused(err)
-    if isinstance(err, (GrantMissingError, NoSuchHoldError, HoldDecidedError)):
+    if isinstance(err, _HOLD_ERRORS):
         return _hold_error(err)
     if isinstance(err, (NeedsAReasonError, LimitsRefusedError)):
         return _change_refused(err)

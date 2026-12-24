@@ -130,7 +130,7 @@ def test_deleting_one_piece_while_keeping_another_is_refused(ctx: fc.Context):
 
 def test_a_deleted_record_never_reaches_the_table_transforms(ctx: fc.Context):
     shaping = RouteShaping([delete_it], [oops], "order_id")  # oops would fail if it ran
-    assert len(block_pieces([order(stored=STORED)], shaping, ctx, BLOCK)) == len(STORED)
+    assert len(block_pieces([order(stored=STORED)], shaping, ctx, BLOCK).sent) == len(STORED)
 
 
 def test_a_delete_reaches_the_transform_with_the_keys_last_content(ctx: fc.Context):
@@ -149,6 +149,53 @@ def test_a_delete_of_a_key_never_sent_sends_nothing(ctx: fc.Context):
 
 def test_a_delete_the_transform_skips_skips_every_piece(ctx: fc.Context):
     assert route_pieces(order("delete", STORED), [leave_out], ctx, BLOCK) == []
+
+
+# -- what a block leaves out ------------------------------------------------------------------------
+
+
+def other() -> fc.Change:
+    """Order 1002's change, sent before as one piece."""
+    record = {"order_id": "1002", "customer_id": "7", "total": 3}
+    return fc.Change("1002#0", "upsert", "1002", record, idem_key(BLOCK, "1002#0"), {"1002#0": "a"})
+
+
+def test_the_keys_the_transforms_leave_with_no_piece_are_named_as_skipped(ctx: fc.Context):
+    made = block_pieces([order(), other()], RouteShaping([leave_out], [], "order_id"), ctx, BLOCK)
+
+    assert (made.sent, made.skipped) == ((), ("1001", "1002"))
+
+
+KEEPS_DELETED = RouteShaping([to_cents], [], "order_id", skips_deletes=True)
+
+
+def test_a_deleted_record_a_destination_skips_is_named_in_place_of_being_sent(ctx: fc.Context):
+    made = block_pieces([order("delete", STORED), other()], KEEPS_DELETED, ctx, BLOCK)
+
+    assert ([piece.change_id for piece in made.sent], made.undeleted, made.skipped) == (["1002#0"], ("1001",), ())
+
+
+def test_a_delete_a_destination_skips_never_reaches_the_transforms(ctx: fc.Context):
+    shaping = replace(KEEPS_DELETED, transforms=[oops])  # oops would fail if it ran
+
+    assert block_pieces([order("delete", STORED)], shaping, ctx, BLOCK).undeleted == ("1001",)
+
+
+def test_a_transforms_delete_a_destination_skips_is_named_in_place_of_being_sent(
+    ctx: fc.Context, caplog: pytest.LogCaptureFixture
+):
+    caplog.set_level(logging.INFO, logger="fcon.test")
+
+    made = block_pieces([order(stored=STORED)], replace(KEEPS_DELETED, transforms=[delete_it]), ctx, BLOCK)
+
+    assert (made.sent, made.undeleted, made.skipped) == ((), ("1001",), ())
+    assert caplog.records == []  # none was deleted, so none is counted as deleted
+
+
+def test_a_transforms_delete_of_a_record_never_sent_is_skipped_not_a_delete_left_out(ctx: fc.Context):
+    made = block_pieces([order()], replace(KEEPS_DELETED, transforms=[delete_it]), ctx, BLOCK)
+
+    assert (made.undeleted, made.skipped) == ((), ("1001",))
 
 
 # -- what is logged ---------------------------------------------------------------------------------

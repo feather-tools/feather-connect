@@ -40,6 +40,12 @@ named as its values (a dataset sliced by `store` replaces the rows whose `store`
 slice's value); a slice by day or month also needs `time_column`, the table's column whose time
 falls in the slice.
 
+`upsert` and `replace_slice` also say what the table has now for a change (`current`), so an
+approval rule compares with the table's own values, whoever changed them. A block's rows are read
+by key in one read-only query, without waiting for a lock; only the fields the change carries are
+given, and a row marked deleted counts as gone where `deletes` is `soft`. An `append` is compared
+with the last value sent instead: its table may have many rows of one key.
+
 A delivery can be reversed for 30 days: rows it added are removed, rows it changed or removed are
 put back as they were.
 

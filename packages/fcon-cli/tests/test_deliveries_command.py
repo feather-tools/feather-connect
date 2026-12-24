@@ -13,7 +13,7 @@ import os
 from collections.abc import Callable, Iterator
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
 import psycopg
@@ -24,12 +24,17 @@ from fcon_cli.main import main
 from fcon_cli.project.findings import Report
 from fcon_cli.project.layout import importing, load
 from fcon_sdk import import_declarations
+from fcon_sdk.boundary.secrets import Redactor
 from fcon_sdk.catalog import catalog_definitions
 from fcon_sdk.changes import Change, ChangeBlock
 from fcon_sdk.core.sending import outcomes_of
+from fcon_sdk.testing import MemoryDestination
 from fcon_sdk.values import Partition
+from fcon_server.catalog import operator_settings
 from fcon_server.catalog.definitions import read_definitions
 from fcon_server.catalog.recording import record
+from fcon_server.data.blocks import decode_records
+from fcon_server.data.lookups import PinnedLookups
 from fcon_server.data.snapshot import SnapshotError
 from fcon_server.delivery import sending as server_sending
 from fcon_server.delivery.order import Started
@@ -75,6 +80,12 @@ class Warehouse(fc.Destination):
 
     repeat_safe = "search_first"
     settings = WarehouseSettings
+    deletes = "skip" if _marker("keep-deleted") else "apply"
+
+    def current(self, ctx, changes):
+        if _marker("cannot-read"):
+            raise fc.Retry(reason="busy reading")
+        return {change.change_id: {"order_id": 1001, "amount": 5} for change in changes}
 
     def find(self, ctx, change):
         return fc.Outcome("applied", dest_id="W-found") if _marker("found") else None
@@ -151,6 +162,25 @@ lines_flow = fc.Flow(
 '''
 
 
+_PRECONDITION = '''
+
+@warehouse.needs_approval
+def big_order(change):
+    """An order of more than 100 pieces."""
+    return change.op == "upsert" and change.record.get("pieces", 0) > 100
+'''
+
+
+def record_catalog(folder: Path, database_url: str, version: str = "1.0.0") -> None:
+    """Records the project's declarations in the catalog as that version of its package."""
+    project = load(folder, Report("test"))
+    with importing(project):
+        definitions = catalog_definitions(import_declarations(project.module), package="shop-flows", version=version)
+    store = Store(OneConnectionEach(database_url, "test"), SystemClock(), new_id)
+    caller = Caller(Context(tenant_id="default", actor="system:test", request_id="test"), Role.DEVELOPER)
+    record(store, caller, read_definitions(definitions))
+
+
 @pytest.fixture
 def project(empty_database_url: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Path]:
     """The project's folder, the current one, its catalog recorded in a database of the test's own."""
@@ -162,12 +192,7 @@ def project(empty_database_url: str, monkeypatch: pytest.MonkeyPatch, tmp_path: 
     (folder / "fcon.toml").write_text("contract = 1\n", encoding="utf-8")
     (folder / "fcon.local.toml").write_text(f'[secrets]\nwarehouse_key = "{SECRET}"\n', encoding="utf-8")
     (module / "__init__.py").write_text(_MODULE, encoding="utf-8")
-    project = load(folder, Report("test"))
-    with importing(project):
-        definitions = catalog_definitions(import_declarations(project.module), package="shop-flows", version="1.0.0")
-    store = Store(OneConnectionEach(empty_database_url, "test"), SystemClock(), new_id)
-    caller = Caller(Context(tenant_id="default", actor="system:test", request_id="test"), Role.DEVELOPER)
-    record(store, caller, read_definitions(definitions))
+    record_catalog(folder, empty_database_url)
     monkeypatch.chdir(folder)
     monkeypatch.setenv("FCON_DATABASE_URL", empty_database_url)
     monkeypatch.setattr(os, "environ", dict(os.environ))  # deliver takes the address out: never the session's own
@@ -217,6 +242,74 @@ def a_listing(fcon: Fcon, command: str, route: str = WAREHOUSE) -> list[dict[str
     assert code == 0, err
     found: list[dict[str, Any]] = json.loads(out)
     return found
+
+
+# -- what waits for approval ---------------------------------------------------------------
+
+
+def set_setting(name: str, value: str) -> None:
+    """An operator's value of a setting of the route `warehouse`."""
+    store = Store(OneConnectionEach(os.environ["FCON_DATABASE_URL"], "test"), SystemClock(), new_id)
+    caller = Caller(Context(tenant_id="default", actor="system:test", request_id="test"), Role.OPERATOR)
+    operator_settings.set_setting(store, caller, WAREHOUSE, name, value, protected=False)
+
+
+def waiting(fcon: Fcon) -> list[str]:
+    return [each["key"] for each in a_listing(fcon, "waiting")]
+
+
+def test_what_a_rule_holds_waits_and_the_rest_is_sent(fcon: Fcon, project: Path):
+    set_setting("approval-rule.amount-moves", "amount moves over 30%")
+    read(fcon, project, "orders", {"order_id": 1001, "amount": 6}, {"order_id": 1002, "amount": 60})
+
+    code, out, _ = fcon("data", "deliver", WAREHOUSE)
+
+    assert (code, ": applied" in out) == (0, True)
+    assert ([each["key"] for each in sent(project)], waiting(fcon)) == (["1001"], ["1002"])
+
+
+def test_the_routes_own_precondition_holds_what_it_says_yes_to(fcon: Fcon, project: Path):
+    module = project / "src" / "shop_flows" / "__init__.py"
+    module.write_text(module.read_text(encoding="utf-8") + _PRECONDITION, encoding="utf-8")
+    record_catalog(project, os.environ["FCON_DATABASE_URL"], version="1.0.1")
+    read(fcon, project, "orders", {"order_id": 1001, "pieces": 6}, {"order_id": 1002, "pieces": 600})
+
+    fcon("data", "deliver", WAREHOUSE)
+
+    assert ([each["key"] for each in sent(project)], waiting(fcon)) == (["1001"], ["1002"])
+
+
+def test_a_delivery_that_waits_whole_is_held_and_nothing_of_it_is_sent(fcon: Fcon, project: Path):
+    set_setting("approval", "every-delivery")
+    read(fcon, project, "orders", {"order_id": 1001})
+
+    code, out, _ = fcon("data", "deliver", WAREHOUSE)
+
+    assert (code, ": held" in out, sent(project)) == (0, True, [])
+    assert [each["state"] for each in deliveries(fcon)] == ["held"]
+
+
+def test_a_destination_that_cannot_be_read_leaves_the_delivery_applying(fcon: Fcon, project: Path):
+    set_setting("approval-rule.amount-moves", "amount moves over 30%")
+    (project / "cannot-read").touch()
+    read(fcon, project, "orders", {"order_id": 1001, "amount": 6})
+
+    fcon("data", "deliver", WAREHOUSE)
+
+    [delivery] = deliveries(fcon)
+    assert (delivery["state"], delivery["attempts"][0]["error_message"], sent(project)) == (
+        "applying",
+        "busy reading",
+        [],
+    )
+
+
+def test_a_destination_with_no_current_cannot_say_what_it_has():
+    context = delivering.DestinationContext(None, "memory")
+    sender = delivering.Sender(MemoryDestination("memory"), context, Redactor())
+    asked = delivering.InProcess(sender, cast(PinnedLookups, None))
+
+    assert asked.current(ChangeBlock("d", 0, Partition({}), "changes", "k", ())) is None
 
 
 # -- delivering ---------------------------------------------------------------------------
@@ -405,6 +498,29 @@ def test_a_deleted_record_reaches_the_transform_with_its_last_content(fcon: Fcon
     assert {"route": "warehouse", "kind": "changes", "key": "c-7", "op": "delete"} in sent(project)
 
 
+def last_outcomes() -> dict[str, str]:
+    """The outcome of each key in the answers written last."""
+    with psycopg.connect(os.environ["FCON_DATABASE_URL"]) as connection:
+        row = connection.execute("SELECT data FROM fcon.delivery_answer ORDER BY created_at DESC LIMIT 1").fetchone()
+    assert row is not None
+    return {str(each.fields["key"]): str(each.fields["outcome"]) for each in decode_records(row[0])}
+
+
+def test_a_destination_that_skips_deletes_is_sent_none(fcon: Fcon, project: Path):
+    by_shop = ("--by", "shop")
+    read(fcon, project, "orders", {"order_id": 1001, "shop": "s1"}, options=by_shop)
+    fcon("data", "deliver", WAREHOUSE)
+    (project / "keep-deleted").touch()
+    whole = (*by_shop, "--complete", "--slice", "shop=s1")
+    read(fcon, project, "orders", {"order_id": 1002, "shop": "s1"}, options=whole)
+
+    fcon("data", "deliver", WAREHOUSE)
+
+    assert [each["key"] for each in sent(project)] == ["1001", "1002"]
+    assert [each["state"] for each in deliveries(fcon)] == ["applied", "applied"]
+    assert last_outcomes() == {"1001": "skipped", "1002": "applied"}
+
+
 def test_a_routes_transform_error_fails_the_delivery_logged_by_its_kind(
     fcon: Fcon, project: Path, caplog: pytest.LogCaptureFixture
 ):
@@ -548,6 +664,18 @@ def test_the_deliveries_as_text_say_each_ones_state(fcon: Fcon, project: Path):
     assert code == 0 and "live  waiting" in out
 
 
+def test_the_deliveries_say_how_many_changes_a_watched_rule_matched(fcon: Fcon, project: Path):
+    set_setting("approval", "watch")
+    set_setting("approval-rule.low", "amount below 10.00")
+    read(fcon, project, "orders", {"order_id": 1001, "amount": 6}, {"order_id": 1002, "amount": 60})
+    fcon("data", "deliver", WAREHOUSE)
+
+    _, out, _ = fcon("data", "deliveries", WAREHOUSE)
+
+    assert "low: 1 matched" in out
+    assert [each["matched_by_rule"] for each in deliveries(fcon)] == [{"low": 1}]
+
+
 def test_a_record_is_followed_to_the_destination(fcon: Fcon, project: Path):
     read(fcon, project, "orders", {"order_id": 1001})
     fcon("data", "deliver", WAREHOUSE)
@@ -687,7 +815,6 @@ def test_a_failed_delivery_superseded_says_so(fcon: Fcon, project: Path, monkeyp
 
 
 def test_a_destination_with_no_settings_gets_none(project: Path):
-    from fcon_sdk.testing import MemoryDestination
 
     loaded = load(project, Report("test"))
     sender = delivering._sender(loaded, "memory", MemoryDestination("memory"), {})  # pyright: ignore[reportPrivateUsage]
