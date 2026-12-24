@@ -155,6 +155,7 @@ ignore_names = [
     "link_text",
     "link_href",
     "sign_out_path",
+    "search_path",
     "next_field",
     "new_field",
     "again_field",

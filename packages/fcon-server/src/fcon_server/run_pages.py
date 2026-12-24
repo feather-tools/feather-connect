@@ -68,7 +68,7 @@ def clock_of(request: Request) -> Clock:
 
 def now_of(request: Request) -> datetime:
     """The time now, by the app's clock."""
-    return _clock(request).now()
+    return clock_of(request).now()
 
 
 def environment_of(request: Request) -> Environment:
