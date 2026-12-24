@@ -12,15 +12,19 @@ from uuid import uuid4
 
 import psycopg
 import pytest
+import server_kit
 from bs4 import BeautifulSoup
 from data_kit import DAY_18, define_also, mark, name_of, refuse, slice_id_of
 from fastapi.testclient import TestClient
 from pages_kit import Site, a_site, alert_of, fact, form_of, page, press, row, signed_in, soup, words
 from server_kit import Ledger, a_catalog, an_order
 
+from fcon_sdk.core.partitions import Field, Scheme
 from fcon_server import data_views
 from fcon_server.catalog.operator_settings import set_setting
 from fcon_server.data import browsing, comparing, history
+from fcon_server.data.reading import ReadSettings, start_read
+from fcon_server.data.versions import Dataset
 from fcon_server.store.tables import TENANT
 from fcon_server.users.rights import Role
 
@@ -349,7 +353,7 @@ def test_a_record_is_found_by_its_key_and_followed(orders: Ledger, vera: TestCli
     )
     assert row(shown, "amount") == ["amount", "12.00"]
     route = row(shown, name_of(orders, orders.route_id))
-    assert (route[1:4], route[-1].endswith("UTC")) == (["1002", "W-1002", "applied"], True)
+    assert (route[1:4], route[-1].endswith("UTC")) == (["****", "W-1002", "applied"], True)
     assert row(shown, "2")[1:4] == ["18 Oct 2026", "changed", "amount"]
     assert row(shown, "1")[1:4] == ["18 Oct 2026", "added", ""]
 
@@ -371,8 +375,8 @@ def test_only_an_operator_sees_why_the_destination_refused_a_record(
 
     seen, known = page(vera, address), page(olive, address)
 
-    assert row(seen, route)[1:4] == ["1002", "", "refused set aside, waiting for an operator"]
-    assert row(known, route)[1:4] == ["1002", "", "refused set aside, waiting for an operator credit limit exceeded"]
+    assert row(seen, route)[1:4] == ["****", "", "refused set aside, waiting for an operator"]
+    assert row(known, route)[1:4] == ["****", "", "refused set aside, waiting for an operator credit limit exceeded"]
     assert [each for each in links(known) if each.startswith("/deliveries/")]
     assert not [each for each in links(seen) if each.startswith("/deliveries/")]
 
@@ -567,6 +571,61 @@ def test_another_tenants_dataset_and_slice_are_not_found(site: Site, orders: Led
         assert vera.get(path).status_code == 404, path
 
 
+def test_an_address_with_a_nul_names_nothing(orders: Ledger, vera: TestClient):
+    orders.read_in(an_order(1001))
+
+    for path in ("/data/x%00", "/data/x%00/record?key=1", "/data/x%00/settings", f"{path_of(orders)}/slices/%00"):
+        assert vera.get(path).status_code == 404, path
+    assert vera.get(f"{path_of(orders)}/record?key=%00").status_code == 404
+
+
+def test_keys_of_unprintable_characters_are_paged_through_and_opened(
+    orders: Ledger, vera: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    keys = ["10\t01", "10\n02", "10\u200b03"]
+    orders.read_in(*(an_order(1001) | {"order_id": key} for key in keys))
+    monkeypatch.setattr(comparing, "PAGE", 1)
+    compared: str | None = f"{slice_path(orders)}/compare?from=0&to=1"
+    opened: list[int] = []
+
+    while compared is not None:
+        shown = page(vera, compared)
+        opened += [vera.get(each).status_code for each in links(shown, "main a") if "/record?key=" in each]
+        compared = next((str(each["href"]) for each in shown.select(".paging a") if each.text == "Next"), None)
+
+    assert opened == [200] * len(keys)
+
+
+def test_a_slice_named_by_a_personal_field_is_named_without_it(
+    site: Site, vera: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    scheme = Scheme((Field("customer", "value", "customer"), Field("store", "value", "store")))
+    definition = {
+        "key": "order_id",
+        "partition": [vars(each) for each in scheme.fields],
+        "time_zone": "UTC",
+        "personal": ["customer"],
+    }
+    monkeypatch.setattr(server_kit, "DATASET_DEFINITION", definition)
+    dataset_id, routes = a_catalog(site.store, site.context, {"warehouse": {}})
+    ledger = Ledger(site.store, site.context, dataset_id, routes["warehouse"])
+    dataset = Dataset(dataset_id, "order_id", scheme)
+    for amount in ("1.00", "2.00", "3.00"):
+        read = start_read(site.store, site.context, dataset, None, ReadSettings())
+        read.add([{**an_order(1001, amount=amount), "customer": "Asha Rao", "store": "7"}])
+        read.seal()
+    path = path_of(ledger)
+    [slice_at] = [each for each in links(page(vera, path), "tbody a")]
+    with psycopg.connect(site.url) as connection:
+        connection.execute("UPDATE fcon.version SET state = 'expired' WHERE number = 1")
+
+    addresses = (path, slice_at, f"{slice_at}/compare?from=2&to=3", f"{path}/record?key=1001", "/search?q=1001")
+    shown = [vera.get(each).text for each in addresses]
+
+    assert [("Asha" in each, "****" in each) for each in shown] == [(False, True)] * len(addresses)
+    assert "can&#39;t be compared: some of their records are no longer kept." in shown[2]
+
+
 def test_a_query_that_does_not_read_back_starts_from_the_first(orders: Ledger, vera: TestClient):
     orders.read_in(an_order(1001))
 
@@ -574,3 +633,4 @@ def test_a_query_that_does_not_read_back_starts_from_the_first(orders: Ledger, v
     assert words(page(vera, f"{slice_path(orders)}?before=x"), "tbody th") == ["1"]
     assert row(page(vera, f"{path_of(orders)}/record?key=1001&start=x"), "1")
     assert words(page(vera, "/data?after=%00"), "tbody th") == [name_of(orders)]
+    assert words(page(vera, f"{slice_path(orders)}/compare?from=0&to=1&after=%00"), "tbody th")

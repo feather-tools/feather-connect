@@ -4,6 +4,7 @@ A dataset names its personal fields, and the one that identifies a person, in it
 versions still hold what an older definition called personal, so a field is hidden when any
 definition ever recorded of the dataset names it. A definition whose list can't be read hides
 every field but the key. Hidden is hidden for everyone: nothing here takes a caller's rights.
+A slice is named by its records' values, so a part taken from a personal field is hidden too.
 """
 
 import json
@@ -13,6 +14,7 @@ from datetime import date, datetime
 from typing import Any, cast
 from uuid import UUID
 
+from fcon_sdk.core.partitions import Field, Scheme, business_name
 from fcon_server.store.transaction import Transaction
 
 HIDDEN = "****"
@@ -38,6 +40,19 @@ class Personal:
     def shown(self, fields: Mapping[str, object]) -> dict[str, str]:
         """Every field of a record as a page shows it, in the record's order; one without a value is left out."""
         return {name: self.text(name, value) for name, value in fields.items() if value is not None}
+
+    def slice_name(self, scheme: Scheme, values: Mapping[str, object], labels: Mapping[str, str] | None) -> str:
+        """The slice's name as a page shows it: the part of a personal field, or its label from code, hidden."""
+        hidden = {each.name: HIDDEN for each in scheme.fields if self._hides_part(each)}
+        return business_name(scheme, values, {**(labels or {}), **hidden})
+
+    def hides_in_names(self, scheme: Scheme) -> bool:
+        """Whether a part of the slices' names is hidden."""
+        return any(self._hides_part(each) for each in scheme.fields)
+
+    def _hides_part(self, part: Field) -> bool:
+        """Whether the part of a slice's name is taken from a personal field; a bucket is taken from none."""
+        return bool(part.source) and self.hides(part.source)
 
 
 def as_text(value: object) -> str:

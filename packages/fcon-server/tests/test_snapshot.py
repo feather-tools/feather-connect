@@ -378,6 +378,23 @@ def test_a_slices_records_as_of_a_commit_hold_only_the_keys_asked(store: Store, 
     assert amounts(content) == {"1002": Decimal("12.00")}
 
 
+def test_the_blocks_a_slice_is_read_from_are_counted_a_bases_as_ten(store: Store, tenant: Context):
+    dataset = orders()
+    slice_id, _ = two_commits(store, tenant, dataset)
+
+    def counted() -> list[int]:
+        with store.transaction(tenant) as tx:
+            return [snapshot.blocks_as_of(tx, dataset, slice_id, commit) for commit in (0, 1, 2)]
+
+    before = counted()
+    snapshot.compact(store, tenant, dataset, slice_id, commit_number=1)
+    after = counted()
+
+    first, both = before[1], before[2]
+    assert (before[0], first > 0, both > first) == (0, True, True)
+    assert after == [0, snapshot.BASE_BLOCK_READS, snapshot.BASE_BLOCK_READS + both - first]
+
+
 def test_a_slice_read_below_its_first_base_starts_empty(store: Store, tenant: Context):
     dataset = orders()
     slice_id, _ = two_commits(store, tenant, dataset)

@@ -12,6 +12,7 @@ from decimal import Decimal
 from fractions import Fraction
 
 from fcon_sdk.core.gate import value_text
+from fcon_server.data.snapshot import MOST_BLOCKS
 from fcon_server.delivery.kept import KnownFrom
 from fcon_server.delivery.seen import Missing, SeenChange, SeenField
 
@@ -20,7 +21,11 @@ LONGEST_IN_LINE = 60
 LONGEST_SHOWN = 2_000  # characters of one value in a change's table
 NO_VALUE = "–"
 _BADGES = {"new": "level-info", "update": "state-running", "delete": "state-failed"}
-_SOURCE_NOT_KEPT = "The source's record is no longer kept."
+_NOT_KEPT = "The source's record is no longer kept."
+_TOO_MUCH = (
+    f"The source's record isn't shown: it is among more than {MOST_BLOCKS} blocks of stored records, too many to look"
+    " through here."
+)
 WAITS_AGAIN = "The value at the destination changed after this was approved, so it waits again."
 
 
@@ -130,7 +135,8 @@ def _source_note(change: SeenChange, words: _Words) -> str | None:
     """Why the source's record isn't shown; None when it is."""
     if change.source_is is None:
         return None
-    return words.no_source if change.source_is is Missing.NOT_THERE else _SOURCE_NOT_KEPT
+    says = {Missing.NOT_THERE: words.no_source, Missing.NOT_KNOWN: _NOT_KEPT, Missing.TOO_MUCH: _TOO_MUCH}
+    return says[change.source_is]
 
 
 def _behind(count: int) -> str | None:

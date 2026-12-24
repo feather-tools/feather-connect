@@ -507,7 +507,7 @@ class RecordView:
     newest: Link | None
     further: Link | None
     ended: str | None
-    no_fields: str = "Its fields are no longer kept."
+    no_fields: str
     no_routes: str = "The dataset has no route."
     empty: str = "No version looked through here changed the record."
 
@@ -565,4 +565,5 @@ def record_view(who: Who, found: History, start: str = "") -> RecordView:
         newest=Link(NEWEST, address(path, key)) if start else None,
         further=None if further is None else Link("Look further back", further),
         ended=found.ended,
+        no_fields=found.no_fields or "Its fields are no longer kept.",
     )
