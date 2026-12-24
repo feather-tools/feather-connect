@@ -435,7 +435,7 @@ def test_a_held_delivery_keeps_the_verdict_with_its_policy(warehouse: Ledger):
     warehouse.hold_whole(delivery_id, verdict)
 
     row = delivery_row(warehouse, delivery_id)
-    assert (row.verdict, row.verdict_policy) == (verdict.as_json(), "the-policy")
+    assert (row.verdict, row.verdict_policy) == ({**verdict.as_json(), "shaped": {}}, "the-policy")
 
 
 def name_of(route: Ledger) -> str:

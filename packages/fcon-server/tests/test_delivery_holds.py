@@ -18,6 +18,7 @@ from fcon_sdk.core.gate_judging import EVERY_DELIVERY
 from fcon_server.catalog import operator_settings
 from fcon_server.delivery import deciding, holds, listing, operating, recording, resending, sending, set_aside, starting
 from fcon_server.delivery.deciding import Decided, HoldDecidedError, NoSuchHoldError
+from fcon_server.delivery.hold_changes import Totals
 from fcon_server.delivery.holding import ToHold
 from fcon_server.store.context import Context
 from fcon_server.store.tables import HOLD, SET_ASIDE_RECORD
@@ -109,7 +110,7 @@ def test_an_approved_delivery_hold_lets_the_delivery_wait_again(warehouse: Ledge
 
     decided = deciding.decide(warehouse.store, approver(warehouse), hold.id, approve=True, reason="fine")
 
-    assert decided == Decided(hold.id, "approved", None)
+    assert decided == Decided(hold.id, "approved", None, totals=Totals(1, 0, 1, 0))
     assert one(warehouse, delivery_id).state == "waiting"
     assert hold_rows(warehouse)[0].state == "approved"
     assert hold_rows(warehouse)[0].reason == "fine"
@@ -339,7 +340,7 @@ def test_a_rejected_records_hold_sets_its_records_aside(warehouse: Ledger):
 
     decided = deciding.decide(warehouse.store, approver(warehouse), hold_id, approve=False, reason="wrong amounts")
 
-    assert decided == Decided(hold_id, "rejected", None)
+    assert decided == Decided(hold_id, "rejected", None, totals=Totals(2, 0, 2, 0))
     assert [row.state for row in waiting_rows(warehouse)] == ["set_aside", "set_aside"]
     assert set_aside_rows(warehouse) == [
         SetAsideRow("1001", "rejected", "wrong amounts", "open"),
@@ -353,7 +354,7 @@ def test_a_records_hold_whose_records_are_all_gone_closes_with_no_delivery(wareh
 
     decided = deciding.decide(warehouse.store, approver(warehouse), hold_id, approve=True, reason="fine")
 
-    assert decided == Decided(hold_id, "approved", None)
+    assert decided == Decided(hold_id, "approved", None, totals=Totals(0, 0, 0, 0))
 
 
 # A released delivery that ends unapplied gives its records back.
@@ -547,7 +548,7 @@ def test_a_hold_of_no_delivery_is_closed_by_its_decision_alone(warehouse: Ledger
     hold_id = shape_change_held(warehouse)
 
     assert deciding.decide(warehouse.store, approver(warehouse), hold_id, approve=True, reason="fine") == Decided(
-        hold_id, "approved", None
+        hold_id, "approved", None, totals=Totals(0, 0, 0, 0)
     )
 
 
