@@ -68,6 +68,7 @@ from pages.template_project import TemplateProject
 from pages.terminal import Terminal
 from pages.user_commands import UserCommands
 from pages.store_table import StoreTable
+from pages.waits_pages import WhatWaitsPage, WhatWasSent
 from pages.workers import Workers
 from pages.workers_page import WorkersPage
 from pages.pos_control_api import PosControlApi
@@ -205,6 +206,8 @@ def before_scenario(context, scenario):
     context.routes_page = RoutesPage(context.world)
     context.route_page = RoutePage(context.world)
     context.delivery_page = DeliveryPage(context.world)
+    context.what_waits_page = WhatWaitsPage(context.world)
+    context.what_was_sent = WhatWasSent(context.world)
     context.hold_pages = HoldPages(context.world, context.approvals, context.audit_log)
     context.workers_page = WorkersPage(context.world)
     context.data_pages = DataPages(context.world)
