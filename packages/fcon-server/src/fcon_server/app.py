@@ -25,6 +25,7 @@ from fcon_server import (
     run_pages,
     token_pages,
     user_pages,
+    waits_pages,
     worker_pages,
 )
 from fcon_server.api import routes as api
@@ -173,6 +174,7 @@ def build_app(  # noqa: PLR0913  # keyword-only settings with defaults: each cal
     app.include_router(worker_pages.router())
     app.include_router(route_pages.router())
     app.include_router(route_pages.actions_router())
+    app.include_router(waits_pages.router())
     app.include_router(delivery_pages.router())
     app.include_router(data_pages.router())
     app.include_router(user_pages.router())

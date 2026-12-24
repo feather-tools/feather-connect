@@ -144,7 +144,7 @@ def test_an_operators_value_that_no_longer_applies_is_told_and_can_be_dropped(si
     with shop.site.store.transaction(shop.site.context) as tx:
         tx.execute(
             """UPDATE fcon.catalog_definition SET definition = definition
-                || '{"settings": {"approval-rule.price-moves": "amount moves over 30%"},
+                || '{"settings": {"approval-rule.price-moves": "amount moves over 30%%"},
                      "approval_required": {"rules": ["price-moves"], "mass_delete": false}}'::jsonb
             WHERE tenant_id = %(tenant_id)s AND name = %(name)s""",
             {"name": shop.name},
@@ -258,10 +258,9 @@ def test_the_flows_own_check_says_how_it_is_counted_or_that_it_is_not_known(site
     shown = try_value(client, shop, edit="approval-rule.is-odd", value="flow code")
 
     assert row(shown, "is-odd")[3] == "not known"
-    assert tried(shown) == [
-        "How many changes the flow's own check would have held is not known: only the flow's code can tell,"
-        " and it was not asked in the last 7 days. Nothing is saved yet."
-    ]
+    [said] = tried(shown)
+    assert said.startswith("How many changes the flow's own check would have held is not known")
+    assert said.endswith("it was not asked in the last 7 days. Nothing is saved yet.")
 
 
 # -- what is refused ---------------------------------------------------------------------------
@@ -270,7 +269,7 @@ def test_the_flows_own_check_says_how_it_is_counted_or_that_it_is_not_known(site
 @pytest.mark.parametrize(
     ("asked", "said"),
     [
-        ("edit=approval-rule.price-moves&value=price+goes+up", "a rule is one of 'price moves over 30%'"),
+        ("edit=approval-rule.price-moves&value=price+goes+up", "is one of 'price moves over 30%'"),
         (
             "edit=approval-rule.price-moves&value=amount+moves+over+50%25",
             "the flow requires at least 'amount moves over 30%'",

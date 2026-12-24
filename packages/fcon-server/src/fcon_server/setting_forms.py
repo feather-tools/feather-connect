@@ -48,6 +48,12 @@ class Pressed:
     reason: str
 
 
+def refusal_text(refusal: NeedsAReasonError | SettingRefusedError) -> str:
+    """Why a setting's value was not taken, as a sentence, and what would be for one that is no value of it."""
+    text = as_sentence(refusal)
+    return f"{text} {refusal.expected}" if isinstance(refusal, BadValueError) else text
+
+
 def shown(work: Callable[[], Response]) -> Response:
     """The page `work` gives; 403 for a role that may not see it, 404 for an entry the code does not declare."""
     try:
@@ -75,10 +81,8 @@ def answer_change(  # the change, what it is of, and the three pages that may an
             return refused(CHANGED_SINCE_READ.format(what), 409)
         except WaitsForAnOffFlowError as refusal:
             return refused(as_sentence(refusal), 409)
-        except BadValueError as refusal:
-            return reopened(f"{as_sentence(refusal)} {refusal.expected}", 400)
         except (NeedsAReasonError, SettingRefusedError) as refusal:
-            return reopened(as_sentence(refusal), 400)
+            return reopened(refusal_text(refusal), 400)
         return RedirectResponse(done, status_code=303)
 
     return shown(changed)

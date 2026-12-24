@@ -76,7 +76,7 @@ def source_text(value: InForce) -> str:
     return value.layer.value
 
 
-def _below(value: InForce) -> str | None:
+def below_text(value: InForce) -> str | None:
     """The value an operator's stands over: the code's own, or the default; None when no operator's is in force."""
     if value.below is None:
         return None
@@ -86,7 +86,7 @@ def _below(value: InForce) -> str | None:
 
 def shown_line(value: InForce) -> SettingLine:
     """A setting that is only shown."""
-    return SettingLine(value.setting, value.value, _below(value), source_text(value))
+    return SettingLine(value.setting, value.value, below_text(value), source_text(value))
 
 
 def editable_line(page: SettingsPage, value: InForce, asked: Asked) -> SettingLine:
@@ -110,4 +110,4 @@ def editable_line(page: SettingsPage, value: InForce, asked: Asked) -> SettingLi
             reason_id=f"clear-reason-{setting}",
         )
     edit_href = address(page.path, ((EDIT_FIELD, setting),))
-    return SettingLine(setting, value.value, _below(value), source_text(value), edit_href, editing, clear)
+    return SettingLine(setting, value.value, below_text(value), source_text(value), edit_href, editing, clear)

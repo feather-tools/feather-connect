@@ -97,6 +97,11 @@ def setting_path(name: str, setting: str) -> str:
     return f"{settings_path(name)}/{quote(setting, safe='')}"
 
 
+def what_waits_path(name: str) -> str:
+    """The page of what of a route waits for approval."""
+    return f"{route_path(name)}/what-waits"
+
+
 def delivery_path(delivery_id: UUID) -> str:
     """A delivery's page."""
     return f"{DELIVERIES_PATH}/{delivery_id}"
@@ -235,7 +240,7 @@ def routes_view(who: Who, page: RoutesPage, after: str) -> RoutesView:
 # -- a route: its place, and its deliveries ----------------------------------------------------
 
 
-def _shell(who: Who, name: str, path: str, tab: str = "", fields: Fields = ()) -> Shell:
+def route_shell(who: Who, name: str, path: str, tab: str = "", fields: Fields = ()) -> Shell:
     """The shell of one of a route's pages, with its tabs; `tab` names the page in the breadcrumbs."""
     crumbs = [Link("Routes", ROUTES_PATH), Link(name, route_path(name))]
     if tab:
@@ -250,6 +255,7 @@ def _shell(who: Who, name: str, path: str, tab: str = "", fields: Fields = ()) -
         tabs=(
             ("Deliveries", route_path(name)),
             ("Set aside", set_aside_path(name)),
+            ("What waits", what_waits_path(name)),
             ("Settings", settings_path(name)),
         ),
     )
@@ -422,7 +428,7 @@ def route_view(who: Who, route: ShownRoute, read: RouteDeliveries, changed: str,
     fields: Fields = ((STATE_FIELD, narrowed.state or ""), (ERROR_FIELD, narrowed.error or ""))
     older = read.page.older
     return RouteView(
-        shell=_shell(who, name, path, fields=(*fields, (BEFORE_FIELD, read.before))),
+        shell=route_shell(who, name, path, fields=(*fields, (BEFORE_FIELD, read.before))),
         standing=standing,
         set_by=source_text(route.setting(PAUSE if standing.state == "paused" else SWITCH)),
         dataset=Link(route.dataset, dataset_path(route.dataset)),
@@ -536,7 +542,7 @@ def set_aside_view(
     path = set_aside_path(route.entry.name)
     older = None if page.older is None else replace(asked, before=page.older.text())
     return SetAsideView(
-        shell=_shell(who, route.entry.name, path, "Set aside", asked.fields),
+        shell=route_shell(who, route.entry.name, path, "Set aside", asked.fields),
         states=choices("any state", SET_ASIDE_STATES, asked.state),
         records=tuple(_set_aside_line(who, route, each, asked.fields) for each in page.records),
         older=None if older is None else Link("Older", address(path, older.fields)),
@@ -573,7 +579,7 @@ def route_settings_view(who: Who, route: ShownRoute, asked: Asked, alert: str | 
     path = settings_path(name)
     page = SettingsPage(path, partial(setting_path, name), _hint, asks_reason=who.protected)
     return RouteSettingsView(
-        shell=_shell(who, name, path, "Settings"),
+        shell=route_shell(who, name, path, "Settings"),
         settings=tuple(
             editable_line(page, each, asked) if each.setting in EDITABLE else shown_line(each)
             for each in route.entry.settings
