@@ -20,4 +20,4 @@ def test_a_text_that_names_no_group_is_none(text: str):
 def test_a_part_is_all_of_a_hold_when_nothing_but_kinds_is_named():
     assert Part(kinds=frozenset({"changes"})).is_all
     assert not Part(group=Group("department", "ab" * 32)).is_all
-    assert not Part(rule="").is_all
+    assert not Part(rule="-").is_all

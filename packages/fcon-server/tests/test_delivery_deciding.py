@@ -263,7 +263,7 @@ def test_the_changes_no_rule_holds_are_a_part_too(route: NewRoute):
     deliver(orders, Shop(), an_order(1001), an_order(1002))
     [hold_id] = waiting_holds(orders)
 
-    assert decide(orders, hold_id, Part(rule="")).left == 0
+    assert decide(orders, hold_id, Part(rule="-")).left == 0
 
 
 # Deletes are not approved together with other changes, unless both are named.
