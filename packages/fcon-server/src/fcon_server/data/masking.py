@@ -3,8 +3,9 @@
 A dataset names its personal fields, and the one that identifies a person, in its definition. Old
 versions still hold what an older definition called personal, so a field is hidden when any
 definition ever recorded of the dataset names it. A definition whose list can't be read hides
-every field but the key. Hidden is hidden for everyone: nothing here takes a caller's rights.
-A slice is named by its records' values, so a part taken from a personal field is hidden too.
+every field but the key. On the Data pages hidden is hidden for everyone.
+A slice is named by its records' values, so a part taken from a personal field is hidden too; the pages
+of deliveries and holds give its whole name to one who may see personal data (`slice_names`).
 """
 
 import json
@@ -15,6 +16,7 @@ from typing import Any, cast
 from uuid import UUID
 
 from fcon_sdk.core.partitions import Field, Scheme, business_name
+from fcon_server.data.versions import Dataset
 from fcon_server.store.transaction import Transaction
 
 HIDDEN = "****"
@@ -53,6 +55,35 @@ class Personal:
     def _hides_part(self, part: Field) -> bool:
         """Whether the part of a slice's name is taken from a personal field; a bucket is taken from none."""
         return bool(part.source) and self.hides(part.source)
+
+
+@dataclass(frozen=True)
+class SliceNames:
+    """How the slices of a dataset are named for one caller: whole, or with their personal parts hidden."""
+
+    scheme: Scheme
+    personal: Personal | None  # None for one who may see personal data
+
+    def of(self, values: Mapping[str, object], labels: Mapping[str, str] | None) -> str:
+        """The slice's name for the caller."""
+        if self.personal is None:
+            return business_name(self.scheme, values, labels)
+        return self.personal.slice_name(self.scheme, values, labels)
+
+
+def slice_names(tx: Transaction, dataset: Dataset, *, may_see: bool) -> SliceNames:
+    """The names of the dataset's slices for a caller, who may see personal data or not (`may_see`)."""
+    return SliceNames(dataset.scheme, None if may_see else personal_of(tx, dataset.id, dataset.key_field))
+
+
+def destination_id(dest_id: str | None, key: str, sent_as: str | None) -> str | None:
+    """A destination's id of the record `key` for one who may not see personal data.
+
+    Hidden when it is, or can't be told not to be, another key the record was sent as: a transform may have
+    made that key of a personal field. `sent_as` is None when what it was sent as is not known.
+    """
+    is_told = sent_as is not None and (sent_as == key or sent_as != dest_id)
+    return dest_id if is_told or dest_id is None else HIDDEN
 
 
 def as_text(value: object) -> str:

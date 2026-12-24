@@ -12,8 +12,8 @@ from datetime import datetime, timedelta
 from typing import Any, LiteralString
 from uuid import UUID
 
-from fcon_sdk.core.partitions import Scheme, business_name
 from fcon_server.catalog.known_settings import Kind, length_of, setting_named
+from fcon_server.data.masking import SliceNames, slice_names
 from fcon_server.delivery.deciding import NoSuchHoldError
 from fcon_server.delivery.following import Following, behind_delivery, behind_records
 from fcon_server.delivery.hold_changes import ChangeShown, Totals, changes_of, place_of, totals_of
@@ -104,15 +104,18 @@ def list_holds(store: Store, caller: Caller) -> list[HoldShown]:
     """The tenant's holds, waiting ones first, oldest first; for an approver (`require_hold_approver`)."""
     require_hold_approver(store, caller)
     with store.transaction(caller.context) as tx:
-        return shown_of(tx, tx.fetch_all(Listed, _ALL))
+        return shown_of(tx, tx.fetch_all(Listed, _ALL), may_see=caller.may_see_personal_data)
 
 
-def shown_of(tx: Transaction, found: Sequence[Listed]) -> list[HoldShown]:
-    """The holds read, each as it is shown: its slice by its business name, and marked when it waits too long."""
-    schemes = {each: dataset_of(tx, each).scheme for each in {row.dataset_id for row in found}}
+def shown_of(tx: Transaction, found: Sequence[Listed], *, may_see: bool) -> list[HoldShown]:
+    """The holds read, each as it is shown: its slice by its business name, and marked when it waits too long.
+
+    A part of the name taken from a personal field is hidden unless the caller `may_see` personal data.
+    """
+    names = {each: slice_names(tx, dataset_of(tx, each), may_see=may_see) for each in {row.dataset_id for row in found}}
     limits = {each: _alert_after(tx, each) for each in {row.route_id for row in found if row.state == "waiting"}}
     now = tx.now()
-    return [_shown(row, schemes[row.dataset_id], _is_late(row, limits, now)) for row in found]
+    return [_shown(row, names[row.dataset_id], _is_late(row, limits, now)) for row in found]
 
 
 _ALERT_AFTER = "hold-alert-after"
@@ -134,9 +137,9 @@ def _is_late(row: Listed, limits: Mapping[UUID | None, timedelta], now: datetime
     return row.state == "waiting" and now - row.created_at > limits[row.route_id]
 
 
-def _shown(row: Listed, scheme: Scheme, waiting_too_long: bool) -> HoldShown:
+def _shown(row: Listed, names: SliceNames, waiting_too_long: bool) -> HoldShown:
     """The hold as it is shown, its slice by its business name."""
-    name = None if row.values is None else business_name(scheme, row.values, row.labels)
+    name = None if row.values is None else names.of(row.values, row.labels)
     decided = (row.state, row.decided_by, row.reason, row.row_version, waiting_too_long)
     return HoldShown(row.id, row.kind, row.route, name, row.version, *decided)
 
@@ -145,7 +148,7 @@ def one_hold(store: Store, caller: Caller, hold_id: UUID) -> HoldShown:
     """One hold as the list shows it; for an approver. Raises `NoSuchHoldError` for none, and for another tenant's."""
     require_hold_approver(store, caller)
     with store.transaction(caller.context) as tx:
-        [shown] = shown_of(tx, [_read(tx, hold_id)])
+        [shown] = shown_of(tx, [_read(tx, hold_id)], may_see=caller.may_see_personal_data)
     return shown
 
 
@@ -170,12 +173,12 @@ def show_hold(  # the hold, the page of it, and how it is grouped
     require_hold_approver(store, caller)
     with store.transaction(caller.context) as tx:
         found = _read(tx, hold_id)
-        [shown] = shown_of(tx, [found])
+        may_see = caller.may_see_personal_data
+        [shown] = shown_of(tx, [found], may_see=may_see)
         if found.state != "waiting":
             return HoldWithChanges(**vars(shown), behind=0, changes=[])
         held_whole = found.delivery_id if found.kind == "delivery" else None
         following = following_of(tx, found)
-        may_see = caller.may_see_personal_data
         page = changes_of(tx, hold_id, held_whole, following, place_of(start), may_see_personal_data=may_see)
         totals = totals_of(tx, hold_id, held_whole)
         grouped_by = group_field(tx, found.route_id)

@@ -18,7 +18,7 @@ from data_kit import (
     viewer_of,
     wait,
 )
-from gate_kit import NewRoute, Shop, approve, deliver, deliver_all, new_route, reject
+from gate_kit import NewRoute, Shop, approve, deliver, deliver_all, new_route, reject, send
 from server_kit import Ledger, a_catalog, an_order
 
 from fcon_sdk.changes import Change
@@ -452,3 +452,31 @@ def test_a_slices_state_sent_since_counts_as_its_last_change(warehouse: Ledger):
 
 def test_every_state_of_a_delivery_has_its_words():
     assert set(history._OF_DELIVERY) == set(get_args(DeliveryState.__value__))  # pyright: ignore[reportPrivateUsage]
+
+
+def test_a_change_let_go_is_the_last_outcome_until_it_is_taken(route: NewRoute):
+    """At 10.00 there; 20.00 waited, was approved, and its delivery failed: the destination has 10.00 still."""
+    orders, shop = route({"approval-rule.big": "amount above 15.00"}), Shop()
+    deliver(orders, shop, an_order(1002))
+    deliver(orders, shop, an_order(1002, amount="20.00"))
+    assert now(orders) == "waits for approval"
+    released = approve(orders)
+    assert released is not None
+
+    assert now(orders) == "waits to be sent"
+    attempt = orders.started(released)
+    assert now(orders) == "being sent"
+    orders.run(lambda tx: recording.fail(tx, attempt, "lasting", "no answer"))
+    [on] = followed(orders, caller=operator_of(orders)).routes
+    assert (on.outcome, on.delivery_id) == ("failed; its delivery waits for an operator", released)
+
+
+def test_a_change_let_go_and_taken_is_applied(route: NewRoute):
+    orders, shop = route({"approval-rule.big": "amount above 15.00"}), Shop()
+    deliver(orders, shop, an_order(1002, amount="20.00"))
+    released = approve(orders)
+    assert released is not None
+    assert send(orders, shop, orders.started(released)) == "applied"
+
+    [on] = followed(orders, caller=operator_of(orders)).routes
+    assert (on.outcome, on.delivery_id) == ("applied", released)
