@@ -39,6 +39,12 @@ def test_what_matters_most_comes_first_then_what_differs_then_the_rest():
     assert change.why == "price moves from 100.00 to 200.00"
 
 
+def test_a_field_the_destination_does_not_give_comes_after_those_that_moved():
+    change = seen(kept_change(current={"price": "100.00"}), Missing.NOT_KNOWN, None, behind=0)
+
+    assert [(field.name, field.is_changed) for field in change.fields][:2] == [("price", True), ("item", True)]
+
+
 def test_a_field_is_shown_as_the_source_what_is_sent_and_the_destination_have_it():
     change = seen(kept_change(), {"price": "180.00"}, None, behind=0)
     by_name = {field.name: field for field in change.fields}
