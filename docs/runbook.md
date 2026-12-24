@@ -13,7 +13,10 @@ not build the feature. A change that adds an alert adds its entry here (`change-
 - **The database's upgrades:** `fcon db status` lists the upgrades applied, with when they ran,
   and those waiting; it changes nothing. `fcon db upgrade` applies the waiting ones.
 - **Logs:** one JSON object per line, each with the `tenant` and a `request_id`; follow one
-  request by its id. A password, a session id or a form token never appears in a log line.
+  request by its id. A password, a session id or a form token never appears in a log line, nor the
+  part of an address after its `?`.
+- **On the dashboard:** the overview's "Needs a look" counts failed deliveries, records set aside,
+  holds and flows that wait. Routes, Holds and Data show each; Administration has the audit log.
 
 ## Common situations
 
@@ -43,8 +46,8 @@ not build the feature. A change that adds an alert adds its entry here (`change-
   No account is ever locked.
 - **First checks:** the audit records for that name (refused sign-ins, waits); whether the user is
   disabled (`fcon users list`).
-- **What to do:** ask them to wait a minute and try once more. Resetting someone's password
-  comes with the user-management pages; until then, a lost password needs a new user.
+- **What to do:** ask them to wait a minute and try once more. Nothing sets a user's password
+  again yet: a lost password needs a new user (the Users page, or `fcon users add`).
 
 ### The first administrator's password was lost
 
@@ -273,11 +276,12 @@ the sign-in".
   ones included. A rate reached by a CI token no one expected to publish that often may mean the
   token leaked.
 - **First checks:** `fcon registry limits` on the server's machine shows the limits. For the
-  rate, the audit log shows who published and when.
-- **What to do:** for the quota, an administrator raises it (`fcon registry limits --quota-gb
-  <n>`); a withdrawn version that is not installed gives back its file's space (`fcon withdraw`). For the rate, wait for the hour
-  to pass or raise it (`--publishes-per-hour <n>`); if the token may have leaked, revoke it
-  (`fcon tokens revoke`) and make a new one.
+  rate, the audit log shows who published and when. An administrator sees both on the dashboard,
+  under Administration.
+- **What to do:** for the quota, an administrator raises it (the Registry page, or `fcon registry
+  limits --quota-gb <n>`); a withdrawn version that is not installed gives back its file's space
+  (`fcon withdraw`). For the rate, wait for the hour to pass or raise it (`--publishes-per-hour
+  <n>`); if the token may have leaked, revoke it (`fcon tokens revoke`) and make a new one.
 
 ### An install waits for a worker
 
@@ -388,8 +392,8 @@ is shown, not failed: the run's page and `fcon runs` say "waiting for budget sho
 
 - **First checks:** `fcon budgets` lists each budget the code names or an operator set, its limits,
   its reserved share and the calls used in each window now (`--json` gives each window under
-  `"windows"`). A day's limit used up waits until 00:00 UTC; a second's or a minute's frees within
-  seconds.
+  `"windows"`), and so does the dashboard's Budgets page. A day's limit used up waits until 00:00
+  UTC; a second's or a minute's frees within seconds.
 - **It carries on by itself:** the server's scheduler leader wakes every task whose window has
   ended (every 5 s, so a per-second wait can last a few seconds longer), and calls given back by
   other work wake waiters sooner. With no `fcon server` running, nothing wakes them (see "A flow
@@ -512,11 +516,13 @@ A deliver task fails with its delivery: a lasting error from the destination, th
 try, or a third crash of its package. The delivery's attempts say why.
 
 - **First checks:** `fcon data deliveries <route>` shows the failed delivery and its attempts;
-  `fcon runs` shows the run succeeded all the same (a delivery fails alone).
-- **What to do:** once the cause is fixed, either `fcon retry <task id>` (the worker's log line
+  `fcon runs` shows the run succeeded all the same (a delivery fails alone). On the dashboard, the
+  route's page groups its failed deliveries by error, and a delivery's page shows its attempts.
+- **What to do:** once the cause is fixed, press Retry on the delivery's page, or use either
+  `fcon retry <task id>` (the worker's log line
   `deliver task <id> of delivery <id>, route <name>, failed` names the task; it is queued again,
   and its worker moves the delivery back to waiting with fresh tries) or `fcon data retry
-  <delivery id>` (the delivery moves to waiting and gets a new deliver task). Either is enough;
+  <delivery id>` (the delivery moves to waiting and gets a new deliver task). One of them is enough;
   the next section covers what stays stuck behind it meanwhile.
 
 ### A route is stuck behind a failed delivery
@@ -526,12 +532,16 @@ only there (other routes and slices go on).
 
 - **First checks:** `fcon data deliveries <route>` lists the slice's deliveries; the failed one
   shows its attempts, each with the error kind and message, and the ones behind it say which
-  version they wait behind. `fcon data set-aside <route>` lists records refused one by one.
+  version they wait behind. `fcon data set-aside <route>` lists records refused one by one. The
+  route's page shows the same, and its Set aside tab sends a record again or dismisses it with a
+  reason; one set aside as it was read has no route, so it can only be dismissed.
 - **What to do:** if the cause is fixed (a password, a missing field at the destination),
   `fcon data retry <delivery id>`. If a newer version holds the slice's whole state, `fcon data
   supersede <delivery id> --by <newer id>` lets the newer one carry it. If the version should
   never go, `fcon data skip <delivery id> --reason "..."`; the skip is recorded with the reason.
-  A delivery held for approval waits for `fcon holds approve` or `reject`.
+  A delivery held for approval waits for an approver (the Holds page, or `fcon holds`).
+- **To stop sending meanwhile:** pause the route on its page, for 1 hour to 7 days. The pause ends by
+  itself, or with Resume; what was read meanwhile then goes.
 - **When to escalate:** a delivery that fails again after a retry, with an error that names the
   product rather than the destination, goes to the developers with its attempts' output.
 
@@ -542,20 +552,20 @@ A route's approval gate holds unusual changes for a person and sends the rest (i
 default 100 records or 10% of what the destination has, whichever is reached first, and never
 fewer than 10.
 
-- **First checks:** `fcon holds --env <name>` lists the holds; one past its route's
-  `hold-alert-after` (a day by default) says "waiting too long". `fcon holds show <hold>` says what
-  each change would do, what the destination has and why it waits. `fcon data deliveries <route>`
-  shows a held delivery with its own reason. The worker's `fcon.approvals` log lines give counts
-  and rules' names, never a key or a value.
+- **First checks:** the Holds page, or `fcon holds --env <name>`, lists the holds; one past its
+  route's `hold-alert-after` (a day by default) says "waiting too long". `fcon holds show <hold>`
+  says what each change would do, what the destination has and why it waits. `fcon data deliveries
+  <route>` shows a held delivery with its own reason. The worker's `fcon.approvals` log lines give
+  counts and rules' names, never a key or a value.
 - **What waits behind it:** later changes of a waiting record or group wait behind it, and a
   delivery waiting whole holds back the later ones of its slice; `show` counts them (`BEHIND`).
   Other records and slices go on. A child record waits as long as its parent waits for approval.
-- **What to do:** decide it, `fcon holds approve|reject <hold> --reason "..."`, whole, by
-  `--rule` or by `--key`. A change that waits again after an approval, "changed at the destination
-  since it was approved", was changed there by someone else: look at the new value and decide
-  again. One that waits again every time is a field the destination changes on its own (a
-  timestamp, a counter): reject it and have the route stop sending that field, or drop the rule
-  that compares it.
+- **What to do:** decide it on its page, or with `fcon holds approve|reject <hold> --reason "..."`:
+  whole, by reason, by group or by record, its deletes apart from its other changes. A change that
+  waits again after an approval, "changed at the destination since it was approved", was changed
+  there by someone else: look at the new value and decide again. One that waits again every time is
+  a field the destination changes on its own (a timestamp, a counter): reject it and have the route
+  stop sending that field, or drop the rule that compares it.
 - **It waits whole, saying "how many records it would delete is not known":** a route that replaces
   slices compares a replacement with what its last one sent, and those answers have expired
   (`keep-answers`). Approve it after checking what the slice holds, or reject it.
@@ -564,8 +574,13 @@ fewer than 10.
   needs approval but a record of it holds one of the connection's secrets, which is never stored.
   Fix the transform that puts the secret in the record, then `fcon data retry`. On a route that
   doesn't replace slices such a record is set aside instead, saying the same.
-- **To stop the gate at once:** `fcon settings set <route> approval never --reason "..."`. A rule
-  or limit the flow requires stays.
+- **An approver sees keys and rules but no values:** they lack the personal-data right. An
+  administrator gives it on the Users page, or with `fcon users set-grants <name> --personal-data
+  yes`.
+- **Too much waits, or too little:** the route's What waits tab says how many of the last 7 days'
+  changes each rule or limit would have held, and tries a value before it is saved.
+- **To stop the gate at once:** `fcon settings set <route> approval never --reason "..."`, or the
+  same mode on the What waits tab. A rule or limit the flow requires stays.
 - **Going back to the version before the gate:** decide every waiting hold first. That version
   ignores the kept changes, so an undecided hold of records is never sent.
 - **When to escalate:** a hold that shows no changes while it waits, or a delivery held with a
@@ -637,10 +652,10 @@ learns nothing; the reason is only in the server's log.
 A flow that waits for its data (`fc.Ready`) starts once per period and value of its split field,
 when every dataset it names is read through the period, or delivered through it to a route.
 
-- **First checks:** `fcon readiness <flow>` lists the periods with their state and what each
-  waits for: a dataset not yet read through, a route not yet applied, "switched off", or the
-  readiness interval. A dataset fed by events also waits for its quiet time and for its events
-  still in the inbox.
+- **First checks:** the dashboard's Readiness page, or `fcon readiness <flow>`, lists the periods
+  with their state and what each waits for: a dataset not yet read through, a route not yet applied,
+  "switched off", or the readiness interval. A dataset fed by events also waits for its quiet time
+  and for its events still in the inbox.
 - **What to do:** read the missing dataset, or fix the route the period waits for. A period that
   will get no more data (a shop closed for the day) is closed by hand:
   `fcon readiness close <flow> <period start> [--split <value>] --reason "..."`, audited.

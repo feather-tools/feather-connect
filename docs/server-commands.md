@@ -34,21 +34,26 @@ fcon tokens list
 fcon tokens revoke ci
 ```
 
+- An administrator can do the same on the dashboard's API tokens page (ADR 0050).
 - A token is `fcon_` and 43 URL-safe characters. `add` prints it once; the server keeps only its
   SHA-256, and `list` never shows it.
 - A token belongs to a user (`--user`), and never acts above them. Give CI and agents users of
   their own (`fcon users add build-bot --role developer`). An unknown or disabled user is refused;
-  `list` shows each token's user.
-- Its role is viewer, operator or developer. No token is an administrator's: administration stays
-  on the server's machine. At each request the token acts with the lower of its own role and its
-  user's role now: make the user a viewer (`fcon users set-role build-bot viewer`) and their
-  operator's token can no longer retry.
+  `list` shows each token's user, and when it was last used, to the hour.
+- Its role is viewer, operator or developer. No token is an administrator's: administration is done
+  on the server's machine or on the dashboard, never with a token. At each request the token acts
+  with the lower of its own role and its user's role now: make the user a viewer (`fcon users
+  set-role build-bot viewer`) and their operator's token can no longer retry.
 - While its user is disabled (`fcon users disable build-bot`), a token is refused like an unknown
   one; enabling the user brings it back, unless it was revoked or has expired. Users are never
   removed, only disabled.
 - `--personal-data` grants it personal data unmasked, and only when its user has that grant too:
-  the grant is carried with the token's caller, but no command uses it yet; `fcon query` (issue
-  83) will.
+  without both, `fcon holds show` gives keys and rules only. `fcon query` (issue 83) will use it too.
+- A person's two rights besides the role, to decide holds (`--approver`, from an operator up) and to
+  see personal data, are given with `fcon users add` or changed later with `fcon users set-grants
+  <name> [--approver yes|no] [--personal-data yes|no]`, which shows them when neither is given;
+  `fcon users list` shows them under HOLDS and PERSONAL DATA. They apply from the person's next
+  request.
 - It lasts 90 days unless told, at most 365. `revoke` stops it at once. Making and revoking are
   in the audit log; the token's actions are recorded as `token:<id>`.
 - `--publish` makes a token that may only publish package versions, for CI: every other route
@@ -234,7 +239,8 @@ fcon packages --env production
 ## The registry's indexes and limits
 
 An administrator sets, on the server's machine as `fcon tokens` is run there, the package indexes
-a publish fetches libraries from and the registry's limits. Every change is in the audit log.
+a publish fetches libraries from and the registry's limits; the dashboard's Registry page does the
+same. Every change is in the audit log.
 
 ```
 fcon registry indexes add https://packages.example.com/simple/ [--username ci-reader] [--password]
@@ -263,13 +269,17 @@ fcon registry limits [--file-mb 500] [--quota-gb 10] [--publishes-per-hour 20]
 
 A route's approval gate sends normal changes at once and keeps unusual ones waiting for a person
 (issue #171). A hold is what waits: some records of a delivery, a group of them, or a whole
-delivery. Deciding needs the approver right on the user and on the token.
+delivery. Deciding needs the approver right on the user and on the token. The dashboard's Holds
+pages show and decide the same holds.
 
 ```
-fcon holds --env <name>                                        the holds, waiting ones first
-fcon holds show <hold> --env <name> [--from <place>]           a page of what the hold would change
-fcon holds approve <hold> --env <name> [--rule <name>] [--key <key>]... [--as-shown <row version>] [--reason <text>]
-fcon holds reject <hold> --env <name> [--rule <name>] [--key <key>]... [--as-shown <row version>] --reason <text>
+fcon holds --env <name>                                   the holds, waiting ones first
+fcon holds show <hold> --env <name> [--by reason|field] [--from <place>]
+                                                          a page of what the hold would change
+fcon holds approve <hold> --env <name> [<part>] [--as-shown <row version>] [--reason <text>]
+fcon holds reject <hold> --env <name> [<part>] [--as-shown <row version>] --reason <text>
+
+<part>: [--rule <name>] [--group <group>] [--key <key>]... [--kind changes] [--kind deletes]
 ```
 
 - `show` lists each waiting change: its key, the change, what the destination has now (`THERE NOW`)
@@ -284,11 +294,19 @@ fcon holds reject <hold> --env <name> [--rule <name>] [--key <key>]... [--as-sho
   ones not opened too, so its confirmation says the same totals (`hold.totals` of the answer), and
   so does its audit record (`decided_totals` of the hold). A change is new where the destination
   lacks the record as far as known.
+- `show --by reason` also lists the rules with how many changes and deletes each holds, and `show
+  --by field` the groups of the route's `approval-group` field, each named as `--group` takes it: by
+  one of its changes, not by its value. A hold of more than 5,000 changes is not grouped by field.
 - `show` ends with the commands that decide the hold as it was shown: `--as-shown <row version>`.
   With it, a hold that changed since (a change joined it while its delivery was still judged) is
   refused as changed, and nothing is decided. Without it, what waits now is decided.
-- `--rule` decides only what that rule holds, and `--key`, given once or more, only those records.
-  Without either, all of the hold. A hold of a whole delivery is decided whole.
+- `--rule` decides only what that rule holds (`--rule -`, what no rule holds), `--group` only that
+  group, `--key`, given once or more, only those records, and `--kind` only the deletes or only the
+  other changes; together, what fits them all. Without any, all of the hold. A hold of a whole
+  delivery is decided whole.
+- Deletes and other changes are not approved together unless the command says so: an approval that
+  covers both is refused (`mixed-approval`) until it names `--kind changes`, `--kind deletes`, or
+  both. With `--as-shown` both are meant, since `show` gave how many deletes there are.
 - A reason is needed to reject, to approve a delete or anything the mass-delete guard held (a
   slice's replacement included), and for every decision in a protected environment.
 - An approval sends what was shown, as it was kept, not the source's newer value. Just before the
@@ -383,6 +401,9 @@ asked for is at most 300 characters; neither it nor a reason holds a control cha
 | `GET /api/v1/runs?flow=<name>&limit=<1-100>` | | `{"runs": [...]}` |
 | `GET /api/v1/tasks/<id>` | | the task |
 | `POST /api/v1/tasks/<id>/retry` | `{"row_version": N, "reason": "...", "on_switched_on_version": false}` | the task, queued |
+| `GET /api/v1/holds` | | `{"holds": [...]}`, waiting ones first |
+| `GET /api/v1/holds/<id>?from=<place>&by=<reason or field>` | | `{"hold": {...}}`, a page of its changes, its `totals`, and its `groups` when asked |
+| `POST /api/v1/holds/<id>/approve`, `.../reject` | `{"row_version": N, "reason": "...", "rule": "...", "group": "...", "keys": [...], "kinds": ["changes", "deletes"]}`, the part's fields each optional | what was decided |
 | `POST /api/v1/check` | `{"catalog": {...}, "settings": {"<full name>": ["<setting>", ...]}}` | `{"findings": [...]}` |
 | `PUT /api/v1/packages/<package>/<version>` | the package file, with `Content-Length` and `X-Fcon-Checksum` (its SHA-256, 64 lower-case hex digits) | the `publish` fields above |
 | `POST /api/v1/packages/<package>/install` | `{"version": "1.3" or null, "trial": false}` | the `install` fields above, once installed or refused, or after 45 seconds |
@@ -405,12 +426,16 @@ A refusal is `{"error": {"code", "message", "fix"}}`:
 | 409 | `publish-version` | the version is published already with another checksum |
 | 409 | `install-withdrawn`, `<command>-installing`, `uninstall-not-installed`, `uninstall-in-use` | the version is withdrawn, being installed, not installed, or used by unfinished work |
 | 409 | `uninstall-switched-on`, `switch-not-ready`, `switch-no-switch`, `switch-not-failed` | the version is switched on; it fails a switch-on check; no switch to cancel; no failed switch to restart |
+| 404 | `nothing-waits` | nothing in the hold waits of the part named |
+| 409 | `hold-decided` | the hold was decided already |
 | 404 | `switch-not-found` | no published version, or package, of that name |
 | 409 | `retry-not-installed` | the task's version is no longer installed, and `on_switched_on_version` was not asked |
 | 411 | `length-required` | a publish without `Content-Length` |
 | 413 | `body-too-large` | a JSON body is over 1 MB |
 | 413 | `publish-size`, `publish-quota` | the file is over the file cap, or the registry's quota is used up |
 | 422 | `needs-a-reason` | a change in a protected environment without a reason |
+| 422 | `mixed-approval` | an approval covers deletes and other changes without naming both `kinds` |
+| 422 | `decided-whole` | a part named of a hold of a whole delivery |
 | 422 | `bad-request` | a parameter or body not of the form above |
 | 422 | `publish-checksum`, `publish-description`, `publish-contract`, `publish-lock`, `publish-file` | the publish's check of that name refused the file |
 | 429 | `publish-rate` | the token or user has published as many versions in the last hour as it may |

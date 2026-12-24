@@ -31,7 +31,8 @@ flowchart LR
 Goals: every page the four issues name; every action through a service with the one rights check;
 no action done twice; no list or block read without a limit; no personal value or secret on a page.
 
-Non-goals: unmasking personal fields (R10.5); acting on a delivery beyond its set-aside records;
+Non-goals: unmasking personal fields (R10.5); acting on a delivery beyond its set-aside records and
+a Retry of a failed one, on its own page (a deliver task belongs to no run, so no run's page has it);
 the menu by role (#114); what #168 changes about switching off and on.
 
 ## Decisions
@@ -53,12 +54,13 @@ viewer refused every value on the Data pages (R7.16 gives them the data, masked)
 ### 2. A dataset's personal fields are masked by the service, for everyone
 
 A record leaves `fcon_server.data` for a page with each `personal` field, and the person key,
-replaced by `****`, and a field that changed says only that it did. Nothing can ask for the plain
-value yet. A field is
-masked when any recorded definition of the dataset named it personal, since old versions still hold
-it; definitions are kept unchanged. A dataset with none readable masks every field but the key. What a route sent or would send (a delivery's changes, a hold) is
-made by its transform, which may have renamed a personal field, so none of its values shows without
-the right to see personal data (decision 10): keys, kinds, reasons and counts do.
+replaced by `****`, a slice's name included when it is split by such a field, and a field that
+changed says only that it did. Nothing can ask for the plain value yet. A field is masked when any
+recorded definition of the dataset named it personal, since old versions still hold it; definitions
+are kept unchanged. A dataset with none readable masks every field but the key. What a route sent or
+would send (a delivery's changes, a hold) is made by its transform, which may have renamed a
+personal field, so none of its values shows without the right to see personal data (decision 10):
+keys, kinds, reasons and counts do.
 
 Rejected: masking in the template (the next page forgets it); the grant that shows them (R10.5
 records each look; it is #83's); masking the payload by field name.
@@ -68,7 +70,8 @@ records each look; it is #83's); masking the payload by field name.
 A version keeps its changes, not the whole slice. The keys changed by any version after the first
 and up to the second are gathered in key order, 25 a page, and each is read as it was at both; a key
 that ends as it began is left out. "Compared with nothing" (from 0) is allowed. The versions between
-two compared are at most 200, and the page says to choose nearer ones.
+two compared are at most 200, and their changes at most 20,000; past that the page says to choose
+nearer ones.
 
 A version whose records are no longer kept (ADR 0039) can't be compared; the page says so, and the
 versions listed say which.
@@ -79,10 +82,10 @@ Rejected: rebuilding both whole slices (a slice may hold millions of records); a
 ### 4. A record's history is read backwards, a bounded number of versions at a time
 
 The record's row says which slice it is in and which version changed it last. The history looks
-through the slice's versions from there, 50 a page. When a version that changed the record took
-records from other slices, those are looked through too, under the same limit: a version keeps which
-slices its moved records came from, not which record came from which. The page offers to look further
-back, and stops where versions are no longer kept.
+through the slice's versions from there, 50 a page and at most 400 stored blocks. When a version
+that changed the record took records from other slices, those are looked through too, under the same
+limit: a version keeps which slices its moved records came from, not which record came from which.
+The page offers to look further back, and stops where versions are no longer kept.
 
 Rejected: an index of every record's versions (a row more per change, for ever, for a page rarely
 opened).
@@ -152,8 +155,10 @@ The page groups by reason, by the route's group field, or by record; a hold is o
 slice is the list's own row. Groups by reason are counted in the database. Groups by a field, and
 the biggest change first, need the kept changes themselves: they are read for a hold of up to 5,000
 changes; a bigger one shows its changes as kept, 200 a page, and says so. The biggest change is the
-one whose named field moved by the largest share. A group is named in an address and a form by the
-digest the gate already uses, never by its value.
+one whose named field moved by the largest share. An approver without the right to see personal data
+gets the changes in the order they are kept, since the biggest first would tell them how big. A group
+is named in an address, a form and a command by one of its changes, never by its value, nor by the
+digest the gate uses: a value of few possible ones can be found from its digest.
 
 Rejected: the order kept as a column (a migration and a write per change for every hold, to sort a
 page); grouping one page at a time (a group's count and its Approve would cover less than they say).
@@ -162,11 +167,11 @@ page); grouping one page at a time (a group's count and its Approve would cover 
 
 Approve and Reject lead to a confirmation: how many changes of each kind go where, exactly as shown,
 the hold's totals, and the reason where one is needed. It posts the part by its names (a rule, a
-group's digest, up to 200 keys), the hold's row version, and which kinds it decides. A part with
-deletes among other changes is never approved in one press: the page offers the others, and the
-deletes on their own; the service refuses a mixed part that doesn't say it decides both. A delivery
-held as one is decided whole, so its deletes have a box of their own to tick. The version makes a
-second press, and one from a page read before another decision, change nothing.
+group's change, the keys of a page at most), the hold's row version, and which kinds it decides. A
+part with deletes among other changes is never approved in one press: the page offers the others,
+and the deletes on their own; the service refuses a mixed part that doesn't say it decides both. A
+delivery held as one is decided whole, so its deletes have a box of their own to tick. The version
+makes a second press, and one from a page read before another decision, change nothing.
 
 Rejected: a dialog (needs scripts); re-reading the selection from the session (another tab changes
 it).
@@ -175,9 +180,9 @@ it).
 
 For each rule and the mass-delete limits, as typed and before saving, the last 7 days' answered
 changes of the route are judged by the gate's own functions, each record against the one sent before
-it. At most 20,000 changes are read, newest deliveries first, and the page says how many. The flow's
-own precondition runs only in its package's code, so its number is the count kept as deliveries were
-judged, or "not known".
+it, and each rule counted alone, whatever the route's mode. At most 20,000 changes are read, newest
+deliveries first, and the page says how many. The flow's own precondition runs only in its package's
+code, so its number is the count kept as deliveries were judged, or "not known".
 
 Rejected: running the package's code for a preview (a host start for a look); only the counts kept
 under the rules in force (says nothing of a value not saved yet, which is what #171 asks).
