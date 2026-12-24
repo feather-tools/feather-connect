@@ -178,6 +178,14 @@ ignore_names = [
     "only_error",
     "no_delivery",
     "dismissed",
+    "record_action",  # the Data pages' (dashboard-pages)
+    "compare_action",
+    "compare_from",
+    "first_version",
+    "second_version",
+    "fields_heading",
+    "no_fields",
+    "no_routes",
     "pytestmark",  # pytest reads a test module's marks from it
     "pytest_plugins",  # pytest reads the plugins a root conftest turns on from it
     "total_tokens",  # anyio's thread limit, set by a test that fills every worker thread

@@ -10,6 +10,7 @@ from starlette.types import ASGIApp
 from fcon_server import (
     connection_pages,
     connector_pages,
+    data_pages,
     delivery_pages,
     flow_pages,
     health,
@@ -167,6 +168,7 @@ def build_app(  # noqa: PLR0913  # keyword-only settings with defaults: each cal
     app.include_router(route_pages.router())
     app.include_router(route_pages.actions_router())
     app.include_router(delivery_pages.router())
+    app.include_router(data_pages.router())
     app.include_router(api.router(app.state.environment))
     app.include_router(hooks.router())
     app.mount(pages.STATIC_PATH, StaticFiles(directory=pages.STATIC_DIRECTORY))

@@ -1,0 +1,87 @@
+"""Hiding personal values wherever a page shows a stored record (dashboard-pages, design decision 2; R10.5, R7.6).
+
+A dataset names its personal fields, and the one that identifies a person, in its definition. Old
+versions still hold what an older definition called personal, so a field is hidden when any
+definition ever recorded of the dataset names it. A definition whose list can't be read hides
+every field but the key. Hidden is hidden for everyone: nothing here takes a caller's rights.
+"""
+
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import date, datetime
+from typing import Any, cast
+from uuid import UUID
+
+from fcon_server.store.transaction import Transaction
+
+HIDDEN = "****"
+_LONGEST = 500  # characters of one value a page shows
+
+
+@dataclass(frozen=True)
+class Personal:
+    """What of a dataset's records is personal: these fields, or every field but the key."""
+
+    key_field: str
+    fields: frozenset[str] = frozenset()
+    is_unreadable: bool = False
+
+    def hides(self, name: str) -> bool:
+        """Whether the field's values are never shown."""
+        return name in self.fields or (self.is_unreadable and name != self.key_field)
+
+    def text(self, name: str, value: object) -> str:
+        """The field's value as a page shows it."""
+        return HIDDEN if self.hides(name) else as_text(value)
+
+    def shown(self, fields: Mapping[str, object]) -> dict[str, str]:
+        """Every field of a record as a page shows it, in the record's order; one without a value is left out."""
+        return {name: self.text(name, value) for name, value in fields.items() if value is not None}
+
+
+def as_text(value: object) -> str:
+    """A field's value as text: a time in ISO form, a list or an object as JSON, a long one cut short."""
+    if isinstance(value, bool):
+        text = "true" if value else "false"
+    elif isinstance(value, datetime | date):
+        text = value.isoformat()
+    elif isinstance(value, list | dict):
+        text = json.dumps(value, ensure_ascii=False, default=str)
+    else:
+        text = str(value)
+    return text if len(text) <= _LONGEST else f"{text[:_LONGEST]}…"
+
+
+@dataclass(frozen=True)
+class _Named:
+    """What one recorded definition of the dataset calls personal, as JSON; null when it says nothing."""
+
+    personal: Any
+    person_key: Any
+
+
+_DEFINITIONS = """
+    SELECT DISTINCT d.definition -> 'personal' AS personal, d.definition -> 'person_key' AS person_key
+    FROM fcon.catalog_definition d WHERE d.tenant_id = %(tenant_id)s AND d.entry_id = %(id)s
+"""
+
+
+def personal_of(tx: Transaction, dataset_id: UUID, key_field: str) -> Personal:
+    """What any recorded definition of the dataset names personal."""
+    fields: set[str] = set()
+    is_unreadable = False
+    for found in tx.fetch_all(_Named, _DEFINITIONS, {"id": dataset_id}):
+        for name in _names(found.personal) + ([] if found.person_key is None else [found.person_key]):
+            if isinstance(name, str):
+                fields.add(name)
+            else:
+                is_unreadable = True
+    return Personal(key_field, frozenset(fields), is_unreadable)
+
+
+def _names(personal: object) -> list[object]:
+    """The names a definition lists; for one whose list is no list, itself, which is no name."""
+    if personal is None:
+        return []
+    return cast(list[object], personal) if isinstance(personal, list) else [[personal]]
