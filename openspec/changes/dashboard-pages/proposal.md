@@ -47,7 +47,7 @@ refusals are the same. Where the environment is protected, a change to a route, 
 set-aside record asks for a reason. A form carries the version its page read: a second press does
 nothing more, and a change someone else made meanwhile is shown, not overwritten.
 
-A person can be given the right to see personal data, as a token can: without it an approver sees
+An administrator can give a person the right to see personal data, and to decide holds: without it an approver sees
 each waiting change's key, reason and kind, not its values. A route's code may name the field that
 titles a record and those that matter most. `fcon holds` can group and decide by group as the page
 does.
@@ -89,8 +89,8 @@ None.
   would have held; when a token was last used.
 - `fcon_sdk`: a route's `review`, the field that titles a record and those that matter most.
 - `fcon_cli`: `fcon tokens` shows when a token was last used; `fcon holds` groups and decides by
-  group; `fcon users` gives and takes the right to see personal data.
-- Data: one migration that only adds: two columns and the indexes the lists read by.
+  group; `fcon users` gives and takes the rights to decide holds and to see personal data.
+- Data: one migration that only adds: one column and the indexes the lists read by.
 - Docs: `docs/architecture.md`, `docs/runbook.md`, `docs/server-commands.md`,
   `docs/requirements.md` § 7 (R6.7, R7.2, R7.5 to R7.9, R7.16, R7.19, R7.23, R8.3, R9.2).
-- Undoing it: the pages can go back out; the columns and the indexes are unused then.
+- Undoing it: the pages can go back out; the column and the indexes are unused then.

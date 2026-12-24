@@ -138,10 +138,10 @@ Rejected: a drawing library in the browser (a Node toolchain, ADR 0003); HTML bo
 ### 10. A person can be given the right to see personal data
 
 An approver without it sees keys, reasons and counts (#171, point 20). A token could have the right,
-a person could not, so on the pages nobody would ever see what they approve. `fcon.user` gains
-`is_personal_data_allowed`, false for everyone, given and taken by an administrator on the Users
-page and with `fcon users`, audited. The pages' caller carries it with the approver grant. A token's
-own right stays as it was given. The Data pages stay masked for all (decision 2).
+but nothing gave a person theirs (`fcon.user.is_personal_data_reader`, false for all), so nobody could
+see what they approve, on a page or with a token, which acts with both. An administrator gives and
+takes it, and the approver grant, on the Users page and with `fcon users`, audited. The pages' caller
+carries both. The Data pages stay masked for all (decision 2).
 
 Rejected: every approver sees values (the owner decided otherwise in #171); values hidden from all
 until #83 (no one could check what they approve).
@@ -218,7 +218,7 @@ under the rules in force (says nothing of a value not saved yet, which is what #
 
 ## Migration Plan
 
-One migration that adds a nullable column, one that is false for everyone, and indexes. The previous release ignores them.
+One migration that adds a nullable column and indexes. The previous release ignores them.
 
 ## Open Questions
 
