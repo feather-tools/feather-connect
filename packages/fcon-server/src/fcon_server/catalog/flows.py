@@ -4,15 +4,15 @@ Every flow the code declares now, with its settings in force and their sources, 
 gives them (`operator_settings`), and its last run. Who set a value shows by name.
 """
 
-from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
-from fcon_server.catalog.operator_settings import EntrySettings, InForce, flows_in_force
+from fcon_server.catalog.in_force import entries_by_name
+from fcon_server.catalog.known_settings import Kind
+from fcon_server.catalog.operator_settings import EntrySettings, InForce
 from fcon_server.store.errors import NotFoundError
 from fcon_server.store.transaction import Store
-from fcon_server.users.names import names_of
 from fcon_server.users.rights import Action, Caller, require
 
 
@@ -69,25 +69,14 @@ class _Package:
     name: str
 
 
-def _by_name(entry: EntrySettings, names: Mapping[str, str]) -> EntrySettings:
-    """The entry with who set each operator's value shown by name."""
-
-    def named(each: InForce) -> InForce:
-        """One setting, who set it shown by name."""
-        return each if each.changed_by is None else replace(each, changed_by=names[each.changed_by])
-
-    return replace(entry, settings=tuple(map(named, entry.settings)), slices=tuple(map(named, entry.slices)))
-
-
 def _flows(store: Store, caller: Caller, name: str | None) -> list[ShownFlow]:
     """Every flow the code declares now, or the one named `name`, sorted by name; for an operator or above."""
     require(store, caller, Action.SEE_FLOWS)
     with store.transaction(caller.context) as tx:
-        entries = flows_in_force(tx, name)
+        entries = entries_by_name(tx, Kind.FLOW, None if name is None else [name])
         runs = {run.flow: run for run in tx.fetch_all(LastRun, _LAST_RUNS, {"name": name})}
         packages = {package.name for package in tx.fetch_all(_Package, _PACKAGES)}
-        names = names_of(tx, {str(each.changed_by) for entry in entries for each in entry.settings if each.changed_by})
-    return [ShownFlow(_by_name(entry, names), runs.get(entry.name), entry.package in packages) for entry in entries]
+    return [ShownFlow(entry, runs.get(entry.name), entry.package in packages) for entry in entries]
 
 
 def list_flows(store: Store, caller: Caller) -> list[ShownFlow]:

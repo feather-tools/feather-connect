@@ -217,11 +217,11 @@ _ENTRIES: LiteralString = """
     WHERE e.tenant_id = %(tenant_id)s AND v.tenant_id = %(tenant_id)s AND d.tenant_id = %(tenant_id)s
 """
 _ENTRY = _ENTRIES + " AND e.name = %(name)s"
-# Every flow in the code, or the one named.
-_FLOWS_IN_CODE = (
+# Every entry of a kind in the code, or those named.
+_IN_CODE = (
     _ENTRIES
     + """
-        AND e.kind = 'flow' AND e.is_in_code AND (%(name)s::text IS NULL OR e.name = %(name)s)
+        AND e.kind = %(kind)s AND e.is_in_code AND (%(names)s::text[] IS NULL OR e.name = ANY(%(names)s))
     ORDER BY e.name COLLATE "und-x-icu"
 """
 )
@@ -235,12 +235,12 @@ _VALUES = """
     SELECT id, entry_id, setting, value, updated_by, updated_at, row_version FROM fcon.operator_setting
     WHERE tenant_id = %(tenant_id)s AND entry_id = %(entry_id)s
 """
-_FLOWS_VALUES = """
+_KINDS_VALUES = """
     SELECT s.id, s.entry_id, s.setting, s.value, s.updated_by, s.updated_at, s.row_version
     FROM fcon.operator_setting s
     JOIN fcon.catalog_entry e ON e.tenant_id = s.tenant_id AND e.id = s.entry_id
-    WHERE s.tenant_id = %(tenant_id)s AND e.tenant_id = %(tenant_id)s AND e.kind = 'flow' AND e.is_in_code
-        AND (%(name)s::text IS NULL OR e.name = %(name)s)
+    WHERE s.tenant_id = %(tenant_id)s AND e.tenant_id = %(tenant_id)s AND e.kind = %(kind)s AND e.is_in_code
+        AND (%(names)s::text[] IS NULL OR e.name = ANY(%(names)s))
 """
 
 # The row to change, locked (convention 13).
@@ -323,16 +323,17 @@ def effective_settings(store: Store, caller: Caller, name: str) -> EntrySettings
         return _settings_in_force(entry, tx.fetch_all(_Value, _VALUES, {"entry_id": entry.id}))
 
 
-def flows_in_force(tx: Transaction, name: str | None = None) -> list[EntrySettings]:
-    """Every flow the code declares now, or the one named `name`, sorted by name, with its settings in force.
+def entries_in_force(tx: Transaction, kind: Kind, names: Sequence[str] | None = None) -> list[EntrySettings]:
+    """Every entry of `kind` the code declares now, or those of `names`, sorted by name, with its settings in force.
 
     As `effective_settings` gives one entry's.
     """
+    params = {"kind": kind.value, "names": None if names is None else list(names)}
     values: dict[UUID, list[_Value]] = {}
-    for value in tx.fetch_all(_Value, _FLOWS_VALUES, {"name": name}):
+    for value in tx.fetch_all(_Value, _KINDS_VALUES, params):
         values.setdefault(value.entry_id, []).append(value)
-    flows = tx.fetch_all(_Entry, _FLOWS_IN_CODE, {"name": name})
-    return [_settings_in_force(entry, values.get(entry.id, [])) for entry in flows]
+    entries = tx.fetch_all(_Entry, _IN_CODE, params)
+    return [_settings_in_force(entry, values.get(entry.id, [])) for entry in entries]
 
 
 def _settings_in_force(entry: _Entry, found: Sequence[_Value]) -> EntrySettings:
