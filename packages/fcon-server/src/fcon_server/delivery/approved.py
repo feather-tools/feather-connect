@@ -83,8 +83,14 @@ class Approved:
         self._already: set[str] = set()  # what the destination has already of a delivery approved as one
 
     def waits_again(self, on_held: Callable[[Transaction], None]) -> bool:
-        """Holds a delivery approved as one once more when a value of it changed since; nothing of it goes then."""
+        """Holds a delivery approved as one once more when a value of it changed since; nothing of it goes then.
+
+        A slice's replacement with a block written already is not read again: what the destination
+        lacks then is what it removed itself (adversarial review, round 2).
+        """
         numbers = self._blocks.numbers()
+        if self._blocks.route.replaces_slices and len(numbers) < len(self._blocks.numbers(done_too=True)):
+            return False
         changed: dict[str, KeptChange] = {}
         for number in numbers:
             again = self._read_again(self._blocks.read(BlockToSend(number, maybe_sent=False)))

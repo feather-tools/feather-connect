@@ -37,7 +37,7 @@ from fcon_sdk.boundary.secrets import MASK, Redactor
 from fcon_sdk.changes import Change, ChangeBlock
 from fcon_sdk.core.keys import change_id
 from fcon_server.data.blocks import decode_records
-from fcon_server.delivery import gate, ledger, listing, operating, recording, releasing, sending, starting
+from fcon_server.delivery import gate, ledger, listing, operating, outgoing, recording, releasing, sending, starting
 from fcon_server.delivery.gate import CannotKeepError, ShapedOtherwiseError
 from fcon_server.delivery.gate_host import CannotReadError, Written
 from fcon_server.store.context import Context
@@ -587,6 +587,22 @@ def otherwise_from(change_number: int) -> tuple[Shop, list[str]]:
     return Shop(shape_of=cheaper_later), passes
 
 
+def test_a_replacement_sent_to_another_key_than_it_was_judged_for_fails(route: NewRoute):
+    passes: list[str] = []
+
+    def elsewhere_the_second_time(change: Change) -> list[Change]:
+        passes.append(change.key)
+        return [replace(change, key="A" if len(passes) == 1 else "B")]
+
+    shop = Shop(shape_of=elsewhere_the_second_time)
+    price_list = replacing(route, {"approval-rule.low": "amount below 1.00", **NO_LIMITS})
+
+    with pytest.raises(ShapedOtherwiseError):
+        deliver(price_list, shop, an_order(1001))
+
+    assert shop.got == []
+
+
 def test_a_resumed_attempt_compares_its_blocks_with_what_the_first_one_judged(route: NewRoute):
     shop, _ = otherwise_from(2)
     price_list = replacing(route, {"approval-rule.low": "amount below 1.00", **NO_LIMITS})
@@ -645,6 +661,32 @@ def test_removing_every_record_of_a_slice_sends_one_empty_complete_block_once_ap
     send(price_list, shop, price_list.started(delivery_id))
 
     assert [(block.kind, block.changes) for block in shop.written] == [("complete", ())]
+
+
+def test_a_routes_empty_starting_block_says_its_slice_has_no_records_on_any_path(route: NewRoute):
+    price_list = replacing(route, {"approval": "never"})
+    price_list.seal(an_order(1001))
+    price_list.run(lambda tx: starting.start_route(tx, price_list.route_id, "restarted"))
+    restarted = price_list.read(price_list.deliveries()[-1])
+
+    clears = price_list.run(lambda tx: outgoing.clears_slice(tx, restarted, sending.BlockOfChanges(0, [], 0)))
+
+    assert (restarted.kind, clears) == ("starting", True)
+
+
+def test_an_approved_replacement_cut_short_after_its_first_block_is_not_held_for_what_it_removed(route: NewRoute):
+    shop = Shop(has={"1001#0": {"amount": "1.00"}, "1002#0": {"amount": "1.00"}})
+    price_list = replacing(route, {**PRICE_MOVES, **NO_LIMITS, "batch-size": "1"})
+    delivery_id = deliver(price_list, shop, *prices(o1001="2.00", o1002="2.00"))
+    assert price_list.read(delivery_id).state == "held"
+    approve(price_list)
+    first = price_list.started(delivery_id)
+    sender = judged(price_list, shop, first)
+    sender.send(price_list.run(lambda tx: sending.blocks_to_send(tx, first))[0])
+    price_list.run(lambda tx: recording.fail(tx, first, "passing", "cut short"))
+    shop.has = {"1001#0": {"amount": "2.00"}, "1002#0": None}  # replacing the slice removed what block 2 sends
+
+    assert judged(price_list, shop, price_list.started(delivery_id)) != "held"
 
 
 def test_a_slice_whose_last_records_are_no_longer_known_waits_saying_so(route: NewRoute, database_url: str):

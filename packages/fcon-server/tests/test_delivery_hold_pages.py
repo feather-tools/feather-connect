@@ -116,3 +116,11 @@ def decided_totals(route: Ledger, hold_id: UUID) -> object:
     query = "SELECT decided_totals FROM fcon.hold WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
     found = route.run(lambda tx: tx.fetch_one(Kept, query, {"id": hold_id}))
     return None if found is None else found.decided_totals
+
+
+def test_a_page_leaves_out_what_a_decision_dropped_while_it_was_read(route: NewRoute, monkeypatch: pytest.MonkeyPatch):
+    orders = five_held(route)
+    [hold_id] = waiting_holds(orders)
+    monkeypatch.setattr(hold_changes.kept, "read", lambda tx, ids: {})  # every block decided and dropped meanwhile
+
+    assert holds.show_hold(orders.store, approver(orders), hold_id).changes == []

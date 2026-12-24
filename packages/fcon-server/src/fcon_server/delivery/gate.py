@@ -520,8 +520,8 @@ def _kept_as(source: sending.Change, delivery: Delivery) -> KeptChange:
 
 
 def _digest(shaped: ShapedBlock) -> str:
-    """What a block's transforms made of it, as one hash: its pieces, the keys sent nothing, and the preconditions said."""
-    pieces = [[each.change_id, each.op, each.record] for each in shaped.pieces]
+    """What a block's transforms made of it, as one hash: its pieces and their keys, the keys sent nothing, the preconditions."""
+    pieces = [[each.change_id, each.op, each.key, each.record] for each in shaped.pieces]
     preconditions = {change: sorted(names) for change, names in shaped.preconditions.items()}
     said = canonical_json([pieces, sorted(shaped.skipped), sorted(shaped.undeleted), preconditions])
     return hashlib.sha256(said.encode()).hexdigest()

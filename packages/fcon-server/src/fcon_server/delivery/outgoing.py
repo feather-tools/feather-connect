@@ -87,7 +87,7 @@ def clears_slice(tx: Transaction, delivery: Delivery, of: sending.BlockOfChanges
 
     Only on a route that replaces slices, and never for a block whose changes were left out as older.
     """
-    if of.changes or of.replaced or block_kind(delivery) != "complete":
+    if of.changes or of.replaced or block_kind(delivery) not in {"complete", "starting"}:
         return False
     return route(tx, delivery.route_id).replaces_slices
 

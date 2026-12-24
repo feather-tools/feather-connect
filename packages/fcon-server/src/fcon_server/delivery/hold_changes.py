@@ -115,9 +115,11 @@ def _of_records_hold(tx: Transaction, hold_id: UUID, start: Place) -> list[tuple
     params = {"hold_id": hold_id, **vars(start), "limit": HOLD_PAGE + 1}
     rows = tx.fetch_all(_Where, _WAITING, params)
     blocks = kept.read(tx, {row.kept_block_id for row in rows})
+    # A block a decision dropped since the rows were read was decided meanwhile: none of it waits now.
     return [
         (Place(row.block_number, row.kept_block_id, row.kept_row), blocks[row.kept_block_id][row.kept_row])
         for row in rows
+        if row.kept_block_id in blocks
     ]
 
 
