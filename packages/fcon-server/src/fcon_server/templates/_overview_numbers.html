@@ -5,6 +5,25 @@
 <li class="tile" data-tile="{{ tile.name }}"><span class="tile-value">{{ tile.value }}</span> <span class="tile-label">{{ tile.label }}</span></li>
 {% endfor %}
 </ul>
+<section aria-labelledby="records-today">
+<h2 id="records-today">Records today</h2>
+<ul class="tiles">
+{% for tile in view.records %}
+<li class="tile" data-tile="{{ tile.name }}"><span class="tile-value">{{ tile.value }}</span> <span class="tile-label">{{ tile.label }}</span></li>
+{% endfor %}
+</ul>
+</section>
+<section aria-labelledby="needs-a-look">
+<h2 id="needs-a-look">Needs a look</h2>
+<table class="compact">
+<thead><tr><th scope="col">What</th><th scope="col" class="number">Now</th></tr></thead>
+<tbody>
+{% for line in view.look %}
+<tr><th scope="row">{% set link = line.what %}{% include "_link.html" %}</th><td class="number">{{ line.count }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+</section>
 <section aria-labelledby="failed-lately">
 <h2 id="failed-lately">Failed lately</h2>
 {% if view.failed %}

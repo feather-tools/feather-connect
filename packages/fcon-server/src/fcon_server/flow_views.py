@@ -17,6 +17,7 @@ from urllib.parse import quote
 from fcon_server.catalog.flows import LastRun, ShownFlow
 from fcon_server.catalog.known_settings import NONE, Kind, setting_named
 from fcon_server.catalog.operator_settings import Layer
+from fcon_server.overview_views import DrawnPicture
 from fcon_server.run_views import (
     FLOW_FIELD,
     FLOWS_PATH,
@@ -190,6 +191,7 @@ class FlowView:
     asks_reason: bool
     notice: str | None
     alert: str | None
+    picture: DrawnPicture | None
     never_run: str = NEVER_RUN
 
 
@@ -225,8 +227,10 @@ def _notice(flow: ShownFlow, changed: str) -> str | None:
     return f"Saved the change to {changed}." if changed in EDITABLE else None
 
 
-def flow_view(who: Who, flow: ShownFlow, asked: Asked, alert: str | None = None) -> FlowView:
-    """A flow's page for `who`, its form opened as `asked`, with a refusal's text if any."""
+def flow_view(
+    who: Who, flow: ShownFlow, drawn: DrawnPicture | None, asked: Asked, alert: str | None = None
+) -> FlowView:
+    """A flow's page for `who`, with its picture, its form opened as `asked`, and a refusal's text if any."""
     name = flow.entry.name
     path = flow_path(name)
     return FlowView(
@@ -248,4 +252,5 @@ def flow_view(who: Who, flow: ShownFlow, asked: Asked, alert: str | None = None)
         asks_reason=who.protected,
         notice=_notice(flow, asked.changed),
         alert=alert,
+        picture=drawn,
     )

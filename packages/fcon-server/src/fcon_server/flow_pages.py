@@ -19,8 +19,10 @@ from starlette.exceptions import HTTPException
 from fcon_server import flow_views as views
 from fcon_server.catalog.flows import list_flows, show_flow
 from fcon_server.catalog.known_settings import Kind
+from fcon_server.dashboard.picture import picture
+from fcon_server.overview_views import drawn
 from fcon_server.pages import render
-from fcon_server.run_pages import caller_of, store_of, who_of
+from fcon_server.run_pages import caller_of, clock_of, store_of, who_of
 from fcon_server.run_views import FLOWS_PATH, address
 from fcon_server.setting_forms import Pressed, answer_change, shown, write_setting
 from fcon_server.setting_views import CHANGED_FIELD, CLEAR_CHANGE, EDIT_FIELD, Asked, words_of
@@ -36,8 +38,10 @@ def _flows_page(request: Request, changed: str = "", alert: str | None = None, s
 
 def _flow_page(request: Request, name: str, asked: Asked, alert: str | None = None, status_code: int = 200) -> Response:
     """A flow's page as `asked`, with a refusal's text if any."""
-    flow = show_flow(store_of(request), caller_of(request), name)
-    return render("flow.html", views.flow_view(who_of(request), flow, asked, alert), status_code, request=request)
+    store, caller, who = store_of(request), caller_of(request), who_of(request)
+    flow = show_flow(store, caller, name)
+    shape = drawn(who, picture(store, caller, clock_of(request).now(), name))
+    return render("flow.html", views.flow_view(who, flow, shape, asked, alert), status_code, request=request)
 
 
 def _switched(request: Request, name: str, pressed: Pressed, *, in_list: bool) -> Response:

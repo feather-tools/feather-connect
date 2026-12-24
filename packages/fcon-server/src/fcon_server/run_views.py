@@ -308,18 +308,28 @@ class WaitingLine:
 
 
 @dataclass(frozen=True)
+class LookLine:
+    """A line of what needs a look: what, with the page to look on for who may open it, and how many."""
+
+    what: Link
+    count: int
+
+
+@dataclass(frozen=True)
 class OverviewView:
-    """The overview: its numbers, the runs that failed lately, and the waiting work by kind."""
+    """The overview: its numbers, today's records, what needs a look, the runs that failed lately, the waiting work."""
 
     shell: Shell
     tiles: tuple[Tile, ...]
     failed: tuple[FailedLine, ...]
     waiting: tuple[WaitingLine, ...]
     nothing_yet: str | None
+    records: tuple[Tile, ...]
+    look: tuple[LookLine, ...]
 
 
-def overview_view(who: Who, overview: Overview) -> OverviewView:
-    """The overview for `who`; it says nothing is there yet while no worker, run or waiting work is."""
+def overview_view(who: Who, overview: Overview, records: tuple[Tile, ...], look: tuple[LookLine, ...]) -> OverviewView:
+    """The overview for `who`, with today's records and what needs a look; it says nothing is there yet while no worker, run or waiting work is."""
     tiles = (
         Tile("failed-runs", str(overview.failed_runs), "runs failed in the last 24 hours"),
         Tile("workers", f"{overview.workers_alive} of {overview.workers_all}", "workers alive"),
@@ -329,11 +339,13 @@ def overview_view(who: Who, overview: Overview) -> OverviewView:
     waiting.append(WaitingLine("Deliveries on hold", overview.on_hold))
     empty = not (overview.workers_all or overview.waiting_total or overview.failed_runs or overview.on_hold)
     return OverviewView(
-        shell=shell(who, current=OVERVIEW_PATH, heading="Overview", path=OVERVIEW_PATH),
+        shell=shell(who, current=OVERVIEW_PATH, heading="Overview", path=OVERVIEW_PATH, tabs=OVERVIEW_TABS),
         tiles=tiles,
         failed=tuple(FailedLine(run.flow, when(run.failed_at), run_path(run.id)) for run in overview.failed_lately),
         waiting=tuple(waiting),
         nothing_yet=NOTHING_YET if empty else None,
+        records=records,
+        look=look,
     )
 
 

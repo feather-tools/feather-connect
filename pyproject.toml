@@ -186,6 +186,13 @@ ignore_names = [
     "fields_heading",
     "no_fields",
     "no_routes",
+    "titles",  # the flow picture's and the record counts' fields that only a template prints
+    "box_width",
+    "box_height",
+    "by_route",
+    "flow_columns",
+    "received_columns",
+    "sent_columns",
     "pytestmark",  # pytest reads a test module's marks from it
     "pytest_plugins",  # pytest reads the plugins a root conftest turns on from it
     "total_tokens",  # anyio's thread limit, set by a test that fills every worker thread

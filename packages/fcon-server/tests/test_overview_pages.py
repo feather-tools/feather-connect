@@ -1,0 +1,306 @@
+"""The pages under Overview through the whole app, signed in (dashboard-pages, design decisions 1, 6 and 9).
+
+The overview's records today and what needs a look; the flow picture, whole, of one flow and on
+the flow's own page; the record counts of a period; readiness; the budgets; the search from every
+page. Names lead only where the role may go, a name's markup is printed as text, another tenant's
+work never shows, and an address keeps what the page is narrowed to.
+"""
+
+from collections.abc import Iterator
+from datetime import timedelta
+
+import pytest
+from bs4 import BeautifulSoup
+from fastapi.testclient import TestClient
+from overview_kit import DAY, Shop, a_period, a_shop, declare
+from pages_kit import Site, a_site, page, row, signed_in, words
+
+from fcon_server.events.periods import PAGE
+from fcon_server.store.context import Context
+from fcon_server.store.tables import TENANT
+
+pytestmark = pytest.mark.database
+
+MARKUP = "<b>orders</b>"
+
+
+@pytest.fixture
+def site(empty_database_url: str) -> Site:
+    return a_site(empty_database_url)
+
+
+@pytest.fixture
+def shop(site: Site) -> Shop:
+    return a_shop(site.store, site.context)
+
+
+@pytest.fixture
+def olive(site: Site, shop: Shop) -> Iterator[TestClient]:
+    """An operator, signed in, of a site with the shop's flows."""
+    with signed_in(site) as client:
+        yield client
+
+
+@pytest.fixture
+def vera(site: Site, shop: Shop) -> Iterator[TestClient]:
+    """A viewer, signed in, of a site with the shop's flows."""
+    with signed_in(site, "vera") as client:
+        yield client
+
+
+@pytest.fixture
+def nothing(site: Site) -> Iterator[TestClient]:
+    """An operator, signed in, of a site with nothing in it, while another tenant has the shop's flows."""
+    other = Context("another-tenant", "system:test", "test-other")
+    with site.store.transaction(other) as tx:
+        tx.insert(TENANT, {"kind": "production"})
+    a_shop(site.store, other)
+    with signed_in(site) as client:
+        yield client
+
+
+def links(shown: BeautifulSoup, within: str) -> dict[str, str]:
+    """Each link's text and address, within the selector's element."""
+    return {" ".join(each.get_text(" ", strip=True).split()): str(each["href"]) for each in shown.select(f"{within} a")}
+
+
+def boxes(shown: BeautifulSoup) -> dict[str, tuple[str, str | None]]:
+    """Each box drawn, by its whole name: its class of colour, and where it leads."""
+    found: dict[str, tuple[str, str | None]] = {}
+    for title in shown.select(".picture title"):
+        drawn = title.parent
+        assert drawn is not None
+        box = drawn.select_one("rect")
+        assert box is not None
+        style = " ".join(set(box["class"]) - {"box"})
+        found[title.get_text()] = (style, str(drawn["href"]) if drawn.name == "a" else None)
+    return found
+
+
+# -- the overview ------------------------------------------------------------------------------
+
+
+def test_the_overview_counts_todays_records_and_what_needs_a_look(olive: TestClient):
+    shown = page(olive, "/")
+
+    assert words(shown, "[data-tile^=records-] .tile-value") == ["3", "2", "1", "3", "0"]
+    assert row(shown, "Records set aside") == ["Records set aside", "1"]
+    assert row(shown, "Flows waiting for their data")[1] == "1"
+    look = links(shown, "section[aria-labelledby=needs-a-look]")
+    assert look["Records set aside"] == look["Deliveries failed"] == "/routes"
+    assert look["Flows waiting for their data"] == "/readiness"
+
+
+def test_a_viewers_overview_leads_only_where_they_may_go(vera: TestClient):
+    shown = page(vera, "/")
+
+    assert links(shown, "section[aria-labelledby=needs-a-look]") == {"Flows waiting for their data": "/readiness"}
+
+
+def test_every_page_under_overview_has_its_tabs(vera: TestClient):
+    for path in ("/", "/flow-picture", "/record-counts", "/readiness", "/budgets", "/search"):
+        assert links(page(vera, path), ".tabs") == {
+            "Overview": "/",
+            "Flow picture": "/flow-picture",
+            "Record counts": "/record-counts",
+            "Readiness": "/readiness",
+            "Budgets": "/budgets",
+        }
+
+
+# -- the flow picture --------------------------------------------------------------------------
+
+
+def test_the_picture_leads_to_each_page_and_shows_open_work(olive: TestClient):
+    drawn = boxes(page(olive, "/flow-picture"))
+
+    assert drawn["shop.warehouse: on, 1 set aside"] == ("is-busy", "/routes/shop.warehouse")
+    assert drawn["shop.orders-to-warehouse: on"] == ("is-plain", "/flows/shop.orders-to-warehouse")
+    assert drawn["shop.orders: dataset"] == ("is-plain", "/data/shop.orders")
+    assert drawn["CsvFolder: connector"] == ("is-plain", None)
+    assert drawn["shop.report-folder: on, 1 waiting"][1] == "/routes/shop.report-folder"
+
+
+def test_the_pictures_table_holds_the_same_boxes_and_links(olive: TestClient):
+    shown = page(olive, "/flow-picture")
+
+    drawn = {name.partition(":")[0]: href or "" for name, (_, href) in boxes(shown).items()}
+    listed = {
+        cells[1].get_text(strip=True): cells[1]
+        for cells in (each.select("td, th") for each in shown.select(".as-table tbody tr"))
+    }
+    addresses = {name: str(cell.a["href"]) if cell.a else "" for name, cell in listed.items()}
+    assert addresses == drawn
+
+
+def test_a_viewers_picture_leads_to_the_datasets_alone(vera: TestClient):
+    drawn = boxes(page(vera, "/flow-picture"))
+
+    assert {href for _, href in drawn.values() if href} == {"/data/shop.orders", "/data/shop.order-lines"}
+    assert "shop.warehouse: on, 1 set aside" in drawn
+
+
+def test_the_picture_is_coloured_by_the_stylesheet_alone(olive: TestClient):
+    shown = page(olive, "/flow-picture")
+
+    assert not shown.select("main [style], main style, main script, svg [fill], svg [stroke]")
+    assert "script-src 'self'" in olive.get("/flow-picture").headers["content-security-policy"]
+
+
+def test_one_flow_is_drawn_and_the_address_keeps_it(olive: TestClient):
+    shown = page(olive, "/flow-picture?flow=shop.daily-report")
+
+    assert "shop.daily-report: on" in boxes(shown)
+    assert "shop.warehouse: on, 1 set aside" not in boxes(shown)
+    assert words(shown, "#flow-filter option[selected]") == ["shop.daily-report"]
+    assert "shop.daily-report" in str(shown.select_one("form.reload, form[action='/flow-picture']"))
+
+
+def test_a_flows_page_draws_that_flow(olive: TestClient):
+    drawn = boxes(page(olive, "/flows/shop.orders-to-warehouse"))
+
+    assert "shop.warehouse: on, 1 set aside" in drawn
+    assert "shop.daily-report: on" not in drawn
+
+
+def test_a_picture_of_no_flow_says_why(olive: TestClient):
+    assert "The code declares no flow gone." in words(page(olive, "/flow-picture?flow=gone"), "main p")
+    assert page(olive, "/flow-picture?flow=a%00b")
+
+
+def test_a_names_markup_is_printed_as_text(site: Site, olive: TestClient):
+    declare(site.store, site.context, "odd", {("flow", MARKUP): {}, ("dataset", f"{MARKUP}-data"): {}})
+
+    for path in ("/flow-picture", "/record-counts", f"/search?q={MARKUP}", f"/readiness?flow={MARKUP}", "/budgets"):
+        assert MARKUP not in olive.get(path).text, path
+    assert f"{MARKUP}: off" in boxes(page(olive, "/flow-picture"))
+
+
+# -- the record counts -------------------------------------------------------------------------
+
+
+def test_todays_records_by_flow_dataset_and_route(olive: TestClient):
+    shown = page(olive, "/record-counts")
+
+    assert row(shown, "shop.orders-to-warehouse") == ["shop.orders-to-warehouse", *"300021130"]
+    assert row(shown, "shop.orders") == ["shop.orders", *"30000"]
+    assert row(shown, "shop.warehouse") == ["shop.warehouse", "shop.orders", *"201100"]
+    assert row(shown, "shop.report-folder") == ["shop.report-folder", "shop.orders", *"000030"]
+    assert words(shown, "tr.total")[0] == "All 3 0 0 0 2 1 1 3 0"
+
+
+def test_a_days_counts_keep_the_day_in_the_address(vera: TestClient):
+    shown = page(vera, "/record-counts?period=day&day=2026-10-18")
+
+    assert words(shown, "#period-filter option[selected]") == ["the day"]
+    assert [each["value"] for each in shown.select("#day-filter")] == ["2026-10-18"]
+    assert row(shown, "shop.orders") == ["shop.orders", *"00000"]
+    assert "2026-10-18" in words(shown, "#counted-span")[0]
+
+
+def test_a_viewers_counts_lead_to_the_datasets_alone(vera: TestClient):
+    assert links(page(vera, "/record-counts"), ".values") == {
+        "shop.orders": "/data/shop.orders",
+        "shop.order-lines": "/data/shop.order-lines",
+    }
+
+
+# -- readiness ---------------------------------------------------------------------------------
+
+
+def test_the_days_a_flow_waits_for_and_why(vera: TestClient):
+    shown = page(vera, "/readiness")
+
+    flow, starts_at, _split, state, waits_for, _run = row(shown, "shop.daily-report")
+    assert (flow, state, waits_for) == ("shop.daily-report", "waiting", "shop.order-lines")
+    assert "2026-10-18" in starts_at
+    assert words(shown, "#flow-filter option") == ["All flows", "shop.daily-report"]
+
+
+def test_older_periods_are_a_page_on_and_the_address_keeps_the_flow(site: Site, shop: Shop, olive: TestClient):
+    for number in range(1, PAGE + 1):
+        a_period(site.store, site.context, shop.report_id, DAY + timedelta(days=number))
+
+    newest = page(olive, "/readiness?flow=shop.daily-report")
+    older = page(olive, links(newest, ".paging")["Older periods"])
+
+    assert (len(newest.select("#periods tbody tr")), len(older.select("#periods tbody tr"))) == (PAGE, 1)
+    assert links(older, ".paging") == {"Newest periods": "/readiness?flow=shop.daily-report"}
+
+
+# -- the budgets -------------------------------------------------------------------------------
+
+
+def test_a_budget_used_up_and_the_work_waiting_for_it(vera: TestClient):
+    cells = row(page(vera, "/budgets"), "shop-api")
+
+    assert cells[1:3] == ["shop", "100 a day"]
+    assert cells[4] == "100 of 100 today"
+    assert cells[5]
+    assert cells[6:] == ["shop.order-lines shop.orders", "1"]
+
+
+def test_a_budgets_connection_opens_for_an_operator(olive: TestClient, site: Site):
+    assert links(page(olive, "/budgets"), "#budgets")["shop"] == "/connections/shop"
+    with signed_in(site, "vera") as vera:
+        assert "shop" not in links(page(vera, "/budgets"), "#budgets")
+
+
+# -- the search --------------------------------------------------------------------------------
+
+
+def test_every_page_searches_from_its_header(vera: TestClient):
+    shown = page(vera, "/budgets")
+
+    form = shown.select_one("header form[action='/search']")
+    assert form is not None
+    assert form.select_one("input[name=q]") is not None
+
+
+def test_an_order_is_found_by_its_number_and_leads_to_its_history(vera: TestClient):
+    shown = page(vera, "/search?q=1002")
+
+    assert links(shown, "#found-records") == {
+        "1002": "/data/shop.orders/record?key=1002",
+        "shop.orders": "/data/shop.orders",
+    }
+    assert row(shown, "1002")[2:] == ["18 Oct 2026", "present, version 1"]
+
+
+def test_names_are_found_with_their_pages(olive: TestClient):
+    assert links(page(olive, "/search?q=ware"), "#found-names") == {
+        "shop.orders-to-warehouse": "/flows/shop.orders-to-warehouse",
+        "shop.warehouse": "/routes/shop.warehouse",
+        "warehouse": "/connections/warehouse",
+    }
+
+
+def test_a_viewers_search_finds_no_route(vera: TestClient):
+    shown = page(vera, "/search?q=ware")
+
+    assert not shown.select("#found-names")
+    assert words(shown, "main p") == ["Nothing is named “ware”, and no record has exactly this key."]
+
+
+# -- nothing of another tenant's ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("path", "says"),
+    [
+        ("/flow-picture", "No flow yet."),
+        ("/readiness", "No flow waits for its data"),
+        ("/budgets", "No budget yet."),
+        ("/search?q=1002", "Nothing is named"),
+        ("/search?q=shop", "Nothing is named"),
+    ],
+)
+def test_another_tenants_work_never_shows(nothing: TestClient, path: str, says: str):
+    shown = page(nothing, path)
+
+    assert any(each.startswith(says) for each in words(shown, "main p"))
+    assert "shop." not in str(shown.main)
+
+
+def test_another_tenants_records_are_not_counted(nothing: TestClient):
+    assert words(page(nothing, "/record-counts"), "tr.total")[0] == "All 0 0 0 0 0 0 0 0 0"

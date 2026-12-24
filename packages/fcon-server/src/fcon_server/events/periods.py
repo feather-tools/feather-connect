@@ -3,7 +3,8 @@
 `flow_periods` lists a waiting flow's periods, newest first, with their state and what each waits
 for; `close_period` closes one, making its row when the check has not yet, through the store's
 insert or update, so the close carries its audit record with who and why (the context's reason).
-The `fcon readiness` commands call them; the leader's check (`fcon_server.events.readiness`) then
+`periods_page` gives the dashboard's page of them, of every flow that waits or of one.
+The `fcon readiness` commands call the first two; the leader's check (`fcon_server.events.readiness`) then
 counts a closed period as ready.
 """
 
@@ -12,13 +13,16 @@ from datetime import date, datetime, time
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
+from fcon_server.dashboard.paging import Key
 from fcon_server.events.readiness_facts import WaitingFlow
 from fcon_server.events.readiness_rules import Period, period_of
 from fcon_server.store.context import Context
 from fcon_server.store.tables import READINESS_PERIOD
 from fcon_server.store.transaction import Store, Transaction
+from fcon_server.users.rights import Action, Caller, require
 
 SHOWN = 200  # the newest periods a listing shows
+PAGE = 25  # periods a page shows
 
 
 class NoSuchFlowError(LookupError):
@@ -152,3 +156,76 @@ def close_period(store: Store, context: Context, name: str, starts: str, split: 
             return False
         tx.update(READINESS_PERIOD, {"id": row.id}, {"is_closed": True}, row.row_version)
         return True
+
+
+@dataclass(frozen=True)
+class FlowPeriod:
+    """A period of a flow that waits for its data, as the page shows it, and the run it last started, if any."""
+
+    id: UUID
+    flow: str
+    starts_at: datetime
+    split_value: str
+    state: str
+    is_closed: bool
+    waiting_for: list[str]
+    firing: int
+    run_id: UUID | None
+    fired_at: datetime | None
+
+
+@dataclass(frozen=True)
+class PeriodsPage:
+    """A page of periods, newest first, the key older ones start before (None: no older), and the flows that wait."""
+
+    periods: tuple[FlowPeriod, ...]
+    older: Key | None
+    flows: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class _FlowName:
+    """A flow's name."""
+
+    name: str
+
+
+_WAITING_FLOWS = """
+    SELECT flow.name
+    FROM fcon.catalog_entry AS flow
+    JOIN fcon.catalog_definition AS code
+        ON code.tenant_id = %(tenant_id)s AND code.package_version_id = flow.package_version_id
+            AND code.entry_id = flow.id
+    WHERE flow.tenant_id = %(tenant_id)s AND flow.kind = 'flow' AND flow.is_in_code
+        AND jsonb_typeof(code.definition -> 'ready') = 'object'
+    ORDER BY flow.name COLLATE "und-x-icu"
+"""
+# Newest first, by the index readiness_period_starts_at.
+_PAGE = """
+    SELECT period.id, flow.name AS flow, period.starts_at, period.split_value, period.state, period.is_closed,
+        period.waiting_for, period.firing, period.run_id, period.fired_at
+    FROM fcon.readiness_period AS period
+    JOIN fcon.catalog_entry AS flow ON flow.tenant_id = %(tenant_id)s AND flow.id = period.flow_id
+    WHERE period.tenant_id = %(tenant_id)s AND flow.is_in_code
+        AND (%(flow)s::text IS NULL OR flow.name = %(flow)s)
+        AND (%(before_at)s::timestamptz IS NULL OR (period.starts_at, period.id) < (%(before_at)s, %(before_id)s))
+    ORDER BY period.starts_at DESC, period.id DESC
+    LIMIT %(limit)s
+"""
+
+
+def periods_page(store: Store, caller: Caller, flow: str | None = None, before: Key | None = None) -> PeriodsPage:
+    """The periods older than `before` (else the newest), of every flow or of `flow`; for anyone who may see the overview."""
+    require(store, caller, Action.SEE_OVERVIEW)
+    params = {
+        "flow": flow,
+        "before_at": None if before is None else before.at,
+        "before_id": None if before is None else before.id,
+        "limit": PAGE + 1,
+    }
+    with store.transaction(caller.context) as tx:
+        found = tx.fetch_all(FlowPeriod, _PAGE, params)
+        flows = tuple(row.name for row in tx.fetch_all(_FlowName, _WAITING_FLOWS))
+    shown = tuple(found[:PAGE])
+    older = Key(shown[-1].starts_at, shown[-1].id) if len(found) > PAGE else None
+    return PeriodsPage(shown, older, flows)

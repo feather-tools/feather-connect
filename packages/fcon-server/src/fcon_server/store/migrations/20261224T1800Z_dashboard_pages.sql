@@ -23,3 +23,7 @@ CREATE INDEX hold_created_at ON fcon.hold (tenant_id, created_at, id);
 -- The audit log, newest first: one person's or token's, and everyone's but the system's own.
 CREATE INDEX audit_created_by ON fcon.audit (tenant_id, created_by, id);
 CREATE INDEX audit_people ON fcon.audit (tenant_id, id) WHERE created_by NOT LIKE 'system:%';
+
+-- The reads that ended in a period, for the records they found unchanged; and the readiness periods, newest first.
+CREATE INDEX task_reads_done ON fcon.task (tenant_id, updated_at) WHERE kind = 'read' AND state = 'done';
+CREATE INDEX readiness_period_starts_at ON fcon.readiness_period (tenant_id, starts_at, id);

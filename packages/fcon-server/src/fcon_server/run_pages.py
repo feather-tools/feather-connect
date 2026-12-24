@@ -26,10 +26,13 @@ from fcon_server import run_views as views
 from fcon_server.api import runs as api_runs
 from fcon_server.api.environment import LONGEST_REASON, Environment, NeedsAReasonError, is_plain_text
 from fcon_server.dashboard import actions, logs, overview, runs, tasks
+from fcon_server.dashboard.attention import attention
+from fcon_server.dashboard.counts import counts, period_of
 from fcon_server.dashboard.paging import parse_key
 from fcon_server.delivery.acting import NeedsWhyError
 from fcon_server.delivery.operating import OperationRefusedError
 from fcon_server.engine.errors import StateMoveError
+from fcon_server.overview_views import look_lines, records_today
 from fcon_server.pages import not_allowed_page, render
 from fcon_server.registry.retries import NotInstalledError
 from fcon_server.store.clock import Clock
@@ -174,9 +177,14 @@ def router() -> APIRouter:
 
     @routes.get(views.OVERVIEW_PATH)
     def overview_page(request: Request) -> HTMLResponse:
-        """The overview: failed runs, workers, waiting work."""
-        shown = overview.overview(store_of(request), caller_of(request), clock_of(request).now())
-        return render("overview.html", views.overview_view(who_of(request), shown), request=request)
+        """The overview: failed runs, workers, waiting work, today's records and what needs a look."""
+        store, caller, now = store_of(request), caller_of(request), clock_of(request).now()
+        shown = overview.overview(store, caller, now)
+        today = counts(store, caller, period_of("today", "", now))
+        found = attention(store, caller)
+        who = who_of(request)
+        view = views.overview_view(who, shown, records_today(today), look_lines(who, found))
+        return render("overview.html", view, request=request)
 
     @routes.get(views.RUNS_PATH)
     def runs_page(request: Request) -> HTMLResponse:

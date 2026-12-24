@@ -39,6 +39,7 @@ from pages.not_found_page import NotFoundPage
 from pages.oauth2_project import OAuth2Project
 from pages.order_ledger_project import OrderLedgerProject
 from pages.overview_page import OverviewPage
+from pages.overview_pages import BudgetsPage, FlowPicturePage, ReadinessPage, RecordCountsPage, SearchPage
 from pages.package_installing import PackageInstalling
 from pages.package_pages import PackagePage, PackagesPage
 from pages.package_publishing import PackagePublishing
@@ -205,6 +206,11 @@ def before_scenario(context, scenario):
     context.delivery_page = DeliveryPage(context.world)
     context.workers_page = WorkersPage(context.world)
     context.data_pages = DataPages(context.world)
+    context.flow_picture = FlowPicturePage(context.world)
+    context.record_counts = RecordCountsPage(context.world)
+    context.readiness_page = ReadinessPage(context.world)
+    context.budgets_page = BudgetsPage(context.world)
+    context.search_page = SearchPage(context.world)
     context.run_actions = RunActions(context.world, context.catalog, context.audit_log)
     context.container_host = ContainerHost(context.world)
     context.standard_setup = StandardSetup(context.world, context.container_host)
