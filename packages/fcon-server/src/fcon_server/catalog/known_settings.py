@@ -448,13 +448,13 @@ def check(kind: Kind, setting: str, value: str) -> str:
 
     Raises `DecidedByCodeError` for a name the code decides, `UnknownSettingError` for a setting
     the kind does not have, and `BadValueError` for a value not of the setting's type, or longer
-    than any is, which is refused before it is looked into.
+    than any is, as it is typed, which is refused before it is looked into, or in its canonical spelling.
     """
     known = setting_named(kind, setting)
-    if len(value) > LONGEST_VALUE:
+    canonical = None if len(value) > LONGEST_VALUE else known.type.canonical(value)
+    if max(len(value), len(canonical or "")) > LONGEST_VALUE:
         expected = f"{_article(setting)} {setting} is at most {LONGEST_VALUE} characters long."
         raise BadValueError(value, setting, expected)
-    canonical = known.type.canonical(value)
     if canonical is None:
         raise BadValueError(value, setting, f"{_article(setting)} {setting} is {known.type.expected_for(value)}.")
     return canonical

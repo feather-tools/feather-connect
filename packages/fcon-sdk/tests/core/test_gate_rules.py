@@ -113,16 +113,16 @@ def test_a_refusal_names_the_line_with_what_a_rule_is():
     )
 
 
-@pytest.mark.parametrize("line", ["a" + " " * 64_000, "price changes" + " " * 300, "p" * 291 + " changes, "])
-def test_a_line_longer_than_a_rule_is_refused_without_being_looked_into(line: str):
+@pytest.mark.parametrize("line", ["a" + " " * 64_000, "p" * 291 + " changes, "])
+def test_a_long_line_that_is_no_rule_is_refused_without_being_repeated(line: str):
     with pytest.raises(RuleError) as refused:
         read_rule(line)
 
     assert str(refused.value) == f"a rule of {len(line):,} characters is too long: a rule has at most 300"
 
 
-@pytest.mark.parametrize("line", ["p" * 292 + " changes", "a" + " " * 280 + "moves over 5"])
-def test_a_line_as_long_as_a_rule_can_be_is_read(line: str):
+@pytest.mark.parametrize("line", ["p" * 292 + " changes", "p" * 400 + " changes", "a" + " " * 280 + "moves over 5"])
+def test_a_long_rule_that_is_stored_is_read(line: str):
     assert read_rule(line) is not None
 
 

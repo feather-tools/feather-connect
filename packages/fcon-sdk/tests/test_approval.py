@@ -153,8 +153,11 @@ def test_a_line_that_is_no_rule_is_refused_saying_what_one_is():
     assert "'price moves over 30%'" in error.fix
 
 
-def test_a_rule_too_long_is_refused_saying_how_long_one_can_be():
-    error = refused("bad-rule", fc.Approval, rules={"price-moves": "p" * 300 + " changes"})
+@pytest.mark.parametrize(
+    "line", ["p" * 300 + " changes", "p" * 279 + " changes,hold delivery"], ids=["typed", "spelled"]
+)
+def test_a_rule_too_long_is_refused_saying_how_long_one_can_be(line: str):
+    error = refused("bad-rule", fc.Approval, rules={"price-moves": line})
 
     assert error.fix == "A rule is at most 300 characters."
 

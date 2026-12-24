@@ -38,7 +38,7 @@ WHAT_A_RULE_IS = (
     " each but 'off' may end in ', hold group' or ', hold delivery'"
 )
 
-LONGEST_RULE = 300  # characters: a field's name with room for the rest
+LONGEST_RULE = 300  # characters of the spelling of a rule that is set: a field's name with room for the rest
 
 # What comes before a run of spaces never ends in one, and the run is taken whole (`++`), so a line of many
 # spaces is tried from one place, not from each of them.
@@ -172,11 +172,9 @@ type Rule = Moves | OutOfBounds | Changes | AnyOf | FlowCode | Off
 def read_rule(text: str) -> Rule:
     """The rule a line spells; raises `RuleError`, saying what a rule is, for anything else.
 
-    Spaces around words are free, except inside a field's name, which is kept as it is written. One
-    longer than `LONGEST_RULE` is refused before it is looked into.
+    Spaces around words are free, except inside a field's name, which is kept as it is written. A rule
+    longer than `LONGEST_RULE` is read too: the limit is of what may be set, not of what is stored.
     """
-    if len(text) > LONGEST_RULE:
-        raise RuleError(text)
     line = text.strip()
     if not line.isprintable():  # one line, with no tab or control character a list would show wrongly
         raise RuleError(text)
