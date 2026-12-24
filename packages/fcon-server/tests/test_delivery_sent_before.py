@@ -9,7 +9,7 @@ from datetime import datetime
 from uuid import UUID
 
 import pytest
-from delivery_kit import answer
+from delivery_kit import answer, remove_held
 from server_kit import Ledger, a_catalog, an_order
 
 from fcon_sdk.changes import Record
@@ -103,6 +103,16 @@ def test_a_record_deleted_and_sent_again_was_not_there(warehouse: Ledger):
     assert before(warehouse, again, "1001") == {"1001": NoRecord.NOT_THERE}
 
 
+def test_the_others_of_the_same_deliveries_are_passed_over(warehouse: Ledger):
+    first, second, *_ = [
+        delivered(warehouse, an_order(1001, amount=f"{number}.00"), an_order(1002, amount=f"{number}.50"))
+        for number in range(1, 5)
+    ]
+
+    assert amount(before(warehouse, second, "1002")["1002"]) == "1.50"
+    assert before(warehouse, first, "1002") == {"1002": NoRecord.NOT_THERE}
+
+
 def test_a_refused_change_met_what_was_sent_before_it(warehouse: Ledger):
     delivered(warehouse, an_order(1001), an_order(1002))
     delivered(warehouse, an_order(1002), whole=True)
@@ -180,6 +190,14 @@ def test_a_replaced_slice_had_what_its_last_replacement_sent(archive: Ledger):
     assert slice_then(archive, first) == {}
     assert slice_then(archive, second) == {"1001": "10.00", "1002": "10.00"}
     assert slice_then(archive, third) == {"1002": "12.00"}
+
+
+def test_a_record_deleted_since_its_slice_was_replaced_was_not_there(archive: Ledger):
+    delivered(archive, an_order(1001), an_order(1002))
+    remove_held(archive, "1001")
+    last = delivered(archive, an_order(1003), whole=True)
+
+    assert slice_then(archive, last) == {"1002": "10.00"}
 
 
 def test_a_slice_whose_answers_are_gone_or_too_many_is_not_known(archive: Ledger, monkeypatch: pytest.MonkeyPatch):

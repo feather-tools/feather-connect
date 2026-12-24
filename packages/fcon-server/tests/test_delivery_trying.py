@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
 import pytest
-from delivery_kit import answer
+from delivery_kit import answer, remove_held
 from gate_kit import DAY, NO_LIMITS, PRICE_MOVES, NewRoute, Shop, deliver, new_route, prices
 from server_kit import Ledger, an_order
 
@@ -215,6 +215,22 @@ def test_a_replaced_slice_waits_whole_with_the_records_left_out(route: NewRoute)
     assert would_hold(archive, "amount below 2") == WouldHold(3 + 4)
     assert would_hold(archive, "any delete") == WouldHold(4)
     assert would_hold(archive, "amount changes") == WouldHold(0)
+
+
+def test_a_delete_sent_to_a_replaced_slice_is_counted_and_the_record_gone(
+    route: NewRoute, monkeypatch: pytest.MonkeyPatch
+):
+    archive = route({}, write_mode="replace_slice")
+    sent(archive, an_order(1001), an_order(1002))
+    remove_held(archive, "1001")
+    sent(archive, an_order(1001), an_order(1002), an_order(1003), whole=True)
+
+    assert would_hold(archive, "any delete") == WouldHold(1)
+    assert would_hold(archive, "any new") == WouldHold(2 + 3)  # 1001 again and 1003, and all that go with them
+
+    monkeypatch.setattr(sent_before, "MOST_BLOCKS", 0)
+    monkeypatch.setattr(trying, "MOST_CHANGES", 4)
+    assert would_hold(archive, "amount changes") == WouldHold(0, not_compared=3)
 
 
 def test_a_replacement_whose_slice_is_not_known_is_said_not_counted(route: NewRoute, monkeypatch: pytest.MonkeyPatch):

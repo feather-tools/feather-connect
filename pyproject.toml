@@ -266,4 +266,10 @@ ignore_names = [
     "changes_heading",
     "selection",
     "waits_on",
+    "source_heading",  # the What waits page's and the sent changes' fields that only a template prints
+    "sent_note",
+    "no_change",
+    "limits_would_hold",
+    "new_name",
+    "no_rule",
 ]
