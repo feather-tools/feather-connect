@@ -69,7 +69,7 @@ class _Package:
     name: str
 
 
-def _by_name(entry: EntrySettings, names: Mapping[str, str]) -> EntrySettings:
+def by_name(entry: EntrySettings, names: Mapping[str, str]) -> EntrySettings:
     """The entry with who set each operator's value shown by name."""
 
     def named(each: InForce) -> InForce:
@@ -87,7 +87,7 @@ def _flows(store: Store, caller: Caller, name: str | None) -> list[ShownFlow]:
         runs = {run.flow: run for run in tx.fetch_all(LastRun, _LAST_RUNS, {"name": name})}
         packages = {package.name for package in tx.fetch_all(_Package, _PACKAGES)}
         names = names_of(tx, {str(each.changed_by) for entry in entries for each in entry.settings if each.changed_by})
-    return [ShownFlow(_by_name(entry, names), runs.get(entry.name), entry.package in packages) for entry in entries]
+    return [ShownFlow(by_name(entry, names), runs.get(entry.name), entry.package in packages) for entry in entries]
 
 
 def list_flows(store: Store, caller: Caller) -> list[ShownFlow]:
