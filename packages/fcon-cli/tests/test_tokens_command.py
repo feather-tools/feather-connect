@@ -213,7 +213,7 @@ def test_a_publishing_token_below_an_operator_is_refused(database: str, capsys: 
         2,
         [
             (
-                "error: ci-publish would be a viewer's token: a token that may only publish needs an operator or above, "
+                "error: the token ci-publish would be a viewer's: a token that may only publish needs an operator or above, "
                 "as publishing does."
             ),
             (

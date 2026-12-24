@@ -13,7 +13,17 @@ from fastapi import APIRouter, Form, Request
 from fastapi.responses import Response
 
 from fcon_server import user_views as views
-from fcon_server.administration_forms import answer_form, asked_text, asks_to_add, clock_of, page_of, typed_text
+from fcon_server.administration_forms import (
+    NameInAddress,
+    RoleRefusedError,
+    answer_form,
+    asked_text,
+    asks_to_add,
+    clock_of,
+    page_of,
+    role_in,
+    typed_text,
+)
 from fcon_server.pages import CHOICE_REFUSALS, render
 from fcon_server.run_pages import caller_of, store_of, who_of
 from fcon_server.run_views import AFTER_FIELD, USERS_PATH, address
@@ -29,7 +39,6 @@ from fcon_server.users.managing import (
     show_user,
     users_page,
 )
-from fcon_server.users.rights import Role
 from fcon_server.users.rules import PasswordProblem, normal_name
 
 USER_PATH = USERS_PATH + "/{name}"
@@ -50,7 +59,12 @@ class _NameRefusedError(Exception):
         super().__init__(NAME_RULE)
 
 
-_ADDING: dict[type[Exception], int] = {_FirstPasswordRefusedError: 400, _NameRefusedError: 400, NameTakenError: 409}
+_ADDING: dict[type[Exception], int] = {
+    _FirstPasswordRefusedError: 400,
+    _NameRefusedError: 400,
+    RoleRefusedError: 400,
+    NameTakenError: 409,
+}
 
 
 def _users_page(
@@ -77,7 +91,7 @@ def _add(request: Request, typed: views.TypedUser, password: str, again: str) ->
     new = NewUser(
         typed.name,
         password,
-        Role(typed.role),
+        role_in(typed.role),
         is_hold_approver=typed.may_decide_holds,
         is_personal_data_reader=typed.may_see_personal_data,
     )
@@ -99,9 +113,9 @@ def _changed(request: Request, name: str, what: str, work: Callable[[], object])
     return answer_form(
         work,
         f"user {normal_name(name)}",
-        _changed_path(typed_text(name), what),
+        _changed_path(name, what),
         lambda text, status: _user_page(request, name, text, status),
-        {LastAdministratorError: 409},
+        {LastAdministratorError: 409, RoleRefusedError: 400},
     )
 
 
@@ -117,7 +131,7 @@ def router() -> APIRouter:
     @routes.post(USERS_PATH)
     def add_form(  # noqa: PLR0913  # the form's six fields
         request: Request,
-        role: Annotated[Role, Form()],
+        role: Annotated[str, Form()] = "",
         name: Annotated[str, Form()] = "",
         password: Annotated[str, Form()] = "",
         password_again: Annotated[str, Form()] = "",
@@ -125,7 +139,7 @@ def router() -> APIRouter:
         personal_data: Annotated[str, Form()] = "",
     ) -> Response:
         """Adds a user; a refused form comes back with what was typed, but the password."""
-        typed = views.TypedUser(typed_text(name), role.value, bool(holds), bool(personal_data))
+        typed = views.TypedUser(typed_text(name), role, bool(holds), bool(personal_data))
         return answer_form(
             lambda: _add(request, typed, password, password_again),
             "user",
@@ -135,23 +149,23 @@ def router() -> APIRouter:
         )
 
     @routes.get(USER_PATH)
-    def user_page(request: Request, name: str) -> Response:
+    def user_page(request: Request, name: NameInAddress) -> Response:
         """A user: their role, rights and state, each with the form that changes it."""
-        return page_of(lambda: _user_page(request, typed_text(name)))
+        return page_of(lambda: _user_page(request, name))
 
     @routes.post(USER_PATH + "/role")
     def role_form(
-        request: Request, name: str, role: Annotated[Role, Form()], version: Annotated[int, Form()]
+        request: Request, name: NameInAddress, version: Annotated[int, Form()], role: Annotated[str, Form()] = ""
     ) -> Response:
         """Gives the user another role."""
         return _changed(
-            request, name, "role", lambda: set_role(store_of(request), caller_of(request), name, role, version)
+            request, name, "role", lambda: set_role(store_of(request), caller_of(request), name, role_in(role), version)
         )
 
     @routes.post(USER_PATH + "/rights")
     def rights_form(
         request: Request,
-        name: str,
+        name: NameInAddress,
         right: Annotated[Literal["holds", "personal-data"], Form()],
         to: Annotated[Literal["yes", "no"], Form()],
         version: Annotated[int, Form()],
@@ -166,7 +180,7 @@ def router() -> APIRouter:
     @routes.post(USER_PATH + "/state")
     def state_form(
         request: Request,
-        name: str,
+        name: NameInAddress,
         to: Annotated[Literal["active", "disabled"], Form()],
         version: Annotated[int, Form()],
     ) -> Response:

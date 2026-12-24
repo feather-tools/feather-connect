@@ -24,12 +24,17 @@ from fcon_server.run_views import (
     shell,
     when,
 )
+from fcon_server.setting_views import saved_text
 from fcon_server.token_views import ConfirmView
 from fcon_server.user_views import ADMINISTRATION
 
 REGISTRY = Link("Registry", REGISTRY_PATH)
 INDEXES_PATH = f"{REGISTRY_PATH}/indexes"  # where the form that adds an index posts
-EDIT_FIELD = "edit"
+EDIT_FIELD, CHANGED_FIELD = "edit", "changed"
+ADDED, REMOVED = (
+    "added",
+    "removed",
+)  # `?changed=`: the page just after an index was added or removed; else a limit's name
 MOST = 1_000_000  # the most a limit may be, in its unit, as the command line's
 _MEGABYTE, _GIGABYTE = 1_000_000, 1_000_000_000
 
@@ -125,12 +130,13 @@ class AddIndexForm:
 
 @dataclass(frozen=True)
 class RegistryAsked:
-    """What the page shows besides the registry: the form to add an index, or the limit to edit with a value typed, a refusal."""
+    """What the page shows besides the registry: the form to add an index, or the limit to edit with a value typed, a refusal, what was just changed."""
 
     adding: AddIndexForm | None = None
     edit: str = ""
     typed: str | None = None
     alert: str | None = None
+    changed: str = ""
 
 
 @dataclass(frozen=True)
@@ -142,6 +148,7 @@ class RegistryView:
     limits: tuple[LimitLine, ...]
     adding: AddIndexForm | None
     add_href: str
+    notice: str | None
     alert: str | None
     none_listed: str = f"No index is listed: libraries come from PyPI, {PYPI.url}."
 
@@ -172,6 +179,17 @@ def _limit_line(name: str, limit: Limit, registry: ShownRegistry, asked: Registr
     return LimitLine(limit.text, limit.shown(now), used, address(REGISTRY_PATH, ((EDIT_FIELD, name),)), editing)
 
 
+def _notice(changed: str) -> str | None:
+    """The line after a change of what the address names."""
+    if changed in LIMITS:
+        text = LIMITS[changed].text
+        return saved_text(text[0].lower() + text[1:])
+    return {
+        ADDED: "The package index is added: libraries are looked for there after the others.",
+        REMOVED: "The package index is removed.",
+    }.get(changed)
+
+
 def registry_view(who: Who, registry: ShownRegistry, asked: RegistryAsked) -> RegistryView:
     """The Registry page as `asked`."""
     return RegistryView(
@@ -187,6 +205,7 @@ def registry_view(who: Who, registry: ShownRegistry, asked: RegistryAsked) -> Re
         tuple(_limit_line(name, limit, registry, asked) for name, limit in LIMITS.items()),
         asked.adding,
         address(REGISTRY_PATH, ((ADD_FIELD, YES),)),
+        _notice(asked.changed),
         asked.alert,
     )
 

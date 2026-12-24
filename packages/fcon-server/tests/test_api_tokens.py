@@ -362,7 +362,7 @@ def test_a_publishing_token_for_a_user_who_may_not_publish_is_refused(at_now: St
 
 
 def test_a_publishing_token_below_an_operator_is_refused(at_now: Store, tenant: Context):
-    with pytest.raises(PublishingNeedsAnOperatorError, match="a viewer's token"):
+    with pytest.raises(PublishingNeedsAnOperatorError, match="would be a viewer's: "):
         make_token(
             at_now, administrator(tenant), NewToken("ci-publish", "build-bot", Role.VIEWER, may_only_publish=True)
         )

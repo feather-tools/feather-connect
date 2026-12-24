@@ -33,7 +33,7 @@ from fcon_server.delivery.deciding import (
 from fcon_server.delivery.holds import one_hold
 from fcon_server.delivery.parts import BOTH, Kind, NothingOfItWaitsError, Part, group_of
 from fcon_server.hold_views import Asking
-from fcon_server.pages import not_allowed_page, render
+from fcon_server.pages import no_approver_page, not_allowed_page, render
 from fcon_server.run_pages import (
     CHANGED_SINCE_READ,
     as_sentence,
@@ -61,7 +61,9 @@ def _shown(work: Callable[[], Response]) -> Response:
     """The page `work` gives; 403 for one who is no approver, 404 for a hold the tenant has not."""
     try:
         return work()
-    except NotAllowedError, GrantMissingError:
+    except GrantMissingError:
+        return no_approver_page()
+    except NotAllowedError:
         return not_allowed_page()
     except NoSuchHoldError:
         raise HTTPException(404) from None

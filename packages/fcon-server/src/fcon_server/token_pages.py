@@ -13,13 +13,21 @@ from fastapi import APIRouter, Form, Request
 from fastapi.responses import RedirectResponse, Response
 
 from fcon_server import token_views as views
-from fcon_server.administration_forms import answer_form, asked_text, asks_to_add, page_of, typed_text
+from fcon_server.administration_forms import (
+    NameInAddress,
+    RoleRefusedError,
+    answer_form,
+    asked_text,
+    asks_to_add,
+    page_of,
+    role_in,
+    typed_text,
+)
 from fcon_server.pages import render
 from fcon_server.run_pages import caller_of, store_of, who_of
 from fcon_server.run_views import AFTER_FIELD, TOKENS_PATH, address
 from fcon_server.users.accounts import ACTIVE
 from fcon_server.users.managing import NoSuchUserError, list_users
-from fcon_server.users.rights import Role
 from fcon_server.users.tokens import (
     REVOKED,
     ExpiryOutOfRangeError,
@@ -41,6 +49,7 @@ REVOKE_PATH = TOKENS_PATH + "/{name}/revoke"
 NAME_RULE = "A token's name is 1 to 64 lowercase letters, digits and . _ -, starting with a letter or digit."
 DAYS_RULE = "Type for how many days it works, as a whole number."
 _REFUSALS: dict[type[Exception], int] = {
+    RoleRefusedError: 400,
     ExpiryOutOfRangeError: 400,
     RoleNotAllowedError: 400,
     PublishingNeedsAnOperatorError: 400,
@@ -81,7 +90,7 @@ def _make(request: Request, typed: views.TypedToken) -> MadeToken:
     new = NewToken(
         typed.name,
         typed.user,
-        Role(typed.role),
+        role_in(typed.role),
         typed.may_see_personal_data,
         min(int(typed.days), 10_000),  # any more is refused alike
         typed.may_decide_holds,
@@ -132,7 +141,7 @@ def router() -> APIRouter:
     @routes.post(TOKENS_PATH)
     def make_form(  # noqa: PLR0913  # the form's seven fields
         request: Request,
-        role: Annotated[Role, Form()],
+        role: Annotated[str, Form()] = "",
         name: Annotated[str, Form()] = "",
         days: Annotated[str, Form()] = "",
         user: Annotated[str, Form()] = "",
@@ -144,7 +153,7 @@ def router() -> APIRouter:
         typed = views.TypedToken(
             typed_text(name),
             typed_text(user),
-            role.value,
+            role,
             typed_text(days),
             bool(personal_data),
             bool(holds),
@@ -153,23 +162,23 @@ def router() -> APIRouter:
         return _answer_make(request, typed)
 
     @routes.get(REVOKE_PATH)
-    def confirm_page(request: Request, name: str) -> Response:
+    def confirm_page(request: Request, name: NameInAddress) -> Response:
         """What stops working when the token is revoked, to confirm."""
 
         def found() -> Response:
             """The confirmation of the token's revoke."""
-            token = show_token(store_of(request), caller_of(request), typed_text(name))
+            token = show_token(store_of(request), caller_of(request), name)
             return render("confirm.html", views.revoke_view(who_of(request), token), request=request)
 
         return page_of(found)
 
     @routes.post(REVOKE_PATH)
-    def revoke_form(request: Request, name: str) -> Response:
+    def revoke_form(request: Request, name: NameInAddress) -> Response:
         """Revokes the token; one revoked already stays so."""
 
         def revoked() -> Response:
             """A redirect to the tokens, which say that it is revoked."""
-            revoke_token(store_of(request), caller_of(request), typed_text(name))
+            revoke_token(store_of(request), caller_of(request), name)
             return RedirectResponse(address(TOKENS_PATH, ((views.REVOKED_FIELD, name),)), status_code=303)
 
         return page_of(revoked)

@@ -28,8 +28,8 @@ from fcon_server.registry.administration import (
     set_limits,
     show_registry,
 )
-from fcon_server.run_pages import caller_of, store_of, who_of
-from fcon_server.run_views import REGISTRY_PATH
+from fcon_server.run_pages import caller_of, id_in, store_of, who_of
+from fcon_server.run_views import REGISTRY_PATH, address
 from fcon_server.store.errors import NotFoundError
 
 REMOVE_PATH = views.INDEXES_PATH + "/{index}/remove"
@@ -69,6 +69,19 @@ def _set_limit(request: Request, limit: views.Limit, value: str, version: int) -
     set_limits(store_of(request), caller_of(request), limit.change(number), version)
 
 
+def _remove(request: Request, index: UUID, version: int) -> None:
+    """Takes the index off the list; one that is off already, as after a second press, stays so."""
+    try:
+        remove_shown_index(store_of(request), caller_of(request), index, version)
+    except NotFoundError:
+        return
+
+
+def _changed_path(changed: str) -> str:
+    """The page, saying what was just changed."""
+    return address(REGISTRY_PATH, ((views.CHANGED_FIELD, changed),))
+
+
 def router() -> APIRouter:
     """The routes of the Registry page."""
     routes = APIRouter()
@@ -77,7 +90,8 @@ def router() -> APIRouter:
     def registry_page(request: Request) -> Response:
         """The indexes and the limits, with the form the address opens."""
         adding = views.AddIndexForm() if asks_to_add(request) else None
-        asked = views.RegistryAsked(adding, request.query_params.get(views.EDIT_FIELD, ""))
+        query = request.query_params
+        asked = views.RegistryAsked(adding, query.get(views.EDIT_FIELD, ""), changed=query.get(views.CHANGED_FIELD, ""))
         return page_of(lambda: _registry_page(request, asked))
 
     @routes.post(views.INDEXES_PATH)
@@ -101,29 +115,29 @@ def router() -> APIRouter:
         return answer_form(
             lambda: add_index(store_of(request), caller_of(request), new, key),
             "package index",
-            REGISTRY_PATH,
+            _changed_path(views.ADDED),
             refused,
             {IndexAddressNotAllowedError: 400, IndexListedAlreadyError: 409, NoKeyForPasswordError: 409},
         )
 
     @routes.get(REMOVE_PATH)
-    def confirm_remove_page(request: Request, index: UUID) -> Response:
+    def confirm_remove_page(request: Request, index: str) -> Response:
         """What changes when the index is removed, to confirm."""
 
         def found() -> Response:
             """The confirmation of the index's removal."""
-            shown, is_only = _index_of(request, index)
+            shown, is_only = _index_of(request, id_in(index))
             return render("confirm.html", views.remove_view(who_of(request), shown, is_only=is_only), request=request)
 
         return page_of(found)
 
     @routes.post(REMOVE_PATH)
-    def remove_form(request: Request, index: UUID, version: Annotated[int, Form()]) -> Response:
+    def remove_form(request: Request, index: str, version: Annotated[int, Form()]) -> Response:
         """Removes the index at the version its page read."""
         return answer_form(
-            lambda: remove_shown_index(store_of(request), caller_of(request), index, version),
+            lambda: _remove(request, id_in(index), version),
             "package index",
-            REGISTRY_PATH,
+            _changed_path(views.REMOVED),
             lambda text, status: _registry_page(request, views.RegistryAsked(alert=text), status),
             {},
         )
@@ -149,7 +163,7 @@ def router() -> APIRouter:
         return answer_form(
             lambda: _set_limit(request, views.LIMITS[limit], value, version),
             "registry's limits",
-            REGISTRY_PATH,
+            _changed_path(limit),
             refused,
             {_NumberRefusedError: 400},
         )
