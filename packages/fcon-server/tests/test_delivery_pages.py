@@ -9,8 +9,11 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
+from bs4 import BeautifulSoup
+from data_kit import name_of
 from delivery_kit import UNKNOWN, answer, fail
 from fastapi.testclient import TestClient
+from gate_kit import Shop, approve, deliver, new_route
 from pages_kit import Site, a_site, alert_of, fact, form_of, page, press, row, signed_in, soup, text_of, words
 from server_kit import Ledger, a_catalog, an_order
 
@@ -72,6 +75,31 @@ def test_a_delivery_shows_its_counts_attempts_and_answers(ledger: Ledger, client
     assert row(shown, "1001") == ["1001", "written", "applied", "W-1001", ""]
     assert row(shown, "<b>2</b>") == ["<b>2</b>", "written", "refused", "", f"{UNKNOWN} <i>"]
     assert shown.select("main .actions") == []
+
+
+def test_what_waits_for_approval_is_counted_as_it_is_now(client: TestClient, site: Site):
+    """Every order waits, so no block of the delivery has an answer; once approved, none of them waits."""
+    orders, shop = new_route(site.store, site.context)({"approval": "every-record"}), Shop()
+    delivery_id = deliver(orders, shop, an_order(1001), an_order(1002))
+    route, dataset = name_of(orders, orders.route_id), name_of(orders)
+
+    before = page(client, f"/deliveries/{delivery_id}")
+    listed = page(client, f"/routes/{route}")
+    record = page(client, f"/data/{dataset}/record?key=1001")
+    approve(orders)
+    after = page(client, f"/deliveries/{delivery_id}")
+    listed_after = page(client, f"/routes/{route}")
+
+    assert (fact(before, "Waiting for approval"), row(record, route)[3]) == ("2", "waits for approval")
+    assert fact(after, "Waiting for approval") == "0"
+    assert [waiting_in(each, delivery_id) for each in (listed, listed_after)] == ["2", "0"]
+
+
+def waiting_in(shown: BeautifulSoup, delivery_id: UUID) -> str:
+    """How many changes of the delivery its line in the route's list says wait."""
+    [line] = [each for each in shown.select("tbody tr") if each.select(f"a[href='/deliveries/{delivery_id}']")]
+    heads = [text_of(each) for each in shown.select(".deliveries thead th")]
+    return text_of(line.select("th, td")[heads.index("Waiting")])
 
 
 @pytest.fixture

@@ -311,11 +311,21 @@ _LAST_ATTEMPT: LiteralString = """
         ORDER BY t.number DESC LIMIT 1
     ) a ON true
 """
+# What of a delivery's records waits now, for what: its own counts say how many were ever taken out of it to wait.
+WAITING_NOW: LiteralString = """
+    (SELECT count(*) FROM fcon.waiting_record w WHERE w.tenant_id = %(tenant_id)s AND w.delivery_id = d.id
+        AND w.state = 'waiting' AND w.waits_for = 'approval') AS waiting_for_approval,
+    (SELECT count(*) FROM fcon.waiting_record w WHERE w.tenant_id = %(tenant_id)s AND w.delivery_id = d.id
+        AND w.state = 'waiting' AND w.waits_for = 'parent') AS waiting_for_parent,
+    (SELECT count(*) FROM fcon.waiting_record w WHERE w.tenant_id = %(tenant_id)s AND w.delivery_id = d.id
+        AND w.state = 'waiting' AND w.waits_for = 'earlier') AS waiting_for_earlier
+"""
 _DELIVERIES_READ: LiteralString = """
     SELECT d.id, d.created_at AS made_at, d.partition_id, p."values", p.labels, v.number AS version, d.kind, d.state,
         CASE WHEN d.state = 'held' THEN coalesce(d.verdict ->> 'why', d.reason) ELSE d.reason END AS reason,
-        d.applied, d.already_current, d.refused, d.set_aside, d.waiting_for_approval, d.waiting_for_parent,
-        d.waiting_for_earlier, d.replaced, a.number AS tries, a.error_message AS error
+        d.applied, d.already_current, d.refused, d.set_aside, d.replaced, a.number AS tries, a.error_message AS error,
+"""
+_DELIVERIES_FROM: LiteralString = """
     FROM fcon.delivery d
     JOIN fcon.partition p ON p.tenant_id = %(tenant_id)s AND p.id = d.partition_id
     LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = d.version_id
@@ -327,7 +337,7 @@ _DELIVERIES_WANTED: LiteralString = """
         AND (%(before_at)s::timestamptz IS NULL OR (d.created_at, d.id) < (%(before_at)s, %(before_id)s))
     ORDER BY d.created_at DESC, d.id DESC LIMIT %(limit)s
 """
-_DELIVERIES = _DELIVERIES_READ + _LAST_ATTEMPT + _DELIVERIES_WANTED
+_DELIVERIES = _DELIVERIES_READ + WAITING_NOW + _DELIVERIES_FROM + _LAST_ATTEMPT + _DELIVERIES_WANTED
 _ERRORS_READ: LiteralString = """
     SELECT a.error_id AS id, a.error_kind AS kind, a.error_message AS message, count(*) AS deliveries,
         max(d.created_at) AS newest

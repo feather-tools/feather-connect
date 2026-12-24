@@ -267,13 +267,16 @@ def test_a_group_the_hold_or_the_route_does_not_have_is_refused(route: NewRoute)
 
 
 def test_a_group_named_with_a_rule_is_what_both_fit(route: NewRoute):
-    _, orders, hold_id = dairy_and_bakery(route)
+    orders = route(BY_DEPARTMENT)
+    low, high = an_order(1001, amount="0.50"), an_order(1002, amount="200.00")
+    deliver(orders, Shop(), {**low, "department": "dairy"}, {**high, "department": "bakery"})
+    [hold_id] = waiting_holds(orders)
     dairy = group_of(orders, hold_id, "1001")
 
     with pytest.raises(NothingOfItWaitsError):
-        decide(orders, hold_id, replace(dairy, rule="low"))
+        decide(orders, hold_id, replace(dairy, rule="high"))
 
-    assert decide(orders, hold_id, replace(dairy, rule="high")).left == 2
+    assert decide(orders, hold_id, replace(dairy, rule="low")).left == 1
 
 
 def test_what_a_group_would_decide_names_it_as_the_page_does(route: NewRoute):
