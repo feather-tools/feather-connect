@@ -76,6 +76,7 @@ class Listed:
     created_at: datetime
     delivery_id: UUID | None
     route_id: UUID | None
+    is_route_in_code: bool
 
 
 # The tenant's holds as they are listed; `hold_list` reads a page of them by it too.
@@ -83,7 +84,8 @@ HOLDS: LiteralString = """
     SELECT h.id, h.kind, e.name AS route, h.dataset_id, p."values", p.labels, v.number AS version, h.state,
         CASE WHEN u.name IS NULL THEN h.decided_by
             WHEN t.name IS NULL THEN u.name ELSE t.name || ' of ' || u.name END AS decided_by, h.reason,
-        h.row_version, h.created_at, h.delivery_id, h.route_id
+        h.row_version, h.created_at, h.delivery_id, h.route_id,
+        coalesce(e.is_in_code, false) AS is_route_in_code
     FROM fcon.hold h
     LEFT JOIN fcon.api_token t ON t.tenant_id = %(tenant_id)s AND h.decided_by = 'token:' || t.id::text
     LEFT JOIN fcon.user u ON u.tenant_id = %(tenant_id)s

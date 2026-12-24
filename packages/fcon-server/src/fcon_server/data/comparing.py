@@ -4,12 +4,13 @@ A version keeps its changes, not the whole slice, so the keys changed by any ver
 first and up to the second are gathered, a record that moved to another slice with them, and each
 is read as it was at both (`snapshot`). A key that ends as it began is left out. Version 0 is the
 slice before its first version. At most `MOST_VERSIONS` versions and `MOST_CHANGES` changes are
-looked through; past that, and where a version's records are no longer kept, the page says why it
-can't compare. Personal values are hidden (`masking`).
+looked through, and `MOST_BLOCKS` blocks read for it all, counted before any is; past that, and
+where the records of any version between the two are no longer kept, the page says why it can't
+compare. Personal values are hidden (`masking`).
 """
 
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 from uuid import UUID
@@ -18,7 +19,7 @@ from fcon_sdk.core.keys import record_key
 from fcon_server.data.blocks import decode_records
 from fcon_server.data.browsing import PAGE, DatasetHead, the_dataset, the_slice
 from fcon_server.data.masking import Personal, personal_of
-from fcon_server.data.snapshot import SnapshotError, slice_records_as_of
+from fcon_server.data.snapshot import MOST_BLOCKS, SnapshotError, blocks_as_of, slice_records_as_of
 from fcon_server.data.versions import Dataset, stored_blocks
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Action, Caller, require
@@ -112,11 +113,15 @@ class _Between:
 
     id: UUID
     is_own: bool
+    is_kept: bool
     changes: int
+    block_count: int
 
 
 _BETWEEN = """
-    SELECT id, partition_id = %(slice_id)s AS is_own, added + changed + deleted AS changes FROM fcon.version
+    SELECT id, partition_id = %(slice_id)s AS is_own, state = 'sealed' AS is_kept,
+        added + changed + deleted AS changes, block_count
+    FROM fcon.version
     WHERE tenant_id = %(tenant_id)s AND dataset_id = %(dataset_id)s
         AND commit_number > %(first)s AND commit_number <= %(second)s
         AND (partition_id = %(slice_id)s OR %(slice_id)s = ANY(moved_from_partition_ids))
@@ -124,16 +129,29 @@ _BETWEEN = """
 """
 
 
-class _TooFarError(Exception):
-    """More lies between the two versions than a page looks through."""
+class _CannotError(Exception):
+    """The two versions can't be compared; the message says why, in the page's words."""
 
 
-def _keys_between(tx: Transaction, dataset: Dataset, slice_id: UUID, first: int, second: int) -> set[str]:
-    """The keys any version after commit `first`, up to `second`, changed in the slice or took from it."""
+def _versions_between(tx: Transaction, dataset: Dataset, slice_id: UUID, first: int, second: int) -> list[_Between]:
+    """The versions after commit `first`, up to `second`, once they are all kept and no more than a page looks through.
+
+    One no longer kept would leave out what it changed, although both ends can still be read from a base.
+    """
     params = {"slice_id": slice_id, "dataset_id": dataset.id, "first": first, "second": second}
     versions = tx.fetch_all(_Between, _BETWEEN, {**params, "limit": MOST_VERSIONS + 1})
     if len(versions) > MOST_VERSIONS or sum(each.changes for each in versions) > MOST_CHANGES:
-        raise _TooFarError
+        raise _CannotError(_TOO_FAR)
+    if not all(each.is_kept for each in versions):
+        raise _CannotError(f"{_NOT_KEPT}: a version between them has gone")
+    blocks = sum(each.block_count for each in versions)
+    if blocks + sum(blocks_as_of(tx, dataset, slice_id, each) for each in (first, second)) > MOST_BLOCKS:
+        raise _CannotError(_TOO_MUCH)
+    return versions
+
+
+def _keys_of(tx: Transaction, dataset: Dataset, slice_id: UUID, versions: Sequence[_Between]) -> set[str]:
+    """The keys any of the versions changed in the slice or took from it."""
     keys: set[str] = set()
     for version in versions:
         for block in stored_blocks(tx, [version.id]):
@@ -166,7 +184,7 @@ def _diff(
 def _differences(tx: Transaction, dataset: Dataset, slice_id: UUID, asked: Asked) -> list[RecordDiff]:
     """Every record that differs between the two versions, by key."""
     first, second = (_commit_of(tx, slice_id, number) for number in (asked.first, asked.second))
-    keys = _keys_between(tx, dataset, slice_id, first, second)
+    keys = _keys_of(tx, dataset, slice_id, _versions_between(tx, dataset, slice_id, first, second))
     old = slice_records_as_of(tx, dataset, slice_id, keys, first)
     new = slice_records_as_of(tx, dataset, slice_id, keys, second)
     personal = personal_of(tx, dataset.id, dataset.key_field)
@@ -177,6 +195,8 @@ _TOO_FAR = (
     f"there are more than {MOST_VERSIONS} versions or {MOST_CHANGES:,} changes between them: choose two versions nearer"
     " to each other"
 )
+_TOO_MUCH = f"more than {MOST_BLOCKS} blocks of stored records would have to be read for it"
+_NOT_KEPT = "some of their records are no longer kept"
 
 
 def compare(store: Store, caller: Caller, name: str, slice_id: UUID, asked: Asked) -> Comparison:
@@ -190,13 +210,13 @@ def compare(store: Store, caller: Caller, name: str, slice_id: UUID, asked: Aske
     with store.transaction(caller.context) as tx:
         dataset, head = the_dataset(tx, name)
         _, slice_name = the_slice(tx, dataset, slice_id)
+        personal = personal_of(tx, dataset.id, dataset.key_field)
         try:
             found = _differences(tx, dataset, slice_id, asked)
-        except _TooFarError:
-            problem = _TOO_FAR
-        except SnapshotError as refusal:
-            problem = f"some of their records are no longer kept: {refusal}"
-        personal = personal_of(tx, dataset.id, dataset.key_field)
+        except _CannotError as refusal:
+            problem = str(refusal)
+        except SnapshotError as refusal:  # its text names the slice
+            problem = _NOT_KEPT if personal.hides_in_names(dataset.scheme) else f"{_NOT_KEPT}: {refusal}"
     counts = Counter[Change](each.change for each in found)
     wanted = [each for each in found if asked.only in (None, each.change) and each.key > (asked.after or "")]
     shown = tuple(wanted[:PAGE])

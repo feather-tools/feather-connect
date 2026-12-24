@@ -111,6 +111,15 @@ def test_the_routes_are_25_a_page_by_name(shop: Shop, client: TestClient):
     assert words(second, ".paging a") == ["First routes"]
 
 
+def test_an_address_with_a_nul_is_the_first_page_or_not_found(shop: Shop, client: TestClient):
+    shop.refused_order()
+
+    assert words(page(client, "/routes?after=%00"), "tbody th") == [shop.name]
+    assert len(page(client, f"{shop.path}?error=%00&state=%00&before=%00").select(".deliveries tbody tr")) == 1
+    for path in ("/routes/x%00", "/routes/x%00/set-aside", "/routes/x%00/settings", "/routes/x%00/what-waits"):
+        assert client.get(path).status_code == 404, path
+
+
 def test_with_no_route_the_page_says_so(empty_database_url: str):
     with signed_in(a_site(empty_database_url)) as client:
         assert "No route yet." in words(page(client, "/routes"), "main p")[0]

@@ -1,8 +1,9 @@
 """What a change is shown with: the source's record it was made of, and what its route's review names (approvals).
 
 A version's record is read from its block; one of a slice's state from the slice as of its commit.
-What the retention has deleted, or a block this version can't read, is `Missing.NOT_KNOWN`, never an
-error: a hold's page still shows what would be sent. For an approver who may see personal data only;
+What the retention has deleted, or a block this version can't read, is `Missing.NOT_KNOWN`, and a state
+of too many blocks to read for a page `Missing.TOO_MUCH`, never an error: a hold's page still shows what
+would be sent. For an approver who may see personal data only;
 the caller checks.
 """
 
@@ -14,7 +15,7 @@ from uuid import UUID
 from fcon_sdk.core.keys import record_key
 from fcon_sdk.review import Review, read_review
 from fcon_server.data.blocks import BlockFormatError, BlockRecord, decode_records
-from fcon_server.data.snapshot import SnapshotError, slice_records_as_of
+from fcon_server.data.snapshot import MOST_BLOCKS, SnapshotError, blocks_as_of, slice_records_as_of
 from fcon_server.delivery.kept import KeptChange
 from fcon_server.delivery.routes import dataset_of
 from fcon_server.delivery.seen import Missing, Side
@@ -62,7 +63,7 @@ def sources_of(tx: Transaction, of: SliceOf, changes: Sequence[KeptChange]) -> l
     for change, side in zip(changes, found, strict=True):
         if side is None:
             by_commit.setdefault(change.commit_number, set()).add(change.key)
-    states = {commit: _state(tx, of, commit, keys) for commit, keys in by_commit.items()}
+    states = _states(tx, of, by_commit)
     return [
         states[change.commit_number].get(change.key, Missing.NOT_KNOWN) if side is None else side
         for change, side in zip(changes, found, strict=True)
@@ -95,6 +96,17 @@ def _rows(tx: Transaction, wanted: set[tuple[UUID, int]]) -> _Rows:
         except BlockFormatError:
             continue
     return found
+
+
+def _states(tx: Transaction, of: SliceOf, by_commit: Mapping[int, set[str]]) -> dict[int, dict[str, Side]]:
+    """The slice's records of the keys as of each commit, the newest first while no more than `MOST_BLOCKS` are read."""
+    states: dict[int, dict[str, Side]] = {}
+    left = MOST_BLOCKS
+    for commit in sorted(by_commit, reverse=True):
+        left -= blocks_as_of(tx, dataset_of(tx, of.dataset_id), of.partition_id, commit)
+        keys = by_commit[commit]
+        states[commit] = _state(tx, of, commit, keys) if left >= 0 else dict.fromkeys(keys, Missing.TOO_MUCH)
+    return states
 
 
 def _state(tx: Transaction, of: SliceOf, commit_number: int, keys: set[str]) -> dict[str, Side]:

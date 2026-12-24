@@ -22,6 +22,7 @@ class Missing(Enum):
 
     NOT_THERE = "not there"
     NOT_KNOWN = "not known"
+    TOO_MUCH = "too much to read"
 
 
 type Side = Mapping[str, object] | Missing

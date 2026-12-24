@@ -22,14 +22,14 @@ from gate_kit import (
 from server_kit import Ledger, an_order
 
 from fcon_sdk.changes import Change
-from fcon_sdk.core.gate_judging import group_digest
+from fcon_server.change_views import change_line
 from fcon_server.dashboard import hold_review
 from fcon_server.dashboard.hold_review import Asked, HoldReview
-from fcon_server.delivery import deciding, hold_changes
+from fcon_server.delivery import deciding, hold_changes, sources
 from fcon_server.delivery.deciding import NoSuchHoldError
 from fcon_server.delivery.hold_changes import Totals
 from fcon_server.delivery.hold_groups import ChangeGroup
-from fcon_server.delivery.parts import Group, Part, group_field
+from fcon_server.delivery.parts import Part, group_field
 from fcon_server.delivery.seen import Missing
 from fcon_server.delivery.sources import review_of
 from fcon_server.store.context import Context
@@ -110,11 +110,11 @@ def test_the_changes_are_grouped_by_reason(route: NewRoute):
 
 
 def test_the_changes_are_grouped_by_the_routes_field_and_narrowed_to_one(route: NewRoute):
-    dairy = group_digest("dairy")
-    page = reviewed(three_moves(route), Asked(by="field", only=dairy))
+    orders = three_moves(route)
+    [group, _] = reviewed(orders, Asked(by="field")).groups
+    page = reviewed(orders, Asked(by="field", only=(group.group or "").removeprefix("department=")))
 
     assert [(group.says, group.changes) for group in page.groups] == [("dairy", 2), ("bakery", 1)]
-    assert page.groups[0].group == Group("department", dairy).text
     assert (keys(page), page.shown) == (["1002", "1001"], 2)
 
 
@@ -340,3 +340,19 @@ def test_a_hold_is_shown_to_an_approver_only_and_no_other_tenants(route: NewRout
         hold_review.review_hold(orders.store, who, UUID(int=1), Asked())
     with pytest.raises(GrantMissingError):
         hold_review.review_hold(orders.store, replace(who, may_decide_holds=False), hold_id, Asked())
+
+
+def test_a_slices_state_of_too_many_blocks_is_not_read_for_the_source(route: NewRoute, monkeypatch: pytest.MonkeyPatch):
+    orders = route({"approval": "every-delivery"}, write_mode="replace_slice")
+    deliver(orders, Shop(), an_order(1001))
+
+    def read(*_: object) -> None:
+        raise AssertionError("the slice was read")
+
+    [before] = reviewed(orders).changes
+    monkeypatch.setattr(sources, "MOST_BLOCKS", 0)
+    monkeypatch.setattr(sources, "slice_records_as_of", read)
+    [change] = reviewed(orders).changes
+
+    assert (before.source_is, change.source_is) == (None, Missing.TOO_MUCH)
+    assert (change_line(change).source_note or "").startswith("The source's record isn't shown")

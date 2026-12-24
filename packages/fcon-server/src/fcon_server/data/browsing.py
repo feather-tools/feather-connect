@@ -11,7 +11,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from fcon_sdk.core.partitions import business_name
+from fcon_server.data.masking import personal_of
 from fcon_server.data.partitions import Partition
 from fcon_server.data.versions import Dataset, VersionKind, VersionState, partitions
 from fcon_server.delivery.routes import dataset_of
@@ -126,11 +126,12 @@ def the_dataset(tx: Transaction, name: str) -> tuple[Dataset, DatasetHead]:
 
 
 def the_slice(tx: Transaction, dataset: Dataset, slice_id: UUID) -> tuple[Partition, str]:
-    """The dataset's slice and its business name; raises `NotFoundError` for one that is not the dataset's."""
+    """The dataset's slice and its name, a personal part hidden; raises `NotFoundError` for one that is not the dataset's."""
     found = [each for each in partitions(tx, [slice_id]) if each.dataset_id == dataset.id]
     if not found:
         raise NotFoundError
-    return found[0], business_name(dataset.scheme, found[0].values, found[0].labels)
+    personal = personal_of(tx, dataset.id, dataset.key_field)
+    return found[0], personal.slice_name(dataset.scheme, found[0].values, found[0].labels)
 
 
 @dataclass(frozen=True)
@@ -189,11 +190,12 @@ def slices_page(store: Store, caller: Caller, name: str, after: UUID | None = No
     require(store, caller, Action.SEE_STORED_DATA)
     with store.transaction(caller.context) as tx:
         dataset, head = the_dataset(tx, name)
+        personal = personal_of(tx, dataset.id, dataset.key_field)
         rows = tx.fetch_all(_SliceRow, _SLICES, {"dataset_id": dataset.id, "after": after, "limit": PAGE + 1})
     shown = tuple(
         SliceRow(
             row.id,
-            business_name(dataset.scheme, row.values, row.labels),
+            personal.slice_name(dataset.scheme, row.values, row.labels),
             row.version,
             row.records,
             row.last_changed,

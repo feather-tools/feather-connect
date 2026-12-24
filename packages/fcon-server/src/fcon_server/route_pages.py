@@ -14,7 +14,7 @@ from collections.abc import Callable
 from datetime import timedelta
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Form, Request
+from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import Response
 from starlette.exceptions import HTTPException
 
@@ -26,7 +26,7 @@ from fcon_server.delivery.acting import SetAsideRead
 from fcon_server.delivery.browsing import Narrowed
 from fcon_server.flow_views import SWITCH
 from fcon_server.pages import render
-from fcon_server.run_pages import act, caller_of, clock_of, environment_of, id_in, store_of, who_of
+from fcon_server.run_pages import act, caller_of, clock_of, environment_of, id_in, only_plain_names, store_of, who_of
 from fcon_server.run_views import AFTER_FIELD, BEFORE_FIELD, ROUTES_PATH, STATE_FIELD, address
 from fcon_server.setting_forms import Pressed, answer_change, shown, write_setting
 from fcon_server.setting_views import CHANGED_FIELD, CLEAR_CHANGE, EDIT_FIELD, Asked, words_of
@@ -43,6 +43,12 @@ def _one_of(text: str, allowed: tuple[str, ...]) -> str | None:
     return text if text in allowed else None
 
 
+def _plain(request: Request, name: str) -> str:
+    """A field of the address's query; "" for none, and for one with a NUL, which the database can hold in no text."""
+    text = request.query_params.get(name, "")
+    return "" if "\0" in text else text
+
+
 def _before(text: str) -> str:
     """The key an older page starts at, as its address carries it; "" for one that does not read back."""
     key = parse_key(text)
@@ -54,7 +60,7 @@ def _before(text: str) -> str:
 
 def _routes_page(request: Request) -> Response:
     """The page of the routes after the name the address gives."""
-    after = request.query_params.get(AFTER_FIELD, "")
+    after = _plain(request, AFTER_FIELD)
     page = browsing.routes_page(store_of(request), caller_of(request), after or None)
     return render("routes.html", views.routes_view(who_of(request), page, after), request=request)
 
@@ -65,7 +71,7 @@ def _route_page(
     """A route with its failures by error and a page of its deliveries, narrowed as the address asks."""
     store, caller, query = store_of(request), caller_of(request), request.query_params
     route = browsing.show_route(store, caller, name)
-    error = query.get(views.ERROR_FIELD, "")[:_LONGEST_ERROR_ID]
+    error = _plain(request, views.ERROR_FIELD)[:_LONGEST_ERROR_ID]
     narrowed = Narrowed(_one_of(query.get(STATE_FIELD, ""), views.DELIVERY_STATES), error or None)
     before = _before(query.get(BEFORE_FIELD, ""))
     read = views.RouteDeliveries(
@@ -100,7 +106,7 @@ def _settings_page(
 
 def router() -> APIRouter:
     """The routes of the Routes pages that only show."""
-    routes = APIRouter()
+    routes = APIRouter(dependencies=[Depends(only_plain_names)])
 
     @routes.get(ROUTES_PATH)
     def routes_page(request: Request) -> Response:
@@ -200,7 +206,7 @@ def _moved(
 
 def actions_router() -> APIRouter:
     """The routes of the Routes pages' forms: pause, resume, switch, set, send again and dismiss."""
-    routes = APIRouter()
+    routes = APIRouter(dependencies=[Depends(only_plain_names)])
 
     @routes.post(ROUTE_PATH + "/pause")
     def pause_form(

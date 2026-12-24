@@ -4,6 +4,12 @@
 {% block content %}
 {% include "_alert.html" %}
 <p class="lead">{{ view.opening }}</p>
+{% if view.facts %}
+<dl class="facts">
+{% for name, value in view.facts %}<div><dt>{{ name }}</dt><dd>{{ value }}</dd></div>
+{% endfor %}
+</dl>
+{% endif %}
 {% if view.names %}<p>{{ view.names }}</p>{% endif %}
 {% if view.waits_on %}<p>{{ view.waits_on }}</p>{% endif %}
 {% for form in view.forms %}

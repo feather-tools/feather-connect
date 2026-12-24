@@ -7,6 +7,7 @@ import pytest
 from data_kit import define_also
 from server_kit import Ledger
 
+from fcon_sdk.core.partitions import Field, Scheme, business_name
 from fcon_server.data.masking import HIDDEN, Personal, as_text, personal_of
 
 
@@ -29,6 +30,27 @@ def personal(ledger: Ledger) -> Personal:
 )
 def test_a_value_is_shown_as_text(value: object, text: str):
     assert as_text(value) == text
+
+
+@pytest.mark.parametrize(
+    ("personal", "name"),
+    [
+        (Personal("order_id", frozenset({"customer"})), "**** · store-7 · part 3"),
+        (Personal("order_id", frozenset({"store"})), "Who Asha Rao · **** · part 3"),
+        (Personal("order_id", is_unreadable=True), "**** · **** · part 3"),
+        (Personal("order_id"), "Who Asha Rao · store-7 · part 3"),
+    ],
+    ids=["a-value", "a-label", "unreadable", "none"],
+)
+def test_a_part_of_a_slices_name_taken_from_a_personal_field_is_hidden(personal: Personal, name: str):
+    scheme = Scheme(
+        (Field("who", "value", "customer"), Field("shop", "value", "store"), Field("part", "bucket", "", 8))
+    )
+
+    shown = personal.slice_name(scheme, {"who": "Asha Rao", "shop": "7", "part": 3}, {"shop": "store-7"})
+
+    assert shown == name.replace("part 3", business_name(Scheme(scheme.fields[2:]), {"part": 3}))
+    assert personal.hides_in_names(scheme) == (HIDDEN in name)
 
 
 def test_a_personal_field_is_hidden_and_the_others_are_shown():

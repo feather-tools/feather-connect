@@ -32,7 +32,6 @@ from gate_kit import (
 from server_kit import Ledger, an_order
 
 from fcon_sdk.changes import Change
-from fcon_sdk.core.gate_judging import group_digest
 from fcon_sdk.core.keys import change_id
 from fcon_server.delivery import deciding, sending
 from fcon_server.delivery.deciding import (
@@ -44,7 +43,8 @@ from fcon_server.delivery.deciding import (
     NoSuchHoldError,
     NotDecidedInPartError,
 )
-from fcon_server.delivery.parts import Group, NothingOfItWaitsError, Part
+from fcon_server.delivery.hold_changes import Place
+from fcon_server.delivery.parts import Group, NothingOfItWaitsError, Part, waiting_of
 from fcon_server.store.context import Context
 from fcon_server.store.errors import ChangedBySomeoneElseError
 from fcon_server.store.transaction import Store
@@ -217,8 +217,11 @@ def test_a_piece_of_a_record_waits_on_when_another_piece_of_it_went(route: NewRo
 BY_DEPARTMENT = {**RULES, "approval-group": "department"}
 
 
-def of_department(name: str) -> Part:
-    return Part(group=Group("department", group_digest(name)))
+def group_of(orders: Ledger, hold_id: UUID, key: str, field: str = "department") -> Part:
+    """The group of the hold that this order is in, named by where the order is kept."""
+    [place] = [each.place for each in orders.run(lambda tx: waiting_of(tx, hold_id, locked=False)) if each.key == key]
+    assert place is not None
+    return Part(group=Group(field, place))
 
 
 def dairy_and_bakery(route: NewRoute) -> tuple[Shop, Ledger, UUID]:
@@ -234,28 +237,74 @@ def dairy_and_bakery(route: NewRoute) -> tuple[Shop, Ledger, UUID]:
 def test_one_group_is_approved_and_the_others_wait_on(route: NewRoute):
     shop, orders, hold_id = dairy_and_bakery(route)
 
-    decided = decide(orders, hold_id, of_department("dairy"))
+    decided = decide(orders, hold_id, group_of(orders, hold_id, "1001"))
     deliver_all(orders, shop)
 
     assert (shop.got, decided.left) == ([("upsert", "1001")], 2)
     assert [key for key, _ in waiting(orders)] == ["1002", "1003"]
 
 
-@pytest.mark.parametrize("part", [of_department("frozen"), Part(group=Group("amount", group_digest("200.00")))])
-def test_a_group_the_hold_or_the_route_does_not_have_is_refused(route: NewRoute, part: Part):
+def test_a_group_is_named_by_any_of_its_changes(route: NewRoute):
     _, orders, hold_id = dairy_and_bakery(route)
+    first, last = (group_of(orders, hold_id, key) for key in ("1002", "1003"))
+
+    assert covered(orders, hold_id, first) == covered(orders, hold_id, last)
+    assert decide(orders, hold_id, last).left == 1
+
+
+def test_a_group_the_hold_or_the_route_does_not_have_is_refused(route: NewRoute):
+    _, orders, hold_id = dairy_and_bakery(route)
+    of_another_field = group_of(orders, hold_id, "1001", "amount")
+    of_no_change = Part(group=Group("department", Place(0, UUID(int=7), 0)))
+    decided = group_of(orders, hold_id, "1001")
+    decide(orders, hold_id, decided)
+
+    for part in (of_another_field, of_no_change, decided):
+        with pytest.raises(NothingOfItWaitsError):
+            decide(orders, hold_id, part)
+
+    assert len(waiting(orders)) == 2
+
+
+def test_a_group_named_with_a_rule_is_what_both_fit(route: NewRoute):
+    orders = route(BY_DEPARTMENT)
+    low, high = an_order(1001, amount="0.50"), an_order(1002, amount="200.00")
+    deliver(orders, Shop(), {**low, "department": "dairy"}, {**high, "department": "bakery"})
+    [hold_id] = waiting_holds(orders)
+    dairy = group_of(orders, hold_id, "1001")
 
     with pytest.raises(NothingOfItWaitsError):
-        decide(orders, hold_id, part)
+        decide(orders, hold_id, replace(dairy, rule="high"))
 
-    assert len(waiting(orders)) == 3
+    assert decide(orders, hold_id, replace(dairy, rule="low")).left == 1
+
+
+def test_what_a_group_would_decide_names_it_as_the_page_does(route: NewRoute):
+    _, orders, hold_id = dairy_and_bakery(route)
+    dairy = group_of(orders, hold_id, "1001")
+    seeing = replace(approver(orders), may_see_personal_data=True)
+
+    seen = deciding.covered(orders.store, seeing, hold_id, dairy)
+    unseen = covered(orders, hold_id, dairy)
+
+    assert (seen.group and seen.group.says, seen.number, seen.new) == ("dairy", 2, 1)
+    assert (unseen.group and unseen.group.says, unseen.number) == (None, 2)
+
+
+def test_a_group_of_a_hold_too_big_to_group_is_not_named(route: NewRoute, monkeypatch: pytest.MonkeyPatch):
+    _, orders, hold_id = dairy_and_bakery(route)
+    monkeypatch.setattr(deciding, "MOST_READ", 2)
+
+    found = covered(orders, hold_id, group_of(orders, hold_id, "1002"))
+
+    assert (found.changes, found.group, found.number) == (2, None, None)
 
 
 def test_a_group_is_none_of_a_route_that_groups_by_slice(route: NewRoute):
     _, orders, hold_id = low_and_high(route)
 
     with pytest.raises(NothingOfItWaitsError):
-        decide(orders, hold_id, Part(group=Group("slice", group_digest(None))))
+        decide(orders, hold_id, group_of(orders, hold_id, "1001", "slice"))
 
 
 def test_the_changes_no_rule_holds_are_a_part_too(route: NewRoute):

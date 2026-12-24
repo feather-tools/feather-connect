@@ -2,7 +2,7 @@
 
 Flows, datasets, routes and connections of the code now, each kind only for a caller who may open
 its page; and the record of exactly that key in each dataset, with its slice and whether it is still
-there, never a value of it. A search by part of a key would read every record.
+there, never a value of it; the part of a slice's name taken from a personal field is hidden. A search by part of a key would read every record.
 """
 
 from collections.abc import Sequence
@@ -10,11 +10,11 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
-from fcon_sdk.core.partitions import business_name
 from fcon_server.api.environment import is_plain_text
 from fcon_server.catalog.known_settings import Kind
 from fcon_server.connections.named import settable_connections
 from fcon_server.dashboard.in_code import Entry, entries_in_code
+from fcon_server.data.masking import personal_of
 from fcon_server.delivery.routes import dataset_of
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import RIGHTS, Action, Caller, require
@@ -100,12 +100,13 @@ def _records(tx: Transaction, entries: Sequence[Entry], key: str) -> list[FoundR
     """The record of exactly this key in each dataset of the code, by the dataset's name."""
     names = {each.id: each.name for each in entries if each.kind == Kind.DATASET}
     rows = tx.fetch_all(_Record, _RECORDS, {"datasets": list(names), "key": key, "limit": MOST_FOUND})
-    schemes = {dataset_id: dataset_of(tx, dataset_id).scheme for dataset_id in {row.dataset_id for row in rows}}
+    datasets = {each: dataset_of(tx, each) for each in {row.dataset_id for row in rows}}
+    personal = {each: personal_of(tx, each, dataset.key_field) for each, dataset in datasets.items()}
     found = [
         FoundRecord(
             names[row.dataset_id],
             key,
-            business_name(schemes[row.dataset_id], row.values, row.labels),
+            personal[row.dataset_id].slice_name(datasets[row.dataset_id].scheme, row.values, row.labels),
             row.version,
             row.is_present,
         )

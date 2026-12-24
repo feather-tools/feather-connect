@@ -8,8 +8,7 @@ import pytest
 from gate_kit import DAY, OVER_TWO, PRICE_MOVES, NewRoute, Shop, approver, deliver, new_route, prices, waiting_holds
 from server_kit import Ledger, an_order
 
-from fcon_sdk.core.gate_judging import group_digest
-from fcon_server.delivery import deciding, hold_changes, hold_groups, holds, kept
+from fcon_server.delivery import deciding, hold_changes, hold_groups, holds, kept, parts
 from fcon_server.delivery.hold_changes import Totals
 from fcon_server.delivery.hold_groups import By, ChangeGroup
 from fcon_server.delivery.kept import KeptChange
@@ -179,7 +178,9 @@ def test_a_value_is_given_with_its_group_only_to_one_who_may_see_it(route: NewRo
     deliver(orders, Shop(), {**an_order(1001), "department": "dairy"})
     [hold_id] = waiting_holds(orders)
     seeing = replace(approver(orders), may_see_personal_data=True)
-    group = Group("department", group_digest("dairy")).text
+    [kept_at] = orders.run(lambda tx: parts.waiting_of(tx, hold_id, locked=False))
+    assert kept_at.place is not None
+    group = Group("department", kept_at.place).text
 
     assert groups(orders, "field") == [ChangeGroup(None, group, None, 1, 0)]
     assert groups(orders, "reason") == [ChangeGroup(NO_RULE, None, None, 1, 0)]

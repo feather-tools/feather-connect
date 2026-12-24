@@ -8,12 +8,13 @@ destination's id of it and its reason, cleaned of secrets as it was written, wit
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, cast
+from typing import Any, LiteralString, cast
 from uuid import UUID
 
 from fcon_sdk.core.order import DONE_FOR_ORDERING
 from fcon_sdk.core.partitions import business_name
 from fcon_server.data.blocks import read_columns
+from fcon_server.delivery.browsing import WAITING_NOW
 from fcon_server.delivery.listing import Counts
 from fcon_server.delivery.routes import dataset_of
 from fcon_server.delivery.seen import SeenChange
@@ -112,12 +113,13 @@ class _Row:
     replaced: int
 
 
-_DELIVERY = """
+_DELIVERY_READ: LiteralString = """
     SELECT d.id, d.created_at AS made_at, d.route_id, r.name AS route, r.is_in_code AS is_route_in_code, d.dataset_id,
         ds.name AS dataset, d.partition_id, p."values", p.labels, v.number AS version, d.commit_number, d.kind, d.state,
         CASE WHEN d.state = 'held' THEN coalesce(d.verdict ->> 'why', d.reason) ELSE d.reason END AS reason,
-        d.superseded_by_id, d.replay_of_id, d.applied, d.already_current, d.refused, d.set_aside,
-        d.waiting_for_approval, d.waiting_for_parent, d.waiting_for_earlier, d.replaced
+        d.superseded_by_id, d.replay_of_id, d.applied, d.already_current, d.refused, d.set_aside, d.replaced,
+"""
+_DELIVERY_FROM: LiteralString = """
     FROM fcon.delivery d
     JOIN fcon.catalog_entry r ON r.tenant_id = %(tenant_id)s AND r.id = d.route_id
     JOIN fcon.catalog_entry ds ON ds.tenant_id = %(tenant_id)s AND ds.id = d.dataset_id
@@ -125,6 +127,7 @@ _DELIVERY = """
     LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = d.version_id
     WHERE d.tenant_id = %(tenant_id)s AND d.id = %(id)s
 """
+_DELIVERY = _DELIVERY_READ + WAITING_NOW + _DELIVERY_FROM
 _ATTEMPTS = """
     SELECT number, state, started_at, ended_at, error_kind, error_message AS error FROM fcon.delivery_attempt
     WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s ORDER BY number
@@ -180,7 +183,7 @@ def show_delivery(store: Store, caller: Caller, delivery_id: UUID) -> ShownDeliv
 
 
 def _counts(row: _Row) -> Counts:
-    """The delivery's counts of changes."""
+    """The delivery's counts of changes; of those taken out of it to wait, how many wait now."""
     return Counts(
         row.applied,
         row.already_current,

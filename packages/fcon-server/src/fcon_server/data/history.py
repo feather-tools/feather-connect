@@ -3,9 +3,13 @@
 Record state says which slice the record is in and which version changed it last. The history looks
 back from there through the slice's versions, `LOOKED_THROUGH` a page (dashboard-pages, design
 decision 4), and goes on in the slice a record came from where a version says it moved. It stops
-where versions are no longer kept. Only the key column of a block is read until one holds the key.
-Personal values are hidden (`masking`). The destination's own reason for a refusal is an
-operator's, as the delivery is: it is the destination's own text (decision 1).
+where versions are no longer kept, or before one of more than `BLOCKS_READ` blocks, which it counts
+before it reads any. Only the key column of a block is read until one holds the key.
+
+Personal values are hidden (`masking`). What a route's transforms sent the record as may hold one
+too, so the key sent, and a destination's id that is it, or can't be told from it, are only for a
+caller who may see personal data. The destination's own reason for a refusal is an operator's, as
+the delivery is: it is the destination's own text (decision 1).
 """
 
 from collections.abc import Sequence
@@ -14,10 +18,9 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from fcon_sdk.core.partitions import business_name
 from fcon_server.data.blocks import decode_column, decode_records
 from fcon_server.data.browsing import DatasetHead, the_dataset
-from fcon_server.data.masking import personal_of
+from fcon_server.data.masking import HIDDEN, Personal, personal_of
 from fcon_server.data.versions import Dataset, partitions
 from fcon_server.delivery.routes import routes_of
 from fcon_server.store.errors import NotFoundError
@@ -27,7 +30,7 @@ from fcon_server.users.rights import RIGHTS, Action, Caller, require
 type Change = Literal["added", "changed", "deleted"]
 
 LOOKED_THROUGH = 50  # versions a page of the history looks through
-_BLOCKS_READ = 400  # blocks at most, however large those versions are
+BLOCKS_READ = 400  # blocks at most, however large those versions are
 
 
 @dataclass(frozen=True)
@@ -77,8 +80,8 @@ class RecordVersion:
 class OnRoute:
     """What came of the record on a route: in words, when, the destination's id of it, and, for an operator, more.
 
-    `sent_as` is the key the destination got, None when its delivery's answers no longer say. `reason` and
-    `delivery_id` are None for a caller who may not see deliveries, as when there is none.
+    `sent_as` is the key the destination got, None when its delivery's answers no longer say, and `HIDDEN` for
+    one who may not see personal data, as `dest_id` is when it may be that key. `reason` and `delivery_id` are None for a caller who may not see deliveries, as when there is none.
     """
 
     route: str
@@ -94,7 +97,8 @@ class OnRoute:
 class History:
     """A record: where it is now, its fields as they may be shown, what came of it on each route, and a page of its versions.
 
-    `ended` says why the history stops before the record's first version, when it does.
+    `ended` says why the history stops before the record's first version, when it does, and `no_fields`
+    why no field is shown when it is not that they are no longer kept.
     """
 
     dataset: DatasetHead
@@ -108,6 +112,7 @@ class History:
     versions: tuple[RecordVersion, ...]
     further: Place | None
     ended: str | None = None
+    no_fields: str | None = None
 
 
 @dataclass(frozen=True)
@@ -136,10 +141,14 @@ class _Version:
     commit_number: int
     state: str
     read_at: datetime
+    block_count: int  # of its records; its list of keys is not looked through
 
 
 _VERSIONS = """
-    SELECT id, number, commit_number, state, coalesce(sealed_at, created_at) AS read_at FROM fcon.version
+    SELECT id, number, commit_number, state, coalesce(sealed_at, created_at) AS read_at,
+        (SELECT count(*) FROM fcon.record_block b
+            WHERE b.tenant_id = %(tenant_id)s AND b.version_id = version.id AND b.kind = 'records') AS block_count
+    FROM fcon.version
     WHERE tenant_id = %(tenant_id)s AND partition_id = %(slice_id)s AND number IS NOT NULL
         AND commit_number < %(before)s
     ORDER BY number DESC LIMIT %(limit)s
@@ -196,6 +205,7 @@ class _Looking:
         self._key = key
         self._versions = 0
         self._blocks = 0
+        self._held: dict[UUID, _Held | None] = {}  # what each version read so far holds of the record
         self.found: list[_Found] = []
         self.further: Place | None = None
         self.ended: str | None = None
@@ -210,14 +220,17 @@ class _Looking:
         """Looks through one slice from the place; gives where the record was before it came to it, if a version says."""
         params = {"slice_id": at.slice_id, "before": at.before, "limit": LOOKED_THROUGH + 1}
         for version in self._tx.fetch_all(_Version, _VERSIONS, params):
-            if self._versions >= LOOKED_THROUGH or self._blocks >= _BLOCKS_READ:
+            if self._versions >= LOOKED_THROUGH or (self._versions and not self._can_read(version)):
                 self.further = Place(at.slice_id, version.commit_number + 1)
                 return None
             if version.state != "sealed":
                 self.ended = f"The records of version {version.number} and those before it are no longer kept."
                 return None
+            if not self._can_read(version):
+                self.ended = f"{_too_large(version)}: what it and those before it did is not shown."
+                return None
             self._versions += 1
-            held = self.held_by(version.id)
+            held = self.held_by(version)
             if held is None:
                 continue
             self.found.append(_Found(version, at.slice_id, held))
@@ -225,8 +238,18 @@ class _Looking:
                 return Place(held.moved_from, version.commit_number)
         return None
 
-    def held_by(self, version_id: UUID) -> _Held | None:
-        """What the version holds of the record: its last row of the key that is a change; None when it left it alone."""
+    def _can_read(self, version: _Version) -> bool:
+        """Whether the version's blocks are no more than the page may still read."""
+        return self._blocks + version.block_count <= BLOCKS_READ
+
+    def held_by(self, version: _Version) -> _Held | None:
+        """What the version holds of the record; None when it left it alone. A version is read once."""
+        if version.id not in self._held:
+            self._held[version.id] = self._read(version.id)
+        return self._held[version.id]
+
+    def _read(self, version_id: UUID) -> _Held | None:
+        """The version's last row of the key that is a change; None for none."""
         for block in self._tx.fetch_all(_Block, _BLOCKS, {"version_id": version_id}):
             self._blocks += 1
             stored = self._tx.fetch_one(_Data, _BLOCK, {"id": block.id})
@@ -244,6 +267,11 @@ class _Looking:
         return None
 
 
+def _too_large(version: _Version) -> str:
+    """Why a version is not looked through."""
+    return f"Version {version.number} holds more than {BLOCKS_READ} blocks of records, too many to look through here"
+
+
 def _differing(newer: _Held, older: _Held | None) -> tuple[str, ...] | None:
     """The names of the fields a change made differ from the version before; None when that one was not looked at."""
     if newer.change != "changed":
@@ -254,10 +282,14 @@ def _differing(newer: _Held, older: _Held | None) -> tuple[str, ...] | None:
     return tuple(sorted(name for name in names if newer.fields.get(name) != older.fields.get(name)))
 
 
-def _versions(tx: Transaction, dataset: Dataset, found: Sequence[_Found]) -> tuple[RecordVersion, ...]:
+def _versions(
+    tx: Transaction, dataset: Dataset, personal: Personal, found: Sequence[_Found]
+) -> tuple[RecordVersion, ...]:
     """The versions found, each with its slice by name and what it changed."""
     ids = {each.slice_id for each in found} | {each.held.moved_from for each in found if each.held.moved_from}
-    names = {each.id: business_name(dataset.scheme, each.values, each.labels) for each in partitions(tx, list(ids))}
+    names = {
+        each.id: personal.slice_name(dataset.scheme, each.values, each.labels) for each in partitions(tx, list(ids))
+    }
     before = [each.held for each in found[1:]]
     return tuple(
         RecordVersion(
@@ -355,20 +387,97 @@ def _sent_as(tx: Transaction, delivery_id: UUID, key: str) -> str | None:
     return None
 
 
-def _on_routes(tx: Transaction, dataset: Dataset, key: str, *, may_see_deliveries: bool) -> tuple[OnRoute, ...]:
+@dataclass(frozen=True)
+class _Newest:
+    """The newest delivery on a route that carries the record's last change, and whether an approver rejected it whole."""
+
+    id: UUID
+    state: str
+    reason: str | None
+    at: datetime
+    is_rejected: bool
+
+
+# Of the version that last changed the record; or of the slice's state since then, which names no version.
+_NEWEST = """
+    SELECT d.id, d.state, d.reason, d.updated_at AS at, EXISTS (
+            SELECT FROM fcon.hold h WHERE h.tenant_id = %(tenant_id)s AND h.delivery_id = d.id
+                AND h.kind = 'delivery' AND h.state = 'rejected') AS is_rejected
+    FROM fcon.delivery d
+    LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = d.version_id
+    WHERE d.tenant_id = %(tenant_id)s AND d.route_id = %(route_id)s AND d.partition_id = %(slice_id)s
+        AND d.commit_number >= %(commit)s
+        AND (v.commit_number = %(commit)s OR d.content = 'state')
+    ORDER BY d.commit_number DESC, d.id DESC LIMIT 1
+"""
+NOT_SENT = "not sent yet"
+_OF_DELIVERY = {
+    "waiting": "waits to be sent",
+    "applying": "being sent",
+    "applied": "applied",
+    "failed": "failed; its delivery waits for an operator",
+    "held": "waits for approval; with its whole delivery",
+    "skipped": "not sent; its delivery was skipped",
+    "superseded": "not sent; a newer delivery takes its place",
+    "lost": "not sent; its version was lost",
+    "reversing": "reversing",
+    "reversed": "reversed",
+}
+
+
+@dataclass(frozen=True)
+class _Sent:
+    """The record asked for on the routes: its key and its state, and what the caller may see of it there."""
+
+    key: str
+    state: _State
+    may_see_personal_data: bool
+    may_see_deliveries: bool
+
+
+def _on_routes(tx: Transaction, dataset: Dataset, sent: _Sent) -> tuple[OnRoute, ...]:
     """What came of the record on each route of its dataset, by the route's name."""
-    shown: list[OnRoute] = []
-    for route in sorted(routes_of(tx, dataset.id), key=lambda each: each.name):
-        last = tx.fetch_one(_Event, _LAST, {"route_id": route.id, "key": key})
-        if last is None:
-            shown.append(OnRoute(route.name, "not sent yet"))
-            continue
-        sent_as = None if last.delivery_id is None else _sent_as(tx, last.delivery_id, key)
-        line = OnRoute(route.name, _outcome(last), last.at, last.dest_id, sent_as=sent_as)
-        if may_see_deliveries:
-            line = replace(line, delivery_id=last.delivery_id, reason=last.reason)
-        shown.append(line)
-    return tuple(shown)
+    routes = sorted(routes_of(tx, dataset.id), key=lambda each: each.name)
+    return tuple(_on_route(tx, route.id, route.name, sent) for route in routes)
+
+
+def _on_route(tx: Transaction, route_id: UUID, name: str, sent: _Sent) -> OnRoute:
+    """What came of the record on the route: the last thing that happened to it there, or to the delivery of its last change."""
+    last = tx.fetch_one(_Event, _LAST, {"route_id": route_id, "key": sent.key})
+    of = {"route_id": route_id, "slice_id": sent.state.partition_id, "commit": sent.state.commit_number}
+    newest = tx.fetch_one(_Newest, _NEWEST, of)
+    line = OnRoute(name, NOT_SENT)
+    if last is not None:
+        sent_as = None if last.delivery_id is None else _sent_as(tx, last.delivery_id, sent.key)
+        line = OnRoute(name, _outcome(last), last.at, last.dest_id, last.delivery_id, sent_as, last.reason)
+    if newest is not None and _tells_more(newest, last):
+        outcome = "rejected; with its whole delivery" if newest.is_rejected else _OF_DELIVERY[newest.state]
+        line = replace(line, outcome=outcome, at=newest.at, delivery_id=newest.id, reason=newest.reason)
+    return _as_may_be_seen(line, sent)
+
+
+def _tells_more(newest: _Newest, last: _Event | None) -> bool:
+    """Whether the delivery of the record's last change says how it stands, rather than what last happened to the record.
+
+    One still to be tried says nothing of a record never sent.
+    """
+    if last is None:
+        return newest.state != "waiting"
+    return newest.state != "applied" and newest.id != last.delivery_id and newest.at >= last.at
+
+
+def _as_may_be_seen(line: OnRoute, sent: _Sent) -> OnRoute:
+    """The line without what the caller may not see."""
+    if not sent.may_see_deliveries:
+        line = replace(line, delivery_id=None, reason=None)
+    if sent.may_see_personal_data:
+        return line
+    is_told = line.sent_as is not None and (line.sent_as == sent.key or line.sent_as != line.dest_id)
+    return replace(
+        line,
+        sent_as=None if line.sent_as is None else HIDDEN,
+        dest_id=line.dest_id if is_told or line.dest_id is None else HIDDEN,
+    )
 
 
 class NoSuchRecordError(LookupError):
@@ -390,7 +499,8 @@ def follow_record(store: Store, caller: Caller, name: str, key: str, start: Plac
     may_see_deliveries = caller.role.rank >= RIGHTS[Action.SEE_DELIVERIES].rank
     with store.transaction(caller.context) as tx:
         dataset, head = the_dataset(tx, name)
-        state = tx.fetch_one(_State, _STATE, {"dataset_id": dataset.id, "key": key}) if key.isprintable() else None
+        asked = {"dataset_id": dataset.id, "key": key}
+        state = None if "\0" in key else tx.fetch_one(_State, _STATE, asked)  # no text of the database has one
         if state is None:
             raise NoSuchRecordError(head, key)
         newest = Place(state.partition_id, state.commit_number + 1)
@@ -399,16 +509,16 @@ def follow_record(store: Store, caller: Caller, name: str, key: str, start: Plac
             raise NotFoundError
         looking = _Looking(tx, dataset, key)
         looking.back_from(start or newest)
-        now = _content_now(tx, dataset, key, newest)
+        now, no_fields = _content_now(tx, looking, newest)
         personal = personal_of(tx, dataset.id, dataset.key_field)
-        routes = _on_routes(tx, dataset, key, may_see_deliveries=may_see_deliveries)
-        versions = _versions(tx, dataset, looking.found)
+        routes = _on_routes(tx, dataset, _Sent(key, state, caller.may_see_personal_data, may_see_deliveries))
+        versions = _versions(tx, dataset, personal, looking.found)
     current = slices[state.partition_id]
     return History(
         dataset=head,
         key=key,
         slice_id=current.id,
-        slice_name=business_name(dataset.scheme, current.values, current.labels),
+        slice_name=personal.slice_name(dataset.scheme, current.values, current.labels),
         is_present=state.is_present,
         last_changed_by=state.number,
         fields=personal.shown(now),
@@ -416,13 +526,16 @@ def follow_record(store: Store, caller: Caller, name: str, key: str, start: Plac
         versions=versions,
         further=looking.further,
         ended=looking.ended,
+        no_fields=no_fields,
     )
 
 
-def _content_now(tx: Transaction, dataset: Dataset, key: str, newest: Place) -> dict[str, Any]:
-    """The record's fields as the version that last changed it holds them; none when that version is no longer kept."""
+def _content_now(tx: Transaction, looking: _Looking, newest: Place) -> tuple[dict[str, Any], str | None]:
+    """The record's fields as the version that last changed it holds them; or none, and why when it is not too old for that."""
     version = tx.fetch_one(_Version, _VERSIONS, {"slice_id": newest.slice_id, "before": newest.before, "limit": 1})
     if version is None or version.state != "sealed":
-        return {}
-    held = _Looking(tx, dataset, key).held_by(version.id)
-    return {} if held is None else held.fields
+        return {}, None
+    if version.block_count > BLOCKS_READ:
+        return {}, f"{_too_large(version)}."
+    held = looking.held_by(version)
+    return ({} if held is None else held.fields), None

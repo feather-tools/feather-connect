@@ -11,7 +11,7 @@ route the code does not declare and for a setting that is not one of its approva
 
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Form, Request
+from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import Response
 from starlette.exceptions import HTTPException
 
@@ -22,7 +22,7 @@ from fcon_server.delivery import browsing, trying
 from fcon_server.delivery.trying import Typed
 from fcon_server.pages import render
 from fcon_server.route_views import what_waits_path
-from fcon_server.run_pages import caller_of, store_of, who_of
+from fcon_server.run_pages import caller_of, only_plain_names, store_of, who_of
 from fcon_server.run_views import ROUTES_PATH, address
 from fcon_server.setting_forms import Pressed, answer_change, refusal_text, shown, write_setting
 from fcon_server.setting_views import CHANGED_FIELD, CLEAR_CHANGE, EDIT_FIELD, Asked
@@ -83,7 +83,7 @@ def _changed(request: Request, name: str, setting: str, pressed: Pressed) -> Res
 
 def router() -> APIRouter:
     """The routes of a route's What waits page and its forms."""
-    routes = APIRouter()
+    routes = APIRouter(dependencies=[Depends(only_plain_names)])
 
     @routes.get(WAITS_PATH)
     def waits_page(request: Request, name: str) -> Response:

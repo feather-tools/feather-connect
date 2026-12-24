@@ -305,3 +305,11 @@ def test_a_record_split_into_pieces_is_judged_piece_by_piece(route: NewRoute):
     deliver(orders, shop, an_order(1001, amount="5.00"))
 
     assert would_hold(orders, "any new") == WouldHold(2)
+
+
+def test_a_delivery_all_of_which_waits_has_no_answer_to_count(route: NewRoute):
+    orders = route({"approval": "every-record", "approval-rule.high": "amount above 100"})
+    deliver(orders, Shop(), an_order(1001), an_order(1002, amount="200.00"))
+
+    assert week(orders).sent == 0
+    assert would_hold(orders, "amount above 1") == WouldHold(0)

@@ -10,12 +10,11 @@ is changed as on a flow's page (`fcon_server.setting_forms`).
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Form, Request
+from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import Response
 from starlette.exceptions import HTTPException
 
 from fcon_server import data_views as views
-from fcon_server.api.environment import is_plain_text
 from fcon_server.catalog.in_force import shown_settings
 from fcon_server.catalog.known_settings import Kind
 from fcon_server.data.browsing import datasets_page, slices_page, versions_page
@@ -23,7 +22,7 @@ from fcon_server.data.comparing import Asked as Pair
 from fcon_server.data.comparing import Change, NoSuchVersionError, compare
 from fcon_server.data.history import NoSuchRecordError, follow_record, place_of
 from fcon_server.pages import render
-from fcon_server.run_pages import caller_of, store_of, who_of
+from fcon_server.run_pages import caller_of, only_plain_names, store_of, who_of
 from fcon_server.run_views import AFTER_FIELD, BEFORE_FIELD, DATA_PATH, address
 from fcon_server.setting_forms import Pressed, answer_change, shown, write_setting
 from fcon_server.setting_views import CHANGED_FIELD, CLEAR_CHANGE, EDIT_FIELD, Asked, words_of
@@ -33,7 +32,6 @@ SLICE_PATH = DATASET_PATH + "/slices/{slice_id}"
 TWO_VERSIONS = "Type the numbers of two different versions, such as 1 and 2; 0 is before the first."
 A_KEY = "Type the key of a record."
 _ONLY: dict[str, Change] = {each: each for each in views.CHANGES}
-_LONGEST_TEXT = 1000  # characters of a name or a key that an address gives as where a page starts
 _LONGEST_NUMBER = 18  # digits, as the database's own whole numbers hold
 
 
@@ -43,9 +41,9 @@ def _query(request: Request, name: str) -> str:
 
 
 def _start(request: Request) -> str | None:
-    """The name or key the page starts after; None for the first page, or for one that is no text a name has."""
+    """The name or key the page starts after; None for the first page, or for one the database can hold no text of."""
     after = _query(request, AFTER_FIELD)
-    return after if after and is_plain_text(after, _LONGEST_TEXT) else None
+    return after if after and "\0" not in after else None
 
 
 def _id(text: str) -> UUID | None:
@@ -149,7 +147,7 @@ def _setting_changed(request: Request, name: str, setting: str, pressed: Pressed
 
 def router() -> APIRouter:
     """The routes of the Data pages."""
-    routes = APIRouter()
+    routes = APIRouter(dependencies=[Depends(only_plain_names)])
 
     @routes.get(DATA_PATH)
     def data_page(request: Request) -> Response:

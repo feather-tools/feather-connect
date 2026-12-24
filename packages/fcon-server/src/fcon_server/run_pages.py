@@ -110,6 +110,12 @@ def as_sentence(refused: Exception) -> str:
     return views.sentence(str(refused))
 
 
+def only_plain_names(request: Request) -> None:
+    """A dependency of pages whose addresses name something: one with a NUL, which no name in the database has, is not found."""
+    if any("\0" in str(each) for each in request.path_params.values()):
+        raise HTTPException(404)
+
+
 def id_in(text: str) -> UUID:
     """The id in an address; one that is not an id answers not found."""
     try:
