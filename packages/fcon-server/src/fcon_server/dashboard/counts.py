@@ -24,11 +24,12 @@ type Named = Literal["today", "24h", "day"]
 
 @dataclass(frozen=True)
 class Period:
-    """The period counted: how it was asked for, and its start and end, the end left out."""
+    """The period counted: how it was asked for, and its start and end, the end left out; `lacks_day` when a day was asked for and none written."""
 
     named: Named
     starts_at: datetime
     ends_at: datetime
+    lacks_day: bool = False
 
 
 def period_of(named: str, day: str, now: datetime) -> Period:
@@ -41,7 +42,8 @@ def period_of(named: str, day: str, now: datetime) -> Period:
     today = now.astimezone(UTC).date()
     chosen = _day(day) if named == "day" else None
     start = datetime.combine(chosen or today, time(), UTC)
-    return Period("today" if chosen is None else "day", start, min(start + timedelta(days=1), max(now, start)))
+    ends_at = min(start + timedelta(days=1), max(now, start))
+    return Period("today" if chosen is None else "day", start, ends_at, lacks_day=named == "day" and chosen is None)
 
 
 def _day(text: str) -> date | None:

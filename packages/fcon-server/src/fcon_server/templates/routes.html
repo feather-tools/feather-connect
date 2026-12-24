@@ -25,5 +25,15 @@
 {% else %}
 <p>{{ view.empty }}</p>
 {% endif %}
+{% if view.at_read %}
+<section id="set-aside-at-read" aria-labelledby="at-read-heading">
+<h2 id="at-read-heading">Set aside as they were read</h2>
+<p>These records are on no route: each route that sends their dataset lists them under Set aside.</p>
+<ul>
+{% for line in view.at_read %}<li>{% if line.dataset.href %}<a href="{{ line.dataset.href }}">{{ line.dataset.text }}</a>{% else %}{{ line.dataset.text }}{% endif %}: {{ line.says }}</li>
+{% endfor %}
+</ul>
+</section>
+{% endif %}
 {% if view.next or view.first %}<p class="paging">{% if view.first %}<a href="{{ view.first.href }}">{{ view.first.text }}</a>{% endif %}{% if view.next %}<a href="{{ view.next.href }}" rel="next">{{ view.next.text }}</a>{% endif %}</p>{% endif %}
 {% endblock %}

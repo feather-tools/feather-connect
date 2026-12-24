@@ -22,6 +22,7 @@ from fcon_server.store.tables import TENANT
 pytestmark = pytest.mark.database
 
 MARKUP = "<b>orders</b>"
+SET_ASIDE = "Records set aside, as they were read or sent"
 
 
 @pytest.fixture
@@ -84,11 +85,18 @@ def test_the_overview_counts_todays_records_and_what_needs_a_look(olive: TestCli
     shown = page(olive, "/")
 
     assert words(shown, "[data-tile^=records-] .tile-value") == ["3", "2", "1", "3", "0"]
-    assert row(shown, "Records set aside") == ["Records set aside", "1"]
+    assert row(shown, SET_ASIDE) == [SET_ASIDE, "1"]
     assert row(shown, "Flows waiting for their data")[1] == "1"
     look = links(shown, "section[aria-labelledby=needs-a-look]")
-    assert look["Records set aside"] == look["Deliveries failed"] == "/routes"
+    assert look[SET_ASIDE] == look["Deliveries failed"] == "/routes"
     assert look["Flows waiting for their data"] == "/readiness"
+
+
+def test_the_overviews_tables_are_captioned_and_tell_holds_from_whole_deliveries(olive: TestClient):
+    shown = page(olive, "/")
+
+    assert words(shown, "caption") == ["Needs a look", "Waiting work"]
+    assert (row(shown, "Holds waiting for a person")[1], row(shown, "Whole deliveries on hold")[1]) == ("0", "0")
 
 
 def test_a_viewers_overview_leads_only_where_they_may_go(vera: TestClient):
@@ -198,6 +206,36 @@ def test_a_days_counts_keep_the_day_in_the_address(vera: TestClient):
     assert "2026-10-18" in words(shown, "#counted-span")[0]
 
 
+@pytest.mark.parametrize("day", ["", "&day=", "&day=yesterday"])
+def test_a_day_not_chosen_says_that_today_is_shown(vera: TestClient, day: str):
+    shown = page(vera, f"/record-counts?period=day{day}")
+
+    assert words(shown, "main .alert") == ["No day was chosen, so this is today."]
+    assert row(shown, "shop.orders") == ["shop.orders", *"30000"]
+
+
+@pytest.mark.parametrize(
+    ("path", "says"),
+    [
+        ("/record-counts", "The code declares no flow shop.nope."),
+        ("/flow-picture", "The code declares no flow shop.nope."),
+        ("/readiness", "No flow shop.nope waits for its data."),
+    ],
+)
+def test_a_flow_the_code_does_not_declare_is_said_so(vera: TestClient, path: str, says: str):
+    shown = page(vera, f"{path}?flow=shop.nope")
+
+    assert says in words(shown, "main p")
+    assert not shown.select("main table")
+
+
+@pytest.mark.parametrize("path", ["/record-counts?flow=", "/readiness?flow=", "/flow-picture?flow=", "/search?q="])
+def test_an_address_no_name_can_have_shows_the_page_as_it_opens(vera: TestClient, path: str):
+    opened, asked = page(vera, path), page(vera, f"{path}a%00b")
+
+    assert words(asked, "main") == words(opened, "main")
+
+
 def test_a_viewers_counts_lead_to_the_datasets_alone(vera: TestClient):
     assert links(page(vera, "/record-counts"), ".values") == {
         "shop.orders": "/data/shop.orders",
@@ -291,7 +329,7 @@ def test_a_viewers_search_finds_no_route(vera: TestClient):
     shown = page(vera, "/search?q=ware")
 
     assert not shown.select("#found-names")
-    assert words(shown, "main p") == ["Nothing is named “ware”, and no record has exactly this key."]
+    assert words(shown, "main p") == ["Nothing you may open is named “ware”, and no record has exactly this key."]
 
 
 # -- nothing of another tenant's ---------------------------------------------------------------
@@ -303,8 +341,8 @@ def test_a_viewers_search_finds_no_route(vera: TestClient):
         ("/flow-picture", "No flow yet."),
         ("/readiness", "No flow waits for its data"),
         ("/budgets", "No budget yet."),
-        ("/search?q=1002", "Nothing is named"),
-        ("/search?q=shop", "Nothing is named"),
+        ("/search?q=1002", "Nothing you may open is named"),
+        ("/search?q=shop", "Nothing you may open is named"),
     ],
 )
 def test_another_tenants_work_never_shows(nothing: TestClient, path: str, says: str):

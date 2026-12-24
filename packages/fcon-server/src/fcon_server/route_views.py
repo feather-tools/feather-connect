@@ -23,6 +23,7 @@ from fcon_server.delivery.browsing import (
     ErrorGroup,
     Narrowed,
     RoutesPage,
+    SetAsideAtRead,
     SetAsidePage,
     SetAsideRow,
     ShownRoute,
@@ -194,13 +195,22 @@ class RouteLine:
 
 
 @dataclass(frozen=True)
+class AtReadLine:
+    """The records of a dataset set aside as they were read: where they are listed, no address when no route sends it, and how many."""
+
+    dataset: Link
+    says: str
+
+
+@dataclass(frozen=True)
 class RoutesView:
-    """The Routes page: a page of routes by name, and the links to the next page and back to the first."""
+    """The Routes page: a page of routes by name, the links to the next page and back to the first, and what is set aside on no route."""
 
     shell: Shell
     lines: tuple[RouteLine, ...]
     next: Link | None
     first: Link | None
+    at_read: tuple[AtReadLine, ...]
     never: str = NEVER
     empty: str = "No route yet. Routes appear here once a package that declares one is switched on."
 
@@ -227,6 +237,14 @@ def _route_line(who: Who, route: ShownRoute) -> RouteLine:
     )
 
 
+def _at_read_line(found: SetAsideAtRead) -> AtReadLine:
+    """The line of a dataset's records set aside as they were read."""
+    if found.route is None:
+        return AtReadLine(Link(found.dataset, ""), f"{found.records:,}, which no route sends")
+    where = address(set_aside_path(found.route), ((STATE_FIELD, "open"),))
+    return AtReadLine(Link(found.dataset, where), f"{found.records:,}")
+
+
 def routes_view(who: Who, page: RoutesPage, after: str) -> RoutesView:
     """The Routes page for `who`, the page of the routes after the name `after` (empty for the first)."""
     return RoutesView(
@@ -234,6 +252,7 @@ def routes_view(who: Who, page: RoutesPage, after: str) -> RoutesView:
         lines=tuple(_route_line(who, each) for each in page.routes),
         next=None if page.after is None else Link("Next routes", address(ROUTES_PATH, ((AFTER_FIELD, page.after),))),
         first=Link("First routes", ROUTES_PATH) if after else None,
+        at_read=tuple(_at_read_line(each) for each in page.set_aside_at_read),
     )
 
 

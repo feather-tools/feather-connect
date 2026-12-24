@@ -70,6 +70,13 @@ def a_shop(site: Site, context: Context | None = None) -> Shop:
     return Shop(site, ledger, ledger.run(lambda tx: listing.route_name(tx, routes["erp"])))
 
 
+def set_aside_at_read(shop: Shop, key: str = "1009", dataset_id: UUID | None = None) -> None:
+    """An order of the shop's dataset, or of another, set aside as it was read."""
+    place = {"dataset_id": dataset_id or shop.ledger.dataset_id, "key": key, "block_number": 0, "row_index": 0}
+    why = {"reason_kind": "invalid", "reason": "no date", "state": "open"}
+    shop.ledger.run(lambda tx: tx.insert(SET_ASIDE_RECORD, place | why))
+
+
 @pytest.fixture
 def shop(empty_database_url: str) -> Shop:
     return a_shop(a_site(empty_database_url))
@@ -97,6 +104,23 @@ def test_the_routes_show_how_each_stands_its_open_work_and_its_last_delivery(sho
     assert listed[LAST].endswith("UTC applied")
     assert words(shown, ".sidebar [aria-current=page]") == ["Routes"]
     assert [str(each["href"]) for each in shown.select("td.number a")] == [f"{shop.path}/set-aside?state=open"]
+
+
+def test_the_routes_say_where_the_records_set_aside_as_they_were_read_are(shop: Shop, client: TestClient):
+    set_aside_at_read(shop)
+    unsent, _ = a_catalog(shop.site.store, shop.site.context, {})
+    set_aside_at_read(shop, "1010", unsent)
+
+    shown = page(client, "/routes")
+
+    dataset = shop.name.split(".")[0] + ".orders"
+    [sent] = shown.select("#set-aside-at-read a")
+    assert (text_of(sent), sent["href"]) == (dataset, f"{shop.path}/set-aside?state=open")
+    listed = words(shown, "#set-aside-at-read li")
+    assert f"{dataset}: 1" in listed
+    assert [each.endswith(": 1, which no route sends") for each in listed].count(True) == 1
+    assert row(shown, shop.name)[SET_ASIDE] == "0"
+    assert not page(client, f"{shop.path}/settings").select("#set-aside-at-read")
 
 
 def test_the_routes_are_25_a_page_by_name(shop: Shop, client: TestClient):
@@ -338,9 +362,7 @@ def test_a_closed_record_is_not_sent_again(shop: Shop, client: TestClient):
 
 
 def test_a_record_set_aside_as_it_was_read_can_only_be_dismissed(shop: Shop, client: TestClient):
-    place = {"dataset_id": shop.ledger.dataset_id, "key": "1009", "block_number": 0, "row_index": 0}
-    why = {"reason_kind": "invalid", "reason": "no date", "state": "open"}
-    shop.ledger.run(lambda tx: tx.insert(SET_ASIDE_RECORD, place | why))
+    set_aside_at_read(shop)
 
     shown = page(client, f"{shop.path}/set-aside")
 

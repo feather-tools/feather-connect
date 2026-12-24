@@ -76,11 +76,21 @@ class ShownRoute:
 
 
 @dataclass(frozen=True)
+class SetAsideAtRead:
+    """How many records of a dataset were set aside as they were read and still are, and the first route that sends it, if any."""
+
+    dataset: str
+    records: int
+    route: str | None
+
+
+@dataclass(frozen=True)
 class RoutesPage:
-    """A page of the routes, and the name after which the next page starts; None when this is the last."""
+    """A page of the routes, the name after which the next page starts, None when this is the last, and what is set aside on no route."""
 
     routes: tuple[ShownRoute, ...]
     after: str | None
+    set_aside_at_read: tuple[SetAsideAtRead, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -143,6 +153,24 @@ _LAST = """
 """
 
 
+# A record set aside as it was read is on no route; the page of any route that sends its dataset lists it.
+_AT_READ_BY_DATASET = """
+    SELECT e.name AS dataset, s.records, (
+        SELECT r.name FROM fcon.catalog_entry r
+        JOIN fcon.catalog_definition d
+            ON d.tenant_id = %(tenant_id)s AND d.package_version_id = r.package_version_id AND d.entry_id = r.id
+        WHERE r.tenant_id = %(tenant_id)s AND r.kind = 'route' AND r.is_in_code
+            AND d.definition ->> 'dataset' = e.name
+        ORDER BY r.name COLLATE "und-x-icu" LIMIT 1) AS route
+    FROM (
+        SELECT dataset_id, count(*) AS records FROM fcon.set_aside_record
+        WHERE tenant_id = %(tenant_id)s AND route_id IS NULL AND state = 'open' GROUP BY dataset_id
+    ) s
+    JOIN fcon.catalog_entry e ON e.tenant_id = %(tenant_id)s AND e.id = s.dataset_id
+    ORDER BY e.name COLLATE "und-x-icu"
+"""
+
+
 def _shown_routes(tx: Transaction, declared: Sequence[_Declared]) -> tuple[ShownRoute, ...]:
     """The routes declared, with their settings, what is open on each and its last delivery."""
     ids = {"ids": [each.id for each in declared]}
@@ -185,7 +213,8 @@ def routes_page(store: Store, caller: Caller, after: str | None = None) -> Route
     with store.transaction(caller.context) as tx:
         found = tx.fetch_all(_Declared, _ROUTES, {"name": None, "after": after, "limit": PAGE + 1})
         shown = _shown_routes(tx, found[:PAGE])
-    return RoutesPage(shown, shown[-1].entry.name if len(found) > PAGE else None)
+        at_read = tuple(tx.fetch_all(SetAsideAtRead, _AT_READ_BY_DATASET))
+    return RoutesPage(shown, shown[-1].entry.name if len(found) > PAGE else None, at_read)
 
 
 def show_route(store: Store, caller: Caller, name: str) -> ShownRoute:
