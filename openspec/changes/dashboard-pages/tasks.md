@@ -28,7 +28,7 @@
 
 ## 4. Completion
 
-- [ ] 4.1 The end-of-change checks (outside-in-tdd § Reconcile): ruff, pyright strict, vulture, deptry per package, pytest with 100% coverage, the dependency audit
+- [x] 4.1 The end-of-change checks (outside-in-tdd § Reconcile): ruff, pyright strict, vulture, deptry per package, pytest with 100% coverage, the dependency audit
 - [x] 4.2 Docs: `docs/architecture.md`, `docs/runbook.md`, `docs/server-commands.md`, `docs/requirements.md` § 7
 - [x] 4.3 The independent verifier's checklist, and the code and security review: three rounds, their findings triaged
 - [ ] 4.3a The pages looked at in a real browser at 1280 px: the machine this was built on has none
