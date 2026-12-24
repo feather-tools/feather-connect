@@ -59,6 +59,7 @@ from playwright.sync_api import Page, expect
 
 from pages import connection_project as cp
 from pages.catalog_commands import PROTECTED_ON, PROTECTED_SETTING
+from pages.server_commands import APPROVER_FLAG
 from pages.user_commands import SAMPLE_PASSWORD
 from support import world
 from support.presses import answer_forms_slowly, press_twice
@@ -156,11 +157,12 @@ class Dashboard:
             raise AssertionError("the dashboard has started already: a protected environment is named before it")
         self.world.name_in_settings(PROTECTED_SETTING, PROTECTED_ON)
 
-    def sign_in(self, who, person):
-        """`who`'s browser, signed in as `person` (user name, role): added now with a password of their own."""
+    def sign_in(self, who, person, extra=()):
+        """`who`'s browser, signed in as `person` (user name, role): added now, with a password of their own and the
+        flags of `fcon users add` in `extra`."""
         self.start()
         name, role = person
-        self.users.add_with_own_password(name, role, SAMPLE_PASSWORD)
+        self.users.add_with_own_password(name, role, SAMPLE_PASSWORD, extra)
         self.world.signed_in(who, name, SAMPLE_PASSWORD, fresh=True)
 
     def sign_in_viewer(self):
@@ -168,6 +170,10 @@ class Dashboard:
 
     def sign_in_operator(self):
         self.sign_in(world.THE_USER, OPERATOR)
+
+    def sign_in_approver(self):
+        """An operator given the right to decide holds."""
+        self.sign_in(world.THE_USER, OPERATOR, extra=(APPROVER_FLAG,))
 
     def sign_in_another_operator(self):
         """A second operator, in a browser of their own beside the user's (SECOND_OPERATOR)."""
