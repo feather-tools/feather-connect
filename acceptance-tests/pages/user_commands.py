@@ -106,12 +106,12 @@ class UserCommands:
         self.given_passwords[name] = password
         return result
 
-    def add_with_own_password(self, name, role, password):
-        """As setup: a user of that role who has already chosen `password`,
+    def add_with_own_password(self, name, role, password, extra=()):
+        """As setup: a user of that role (added with those flags too) who has already chosen `password`,
         their own: given a password from the command line, then signed in
         with it once to choose theirs."""
         given = "given-%s" % password
-        self.add_with_given_password(name, role, given)
+        self.add_with_given_password(name, role, given, extra)
         self.world.choose_own_password(name, given, password)
         self.passwords[name] = password
 

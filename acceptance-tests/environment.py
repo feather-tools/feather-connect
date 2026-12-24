@@ -30,6 +30,7 @@ from pages.first_admin import FirstAdministrator
 from pages.flow_code import FlowCode
 from pages.flow_pages import FlowPage, FlowsPage
 from pages.flow_tests import FlowTests
+from pages.hold_pages import HoldPages
 from pages.project_commands import ProjectCommands
 from pages.readiness import Readiness
 from pages.form_expired_page import FormExpiredPage
@@ -204,6 +205,7 @@ def before_scenario(context, scenario):
     context.routes_page = RoutesPage(context.world)
     context.route_page = RoutePage(context.world)
     context.delivery_page = DeliveryPage(context.world)
+    context.hold_pages = HoldPages(context.world, context.approvals, context.audit_log)
     context.workers_page = WorkersPage(context.world)
     context.data_pages = DataPages(context.world)
     context.flow_picture = FlowPicturePage(context.world)

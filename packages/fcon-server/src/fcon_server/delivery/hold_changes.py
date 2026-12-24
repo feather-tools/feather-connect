@@ -143,6 +143,24 @@ def _of_delivery_hold(tx: Transaction, delivery_id: UUID, start: Place) -> list[
 
 
 @dataclass(frozen=True)
+class KeptPage:
+    """A page of a hold's changes as they are kept, and where the next page starts: None when this is the last."""
+
+    changes: list[KeptChange]
+    next: str | None
+
+
+def kept_page(tx: Transaction, hold_id: UUID, held_whole: UUID | None, start: Place = _FIRST) -> KeptPage:
+    """A page of the waiting hold's changes, from `start`, in the order they would go; `held_whole` as `changes_of` takes it."""
+    if held_whole is None:
+        found = _of_records_hold(tx, hold_id, start)
+    else:
+        found = _of_delivery_hold(tx, held_whole, start)
+    following = found[HOLD_PAGE][0].text if len(found) > HOLD_PAGE else None
+    return KeptPage([change for _, change in found[:HOLD_PAGE]], following)
+
+
+@dataclass(frozen=True)
 class ChangesPage:
     """A page of what a hold would change, and where the next page starts: None when this is the last."""
 
@@ -163,15 +181,12 @@ def changes_of(  # noqa: PLR0913  # the hold, what it holds, what follows it, th
 
     `held_whole` is the delivery it holds as one, None for a hold of records; `following` says what waits behind it.
     """
-    if held_whole is None:
-        found = _of_records_hold(tx, hold_id, start)
-    else:
-        found = _of_delivery_hold(tx, held_whole, start)
+    page = kept_page(tx, hold_id, held_whole, start)
     shown = [
         _shown(change, following.by_key[change.key], may_see_personal_data=may_see_personal_data)
-        for _, change in found[:HOLD_PAGE]
+        for change in page.changes
     ]
-    return ChangesPage(shown, found[HOLD_PAGE][0].text if len(found) > HOLD_PAGE else None)
+    return ChangesPage(shown, page.next)
 
 
 @dataclass(frozen=True)

@@ -257,4 +257,12 @@ ignore_names = [
     "state_style",
     "switch_heading",
     "switch_text",
+    "route_href",  # the Holds pages' fields that only a template prints
+    "decides",
+    "bys",
+    "groups_caption",
+    "everything",
+    "changes_heading",
+    "selection",
+    "waits_on",
 ]

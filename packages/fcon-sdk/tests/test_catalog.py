@@ -117,6 +117,20 @@ def test_a_route_item_names_the_budget_it_writes_through(orders: fc.Dataset, crm
     assert route["budget"] == "crm-api"
 
 
+def test_a_route_item_says_what_its_changes_are_shown_by(orders: fc.Dataset, crm: fc.Destination):
+    route = fc.Route(crm, review=fc.Review(title="name", fields=("price",)))
+
+    kept = item(catalog(fc.Flow("orders-sync", orders, to=[route])), "routes", "shop-flows.crm")
+
+    assert kept["review"] == {"title": "name", "fields": ["price"]}
+
+
+def test_a_route_without_a_review_writes_none_so_its_definitions_are_unchanged(orders: fc.Dataset, crm: fc.Destination):
+    kept = item(catalog(fc.Flow("orders-sync", orders, to=[fc.Route(crm)])), "routes", "shop-flows.crm")
+
+    assert "review" not in kept
+
+
 def test_a_route_without_a_budget_writes_none_so_its_definitions_are_unchanged(orders: fc.Dataset, crm: fc.Destination):
     route = item(catalog(fc.Flow("orders-sync", orders, to=[crm])), "routes", "shop-flows.crm")
 

@@ -1,0 +1,26 @@
+{#- One change (change_views.ChangeLine), kept or sent: its line, which opens to the source's record, what is
+    sent and what the destination has. The page sets `line`. Works without scripts. -#}
+<details class="change-line">
+<summary><strong>{{ line.title }}</strong>{% if line.key %} <span class="detail">{{ line.key }}</span>{% endif %}
+<span class="badge {{ line.badge.style }}">{{ line.badge.text }}</span>{% if line.waits_again %} <span class="badge level-warning">changed since its approval</span>{% endif %}
+{% if line.says %}<span class="says">{{ line.says }}</span>{% endif %}
+{% if line.why %}<span class="why">{{ line.why }}</span>{% endif %}</summary>
+{% if line.waits_again %}<p class="detail">{{ line.waits_again }}</p>{% endif %}
+{% if line.behind %}<p class="detail">{{ line.behind }}</p>{% endif %}
+{% if line.fields %}
+<table class="compact">
+<caption class="visually-hidden">Fields of {{ line.title }}</caption>
+<thead><tr><th scope="col">Field</th><th scope="col">The source has</th><th scope="col">Would be sent</th><th scope="col">There now</th></tr></thead>
+<tbody>
+{% for field in line.fields %}
+<tr{% if field.is_changed %} class="is-changed"{% endif %}>
+<th scope="row">{{ field.name }}{% if field.is_changed %} <span class="badge level-warning">changes</span>{% endif %}</th>
+<td class="value">{{ field.source }}</td><td class="value">{{ field.sent }}</td><td class="value">{{ field.now }}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% endif %}
+{% if line.known %}<p class="detail">{{ line.known }}</p>{% endif %}
+{% if line.source_note %}<p class="detail">{{ line.source_note }}</p>{% endif %}
+</details>
