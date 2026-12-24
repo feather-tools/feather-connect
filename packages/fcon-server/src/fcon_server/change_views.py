@@ -101,11 +101,18 @@ def _says(change: SeenChange) -> str:
     if change.is_hidden:
         return ""
     if change.kind == "delete":
-        return _joined([_named(each, each.now) for each in change.fields if not isinstance(each.now, Missing)])
+        return _joined(_told([(each, each.now) for each in change.fields]))
     if change.kind == "new" or change.known_from == "not known":
-        return _joined([_named(each, each.sent) for each in change.fields if not isinstance(each.sent, Missing)])
+        return _joined(_told([(each, each.sent) for each in change.fields]))
     moved = [_moved(each) for each in change.fields if each.is_changed]
     return _joined(moved) if moved else "nothing it sends differs from what is there now"
+
+
+def _told(sides: Sequence[tuple[SeenField, object]]) -> list[str]:
+    """The fields with a value on that side: only those that matter, where the review names any it has."""
+    there = [(each, value) for each, value in sides if not isinstance(value, Missing)]
+    matter = [(each, value) for each, value in there if each.matters]
+    return [f"{each.name} {_short(value)}" for each, value in matter or there]
 
 
 def _joined(said: Sequence[str]) -> str:
@@ -113,11 +120,6 @@ def _joined(said: Sequence[str]) -> str:
     more = len(said) - FIELDS_IN_LINE
     ends = [f"and {more} more field{'' if more == 1 else 's'}"] if more > 0 else []
     return "; ".join([*said[:FIELDS_IN_LINE], *ends])
-
-
-def _named(each: SeenField, value: object) -> str:
-    """A field and one value of it, in a few words."""
-    return f"{each.name} {_short(value)}"
 
 
 def _moved(each: SeenField) -> str:

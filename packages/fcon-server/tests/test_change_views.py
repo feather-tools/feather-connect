@@ -74,6 +74,10 @@ def test_a_record_new_or_deleted_or_unknown_is_told_by_its_fields(values: dict[s
     assert (shown.badge.text, shown.says) == (kind, says)
 
 
+def test_a_deleted_record_is_told_by_the_fields_that_matter():
+    assert line(review=Review(fields=("price",)), op="delete", record=None).says == "price 100.00"
+
+
 def test_a_change_is_titled_by_its_name_with_its_key_beside_it():
     titled, untitled = line(review=Review(title="name")), line()
 

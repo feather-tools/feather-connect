@@ -212,4 +212,12 @@ ignore_names = [
     "parse_shard",  # scripts/acceptance_shards.py: called by acceptance-tests/run_acceptance.py, outside vulture's paths
     "assign",
     "allow_reuse_address",  # scripts/product_index.py: read by socketserver when the index binds its port
+    "route_href",  # the Holds pages' fields that only a template prints
+    "decides",
+    "bys",
+    "groups_caption",
+    "everything",
+    "changes_heading",
+    "selection",
+    "waits_on",
 ]
