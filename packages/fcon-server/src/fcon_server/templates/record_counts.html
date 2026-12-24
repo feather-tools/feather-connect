@@ -1,0 +1,17 @@
+{% extends "app.html" %}
+{% block content %}
+<form class="filter" method="get" action="/record-counts">
+<label for="period-filter">Period</label>
+<select id="period-filter" name="period">
+{% for choice in view.periods %}<option value="{{ choice.value }}"{% if choice.is_chosen %} selected{% endif %}>{{ choice.text }}</option>{% endfor %}
+</select>
+<label for="day-filter">Day</label>
+<input id="day-filter" name="day" type="date" value="{{ view.day }}">
+{% include "_flow_choice.html" %}
+<button type="submit">Show</button>
+</form>
+<p class="detail" id="counted-span">{{ view.span }}. What was read then, and what has become by now of the deliveries made then.</p>
+{% set caption, names, columns, lines = "By flow", ("Flow",), view.flow_columns, view.by_flow %}{% include "_counts_table.html" %}
+{% set caption, names, columns, lines = "Received, by dataset", ("Dataset",), view.received_columns, view.by_dataset %}{% include "_counts_table.html" %}
+{% set caption, names, columns, lines = "Sent on, by route", ("Route", "Dataset"), view.sent_columns, view.by_route %}{% include "_counts_table.html" %}
+{% endblock %}

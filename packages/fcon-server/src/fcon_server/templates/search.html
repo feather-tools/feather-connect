@@ -1,0 +1,32 @@
+{% extends "app.html" %}
+{% block content %}
+<form class="filter" method="get" action="/search">
+<label for="searched">Name or record key</label>
+<input id="searched" name="q" type="search" maxlength="{{ view.longest }}" value="{{ view.typed }}">
+<button type="submit">Search</button>
+</form>
+{% if view.nothing %}<p>{{ view.nothing }}</p>{% endif %}
+{% if view.records %}
+<table class="compact values" id="found-records">
+<caption>Records with exactly this key</caption>
+<thead><tr><th scope="col">Record</th><th scope="col">Dataset</th><th scope="col">Slice</th><th scope="col">State</th></tr></thead>
+<tbody>
+{% for line in view.records %}
+<tr><th scope="row">{% set link = line.record %}{% include "_link.html" %}</th><td>{% set link = line.dataset %}{% include "_link.html" %}</td><td>{{ line.slice }}</td><td>{{ line.state }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+{% endif %}
+{% if view.names %}
+<table class="compact values" id="found-names">
+<caption>Names that hold these words</caption>
+<thead><tr><th scope="col">Name</th><th scope="col">What it is</th></tr></thead>
+<tbody>
+{% for line in view.names %}
+<tr><th scope="row">{% set link = line.name %}{% include "_link.html" %}</th><td>{{ line.kind }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+{% endif %}
+{% if view.more %}<p class="detail">{{ view.more }}</p>{% endif %}
+{% endblock %}

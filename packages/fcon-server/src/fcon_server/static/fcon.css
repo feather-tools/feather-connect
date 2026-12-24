@@ -703,3 +703,86 @@ div.alert {
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
+
+/* The pages under Overview (dashboard-pages): the flow picture, the counts, the search. */
+
+.picture {
+  overflow-x: auto;
+  margin-bottom: 1rem;
+  padding: 0.75rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+.picture svg {
+  display: block;
+  width: 100%;
+  min-width: 56rem;
+  height: auto;
+  font-size: 12px;
+}
+
+.picture text {
+  fill: var(--text);
+}
+
+.picture .title,
+.picture .note {
+  fill: var(--muted);
+}
+
+.picture .title,
+.picture .name {
+  font-weight: 600;
+}
+
+.picture .line {
+  fill: none;
+  stroke: var(--field-border);
+  stroke-width: 1.5;
+}
+
+.picture .line.is-wait {
+  stroke-dasharray: 5 4;
+}
+
+.picture .box {
+  fill: var(--surface);
+  stroke: var(--field-border);
+}
+
+.picture .box.is-off {
+  fill: var(--idle-bg);
+  stroke-dasharray: 4 3;
+}
+
+.picture .box.is-failed {
+  fill: var(--bad-bg);
+  stroke: var(--bad-text);
+}
+
+.picture .box.is-busy {
+  fill: var(--busy-bg);
+  stroke: var(--busy-text);
+}
+
+.picture a .name {
+  fill: var(--accent);
+  text-decoration: underline;
+}
+
+.picture a:focus-visible .box {
+  stroke: var(--focus);
+  stroke-width: 3;
+}
+
+.as-table {
+  margin-bottom: 1rem;
+}
+
+.compact .total th,
+.compact .total td {
+  border-top: 2px solid var(--border);
+  font-weight: 600;
+}

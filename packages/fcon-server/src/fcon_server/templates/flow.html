@@ -12,5 +12,11 @@
 <div><dt>History</dt><dd><a href="{{ view.runs.href }}">{{ view.runs.text }}</a></dd></div>
 </dl>
 {% if view.switch %}<div class="actions">{% set form = view.switch %}{% include "_action_form.html" %}</div>{% endif %}
+{% if view.picture %}
+<section aria-labelledby="its-picture">
+<h2 id="its-picture">How its data goes</h2>
+{% set picture = view.picture %}{% include "_picture.html" %}
+</section>
+{% endif %}
 {% include "_settings.html" %}
 {% endblock %}

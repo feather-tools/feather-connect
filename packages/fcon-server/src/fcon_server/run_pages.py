@@ -26,8 +26,11 @@ from fcon_server import run_views as views
 from fcon_server.api import runs as api_runs
 from fcon_server.api.environment import LONGEST_REASON, Environment, NeedsAReasonError, is_plain_text
 from fcon_server.dashboard import actions, logs, overview, runs, tasks
+from fcon_server.dashboard.attention import attention
+from fcon_server.dashboard.counts import counts, period_of
 from fcon_server.dashboard.paging import parse_key
 from fcon_server.engine.errors import StateMoveError
+from fcon_server.overview_views import look_lines, records_today
 from fcon_server.pages import not_allowed_page, render
 from fcon_server.registry.retries import NotInstalledError
 from fcon_server.store.clock import Clock
@@ -55,7 +58,7 @@ def store_of(request: Request) -> Store:
     return cast(Store, request.app.state.store)
 
 
-def _clock(request: Request) -> Clock:
+def clock_of(request: Request) -> Clock:
     """The app's clock."""
     return cast(Clock, request.app.state.clock)
 
@@ -127,7 +130,7 @@ def _runs_page(request: Request, flow: str, alert: str | None = None, status_cod
     view = views.runs_view(
         who_of(request),
         page,
-        _clock(request).now(),
+        clock_of(request).now(),
         flows=flows,
         narrowed=narrowed,
         before="" if before is None else before.text(),
@@ -142,7 +145,7 @@ def _run_page(request: Request, run: UUID, alert: str | None = None, status_code
         detail = runs.run_detail(store_of(request), caller_of(request), run)
     except NotFoundError:
         raise HTTPException(404) from None
-    view = views.run_view(who_of(request), detail, _clock(request).now(), alert)
+    view = views.run_view(who_of(request), detail, clock_of(request).now(), alert)
     return render("run.html", view, status_code, request=request)
 
 
@@ -172,9 +175,14 @@ def router() -> APIRouter:
 
     @routes.get(views.OVERVIEW_PATH)
     def overview_page(request: Request) -> HTMLResponse:
-        """The overview: failed runs, workers, waiting work."""
-        shown = overview.overview(store_of(request), caller_of(request), _clock(request).now())
-        return render("overview.html", views.overview_view(who_of(request), shown), request=request)
+        """The overview: failed runs, workers, waiting work, today's records and what needs a look."""
+        store, caller, now = store_of(request), caller_of(request), clock_of(request).now()
+        shown = overview.overview(store, caller, now)
+        today = counts(store, caller, period_of("today", "", now))
+        found = attention(store, caller)
+        who = who_of(request)
+        view = views.overview_view(who, shown, records_today(today), look_lines(who, found))
+        return render("overview.html", view, request=request)
 
     @routes.get(views.RUNS_PATH)
     def runs_page(request: Request) -> HTMLResponse:
