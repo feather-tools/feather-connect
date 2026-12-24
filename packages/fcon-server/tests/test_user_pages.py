@@ -22,7 +22,7 @@ pytestmark = pytest.mark.database
 
 FIRST = "ben-first-password-1"
 OLIVE = "/users/olive"
-CHANGED = "Someone else changed the user since it was read: here it is as it is now."
+CHANGED = "Someone else changed olive since it was read: here it is as it is now."
 DOUBLE = {"password": FIRST, "password_again": FIRST}
 
 

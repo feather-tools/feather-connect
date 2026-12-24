@@ -98,7 +98,7 @@ def _changed(request: Request, name: str, what: str, work: Callable[[], object])
     """Runs a change of the user; answers a redirect to their page, or the page with the refusal's text."""
     return answer_form(
         work,
-        "user",
+        normal_name(name),
         _changed_path(typed_text(name), what),
         lambda text, status: _user_page(request, name, text, status),
         {LastAdministratorError: 409},
