@@ -142,7 +142,7 @@ Then the page of the route shows the limit from the operator, with who and when
 ```
 
 ### Requirement: What was sent is shown the same way
-The system SHALL show an operator the changes of a delivery already made, held or not, as a hold's page shows them, with nothing to decide.
+The system SHALL show an operator the changes of a delivery already made, held or not, as a hold's page shows them, with nothing to decide. Of a delivery that replaced its slice it SHALL also show the records the replacement removed.
 
 #### Scenario: Yesterday's price seen on its delivery
 
