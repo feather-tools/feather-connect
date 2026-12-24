@@ -20,6 +20,7 @@ from pages.connector_listing import ConnectorListing
 from pages.connector_project import ConnectorProject
 from pages.container_host import ContainerHost
 from pages.data_commands import DataCommands
+from pages.data_pages import DataPages
 from pages.database_commands import DatabaseCommands
 from pages.delivery_commands import DeliveryCommands
 from pages.event_commands import EventCommands
@@ -194,6 +195,7 @@ def before_scenario(context, scenario):
     context.flows_page = FlowsPage(context.world)
     context.flow_page = FlowPage(context.world)
     context.workers_page = WorkersPage(context.world)
+    context.data_pages = DataPages(context.world)
     context.run_actions = RunActions(context.world, context.catalog, context.audit_log)
     context.container_host = ContainerHost(context.world)
     context.standard_setup = StandardSetup(context.world, context.container_host)
