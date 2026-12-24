@@ -195,8 +195,12 @@ class UserView:
     alert: str | None
 
 
-def _right_line(user: ListedUser, right: str, text: str, allows: str, *, is_given: bool) -> RightLine:
-    """The row of a right, with Give for one the user has not and Take back for one they have."""
+def _right_line(user: ListedUser, right: str, says: tuple[str, str, str], *, is_given: bool) -> RightLine:
+    """The row of a right, with Give for one the user has not and Take back for one they have.
+
+    `says` is its name on the page, what it allows, and what the button gives, for a screen reader.
+    """
+    text, allows, about = says
     return RightLine(
         text,
         _yes_no(is_given),
@@ -205,7 +209,7 @@ def _right_line(user: ListedUser, right: str, text: str, allows: str, *, is_give
             f"{user_path(user.name)}/rights",
             "Take back" if is_given else "Give",
             version=user.row_version,
-            about=text.lower(),
+            about=about,
             fields=((RIGHT_FIELD, right), (TO_FIELD, _yes_no(not is_given))),
             is_quiet=True,
         ),
@@ -220,15 +224,21 @@ def _rights(user: ListedUser) -> tuple[RightLine, ...]:
         _right_line(
             user,
             HOLDS,
-            "Approves held deliveries",
-            f"Sees what waits for approval, and approves or refuses it.{waits}",
+            (
+                "Approves held deliveries",
+                f"Sees what waits for approval, and approves or refuses it.{waits}",
+                "the right to approve held deliveries",
+            ),
             is_given=user.may_decide_holds,
         ),
         _right_line(
             user,
             PERSONAL_DATA,
-            "Sees personal data",
-            "Sees the personal values in what waits for approval; others see them as ****.",
+            (
+                "Sees personal data",
+                "Sees the personal values in what waits for approval; others see them as ****.",
+                "the right to see personal data",
+            ),
             is_given=user.may_see_personal_data,
         ),
     )

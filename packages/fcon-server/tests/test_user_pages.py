@@ -22,7 +22,7 @@ pytestmark = pytest.mark.database
 
 FIRST = "ben-first-password-1"
 OLIVE = "/users/olive"
-CHANGED = "Someone else changed olive since it was read: here it is as it is now."
+CHANGED = "Someone else changed the user olive since it was read: here it is as it is now."
 DOUBLE = {"password": FIRST, "password_again": FIRST}
 
 
@@ -171,13 +171,19 @@ def test_a_role_changed_is_said_and_shown(client: TestClient):
     assert fact(shown, "Role") == "developer"
 
 
-@pytest.mark.parametrize("right", ["Approves held deliveries", "Sees personal data"])
-def test_a_right_is_given_and_taken_back(client: TestClient, right: str):
+@pytest.mark.parametrize(
+    ("right", "named"),
+    [
+        ("Approves held deliveries", "the right to approve held deliveries"),
+        ("Sees personal data", "the right to see personal data"),
+    ],
+)
+def test_a_right_is_given_and_taken_back(client: TestClient, right: str, named: str):
     seen = [fact(page(client, OLIVE), right)]
     for button in ("Give", "Take back"):
         shown = page(client, OLIVE)
-        assert right_button(shown, right) == f"{button} {right.lower()}"
-        answer = send(client, shown, f"{button} {right.lower()}")
+        assert right_button(shown, right) == f"{button} {named}"
+        answer = send(client, shown, f"{button} {named}")
         shown = page(client, answer.headers["location"])
         assert words(shown, ".notice") == ["The change holds from their next page."]
         seen.append(fact(shown, right))

@@ -8,7 +8,7 @@ What the pages hold (openspec/changes/dashboard-pages, design decisions 5, 8, 10
 - /users is a table captioned "Users": User (a link to their page), Role, State, ... "Add a user" opens a form
   (`?add=yes`): Name, Role, First password, First password again. It is answered with the user's page.
 - /users/<name> has the facts "Role" and "Sees personal data" in a `dl.facts`, a form with a list "Role" and a
-  button "Change role", and a button "Give sees personal data". A change made since the page was read is
+  button "Change role", and a button "Give the right to see personal data". A change made since the page was read is
   answered with the page as it is now, 409, its alert naming the user.
 - /tokens is a table captioned "API tokens": Token, State, Last used, ... "Make a token" opens a form: Name,
   Acts as, Role. Its answer shows the token once, in a `.new-token`. A token's "Revoke" leads to a page that
@@ -31,7 +31,7 @@ USERS, TOKENS, AUDIT, REGISTRY = "/users", "/tokens", "/audit", "/registry"
 ADDING = "?add=yes"
 FACT = "dl.facts > div:has(dt:text-is('%s')) dd"
 PERSONAL_DATA = "Sees personal data"
-GIVE_PERSONAL_DATA = "Give sees personal data"
+GIVE_PERSONAL_DATA = "Give the right to see personal data"
 NEW_TOKEN = ".new-token code"
 A_CALL = "/api/v1/packages"  # what the token is used for: the packages
 NEVER = "never"
