@@ -12,6 +12,7 @@ from fcon_server import (
     connector_pages,
     flow_pages,
     health,
+    hold_pages,
     hooks,
     package_pages,
     pages,
@@ -162,6 +163,7 @@ def build_app(  # noqa: PLR0913  # keyword-only settings with defaults: each cal
     app.include_router(package_pages.router())
     app.include_router(flow_pages.router())
     app.include_router(worker_pages.router())
+    app.include_router(hold_pages.router())
     app.include_router(api.router(app.state.environment))
     app.include_router(hooks.router())
     app.mount(pages.STATIC_PATH, StaticFiles(directory=pages.STATIC_DIRECTORY))

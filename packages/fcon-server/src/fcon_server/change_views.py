@@ -1,0 +1,168 @@
+"""One change as a page prints it, kept or sent: the line it is told in, and what it opens to (approvals).
+
+`change_line` takes what `fcon_server.delivery.seen` gives, which holds no value for a person who may
+not see personal data, and makes the texts; `_change_line.html` prints them. A hold's page and the
+page of a delivery already made show a change the same way.
+"""
+
+import json
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from decimal import Decimal
+from fractions import Fraction
+
+from fcon_sdk.core.gate import value_text
+from fcon_server.delivery.seen import Missing, SeenChange, SeenField
+
+FIELDS_IN_LINE = 3
+LONGEST_IN_LINE = 60
+LONGEST_SHOWN = 2_000  # characters of one value in a change's table
+NO_VALUE = "–"
+_BADGES = {"new": "level-info", "update": "state-running", "delete": "state-failed"}
+_KNOWN = {
+    "destination": "What is there now was read from the destination.",
+    "last sent": "What is there now is what this route sent last; it was not read.",
+    "not known": "What is there now is not known.",
+}
+_SOURCE_NOTES = {
+    Missing.NOT_THERE: "The source no longer has the record.",
+    Missing.NOT_KNOWN: "The source's record is no longer kept.",
+}
+WAITS_AGAIN = "The value at the destination changed after this was approved, so it waits again."
+
+
+@dataclass(frozen=True)
+class Badge:
+    """A word that stands out, and how it is styled."""
+
+    text: str
+    style: str
+
+
+@dataclass(frozen=True)
+class FieldLine:
+    """A field's row: what the source has, what would be or was sent, and what the destination has."""
+
+    name: str
+    source: str = field(repr=False)
+    sent: str = field(repr=False)
+    now: str = field(repr=False)
+    is_changed: bool
+    matters: bool
+
+
+@dataclass(frozen=True)
+class ChangeLine:
+    """A change's line, and what it opens to.
+
+    `title` names the record: by the field the route's review says, with its `key` beside it, or by
+    its key. `says` is what changes, in a few words, empty when it can't be told or shown. `why` is
+    why it waits, None when nothing of its own holds it.
+    """
+
+    title: str = field(repr=False)
+    key: str | None
+    badge: Badge
+    says: str = field(repr=False)
+    why: str | None = field(repr=False)
+    waits_again: str | None
+    fields: tuple[FieldLine, ...] = field(repr=False)
+    known: str | None
+    source_note: str | None
+    behind: str | None
+
+
+def change_line(change: SeenChange) -> ChangeLine:
+    """The change's line."""
+    kind = change.kind or "update"
+    return ChangeLine(
+        title=change.title or change.key,
+        key=change.key if change.title else None,
+        badge=Badge(kind, _BADGES[kind]),
+        says=_says(change),
+        why=None if change.is_changed_since else change.why,
+        waits_again=WAITS_AGAIN if change.is_changed_since else None,
+        fields=tuple(_field_line(each) for each in change.fields),
+        known=None if change.known_from is None else _KNOWN[change.known_from],
+        source_note=None if change.source_is is None else _SOURCE_NOTES[change.source_is],
+        behind=_behind(change.behind),
+    )
+
+
+def _behind(count: int) -> str | None:
+    """How many later changes of the record wait behind it; None for none."""
+    if not count:
+        return None
+    return f"{count} later change{'' if count == 1 else 's'} of it wait{'s' if count == 1 else ''} behind."
+
+
+def _says(change: SeenChange) -> str:
+    """What changes, in a few words: the fields that matter first, each with its value now and its new one."""
+    if change.is_hidden:
+        return ""
+    if change.kind == "delete":
+        return _joined([_named(each, each.now) for each in change.fields if not isinstance(each.now, Missing)])
+    if change.kind == "new" or change.known_from == "not known":
+        return _joined([_named(each, each.sent) for each in change.fields if not isinstance(each.sent, Missing)])
+    moved = [_moved(each) for each in change.fields if each.is_changed]
+    return _joined(moved) if moved else "nothing it sends differs from what is there now"
+
+
+def _joined(said: Sequence[str]) -> str:
+    """The first few of the fields told, and how many more there are."""
+    more = len(said) - FIELDS_IN_LINE
+    ends = [f"and {more} more field{'' if more == 1 else 's'}"] if more > 0 else []
+    return "; ".join([*said[:FIELDS_IN_LINE], *ends])
+
+
+def _named(each: SeenField, value: object) -> str:
+    """A field and one value of it, in a few words."""
+    return f"{each.name} {_short(value)}"
+
+
+def _moved(each: SeenField) -> str:
+    """A field, its value now and its new one, and for a number how far it moved."""
+    share = "" if each.move is None else f", {_percent(each.move)}"
+    return f"{each.name} {_short(each.now)} → {_short(each.sent)}{share}"
+
+
+def _percent(move: Fraction) -> str:
+    """The share a number moved by, to a tenth of a percent: `+100%`, `-12.5%`."""
+    sign = "+" if move > 0 else "-"
+    tenths = round(abs(move) * 1000)
+    if not tenths:
+        return f"under {sign}0.1%"
+    whole, tenth = divmod(tenths, 10)
+    return f"{sign}{whole:,}{f'.{tenth}' if tenth else ''}%"
+
+
+def _field_line(each: SeenField) -> FieldLine:
+    """A field's row."""
+    sides = (_shown(each.source), _shown(each.sent), _shown(each.now))
+    return FieldLine(each.name, *sides, is_changed=each.is_changed, matters=each.matters)
+
+
+def _text(value: object) -> str:
+    """A value in plain words: a number in its own digits, a list or an object as JSON, a dash for none."""
+    if isinstance(value, Missing):
+        return NO_VALUE
+    if isinstance(value, dict | list):
+        return json.dumps(value, ensure_ascii=False, default=_plain)
+    return value_text(value)
+
+
+def _plain(value: object) -> str:
+    """A value inside a list or an object that JSON has no spelling for, as text."""
+    return f"{value:f}" if isinstance(value, Decimal) else str(value)
+
+
+def _shown(value: object) -> str:
+    """A value as the table shows it, one too long cut with its length."""
+    text = _text(value)
+    return text if len(text) <= LONGEST_SHOWN else f"{text[:LONGEST_SHOWN]}… ({len(text):,} characters)"
+
+
+def _short(value: object) -> str:
+    """A value as a line shows it, on one line and cut when long."""
+    text = " ".join(_text(value).split())
+    return text if len(text) <= LONGEST_IN_LINE else f"{text[:LONGEST_IN_LINE]}…"

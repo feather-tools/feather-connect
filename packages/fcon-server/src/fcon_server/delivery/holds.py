@@ -134,6 +134,22 @@ def _shown(row: Listed, scheme: Scheme, waiting_too_long: bool) -> HoldShown:
     return HoldShown(row.id, row.kind, row.route, name, row.version, *decided)
 
 
+def one_hold(store: Store, caller: Caller, hold_id: UUID) -> HoldShown:
+    """One hold as the list shows it; for an approver. Raises `NoSuchHoldError` for none, and for another tenant's."""
+    require_hold_approver(store, caller)
+    with store.transaction(caller.context) as tx:
+        [shown] = shown_of(tx, [_read(tx, hold_id)])
+    return shown
+
+
+def _read(tx: Transaction, hold_id: UUID) -> Listed:
+    """The hold as the list's query reads it; raises `NoSuchHoldError` for none."""
+    found = tx.fetch_one(Listed, _ONE, {"id": hold_id})
+    if found is None:
+        raise NoSuchHoldError(f"no hold {hold_id}")
+    return found
+
+
 def show_hold(store: Store, caller: Caller, hold_id: UUID, start: str | None = None) -> HoldWithChanges:
     """One hold with a page of what it would change, from `start`, a page's `next`; for an approver.
 
@@ -144,9 +160,7 @@ def show_hold(store: Store, caller: Caller, hold_id: UUID, start: str | None = N
     """
     require_hold_approver(store, caller)
     with store.transaction(caller.context) as tx:
-        found = tx.fetch_one(Listed, _ONE, {"id": hold_id})
-        if found is None:
-            raise NoSuchHoldError(f"no hold {hold_id}")
+        found = _read(tx, hold_id)
         [shown] = shown_of(tx, [found])
         if found.state != "waiting":
             return HoldWithChanges(**vars(shown), behind=0, changes=[])

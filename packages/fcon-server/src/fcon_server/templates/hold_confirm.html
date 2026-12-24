@@ -1,0 +1,22 @@
+{#- What a decision will do, before it is made; its forms make it, and leaving the page changes nothing
+    (dashboard-pages, design decision 12). -#}
+{% extends "app.html" %}
+{% block content %}
+{% include "_alert.html" %}
+<p class="lead">{{ view.opening }}</p>
+{% if view.names %}<p>{{ view.names }}</p>{% endif %}
+{% if view.waits_on %}<p>{{ view.waits_on }}</p>{% endif %}
+{% for form in view.forms %}
+<form class="card confirm" method="post" action="{{ view.action }}">
+{{ csrf_field() }}
+{% for name, value in form.fields %}<input type="hidden" name="{{ name }}" value="{{ value }}">
+{% endfor %}
+<p>{{ form.says }}</p>
+{% if form.tick %}<label class="tick"><input type="checkbox" name="kinds" value="deletes"> {{ form.tick }}</label>{% endif %}
+<label for="reason-{{ loop.index }}">Reason{% if not form.needs_reason %} (optional){% endif %}</label>
+<input id="reason-{{ loop.index }}" name="reason" type="text" maxlength="500"{% if form.needs_reason %} required{% endif %}>
+<p class="form-actions"><button type="submit">{{ form.button }}</button></p>
+</form>
+{% endfor %}
+<p><a href="{{ view.cancel.href }}">{{ view.cancel.text }}</a></p>
+{% endblock %}

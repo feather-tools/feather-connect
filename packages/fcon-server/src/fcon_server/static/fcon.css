@@ -703,3 +703,87 @@ div.alert {
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
+
+/* The Holds pages (dashboard-pages, approvals): groups with their own buttons, changes that open, and
+   what a decision will do. */
+
+.opening {
+  color: inherit;
+  font-size: 1.125rem;
+}
+
+.decide {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+}
+
+.row-actions .decide {
+  margin-bottom: 0;
+}
+
+.mass-delete ul {
+  margin: 0.25rem 0 0;
+  padding-left: 1.25rem;
+}
+
+.changes-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.changes-list > li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  padding: 0.5rem 0;
+  border-top: 1px solid var(--border);
+}
+
+.change-line {
+  flex: 1;
+  min-width: 0;
+}
+
+.change-line summary {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.change-line .says,
+.change-line .why {
+  display: block;
+}
+
+.change-line .says {
+  font-variant-numeric: tabular-nums;
+}
+
+.change-line .why {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.change-line table {
+  margin: 0.5rem 0;
+}
+
+.change-line .value {
+  overflow-wrap: anywhere;
+}
+
+.change-line .is-changed td {
+  font-weight: 600;
+}
+
+.tick input {
+  width: auto;
+}
+
+.confirm {
+  max-width: 32rem;
+  margin-bottom: 1rem;
+  padding: 1.25rem;
+}

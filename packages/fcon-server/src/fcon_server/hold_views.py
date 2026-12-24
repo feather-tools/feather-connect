@@ -1,0 +1,576 @@
+"""What the Holds pages print: the list, a hold with its groups and changes, and the page that says what a decision will do.
+
+Each function takes what the services gave and makes a frozen dataclass of texts and addresses, so the
+templates only print. A hold's changes are named in a form by a rule, a group's digest or their keys,
+never by a value, so no address or form holds one (dashboard-pages, design decisions 11 and 12).
+"""
+
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from urllib.parse import quote
+from uuid import UUID
+
+from fcon_server.change_views import Badge, ChangeLine, change_line
+from fcon_server.dashboard.hold_list import STATES, HoldLine, HoldsFilter, HoldsPage
+from fcon_server.dashboard.hold_review import Asked, By, HoldReview
+from fcon_server.delivery.deciding import Covered
+from fcon_server.delivery.hold_changes import Totals
+from fcon_server.delivery.hold_groups import MOST_READ, ChangeGroup
+from fcon_server.delivery.holds import HoldShown
+from fcon_server.delivery.parts import Part
+from fcon_server.run_views import (
+    DELIVERIES_PATH,
+    HOLDS_PATH,
+    ROUTES_PATH,
+    Choice,
+    Fields,
+    Link,
+    MenuItem,
+    Shell,
+    Who,
+    address,
+    lasted,
+    shell,
+    when,
+)
+from fcon_server.users.rights import Action
+
+ROUTE_FIELD, STATE_FIELD, AFTER_FIELD = "route", "state", "after"
+BY_FIELD, ONLY_FIELD, FROM_FIELD = "by", "only", "from"
+RULE_FIELD, GROUP_FIELD, KEY_FIELD, KINDS_FIELD = "rule", "group", "key", "kinds"
+VERSION_FIELD, DECISION_FIELD, WHAT_FIELD = "version", "decision", "what"
+APPROVE, REJECT = "approve", "reject"
+SELECTED = "selected"
+NO_RULE = "-"  # names the changes no rule of their own holds, in an address and a form; no rule can be called so
+NAMES_SHOWN = 10
+EVERY_CHANGE = "Every change waits for a person"
+_STATE_STYLES = {"waiting": "level-warning", "approved": "state-succeeded", "rejected": "state-failed"}
+_STATE_NAMES = {"waiting": "Waiting", "approved": "Approved", "rejected": "Rejected"}
+
+
+def hold_path(hold_id: UUID) -> str:
+    """A hold's page."""
+    return f"{HOLDS_PATH}/{hold_id}"
+
+
+def _count(number: int, one: str, many: str | None = None) -> str:
+    """A number of things, as `1 change` or `2,000 changes`."""
+    return f"{number:,} {one if number == 1 else many or f'{one}s'}"
+
+
+def _route_link(who: Who, route: str | None) -> Link | None:
+    """The route's page, for one who may see it."""
+    if route is None or not who.may(Action.SEE_DELIVERIES):
+        return None
+    return Link(route, f"{ROUTES_PATH}/{quote(route, safe='')}")
+
+
+# -- the list ----------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class HoldRow:
+    """A hold as a table row shows it."""
+
+    href: str
+    slice: str
+    route: str
+    route_href: str | None
+    why: str
+    changes: str
+    since: str
+    waited: str | None
+    badges: tuple[Badge, ...]
+    decided: str | None
+
+
+@dataclass(frozen=True)
+class HoldsView:
+    """The holds: the filter, a page of them, and the links to the next page and back to the first."""
+
+    shell: Shell
+    summary: str
+    routes: tuple[Choice, ...]
+    states: tuple[Choice, ...]
+    holds: tuple[HoldRow, ...]
+    more: Link | None
+    first: Link | None
+    empty: str = "No hold matches."
+
+
+def _why(line: HoldLine) -> str:
+    """Why a hold waits, as one text."""
+    return "; ".join(line.why)
+
+
+def _decided(hold: HoldShown, decided_at: datetime | None) -> str | None:
+    """Who decided the hold and when; None while it waits."""
+    if decided_at is None:
+        return None
+    return f"by {hold.decided_by}, {when(decided_at)}"
+
+
+def _hold_row(who: Who, line: HoldLine, now: datetime) -> HoldRow:
+    """A hold's row."""
+    hold = line.hold
+    badges = [Badge(_STATE_NAMES[hold.state], _STATE_STYLES[hold.state])]
+    if hold.waiting_too_long:
+        badges.append(Badge("Waiting too long", "level-error"))
+    route = _route_link(who, hold.route)
+    return HoldRow(
+        href=hold_path(hold.id),
+        slice=hold.slice or "The whole dataset",
+        route=hold.route or "",
+        route_href=None if route is None else route.href,
+        why=_why(line),
+        changes=f"{line.changes:,}",
+        since=when(line.held_at),
+        waited=lasted(now - line.held_at) if line.decided_at is None else None,
+        badges=tuple(badges),
+        decided=_decided(hold, line.decided_at),
+    )
+
+
+def holds_view(who: Who, page: HoldsPage, now: datetime, narrowed: HoldsFilter, after: str) -> HoldsView:
+    """The Holds page, narrowed as asked, at the page after the key `after` (empty for the first)."""
+    fields: Fields = ((ROUTE_FIELD, narrowed.route or ""), (STATE_FIELD, narrowed.state or ""))
+    more = None if page.next is None else address(HOLDS_PATH, (*fields, (AFTER_FIELD, page.next.text)))
+    return HoldsView(
+        shell=shell(who, current=HOLDS_PATH, heading="Holds", path=HOLDS_PATH, fields=(*fields, (AFTER_FIELD, after))),
+        summary="No hold waits." if not page.waiting else f"{_count(page.waiting, 'hold waits', 'holds wait')}.",
+        routes=(
+            Choice("", "Any route", narrowed.route is None),
+            *(Choice(name, name, name == narrowed.route) for name in page.routes),
+        ),
+        states=(
+            Choice("", "Any state", narrowed.state is None),
+            *(Choice(state, _STATE_NAMES[state], state == narrowed.state) for state in STATES),
+        ),
+        holds=tuple(_hold_row(who, line, now) for line in page.holds),
+        more=None if more is None else Link("More holds", more),
+        first=Link("First holds", address(HOLDS_PATH, fields)) if after else None,
+    )
+
+
+# -- a hold --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Decision:
+    """The two buttons that ask what deciding a part of the hold would do: where they post, and the part they name.
+
+    `about` is the part, said after each button's word to a screen reader.
+    """
+
+    action: str
+    version: int
+    fields: Fields
+    about: str
+    approve: str = "Approve"
+    reject: str = "Reject"
+
+
+@dataclass(frozen=True)
+class GroupLine:
+    """A group of the hold's changes, how many it has, and its own Approve and Reject: None in a hold decided whole."""
+
+    name: str = field(repr=False)
+    says: str | None
+    href: str
+    changes: str
+    deletes: str
+    is_shown: bool
+    decision: Decision | None
+
+
+@dataclass(frozen=True)
+class ChangeRow:
+    """A change in the hold's list: its line, the key its tick box names, and whether it has buttons of its own."""
+
+    line: ChangeLine
+    select: str | None
+    decides: bool
+
+
+@dataclass(frozen=True)
+class HoldView:
+    """A hold: what would happen, its groups and a page of its changes, each with what may be decided of it.
+
+    `selection` is the form around the changes, None for a hold decided whole or decided already.
+    """
+
+    shell: Shell
+    opening: str
+    went: str | None
+    route: Link | None
+    facts: tuple[tuple[str, str], ...]
+    delivery: Link | None
+    badges: tuple[Badge, ...]
+    notes: tuple[str, ...]
+    mass_delete: str | None
+    gone: tuple[str, ...]
+    decided: str | None
+    reason: str | None
+    decision: Decision | None
+    bys: tuple[MenuItem, ...]
+    groups_caption: str
+    groups: tuple[GroupLine, ...]
+    more_groups: str | None
+    narrowed: str | None
+    everything: Link | None
+    changes: tuple[ChangeRow, ...]
+    changes_heading: str
+    selection: Decision | None
+    previous: Link | None
+    next: Link | None
+    alert: str | None
+
+
+def _kinds(totals: Totals) -> str:
+    """How many of the changes are new, updates and deletes."""
+    each = [
+        f"{totals.new:,} new" if totals.new else "",
+        _count(totals.updates, "update") if totals.updates else "",
+        _count(totals.deletes, "delete") if totals.deletes else "",
+    ]
+    return ", ".join(text for text in each if text)
+
+
+def _opening(review: HoldReview) -> str:
+    """How many changes wait, and where they go; or what was decided."""
+    hold, totals = review.hold, review.totals
+    if hold.state != "waiting":
+        covered = f": {_count(totals.changes, 'change')}" if totals.changes else ""
+        return f"{_STATE_NAMES[hold.state]}{covered}."
+    waits = _count(totals.changes, "change waits", "changes wait")
+    whole = ", all together as one delivery" if hold.kind == "delivery" else ""
+    return f"{waits} to go to {hold.route}{whole}."
+
+
+def _went(review: HoldReview) -> str | None:
+    """How many others of the delivery already went; None once the hold is decided."""
+    if review.hold.state != "waiting":
+        return None
+    if not review.went:
+        return "Nothing else of the delivery has gone."
+    return f"{_count(review.went, 'other')} of the delivery already went."
+
+
+def _notes(review: HoldReview) -> tuple[str, ...]:
+    """What else an approver should know of the page before deciding."""
+    notes: list[str] = []
+    if review.whole_why is not None and review.whole_why != review.mass_delete:
+        notes.append(f"The delivery waits as a whole: {review.whole_why}.")
+    if review.behind:
+        notes.append(f"{_count(review.behind, 'later change waits', 'later changes wait')} behind it.")
+    if review.order == "too many":
+        notes.append(
+            f"More than {MOST_READ:,} changes wait, so they are shown in the order they are kept, not the biggest first."
+        )
+    if review.hold.state == "waiting" and not review.sees_values:
+        notes.append("You may not see personal data, so no value is shown: an administrator gives that right.")
+    return tuple(notes)
+
+
+def _facts(review: HoldReview, now: datetime) -> tuple[tuple[str, str], ...]:
+    """The hold's facts under its opening sentence."""
+    hold = review.hold
+    facts = [("Slice", hold.slice or "The whole dataset"), ("Held at", when(review.held_at))]
+    if review.decided_at is None:
+        facts.append(("Waiting for", lasted(now - review.held_at)))
+    if hold.version is not None:
+        facts.append(("Version", str(hold.version)))
+    if kinds := _kinds(review.totals):
+        facts.append(("Changes", kinds))
+    return tuple(facts)
+
+
+_BY_NAMES: dict[By, str] = {"reason": "By reason", "field": "By {}", "record": "By record"}
+
+
+def _bys(review: HoldReview) -> tuple[MenuItem, ...]:
+    """The links that group the changes otherwise; by a field only where the route has one."""
+    path = hold_path(review.hold.id)
+    return tuple(
+        MenuItem(name.format(review.grouped_by), address(path, ((BY_FIELD, by),)), by == review.asked.by)
+        for by, name in _BY_NAMES.items()
+        if by != "field" or review.grouped_by is not None
+    )
+
+
+def _group_name(group: ChangeGroup, number: int, grouped_by: str | None) -> tuple[str, str | None]:
+    """What a group is called, and its rule's text; a value nobody may see here is only numbered."""
+    if group.group is None:
+        return (group.rule, group.says) if group.rule else (EVERY_CHANGE, None)
+    return (group.says, None) if group.says is not None else (f"{grouped_by} {number}", None)
+
+
+def _group_line(review: HoldReview, group: ChangeGroup, number: int) -> GroupLine:
+    """A group's row."""
+    name, says = _group_name(group, number, review.grouped_by)
+    if group.group is None:
+        only, part = group.rule or "", ((RULE_FIELD, group.rule or NO_RULE),)
+    else:
+        only, part = group.group.rpartition("=")[2], ((GROUP_FIELD, group.group),)
+    asked = ((BY_FIELD, review.asked.by), (ONLY_FIELD, only or NO_RULE))
+    return GroupLine(
+        name=name,
+        says=says,
+        href=address(hold_path(review.hold.id), asked),
+        changes=f"{group.changes:,}",
+        deletes=f"{group.deletes:,}" if group.deletes else "",
+        is_shown=review.asked.only == only,
+        decision=None if review.hold.kind == "delivery" else _decision(review, part, name),
+    )
+
+
+def _decision(review: HoldReview, part: Fields, about: str) -> Decision:
+    """The two buttons that decide the part."""
+    fields = (*part, (BY_FIELD, review.asked.by))
+    return Decision(f"{hold_path(review.hold.id)}/confirm", review.hold.row_version, fields, about)
+
+
+def _name(line: ChangeLine) -> str:
+    """A record as a list names it: by its title and key, or by its key."""
+    return line.title if line.key is None else f"{line.title} ({line.key})"
+
+
+def _pages(review: HoldReview) -> tuple[Link | None, Link | None]:
+    """The links to the changes before and after those shown."""
+    kept = ((BY_FIELD, review.asked.by), (ONLY_FIELD, _only(review.asked)))
+    path = hold_path(review.hold.id)
+    before = None if review.previous is None else address(path, (*kept, (FROM_FIELD, review.previous)))
+    after = None if review.next is None else address(path, (*kept, (FROM_FIELD, review.next)))
+    first = "First changes" if review.order == "too many" else "Previous changes"
+    return None if before is None else Link(first, before), None if after is None else Link("Next changes", after)
+
+
+def _only(asked: Asked) -> str:
+    """The group the page is narrowed to, as an address names it."""
+    return "" if asked.only is None else asked.only or NO_RULE
+
+
+def _heading(review: HoldReview) -> str:
+    """What the list of changes is called: how many are on the page, and in what order."""
+    order = ", the biggest first" if review.order == "biggest first" else ""
+    if len(review.changes) == review.shown:
+        return f"{_count(review.shown, 'change')}{order if review.shown > 1 else ''}"
+    return f"{len(review.changes):,} of {_count(review.shown, 'change')}{order}"
+
+
+def hold_view(who: Who, review: HoldReview, now: datetime, alert: str | None = None) -> HoldView:
+    """A hold's page, with a refused decision's text if any."""
+    hold, asked = review.hold, review.asked
+    is_in_parts = hold.state == "waiting" and hold.kind != "delivery"
+    lines = [change_line(each) for each in review.changes]
+    groups = tuple(_group_line(review, group, number) for number, group in enumerate(review.groups, 1))
+    fields: Fields = ((BY_FIELD, asked.by), (ONLY_FIELD, _only(asked)), (FROM_FIELD, asked.start))
+    previous, following = _pages(review)
+    is_narrowed = asked.only is not None and asked.by != "record" and review.order != "too many"
+    shown = next((group.name for group in groups if group.is_shown), "a group with no change left")
+    grouped = _BY_NAMES[asked.by].format(review.grouped_by)
+    return HoldView(
+        shell=shell(
+            who,
+            current=HOLDS_PATH,
+            heading=f"Hold of {hold.slice or 'the whole dataset'}",
+            path=hold_path(hold.id),
+            crumbs=(Link("Holds", HOLDS_PATH), Link(hold.slice or "The whole dataset", hold_path(hold.id))),
+            fields=fields,
+        ),
+        opening=_opening(review),
+        went=_went(review),
+        route=_route_link(who, hold.route),
+        facts=_facts(review, now),
+        delivery=_delivery_link(who, review.delivery_id),
+        badges=(Badge("Waiting too long", "level-error"),) if hold.waiting_too_long else (),
+        notes=_notes(review),
+        mass_delete=None if review.mass_delete is None else f"It {review.mass_delete}.",
+        gone=tuple(_name(change_line(each)) for each in review.gone) if review.mass_delete is not None else (),
+        decided=_decided(hold, review.decided_at),
+        reason=hold.reason,
+        decision=_whole(review) if hold.state == "waiting" else None,
+        bys=_bys(review) if hold.state == "waiting" else (),
+        groups_caption=grouped,
+        groups=groups,
+        more_groups=f"{_count(review.more_groups, 'more group')} not shown." if review.more_groups else None,
+        narrowed=f"Only {shown}." if is_narrowed else None,
+        everything=Link("Show all", address(hold_path(hold.id), ((BY_FIELD, asked.by),))) if is_narrowed else None,
+        changes=tuple(
+            ChangeRow(line, change.key if is_in_parts else None, is_in_parts and asked.by == "record")
+            for line, change in zip(lines, review.changes, strict=True)
+        ),
+        changes_heading=_heading(review),
+        selection=_selection(review) if is_in_parts and lines else None,
+        previous=previous,
+        next=following,
+        alert=alert,
+    )
+
+
+def _delivery_link(who: Who, delivery_id: UUID | None) -> Link | None:
+    """The delivery the hold is of, for one who may see deliveries."""
+    if delivery_id is None or not who.may(Action.SEE_DELIVERIES):
+        return None
+    return Link("The delivery", f"{DELIVERIES_PATH}/{delivery_id}")
+
+
+def _whole(review: HoldReview) -> Decision:
+    """The buttons that decide the whole hold."""
+    decision = _decision(review, (), "the whole hold")
+    if review.hold.kind == "delivery":
+        return Decision(decision.action, decision.version, decision.fields, "", "Approve delivery", "Reject delivery")
+    return Decision(decision.action, decision.version, decision.fields, "", "Approve all", "Reject all")
+
+
+def _selection(review: HoldReview) -> Decision:
+    """The form around the changes: it decides those ticked."""
+    decision = _decision(review, ((WHAT_FIELD, SELECTED),), "")
+    return Decision(decision.action, decision.version, decision.fields, "", "Approve ticked", "Reject ticked")
+
+
+# -- what a decision will do ------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Asking:
+    """What an approver asks to decide: whether to approve, which part, and the hold as they read it."""
+
+    approve: bool
+    part: Part
+    version: int
+    by: str = "reason"
+
+
+@dataclass(frozen=True)
+class ConfirmForm:
+    """One way to go on: what it does, its button, the hidden fields it posts, and what it asks for.
+
+    `tick` is the text of a box that has to be ticked, for a whole delivery's deletes; `needs_reason`
+    says a reason must be typed.
+    """
+
+    says: str
+    button: str
+    fields: Fields
+    needs_reason: bool
+    tick: str | None = None
+
+
+@dataclass(frozen=True)
+class ConfirmView:
+    """The page between a button and its decision: what would happen, and the forms that do it."""
+
+    shell: Shell
+    opening: str
+    names: str | None
+    waits_on: str | None
+    action: str
+    forms: tuple[ConfirmForm, ...]
+    cancel: Link
+    alert: str | None
+
+
+def part_fields(part: Part) -> Fields:
+    """The part as a form names it."""
+    rule = () if part.rule is None else ((RULE_FIELD, part.rule or NO_RULE),)
+    group = () if part.group is None else ((GROUP_FIELD, part.group.text),)
+    return (*rule, *group, *((KEY_FIELD, key) for key in sorted(part.keys)))
+
+
+def confirm_view(  # who, the hold, what is asked of it, what that covers, and a refusal
+    who: Who, hold: HoldShown, asking: Asking, covered: Covered, alert: str | None = None
+) -> ConfirmView:
+    """What the decision will do, before it is made: how many changes of each kind go where, and how many wait on."""
+    word = "Approve" if asking.approve else "Reject"
+    back = address(hold_path(hold.id), ((BY_FIELD, asking.by),))
+    left = covered.waiting - covered.changes - covered.deletes
+    forms = _to_approve(who, hold, asking, covered) if asking.approve else (_to_reject(asking, covered),)
+    return ConfirmView(
+        shell=shell(
+            who,
+            current=HOLDS_PATH,
+            heading=f"{word} {_what(covered)}",
+            path=hold_path(hold.id),
+            crumbs=(
+                Link("Holds", HOLDS_PATH),
+                Link(hold.slice or "The whole dataset", back),
+                Link(word, back),
+            ),
+        ),
+        opening=f"{hold.slice or 'The whole dataset'}, to {hold.route}. Nothing has been decided yet.",
+        names=_names(asking.part.keys),
+        waits_on=f"{_count(left, 'other change waits', 'other changes wait')} on." if left else None,
+        action=f"{hold_path(hold.id)}/decide",
+        forms=forms,
+        cancel=Link("Back to the hold", back),
+        alert=alert,
+    )
+
+
+def _what(covered: Covered) -> str:
+    """What a decision covers, in words: `1 change and 40 deletes`."""
+    each = [_count(covered.changes, "change")] if covered.changes else []
+    each += [_count(covered.deletes, "delete")] if covered.deletes else []
+    return " and ".join(each) or "the delivery"
+
+
+def _names(keys: Sequence[str] | frozenset[str]) -> str | None:
+    """The first few of the records named by their keys, and how many more; None when none is."""
+    if not keys:
+        return None
+    named = sorted(keys)
+    more = f" and {_count(len(named) - NAMES_SHOWN, 'other')}" if len(named) > NAMES_SHOWN else ""
+    return f"Records {', '.join(named[:NAMES_SHOWN])}{more}."
+
+
+def _form(  # noqa: PLR0913  # what a form says, its button, what it posts and what it asks for
+    asking: Asking, says: str, button: str, kinds: Sequence[str], *, needs_reason: bool, tick: str | None = None
+) -> ConfirmForm:
+    """A form that decides the part, of these kinds."""
+    fields = (
+        (DECISION_FIELD, APPROVE if asking.approve else REJECT),
+        (VERSION_FIELD, str(asking.version)),
+        (BY_FIELD, asking.by),
+        *part_fields(asking.part),
+        *((KINDS_FIELD, kind) for kind in kinds),
+    )
+    return ConfirmForm(says, button, fields, needs_reason, tick)
+
+
+def _to_reject(asking: Asking, covered: Covered) -> ConfirmForm:
+    """The one form of a rejection, whatever its kinds."""
+    if covered.is_whole:
+        says = "Nothing of the delivery is sent: it is skipped, with your reason."
+    else:
+        says = "None of it is sent: each record is set aside as rejected, with your reason."
+    return _form(asking, says, f"Reject {_what(covered)}", (), needs_reason=True)
+
+
+def _to_approve(who: Who, hold: HoldShown, asking: Asking, covered: Covered) -> tuple[ConfirmForm, ...]:
+    """The forms of an approval: one for a delivery held whole, else one for its changes and one for its deletes."""
+    if covered.is_whole:
+        return (_whole_form(who, hold, asking, covered),)
+    forms: list[ConfirmForm] = []
+    if covered.changes:
+        says = f"{_count(covered.changes, 'change goes', 'changes go')} to {hold.route}, exactly as shown."
+        button = f"Send {_count(covered.changes, 'change')}"
+        forms.append(_form(asking, says, button, ("changes",), needs_reason=who.protected))
+    if covered.deletes:
+        says = f"{_count(covered.deletes, 'record is', 'records are')} deleted at {hold.route}."
+        button = f"Delete {_count(covered.deletes, 'record')}"
+        forms.append(_form(asking, says, button, ("deletes",), needs_reason=True))
+    return tuple(forms)
+
+
+def _whole_form(who: Who, hold: HoldShown, asking: Asking, covered: Covered) -> ConfirmForm:
+    """The one form of a delivery held whole, with a box to tick when it deletes records, or may."""
+    says = f"The whole delivery goes to {hold.route}, exactly as shown: {_what(covered)}."
+    tick = None
+    if covered.may_delete_unseen:
+        tick = "Send it although how many records it would delete is not known"
+    elif covered.deletes:
+        tick = f"Delete {_count(covered.deletes, 'record')} too"
+    needs_reason = who.protected or tick is not None
+    return _form(asking, says, "Send the delivery", ("changes",), needs_reason=needs_reason, tick=tick)

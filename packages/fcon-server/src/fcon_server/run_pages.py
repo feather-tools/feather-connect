@@ -15,6 +15,7 @@ version changed since read or a move the engine refuses, 403 for a role that may
 
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import datetime
 from typing import Annotated, cast
 from uuid import UUID
 
@@ -58,6 +59,11 @@ def store_of(request: Request) -> Store:
 def _clock(request: Request) -> Clock:
     """The app's clock."""
     return cast(Clock, request.app.state.clock)
+
+
+def now_of(request: Request) -> datetime:
+    """The time now, by the app's clock."""
+    return _clock(request).now()
 
 
 def environment_of(request: Request) -> Environment:

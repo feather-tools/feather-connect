@@ -123,7 +123,7 @@ def _of(side: Side, name: str) -> object:
 
 
 def _fields(source: Side, sent: Side, now: Side, first: tuple[str, ...]) -> tuple[SeenField, ...]:
-    """Every field of the three sides: those of `first`, then those that differ, then the others as the sides give them."""
+    """Every field of the three sides: those of `first`, then those that differ, those the destination has first, then the others."""
     sides = [side for side in (sent, source, now) if not isinstance(side, Missing)]
     fields = [
         SeenField(
@@ -138,7 +138,14 @@ def _fields(source: Side, sent: Side, now: Side, first: tuple[str, ...]) -> tupl
         for name in dict.fromkeys(name for side in sides for name in side)
     ]
     place = {name: at for at, name in enumerate(first)}
-    return tuple(sorted(fields, key=lambda each: (place.get(each.name, len(place)), not each.is_changed)))
+    return tuple(sorted(fields, key=lambda each: (place.get(each.name, len(place)), _rank(each))))
+
+
+def _rank(each: SeenField) -> int:
+    """Where a field that is not named comes: one that moves from one value to another, one only sent, the rest."""
+    if not each.is_changed:
+        return 2
+    return 1 if isinstance(each.now, Missing) else 0
 
 
 def _differs(sent: Side, now: Side, name: str) -> bool:
