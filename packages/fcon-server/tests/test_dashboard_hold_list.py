@@ -20,8 +20,9 @@ from gate_kit import (
 )
 from server_kit import Ledger, an_order
 
-from fcon_server.delivery import deciding, hold_list
-from fcon_server.delivery.hold_list import HoldLine, HoldsFilter, HoldsPage, hold_key
+from fcon_server.dashboard import hold_list
+from fcon_server.dashboard.hold_list import HoldLine, HoldsFilter, HoldsPage, hold_key
+from fcon_server.delivery import deciding
 from fcon_server.delivery.parts import Part
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store
@@ -59,7 +60,7 @@ def test_a_mass_delete_is_listed_with_how_many_it_would_delete(route: NewRoute):
     line = one(orders)
 
     assert (line.why, line.changes) == (("would delete 3 of 4 records",), 3)
-    assert (line.hold.slice, line.hold.state) == ("day 2026-10-18", "waiting")
+    assert (line.hold.slice, line.hold.state) == ("18 Oct 2026", "waiting")
     assert line.decided_at is None
 
 
@@ -85,10 +86,9 @@ def test_changes_no_rule_holds_and_a_delivery_held_whole_say_why(route: NewRoute
     deliver(each, Shop(), an_order(1001))
     deliver(whole, Shop(), an_order(1001), an_order(1002))
 
-
     assert {(line.why, line.changes) for line in listed(whole).holds} == {
         (("every change waits for a person",), 1),
-        (("every delivery waits for approval",), 2),
+        (("every delivery needs approval",), 2),
     }
 
 
