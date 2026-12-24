@@ -1,16 +1,17 @@
 """A delivery's page through the whole app, signed in (dashboard-pages, #174).
 
 Its counts, attempts and the destination's answers for an operator, refused for a viewer; the
-answers paged and narrowed; Retry of a failed one, with the refusals; what was sent never shown.
+answers paged and narrowed; Retry of a failed one, with the refusals; what was sent, its values only for one who may see personal data.
 """
 
 from collections.abc import Iterator
 from uuid import UUID, uuid4
 
+import psycopg
 import pytest
 from delivery_kit import UNKNOWN, answer, fail
 from fastapi.testclient import TestClient
-from pages_kit import Site, a_site, alert_of, fact, form_of, page, press, row, signed_in, text_of, words
+from pages_kit import Site, a_site, alert_of, fact, form_of, page, press, row, signed_in, soup, text_of, words
 from server_kit import Ledger, a_catalog, an_order
 
 from fcon_server.delivery import listing, operating
@@ -53,7 +54,7 @@ def given_up(ledger: Ledger) -> UUID:
     return delivery_id
 
 
-def test_a_delivery_shows_its_counts_attempts_and_answers_and_not_what_was_sent(ledger: Ledger, client: TestClient):
+def test_a_delivery_shows_its_counts_attempts_and_answers(ledger: Ledger, client: TestClient):
     delivery_id = ledger.seal(an_order(1001, amount="77.77"), {**an_order(1), "order_id": "<b>2</b>"})
     answer(ledger, delivery_id, "<b>2</b>", reason=f"{UNKNOWN} <i>")
     name = ledger.run(lambda tx: listing.route_name(tx, ledger.route_id))
@@ -70,8 +71,69 @@ def test_a_delivery_shows_its_counts_attempts_and_answers_and_not_what_was_sent(
     assert [text_of(each) for each in attempt.select("th, td")][3] == "succeeded"
     assert row(shown, "1001") == ["1001", "written", "applied", "W-1001", ""]
     assert row(shown, "<b>2</b>") == ["<b>2</b>", "written", "refused", "", f"{UNKNOWN} <i>"]
-    assert "77.77" not in str(shown) and "not shown" in words(shown, "main > p.detail")[0]
     assert shown.select("main .actions") == []
+
+
+@pytest.fixture
+def looker(site: Site) -> Iterator[TestClient]:
+    """olive, signed in, who may see personal data."""
+    with psycopg.connect(site.url) as connection:
+        connection.execute("UPDATE fcon.user SET may_see_personal_data = true WHERE username = 'olive'")
+    with signed_in(site) as client:
+        yield client
+
+
+def two_deliveries(ledger: Ledger) -> UUID:
+    """Order 1001 at 100.00, then at 110.00 with a new order beside it, which was refused; gives the second delivery."""
+    ledger.apply(ledger.seal(an_order(1001, amount="100.00")))
+    second = ledger.seal(an_order(1001, amount="110.00"), {**an_order(1), "order_id": "<b>2</b>", "amount": "<i>7</i>"})
+    answer(ledger, second, "<b>2</b>")
+    return second
+
+
+def test_what_was_sent_is_shown_beside_what_was_there_before_it(ledger: Ledger, looker: TestClient):
+    shown = page(looker, f"/deliveries/{two_deliveries(ledger)}")
+
+    changed, new = shown.select(".changes-list > li")
+    assert text_of(changed.select("summary")[0]) == "1001 update amount 100.00 → 110.00, +10%"
+    assert text_of(new.select("summary")[0]).startswith("<b>2</b> new ")
+    assert "refused: unknown product" in text_of(new.select("summary")[0])
+    heads = [text_of(each) for each in changed.select("thead th")]
+    assert heads == ["Field", "The source had", "Was sent", "There before"]
+    [amount] = [each for each in changed.select("tbody tr") if text_of(each).startswith("amount")]
+    assert [text_of(each) for each in amount.select("td")] == ["110.00", "110.00", "100.00"]
+    assert "What was there before is what this route had sent last; it was not read." in text_of(changed)
+    assert shown.select(".changes-list form, .changes-list button") == []  # nothing to approve
+    assert "<i>7</i>" not in str(shown)
+
+
+def test_one_who_may_not_see_personal_data_sees_keys_and_no_value(ledger: Ledger, client: TestClient):
+    answered = client.get(f"/deliveries/{two_deliveries(ledger)}")
+
+    shown = soup(answered.text)
+    lines = words(shown, ".changes-list summary")
+    assert lines == ["1001 update", "<b>2</b> new refused: unknown product"]
+    assert "110.00" not in answered.text and "100.00" not in answered.text and "&lt;i&gt;" not in answered.text
+    assert "only to people who may see personal data" in words(shown, "section p")[0]
+
+
+def test_what_was_sent_long_ago_says_it_is_no_longer_kept(ledger: Ledger, looker: TestClient):
+    delivery_id = two_deliveries(ledger)
+    forget = "DELETE FROM fcon.delivery_answer WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s"
+    ledger.run(lambda tx: tx.execute(forget, {"id": delivery_id}))
+
+    assert words(page(looker, f"/deliveries/{delivery_id}"), "section p")[-1] == "What was sent is no longer kept."
+
+
+def test_a_delete_shows_what_was_there(ledger: Ledger, looker: TestClient):
+    ledger.apply(ledger.seal(an_order(1001, amount="100.00"), an_order(1002)))
+    delivery_id = ledger.seal(an_order(1002), slices=[{"day": "2026-10-18"}])
+    ledger.apply(delivery_id)
+
+    [line] = page(looker, f"/deliveries/{delivery_id}").select(".changes-list > li")
+
+    assert text_of(line.select("summary")[0]).startswith("1001 delete ")
+    assert "amount 100.00" in text_of(line) and "The source no longer had the record." in text_of(line)
 
 
 def test_the_answers_are_narrowed_and_paged(ledger: Ledger, client: TestClient, monkeypatch: pytest.MonkeyPatch):
@@ -89,7 +151,10 @@ def test_the_answers_are_narrowed_and_paged(ledger: Ledger, client: TestClient, 
     assert words(page(client, f"{path}?outcome=refused"), ".answers tbody th") == ["1004"]
     of_one = page(client, f"{path}?key=1002&outcome=nonsense")
     assert words(of_one, ".answers tbody th") == ["1002"]
-    assert words(page(client, f"{path}?key=9999"), "section p") == ["No answer matches."]
+    assert words(page(client, f"{path}?key=9999"), "section p") == [
+        "No answer matches.",
+        "No change matches.",
+    ]
     assert len(page(client, f"{path}?key={'9' * 201}").select(".answers tbody tr")) == 2
 
 
@@ -102,7 +167,8 @@ def test_a_key_not_found_yet_in_what_was_looked_through_says_so(
 
     shown = page(client, f"/deliveries/{delivery_id}?key=1001")
 
-    assert words(shown, "section p") == ["None so far: there are more answers to look through.", "More answers"]
+    assert words(shown, "section p") == ["None so far: there are more answers to look through."] * 2
+    assert words(shown, ".paging a") == ["More answers"]
 
 
 def test_a_delivery_not_tried_yet_says_so_and_what_it_waits_behind(ledger: Ledger, client: TestClient):
@@ -111,7 +177,11 @@ def test_a_delivery_not_tried_yet_says_so_and_what_it_waits_behind(ledger: Ledge
 
     shown = page(client, f"/deliveries/{second}")
 
-    assert words(shown, "section p") == ["Not tried yet.", "No answer yet, or its answers are no longer kept."]
+    assert words(shown, "section p") == [
+        "Not tried yet.",
+        "No answer yet, or its answers are no longer kept.",
+        "Nothing has been sent yet.",
+    ]
     assert fact(shown, "Waits behind") == "version 1"
     assert shown.select_one(f".facts a[href='/deliveries/{first}']") is not None
 
