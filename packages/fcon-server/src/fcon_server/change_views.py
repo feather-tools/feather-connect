@@ -66,7 +66,7 @@ _WAS_SENT = _Words(
     sent="Was sent",
     now="There before",
     known={
-        "last sent": "What was there before is what this route had sent last; it was not read.",
+        "last sent": "What was there before is what this route had sent last; the destination may have held something else.",
         "not known": "What was there before is not known.",
     },
     no_source="The source no longer had the record.",
@@ -122,13 +122,20 @@ def change_line(change: SeenChange, *, is_sent: bool = False) -> ChangeLine:
         why=None if change.is_changed_since else change.why,
         waits_again=WAITS_AGAIN if change.is_changed_since else None,
         fields=tuple(_field_line(each) for each in change.fields),
-        known=None if change.known_from is None else words.known[change.known_from],
+        known=_known(change, words),
         source_note=_source_note(change, words),
         behind=_behind(change.behind),
         source_heading=words.source,
         sent_heading=words.sent,
         now_heading=words.now,
     )
+
+
+def _known(change: SeenChange, words: _Words) -> str | None:
+    """How what is or was there is known; None for one who may not see it, and where a change sent put the record there first."""
+    if change.known_from is None or (words is _WAS_SENT and change.kind == "new"):
+        return None
+    return words.known[change.known_from]
 
 
 def _source_note(change: SeenChange, words: _Words) -> str | None:

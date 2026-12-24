@@ -9,6 +9,7 @@ from uuid import UUID
 
 import psycopg
 import pytest
+from gate_kit import Shop, approve, deliver, new_route
 from server_kit import Ledger, a_catalog, an_order
 
 from fcon_server.data.snapshot import SnapshotError
@@ -277,3 +278,18 @@ def test_a_record_is_followed_to_its_latest_sent_delivery_whatever_its_commit(wa
     followed = warehouse.run(lambda tx: listing.follow(tx, name_of(warehouse), "1001", may_see_personal_data=False))
 
     assert followed.delivery_id == later
+
+
+def test_what_waits_for_approval_is_what_still_does(store: Store, tenant: Context):
+    """A change taken out, and a delivery held whole, wait until they are decided."""
+    for approval in ("every-record", "every-delivery"):
+        orders = new_route(store, tenant)({"approval": approval})
+        deliver(orders, Shop(), an_order(1001), an_order(1002))
+
+        def waiting(route: Ledger = orders) -> int:
+            shown = route.run(lambda tx: listing.deliveries(tx, name_of(route))).deliveries
+            return shown[0].counts.waiting_approval
+
+        assert waiting() == 2
+        approve(orders)
+        assert waiting() == 0

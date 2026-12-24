@@ -2,23 +2,24 @@
 
 For an operator or above (`SEE_DELIVERIES`). An answer is a record's key, its outcome, the
 destination's id of it and its reason, cleaned of secrets as it was written, with what was sent as
-`sent_changes` shows it: its values only for one who may see personal data. The answers are read a kept block at a time, `ANSWERS_PAGE` to a page and at most
-`BLOCKS_READ` blocks to a look, so one for a key stops and says where to go on (dashboard-pages, Threats).
+`sent_changes` shows it. Its values, a personal part of its slice's name, and an id that is or may be a
+key a transform made are only for one who may see personal data. The answers are read a kept block at a
+time, `ANSWERS_PAGE` to a page and at most `BLOCKS_READ` blocks to a look, so one for a key stops and
+says where to go on (dashboard-pages, Threats).
 """
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, LiteralString, cast
+from typing import Any, Literal, LiteralString, cast
 from uuid import UUID
 
 from fcon_sdk.core.order import DONE_FOR_ORDERING
-from fcon_sdk.core.partitions import business_name
 from fcon_server.data.blocks import read_columns
-from fcon_server.delivery.browsing import WAITING_NOW
-from fcon_server.delivery.listing import Counts
+from fcon_server.data.masking import destination_id, slice_names
+from fcon_server.delivery.listing import WAITING_NOW, Counts
 from fcon_server.delivery.routes import dataset_of
 from fcon_server.delivery.seen import SeenChange
-from fcon_server.delivery.sent_changes import KeptAnswer, changes_sent
+from fcon_server.delivery.sent_changes import KeptAnswer, LeftOut, Wanted, sent_by
 from fcon_server.store.errors import NotFoundError
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Action, Caller, require
@@ -57,10 +58,23 @@ class LastTask:
 
 
 @dataclass(frozen=True)
+class WaitingHolds:
+    """The holds of a delivery that wait to be decided: how many, and the oldest."""
+
+    count: int
+    first: UUID | None
+
+
+type Decision = Literal["approved", "rejected"]
+
+
+@dataclass(frozen=True)
 class ShownDelivery:
     """A delivery: its route, dataset and slice, its version, state and why, its counts, its attempts, and those it names.
 
     `waits_behind` is the one it waits behind; `last_task` the task of a failed one, None for any other.
+    `decision` is what an approver decided of all it sends, None for one nobody was asked about; `holds`
+    is None for a caller who may not decide holds, as when none waits.
     """
 
     id: UUID
@@ -80,6 +94,8 @@ class ShownDelivery:
     superseded_by: Other | None
     replay_of: Other | None
     last_task: LastTask | None
+    decision: Decision | None
+    holds: WaitingHolds | None
 
 
 @dataclass(frozen=True)
@@ -103,6 +119,7 @@ class _Row:
     reason: str | None
     superseded_by_id: UUID | None
     replay_of_id: UUID | None
+    decision: Decision | None
     applied: int
     already_current: int
     refused: int
@@ -118,6 +135,12 @@ _DELIVERY_READ: LiteralString = """
         ds.name AS dataset, d.partition_id, p."values", p.labels, v.number AS version, d.commit_number, d.kind, d.state,
         CASE WHEN d.state = 'held' THEN coalesce(d.verdict ->> 'why', d.reason) ELSE d.reason END AS reason,
         d.superseded_by_id, d.replay_of_id, d.applied, d.already_current, d.refused, d.set_aside, d.replaced,
+        CASE
+            WHEN EXISTS (SELECT FROM fcon.waiting_record w WHERE w.tenant_id = %(tenant_id)s
+                AND w.released_delivery_id = d.id AND w.waits_for = 'approval') THEN 'approved'
+            ELSE (SELECT h.state FROM fcon.hold h WHERE h.tenant_id = %(tenant_id)s AND h.delivery_id = d.id
+                AND h.kind = 'delivery' AND h.state IN ('approved', 'rejected') ORDER BY h.decided_at DESC LIMIT 1)
+        END AS decision,
 """
 _DELIVERY_FROM: LiteralString = """
     FROM fcon.delivery d
@@ -150,6 +173,10 @@ _LAST_TASK = """
     SELECT id, state, row_version FROM fcon.task
     WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s ORDER BY created_at DESC, id DESC LIMIT 1
 """
+_HOLDS = """
+    SELECT count(*) AS count, (array_agg(id ORDER BY created_at, id))[1] AS first FROM fcon.hold
+    WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s AND state = 'waiting'
+"""
 
 
 def show_delivery(store: Store, caller: Caller, delivery_id: UUID) -> ShownDelivery:
@@ -160,7 +187,7 @@ def show_delivery(store: Store, caller: Caller, delivery_id: UUID) -> ShownDeliv
         if row is None:
             raise NotFoundError
         attempts = tuple(tx.fetch_all(Attempt, _ATTEMPTS, {"id": row.id}))
-        scheme = dataset_of(tx, row.dataset_id).scheme
+        names = slice_names(tx, dataset_of(tx, row.dataset_id), may_see=caller.may_see_personal_data)
         return ShownDelivery(
             id=row.id,
             made_at=row.made_at,
@@ -168,7 +195,7 @@ def show_delivery(store: Store, caller: Caller, delivery_id: UUID) -> ShownDeliv
             is_route_in_code=row.is_route_in_code,
             dataset=row.dataset,
             partition_id=row.partition_id,
-            slice=business_name(scheme, row.values, row.labels),
+            slice=names.of(row.values, row.labels),
             version=row.version,
             kind=row.kind,
             state=row.state,
@@ -179,7 +206,15 @@ def show_delivery(store: Store, caller: Caller, delivery_id: UUID) -> ShownDeliv
             superseded_by=_other(tx, row.superseded_by_id),
             replay_of=_other(tx, row.replay_of_id),
             last_task=tx.fetch_one(LastTask, _LAST_TASK, {"id": row.id}) if row.state == "failed" else None,
+            decision=row.decision,
+            holds=_holds(tx, row.id) if caller.may_decide_holds else None,
         )
+
+
+def _holds(tx: Transaction, delivery_id: UUID) -> WaitingHolds | None:
+    """The delivery's holds that wait; None for none."""
+    found = tx.fetch_one(WaitingHolds, _HOLDS, {"id": delivery_id})
+    return found if found is not None and found.count else None
 
 
 def _counts(row: _Row) -> Counts:
@@ -214,7 +249,10 @@ def _other(tx: Transaction, delivery_id: UUID | None) -> Other | None:
 
 @dataclass(frozen=True)
 class AnswerShown:
-    """What the destination answered for one change: the record's key, what was asked of it, the outcome and why."""
+    """What the destination answered for one change: the record's key, what was asked of it, the outcome and why.
+
+    `destination_id` is hidden from one who may not see personal data when it is, or may be, a key a transform made.
+    """
 
     key: str
     op: str
@@ -278,12 +316,14 @@ class AnswersPage:
     """A page of a delivery's answers, and where the next look starts: None when there is no more to read.
 
     `changes` is what was sent, of the same records in the same order, without a value unless
-    `sees_values`: the caller may see personal data.
+    `sees_values`: the caller may see personal data. `left_out` is what a slice's replacement removed by
+    leaving it out, on the first page of the answers of every outcome; None for any other.
     """
 
     answers: tuple[AnswerShown, ...]
     next: str | None
     changes: tuple[SeenChange, ...] = ()
+    left_out: LeftOut | None = None
     sees_values: bool = False
 
 
@@ -333,10 +373,12 @@ def delivery_answers(store: Store, caller: Caller, delivery_id: UUID, wanted: An
         there = "SELECT id FROM fcon.delivery WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
         if tx.fetch_one(_Found, there, {"id": delivery_id}) is None:
             raise NotFoundError
-        found, following = _looked_through(tx, delivery_id, wanted, may_see=caller.may_see_personal_data)
-        changes = changes_sent(tx, delivery_id, found, may_see=caller.may_see_personal_data)
-    shown = tuple(_shown(each) for each in found)
-    return AnswersPage(shown, following, changes, sees_values=caller.may_see_personal_data)
+        may_see = caller.may_see_personal_data
+        found, following = _looked_through(tx, delivery_id, wanted, may_see=may_see)
+        is_first = wanted.outcome is None and wanted.start == Place()
+        sent = sent_by(tx, delivery_id, found, Wanted(wanted.key, with_left_out=is_first, may_see=may_see))
+    shown = tuple(_shown(each, may_see=may_see) for each in found)
+    return AnswersPage(shown, following, sent.changes, sent.left_out, sees_values=may_see)
 
 
 def _looked_through(
@@ -370,6 +412,7 @@ def _answers(tx: Transaction, delivery_id: UUID, block: _Block, *, may_see: bool
     return [KeptAnswer(destination_id=row.pop("dest_id"), at=block.at, **row) for row in rows]
 
 
-def _shown(answer: KeptAnswer) -> AnswerShown:
-    """The answer as the page lists it."""
-    return AnswerShown(answer.key, answer.op, answer.outcome, answer.destination_id, answer.reason)
+def _shown(answer: KeptAnswer, *, may_see: bool) -> AnswerShown:
+    """The answer as the page lists it for one who may see personal data, or may not."""
+    dest_id = answer.destination_id if may_see else destination_id(answer.destination_id, answer.key, answer.sent_key)
+    return AnswerShown(answer.key, answer.op, answer.outcome, dest_id, answer.reason)
