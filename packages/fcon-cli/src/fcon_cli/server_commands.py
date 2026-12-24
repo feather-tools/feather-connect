@@ -257,7 +257,8 @@ def _hold_state(hold: Json) -> str:
 def _show_hold(env: Environment, report: Report, hold: UUID | None, start: str | None) -> None:
     """`fcon holds show`: a page of what the hold would change, a line for each change still waiting, from `start`.
 
-    Then where the next page is, if any, and how to decide just what was shown.
+    Then where the next page is, if any, and how to decide the hold. A decision covers the whole
+    hold, every page of it, so on a hold of several pages the text says so rather than "as shown".
     """
     if hold is None:
         raise UsedWronglyError(
@@ -284,18 +285,18 @@ def _show_hold(env: Environment, report: Report, hold: UUID | None, start: str |
     behind = f", {shown['behind']} later one(s) behind" if shown["behind"] else ""
     waits = f"{len(rows)} change(s) wait{behind}" if rows else "nothing of it waits"
     report.closing = f"the hold {hold} is {shown['state']}: {waits}."
+    decide = " To decide it as shown here:\n"
     if shown.get("next"):
         report.closing = (
-            f"the hold {hold} is {shown['state']}: {len(rows)} change(s) shown here; more wait{behind}. The next page:\n"
+            f"the hold {hold} is {shown['state']}: {len(rows)} change(s) on this page; more wait on the next"
+            f"{behind}. The next page:\n"
             f"  fcon holds show {hold} --env {env.name} --from {shown['next']}\n"
         )
+        decide = "To decide the whole hold, every page of it, as it stands now:\n"
     if shown["state"] == "waiting":
         as_shown = f"{hold} --env {env.name} --as-shown {shown['row_version']}"
-        report.closing += (
-            f"{'' if report.closing.endswith(chr(10)) else ' '}To decide it as shown here:\n"
-            f"  fcon holds approve {as_shown}\n"
-            f"  fcon holds reject {as_shown} --reason <why>"
-        )
+        report.closing += decide
+        report.closing += f"  fcon holds approve {as_shown}\n  fcon holds reject {as_shown} --reason <why>"
 
 
 def _as_text(record: Json | None) -> str:

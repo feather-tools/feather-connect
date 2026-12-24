@@ -214,7 +214,9 @@ def test_a_shown_hold_names_the_command_for_its_next_page(
     [next_page] = [line.split() for line in first.splitlines() if "--from" in line]
     _, second = fcon(*next_page[next_page.index("fcon") + 1 :], "--json")
 
-    assert "2 change(s) shown here; more wait" in first
+    assert "2 change(s) on this page; more wait on the next" in first
+    assert "To decide the whole hold, every page of it, as it stands now:" in first
+    assert "as shown here" not in first
     assert [each["key"] for each in json.loads(second)["hold"]["changes"]] == ["1003"]
     assert commands_in(first)[0][:2] == ["holds", "approve"]
 
