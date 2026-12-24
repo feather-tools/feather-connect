@@ -241,6 +241,16 @@ with the commands that decide the hold as it was shown, `--as-shown <row_version
 changed since is refused as changed, and nothing is decided; without it, what waits now is decided. The approval
 pages always send it.
 
+A hold is shown a page at a time, 200 changes a page, paged by where each is kept (convention 14). The approver
+may approve all of it without opening every page, so `--as-shown` and the approval pages decide every page
+(owner, 24-Dec-2026). For that, every page says how much the hold holds: its changes in all, of them how many
+are new, updates and deletes, and how many pages (`totals` in the JSON: `changes`, `new`, `updates`, `deletes`,
+`pages`). The decision's confirmation says the same totals, and so does its audit record, so what an approver
+approved unseen is on record. A change is new when the destination lacks it as far as known, a delete when it
+removes the record (one a slice's replacement leaves out included), and an update otherwise. They are counted
+without reading the kept blocks: each waiting record carries its kind, and each kept block how many of each kind
+it holds, both written as they are kept.
+
 ## Threats
 
 - **An approver without the personal-data right** reads records through a hold: `show` gives them keys
