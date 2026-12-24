@@ -1,0 +1,84 @@
+{#- A route's page: how it stands, pause, resume and switch, its failed deliveries by error, and its
+    deliveries, newest first (dashboard-pages, #174). -#}
+{% extends "app.html" %}
+{% block content %}
+{% include "_alert.html" %}
+{% if view.notice %}<p class="notice" role="status">{{ view.notice }}</p>{% endif %}
+<dl class="facts">
+<div><dt>State</dt><dd>{% set standing = view.standing %}{% include "_route_state.html" %}</dd></div>
+<div><dt>Set by</dt><dd>{{ view.set_by }}</dd></div>
+<div><dt>Dataset</dt><dd><a href="{{ view.dataset.href }}">{{ view.dataset.text }}</a></dd></div>
+{% if view.destination %}<div><dt>Destination</dt><dd><a href="{{ view.destination.href }}">{{ view.destination.text }}</a></dd></div>{% endif %}
+<div><dt>Flow</dt><dd><a href="{{ view.flow.href }}">{{ view.flow.text }}</a></dd></div>
+<div><dt>Write mode</dt><dd>{{ view.write_mode }}</dd></div>
+</dl>
+<div class="actions">
+{% if view.pause %}
+<form class="action pause" method="post" action="{{ view.pause.action }}">
+{{ csrf_field() }}
+<input type="hidden" name="version" value="{{ view.pause.version }}">
+<label for="pause-length">Pause for</label>
+<select id="pause-length" name="length">
+{% for choice in view.pause.lengths %}<option value="{{ choice.value }}"{% if choice.is_chosen %} selected{% endif %}>{{ choice.text }}</option>{% endfor %}
+</select>
+{% if view.asks_reason %}<label for="pause-reason">Reason</label>
+<input id="pause-reason" name="reason" type="text" maxlength="500">{% endif %}
+<button type="submit">Pause</button>
+</form>
+{% endif %}
+{% if view.resume %}{% set form = view.resume %}{% include "_action_form.html" %}{% endif %}
+{% set form = view.switch %}{% include "_action_form.html" %}
+{% if view.switch_note %}<p class="detail">{{ view.switch_note }}</p>{% endif %}
+</div>
+{% if view.errors %}
+<table class="compact values failures">
+<caption>Failed deliveries by error</caption>
+<thead><tr><th scope="col">Error</th><th scope="col" class="number">Deliveries</th><th scope="col">Newest</th><th scope="col"><span class="visually-hidden">Show</span></th></tr></thead>
+<tbody>
+{% for line in view.errors %}
+<tr>
+<th scope="row" class="value">{{ line.message }}{% if line.kind %} <span class="detail">{{ line.kind }}</span>{% endif %}</th>
+<td class="number">{{ line.deliveries }}</td>
+<td class="time">{{ line.newest }}</td>
+<td><a href="{{ line.show.href }}">{{ line.show.text }}<span class="visually-hidden">: {{ line.message }}</span></a></td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% endif %}
+<section aria-labelledby="deliveries">
+<h2 id="deliveries">Deliveries</h2>
+{% if view.only_error %}<p class="only-error">Only the failed ones of: {{ view.only_error }} <a href="{{ view.shell.reload_path }}">Show all</a></p>{% else %}
+<form class="filter" method="get" action="{{ view.shell.reload_path }}">
+<label for="state-filter">State</label>
+<select id="state-filter" name="state">
+{% for choice in view.states %}<option value="{{ choice.value }}"{% if choice.is_chosen %} selected{% endif %}>{{ choice.text }}</option>{% endfor %}
+</select>
+<button type="submit">Show</button>
+</form>{% endif %}
+{% if view.deliveries %}
+<table class="compact deliveries">
+<thead><tr><th scope="col">Made</th><th scope="col">Slice</th><th scope="col">Version</th><th scope="col">Kind</th><th scope="col">State</th><th scope="col" class="number">Applied</th><th scope="col" class="number">Refused</th><th scope="col" class="number">Set aside</th><th scope="col" class="number">Waiting</th><th scope="col" class="number">Tries</th></tr></thead>
+<tbody>
+{% for line in view.deliveries %}
+<tr>
+<th scope="row" class="time"><a href="{{ line.href }}">{{ line.made_at }}</a></th>
+<td><a href="{{ line.slice.href }}">{{ line.slice.text }}</a></td>
+<td>{{ line.version }}</td>
+<td>{{ line.kind }}</td>
+<td><span class="badge state-{{ line.state }}">{{ line.state }}</span>{% if line.detail %} <span class="detail">{{ line.detail }}</span>{% endif %}</td>
+<td class="number">{{ line.applied }}</td>
+<td class="number">{{ line.refused }}</td>
+<td class="number">{{ line.set_aside }}</td>
+<td class="number">{{ line.waiting }}</td>
+<td class="number">{{ line.tries }}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}
+<p>{{ view.no_delivery }}</p>
+{% endif %}
+{% include "_older_newest.html" %}
+</section>
+{% endblock %}

@@ -1,0 +1,28 @@
+{#- The Routes page: each route in the code, how it stands, what is open on it and its last delivery (dashboard-pages, #174). -#}
+{% extends "app.html" %}
+{% macro number(each) %}<td class="number">{% if each.href %}<a href="{{ each.href }}">{{ each.text }}</a>{% else %}{{ each.text }}{% endif %}</td>{% endmacro %}
+{% block content %}
+{% if view.lines %}
+<table class="compact">
+<thead><tr><th scope="col">Route</th><th scope="col">Dataset</th><th scope="col">Destination</th><th scope="col">State</th><th scope="col" class="number">Waiting</th><th scope="col" class="number">Holds</th><th scope="col" class="number">Failed</th><th scope="col" class="number">Set aside</th><th scope="col">Last delivery</th></tr></thead>
+<tbody>
+{% for line in view.lines %}
+<tr>
+<th scope="row"><a href="{{ line.href }}">{{ line.name }}</a></th>
+<td><a href="{{ line.dataset.href }}">{{ line.dataset.text }}</a></td>
+<td>{% if line.destination %}<a href="{{ line.destination.href }}">{{ line.destination.text }}</a>{% endif %}</td>
+<td>{% set standing = line.standing %}{% include "_route_state.html" %}</td>
+<td class="number">{{ line.waiting }}</td>
+{{ number(line.holds) }}
+{{ number(line.failed) }}
+{{ number(line.set_aside) }}
+<td>{% if line.last %}<a href="{{ line.last.href }}" class="time">{{ line.last.made_at }}</a> <span class="badge state-{{ line.last.state }}">{{ line.last.state }}</span>{% else %}{{ view.never }}{% endif %}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}
+<p>{{ view.empty }}</p>
+{% endif %}
+{% if view.next or view.first %}<p class="paging">{% if view.first %}<a href="{{ view.first.href }}">{{ view.first.text }}</a>{% endif %}{% if view.next %}<a href="{{ view.next.href }}" rel="next">{{ view.next.text }}</a>{% endif %}</p>{% endif %}
+{% endblock %}

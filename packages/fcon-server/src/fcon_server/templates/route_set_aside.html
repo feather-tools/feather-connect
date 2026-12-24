@@ -1,0 +1,36 @@
+{#- A route's set-aside records, newest first: send again, or dismiss with a reason (dashboard-pages, #174). -#}
+{% extends "app.html" %}
+{% block content %}
+{% include "_alert.html" %}
+{% if view.notice %}<p class="notice" role="status">{{ view.notice }}</p>{% endif %}
+<form class="filter" method="get" action="{{ view.shell.reload_path }}">
+<label for="state-filter">State</label>
+<select id="state-filter" name="state">
+{% for choice in view.states %}<option value="{{ choice.value }}"{% if choice.is_chosen %} selected{% endif %}>{{ choice.text }}</option>{% endfor %}
+</select>
+<button type="submit">Show</button>
+</form>
+{% if view.records %}
+<table class="compact values set-aside">
+<thead><tr><th scope="col">Record</th><th scope="col">Slice</th><th scope="col">Why it was set aside</th><th scope="col">Set aside</th><th scope="col">State</th><th scope="col"><span class="visually-hidden">Send again or dismiss</span></th></tr></thead>
+<tbody>
+{% for line in view.records %}
+<tr>
+<th scope="row" class="value">{{ line.key }}</th>
+<td>{% if line.slice %}<a href="{{ line.slice.href }}">{{ line.slice.text }}</a>{% endif %}</td>
+<td class="value">{{ line.kind }}{% if line.why %} <span class="detail">{{ line.why }}</span>{% endif %}</td>
+<td class="time">{{ line.at }}</td>
+<td><span class="badge state-{{ line.badge }}">{{ line.state }}</span>{% if line.dismissed %} <span class="detail">{{ line.dismissed }}</span>{% endif %}</td>
+<td class="changes">
+{% if line.send_again %}{% set form = line.send_again %}{% include "_action_form.html" %}{% elif line.dismiss %}<p class="detail">{{ view.at_read }}</p>{% endif %}
+{% if line.dismiss %}{% set form = line.dismiss %}{% include "_action_form.html" %}{% endif %}
+</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}
+<p>{{ view.empty }}</p>
+{% endif %}
+{% include "_older_newest.html" %}
+{% endblock %}

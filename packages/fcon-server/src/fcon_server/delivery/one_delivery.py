@@ -45,10 +45,11 @@ class Other:
 
 
 @dataclass(frozen=True)
-class FailedTask:
-    """The task that gave the delivery up, which a retry requeues: its id and row version."""
+class LastTask:
+    """The newest task of a delivery that failed: failed too, which a retry requeues, or one that will try it again."""
 
     id: UUID
+    state: str
     row_version: int
 
 
@@ -56,7 +57,7 @@ class FailedTask:
 class ShownDelivery:
     """A delivery: its route, dataset and slice, its version, state and why, its counts, its attempts, and those it names.
 
-    `waits_behind` is the one it waits behind; `failed_task` what a retry requeues, None when there is nothing to retry.
+    `waits_behind` is the one it waits behind; `last_task` the task of a failed one, None for any other.
     """
 
     id: UUID
@@ -75,7 +76,7 @@ class ShownDelivery:
     waits_behind: Other | None
     superseded_by: Other | None
     replay_of: Other | None
-    failed_task: FailedTask | None
+    last_task: LastTask | None
 
 
 @dataclass(frozen=True)
@@ -140,12 +141,9 @@ _BLOCKER = """
         AND (((d.commit_number, d.id) < (%(commit_number)s, %(id)s) AND d.state <> ALL(%(done)s)) OR d.state = 'applying')
     ORDER BY d.commit_number, d.id LIMIT 1
 """
-# The delivery's newest task, when it failed: a newer one, still open or done, leaves nothing to retry.
-_FAILED_TASK = """
-    SELECT t.id, t.row_version FROM (
-        SELECT id, row_version, state FROM fcon.task
-        WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s ORDER BY created_at DESC, id DESC LIMIT 1
-    ) t WHERE t.state = 'failed'
+_LAST_TASK = """
+    SELECT id, state, row_version FROM fcon.task
+    WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s ORDER BY created_at DESC, id DESC LIMIT 1
 """
 
 
@@ -175,7 +173,7 @@ def show_delivery(store: Store, caller: Caller, delivery_id: UUID) -> ShownDeliv
             waits_behind=_waits_behind(tx, row),
             superseded_by=_other(tx, row.superseded_by_id),
             replay_of=_other(tx, row.replay_of_id),
-            failed_task=tx.fetch_one(FailedTask, _FAILED_TASK, {"id": row.id}) if row.state == "failed" else None,
+            last_task=tx.fetch_one(LastTask, _LAST_TASK, {"id": row.id}) if row.state == "failed" else None,
         )
 
 

@@ -1,0 +1,6 @@
+# The developer's own settings and secrets: never in git.
+fcon.local.toml
+dist/
+__pycache__/
+.pytest_cache/
+.venv/
