@@ -178,8 +178,8 @@ def show_hold(  # the hold, the page of it, and how it is grouped
         totals = totals_of(tx, hold_id, held_whole)
         grouped_by = group_field(tx, found.route_id)
         groups = None if by is None else groups_of(tx, hold_id, held_whole, by, grouped_by, may_see=may_see)
-    of_page = {"changes": page.changes, "next": page.next, "totals": totals, "groups": groups}
-    return HoldWithChanges(**vars(shown), behind=following.count, **of_page)
+    listed, behind = vars(shown), following.count
+    return HoldWithChanges(**listed, behind=behind, changes=page.changes, next=page.next, totals=totals, groups=groups)
 
 
 def following_of(tx: Transaction, hold: Listed) -> Following:

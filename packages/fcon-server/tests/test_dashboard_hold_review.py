@@ -14,6 +14,7 @@ from gate_kit import (
     Shop,
     approver,
     deliver,
+    deliver_all,
     new_route,
     prices,
     waiting_holds,
@@ -28,8 +29,9 @@ from fcon_server.delivery import deciding, hold_changes
 from fcon_server.delivery.deciding import NoSuchHoldError
 from fcon_server.delivery.hold_changes import Totals
 from fcon_server.delivery.hold_groups import ChangeGroup
-from fcon_server.delivery.parts import Group, Part
+from fcon_server.delivery.parts import Group, Part, group_field
 from fcon_server.delivery.seen import Missing
+from fcon_server.delivery.sources import review_of
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store
 from fcon_server.users.rights import GrantMissingError
@@ -209,6 +211,48 @@ def test_a_record_no_longer_kept_is_said_to_be_so(route: NewRoute, database_url:
     [change] = reviewed(orders).changes
 
     assert change.source_is == Missing.NOT_KNOWN
+
+
+def test_a_record_whose_block_cannot_be_read_is_said_to_be_so(route: NewRoute, database_url: str):
+    orders = route(PRICE_MOVES)
+    deliver(orders, was(o1001="1.00"), *prices(o1001="2.00"))
+    with psycopg.connect(database_url) as connection:
+        connection.execute(
+            "UPDATE fcon.record_block b SET data = 'spoiled' FROM fcon.version v"
+            " WHERE v.id = b.version_id AND v.dataset_id = %s",
+            [orders.dataset_id],
+        )
+
+    [found] = reviewed(orders).changes
+
+    assert (found.key, found.source_is) == ("1001", Missing.NOT_KNOWN)
+
+
+def test_a_record_of_a_slices_state_is_never_taken_from_another_records_row(route: NewRoute):
+    shop, orders = Shop(), route({"approval": "every-delivery", "batch-size": "1"}, write_mode="replace_slice")
+    deliver(orders, shop, an_order(1001), an_order(1002))
+    [first] = waiting_holds(orders)
+    deciding.decide(orders.store, approver(orders), first, approve=True, reason=None)
+    deliver_all(orders, shop)
+    deliver(orders, shop, an_order(1001, amount="12.00"), an_order(1002), slices=DAY)
+
+    sources = {
+        change.key: next(field.source for field in change.fields if field.name == "amount")
+        for change in reviewed(orders).changes
+    }
+
+    assert sources == {"1001": "12.00", "1002": "10.00"}
+
+
+def test_a_hold_of_a_route_no_longer_in_the_code_has_no_field_to_group_by(route: NewRoute, database_url: str):
+    orders = three_moves(route)
+    with psycopg.connect(database_url) as connection:
+        connection.execute("UPDATE fcon.catalog_entry SET is_in_code = false WHERE id = %s", [orders.route_id])
+
+    page = reviewed(orders, Asked(by="field"))
+
+    assert (page.grouped_by, page.groups[0].rule) == (None, "price-moves")
+    assert orders.run(lambda tx: (group_field(tx, None), review_of(tx, None))) == (None, None)
 
 
 # Without the right to see personal data.

@@ -1,5 +1,6 @@
 """One change as a page prints it: its line, its fields on three sides, and how each is known (approvals)."""
 
+from datetime import date
 from decimal import Decimal
 from typing import Any
 
@@ -142,3 +143,9 @@ def test_a_long_value_is_cut_and_says_how_long_it_is():
 
     assert shown.fields[0].sent == "x" * 2000 + "… (5,000 characters)"
     assert shown.says == "note a → " + "x" * 60 + "…"
+
+
+def test_a_number_inside_a_list_or_an_object_is_shown_in_its_own_digits():
+    assert line(record={"tax": {"rate": Decimal("5.00"), "since": date(2026, 1, 1)}}).fields[0].sent == (
+        '{"rate": "5.00", "since": "2026-01-01"}'
+    )

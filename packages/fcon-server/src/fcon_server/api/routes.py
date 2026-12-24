@@ -33,7 +33,7 @@ from fcon_server.budgets.limits import ListedBudget, NewLimits, clear_limits, li
 from fcon_server.catalog.definitions import CodeValueError, NotDefinitionsError, read_definitions
 from fcon_server.delivery import deciding, holds
 from fcon_server.delivery.hold_groups import By
-from fcon_server.delivery.parts import BOTH, Group, Kind, Part, group_of
+from fcon_server.delivery.parts import Group, Kind, Part, group_of
 from fcon_server.registry.indexes import Fetching
 from fcon_server.registry.installing import InstallAsked, InstallShown, install, wait_for_install
 from fcon_server.registry.publishing import Published, Registry, Upload, publish
@@ -143,15 +143,10 @@ def _kinds(given: object) -> frozenset[Kind] | None:
     """The kinds a body decides, None when it does not say; 422 for anything but `changes`, `deletes` or both."""
     if given is None:
         return None
-    named = frozenset(cast(list[object], given)) if isinstance(given, list) and _all_texts(given) else frozenset()
-    if not named or not named <= BOTH:
+    named = cast(list[object], given) if isinstance(given, list) else []
+    if not named or any(each not in ("changes", "deletes") for each in named):
         raise bad_request("kinds is not a list of kinds", 'Send ["changes"], ["deletes"] or ["changes", "deletes"].')
-    return cast(frozenset[Kind], named)
-
-
-def _all_texts(given: list[object]) -> bool:
-    """Whether each of the list is a text."""
-    return all(isinstance(each, str) for each in given)
+    return frozenset(cast(list[Kind], named))
 
 
 def _decide(  # noqa: PLR0913  # the request, who asks, of what environment, and what is decided
