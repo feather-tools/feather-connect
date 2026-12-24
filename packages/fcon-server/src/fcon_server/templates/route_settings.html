@@ -1,0 +1,8 @@
+{#- A route's settings in force, their sources, and the form of the one being changed (dashboard-pages, #174). -#}
+{% extends "app.html" %}
+{% block content %}
+{% include "_alert.html" %}
+{% if view.notice %}<p class="notice" role="status">{{ view.notice }}</p>{% endif %}
+<p>{{ view.elsewhere }}</p>
+{% include "_settings.html" %}
+{% endblock %}

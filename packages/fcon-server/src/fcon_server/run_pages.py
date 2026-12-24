@@ -27,6 +27,8 @@ from fcon_server.api import runs as api_runs
 from fcon_server.api.environment import LONGEST_REASON, Environment, NeedsAReasonError, is_plain_text
 from fcon_server.dashboard import actions, logs, overview, runs, tasks
 from fcon_server.dashboard.paging import parse_key
+from fcon_server.delivery.acting import NeedsWhyError
+from fcon_server.delivery.operating import OperationRefusedError
 from fcon_server.engine.errors import StateMoveError
 from fcon_server.pages import not_allowed_page, render
 from fcon_server.registry.retries import NotInstalledError
@@ -55,7 +57,7 @@ def store_of(request: Request) -> Store:
     return cast(Store, request.app.state.store)
 
 
-def _clock(request: Request) -> Clock:
+def clock_of(request: Request) -> Clock:
     """The app's clock."""
     return cast(Clock, request.app.state.clock)
 
@@ -99,7 +101,7 @@ def as_sentence(refused: Exception) -> str:
     return views.sentence(str(refused))
 
 
-def _id(text: str) -> UUID:
+def id_in(text: str) -> UUID:
     """The id in an address; one that is not an id answers not found."""
     try:
         return UUID(text)
@@ -127,7 +129,7 @@ def _runs_page(request: Request, flow: str, alert: str | None = None, status_cod
     view = views.runs_view(
         who_of(request),
         page,
-        _clock(request).now(),
+        clock_of(request).now(),
         flows=flows,
         narrowed=narrowed,
         before="" if before is None else before.text(),
@@ -142,7 +144,7 @@ def _run_page(request: Request, run: UUID, alert: str | None = None, status_code
         detail = runs.run_detail(store_of(request), caller_of(request), run)
     except NotFoundError:
         raise HTTPException(404) from None
-    view = views.run_view(who_of(request), detail, _clock(request).now(), alert)
+    view = views.run_view(who_of(request), detail, clock_of(request).now(), alert)
     return render("run.html", view, status_code, request=request)
 
 
@@ -173,7 +175,7 @@ def router() -> APIRouter:
     @routes.get(views.OVERVIEW_PATH)
     def overview_page(request: Request) -> HTMLResponse:
         """The overview: failed runs, workers, waiting work."""
-        shown = overview.overview(store_of(request), caller_of(request), _clock(request).now())
+        shown = overview.overview(store_of(request), caller_of(request), clock_of(request).now())
         return render("overview.html", views.overview_view(who_of(request), shown), request=request)
 
     @routes.get(views.RUNS_PATH)
@@ -184,18 +186,18 @@ def router() -> APIRouter:
     @routes.get(views.RUNS_PATH + "/{run_id}")
     def run_page(request: Request, run_id: str) -> HTMLResponse:
         """A run and its tasks."""
-        return _run_page(request, _id(run_id))
+        return _run_page(request, id_in(run_id))
 
     @routes.get(views.RUNS_PATH + "/{run_id}/tasks/{task_id}")
     def task_page(request: Request, run_id: str, task_id: str) -> HTMLResponse:
         """A task: its attempts, a page of its record keys and a page of its log."""
         asked = views.TaskPages(_query(request, views.KEYS_FIELD), _query(request, views.AFTER_FIELD))
-        return _task_page(request, _id(run_id), _id(task_id), asked)
+        return _task_page(request, id_in(run_id), id_in(task_id), asked)
 
     @routes.get(views.RUNS_PATH + "/{run_id}/log")
     def log_page(request: Request, run_id: str) -> HTMLResponse:
         """A run's whole log, narrowed to warnings and errors when asked, and paged."""
-        run = _id(run_id)
+        run = id_in(run_id)
         problems_only = _query(request, views.PROBLEMS_FIELD) == "1"
         after = parse_key(_query(request, views.AFTER_FIELD))
         try:
@@ -210,11 +212,12 @@ def router() -> APIRouter:
     return routes
 
 
-type _Refused = Callable[[str, int], Response]
+type Refused = Callable[[str, int], Response]
+"""A page answering a refusal: its text, and the status."""
 
 
-def _act(request: Request, reason: str, work: Callable[[Caller], str], refused: _Refused, what: str) -> Response:
-    """Runs one run action as the caller, with the reason typed; answers a redirect to where `work` says, or a refusal.
+def act(request: Request, reason: str, work: Callable[[Caller], str], refused: Refused, what: str) -> Response:
+    """Runs one action as the caller, with the reason typed; answers a redirect to where `work` says, or a refusal.
 
     `refused(text, status)` is the page of the thing acted on, answering the refusal; `what` names
     that thing in the "changed since read" text.
@@ -227,9 +230,9 @@ def _act(request: Request, reason: str, work: Callable[[Caller], str], refused: 
         raise HTTPException(404) from None
     except ChangedBySomeoneElseError:
         return refused(CHANGED_SINCE_READ.format(what), 409)
-    except (NeedsAReasonError, actions.NoSuchFlowError) as refusal:
+    except (NeedsAReasonError, NeedsWhyError, actions.NoSuchFlowError) as refusal:
         return refused(as_sentence(refusal), 400)
-    except StateMoveError as refusal:
+    except (StateMoveError, OperationRefusedError) as refusal:
         return refused(as_sentence(refusal), 409)
     except NotInstalledError as refusal:  # a retry of a task whose version was uninstalled
         return refused(f"{as_sentence(refusal)} {refusal.fix}", 409)
@@ -251,21 +254,21 @@ def actions_router() -> APIRouter:
                 return views.run_path(started[0])
             return views.address(views.RUNS_PATH, ((views.FLOW_FIELD, flow),))
 
-        return _act(request, reason, work, lambda text, status: _runs_page(request, flow, text, status), "flow")
+        return act(request, reason, work, lambda text, status: _runs_page(request, flow, text, status), "flow")
 
     @routes.post(views.RUNS_PATH + "/{run_id}/cancel")
     def cancel_form(
         request: Request, run_id: str, version: Annotated[int, Form()], reason: Annotated[str, Form()] = ""
     ) -> Response:
         """Cancels the run at the version its page read, and answers its page."""
-        run = _id(run_id)
+        run = id_in(run_id)
 
         def work(caller: Caller) -> str:
             """Cancels the run and gives its page."""
             actions.cancel(store_of(request), caller, environment_of(request), run, version)
             return views.run_path(run)
 
-        return _act(request, reason, work, lambda text, status: _run_page(request, run, text, status), "run")
+        return act(request, reason, work, lambda text, status: _run_page(request, run, text, status), "run")
 
     @routes.post(views.RUNS_PATH + "/{run_id}/tasks/{task_id}/retry")
     def retry_form(
@@ -276,7 +279,7 @@ def actions_router() -> APIRouter:
         reason: Annotated[str, Form()] = "",
     ) -> Response:
         """Requeues the task at the version its page read, as `fcon retry` does, and answers its page."""
-        run, task = _id(run_id), _id(task_id)
+        run, task = id_in(run_id), id_in(task_id)
 
         def work(caller: Caller) -> str:
             """Retries the task, once it is found to be the run's, and gives its page."""
@@ -288,6 +291,6 @@ def actions_router() -> APIRouter:
             """The task's page, answering the refusal."""
             return _task_page(request, run, task, views.TaskPages(), text, status)
 
-        return _act(request, reason, work, refused, "task")
+        return act(request, reason, work, refused, "task")
 
     return routes

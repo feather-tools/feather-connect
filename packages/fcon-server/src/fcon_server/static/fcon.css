@@ -703,3 +703,39 @@ div.alert {
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
+
+/* The Routes pages (dashboard-pages, #174): the states of routes, deliveries, answers and set-aside
+   records, and a pause's form. */
+
+.state-on,
+.state-applied,
+.state-resolved {
+  background: var(--ok-bg);
+  color: var(--ok-text);
+}
+
+.state-refused,
+.state-lost,
+.state-crashed {
+  background: var(--bad-bg);
+  color: var(--bad-text);
+}
+
+.state-paused,
+.state-applying,
+.state-reversing,
+.state-retrying,
+.state-unanswered {
+  background: var(--busy-bg);
+  color: var(--busy-text);
+}
+
+.filter input {
+  width: 14rem;
+  margin: 0;
+  padding: 0.25rem 0.625rem;
+}
+
+.compact .long {
+  overflow-wrap: anywhere;
+}

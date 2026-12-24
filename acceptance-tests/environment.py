@@ -45,6 +45,7 @@ from pages.own_product import OwnProduct
 from pages.postgres_project import PostgresProject
 from pages.price_project import PriceProject
 from pages.sap_project import SapProject
+from pages.route_pages import DeliveryPage, RoutePage, RoutesPage
 from pages.run_actions import RunActions
 from pages.run_monitoring import RunMonitoring
 from pages.erp_control_api import ErpControlApi
@@ -193,6 +194,9 @@ def before_scenario(context, scenario):
     context.package_page = PackagePage(context.world)
     context.flows_page = FlowsPage(context.world)
     context.flow_page = FlowPage(context.world)
+    context.routes_page = RoutesPage(context.world)
+    context.route_page = RoutePage(context.world)
+    context.delivery_page = DeliveryPage(context.world)
     context.workers_page = WorkersPage(context.world)
     context.run_actions = RunActions(context.world, context.catalog, context.audit_log)
     context.container_host = ContainerHost(context.world)

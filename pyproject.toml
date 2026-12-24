@@ -170,6 +170,14 @@ ignore_names = [
     "set_by",
     "shows_isolation",
     "style",
+    "no_answer",  # the Routes pages' view fields (#174), likewise
+    "not_sent_yet",
+    "not_shown",
+    "pause",
+    "switch_note",
+    "only_error",
+    "no_delivery",
+    "dismissed",
     "pytestmark",  # pytest reads a test module's marks from it
     "pytest_plugins",  # pytest reads the plugins a root conftest turns on from it
     "total_tokens",  # anyio's thread limit, set by a test that fills every worker thread
