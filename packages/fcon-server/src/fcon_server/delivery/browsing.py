@@ -250,7 +250,7 @@ class ErrorGroup:
 
 
 @dataclass(frozen=True)
-class _Route:
+class RouteInCode:
     """A route in the code, its dataset's id and name."""
 
     id: UUID
@@ -268,9 +268,9 @@ _ROUTE = """
 """
 
 
-def _route(tx: Transaction, name: str) -> _Route:
+def route_in_code(tx: Transaction, name: str) -> RouteInCode:
     """The route `name` in the code; raises `NotFoundError` when there is none."""
-    found = tx.fetch_one(_Route, _ROUTE, {"name": name})
+    found = tx.fetch_one(RouteInCode, _ROUTE, {"name": name})
     if found is None:
         raise NotFoundError
     return found
@@ -361,7 +361,7 @@ def route_deliveries(
     """
     require(store, caller, Action.SEE_DELIVERIES)
     with store.transaction(caller.context) as tx:
-        route = _route(tx, name)
+        route = route_in_code(tx, name)
         params = {"route_id": route.id, **_page_params(narrowed or Narrowed(), before)}
         rows = tx.fetch_all(_Delivery, _DELIVERIES, params)
         scheme = dataset_of(tx, route.dataset_id).scheme
@@ -402,7 +402,7 @@ def route_errors(store: Store, caller: Caller, name: str) -> list[ErrorGroup]:
     """
     require(store, caller, Action.SEE_DELIVERIES)
     with store.transaction(caller.context) as tx:
-        return tx.fetch_all(ErrorGroup, _ERRORS, {"route_id": _route(tx, name).id, "limit": PAGE})
+        return tx.fetch_all(ErrorGroup, _ERRORS, {"route_id": route_in_code(tx, name).id, "limit": PAGE})
 
 
 # -- a route's set-aside records ---------------------------------------------------------------
@@ -497,7 +497,7 @@ def set_aside_page(
     """
     require(store, caller, Action.SEE_DELIVERIES)
     with store.transaction(caller.context) as tx:
-        route = _route(tx, name)
+        route = route_in_code(tx, name)
         params = {"route_id": route.id, "dataset_id": route.dataset_id, **_page_params(narrowed or Narrowed(), before)}
         rows = tx.fetch_all(_SetAside, _SET_ASIDE, params)
         scheme = dataset_of(tx, route.dataset_id).scheme
