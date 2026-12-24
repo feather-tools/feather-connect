@@ -375,6 +375,15 @@ def test_a_replacement_that_leaves_nothing_out_is_no_delete_to_its_rules():
     assert verdict(rules(gone="any delete"), sent(2000, 200), holding(200), replaces=True) == Verdict()
 
 
+def test_a_record_a_replacement_deletes_is_not_also_left_out():
+    tally = Tally(policy(), replaces_slices=True)
+    for key, each in {**sent(2000, 150), "2150": piece(op="delete")}.items():
+        tally.add(key, each)
+
+    assert tally.removed(holding(200)) == frozenset(str(2000 + n) for n in range(151, 200))
+    assert tally.verdict(holding(200)).mass_delete == "would delete 50 of 200 records"
+
+
 def test_a_replacement_waits_when_what_it_replaces_is_not_known():
     found = verdict(policy(), sent(2000, 1), Holdings(None), replaces=True)
 

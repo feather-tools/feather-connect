@@ -299,15 +299,19 @@ class Tally:
                 self._groups.setdefault(_group_of(self._policy, piece), match.name)
 
     def removed(self, holdings: Holdings) -> frozenset[str]:
-        """The source keys a slice's replacement leaves out, which the destination then no longer has."""
-        return holdings.keys - self._sent if self._replaces_slices else frozenset()
+        """The source keys a slice's replacement leaves out, which the destination then no longer has.
+
+        One the replacement deletes outright is its delete, not also left out (adversarial review, round 4).
+        """
+        return holdings.keys - self._sent - self._deleted if self._replaces_slices else frozenset()
 
     def verdict(self, holdings: Holdings) -> Verdict:
         """What waits, once every piece was added."""
         policy = self._policy
         limits_hold = _holds(policy, is_required=policy.limits_required)
         limits_say = policy.mode != "never" or policy.limits_required
-        deletes = len(self.removed(holdings) if self._replaces_slices else self._deleted)
+        gone = self.removed(holdings) | (self._deleted & holdings.keys) if self._replaces_slices else self._deleted
+        deletes = len(gone)
         mass_delete = (
             why_mass_delete(policy.limits, deletes, holdings.count)
             if limits_say and holdings.count is not None
