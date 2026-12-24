@@ -355,6 +355,18 @@ def test_too_many_deletes_wait_and_the_other_changes_go(route: NewRoute):
     assert {each.why for each in kept_changes(prices_out)} == {"would delete 3 of 4 records"}
 
 
+def test_judging_a_whole_delivery_reads_the_destination_only_where_its_verdict_needs_it(route: NewRoute):
+    shop = Shop(has={f"{each}#0": {"amount": "10.00"} for each in range(1001, 1005)})
+    prices_out = route({**OVER_TWO, **PRICE_MOVES})
+    deliver(prices_out, shop, *(an_order(each) for each in range(1001, 1005)))
+    shop.reads = 0
+
+    deliver(prices_out, shop, *prices(o1001="11.00"), slices=DAY)
+
+    assert waiting(prices_out) == [(key, "mass delete") for key in ("1002", "1003", "1004")]
+    assert shop.reads == 1  # as the block is sent; judging the whole delivery read nothing (budget option 2)
+
+
 def test_deletes_within_the_limit_go(route: NewRoute):
     shop, prices_out = Shop(), route(OVER_TWO)
     deliver(prices_out, shop, *(an_order(each) for each in range(1001, 1004)))

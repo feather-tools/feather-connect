@@ -77,11 +77,25 @@ def needs_current(policy: Policy) -> bool:
 
     A group told by a field needs it too, since a delete may carry no record.
     """
-    compares = any(
-        isinstance(each.rule, Moves | Changes) or (isinstance(each.rule, AnyOf) and each.rule.what != "delete")
-        for _, each in _rules_in_force(policy)
-    )
-    return compares or _groups_by_field(policy)
+    return any(_compares(each.rule) for _, each in _rules_in_force(policy)) or _groups_by_field(policy)
+
+
+def whole_needs_current(policy: Policy, *, replaces_slices: bool) -> bool:
+    """Whether judging the whole delivery must know what the destination has, not each block alone.
+
+    Only where a rule that compares holds its group or the delivery, a group is told by a field, or the
+    route replaces slices, where any match holds the whole: a comparing rule that holds only its change
+    is judged block by block anyway, so the whole pass reads nothing for it (owner, 24-Dec-2026; a call
+    budget sees no progress in that pass).
+    """
+    if replaces_slices or _groups_by_field(policy):
+        return needs_current(policy)
+    return any(_compares(each.rule) and _scope(policy, each.rule) != "change" for _, each in _rules_in_force(policy))
+
+
+def _compares(rule: Rule) -> bool:
+    """Whether the rule compares a change with what the destination has."""
+    return isinstance(rule, Moves | Changes) or (isinstance(rule, AnyOf) and rule.what != "delete")
 
 
 def judges_pieces(policy: Policy) -> bool:

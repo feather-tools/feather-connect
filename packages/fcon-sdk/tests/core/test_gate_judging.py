@@ -26,6 +26,7 @@ from fcon_sdk.core.gate_judging import (
     needs_current,
     needs_whole,
     waiting_group,
+    whole_needs_current,
 )
 from fcon_sdk.core.gate_policy import Policy, Required, policy_in_force
 
@@ -123,6 +124,24 @@ def test_a_watched_rule_never_needs_the_whole_delivery():
 
 def test_any_rule_needs_the_whole_delivery_on_a_route_that_replaces_slices():
     assert needs_whole(rules(low="price below 1"), 0, replaces_slices=True)
+
+
+@pytest.mark.parametrize(
+    ("said", "replaces", "reads"),
+    [
+        (rules(moves="price moves over 30%"), False, False),
+        (rules(moves="price moves over 30%, hold delivery"), False, True),
+        (rules(moves="price moves over 30%", group="department"), False, False),
+        (rules("by-group", moves="price moves over 30%", group="department"), False, True),
+        (rules(moves="price moves over 30%"), True, True),
+        (rules(gone="any delete, hold delivery"), False, False),
+        (policy(), True, False),
+    ],
+)
+def test_the_whole_pass_reads_the_destination_only_where_the_whole_verdict_needs_it(
+    said: Policy, replaces: bool, reads: bool
+):
+    assert whole_needs_current(said, replaces_slices=replaces) is reads
 
 
 @pytest.mark.parametrize("settings", [{"approval": "every-delivery"}, {"approval": "by-group"}])

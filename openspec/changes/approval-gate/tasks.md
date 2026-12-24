@@ -35,7 +35,7 @@
 - [x] 3.11 Children kept waiting while their parent waits for approval; a rejected record sent again held again, its set-aside row closed
 - [x] 3.12 The cost of the counting pass and of a large hold measured on 100,000 records: moved to #185 (owner, 24-Dec-2026)
 - [x] 3.15 A hold's totals on every page, in a decision's confirmation and in its audit record: changes in all, new, updates, deletes, pages (owner, 24-Dec-2026)
-- [ ] 3.16 Budgets: the whole pass reads the destination only where the whole verdict needs it, a comparing rule that holds its group or delivery, or a route that replaces slices (owner, 24-Dec-2026; keeping reads across a wait is #186)
+- [x] 3.16 Budgets: the whole pass reads the destination only where the whole verdict needs it, a comparing rule that holds its group or delivery, or a route that replaces slices (owner, 24-Dec-2026; keeping reads across a wait is #186)
 
 ## 4. Completion
 

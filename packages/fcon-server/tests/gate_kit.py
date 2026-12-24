@@ -51,6 +51,7 @@ class Shop:
     says_yes_to: frozenset[str] = frozenset()  # the keys the route's own preconditions say a person must approve
     refuses: set[str] = field(default_factory=set[str])  # the keys it takes no change of
     shaped: int = 0
+    reads: int = 0  # how many times `current` was asked
     asked: list[frozenset[str]] = field(default_factory=list[frozenset[str]])
     written: list[ChangeBlock] = field(default_factory=list[ChangeBlock])
 
@@ -64,6 +65,7 @@ class Shop:
         return ShapedBlock(pieces, undeleted=undeleted, preconditions=held)
 
     def current(self, block: ChangeBlock) -> Mapping[str, Record | None] | None:
+        self.reads += 1
         if self.cannot_read:
             raise CannotReadError("the shop is closed")
         if self.has is None:

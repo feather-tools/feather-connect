@@ -35,6 +35,7 @@ from fcon_sdk.core.gate_judging import (
     needs_current,
     needs_whole,
     waiting_group,
+    whole_needs_current,
 )
 from fcon_sdk.core.gate_policy import MOST_RECORDS, Policy
 from fcon_sdk.core.keys import change_id, key_of
@@ -227,7 +228,7 @@ class Gate:
         """
         tally = Tally(self._policy, replaces_slices=self._route.replaces_slices)
         for number in self._blocks.numbers(done_too=self._route.replaces_slices):
-            looked = self._look_at(BlockToSend(number, maybe_sent=False))
+            looked = self._look_at(BlockToSend(number, maybe_sent=False), for_whole=True)
             self._judged_as[number] = _digest(looked.shaped)
             for piece in looked.shaped.pieces:
                 tally.add(key_of(piece.change_id), _as_piece(piece, looked.shaped, looked.known))
@@ -337,14 +338,19 @@ class Gate:
         to_hold = [self._to_hold(read, each) for each in held]
         self._blocks.write(read, block, tuple(each.piece for each in going), to_hold, answers, said)
 
-    def _look_at(self, block: BlockToSend) -> _Looked:
+    def _look_at(self, block: BlockToSend, *, for_whole: bool = False) -> _Looked:
         """The block read and shaped, with what the destination has of its pieces where judging needs it.
 
-        What follows a waiting group is taken out, as it is only now that a piece's group is told.
+        `for_whole` is judging the whole delivery, which reads the destination only where its verdict
+        needs it: what holds only its change is judged again block by block as it is sent. What follows
+        a waiting group is taken out, as it is only now that a piece's group is told.
         """
         read = self._blocks.read(block)
         shaped = self._shape(read)
-        is_compared = needs_current(self._policy) or bool(self.waiting_groups)
+        compares = needs_current(self._policy)
+        if for_whole:
+            compares = whole_needs_current(self._policy, replaces_slices=self._route.replaces_slices)
+        is_compared = compares or bool(self.waiting_groups)
         looked = _Looked(read, shaped, self._look_up(read.block, shaped.pieces) if is_compared else {})
         return self._without_followers(looked) if self.waiting_groups else looked
 
