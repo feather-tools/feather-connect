@@ -90,7 +90,7 @@ def test_a_record_sent_again_since_is_found_in_its_slices_earlier_deliveries(war
 
     assert amount(before(warehouse, others[0], "1001")["1001"]) == "1.00"
     assert amount(before(warehouse, others[1], "1001")["1001"]) == "2.00"
-    assert before(warehouse, first, "1001") == {"1001": NoRecord.NOT_KNOWN}  # nothing kept says it was not there
+    assert before(warehouse, first, "1001") == {"1001": NoRecord.NOT_THERE}
 
 
 def test_a_record_deleted_and_sent_again_was_not_there(warehouse: Ledger):
@@ -125,14 +125,27 @@ def test_what_is_no_longer_kept_is_not_known(warehouse: Ledger):
 
 def test_what_a_reversed_delivery_sent_was_not_there(store: Store, tenant: Context):
     shop = reversible(store, tenant)
-    first = delivered(shop, an_order(1001))
-    second = delivered(shop, an_order(1001, amount="12.00"))
-    shop.run(lambda tx: operating.reverse(tx, second, "posted twice"))
-    attempt = shop.started(second)
+    delivered(shop, an_order(1001))
+    second = delivered(shop, an_order(1001, amount="11.00"))
+    reversed_one = delivered(shop, an_order(1001, amount="12.00"))
+    shop.run(lambda tx: operating.reverse(tx, reversed_one, "posted twice"))
+    third = shop.seal(an_order(1001, amount="13.00"))
+    attempt = shop.started(reversed_one)
     shop.run(lambda tx: operating.end_reverse(tx, attempt))
-    third = delivered(shop, an_order(1001, amount="13.00"))
 
-    assert before(shop, first, "1001") == {"1001": NoRecord.NOT_KNOWN}  # the reverse left no word of what was before
+    assert amount(before(shop, second, "1001")["1001"]) == "10.00"  # the reverse left no word of what was before it
+    shop.apply(third)
+    assert amount(before(shop, third, "1001")["1001"]) == "11.00"
+
+
+def test_what_a_delivery_being_reversed_sent_is_passed_over(store: Store, tenant: Context):
+    shop = reversible(store, tenant)
+    delivered(shop, an_order(1001))
+    later = delivered(shop, an_order(1001, amount="12.00"))
+    third = delivered(shop, an_order(1001, amount="13.00"))
+    undo = "UPDATE fcon.delivery SET state = 'superseded' WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
+    shop.run(lambda tx: tx.execute(undo, {"id": later}))
+
     assert amount(before(shop, third, "1001")["1001"]) == "10.00"
 
 
