@@ -225,7 +225,7 @@ def holds(  # noqa: PLR0913  # the command's own arguments, as the parser gives 
     decided = _decide(env, decision, hold, asked)
     report.data = {"hold": decided}
     left = decided.get("left")
-    how_much = _how_much(decided.get("totals"))
+    how_much = _how_much(decided["totals"])
     report.closing = (
         f"part of the hold {hold} is {'approved' if decision == 'approve' else 'rejected'}{how_much}; "
         f"{left} change(s) still wait."
@@ -234,10 +234,8 @@ def holds(  # noqa: PLR0913  # the command's own arguments, as the parser gives 
     )
 
 
-def _how_much(totals: Json | None) -> str:
-    """What the totals of a hold or a decision say, after a colon; nothing without them."""
-    if not totals:
-        return ""
+def _how_much(totals: Json) -> str:
+    """What the totals of a hold or a decision say, after a colon; the server sends them with every page and decision."""
     kinds = f"{totals['new']} new, {totals['updates']} update(s) and {totals['deletes']} delete(s)"
     pages = f", on {totals['pages']} page(s)" if totals.get("pages") else ""
     return f": {totals['changes']} change(s) in all: {kinds}{pages}"
