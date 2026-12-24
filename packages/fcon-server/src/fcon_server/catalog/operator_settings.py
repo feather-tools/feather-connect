@@ -552,6 +552,24 @@ def clear_setting(  # noqa: PLR0913  # who, which entry, which setting, the envi
     return _audit_refusals(store, change, lambda tx: _clear(tx, change))
 
 
+@dataclass(frozen=True)
+class _Version:
+    """An operator's row's version."""
+
+    row_version: int
+
+
+def read_version_of(tx: Transaction, entry_id: UUID, setting: str) -> int:
+    """The version of the operator's value of an entry's setting, a cleared one's too, for a form to send back; 0 for none.
+
+    For a route's rule that is not among its settings: neither the code nor an operator has it now.
+    """
+    query = """SELECT row_version FROM fcon.operator_setting
+        WHERE tenant_id = %(tenant_id)s AND entry_id = %(entry_id)s AND setting = %(setting)s"""
+    found = tx.fetch_one(_Version, query, {"entry_id": entry_id, "setting": setting})
+    return 0 if found is None else found.row_version
+
+
 def list_operator_values(store: Store, caller: Caller) -> list[OperatorValue]:
     """Every operator's value in the tenant, not cleared, sorted by name then setting; for anyone who may see settings."""
     require(store, caller, Action.SEE_SETTINGS)

@@ -4,9 +4,9 @@ The changes sent are judged by the gate's own rules, each against what was there
 is written, and no value of a record is in the answer.
 """
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
 
-import psycopg
 import pytest
 from delivery_kit import answer
 from gate_kit import DAY, NO_LIMITS, PRICE_MOVES, NewRoute, Shop, deliver, new_route, prices
@@ -17,8 +17,11 @@ from fcon_server.catalog.known_settings import BadValueError, Kind, UnknownSetti
 from fcon_server.catalog.operator_settings import clear_setting, set_setting
 from fcon_server.delivery import listing, sent_before, trying
 from fcon_server.delivery.trying import LastWeek, Typed, WouldHold
+from fcon_server.store.clock import FixedClock
 from fcon_server.store.context import Context
 from fcon_server.store.errors import NotFoundError
+from fcon_server.store.ids import new_id
+from fcon_server.store.pool import OneConnectionEach
 from fcon_server.store.transaction import Store
 from fcon_server.users.rights import Caller, NotAllowedError, Role
 
@@ -119,17 +122,21 @@ def test_a_refused_change_counts_and_what_was_there_stays(warehouse: Ledger):
     assert would_hold(warehouse, "amount moves over 30%") == WouldHold(1)
 
 
-def test_what_is_older_is_compared_with_and_not_counted(warehouse: Ledger):
-    first = warehouse.seal(*prices(o1001="100.00"))
-    warehouse.apply(first)
-    sent(warehouse, *prices(o1001="200.00"))
-    age = """
-        UPDATE fcon.delivery_answer SET created_at = created_at - interval '8 days'
-        WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s
-    """
-    warehouse.run(lambda tx: tx.execute(age, {"id": first}))
+@dataclass(frozen=True)
+class _At:
+    """A moment."""
 
-    tried = week(warehouse, RULE, "amount moves over 30%")
+    at: datetime
+
+
+def test_what_is_older_is_compared_with_and_not_counted(warehouse: Ledger, database_url: str):
+    sent(warehouse, *prices(o1001="100.00"))
+    sent(warehouse, *prices(o1001="200.00"))
+    newest = "SELECT max(created_at) AS at FROM fcon.delivery_answer WHERE tenant_id = %(tenant_id)s"
+    [second] = warehouse.run(lambda tx: tx.fetch_all(_At, newest))
+    a_week_on = Store(OneConnectionEach(database_url, "fcon-test"), FixedClock(second.at + timedelta(days=7)), new_id)
+
+    tried = week(replace(warehouse, store=a_week_on), RULE, "amount moves over 30%")
 
     assert (tried.read, tried.tried and tried.tried.would_hold) == (1, WouldHold(1))
 
@@ -214,17 +221,15 @@ def test_a_replacement_whose_slice_is_not_known_is_said_not_counted(route: NewRo
     archive = route({"mass-delete-least": "1"}, write_mode="replace_slice")
     sent(archive, *prices(o1="1.00", o2="1.00"))
     sent(archive, *prices(o1="1.50"), whole=True)
-    sent(archive, *prices(o1="1.50"), whole=True)
+    sent(archive, *prices(o1="1.60"), whole=True)
     monkeypatch.setattr(trying, "MOST_CHANGES", 2)
     monkeypatch.setattr(sent_before, "MOST_BLOCKS", 0)
 
     assert would_hold(archive, "50%", "mass-delete-share") == WouldHold(0, not_compared=1)
-    assert would_hold(archive, "amount changes") == WouldHold(0, not_compared=1)
+    assert would_hold(archive, "amount changes") == WouldHold(1, not_compared=1)
 
 
-def test_a_slice_read_in_part_is_not_known_until_it_is_replaced_again(
-    route: NewRoute, monkeypatch: pytest.MonkeyPatch
-):
+def test_a_slice_read_in_part_is_not_known_until_it_is_replaced_again(route: NewRoute, monkeypatch: pytest.MonkeyPatch):
     archive = route({"mass-delete-least": "1", "batch-size": "1"}, write_mode="replace_slice")
     sent(archive, *prices(o1="1.00", o2="1.00"))
     sent(archive, *prices(o1="1.50"), whole=True)
@@ -267,14 +272,12 @@ def test_a_value_tried_is_not_kept_and_says_the_version_to_save_it_at(warehouse:
     assert week(warehouse).rules == {}
 
 
-def test_a_viewer_is_refused_and_an_unknown_or_another_tenants_route_is_not_found(warehouse: Ledger, database_url: str):
+def test_a_viewer_is_refused_and_an_unknown_or_another_tenants_route_is_not_found(warehouse: Ledger):
     name = name_of(warehouse)
     with pytest.raises(NotAllowedError):
         trying.last_week(warehouse.store, Caller(warehouse.tenant, Role.VIEWER), name, None)
     with pytest.raises(NotFoundError):
         trying.last_week(warehouse.store, Caller(warehouse.tenant, Role.OPERATOR), "no.route", None)
-    with psycopg.connect(database_url) as connection:
-        connection.execute("INSERT INTO fcon.tenant (tenant_id) VALUES ('elsewhere') ON CONFLICT DO NOTHING")
     elsewhere = Caller(replace(warehouse.tenant, tenant_id="elsewhere"), Role.OPERATOR)
     with pytest.raises(NotFoundError):
         trying.last_week(warehouse.store, elsewhere, name, None)
