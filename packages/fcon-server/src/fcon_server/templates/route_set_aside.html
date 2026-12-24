@@ -11,14 +11,15 @@
 <button type="submit">Show</button>
 </form>
 {% if view.records %}
-<table class="compact values set-aside">
+<table class="compact set-aside">
+<caption class="visually-hidden">Records set aside</caption>
 <thead><tr><th scope="col">Record</th><th scope="col">Slice</th><th scope="col">Why it was set aside</th><th scope="col">Set aside</th><th scope="col">State</th><th scope="col"><span class="visually-hidden">Send again or dismiss</span></th></tr></thead>
 <tbody>
 {% for line in view.records %}
 <tr>
-<th scope="row" class="value">{{ line.key }}</th>
+<th scope="row" class="long">{{ line.key }}</th>
 <td>{% if line.slice %}<a href="{{ line.slice.href }}">{{ line.slice.text }}</a>{% endif %}</td>
-<td class="value">{{ line.kind }}{% if line.why %} <span class="detail">{{ line.why }}</span>{% endif %}</td>
+<td class="long">{{ line.kind }}{% if line.why %} <span class="detail">{{ line.why }}</span>{% endif %}</td>
 <td class="time">{{ line.at }}</td>
 <td><span class="badge state-{{ line.badge }}">{{ line.state }}</span>{% if line.dismissed %} <span class="detail">{{ line.dismissed }}</span>{% endif %}</td>
 <td class="changes">

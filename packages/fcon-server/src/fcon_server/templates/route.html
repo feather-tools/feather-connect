@@ -58,6 +58,7 @@
 </form>{% endif %}
 {% if view.deliveries %}
 <table class="compact deliveries">
+<caption class="visually-hidden">Deliveries</caption>
 <thead><tr><th scope="col">Made</th><th scope="col">Slice</th><th scope="col">Version</th><th scope="col">Kind</th><th scope="col">State</th><th scope="col" class="number">Applied</th><th scope="col" class="number">Refused</th><th scope="col" class="number">Set aside</th><th scope="col" class="number">Waiting</th><th scope="col" class="number">Tries</th></tr></thead>
 <tbody>
 {% for line in view.deliveries %}

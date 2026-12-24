@@ -4,6 +4,7 @@
 {% block content %}
 {% if view.lines %}
 <table class="compact">
+<caption class="visually-hidden">Routes</caption>
 <thead><tr><th scope="col">Route</th><th scope="col">Dataset</th><th scope="col">Destination</th><th scope="col">State</th><th scope="col" class="number">Waiting</th><th scope="col" class="number">Holds</th><th scope="col" class="number">Failed</th><th scope="col" class="number">Set aside</th><th scope="col">Last delivery</th></tr></thead>
 <tbody>
 {% for line in view.lines %}

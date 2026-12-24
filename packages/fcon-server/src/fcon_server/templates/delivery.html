@@ -25,6 +25,7 @@
 <h2 id="attempts">Attempts</h2>
 {% if view.attempts %}
 <table class="compact attempts">
+<caption class="visually-hidden">Attempts</caption>
 <thead><tr><th scope="col" class="number">Attempt</th><th scope="col">Started</th><th scope="col">Took</th><th scope="col">State</th><th scope="col">Error</th></tr></thead>
 <tbody>
 {% for line in view.attempts %}
@@ -33,7 +34,7 @@
 <td class="time">{{ line.started_at }}</td>
 <td>{{ line.took }}</td>
 <td><span class="badge state-{{ line.state }}">{{ line.state }}</span></td>
-<td class="value">{{ line.error }}{% if line.error_kind %} <span class="detail">{{ line.error_kind }}</span>{% endif %}</td>
+<td class="long">{{ line.error }}{% if line.error_kind %} <span class="detail">{{ line.error_kind }}</span>{% endif %}</td>
 </tr>
 {% endfor %}
 </tbody>
@@ -54,16 +55,17 @@
 <button type="submit">Show</button>
 </form>
 {% if view.answers %}
-<table class="compact values answers">
+<table class="compact answers">
+<caption class="visually-hidden">Answers</caption>
 <thead><tr><th scope="col">Record</th><th scope="col">Asked</th><th scope="col">Outcome</th><th scope="col">Destination's id</th><th scope="col">Reason</th></tr></thead>
 <tbody>
 {% for line in view.answers %}
 <tr>
-<th scope="row" class="value">{{ line.key }}</th>
+<th scope="row" class="long">{{ line.key }}</th>
 <td>{{ line.asked }}</td>
 <td><span class="badge state-{{ line.badge }}">{{ line.outcome }}</span></td>
-<td class="value">{{ line.destination_id }}</td>
-<td class="value">{{ line.reason }}</td>
+<td class="long">{{ line.destination_id }}</td>
+<td class="long">{{ line.reason }}</td>
 </tr>
 {% endfor %}
 </tbody>

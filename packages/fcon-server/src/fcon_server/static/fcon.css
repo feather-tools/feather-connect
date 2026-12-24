@@ -735,3 +735,7 @@ div.alert {
   margin: 0;
   padding: 0.25rem 0.625rem;
 }
+
+.compact .long {
+  overflow-wrap: anywhere;
+}
