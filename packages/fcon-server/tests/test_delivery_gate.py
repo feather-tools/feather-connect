@@ -38,7 +38,7 @@ from fcon_sdk.changes import Change, ChangeBlock
 from fcon_sdk.core.keys import change_id
 from fcon_server.data.blocks import decode_records
 from fcon_server.delivery import gate, ledger, listing, operating, recording, releasing, sending, starting
-from fcon_server.delivery.gate import CannotKeepError
+from fcon_server.delivery.gate import CannotKeepError, ShapedOtherwiseError
 from fcon_server.delivery.gate_host import CannotReadError, Written
 from fcon_server.store.context import Context
 from fcon_server.store.tables import WAITING_RECORD
@@ -530,6 +530,23 @@ def test_a_field_not_sent_to_a_replaced_slice_is_judged_as_cleared(route: NewRou
     delivery_id = deliver(price_list, shop, an_order(1001))
 
     assert price_list.read(delivery_id).state == "held"
+
+
+def test_a_replacement_shaped_otherwise_when_sent_than_when_judged_fails_and_sends_nothing(route: NewRoute):
+    passes: list[str] = []
+
+    def cheaper_the_second_time(change: Change) -> list[Change]:
+        passes.append(change.key)
+        amount = "5.00" if len(passes) == 1 else "0.50"
+        return [replace(change, record={**(change.record or {}), "amount": amount})]
+
+    shop = Shop(shape_of=cheaper_the_second_time)
+    price_list = replacing(route, {"approval-rule.low": "amount below 1.00", **NO_LIMITS})
+
+    with pytest.raises(ShapedOtherwiseError, match="answered otherwise when sending than when judging"):
+        deliver(price_list, shop, an_order(1001))
+
+    assert shop.got == []
 
 
 def test_records_a_replacement_leaves_out_are_shown_as_removed(route: NewRoute):

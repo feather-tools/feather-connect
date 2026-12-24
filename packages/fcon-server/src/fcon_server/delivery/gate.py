@@ -12,6 +12,7 @@ How the route's package is reached is the sender's: a `gate_host.GateHost`. What
 rules' names, never a key or a value.
 """
 
+import hashlib
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -19,6 +20,7 @@ from typing import Literal, cast
 
 from fcon_sdk.boundary.judging import ShapedBlock
 from fcon_sdk.changes import Change, ChangeBlock, Record
+from fcon_sdk.core.fingerprints import canonical_json
 from fcon_sdk.core.gate import NoRecord, Piece
 from fcon_sdk.core.gate_judging import (
     EVERY_DELIVERY,
@@ -70,6 +72,13 @@ NOT_SEEN = "it was approved before its changes could be shown"
 
 class CannotKeepError(Exception):
     """A slice's replacement needs approval but holds a secret, which is never stored: the delivery fails, lasting."""
+
+
+class ShapedOtherwiseError(Exception):
+    """A block's transforms answered otherwise when it was sent than when the delivery was judged whole: it fails, lasting.
+
+    What was judged is not what would be written, so the verdict can't stand (Codex review, round 2).
+    """
 
 
 @dataclass(frozen=True)
@@ -170,6 +179,7 @@ class Gate:
         self.rejected_before: set[str] = set()  # the keys of what was rejected, which the delivery sends again
         self.is_whole_needed = False
         self.verdict = Verdict()
+        self._judged_as: dict[int, str] = {}  # each block's shaped digest, as judging the whole delivery saw it
 
     # The whole delivery, before its first write.
 
@@ -218,6 +228,7 @@ class Gate:
         tally = Tally(self._policy, replaces_slices=self._route.replaces_slices)
         for number in self._blocks.numbers(done_too=self._route.replaces_slices):
             looked = self._look_at(BlockToSend(number, maybe_sent=False))
+            self._judged_as[number] = _digest(looked.shaped)
             for piece in looked.shaped.pieces:
                 tally.add(key_of(piece.change_id), _as_piece(piece, looked.shaped, looked.known))
         with self._blocks.store.transaction(self._blocks.context) as tx:
@@ -305,6 +316,13 @@ class Gate:
     def send(self, block: BlockToSend) -> None:
         """Sends one block: what waits of it is committed first, then the rest is written and answered."""
         looked = self._look_at(block)
+        judged_as = self._judged_as.get(block.number)
+        if judged_as is not None and judged_as != _digest(looked.shaped):
+            raise ShapedOtherwiseError(
+                f"block {block.number}: the route's transforms answered otherwise when sending than when judging"
+                " the whole delivery, so it is not sent. A transform must give the same answer for the same"
+                " record: read what it depends on from the record, then retry the delivery"
+            )
         read = looked.read
         pieces = self._judge_all(looked, self.verdict)
         # A slice's replacement goes whole or waits whole, and this one goes.
@@ -479,3 +497,11 @@ def _kept_as(source: sending.Change, delivery: Delivery) -> KeptChange:
     version_id = delivery.version_id if source.origin is None else source.origin.version_id
     where = (source.commit_number, source.block_number, source.row_index, version_id)
     return KeptChange(change_id(source.key), source.key, source.op, source.key, source.fields, *where)
+
+
+def _digest(shaped: ShapedBlock) -> str:
+    """What a block's transforms made of it, as one hash: its pieces, the keys sent nothing, and the preconditions said."""
+    pieces = [[each.change_id, each.op, each.record] for each in shaped.pieces]
+    preconditions = {change: sorted(names) for change, names in shaped.preconditions.items()}
+    said = canonical_json([pieces, sorted(shaped.skipped), sorted(shaped.undeleted), preconditions])
+    return hashlib.sha256(said.encode()).hexdigest()

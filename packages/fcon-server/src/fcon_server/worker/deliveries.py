@@ -51,7 +51,7 @@ from fcon_server.data import lookups
 from fcon_server.data.lookups import PinnedLookups
 from fcon_server.data.snapshot import SnapshotError
 from fcon_server.delivery import gate, ledger, operating, order, outgoing, parents, recording, sending
-from fcon_server.delivery.gate import CannotKeepError
+from fcon_server.delivery.gate import CannotKeepError, ShapedOtherwiseError
 from fcon_server.delivery.gate_host import CannotReadError
 from fcon_server.delivery.ledger import StateMoveError
 from fcon_server.delivery.order import BeingDelivered, Paused, Started, WaitingBehind
@@ -427,7 +427,7 @@ def _send(sending_: _Sending) -> str:
         with store.transaction(context) as tx:
             error = PassingError(ATTEMPT_LEASE_LOST, spends_try=False)
             return retry(tx, sending_.claimed, sending_.task.settings, error, sending_.jitter)
-    except (sending.RecordsGoneError, SnapshotError, CannotKeepError) as err:
+    except (sending.RecordsGoneError, SnapshotError, CannotKeepError, ShapedOtherwiseError) as err:
         try:
             with store.transaction(context) as tx:
                 return _failed(tx, sending_, "lasting", str(err), None)
