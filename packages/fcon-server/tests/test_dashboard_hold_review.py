@@ -22,14 +22,13 @@ from gate_kit import (
 from server_kit import Ledger, an_order
 
 from fcon_sdk.changes import Change
-from fcon_sdk.core.gate_judging import group_digest
 from fcon_server.dashboard import hold_review
 from fcon_server.dashboard.hold_review import Asked, HoldReview
 from fcon_server.delivery import deciding, hold_changes
 from fcon_server.delivery.deciding import NoSuchHoldError
 from fcon_server.delivery.hold_changes import Totals
 from fcon_server.delivery.hold_groups import ChangeGroup
-from fcon_server.delivery.parts import Group, Part, group_field
+from fcon_server.delivery.parts import Part, group_field
 from fcon_server.delivery.seen import Missing
 from fcon_server.delivery.sources import review_of
 from fcon_server.store.context import Context
@@ -110,11 +109,11 @@ def test_the_changes_are_grouped_by_reason(route: NewRoute):
 
 
 def test_the_changes_are_grouped_by_the_routes_field_and_narrowed_to_one(route: NewRoute):
-    dairy = group_digest("dairy")
-    page = reviewed(three_moves(route), Asked(by="field", only=dairy))
+    orders = three_moves(route)
+    [group, _] = reviewed(orders, Asked(by="field")).groups
+    page = reviewed(orders, Asked(by="field", only=(group.group or "").removeprefix("department=")))
 
     assert [(group.says, group.changes) for group in page.groups] == [("dairy", 2), ("bakery", 1)]
-    assert page.groups[0].group == Group("department", dairy).text
     assert (keys(page), page.shown) == (["1002", "1001"], 2)
 
 

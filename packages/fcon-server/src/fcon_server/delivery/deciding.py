@@ -25,6 +25,7 @@ from psycopg.types.json import Jsonb
 from fcon_sdk.core.gate_judging import NOT_KNOWN_HOW_MANY
 from fcon_server.delivery import behind, kept, ledger, verdicts
 from fcon_server.delivery.hold_changes import Totals, totals_of
+from fcon_server.delivery.hold_groups import MOST_READ, ChangeGroup, all_of, shown_group
 from fcon_server.delivery.operating import catch_up_after, superseded_another, was_partly_sent
 from fcon_server.delivery.order import lock_slices
 from fcon_server.delivery.parts import CHANGES, DELETES, Part, chosen, waiting_of
@@ -134,7 +135,9 @@ def decide(  # noqa: PLR0913  # what is decided, how, why, and what the approver
 class Covered:
     """What a decision would be about: how many deletes and other changes, of how many that wait.
 
-    `may_delete_unseen` marks a delivery held as one whose deletes could not be counted.
+    `new` is how many of the `changes` are new. `may_delete_unseen` marks a delivery held as one whose
+    deletes could not be counted. `group` is the group named, and `number` its place in the hold's page:
+    None for another part, or in a hold too big to be grouped.
     """
 
     changes: int
@@ -142,6 +145,9 @@ class Covered:
     waiting: int
     is_whole: bool = False
     may_delete_unseen: bool = False
+    new: int = 0
+    group: ChangeGroup | None = None
+    number: int | None = None
 
 
 def covered(store: Store, caller: Caller, hold_id: UUID, part: Part, row_version: int | None = None) -> Covered:
@@ -159,10 +165,15 @@ def covered(store: Store, caller: Caller, hold_id: UUID, part: Part, row_version
             _check_whole(hold, part)
             totals = totals_of(tx, hold.id, hold.delivery_id, paged=False)
             unseen = may_delete_unseen(tx, hold.delivery_id)
-            return Covered(totals.changes - totals.deletes, totals.deletes, totals.changes, True, unseen)
+            return Covered(totals.changes - totals.deletes, totals.deletes, totals.changes, True, unseen, totals.new)
         waiting = waiting_of(tx, hold_id, locked=False)
         named = chosen(tx, waiting, part, hold.route_id)
-    return Covered(len(named.records) - len(named.deletes), len(named.deletes), len(waiting))
+        found = Covered(len(named.records) - len(named.deletes), len(named.deletes), len(waiting))
+        found = replace(found, new=sum(each.change_kind == "new" for each in named.records))
+        if part.group is None or len(waiting) > MOST_READ:
+            return found
+        group, number = shown_group(all_of(tx, hold_id, None), part.group, may_see=caller.may_see_personal_data)
+        return replace(found, group=group, number=number)
 
 
 def _check_waiting(hold: _Hold, row_version: int | None) -> None:

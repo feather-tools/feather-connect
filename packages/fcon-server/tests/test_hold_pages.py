@@ -30,7 +30,9 @@ from server_kit import Ledger, an_order
 from fcon_sdk.core.gate_judging import group_digest
 from fcon_server.dashboard import hold_list, hold_review
 from fcon_server.delivery import deciding, hold_changes
+from fcon_server.delivery.parts import waiting_of
 from fcon_server.delivery.routes import route as route_of
+from fcon_server.delivery.starting import start_route
 from fcon_server.hold_pages import DECIDED_ALREADY, DELETES_NOT_TICKED, NOT_IN_IT, NOTHING_TICKED
 
 pytestmark = pytest.mark.database
@@ -158,6 +160,81 @@ def test_a_hold_waiting_too_long_is_marked(client: TestClient, route: NewRoute, 
 
     assert row(page(client, "/holds"), "18 Oct 2026")[-1] == "Waiting Waiting too long"
     assert "Waiting too long" in words(page(client, path_of(orders)), ".badge")
+
+
+def test_a_withdrawn_hold_is_listed_and_shown(client: TestClient, route: NewRoute, site: Site):
+    orders = three_moves(route)
+    path = path_of(orders)
+    orders.run(lambda tx: start_route(tx, orders.route_id, "restarted"))
+
+    assert row(page(client, "/holds?state=withdrawn"), "18 Oct 2026")[-1].startswith("Withdrawn")
+    shown = page(client, path)
+    assert words(shown, ".opening") == ["Withdrawn: nobody decided it."]
+    assert fact(shown, "Reason") == "restarted from the current state"
+
+
+def test_a_route_no_longer_in_the_code_is_named_without_a_link(client: TestClient, route: NewRoute, site: Site):
+    orders = three_moves(route)
+    addresses = ("/holds", path_of(orders))
+    links = "main a[href^='/routes/']"
+    before = [len(page(client, each).select(links)) for each in addresses]
+    with psycopg.connect(site.url) as connection:
+        connection.execute("UPDATE fcon.catalog_entry SET is_in_code = false WHERE id = %s", [orders.route_id])
+
+    assert before == [1, 1]
+    assert [page(client, each).select(links) for each in addresses] == [[], []]
+
+
+def test_a_hold_decided_in_parts_says_how_much_was_approved_and_rejected(client: TestClient, route: NewRoute):
+    orders = three_moves(route)
+    path = path_of(orders)
+    pressed(client, confirmed(client, path, "Approve ticked", ("1001", "1002")), "Send 2 changes")
+    pressed(client, confirmed(client, path, "Reject all"), "Reject 1 change", reason="too dear")
+
+    assert words(page(client, path), ".opening") == ["Decided in parts: 2 changes approved, 1 rejected."]
+    assert row(page(client, "/holds"), "18 Oct 2026")[3] == "3"
+
+
+def test_a_hold_of_a_replaced_change_says_only_what_its_last_decision_covered(
+    client: TestClient, route: NewRoute, site: Site
+):
+    orders = three_moves(route)
+    path = path_of(orders)
+    pressed(client, confirmed(client, path, "Approve all"), "Send 3 changes")
+    with psycopg.connect(site.url) as connection:  # as when a newer change of the record took its place
+        connection.execute(
+            "UPDATE fcon.waiting_record SET state = 'replaced', released_delivery_id = NULL WHERE key = '1001'"
+        )
+
+    assert words(page(client, path), ".opening") == ["Approved: 3 changes by its last decision."]
+
+
+def test_a_hold_from_before_its_changes_were_kept_says_so_and_is_decided(
+    client: TestClient, route: NewRoute, site: Site
+):
+    records, (_, whole) = three_moves(route), a_whole_delivery_that_deletes(route)
+    with psycopg.connect(site.url) as connection:
+        connection.execute("DELETE FROM fcon.kept_change_block")
+
+    shown = [page(client, path_of(each)) for each in (records, whole)]
+
+    assert [words(each, ".opening")[0].partition(" to go")[0] for each in shown] == [
+        "3 changes wait",
+        "The delivery waits",
+    ]
+    assert [words(each, ".note")[0].partition(" was not kept")[0] for each in shown] == [
+        "What 3 changes would do",
+        "The delivery waits as a whole: every delivery needs approval.",
+    ]
+    assert "What the delivery would do was not kept" in " ".join(words(shown[1], ".note"))
+
+
+def test_an_address_the_database_could_not_hold_is_the_first_page_or_not_found(client: TestClient, route: NewRoute):
+    path = path_of(three_moves(route))
+
+    assert len(page(client, "/holds?route=%00&state=%00&after=%00").select("tbody tr")) == 1
+    assert len(page(client, f"{path}?by=%00&only=&from=%00").select(".changes-list li")) == 3
+    assert client.get("/holds/x%00").status_code == 404
 
 
 def test_no_hold_says_so(client: TestClient):
@@ -392,6 +469,8 @@ def test_a_group_is_decided_on_its_own(client: TestClient, route: NewRoute):
 
     confirm = confirmed(client, f"{path_of(orders)}?by=field", "Approve dairy")
     assert "1 other change waits on." in words(confirm, "main > p")
+    assert (fact(confirm, "Group by department"), fact(confirm, "To decide")) == ("dairy", "2 updates")
+    assert fact(confirm, "The whole hold") == "3 changes on 1 page"
     pressed(client, confirm, "Send 2 changes")
 
     assert [key for key, _ in waiting(orders)] == ["1003"]
@@ -448,7 +527,7 @@ def test_a_page_read_before_another_decision_decides_nothing(client: TestClient,
 
 @pytest.mark.parametrize(
     "named",
-    [{"key": "9999"}, {"rule": "no-such"}, {"group": "department=" + "ab" * 32}],
+    [{"key": "9999"}, {"rule": "no-such"}, {"group": f"department=0.{UUID(int=7)}.0"}],
     ids=["key", "rule", "group"],
 )
 def test_a_form_naming_what_the_hold_has_not_decides_nothing(
@@ -486,12 +565,25 @@ def test_a_form_no_page_makes_is_refused(client: TestClient, route: NewRoute, na
     assert len(waiting(orders)) == 3
 
 
-def test_a_group_named_by_its_digest_is_all_a_form_holds(client: TestClient, route: NewRoute):
-    shown = page(client, f"{path_of(three_moves(route))}?by=field")
+def test_no_page_names_a_group_by_anything_its_value_can_be_guessed_from(client: TestClient, route: NewRoute):
+    orders = three_moves(route)
+    places = [each.place for each in orders.run(lambda tx: waiting_of(tx, waiting_holds(orders)[0], locked=False))]
+    answer = client.get(f"{path_of(orders)}?by=field")
 
-    groups = {str(each["value"]) for each in shown.select(".decide input[name=group]")}
+    groups = {str(each["value"]) for each in soup(answer.text).select(".decide input[name=group]")}
 
-    assert groups == {f"department={group_digest(name)}" for name in ("dairy", "bakery")}
+    assert groups == {f"department={place.text}" for place in (places[0], places[2]) if place is not None}
+    assert not [name for name in ("dairy", "bakery") if group_digest(name) in answer.text]
+
+
+def test_the_digest_a_value_has_names_no_group(client: TestClient, route: NewRoute):
+    orders = three_moves(route)
+    path = path_of(orders)
+    fields = {str(each["name"]): str(each.get("value", "")) for each in page(client, path).select(".decide input")}
+    guessed = {**fields, "decision": "approve", "group": f"department={group_digest('dairy')}"}
+
+    assert client.post(f"{path}/confirm", data=guessed).status_code == 400
+    assert page(client, f"{path}?by=field&only={group_digest('dairy')}").select(".changes-list li") == []
 
 
 # A delivery held as one.

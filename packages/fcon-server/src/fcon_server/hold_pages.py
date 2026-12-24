@@ -19,7 +19,7 @@ from fastapi.responses import RedirectResponse, Response
 from starlette.exceptions import HTTPException
 
 from fcon_server import hold_views as views
-from fcon_server.api.environment import NeedsAReasonError, require_a_reason
+from fcon_server.api.environment import NeedsAReasonError, is_plain_text, require_a_reason
 from fcon_server.dashboard.hold_list import STATES, HoldsFilter, hold_key, holds_page
 from fcon_server.dashboard.hold_review import BYS, Asked, By, review_hold
 from fcon_server.delivery import deciding, hold_changes
@@ -50,6 +50,7 @@ from fcon_server.store.tables import HOLD
 from fcon_server.users.rights import GrantMissingError, NotAllowedError, require_hold_approver
 
 HOLD_PATH = HOLDS_PATH + "/{hold_id}"
+LONGEST_ROUTE = 500  # characters of a route's name in an address
 MOST_KEYS = 2 * hold_changes.HOLD_PAGE  # a page's records, with room for one shown as it was
 DECIDED_ALREADY = "The hold was decided already: here it is as it is now."
 NOTHING_TICKED = "Tick at least one change first."
@@ -187,7 +188,10 @@ def router() -> APIRouter:
         """The holds, those waiting first, narrowed and paged as the address asks."""
         query = request.query_params
         state = query.get(views.STATE_FIELD)
-        narrowed = HoldsFilter(query.get(views.ROUTE_FIELD) or None, state if state in STATES else None)
+        route = query.get(views.ROUTE_FIELD, "")
+        narrowed = HoldsFilter(
+            route if route and is_plain_text(route, LONGEST_ROUTE) else None, state if state in STATES else None
+        )
         after = hold_key(query.get(views.AFTER_FIELD))
 
         def shown() -> Response:

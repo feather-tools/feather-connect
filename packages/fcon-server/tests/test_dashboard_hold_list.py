@@ -1,6 +1,7 @@
 """The holds a page at a time, those waiting first, each with why it waits and how much it holds (dashboard-pages, approvals)."""
 
-from dataclasses import replace
+import re
+from dataclasses import dataclass, replace
 from uuid import UUID
 
 import pytest
@@ -29,6 +30,13 @@ from fcon_server.store.transaction import Store
 from fcon_server.users.rights import Caller, GrantMissingError, Role
 
 pytestmark = pytest.mark.database
+
+
+@dataclass(frozen=True)
+class Check:
+    """A table's check, as the database writes it."""
+
+    text: str
 
 
 @pytest.fixture
@@ -64,6 +72,16 @@ def test_a_mass_delete_is_listed_with_how_many_it_would_delete(route: NewRoute):
     assert line.decided_at is None
 
 
+def test_every_state_a_hold_can_be_in_is_listed(store: Store, tenant: Context):
+    query = """SELECT pg_get_constraintdef(oid) AS text FROM pg_constraint
+        WHERE conname = 'hold_state' AND %(tenant_id)s <> ''"""
+    with store.transaction(tenant) as tx:
+        check = tx.fetch_one(Check, query)
+
+    assert check is not None
+    assert set(re.findall(r"'([a-z_]+)'", check.text)) == set(hold_list.STATES)
+
+
 def test_a_hold_of_records_is_listed_with_the_rules_that_still_hold_it(route: NewRoute):
     orders = route({"approval-rule.low": "amount below 1.00", "approval-rule.high": "amount above 100.00", **NO_LIMITS})
     deliver(orders, Shop(), *prices(o1001="0.50", o1002="200.00", o1003="300.00"))
@@ -77,7 +95,7 @@ def test_a_hold_of_records_is_listed_with_the_rules_that_still_hold_it(route: Ne
 
     assert (before.why, before.changes) == (("high", "low"), 3)
     assert (after.why, after.changes) == (("high",), 2)
-    assert (decided.why, decided.changes, decided.hold.state) == (("high", "low"), 2, "approved")
+    assert (decided.why, decided.changes, decided.hold.state) == (("high", "low"), 3, "approved")
     assert decided.decided_at is not None
 
 

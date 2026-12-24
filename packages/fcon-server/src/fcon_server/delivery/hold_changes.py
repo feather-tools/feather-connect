@@ -240,6 +240,31 @@ _WHOLE_COUNTED = """
 """
 
 
+@dataclass(frozen=True)
+class _Unkept:
+    """How many changes of a hold wait and are not kept, or whether its whole delivery has none kept."""
+
+    records: int
+    is_whole: bool
+
+
+# A hold from before what waits was kept has nothing a page could show, though it can be decided.
+_UNKEPT = """
+    SELECT (SELECT count(*) FROM fcon.waiting_record w WHERE w.tenant_id = %(tenant_id)s
+            AND w.hold_id = %(hold_id)s AND w.state = 'waiting' AND w.kept_block_id IS NULL) AS records,
+        %(held_whole)s::uuid IS NOT NULL AND NOT EXISTS (SELECT FROM fcon.kept_change_block k
+            WHERE k.tenant_id = %(tenant_id)s AND k.delivery_id = %(held_whole)s) AS is_whole
+"""
+
+
+def unkept_of(tx: Transaction, hold_id: UUID, held_whole: UUID | None) -> int | None:
+    """How many of the waiting hold's changes were not kept, so can't be shown: 0 for none, None for a whole delivery's."""
+    found = tx.fetch_one(_Unkept, _UNKEPT, {"hold_id": hold_id, "held_whole": held_whole})
+    if found is None:  # pragma: no cover - a SELECT of values gives one row
+        raise LookupError(hold_id)
+    return None if found.is_whole else found.records
+
+
 def totals_of(tx: Transaction, hold_id: UUID, held_whole: UUID | None, *, paged: bool = True) -> Totals:
     """How much the waiting hold holds: of the delivery `held_whole` when it is held as one, else of its waiting records."""
     if held_whole is None:

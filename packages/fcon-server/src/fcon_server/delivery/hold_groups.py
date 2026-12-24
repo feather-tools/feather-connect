@@ -1,9 +1,9 @@
 """A hold's changes in groups: by the rule that holds each, or by the route's group field (design decision 11).
 
 The groups come from the kept changes themselves, read for a hold of up to `MOST_READ` of them; of
-a bigger one only those by rule are counted, in the database. A group is named by its rule or its
-digest, which is how a decision names it (`parts.Part`); its value is a record's, given only to one
-who may see personal data.
+a bigger one only those by rule are counted, in the database. A group is named by its rule, or by where
+the first of its changes is kept, which is how a decision names it (`parts.Part`); its value is a
+record's, given only to one who may see personal data.
 """
 
 from collections.abc import Sequence
@@ -12,11 +12,10 @@ from typing import Literal
 from uuid import UUID
 
 from fcon_sdk.core.gate import value_text
-from fcon_sdk.core.gate_judging import group_digest
 from fcon_server.delivery import kept
-from fcon_server.delivery.hold_changes import totals_of
+from fcon_server.delivery.hold_changes import Place, place_of, totals_of
 from fcon_server.delivery.kept import KeptChange
-from fcon_server.delivery.parts import NO_RULE, Group, group_value, kept_of, waiting_of
+from fcon_server.delivery.parts import NO_RULE, Group, digest_of, group_value, kept_of, waiting_of
 from fcon_server.store.transaction import Transaction
 
 type By = Literal["reason", "field"]
@@ -41,37 +40,63 @@ class ChangeGroup:
     deletes: int
 
 
-def all_of(tx: Transaction, hold_id: UUID, held_whole: UUID | None) -> list[KeptChange]:
+type Kept = tuple[Place, KeptChange]
+"""A change of a hold, and where it is kept."""
+
+
+def all_of(tx: Transaction, hold_id: UUID, held_whole: UUID | None) -> list[Kept]:
     """Every change the waiting hold would make, as they are kept; of the delivery `held_whole` when it is held as one."""
     if held_whole is not None:
-        blocks = kept.of_whole_delivery(tx, held_whole)
-        return [each for block in blocks for each in block.changes if each.role != "undeleted"]
+        return [
+            (Place(block.number, block.id, row), each)
+            for block in kept.of_whole_delivery(tx, held_whole)
+            for row, each in enumerate(block.changes)
+            if each.role != "undeleted"
+        ]
     waiting = waiting_of(tx, hold_id, locked=False)
     changes = kept_of(tx, waiting)
-    return [changes[each.id] for each in waiting if each.id in changes]
+    return [(place, changes[each.id]) for each in waiting if each.id in changes and (place := each.place) is not None]
 
 
-def name_of(change: KeptChange, field_name: str | None) -> str:
-    """What names the change's group: its rule, `NO_RULE` for none; or with a field, the digest of its value."""
-    return change.rule or NO_RULE if field_name is None else group_digest(group_value(change, field_name))
+def _name_of(change: KeptChange, field_name: str | None) -> str:
+    """What tells the change's group from the others here: its rule, `NO_RULE` for none; or the digest of its value."""
+    return change.rule or NO_RULE if field_name is None else digest_of(change, field_name)
 
 
-def grouped(changes: Sequence[KeptChange], field_name: str | None, *, may_see: bool) -> list[ChangeGroup]:
+def grouped(changes: Sequence[Kept], field_name: str | None, *, may_see: bool) -> list[ChangeGroup]:
     """The changes by reason, or by `field_name`, the largest group first; values only when `may_see`."""
-    groups: dict[str, list[KeptChange]] = {}
-    for change in changes:
-        groups.setdefault(name_of(change, field_name), []).append(change)
+    groups: dict[str, list[Kept]] = {}
+    for place, change in changes:
+        groups.setdefault(_name_of(change, field_name), []).append((place, change))
     found = [_group(name, each, field_name, may_see=may_see) for name, each in groups.items()]
     return sorted(found, key=lambda group: -group.changes)
 
 
-def _group(name: str, changes: list[KeptChange], field_name: str | None, *, may_see: bool) -> ChangeGroup:
-    """The group of this name."""
-    deletes = sum(each.op == "delete" for each in changes)
+def _group(name: str, changes: list[Kept], field_name: str | None, *, may_see: bool) -> ChangeGroup:
+    """The group of these changes."""
+    deletes = sum(each.op == "delete" for _, each in changes)
+    place, first = changes[0]
     if field_name is None:
-        return ChangeGroup(name, None, changes[0].line, len(changes), deletes)
-    says = value_text(group_value(changes[0], field_name)) if may_see else None
-    return ChangeGroup(None, Group(field_name, name).text, says, len(changes), deletes)
+        return ChangeGroup(name, None, first.line, len(changes), deletes)
+    says = value_text(group_value(first, field_name)) if may_see else None
+    return ChangeGroup(None, Group(field_name, place).text, says, len(changes), deletes)
+
+
+def of_group(changes: Sequence[Kept], field_name: str | None, only: str) -> list[Kept]:
+    """The changes of the group `only`: a rule's name, or with a field where a change of it is kept; none when it has none left."""
+    name: str | None = only
+    if field_name is not None:
+        named = next((change for place, change in changes if place == place_of(only)), None)
+        name = None if named is None else _name_of(named, field_name)
+    return [each for each in changes if _name_of(each[1], field_name) == name]
+
+
+def shown_group(changes: Sequence[Kept], group: Group, *, may_see: bool) -> tuple[ChangeGroup, int]:
+    """The group as the hold's page shows it, and its number there; one of its changes must be among `changes`."""
+    [(first, _), *_] = of_group(changes, group.field, group.place.text)
+    name = Group(group.field, first).text
+    groups = grouped(changes, group.field, may_see=may_see)
+    return next((each, number) for number, each in enumerate(groups, 1) if each.group == name)
 
 
 @dataclass(frozen=True)

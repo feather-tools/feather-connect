@@ -17,7 +17,7 @@ from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Caller, require_hold_approver
 
 PAGE = 25
-STATES = ("waiting", "approved", "rejected")
+STATES = ("waiting", "approved", "rejected", "withdrawn")  # each a hold can be in, by its table's CHECK
 _WAITING, _DECIDED = "waiting", "decided"
 NO_RULE = "every change waits for a person"  # why a change waits that no rule of its own holds
 
@@ -52,13 +52,17 @@ def hold_key(text: str | None) -> HoldKey | None:
 
 @dataclass(frozen=True)
 class HoldLine:
-    """A hold as the list shows it: why it waits, or waited, how many changes it holds or its last decision covered, and since when."""
+    """A hold as the list shows it: why it waits, or waited, how many changes it holds or held, and since when.
+
+    A decided one of a whole delivery held what its decision covered. `is_route_in_code` says whether its route has a page.
+    """
 
     hold: HoldShown
     why: tuple[str, ...]
     changes: int
     held_at: datetime
     decided_at: datetime | None
+    is_route_in_code: bool = True
 
 
 @dataclass(frozen=True)
@@ -100,7 +104,7 @@ class _Said:
     changes: int
 
 
-# What still waits of a waiting hold; of a decided one, the rules of all it held and what its last decision covered.
+# What still waits of a waiting hold; of a decided one, the rules of all it held and how much that was.
 _SAID = """
     SELECT h.id, h.decided_at,
         CASE WHEN h.kind = 'delivery' THEN d.verdict ->> 'why' END AS whole_why,
@@ -108,13 +112,15 @@ _SAID = """
         (SELECT array_agg(DISTINCT w.rule ORDER BY w.rule) FROM fcon.waiting_record w
             WHERE w.tenant_id = %(tenant_id)s AND w.hold_id = h.id
                 AND (h.state <> 'waiting' OR w.state = 'waiting')) AS rules,
-        CASE WHEN h.state <> 'waiting' THEN coalesce((h.decided_totals ->> 'changes')::integer, 0)
+        CASE WHEN h.state <> 'waiting' AND h.kind = 'delivery'
+                THEN coalesce((h.decided_totals ->> 'changes')::integer, 0)
             WHEN h.kind = 'delivery' THEN (
                 SELECT coalesce(sum(k.new_count + k.update_count + k.delete_count), 0) FROM fcon.kept_change_block k
                 WHERE k.tenant_id = %(tenant_id)s AND k.delivery_id = h.delivery_id AND NOT EXISTS (
                     SELECT FROM fcon.waiting_record w WHERE w.tenant_id = %(tenant_id)s AND w.kept_block_id = k.id))
             ELSE (SELECT count(*) FROM fcon.waiting_record w
-                WHERE w.tenant_id = %(tenant_id)s AND w.hold_id = h.id AND w.state = 'waiting')
+                WHERE w.tenant_id = %(tenant_id)s AND w.hold_id = h.id
+                    AND (h.state <> 'waiting' OR w.state = 'waiting'))
         END::integer AS changes
     FROM fcon.hold h
     LEFT JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = h.delivery_id
@@ -183,7 +189,7 @@ def _line(hold: HoldShown, row: Listed, said: _Said) -> HoldLine:
         why = () if said.whole_why is None else (said.whole_why,)
     else:
         why = tuple(_reason(rule, said.mass_delete) for rule in said.rules or [])
-    return HoldLine(hold, why, said.changes, row.created_at, said.decided_at)
+    return HoldLine(hold, why, said.changes, row.created_at, said.decided_at, row.is_route_in_code)
 
 
 def _reason(rule: str | None, mass_delete: str | None) -> str:
