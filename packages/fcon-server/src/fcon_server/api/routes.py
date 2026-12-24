@@ -32,6 +32,7 @@ from fcon_server.api.status import Status, environment_status
 from fcon_server.budgets.limits import ListedBudget, NewLimits, clear_limits, list_budgets, set_limits
 from fcon_server.catalog.definitions import CodeValueError, NotDefinitionsError, read_definitions
 from fcon_server.delivery import deciding, holds
+from fcon_server.delivery.parts import Part
 from fcon_server.registry.indexes import Fetching
 from fcon_server.registry.installing import InstallAsked, InstallShown, install, wait_for_install
 from fcon_server.registry.publishing import Published, Registry, Upload, publish
@@ -119,14 +120,14 @@ def _approver(request: Request, caller: Calling) -> None:
     require_hold_approver(_store(request), caller)
 
 
-def _part(body: dict[str, object]) -> deciding.Part:
+def _part(body: dict[str, object]) -> Part:
     """The part of a hold the body names: the changes of a `rule`, or of the records of these `keys`; 422 otherwise."""
     rule, keys = body.get("rule"), body.get("keys", [])
     if rule is not None and (not isinstance(rule, str) or not rule):
         raise bad_request("rule is not a rule's name", "Send the rule as the hold gives it, or leave it out.")
     if not isinstance(keys, list) or not all(isinstance(key, str) for key in cast(list[object], keys)):
         raise bad_request("keys is not a list of records' keys", 'Send ["<key>", ...], as the hold gives them.')
-    return deciding.Part(rule, frozenset(cast(list[str], keys)))
+    return Part(rule, frozenset(cast(list[str], keys)))
 
 
 def _decide(  # noqa: PLR0913  # the request, who asks, of what environment, and what is decided
