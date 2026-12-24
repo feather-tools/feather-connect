@@ -738,8 +738,15 @@ div.alert {
   padding: 0.25rem 0.625rem;
 }
 
-.compact .long {
+.compact .long,
+.wide th,
+.wide td {
   overflow-wrap: anywhere;
+}
+
+/* A table of many columns: a time takes two lines, so the table fits a page 1280 pixels wide. */
+.wide .time {
+  white-space: normal;
 }
 
 .pair input {
