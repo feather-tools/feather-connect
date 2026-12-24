@@ -123,6 +123,7 @@ def take_out(tx: Transaction, attempt: Started, block: int, held: Sequence[ToHol
                 "change_id": each.change.change_id,
                 "kept_block_id": block_id,
                 "kept_row": row,
+                "change_kind": each.change.kind,
             },
         )
     replace_retried(tx, delivery.id, {each.change.key for each in fresh})

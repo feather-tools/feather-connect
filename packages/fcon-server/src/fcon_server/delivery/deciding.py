@@ -15,12 +15,17 @@ A reason is needed to reject, and to approve a delete or what the mass-delete gu
 environment, which needs one for every change, is the API's to check.
 """
 
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from uuid import UUID
 
+from psycopg.types.json import Jsonb
+
 from fcon_sdk.core.gate_judging import NOT_KNOWN_HOW_MANY
 from fcon_server.delivery import behind, kept, ledger, verdicts
+from fcon_server.delivery.hold_changes import Totals, totals_of
+from fcon_server.delivery.kept import ChangeKind
 from fcon_server.delivery.operating import catch_up_after, superseded_another, was_partly_sent
 from fcon_server.delivery.order import lock_slices
 from fcon_server.delivery.releasing import Waiting, release, set_aside_waiting
@@ -93,6 +98,7 @@ class Decided:
     state: str
     made: UUID | None
     left: int = 0
+    totals: Totals | None = None  # how much it decided, in all and of each kind, as its audit record says too
 
 
 @dataclass(frozen=True)
@@ -154,10 +160,15 @@ def _locked(tx: Transaction, hold_id: UUID, row_version: int | None) -> _Hold:
     return hold
 
 
-def _close(tx: Transaction, hold: _Hold, decision: _Decision, actor: str) -> None:
-    """Closes the hold as decided, saying who and why."""
+def _close(tx: Transaction, hold: _Hold, decision: _Decision, actor: str, totals: Totals) -> None:
+    """Closes the hold as decided, saying who and why, and how much it decided."""
     closed = {"state": decision.state, "decided_by": actor, "decided_at": tx.now(), "reason": decision.reason}
-    tx.update(HOLD, {"id": hold.id}, closed, hold.row_version)
+    tx.update(HOLD, {"id": hold.id}, {**closed, "decided_totals": _recorded(totals)}, hold.row_version)
+
+
+def _recorded(totals: Totals) -> Jsonb:
+    """The totals as the hold's row, and so its audit record, keeps them."""
+    return Jsonb({"changes": totals.changes, "new": totals.new, "updates": totals.updates, "deletes": totals.deletes})
 
 
 _DELETING = "approving a delete, or what the mass-delete limits held, needs a reason"
@@ -169,16 +180,17 @@ def _decide_delivery(tx: Transaction, hold: _Hold, decision: _Decision, actor: s
         raise NoSuchHoldError(f"the hold {hold.id} names no delivery")
     if decision.approve and decision.reason is None and _deletes(tx, hold.delivery_id):
         raise DecisionNeedsReasonError(_DELETING)
-    _close(tx, hold, decision, actor)
+    totals = totals_of(tx, hold.id, hold.delivery_id, paged=False)
+    _close(tx, hold, decision, actor, totals)
     delivery = ledger.read(tx, hold.delivery_id, held=True)
     if decision.approve:
         ledger.move(tx, delivery, "waiting")
-        return Decided(hold.id, decision.state, None)
+        return Decided(hold.id, decision.state, None, totals=totals)
     ledger.move(tx, delivery, "skipped", {"reason": decision.reason})
     made = None
     if delivery.kind != "catch_up" and (was_partly_sent(tx, delivery.id) or superseded_another(tx, delivery.id)):
         made = catch_up_after(tx, delivery)
-    return Decided(hold.id, decision.state, made)
+    return Decided(hold.id, decision.state, made, totals=totals)
 
 
 def _deletes(tx: Transaction, delivery_id: UUID) -> bool:
@@ -196,11 +208,13 @@ class _Held(Waiting):
 
     rule: str | None
     kept_row: int | None
+    change_kind: ChangeKind | None
 
 
 _WAITING_OF_HOLD = """
     SELECT w.id, w.route_id, d.id AS delivery_id, w.version_id, w.block_number, w.row_index, w.key, w.row_version,
-        coalesce(v.commit_number, d.commit_number) AS commit_number, w.change_id, w.kept_block_id, w.rule, w.kept_row
+        coalesce(v.commit_number, d.commit_number) AS commit_number, w.change_id, w.kept_block_id, w.rule, w.kept_row,
+        w.change_kind
     FROM fcon.waiting_record w
     LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = w.version_id
     JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = coalesce(w.origin_delivery_id, w.delivery_id)
@@ -216,10 +230,13 @@ def _decide_records(tx: Transaction, hold: _Hold, part: Part, decision: _Decisio
     if decision.approve and decision.reason is None and _any_delete(tx, records):
         raise DecisionNeedsReasonError(_DELETING)
     left = len(waiting) - len(records)
+    kinds = Counter(record.change_kind for record in records)
+    totals = Totals.of(len(records), kinds["new"], kinds["delete"])
     if left:
-        tx.update(HOLD, {"id": hold.id}, {"state": "waiting"}, hold.row_version)  # whoever read it before looks again
+        # Whoever read it before looks again; the audit record says how much of it was decided.
+        tx.update(HOLD, {"id": hold.id}, {"state": "waiting", "decided_totals": _recorded(totals)}, hold.row_version)
     else:
-        _close(tx, hold, decision, actor)
+        _close(tx, hold, decision, actor, totals)
     made = None
     if records and hold.delivery_id is not None:
         if decision.approve:
@@ -231,7 +248,7 @@ def _decide_records(tx: Transaction, hold: _Hold, part: Part, decision: _Decisio
             kept.drop_decided(tx, [record.kept_block_id for record in records])
     if hold.route_id is not None:
         behind.release_freed(tx, hold.route_id)
-    return Decided(hold.id, "waiting" if left else decision.state, made, left)
+    return Decided(hold.id, "waiting" if left else decision.state, made, left, totals)
 
 
 def _named(waiting: Sequence[_Held], part: Part) -> list[_Held]:

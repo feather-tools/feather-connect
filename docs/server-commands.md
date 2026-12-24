@@ -279,6 +279,11 @@ fcon holds reject <hold> --env <name> [--rule <name>] [--key <key>]... [--as-sho
   no values, and `why` is the rule's own text, such as `price moves over 30%`.
 - `show` gives 200 changes a page. A longer hold ends with the command for its next page,
   `--from <place>`; with `--json`, the place is `hold.next`, null on the last page.
+- Every page says how much the whole hold holds: its changes in all, how many are new, updates and
+  deletes, and on how many pages (`hold.totals` with `--json`). A decision covers every page, the
+  ones not opened too, so its confirmation says the same totals (`hold.totals` of the answer), and
+  so does its audit record (`decided_totals` of the hold). A change is new where the destination
+  lacks the record as far as known.
 - `show` ends with the commands that decide the hold as it was shown: `--as-shown <row version>`.
   With it, a hold that changed since (a change joined it while its delivery was still judged) is
   refused as changed, and nothing is decided. Without it, what waits now is decided.

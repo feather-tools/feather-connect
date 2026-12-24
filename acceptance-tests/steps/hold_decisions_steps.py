@@ -203,3 +203,70 @@ def step_price_changes_approved_by(context, count, user):
 @then("the {count:d} deletes still wait")
 def step_the_deletes_still_wait(context, count):
     _ok(context.approvals.deletes_wait(TILLS, count))
+
+
+# -- how much a hold holds ------------------------------------------------------------------------------
+
+
+@given('a hold on the route "{route:QText}" of "{environment:QText}" with {prices:d} price changes, {new:d} new items '
+       "and {deletes:d} deletes")  # fmt: skip
+def step_hold_with_new_items(context, route, environment, prices, new, deletes):  # noqa: PLR0913 - the words' parts
+    assert route == TILLS, "the project's prices go to %r" % TILLS
+    project = context.price_project
+    _tills_of(context, environment, prices + deletes)
+    context.approvals.hold_in_words(TILLS, "any new item")
+    project.delete_items(STORE, deletes)
+    for item in sorted(project.stores[STORE]):
+        project.change_item(STORE, item, price=HELD_PRICE)
+    for item in range(FIRST_ITEM + prices + deletes, FIRST_ITEM + prices + deletes + new):
+        project.add_item(STORE, item, HELD_PRICE)
+    project.deliver()
+    context.approvals.only_hold(route)
+
+
+@when('the user looks at that hold with that token, and approves it as shown, saying "{reason:QText}"')
+def step_looks_and_approves_as_shown(context, reason):
+    hold = context.approvals.only_hold(TILLS)
+    token = context.deliveries.scenario_token
+    context.hold_id = hold["id"]
+    context.page_shown = context.approvals.shown(hold, token)
+    context.hold_printed = context.approvals.printed(hold, token)
+    context.decision = context.approvals.approve_as_shown(context.page_shown, reason, token)
+
+
+def _totals(changes, new, updates, deletes):
+    """The totals a hold gives, as `fcon holds show --json` and a decision say them."""
+    return {"changes": changes, "new": new, "updates": updates, "deletes": deletes}
+
+
+def _in_words(changes, new, updates, deletes):
+    """The totals as `fcon holds` prints them."""
+    return "%d change(s) in all: %d new, %d update(s) and %d delete(s)" % (changes, new, updates, deletes)
+
+
+@then("the user sees {shown:d} changes on the first of {pages:d} pages, of {changes:d} in all: {new:d} new, "
+      "{updates:d} updates and {deletes:d} deletes")  # fmt: skip
+def step_sees_totals(context, shown, pages, changes, new, updates, deletes):  # noqa: PLR0913 - the words' parts
+    page = context.page_shown
+    seen = (len(page["changes"]), page["totals"])
+    assert seen == (shown, {**_totals(changes, new, updates, deletes), "pages": pages}), "the page gives %r" % (seen,)
+    words = _in_words(changes, new, updates, deletes)
+    assert words in context.hold_printed and "on %d page(s)" % pages in context.hold_printed, (
+        "the page does not say %r on %d page(s): %s" % (words, pages, context.hold_printed))  # fmt: skip
+
+
+@then("the user is told {changes:d} changes were approved: {new:d} new, {updates:d} updates and {deletes:d} deletes")
+def step_told_totals_approved(context, changes, new, updates, deletes):
+    answer = context.decision
+    assert answer.exit_code == 0, "the approval was refused: %r" % answer
+    said = answer.json()["hold"]
+    totals = {name: value for name, value in said["totals"].items() if name != "pages"}  # a decision has no pages
+    assert (said["state"], totals) == ("approved", _totals(changes, new, updates, deletes)), (
+        "the approval says %r" % said)  # fmt: skip
+
+
+@then("the audit record of the approval says {changes:d} changes: {new:d} new, {updates:d} updates and "
+      "{deletes:d} deletes")  # fmt: skip
+def step_audit_says_totals(context, changes, new, updates, deletes):
+    recorded = context.audit_log.hold_decided_totals(context.hold_id)
+    assert recorded == _totals(changes, new, updates, deletes), "the audit record says %r" % (recorded,)

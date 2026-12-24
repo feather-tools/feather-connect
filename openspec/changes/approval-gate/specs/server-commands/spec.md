@@ -24,6 +24,20 @@ Then the user sees that item 1001 waits because its price moves more than 30%
 And the user sees neither price
 ```
 
+### Requirement: An approver sees how much a hold holds
+The system SHALL show, on every page of a hold and in the confirmation of its decision, how many changes the hold holds in all, how many of them are new, updates and deletes, and how many pages it has, and SHALL record the same totals with the decision, since an approver may approve every page without opening each.
+
+#### Scenario: A hold of two pages is approved from its first
+
+```gherkin
+Given a hold on the route "tills" of "staging" with 150 price changes, 40 new items and 20 deletes
+And an administrator has made the token "lead" for the approver "dana" with the operator role and the right to decide holds on "staging"
+When the user looks at that hold with that token, and approves it as shown, saying "checked the totals"
+Then the user sees 200 changes on the first of 2 pages, of 210 in all: 40 new, 150 updates and 20 deletes
+And the user is told 210 changes were approved: 40 new, 150 updates and 20 deletes
+And the audit record of the approval says 210 changes: 40 new, 150 updates and 20 deletes
+```
+
 ### Requirement: An approver decides part of a hold
 The system SHALL let an approver approve or reject the changes of a hold that one rule held, or named records, and leave the others waiting.
 

@@ -55,6 +55,7 @@ TOKEN_TABLE = "fcon.api_token"
 UPDATE = "update"
 BY_THE_TOKENS_COMMAND = "system:fcon-tokens"
 WAITING_TABLE = "fcon.waiting_record"
+HOLD_TABLE = "fcon.hold"
 RELEASED = "released"  # a waiting record approved: a delivery of its own sends it
 USER_TABLE = "fcon.user"
 TENANT_TABLE = "fcon.tenant"
@@ -103,6 +104,13 @@ class AuditLog:
         return [r["after"].get("key") for r in records
                 if r["table_name"] == WAITING_TABLE and r["action"] == UPDATE and r["created_by"] == by_token
                 and r["after"].get("state") == RELEASED]  # fmt: skip
+
+    def hold_decided_totals(self, hold_id):
+        """The totals the audit record of the hold's decision gives; None when no record gives them."""
+        found = [r["after"].get("decided_totals") for r in self.records()
+                 if r["table_name"] == HOLD_TABLE and r["action"] == UPDATE and str(hold_id) in str(r["row_key"])
+                 and r["after"].get("decided_totals") is not None]  # fmt: skip
+        return found[-1] if found else None
 
     def _show(self, records):
         return "the scenario's audit records:\n  %s" % "\n  ".join(

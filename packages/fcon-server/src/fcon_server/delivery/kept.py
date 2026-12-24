@@ -16,7 +16,8 @@ paused or retried delivery still sends from it. Whoever ends any of these calls 
 # pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false, reportUnknownVariableType=false
 # pyright: reportUnknownArgumentType=false
 
-from collections.abc import Collection, Sequence
+from collections import Counter
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 from uuid import UUID
@@ -32,6 +33,9 @@ from fcon_server.store.transaction import Transaction
 
 type KnownFrom = Literal["destination", "last sent", "not known"]
 """How what the destination has is known: read from it, taken from what the route last sent, or not at all."""
+
+type ChangeKind = Literal["new", "update", "delete"]
+"""What a kept change does at the destination, as a hold's totals count it (decision 9; the owner, 24-Dec-2026)."""
 
 type Role = Literal["sent", "removed", "undeleted"]
 """What an approval does with a kept change: sends it; nothing, as the slice's replacement removes the record; or
@@ -65,8 +69,26 @@ class KeptChange:
     line: str | None = None
     why: str | None = field(default=None, repr=False)
     role: Role = "sent"
+    # Whether the route has the record's cross-reference; None when not told. Never kept: only `kind` reads it.
+    cross_referenced: bool | None = field(default=None, repr=False, compare=False)
+
+    @property
+    def kind(self) -> ChangeKind | None:
+        """New where the destination lacks the record as far as known, a delete, or an update; None for a delete it skips.
+
+        What the destination has is known when it was read or last sent; otherwise a record the route
+        holds no cross-reference of is new.
+        """
+        if self.role == "undeleted":
+            return None
+        if self.op == "delete":
+            return "delete"
+        if self.known_from != "not known":
+            return "new" if self.current is None else "update"
+        return "new" if self.cross_referenced is False else "update"
 
 
+_KINDS: tuple[ChangeKind, ...] = ("new", "update", "delete")
 _TEXTS = ("change_id", "key", "op", "sent_key", "known_from", "rule", "line", "why", "role")
 _NUMBERS = ("commit_number", "block_number", "row_index")
 _VERSION = "version_id"
@@ -116,29 +138,34 @@ def decode_kept(data: bytes) -> list[KeptChange]:
 _NEW_BLOCKS = """
     CREATE TEMPORARY TABLE IF NOT EXISTS new_kept_block (
         tenant_id text NOT NULL, id uuid NOT NULL, delivery_id uuid NOT NULL, block_number integer NOT NULL,
-        row_count integer NOT NULL, data bytea NOT NULL
+        row_count integer NOT NULL, data bytea NOT NULL,
+        new_count integer NOT NULL, update_count integer NOT NULL, delete_count integer NOT NULL
     ) ON COMMIT DROP
 """
 _KEEP = """
     INSERT INTO fcon.kept_change_block
-        (tenant_id, id, created_at, created_by, delivery_id, block_number, row_count, data)
-    SELECT k.tenant_id, k.id, %(stamped_at)s, %(stamped_by)s, k.delivery_id, k.block_number, k.row_count, k.data
+        (tenant_id, id, created_at, created_by, delivery_id, block_number, row_count, data,
+         new_count, update_count, delete_count)
+    SELECT k.tenant_id, k.id, %(stamped_at)s, %(stamped_by)s, k.delivery_id, k.block_number, k.row_count, k.data,
+        k.new_count, k.update_count, k.delete_count
     FROM pg_temp.new_kept_block k WHERE k.tenant_id = %(tenant_id)s
 """
 
 
 @dataclass(frozen=True)
 class NewKeptBlock:
-    """A block to keep, already encoded: the delivery's block its changes are of, and how many there are."""
+    """A block to keep, already encoded: the delivery's block its changes are of, how many there are, and of each kind."""
 
     number: int
     row_count: int
     data: bytes = field(repr=False)
+    kinds: Mapping[ChangeKind, int] = field(default_factory=dict[ChangeKind, int])
 
     @classmethod
     def of(cls, number: int, changes: Sequence[KeptChange]) -> NewKeptBlock:
         """The changes of the delivery's block `number`, encoded."""
-        return cls(number, len(changes), encode_kept(changes))
+        kinds = Counter[ChangeKind](kind for each in changes if (kind := each.kind) is not None)
+        return cls(number, len(changes), encode_kept(changes), kinds)
 
 
 def keep_encoded(tx: Transaction, delivery_id: UUID, blocks: Sequence[NewKeptBlock]) -> list[UUID]:
@@ -147,8 +174,11 @@ def keep_encoded(tx: Transaction, delivery_id: UUID, blocks: Sequence[NewKeptBlo
         return []
     ids = [new_id() for _ in blocks]
     tx.execute(_NEW_BLOCKS)
-    columns = ["id", "delivery_id", "block_number", "row_count", "data"]
-    rows = [(at, delivery_id, block.number, block.row_count, block.data) for at, block in zip(ids, blocks, strict=True)]
+    columns = ["id", "delivery_id", "block_number", "row_count", "data", "new_count", "update_count", "delete_count"]
+    rows = [
+        (at, delivery_id, block.number, block.row_count, block.data, *(block.kinds.get(kind, 0) for kind in _KINDS))
+        for at, block in zip(ids, blocks, strict=True)
+    ]
     tx.copy_rows("new_kept_block", columns, rows)
     tx.execute(_KEEP, tx.stamp())
     tx.execute("DELETE FROM pg_temp.new_kept_block")

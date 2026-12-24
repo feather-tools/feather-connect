@@ -225,11 +225,22 @@ def holds(  # noqa: PLR0913  # the command's own arguments, as the parser gives 
     decided = _decide(env, decision, hold, asked)
     report.data = {"hold": decided}
     left = decided.get("left")
+    how_much = _how_much(decided.get("totals"))
     report.closing = (
-        f"part of the hold {hold} is {'approved' if decision == 'approve' else 'rejected'}: {left} change(s) still wait."
+        f"part of the hold {hold} is {'approved' if decision == 'approve' else 'rejected'}{how_much}; "
+        f"{left} change(s) still wait."
         if left
-        else f"the hold {hold} is {decided.get('state')}."
+        else f"the hold {hold} is {decided.get('state')}{how_much}."
     )
+
+
+def _how_much(totals: Json | None) -> str:
+    """What the totals of a hold or a decision say, after a colon; nothing without them."""
+    if not totals:
+        return ""
+    kinds = f"{totals['new']} new, {totals['updates']} update(s) and {totals['deletes']} delete(s)"
+    pages = f", on {totals['pages']} page(s)" if totals.get("pages") else ""
+    return f": {totals['changes']} change(s) in all: {kinds}{pages}"
 
 
 def _decide(env: Environment, decision: str, hold: UUID, asked: Json) -> Json:
@@ -257,8 +268,8 @@ def _hold_state(hold: Json) -> str:
 def _show_hold(env: Environment, report: Report, hold: UUID | None, start: str | None) -> None:
     """`fcon holds show`: a page of what the hold would change, a line for each change still waiting, from `start`.
 
-    Then where the next page is, if any, and how to decide the hold. A decision covers the whole
-    hold, every page of it, so on a hold of several pages the text says so rather than "as shown".
+    Then how much the hold holds, on every page, since a decision covers the whole hold unseen pages
+    included (the owner, 24-Dec-2026); where the next page is, if any; and how to decide the hold.
     """
     if hold is None:
         raise UsedWronglyError(
@@ -283,15 +294,13 @@ def _show_hold(env: Environment, report: Report, hold: UUID | None, start: str |
     header = ("KEY", "CHANGE", "THERE NOW", "WOULD BE", "BEHIND", "RULE", "WHY IT WAITS")
     report.lines += _table([header, *rows]) if rows else []
     behind = f", {shown['behind']} later one(s) behind" if shown["behind"] else ""
-    waits = f"{len(rows)} change(s) wait{behind}" if rows else "nothing of it waits"
-    report.closing = f"the hold {hold} is {shown['state']}: {waits}."
+    waits = f"{len(rows)} change(s) wait" if rows else "nothing of it waits"
+    if shown.get("totals"):
+        waits = f"{len(rows)} change(s) shown here{_how_much(shown['totals'])}"
+    report.closing = f"the hold {hold} is {shown['state']}: {waits}{behind}."
     decide = " To decide it as shown here:\n"
     if shown.get("next"):
-        report.closing = (
-            f"the hold {hold} is {shown['state']}: {len(rows)} change(s) on this page; more wait on the next"
-            f"{behind}. The next page:\n"
-            f"  fcon holds show {hold} --env {env.name} --from {shown['next']}\n"
-        )
+        report.closing += f"\nThe next page:\n  fcon holds show {hold} --env {env.name} --from {shown['next']}\n"
         decide = "To decide the whole hold, every page of it, as it stands now:\n"
     if shown["state"] == "waiting":
         as_shown = f"{hold} --env {env.name} --as-shown {shown['row_version']}"

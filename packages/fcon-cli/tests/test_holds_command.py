@@ -155,9 +155,10 @@ def test_an_approver_decides_part_of_a_hold(
     _, one_key = fcon("holds", "reject", hold["id"], "--key", "1002", "--reason", "no", "--env", "staging")
     _, the_last = fcon("holds", "approve", hold["id"], "--key", "1003", "--env", "staging")
 
-    assert f"part of the hold {hold['id']} is approved: 2 change(s) still wait." in by_rule
-    assert f"part of the hold {hold['id']} is rejected: 1 change(s) still wait." in one_key
-    assert f"the hold {hold['id']} is approved." in the_last
+    one = ": 1 change(s) in all: 0 new, 1 update(s) and 0 delete(s)"
+    assert f"part of the hold {hold['id']} is approved{one}; 2 change(s) still wait." in by_rule
+    assert f"part of the hold {hold['id']} is rejected{one}; 1 change(s) still wait." in one_key
+    assert f"the hold {hold['id']} is approved{one}." in the_last
 
 
 # As it was shown.
@@ -214,7 +215,7 @@ def test_a_shown_hold_names_the_command_for_its_next_page(
     [next_page] = [line.split() for line in first.splitlines() if "--from" in line]
     _, second = fcon(*next_page[next_page.index("fcon") + 1 :], "--json")
 
-    assert "2 change(s) on this page; more wait on the next" in first
+    assert "2 change(s) shown here: 3 change(s) in all: 0 new, 3 update(s) and 0 delete(s), on 2 page(s)." in first
     assert "To decide the whole hold, every page of it, as it stands now:" in first
     assert "as shown here" not in first
     assert [each["key"] for each in json.loads(second)["hold"]["changes"]] == ["1003"]
@@ -231,7 +232,7 @@ def test_a_hold_that_did_not_change_is_decided_by_the_command_shown(
 
     code, output = fcon(*commands_in(shown)[0])
 
-    assert code == 0 and f"the hold {hold['id']} is approved." in output
+    assert code == 0 and f"the hold {hold['id']} is approved: " in output
 
 
 @pytest.mark.usefixtures("staging")
@@ -272,7 +273,7 @@ def test_without_the_version_shown_what_waits_now_is_decided(
 
     code, output = fcon("holds", "approve", hold["id"], "--env", "staging")
 
-    assert code == 0 and f"the hold {hold['id']} is approved." in output
+    assert code == 0 and f"the hold {hold['id']} is approved: " in output
 
 
 @pytest.mark.usefixtures("staging")

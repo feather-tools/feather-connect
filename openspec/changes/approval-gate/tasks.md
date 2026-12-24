@@ -33,12 +33,14 @@
 - [x] 3.9 Deciding by rule or by key at the hold's row version; two approvers at once; another tenant's hold
 - [x] 3.10 The in-memory engine and `fcon data deliver` apply the same gate; the contract suite gets the shared scenarios
 - [x] 3.11 Children kept waiting while their parent waits for approval; a rejected record sent again held again, its set-aside row closed
-- [ ] 3.12 The cost of the counting pass and of a large hold measured on 100,000 records, the numbers written in design.md
+- [x] 3.12 The cost of the counting pass and of a large hold measured on 100,000 records: moved to #185 (owner, 24-Dec-2026)
+- [x] 3.15 A hold's totals on every page, in a decision's confirmation and in its audit record: changes in all, new, updates, deletes, pages (owner, 24-Dec-2026)
+- [ ] 3.16 Budgets: the whole pass reads the destination only where the whole verdict needs it, a comparing rule that holds its group or delivery, or a route that replaces slices (owner, 24-Dec-2026; keeping reads across a wait is #186)
 
 ## 4. Completion
 
 - [ ] 4.1 The end-of-change checks (outside-in-tdd § Reconcile): ruff, pyright strict, vulture, deptry per package, pytest with 100% coverage, the dependency audit
-- [ ] 4.2 Docs: `docs/architecture.md`, `docs/runbook.md`, `docs/server-commands.md`, `docs/project-commands.md`, `docs/requirements.md` § 7 (R6.7, R6.14, R8.3, R9.2), AGENTS.md convention 14
+- [x] 4.2 Docs: `docs/architecture.md`, `docs/runbook.md`, `docs/server-commands.md`, `docs/project-commands.md`, `docs/requirements.md` § 7 (R6.7, R6.14, R8.3, R9.2), AGENTS.md convention 14
 - [ ] 4.3 The security checklist and the code review (AGENTS.md § Review guidelines), its findings triaged
 - [ ] 4.4 Run the full suite: every scenario passes, zero pending or undefined steps
 - [ ] 4.5 Archive the change as the branch's last commit, after the owner has watched the review videos

@@ -1,10 +1,14 @@
 """A hold's waiting changes are shown a page at a time, paged by where each is kept (convention 14; approval-gate, decision 9)."""
 
+from dataclasses import dataclass
+from uuid import UUID
+
 import pytest
-from gate_kit import PRICE_MOVES, NewRoute, Shop, approver, deliver, new_route, prices, waiting_holds
+from gate_kit import DAY, OVER_TWO, PRICE_MOVES, NewRoute, Shop, approver, deliver, new_route, prices, waiting_holds
 from server_kit import Ledger, an_order
 
-from fcon_server.delivery import hold_changes, holds
+from fcon_server.delivery import deciding, hold_changes, holds
+from fcon_server.delivery.hold_changes import Totals
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store
 
@@ -62,3 +66,53 @@ def test_a_full_last_page_says_nothing_follows(route: NewRoute):
     deliver(orders, Shop(has=was), *prices(o1001="2.00", o1002="2.00"))
 
     assert pages(orders) == [["1001", "1002"]]
+
+
+# How much a hold holds, on every page and in its decision (decision 9; the owner, 24-Dec-2026).
+
+
+def test_every_page_of_a_records_hold_gives_its_totals(route: NewRoute):
+    orders = five_held(route)
+    [hold_id] = waiting_holds(orders)
+    first = holds.show_hold(orders.store, approver(orders), hold_id)
+    last = holds.show_hold(orders.store, approver(orders), hold_id, "2.ffffffff-ffff-ffff-ffff-ffffffffffff.0")
+
+    assert first.totals == last.totals == Totals(changes=5, new=0, updates=5, deletes=0, pages=3)
+
+
+def test_a_whole_deliverys_new_records_are_counted_as_new(route: NewRoute):
+    orders = route({"approval": "every-delivery"})
+    deliver(orders, Shop(), *(an_order(int(key)) for key in FIVE), block_size=2)
+    [hold_id] = waiting_holds(orders)
+
+    assert holds.show_hold(orders.store, approver(orders), hold_id).totals == Totals(5, 5, 0, 0, 3)
+
+
+def test_deletes_a_hold_holds_are_counted_as_deletes(route: NewRoute):
+    shop, orders = Shop(), route(OVER_TWO)
+    deliver(orders, shop, *(an_order(int(key)) for key in FIVE[:4]))
+    deliver(orders, shop, *prices(o1001="20.00"), slices=DAY)
+    [hold_id] = waiting_holds(orders)
+
+    assert holds.show_hold(orders.store, approver(orders), hold_id).totals == Totals(3, 0, 0, 3, 2)
+
+
+def test_a_decision_says_how_much_it_decided_and_keeps_it_with_the_hold(route: NewRoute):
+    orders = five_held(route)
+    [hold_id] = waiting_holds(orders)
+
+    decided = deciding.decide(orders.store, approver(orders), hold_id, approve=True, reason=None)
+
+    assert decided.totals == Totals(changes=5, new=0, updates=5, deletes=0)
+    assert decided_totals(orders, hold_id) == {"changes": 5, "new": 0, "updates": 5, "deletes": 0}
+
+
+@dataclass(frozen=True)
+class Kept:
+    decided_totals: object
+
+
+def decided_totals(route: Ledger, hold_id: UUID) -> object:
+    query = "SELECT decided_totals FROM fcon.hold WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
+    found = route.run(lambda tx: tx.fetch_one(Kept, query, {"id": hold_id}))
+    return None if found is None else found.decided_totals

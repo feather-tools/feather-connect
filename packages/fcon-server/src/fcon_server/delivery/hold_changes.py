@@ -169,3 +169,65 @@ def changes_of(  # noqa: PLR0913  # the hold, what it holds, what follows it, th
         for _, change in found[:HOLD_PAGE]
     ]
     return ChangesPage(shown, found[HOLD_PAGE][0].text if len(found) > HOLD_PAGE else None)
+
+
+@dataclass(frozen=True)
+class Totals:
+    """How much a hold holds, or a decision decided: its changes in all, of them how many are new, updates and deletes.
+
+    Every page of a hold gives them, with how many `pages` it has, since an approver may approve every
+    page without opening each (decision 9; the owner, 24-Dec-2026). They are counted from what was
+    written as each change was kept, never from the kept blocks themselves.
+    """
+
+    changes: int
+    new: int
+    updates: int
+    deletes: int
+    pages: int | None = None  # how many pages `fcon holds show` gives them on; None in a decision's totals
+
+    @classmethod
+    def of(cls, changes: int, new: int, deletes: int, *, paged: bool = False) -> Totals:
+        """The totals of so many changes, the rest of them updates; with `paged`, on how many pages."""
+        pages = -(-changes // max(HOLD_PAGE, 1)) if paged else None
+        return cls(changes, new, changes - new - deletes, deletes, pages)
+
+
+@dataclass(frozen=True)
+class _Counts:
+    """Changes counted in all, new and deletes."""
+
+    changes: int
+    new: int
+    deletes: int
+
+
+# The changes a hold of records still holds that a page can show: those kept, as `_WAITING` reads them.
+_RECORDS_COUNTED = """
+    SELECT count(*) AS changes, count(*) FILTER (WHERE w.change_kind = 'new') AS new,
+        count(*) FILTER (WHERE w.change_kind = 'delete') AS deletes
+    FROM fcon.waiting_record w
+    JOIN fcon.kept_change_block k ON k.tenant_id = %(tenant_id)s AND k.id = w.kept_block_id
+    WHERE w.tenant_id = %(tenant_id)s AND w.hold_id = %(hold_id)s AND w.state = 'waiting'
+"""
+
+# What a delivery held as one keeps, as `kept.whole_blocks_from` reads it: deletes it skips left out.
+_WHOLE_COUNTED = """
+    SELECT coalesce(sum(k.new_count + k.update_count + k.delete_count), 0)::integer AS changes,
+        coalesce(sum(k.new_count), 0)::integer AS new, coalesce(sum(k.delete_count), 0)::integer AS deletes
+    FROM fcon.kept_change_block k
+    WHERE k.tenant_id = %(tenant_id)s AND k.delivery_id = %(delivery_id)s
+        AND NOT EXISTS (
+            SELECT FROM fcon.waiting_record w WHERE w.tenant_id = %(tenant_id)s AND w.kept_block_id = k.id)
+"""
+
+
+def totals_of(tx: Transaction, hold_id: UUID, held_whole: UUID | None, *, paged: bool = True) -> Totals:
+    """How much the waiting hold holds: of the delivery `held_whole` when it is held as one, else of its waiting records."""
+    if held_whole is None:
+        counted = tx.fetch_one(_Counts, _RECORDS_COUNTED, {"hold_id": hold_id})
+    else:
+        counted = tx.fetch_one(_Counts, _WHOLE_COUNTED, {"delivery_id": held_whole})
+    if counted is None:  # pragma: no cover - an aggregate gives one row
+        raise LookupError(hold_id)
+    return Totals.of(counted.changes, counted.new, counted.deletes, paged=paged)

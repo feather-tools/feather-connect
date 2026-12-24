@@ -16,7 +16,7 @@ from fcon_sdk.core.partitions import Scheme, business_name
 from fcon_server.catalog.known_settings import Kind, length_of, setting_named
 from fcon_server.delivery.deciding import NoSuchHoldError
 from fcon_server.delivery.following import Following, behind_delivery, behind_records
-from fcon_server.delivery.hold_changes import ChangeShown, changes_of, place_of
+from fcon_server.delivery.hold_changes import ChangeShown, Totals, changes_of, place_of, totals_of
 from fcon_server.delivery.routes import dataset_of, route
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Caller, require_hold_approver
@@ -50,6 +50,7 @@ class HoldWithChanges(HoldShown):
     behind: int
     changes: list[ChangeShown]
     next: str | None = None  # where the next page of its changes starts; None on the last
+    totals: Totals | None = None  # how much it holds, on every page; None once decided
 
 
 @dataclass(frozen=True)
@@ -149,7 +150,8 @@ def show_hold(store: Store, caller: Caller, hold_id: UUID, start: str | None = N
         following = _following(tx, found)
         may_see = caller.may_see_personal_data
         page = changes_of(tx, hold_id, held_whole, following, place_of(start), may_see_personal_data=may_see)
-    return HoldWithChanges(**vars(shown), behind=following.count, changes=page.changes, next=page.next)
+        totals = totals_of(tx, hold_id, held_whole)
+    return HoldWithChanges(**vars(shown), behind=following.count, changes=page.changes, next=page.next, totals=totals)
 
 
 def _following(tx: Transaction, hold: _Listed) -> Following:

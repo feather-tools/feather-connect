@@ -467,6 +467,7 @@ class Gate:
             record=held.piece.record,
             current=self._masked(held.known.record),
             known_from=held.known.known_from,
+            cross_referenced=bool(held.piece.dest_ids.get(held.piece.change_id)),
             rule=held.said.rule,
             line=held.said.line,
             why=None if why is None else self._blocks.host.mask.text(why),

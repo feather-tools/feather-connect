@@ -23,7 +23,7 @@ from pages.price_project import DEPARTMENT
 from pages.waiting_change import DELETE, LAST_SENT, changes_in
 
 SHOW = "show"
-RULE_FLAG, KEY_FLAG = "--rule", "--key"
+RULE_FLAG, KEY_FLAG, AS_SHOWN_FLAG = "--rule", "--key", "--as-shown"
 OPERATOR = "operator"
 APPROVER = "price-approver"
 WAITING = "waiting"
@@ -217,6 +217,12 @@ class Approvals:
         """
         said = [] if reason is None else [dc.REASON_FLAG, reason]
         return self._holds(decision, hold["id"], *only, *said, token=token)
+
+    def approve_as_shown(self, hold, reason, token):
+        """`fcon holds approve <hold> --as-shown <row version> --reason <reason> --json`, at the row version the hold was
+        shown at; its answer."""
+        return self._holds(dc.APPROVE, hold["id"], AS_SHOWN_FLAG, str(hold["row_version"]), dc.REASON_FLAG, reason,
+                           token=token)  # fmt: skip
 
     def approve_record(self, route, key):
         """The approver approves one record of the one hold waiting on the route, and no other."""

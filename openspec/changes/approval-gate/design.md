@@ -276,7 +276,7 @@ waiting holds before going back; `docs/runbook.md` says so.
 - The mass-delete guard looks at one delivery. A store emptied by many small deliveries, such as one
   delete per event, doesn't trip it (put to the owner).
 - A route with transforms and more changes than the smallest number is shaped twice in the default mode.
-  Measured in task 3.12 on a slice of 100,000 records; if it costs more than a quarter of the delivery's
+  To be measured on a slice of 100,000 records (#185, moved there by the owner, 24-Dec-2026); if it costs more than a quarter of the delivery's
   time, the counting pass is limited to routes whose transforms have answered `Delete()` before.
 - A held first load of a large slice under `every-record` writes a waiting row per record. The same
   measure covers it, and the docs advise `every-delivery` for a first load.
