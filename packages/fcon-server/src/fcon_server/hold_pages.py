@@ -83,9 +83,8 @@ def _by(text: str) -> By:
 def _asked(request: Request) -> Asked:
     """How the address asks for a hold's page."""
     query = request.query_params
-    only = query.get(views.ONLY_FIELD)
-    named = "" if only == views.NO_RULE else only or None
-    return Asked(_by(query.get(views.BY_FIELD, "")), named, query.get(views.FROM_FIELD, ""))
+    only = query.get(views.ONLY_FIELD) or None
+    return Asked(_by(query.get(views.BY_FIELD, "")), only, query.get(views.FROM_FIELD, ""))
 
 
 def _hold_page(
@@ -128,7 +127,7 @@ def _asking(  # noqa: PLR0913  # the fields of a form that names a part of a hol
     keys = frozenset(key or ())
     if decision not in (views.APPROVE, views.REJECT) or (group is not None and named is None) or len(keys) > MOST_KEYS:
         raise HTTPException(400)
-    part = Part("" if rule == views.NO_RULE else rule, keys, named)
+    part = Part(rule or None, keys, named)
     return Asking(decision == views.APPROVE, part, version, _by(by))
 
 

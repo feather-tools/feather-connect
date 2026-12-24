@@ -14,8 +14,9 @@ from uuid import UUID
 from fcon_sdk.core.gate import value_text
 from fcon_sdk.core.gate_judging import group_digest
 from fcon_server.delivery import kept
+from fcon_server.delivery.hold_changes import totals_of
 from fcon_server.delivery.kept import KeptChange
-from fcon_server.delivery.parts import Group, group_value, kept_of, waiting_of
+from fcon_server.delivery.parts import NO_RULE, Group, group_value, kept_of, waiting_of
 from fcon_server.store.transaction import Transaction
 
 type By = Literal["reason", "field"]
@@ -28,8 +29,8 @@ MOST_READ = 5_000  # changes a page reads at once, to group them and put the big
 class ChangeGroup:
     """Some of a hold's changes, decided together: how many, and of them how many deletes.
 
-    By reason, `rule` is the rule's name, "" for changes no rule of their own holds, and `says` its
-    text. By a field, `group` names it as a decision does and `says` is the value, None for one who may
+    By reason, `rule` is the rule's name, `NO_RULE` for changes no rule of their own holds, and `says`
+    its text. By a field, `group` names it as a decision does and `says` is the value, None for one who may
     not see it.
     """
 
@@ -51,8 +52,8 @@ def all_of(tx: Transaction, hold_id: UUID, held_whole: UUID | None) -> list[Kept
 
 
 def name_of(change: KeptChange, field_name: str | None) -> str:
-    """What names the change's group: its rule, "" for none; or with a field, the digest of its value."""
-    return change.rule or "" if field_name is None else group_digest(group_value(change, field_name))
+    """What names the change's group: its rule, `NO_RULE` for none; or with a field, the digest of its value."""
+    return change.rule or NO_RULE if field_name is None else group_digest(group_value(change, field_name))
 
 
 def grouped(changes: Sequence[KeptChange], field_name: str | None, *, may_see: bool) -> list[ChangeGroup]:
@@ -92,4 +93,20 @@ _BY_RULE = """
 def counted_by_reason(tx: Transaction, hold_id: UUID) -> list[ChangeGroup]:
     """The groups by reason of a hold of records too big to read, by the rules' names alone."""
     found = tx.fetch_all(_Counted, _BY_RULE, {"hold_id": hold_id})
-    return [ChangeGroup(row.rule or "", None, None, row.changes, row.deletes) for row in found]
+    return [ChangeGroup(row.rule or NO_RULE, None, None, row.changes, row.deletes) for row in found]
+
+
+def groups_of(  # noqa: PLR0913  # the hold, what it holds, how to group it, and the caller's right
+    tx: Transaction, hold_id: UUID, held_whole: UUID | None, by: By, grouped_by: str | None, *, may_see: bool
+) -> list[ChangeGroup] | None:
+    """The waiting hold's groups, for a command; None when it can't be grouped so.
+
+    By a field only on a route that groups by one; a hold too big to read is grouped by reason alone,
+    and a delivery held as one not at all.
+    """
+    if by == "field" and grouped_by is None:
+        return None
+    if totals_of(tx, hold_id, held_whole).changes <= MOST_READ:
+        field_name = grouped_by if by == "field" else None
+        return grouped(all_of(tx, hold_id, held_whole), field_name, may_see=may_see)
+    return counted_by_reason(tx, hold_id) if by == "reason" and held_whole is None else None

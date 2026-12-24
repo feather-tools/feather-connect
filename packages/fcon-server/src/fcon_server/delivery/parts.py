@@ -26,6 +26,7 @@ type Kind = Literal["changes", "deletes"]
 CHANGES: frozenset[Kind] = frozenset({"changes"})
 DELETES: frozenset[Kind] = frozenset({"deletes"})
 BOTH = CHANGES | DELETES
+NO_RULE = "-"  # names the changes that no rule of their own holds; no rule can be called so
 _GROUP = re.compile(r"(?P<field>.+)=(?P<digest>[0-9a-f]{64})", re.DOTALL)
 
 
@@ -56,7 +57,7 @@ def group_of(text: str) -> Group | None:
 class Part:
     """Which changes of a hold of records are decided: those all of its names fit; of none, all that wait.
 
-    `rule` is a rule's name, "" for what no rule of its own holds; `kinds` says whether deletes, the
+    `rule` is a rule's name, `NO_RULE` for what no rule of its own holds; `kinds` says whether deletes, the
     other changes or both are decided, None when it was not said.
     """
 
@@ -123,9 +124,9 @@ class Chosen:
 
 def chosen(tx: Transaction, waiting: Sequence[Held], part: Part, route_id: UUID | None) -> Chosen:
     """The waiting changes the part names; raises `NothingOfItWaitsError` when it, or one of its keys, has none."""
-    found = [each for each in waiting if part.rule in (None, each.rule or "")]
+    found = [each for each in waiting if part.rule in (None, each.rule or NO_RULE)]
     if part.rule is not None and not found:
-        raise NothingOfItWaitsError(f"nothing in the hold waits because of the rule {part.rule or '(none)'}")
+        raise NothingOfItWaitsError(f"nothing in the hold waits because of the rule {part.rule}")
     if part.group is not None:
         found = _of_group(tx, found, part.group, route_id)
     missing = part.keys - {each.key for each in found}

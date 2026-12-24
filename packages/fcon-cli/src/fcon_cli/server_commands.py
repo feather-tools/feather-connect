@@ -16,6 +16,7 @@ import argparse
 import io
 import json
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TextIO, cast
@@ -98,6 +99,16 @@ def add_parsers(commands: Any) -> None:
     holds.add_argument("decision", nargs="?", choices=("show", "approve", "reject"), help="what to do with the hold")
     holds.add_argument("hold", nargs="?", type=UUID, help="the hold's id, as fcon holds shows it")
     holds.add_argument("--rule", metavar="NAME", help="decide only what this rule holds, as fcon holds show names it")
+    holds.add_argument(
+        "--group", metavar="GROUP", help="decide only this group, as fcon holds show --by field names it"
+    )
+    holds.add_argument(
+        "--kind",
+        action="append",
+        choices=("changes", "deletes"),
+        help="decide only the deletes, or only the other changes; given for each, both together",
+    )
+    holds.add_argument("--by", choices=("reason", "field"), help="show the hold's changes in groups too")
     holds.add_argument("--key", action="append", metavar="KEY", help="decide only this record; may be given again")
     holds.add_argument(
         "--as-shown",
@@ -196,13 +207,21 @@ def _listed_holds(env: Environment) -> list[Json]:
     return cast(list[Json], call(env, "GET", "/api/v1/holds").get("holds", []))
 
 
+@dataclass(frozen=True)
+class ShownBy:
+    """How `fcon holds show` shows a hold: where its page starts, None for the first, and what groups it gives, None for none."""
+
+    start: str | None = None
+    by: str | None = None
+
+
 def holds(  # noqa: PLR0913  # the command's own arguments, as the parser gives them
-    env: Environment, report: Report, decision: str | None, hold: UUID | None, asked: Json, start: str | None = None
+    env: Environment, report: Report, decision: str | None, hold: UUID | None, asked: Json, shown: ShownBy
 ) -> None:
     """`fcon holds`: the holds, waiting ones first; or one shown, or approved or rejected, whole or in part.
 
-    `asked` is what a decision says besides: its `rule`, `keys` and `reason`, and the `row_version` the
-    hold was shown at, None to decide what waits now. `start` is where the page `show` gives starts, None for the first.
+    `asked` is what a decision says besides: its `rule`, `group`, `keys`, `kinds` and `reason`, and the
+    `row_version` the hold was shown at, None to decide what waits now. `shown` is which page `show` gives, and its groups.
     """
     if decision is None:
         listed = _listed_holds(env)
@@ -215,7 +234,7 @@ def holds(  # noqa: PLR0913  # the command's own arguments, as the parser gives 
         report.closing = None if rows else "no holds."
         return
     if decision == "show":
-        _show_hold(env, report, hold, start)
+        _show_hold(env, report, hold, shown)
         return
     if hold is None:
         raise UsedWronglyError(
@@ -244,6 +263,8 @@ def _how_much(totals: Json) -> str:
 def _decide(env: Environment, decision: str, hold: UUID, asked: Json) -> Json:
     """The server's answer to the decision, made at the row version the hold was shown at, else at the one it has now."""
     as_shown = asked["row_version"] is not None
+    if as_shown and decision == "approve" and not asked["kinds"]:
+        asked = {**asked, "kinds": ["changes", "deletes"]}  # it was shown with how many deletes it holds
     if not as_shown:
         found = next((each for each in _listed_holds(env) if each["id"] == str(hold)), None)
         asked = {**asked, "row_version": 0 if found is None else found["row_version"]}  # not listed: the server says so
@@ -263,8 +284,8 @@ def _hold_state(hold: Json) -> str:
     return "waiting too long" if hold["waiting_too_long"] else hold["state"]
 
 
-def _show_hold(env: Environment, report: Report, hold: UUID | None, start: str | None) -> None:
-    """`fcon holds show`: a page of what the hold would change, a line for each change still waiting, from `start`.
+def _show_hold(env: Environment, report: Report, hold: UUID | None, by: ShownBy) -> None:
+    """`fcon holds show`: a page of what the hold would change, a line for each change still waiting, and its groups when asked.
 
     Then how much the hold holds, on every page, since a decision covers the whole hold unseen pages
     included (the owner, 24-Dec-2026); where the next page is, if any; and how to decide the hold.
@@ -274,7 +295,8 @@ def _show_hold(env: Environment, report: Report, hold: UUID | None, start: str |
             "hold-not-named", "fcon holds show", "showing a hold needs its id",
             f"Run: fcon holds show <hold id> --env {env.name}",
         )  # fmt: skip
-    page = "" if start is None else f"?from={quote(start)}"
+    asked = {name: value for name, value in (("from", by.start), ("by", by.by)) if value is not None}
+    page = f"?{urlencode(asked)}" if asked else ""
     shown = cast(Json, call(env, "GET", f"/api/v1/holds/{quote(str(hold))}{page}")["hold"])
     report.data = {"hold": shown}
     rows = [
@@ -291,6 +313,8 @@ def _show_hold(env: Environment, report: Report, hold: UUID | None, start: str |
     ]
     header = ("KEY", "CHANGE", "THERE NOW", "WOULD BE", "BEHIND", "RULE", "WHY IT WAITS")
     report.lines += _table([header, *rows]) if rows else []
+    if by.by is not None and shown["state"] == "waiting":
+        report.lines += _groups(shown["groups"], by.by)
     behind = f", {shown['behind']} later one(s) behind" if shown["behind"] else ""
     waits = f"{len(rows)} change(s) wait" if rows else "nothing of it waits"
     if shown.get("totals"):
@@ -304,6 +328,17 @@ def _show_hold(env: Environment, report: Report, hold: UUID | None, start: str |
         as_shown = f"{hold} --env {env.name} --as-shown {shown['row_version']}"
         report.closing += decide
         report.closing += f"  fcon holds approve {as_shown}\n  fcon holds reject {as_shown} --reason <why>"
+
+
+def _groups(groups: list[Json] | None, by: str) -> list[str]:
+    """The hold's groups, a line each, named as `--rule` or `--group` takes them; or that it is not grouped so."""
+    if groups is None:
+        return ["", f"It is not shown by {by}: the route names no group field, or too many changes wait."]
+    rows = [
+        (each["rule"] or each["group"], each["says"] or "", str(each["changes"]), str(each["deletes"] or ""))
+        for each in groups
+    ]
+    return ["", *_table([("RULE" if by == "reason" else "GROUP", "WHICH IS", "CHANGES", "DELETES"), *rows])]
 
 
 def _as_text(record: Json | None) -> str:
@@ -338,8 +373,9 @@ def _run(args: argparse.Namespace, env: Environment, report: Report, cwd: Path) 
         case "holds":
             asked: Json = {
                 "rule": args.rule, "keys": args.key or [], "reason": args.reason, "row_version": args.as_shown,
+                "group": args.group, "kinds": args.kind,
             }  # fmt: skip
-            holds(env, report, args.decision, args.hold, asked, args.start)
+            holds(env, report, args.decision, args.hold, asked, ShownBy(args.start, args.by))
         case "budgets":
             budget_command.budgets(env, report, args)
         case "publish":

@@ -13,12 +13,12 @@ from uuid import UUID
 
 from fcon_server.change_views import Badge, ChangeLine, change_line
 from fcon_server.dashboard.hold_list import STATES, HoldLine, HoldsFilter, HoldsPage
-from fcon_server.dashboard.hold_review import Asked, By, HoldReview
+from fcon_server.dashboard.hold_review import By, HoldReview
 from fcon_server.delivery.deciding import Covered
 from fcon_server.delivery.hold_changes import Totals
 from fcon_server.delivery.hold_groups import MOST_READ, ChangeGroup
 from fcon_server.delivery.holds import HoldShown
-from fcon_server.delivery.parts import Part
+from fcon_server.delivery.parts import NO_RULE, Part
 from fcon_server.run_views import (
     DELIVERIES_PATH,
     HOLDS_PATH,
@@ -42,7 +42,6 @@ RULE_FIELD, GROUP_FIELD, KEY_FIELD, KINDS_FIELD = "rule", "group", "key", "kinds
 VERSION_FIELD, DECISION_FIELD, WHAT_FIELD = "version", "decision", "what"
 APPROVE, REJECT = "approve", "reject"
 SELECTED = "selected"
-NO_RULE = "-"  # names the changes no rule of their own holds, in an address and a form; no rule can be called so
 NAMES_SHOWN = 10
 EVERY_CHANGE = "Every change waits for a person"
 _STATE_STYLES = {"waiting": "level-warning", "approved": "state-succeeded", "rejected": "state-failed"}
@@ -302,7 +301,7 @@ def _bys(review: HoldReview) -> tuple[MenuItem, ...]:
 def _group_name(group: ChangeGroup, number: int, grouped_by: str | None) -> tuple[str, str | None]:
     """What a group is called, and its rule's text; a value nobody may see here is only numbered."""
     if group.group is None:
-        return (group.rule, group.says) if group.rule else (EVERY_CHANGE, None)
+        return (EVERY_CHANGE, None) if group.rule in (None, NO_RULE) else (group.rule, group.says)
     return (group.says, None) if group.says is not None else (f"{grouped_by} {number}", None)
 
 
@@ -310,10 +309,11 @@ def _group_line(review: HoldReview, group: ChangeGroup, number: int) -> GroupLin
     """A group's row."""
     name, says = _group_name(group, number, review.grouped_by)
     if group.group is None:
-        only, part = group.rule or "", ((RULE_FIELD, group.rule or NO_RULE),)
+        only = group.rule or NO_RULE
+        part = ((RULE_FIELD, only),)
     else:
         only, part = group.group.rpartition("=")[2], ((GROUP_FIELD, group.group),)
-    asked = ((BY_FIELD, review.asked.by), (ONLY_FIELD, only or NO_RULE))
+    asked = ((BY_FIELD, review.asked.by), (ONLY_FIELD, only))
     return GroupLine(
         name=name,
         says=says,
@@ -338,17 +338,12 @@ def _name(line: ChangeLine) -> str:
 
 def _pages(review: HoldReview) -> tuple[Link | None, Link | None]:
     """The links to the changes before and after those shown."""
-    kept = ((BY_FIELD, review.asked.by), (ONLY_FIELD, _only(review.asked)))
+    kept = ((BY_FIELD, review.asked.by), (ONLY_FIELD, review.asked.only or ""))
     path = hold_path(review.hold.id)
     before = None if review.previous is None else address(path, (*kept, (FROM_FIELD, review.previous)))
     after = None if review.next is None else address(path, (*kept, (FROM_FIELD, review.next)))
     first = "First changes" if review.order == "too many" else "Previous changes"
     return None if before is None else Link(first, before), None if after is None else Link("Next changes", after)
-
-
-def _only(asked: Asked) -> str:
-    """The group the page is narrowed to, as an address names it."""
-    return "" if asked.only is None else asked.only or NO_RULE
 
 
 def _heading(review: HoldReview) -> str:
@@ -365,7 +360,7 @@ def hold_view(who: Who, review: HoldReview, now: datetime, alert: str | None = N
     is_in_parts = hold.state == "waiting" and hold.kind != "delivery"
     lines = [change_line(each) for each in review.changes]
     groups = tuple(_group_line(review, group, number) for number, group in enumerate(review.groups, 1))
-    fields: Fields = ((BY_FIELD, asked.by), (ONLY_FIELD, _only(asked)), (FROM_FIELD, asked.start))
+    fields: Fields = ((BY_FIELD, asked.by), (ONLY_FIELD, asked.only or ""), (FROM_FIELD, asked.start))
     previous, following = _pages(review)
     is_narrowed = asked.only is not None and asked.by != "record" and review.order != "too many"
     shown = next((group.name for group in groups if group.is_shown), "a group with no change left")
@@ -474,7 +469,7 @@ class ConfirmView:
 
 def part_fields(part: Part) -> Fields:
     """The part as a form names it."""
-    rule = () if part.rule is None else ((RULE_FIELD, part.rule or NO_RULE),)
+    rule = () if part.rule is None else ((RULE_FIELD, part.rule),)
     group = () if part.group is None else ((GROUP_FIELD, part.group.text),)
     return (*rule, *group, *((KEY_FIELD, key) for key in sorted(part.keys)))
 
