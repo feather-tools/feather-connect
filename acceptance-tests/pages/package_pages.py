@@ -40,7 +40,8 @@ What they add to publish a package file (openspec/changes/publish-page-and-roles
 - A file published is answered with a redirect to the package's page, whose notice says "shop-flows 1.3
   is published.", or that it "was published already: nothing was published twice."; with Install it
   now, the page shows the install as if Install had been pressed.
-- A file refused is answered with the Packages page, its alert giving the problem and what to do.
+- A file refused is answered with the Packages page, its alert giving the problem and what to do,
+  with the status the API gives the command.
 
 An install asked for is a row of `fcon.install_request`, by its version.
 
@@ -73,6 +74,7 @@ FILE_FIELD, INSTALL_FIELD, PUBLISH = "Package file", "Install it now", "Publish"
 FILE_NAME = "file"  # the file field's name in the form posted
 FILE_TYPE = "application/octet-stream"
 NO_PACKAGE = {"name": "holiday-list.txt", "mimeType": "text/plain", "buffer": b"This is a list, not a package.\n"}
+FILE_REFUSED_STATUS = 422  # as the API answers `fcon publish` for such a file
 NOT_A_PACKAGE = ("the file is not a package file", "build the package file again with fcon build")
 IS_PUBLISHED = "%s %s is published."
 PUBLISHED_ALREADY = "%s %s was published already: nothing was published twice."
@@ -177,7 +179,7 @@ class PackagesPage(DashboardScreen):
         """Why the answer is not the Packages page refusing the file as no package file, if it is not."""
         if urlparse(self.page.url).path != LIST_PATH:
             return "expected the Packages page, got %s" % self.where()
-        return self._refused_saying(REFUSED_STATUSES["refused"], NOT_A_PACKAGE)
+        return self._refused_saying(FILE_REFUSED_STATUS, NOT_A_PACKAGE)
 
     def publish_refused_problem(self, file):
         """Why the package file at the path, posted without the page's form, is not refused to this role, if it
