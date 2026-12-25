@@ -28,7 +28,7 @@
 - [ ] 3.6 Tickets noted on unchanged and never-held records while another read of the dataset is open, and not otherwise; pages show no record that was never held
 - [ ] 3.7 Asking again: the trigger event stored in the seal, once per waiting key, its seal task added after; an event seal's own "not sure" waits as a try, then is set aside with its reason; no restart of a readiness quiet time
 - [ ] 3.8 One open seal task of each kind per slice; the plan's coming back and the handing on of events taken out
-- [ ] 3.9 The missing records and their fetches in a complete read; its progress kept, taken over by the next attempt, tries spent only without progress; the early stop; no answer set aside
+- [ ] 3.9 The missing records and their fetches in a complete read; taken over by the next attempt from what is stored, tries spent only when no answer was stored; a fresh sign-in for each fetch; the early stop; no answer set aside
 - [ ] 3.10 The host fetches for one slice of a table; the catalog says so; a package built earlier counts as having no fetch
 - [ ] 3.11 The in-memory engine, `MemorySource` and `fcon data read` in full delete by the same rule
 - [ ] 3.12 A comparison of a million records sealed while an event seal is open: its time measured, noted in this file

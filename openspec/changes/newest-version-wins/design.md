@@ -56,7 +56,8 @@ Under the slice's sealing lock, for each record a block holds and each "gone" a 
 | Answered before the kept one was asked | Older: left out, and counted in the log |
 | Overlapped, content differs | Not sure: left out, and asked for again (decision 4) |
 
-Of one read's own copies the last wins first, as today. A read that found a record unchanged keeps only
+Copies with the same asked ticket answer the same question: the later one wins, as today, also when a long
+poll is sealed in parts. A read that found a record unchanged keeps only
 its key and fingerprint. If the kept record changed before the seal, there is no copy left to write, so
 unless it is older it is asked for again. A record with no tickets was kept before the upgrade: anything
 is newer.
@@ -127,23 +128,25 @@ in the slice, not among the keys read, and last settled before the list was aske
 read by someone later, so its absence from this list says nothing; the next comparison looks at it.
 
 Then, in the same task, it runs one fetch after another into the same read, 100 keys and then 500 at a time,
-exactly as an event seal does: the same frame to the host, connection, budget and checks. Each has its own
-asked ticket, so its answers are newer than the list and than anything kept before it.
+exactly as an event seal does: the same frame to the host, budget and checks. Each has its own asked ticket, so
+its answers are newer than the list and than anything kept before it. Each takes the connection's sign-in anew,
+so checks that take hours don't outlive their token.
 
 | The source's answer for a missing record | What happens |
 |---|---|
-| The record | Stored as read: the list left it out |
+| The record, or one the dataset's transform skips | Stored as read: the list left it out |
 | Not there | Stored as a delete, in the read's version |
-| An error for now, a crash, the time limit | The task is tried again, going on from the last record checked |
-| An error for good, or no word about it | The record is kept, and set aside as "fetch failed", as an event's is |
+| An error for now, a crash, the time limit | The task is tried again, going on where it stopped |
+| An error for good, or no word about it | The record is kept, its key stored as read, and set aside as "fetch failed", as an event's is |
 
-**Going on.** The version keeps, after each fetch, the last key checked, how many were checked and how many were
-still there. With that on it, a version isn't cleaned up when an attempt ends: the next attempt takes it over,
-as one that waited for its budget is today, and lists nothing again. A try is spent unless the last key
-checked moved in it, the rule issue 179 set for a stored position. Missing records are finite, so it ends.
+**Going on.** When the list ends, the version keeps the list's asked ticket. A version with one isn't cleaned up
+when an attempt ends: the next attempt takes it over, as one that waited for its budget is today, and lists
+nothing again. What is left to check needs no cursor: the missing records are worked out again, and those already
+answered are among the version's stored keys and deletes. A try is spent unless an answer was stored in it, the
+rule issue 179 set for a stored position. Missing records are finite, so it ends.
 
 **An incomplete list.** The keys are checked in the order of their hash, so the first 100 are a fair sample of
-all. When more than half of them are still there, the read fails for good: "the source's list is incomplete:
+all; a first fetch cut short is made up to 100 by the next. When more than half of them are still there, the read fails for good: "the source's list is incomplete:
 73 of the first 100 records it left out are still there. Nothing was changed. Check the source, then run it
 again." Its version is cleaned up.
 
@@ -210,7 +213,7 @@ Against a real Postgres, with a source whose answers the test holds back and let
     bring a later one: none is sent before the decision, and after it the newest goes.
 12. An incomplete list, an error, a time-out and a silent source each delete nothing.
 13. A mass delete checked across three budget windows, a time-out and a killed worker: no key whose answer was stored is
-    asked for again, and one version holds every delete.
+    asked for again, and one version holds every delete. An access token that expires every few fetches changes nothing.
 14. A comparison's seal and an event seal of one slice at the same moment, both ways round: neither locks the other out.
 
 Parts 207 and 208 add polls, syncs by id and force pushes to the same harness.
@@ -247,7 +250,7 @@ never a key.
 ## Migration Plan
 
 One migration, adding only: the sequence `fcon.read_ticket`; `asked` and `answered`, optional, on `fcon.record_block` and
-`fcon.record_state`; `way`, with a default, and `check_progress`, optional, on `fcon.version`; `sealed_ticket`, optional, on
+`fcon.record_state`; `way`, with a default, and `list_asked`, optional, on `fcon.version`; `sealed_ticket`, optional, on
 `fcon.dataset_progress`. Two unique indexes are replaced by wider ones, as earlier migrations did: the previous version
 still runs, as it looks for an open read itself. The upgrade grants the app user the sequence.
 

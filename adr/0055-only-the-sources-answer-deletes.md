@@ -27,7 +27,8 @@ read has already: its host, connection, call budget, tries, blocks and one seal.
    before the list was asked for, and not among the keys read. It fetches them in the same read.
 2. A record found is stored as read; "not there" is stored as a delete. A failure for now is tried
    again. No answer for good keeps the record and sets it aside as "fetch failed".
-3. Progress is kept with the read's version, so a wait, a stop or a crash goes on from there.
+3. The answers are stored in the read's version, which the task's next attempt takes over, so a wait, a
+   stop or a crash goes on from there.
 4. More than half of the first 100 checked still there: the read fails as incomplete, keeping nothing.
 5. A source without `fetch` deletes nothing.
 
