@@ -29,15 +29,46 @@ CONNECTORS_PATH = "/connectors"
 PACKAGES_PATH = "/packages"
 FLOWS_PATH = "/flows"
 WORKERS_PATH = "/workers"
+ROUTES_PATH = "/routes"
+DELIVERIES_PATH = "/deliveries"
+DATA_PATH = "/data"
+HOLDS_PATH = "/holds"
+USERS_PATH = "/users"
+TOKENS_PATH = "/tokens"
+AUDIT_PATH = "/audit"
+REGISTRY_PATH = "/registry"
+PICTURE_PATH = "/flow-picture"
+COUNTS_PATH = "/record-counts"
+READINESS_PATH = "/readiness"
+BUDGETS_PATH = "/budgets"
+SEARCH_PATH = "/search"  # the box in every page's header
 # The sidebar's items, in order: the one plain menu every role sees until #108 narrows it by role.
 MENU = (
     ("Overview", OVERVIEW_PATH),
     ("Runs", RUNS_PATH),
     ("Flows", FLOWS_PATH),
+    ("Routes", ROUTES_PATH),
+    ("Data", DATA_PATH),
+    ("Holds", HOLDS_PATH),
     ("Packages", PACKAGES_PATH),
     ("Connections", CONNECTIONS_PATH),
     ("Connectors", CONNECTORS_PATH),
     ("Workers", WORKERS_PATH),
+    ("Administration", USERS_PATH),
+)
+# The pages under one item of the menu, as tabs over each of them (dashboard-pages).
+OVERVIEW_TABS = (
+    ("Overview", OVERVIEW_PATH),
+    ("Flow picture", PICTURE_PATH),
+    ("Record counts", COUNTS_PATH),
+    ("Readiness", READINESS_PATH),
+    ("Budgets", BUDGETS_PATH),
+)
+ADMINISTRATION_TABS = (
+    ("Users", USERS_PATH),
+    ("API tokens", TOKENS_PATH),
+    ("Audit log", AUDIT_PATH),
+    ("Registry", REGISTRY_PATH),
 )
 STYLESHEET_PATH = "/static/fcon.css"
 SIGN_OUT_PATH = "/sign-out"
@@ -69,7 +100,7 @@ class Link:
 
 @dataclass(frozen=True)
 class MenuItem:
-    """An item of the sidebar, and whether it is the page shown."""
+    """An item of the sidebar or of a page's tabs, and whether it is the page shown."""
 
     text: str
     href: str
@@ -83,7 +114,8 @@ class Shell:
     The header (product, environment, who is signed in, Sign out), one plain sidebar, the
     breadcrumbs, the heading, and Reload: a `GET` form to the page's own address, its query
     kept as hidden fields. `warning` is a line above the heading, for an operator or above while
-    a live worker runs its package hosts unisolated (host-isolation, decision 8).
+    a live worker runs its package hosts unisolated (host-isolation, decision 8). `tabs` are the pages
+    beside this one; the header's search box leads to `search_path`.
     """
 
     title: str
@@ -98,6 +130,8 @@ class Shell:
     stylesheet: str = STYLESHEET_PATH
     sign_out_path: str = SIGN_OUT_PATH
     warning: str | None = None
+    tabs: tuple[MenuItem, ...] = ()
+    search_path: str = SEARCH_PATH
 
 
 @dataclass(frozen=True)
@@ -105,6 +139,7 @@ class Who:
     """Who is signed in, and the environment's name, as the header shows them; whether every change needs a reason.
 
     `unisolated`: whether a live worker runs its package hosts unisolated, told only to an operator or above.
+    `may_decide_holds` and `may_see_personal_data` are the person's grants besides their role.
     """
 
     environment: str
@@ -112,6 +147,8 @@ class Who:
     role: str
     protected: bool = False
     unisolated: bool = False
+    may_decide_holds: bool = False
+    may_see_personal_data: bool = False
 
     def may(self, action: Action) -> bool:
         """Whether the signed-in role may do `action`, so its page shows the form."""
@@ -138,8 +175,12 @@ def shell(  # noqa: PLR0913  # the page's place: who, where in the menu, its hea
     path: str,
     crumbs: Sequence[Link] = (),
     fields: Fields = (),
+    tabs: Sequence[tuple[str, str]] = (),
 ) -> Shell:
-    """The shell of a page at `path` (with `fields` as its query), under the menu item whose address is `current`."""
+    """The shell of a page at `path` (with `fields` as its query), under the menu item whose address is `current`.
+
+    `tabs` are the pages beside it, by text and address; the one at `path` is marked.
+    """
     menu = tuple(MenuItem(text, href, href == current) for text, href in MENU)
     return Shell(
         title=page_title(heading),
@@ -151,6 +192,7 @@ def shell(  # noqa: PLR0913  # the page's place: who, where in the menu, its hea
         reload_path=path,
         reload_fields=fields,
         warning=UNISOLATED_WARNING if who.unisolated else None,
+        tabs=tuple(MenuItem(text, href, href == path) for text, href in tabs),
     )
 
 
@@ -266,32 +308,44 @@ class WaitingLine:
 
 
 @dataclass(frozen=True)
+class LookLine:
+    """A line of what needs a look: what, with the page to look on for who may open it, and how many."""
+
+    what: Link
+    count: int
+
+
+@dataclass(frozen=True)
 class OverviewView:
-    """The overview: its numbers, the runs that failed lately, and the waiting work by kind."""
+    """The overview: its numbers, today's records, what needs a look, the runs that failed lately, the waiting work."""
 
     shell: Shell
     tiles: tuple[Tile, ...]
     failed: tuple[FailedLine, ...]
     waiting: tuple[WaitingLine, ...]
     nothing_yet: str | None
+    records: tuple[Tile, ...]
+    look: tuple[LookLine, ...]
 
 
-def overview_view(who: Who, overview: Overview) -> OverviewView:
-    """The overview for `who`; it says nothing is there yet while no worker, run or waiting work is."""
+def overview_view(who: Who, overview: Overview, records: tuple[Tile, ...], look: tuple[LookLine, ...]) -> OverviewView:
+    """The overview for `who`, with today's records and what needs a look; it says nothing is there yet while no worker, run or waiting work is."""
     tiles = (
         Tile("failed-runs", str(overview.failed_runs), "runs failed in the last 24 hours"),
         Tile("workers", f"{overview.workers_alive} of {overview.workers_all}", "workers alive"),
         Tile("waiting", str(overview.waiting_total), "tasks waiting"),
     )
     waiting = [WaitingLine(f"{KIND_NAMES[kind]} tasks", count) for kind, count in overview.waiting.items()]
-    waiting.append(WaitingLine("Deliveries on hold", overview.on_hold))
+    waiting.append(WaitingLine("Whole deliveries on hold", overview.on_hold))
     empty = not (overview.workers_all or overview.waiting_total or overview.failed_runs or overview.on_hold)
     return OverviewView(
-        shell=shell(who, current=OVERVIEW_PATH, heading="Overview", path=OVERVIEW_PATH),
+        shell=shell(who, current=OVERVIEW_PATH, heading="Overview", path=OVERVIEW_PATH, tabs=OVERVIEW_TABS),
         tiles=tiles,
         failed=tuple(FailedLine(run.flow, when(run.failed_at), run_path(run.id)) for run in overview.failed_lately),
         waiting=tuple(waiting),
         nothing_yet=NOTHING_YET if empty else None,
+        records=records,
+        look=look,
     )
 
 

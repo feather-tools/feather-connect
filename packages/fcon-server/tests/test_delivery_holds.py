@@ -12,6 +12,7 @@ from dataclasses import dataclass, replace
 from uuid import UUID
 
 import pytest
+from data_kit import define_also
 from server_kit import Ledger, an_order, kept_of
 
 from fcon_sdk.core.gate_judging import EVERY_DELIVERY
@@ -596,3 +597,17 @@ def test_a_record_refused_in_a_released_delivery_is_sent_again_when_asked(wareho
 @dataclass(frozen=True)
 class Ids:
     id: UUID
+
+
+def test_a_holds_slice_hides_its_personal_part_from_one_without_the_right(warehouse: Ledger):
+    held_whole(warehouse)
+    define_also(warehouse, personal=["ordered_at"])
+    reader = replace(approver(warehouse), may_see_personal_data=True)
+
+    [hidden] = holds.list_holds(warehouse.store, approver(warehouse))
+    [whole] = holds.list_holds(warehouse.store, reader)
+
+    assert (hidden.slice, whole.slice) == ("****", "18 Oct 2026")
+    for show in (holds.one_hold, holds.show_hold):
+        shown = [show(warehouse.store, each, hidden.id).slice for each in (approver(warehouse), reader)]
+        assert shown == ["****", "18 Oct 2026"]

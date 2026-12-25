@@ -199,6 +199,7 @@ def keep(tx: Transaction, delivery_id: UUID, blocks: Sequence[tuple[int, Sequenc
 class KeptBlock:
     """The kept changes of one of a delivery's blocks."""
 
+    id: UUID
     number: int
     changes: list[KeptChange]
 
@@ -227,7 +228,7 @@ _OF_WHOLE = """
 def of_whole_delivery(tx: Transaction, delivery_id: UUID, number: int | None = None) -> list[KeptBlock]:
     """What is kept of a delivery that waits, or was approved, as one: every block, or only block `number`."""
     found = tx.fetch_all(_Stored, _OF_WHOLE, {"delivery_id": delivery_id, "number": number})
-    return [KeptBlock(block.number, decode_kept(block.data)) for block in found]
+    return [KeptBlock(block.id, block.number, decode_kept(block.data)) for block in found]
 
 
 @dataclass(frozen=True)

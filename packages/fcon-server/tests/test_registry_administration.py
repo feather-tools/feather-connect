@@ -27,12 +27,17 @@ from fcon_server.registry.administration import (
     indexes_to_ask,
     list_indexes,
     remove_index,
+    remove_shown_index,
     set_limits,
     show_limits,
+    show_registry,
 )
 from fcon_server.registry.indexes import PYPI, PackageIndex
 from fcon_server.registry.limits import DEFAULTS, Limits
 from fcon_server.store.context import Context
+from fcon_server.store.errors import ChangedBySomeoneElseError, NotFoundError
+from fcon_server.store.ids import new_id
+from fcon_server.store.tables import STORED_FILE
 from fcon_server.store.transaction import Store
 from fcon_server.users.rights import Caller, NotAllowedError, Role
 
@@ -256,3 +261,74 @@ def test_setting_a_limit_is_audited(store: Store, tenant: Context, database_url:
 def test_only_an_administrator_sets_the_limits(store: Store, tenant: Context):
     with pytest.raises(NotAllowedError):
         set_limits(store, Caller(tenant, Role.OPERATOR), LimitsChange(file_bytes=1))
+
+
+# -- as the dashboard's page shows and changes them (dashboard-pages, design decision 8) ----------
+
+
+@pytest.mark.database
+def test_the_registry_shows_its_indexes_limits_and_space_used(store: Store, tenant: Context):
+    admin = administrator(tenant)
+    add_index(store, admin, NewIndex(TEAM, "ci", "hunter2"), KEY)
+    with store.transaction(tenant) as tx:
+        tx.insert(STORED_FILE, {"sha256": "a" * 64, "size": 1234, "is_complete": True})
+
+    shown = show_registry(store, admin)
+
+    [index] = shown.indexes
+    assert (index.url, index.username, index.has_password, index.added_by) == (TEAM, "ci", True, admin.context.actor)
+    assert (shown.limits, shown.used_bytes) == (DEFAULTS, 1234)
+
+
+@pytest.mark.database
+def test_an_index_shown_is_removed(store: Store, tenant: Context):
+    admin = administrator(tenant)
+    add_index(store, admin, NewIndex(TEAM), KEY)
+    [index] = show_registry(store, admin).indexes
+
+    remove_shown_index(store, admin, index.id, index.row_version)
+
+    assert show_registry(store, admin).indexes == ()
+
+
+@pytest.mark.database
+def test_an_index_of_another_tenant_is_not_found(store: Store, tenant: Context, new_tenant: Callable[[], Context]):
+    add_index(store, administrator(tenant), NewIndex(TEAM), KEY)
+    [index] = show_registry(store, administrator(tenant)).indexes
+
+    with pytest.raises(NotFoundError):
+        remove_shown_index(store, administrator(new_tenant()), index.id, index.row_version)
+
+
+@pytest.mark.database
+def test_a_limit_changed_since_it_was_read_is_kept(store: Store, tenant: Context):
+    admin = administrator(tenant)
+    read = show_registry(store, admin).limits_version
+    set_limits(store, admin, LimitsChange(quota_bytes=20_000_000_000), read)
+
+    with pytest.raises(ChangedBySomeoneElseError):
+        set_limits(store, admin, LimitsChange(quota_bytes=30_000_000_000), read)
+
+    assert show_limits(store, admin).quota_bytes == 20_000_000_000
+
+
+@pytest.mark.database
+def test_a_limit_that_is_so_already_changes_nothing(store: Store, tenant: Context, database_url: str):
+    admin = administrator(tenant)
+    set_limits(store, admin, LimitsChange(quota_bytes=20_000_000_000), 1)
+    before = audited(database_url, tenant, "fcon.registry_limit")
+
+    set_limits(store, admin, LimitsChange(quota_bytes=20_000_000_000), 1)
+
+    assert audited(database_url, tenant, "fcon.registry_limit") == before
+
+
+@pytest.mark.database
+@pytest.mark.parametrize("act", ["show", "remove"])
+def test_only_an_administrator_sees_the_registrys_page(store: Store, tenant: Context, act: str):
+    developer = Caller(tenant, Role.DEVELOPER)
+    with pytest.raises(NotAllowedError):
+        if act == "show":
+            show_registry(store, developer)
+        else:
+            remove_shown_index(store, developer, new_id(), 1)

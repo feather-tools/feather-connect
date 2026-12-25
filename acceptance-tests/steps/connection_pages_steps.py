@@ -55,6 +55,7 @@ def step_operator_signed_in_slow(context):
     context.connection_page.server_slow()
     context.run_actions.server_slow()
     context.flows_page.server_slow()
+    context.route_page.server_slow()
 
 
 @given('two operators have the page of the connection "{name:CText}" open')

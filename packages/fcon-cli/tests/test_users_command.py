@@ -1,4 +1,4 @@
-"""Tests of `fcon users add` (design point 1, § How it is built).
+"""Tests of `fcon users` (design point 1, § How it is built).
 
 The password is asked on a terminal, else read as one line of stdin; every refusal goes through the error helper,
 exit code 2. It acts as `system:cli` in the tenant `default`.
@@ -323,9 +323,9 @@ def test_the_list_shows_each_user_with_role_and_state(capsys: pytest.CaptureFixt
     assert users_run(capsys, "list") == (
         0,
         (
-            "NAME             ROLE           STATE   DISPLAY NAME\n"
-            "ann              administrator  active\n"
-            "ben@example.com  operator       active  Ben\n"
+            "NAME             ROLE           STATE   HOLDS  PERSONAL DATA  DISPLAY NAME\n"
+            "ann              administrator  active  no     no\n"
+            "ben@example.com  operator       active  no     no             Ben\n"
         ),
         "",
     )
@@ -389,6 +389,43 @@ def test_the_same_role_says_so(capsys: pytest.CaptureFixture[str]):
     )
 
 
+@pytest.mark.database
+def test_a_user_is_added_with_the_grants_given(
+    database: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    users_add(monkeypatch, capsys, "ann", "--approver", "--personal-data")
+
+    [row] = users(database)
+    assert (row["is_hold_approver"], row["is_personal_data_reader"]) == (True, True)
+
+
+@pytest.mark.database
+def test_the_grants_of_a_user_are_given_and_taken_back(ann_and_ben: str, capsys: pytest.CaptureFixture[str]):
+    given = users_run(capsys, "set-grants", "ben@example.com", "--approver", "yes", "--personal-data", "yes")
+    taken = users_run(capsys, "set-grants", "Ben@example.com", "--personal-data", "no")
+
+    assert given == (0, "ben@example.com, from their next page: decides holds yes, sees personal data yes.\n", "")
+    assert taken == (0, "ben@example.com, from their next page: decides holds yes, sees personal data no.\n", "")
+    ben = users(ann_and_ben)[1]
+    assert (ben["is_hold_approver"], ben["is_personal_data_reader"]) == (True, False)
+
+
+@pytest.mark.database
+@pytest.mark.usefixtures("ann_and_ben")
+def test_grants_a_user_has_already_say_so(capsys: pytest.CaptureFixture[str]):
+    code, out, _ = users_run(capsys, "set-grants", "ben@example.com", "--approver", "no")
+
+    assert (code, out) == (0, "ben@example.com, as before: decides holds no, sees personal data no.\n")
+
+
+@pytest.mark.database
+@pytest.mark.usefixtures("ann_and_ben")
+def test_the_grants_of_no_one_are_a_problem(capsys: pytest.CaptureFixture[str]):
+    code, _, err = users_run(capsys, "set-grants", "nobody", "--approver", "yes")
+
+    assert (code, err.splitlines()[0]) == (2, "error: no user is named nobody.")
+
+
 def test_a_role_that_does_not_exist_is_a_usage_problem(capsys: pytest.CaptureFixture[str]):
     code, _, err = users_run(capsys, "set-role", "ben@example.com", "boss")
     first = err.splitlines()[0]
@@ -420,10 +457,14 @@ def test_the_only_administrator_is_a_problem(capsys: pytest.CaptureFixture[str],
 @pytest.mark.usefixtures("ann_and_ben")
 @pytest.mark.parametrize(
     "argv",
-    [("disable", "nobody"), ("enable", "nobody"), ("set-role", "nobody", "viewer")],
-    ids=["disable", "enable", "set-role"],
+    [("disable", "nobody"), ("enable", "nobody"), ("set-role", "nobody", "viewer"), ("reset-password", "nobody")],
+    ids=["disable", "enable", "set-role", "reset-password"],
 )
-def test_a_name_nobody_has_is_a_problem(capsys: pytest.CaptureFixture[str], argv: tuple[str, ...]):
+def test_a_name_nobody_has_is_a_problem(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], argv: tuple[str, ...]
+):
+    monkeypatch.setattr("sys.stdin", io.StringIO("a-reset-password-1\n"))
+
     assert users_run(capsys, *argv) == (
         2,
         "",
@@ -440,3 +481,48 @@ def test_a_user_added_as_an_approver_may_decide_holds(
     users_add(monkeypatch, capsys, "olga", "--role", "operator", "--approver")
 
     assert [user["is_hold_approver"] for user in users(database)] == [False, True]
+
+
+# -- a lost password -------------------------------------------------------
+
+
+@pytest.mark.database
+def test_a_reset_password_works_for_one_sign_in_and_says_so(
+    ann_and_ben: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    monkeypatch.setattr("sys.stdin", io.StringIO("ben-reset-password-1\n"))
+
+    assert users_run(capsys, "reset-password", "Ben@example.com") == (
+        0,
+        (
+            "reset the password of ben@example.com; every session of theirs has ended, and their API tokens still"
+            " work.\nThe new password works for one sign-in; then they choose their own.\n"
+        ),
+        "",
+    )
+    assert users(ann_and_ben)[1]["must_choose_password"] is True
+
+
+@pytest.mark.database
+def test_the_only_administrator_resets_their_own_password_on_the_server(
+    ann_and_ben: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    before = users(ann_and_ben)[0]["password_hash"]
+    monkeypatch.setattr("sys.stdin", io.StringIO("ann-reset-password-1\n"))
+
+    code, _, _ = users_run(capsys, "reset-password", "ann")
+
+    assert (code, users(ann_and_ben)[0]["password_hash"] != before) == (0, True)
+
+
+@pytest.mark.database
+@pytest.mark.usefixtures("ann_and_ben")
+def test_a_weak_reset_password_is_a_problem_and_never_printed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    monkeypatch.setattr("sys.stdin", io.StringIO("q7zx\n"))
+
+    code, out, err = users_run(capsys, "reset-password", "ben@example.com")
+
+    assert (code, out, err.splitlines()[0].startswith("error: the password is too short")) == (2, "", True)
+    assert "q7zx" not in out + err

@@ -111,8 +111,27 @@ def test_a_protected_environment_needs_a_reason_to_approve_anything(
         {"row_version": 1, "rule": ""},
         {"row_version": 1, "keys": "1001"},
         {"row_version": 1, "keys": [1001]},
+        {"row_version": 1, "group": "department=dairy"},
+        {"row_version": 1, "group": 7},
+        {"row_version": 1, "kinds": "deletes"},
+        {"row_version": 1, "kinds": []},
+        {"row_version": 1, "kinds": [["deletes"]]},
+        {"row_version": 1, "kinds": ["updates"]},
     ],
-    ids=["no-row-version", "a-text-row-version", "a-number-rule", "an-empty-rule", "one-text", "number-keys"],
+    ids=[
+        "no-row-version",
+        "a-text-row-version",
+        "a-number-rule",
+        "an-empty-rule",
+        "one-text",
+        "number-keys",
+        "a-group-by-value",
+        "a-number-group",
+        "one-kind",
+        "no-kind",
+        "a-list-of-kinds",
+        "no-such-kind",
+    ],
 )
 def test_a_decision_not_of_the_apis_form_is_refused(
     api: TestClient, make_token: MakeToken, held: Ledger, body: dict[str, object]
@@ -305,3 +324,51 @@ def test_a_hold_changed_since_it_was_read_is_not_decided(api: TestClient, make_t
     answer = decide(api, token, {**hold, "row_version": hold["row_version"] + 1}, "approve")
 
     assert (answer.status_code, answer.json()["error"]["code"]) == (409, "changed-by-someone-else")
+
+
+# In groups, and deletes apart.
+
+
+@pytest.fixture
+def mixed(store: Store) -> Ledger:
+    """A route grouped by department whose one hold is of order 1001, of the dairy, and the delete of 1002."""
+    settings = {"approval-group": "department"}
+    dataset_id, routes = a_catalog(store, DEFAULT, {"tills": {"settings": settings}})
+    route = Ledger(store, DEFAULT, dataset_id, routes["tills"])
+    attempt = route.started(route.seal(an_order(1001), an_order(1002)))
+    dairy, gone = route.run(lambda tx: sending.block_changes(tx, attempt, 0)).changes
+    changes = (
+        kept_of(dairy, record={"department": "dairy"}, rule="price-moves", line="amount moves over 30%"),
+        kept_of(gone, op="delete", record=None, current={"department": "bakery"}, known_from="last sent", rule="gone"),
+    )
+    route.take_out(attempt, *(ToHold(change) for change in changes))
+    return route
+
+
+def test_a_hold_is_shown_in_groups_and_decided_by_one(api: TestClient, make_token: MakeToken, mixed: Ledger):
+    token = make_token(Role.OPERATOR, may_decide_holds=True, may_see_personal_data=True)
+    path = f"/api/v1/holds/{hold_of(mixed)}"
+
+    hold = api.get(path, params={"by": "field"}, headers=as_(token)).json()["hold"]
+    dairy, bakery = sorted(hold["groups"], key=lambda group: group["says"], reverse=True)
+    decided = decide(api, token, hold, "approve", group=dairy["group"]).json()
+
+    assert (dairy["says"], dairy["changes"], dairy["deletes"], dairy["rule"]) == ("dairy", 1, 0, None)
+    assert (bakery["says"], bakery["deletes"]) == ("bakery", 1)
+    assert (decided["state"], decided["left"]) == ("waiting", 1)
+    assert api.get(path, params={"by": "price"}, headers=as_(token)).status_code == 422
+    assert shown(api, token, hold_of(mixed))["groups"] is None
+
+
+def test_deletes_are_approved_with_changes_only_when_both_are_named(
+    api: TestClient, make_token: MakeToken, mixed: Ledger
+):
+    token = make_token(Role.OPERATOR, may_decide_holds=True)
+    hold = shown(api, token, hold_of(mixed))
+
+    refused = decide(api, token, hold, "approve", reason="sold out")
+    changes = decide(api, token, hold, "approve", kinds=["changes"])
+
+    assert (refused.status_code, refused.json()["error"]["code"]) == (422, "mixed-approval")
+    assert "1 change and 1 delete" in refused.text
+    assert (changes.status_code, changes.json()["left"]) == (200, 1)

@@ -66,8 +66,9 @@ jobs:
     name: Tests
     if: github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    # The suite took 24-29 minutes by Dec-2026, so 30 left no margin (#171).
-    timeout-minutes: 40
+    # The suite took 24-29 minutes by Dec-2026, so 30 left no margin (#171); with the dashboard pages'
+    # tests it takes 33-40+ on a slow runner, so 40 left none either (#174, #188). Until #85 runs it in parallel.
+    timeout-minutes: 60
     services:
       postgres:
         image: postgres:18

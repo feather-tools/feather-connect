@@ -148,10 +148,10 @@ def test_the_list_never_shows_a_token(database: str, capsys: pytest.CaptureFixtu
     assert (code, lines) == (
         0,
         [
-            "NAME     USER       ROLE       PERSONAL DATA  HOLDS  SCOPE         STATE    EXPIRES",
-            "ci       build-bot  developer  yes            no     all           active   <time>",
-            "dash     build-bot  viewer     no             no     all           revoked  <time>",
-            "publish  build-bot  operator   no             no     publish only  active   <time>",
+            "NAME     USER       ROLE       PERSONAL DATA  HOLDS  SCOPE         STATE    LAST USED  EXPIRES",
+            "ci       build-bot  developer  yes            no     all           active   never      <time>",
+            "dash     build-bot  viewer     no             no     all           revoked  never      <time>",
+            "publish  build-bot  operator   no             no     publish only  active   never      <time>",
         ],
     )
 
@@ -213,7 +213,7 @@ def test_a_publishing_token_below_an_operator_is_refused(database: str, capsys: 
         2,
         [
             (
-                "error: ci-publish would be a viewer's token: a token that may only publish needs an operator or above, "
+                "error: the token ci-publish would be a viewer's: a token that may only publish needs an operator or above, "
                 "as publishing does."
             ),
             (

@@ -38,12 +38,16 @@ WHAT_A_RULE_IS = (
     " each but 'off' may end in ', hold group' or ', hold delivery'"
 )
 
-_SCOPE = re.compile(r"(?P<rule>.*?) *, *hold +(?P<scope>group|delivery)")
+LONGEST_RULE = 300  # characters of the spelling of a rule that is set: a field's name with room for the rest
+
+# What comes before a run of spaces never ends in one, and the run is taken whole (`++`), so a line of many
+# spaces is tried from one place, not from each of them.
+_SCOPE = re.compile(r"(?P<rule>.*?)(?<! ) *+, *+hold ++(?P<scope>group|delivery)")
 # A limit's digits are bounded: more of them is a typing mistake.
 _NUMBER = r"\d{1,15}(?:\.\d{1,10})?"
-_MOVES = re.compile(rf"(?P<field>.+?) +moves +over +(?P<over>{_NUMBER})(?P<percent> *%)?", re.ASCII)
-_OUT_OF_BOUNDS = re.compile(rf"(?P<field>.+?) +(?P<side>below|above) +(?P<limit>-?{_NUMBER})", re.ASCII)
-_CHANGES = re.compile(r"(?P<field>.+?) +changes")
+_MOVES = re.compile(rf"(?P<field>.+?)(?<! ) ++moves ++over ++(?P<over>{_NUMBER})(?P<percent> *%)?", re.ASCII)
+_OUT_OF_BOUNDS = re.compile(rf"(?P<field>.+?)(?<! ) ++(?P<side>below|above) ++(?P<limit>-?{_NUMBER})", re.ASCII)
+_CHANGES = re.compile(r"(?P<field>.+?)(?<! ) ++changes")
 _ANY_OF = re.compile(r"any +(?P<what>new|update|delete)")
 _FLOW_CODE = re.compile(r"flow +code")
 
@@ -66,10 +70,13 @@ def read_mode(text: str) -> Mode:
 
 
 class RuleError(ValueError):
-    """A text that is not a rule; its message says what one is."""
+    """A text that is not a rule; its message says what one is, or how long one can be."""
 
     def __init__(self, text: str) -> None:
-        super().__init__(f"{text!r} is not a rule: a rule is {WHAT_A_RULE_IS}")
+        if len(text) > LONGEST_RULE:
+            super().__init__(f"a rule of {len(text):,} characters is too long: a rule has at most {LONGEST_RULE}")
+        else:
+            super().__init__(f"{text!r} is not a rule: a rule is {WHAT_A_RULE_IS}")
 
 
 def _number_text(number: Decimal) -> str:
@@ -165,7 +172,8 @@ type Rule = Moves | OutOfBounds | Changes | AnyOf | FlowCode | Off
 def read_rule(text: str) -> Rule:
     """The rule a line spells; raises `RuleError`, saying what a rule is, for anything else.
 
-    Spaces around words are free, except inside a field's name, which is kept as it is written.
+    Spaces around words are free, except inside a field's name, which is kept as it is written. A rule
+    longer than `LONGEST_RULE` is read too: the limit is of what may be set, not of what is stored.
     """
     line = text.strip()
     if not line.isprintable():  # one line, with no tab or control character a list would show wrongly
@@ -271,29 +279,29 @@ def _earlier(piece: Piece, field: str) -> object:
 def _why_moves(rule: Moves, piece: Piece) -> str | None:
     """Why a number that moves too far waits: how far it moves, or that there is no number to tell it from."""
     value, earlier = (piece.record or {}).get(rule.field), _earlier(piece, rule.field)
-    new = _number(value)
+    new = number_in(value)
     if new is None:
         return _why_no_number(rule.field, value)
     if earlier is _MISSING or earlier is None:
         return f"{rule.field} has no earlier value to compare with"
-    old = _number(earlier)
+    old = number_in(earlier)
     if old is None:
-        return f"{rule.field} was {_shown(earlier)}, not a number"
+        return f"{rule.field} was {value_text(earlier)}, not a number"
     # As fractions, since a Decimal sum is rounded to 28 digits. From zero, any move is over every percentage.
     moved, over = abs(Fraction(new) - Fraction(old)), Fraction(rule.over)
     if moved <= (over * abs(Fraction(old)) / 100 if rule.is_percent else over):
         return None
-    return f"{rule.field} moves from {_shown(earlier)} to {_shown(value)}, more than {rule.limit_text}"
+    return f"{rule.field} moves from {value_text(earlier)} to {value_text(value)}, more than {rule.limit_text}"
 
 
 def _why_out_of_bounds(rule: OutOfBounds, piece: Piece) -> str | None:
     """Why a number past its limit waits, or a value that is no number."""
     value = (piece.record or {}).get(rule.field)
-    number = _number(value)
+    number = number_in(value)
     if number is None:
         return _why_no_number(rule.field, value)
     is_past = number < rule.limit if rule.side == "below" else number > rule.limit
-    return f"{rule.field} is {_shown(value)}, {rule.side} {_number_text(rule.limit)}" if is_past else None
+    return f"{rule.field} is {value_text(value)}, {rule.side} {_number_text(rule.limit)}" if is_past else None
 
 
 def _why_changes(rule: Changes, piece: Piece) -> str | None:
@@ -301,12 +309,14 @@ def _why_changes(rule: Changes, piece: Piece) -> str | None:
     value, earlier = (piece.record or {}).get(rule.field), _earlier(piece, rule.field)
     if earlier is _MISSING:
         return f"{rule.field} has no earlier value to compare with"
-    return None if is_same(earlier, value) else f"{rule.field} changes from {_shown(earlier)} to {_shown(value)}"
+    return (
+        None if is_same(earlier, value) else f"{rule.field} changes from {value_text(earlier)} to {value_text(value)}"
+    )
 
 
 def _why_no_number(field: str, value: object) -> str:
     """Why a change waits whose field, under a rule about numbers, holds none."""
-    return f"{field} has no value to compare" if value is None else f"{field} is {_shown(value)}, not a number"
+    return f"{field} has no value to compare" if value is None else f"{field} is {value_text(value)}, not a number"
 
 
 _NUMBER_AS_TEXT = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d{1,4})?", re.ASCII)
@@ -315,7 +325,7 @@ _NUMBER_AS_TEXT = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d{1,4})?
 _MOST_DIGITS = 1000
 
 
-def _number(value: object) -> Decimal | None:
+def number_in(value: object) -> Decimal | None:
     """The number a field holds, exactly, or None when it holds none the gate can reckon with.
 
     A float is the number its shortest spelling shows, as people see it (0.1, not its binary
@@ -344,7 +354,7 @@ def _is_reckonable(number: Decimal) -> bool:
     return isinstance(exponent, int) and exponent >= -_MOST_DIGITS and number.adjusted() <= _MOST_DIGITS
 
 
-def _shown(value: object) -> str:
+def value_text(value: object) -> str:
     """A value as a reason shows it: a number in plain digits with its own places, a text as it is."""
     match value:
         case None:
@@ -401,7 +411,7 @@ def _moment(value: object) -> datetime | None:
 
 def _is_same_plain(earlier: object, value: object) -> bool:
     """Whether two values, not both texts nor either a date, are the same: as numbers when both are."""
-    numbers = _number(earlier), _number(value)
+    numbers = number_in(earlier), number_in(value)
     if None not in numbers:
         return numbers[0] == numbers[1]
     if isinstance(earlier, Decimal | float) or isinstance(value, Decimal | float):

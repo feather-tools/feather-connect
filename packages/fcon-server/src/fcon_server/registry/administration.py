@@ -1,23 +1,26 @@
 """An administrator's package indexes and registry limits (package-registry, design decision 6).
 
 For `fcon registry indexes add | remove | list` and `fcon registry limits`, run on the server's
-machine like `fcon users` and `fcon tokens`, as an administrator. Every change is a store write,
+machine like `fcon users` and `fcon tokens`, as an administrator; and for the dashboard's Registry
+page, whose forms name the version of what they read (dashboard-pages, design decision 8). Every change is a store write,
 so it is audited. An index's password is sealed under FCON_ENCRYPTION_KEY, as a connection's
 secrets are (ADR 0036), and never shown again: the list says only whether one is set. The publish
 service reads the indexes to ask through `indexes_to_ask`, PyPI when none is listed.
 """
 
 import re
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
+from datetime import datetime
 from urllib.parse import urlsplit
 from uuid import UUID
 
 from fcon_server.connections.sealing import EncryptionKey, Place
 from fcon_server.registry.indexes import PYPI, PackageIndex, is_allowed_address
-from fcon_server.registry.limits import Limits, read_limits
-from fcon_server.store.errors import AlreadyExistsError
+from fcon_server.registry.limits import Limits, read_limits, stored_bytes
+from fcon_server.store.errors import AlreadyExistsError, ChangedBySomeoneElseError
 from fcon_server.store.tables import PACKAGE_INDEX, REGISTRY_LIMIT
 from fcon_server.store.transaction import Store, Transaction
+from fcon_server.users.names import names_of
 from fcon_server.users.rights import Action, Caller, require
 
 LONGEST_ADDRESS = 2000  # characters, as the table's check
@@ -106,6 +109,8 @@ def index_address(url: str) -> str:
     Allowed: HTTPS, or plain HTTP to this machine; a host; no username or password (they are
     given apart, so the password is sealed), query or fragment; printable, at most 2000 characters.
     """
+    if not url:
+        raise IndexAddressNotAllowedError("is needed")
     if len(url) > LONGEST_ADDRESS or not _PLAIN.fullmatch(url):
         raise IndexAddressNotAllowedError(f"is not one line of at most {LONGEST_ADDRESS} printable characters")
     if not is_allowed_address(url):
@@ -229,25 +234,89 @@ def show_limits(store: Store, caller: Caller) -> Limits:
 
 
 @dataclass(frozen=True)
-class _LimitsRow:
-    """The limits row's version."""
+class ShownIndex:
+    """An index as the Registry page shows it, who added it by name, and the version its form sends back."""
 
+    id: UUID
+    url: str
+    username: str | None
+    has_password: bool
+    added_at: datetime
+    added_by: str
     row_version: int
 
 
-_LIMITS_ROW = "SELECT row_version FROM fcon.registry_limit WHERE tenant_id = %(tenant_id)s FOR UPDATE"
+@dataclass(frozen=True)
+class ShownRegistry:
+    """The registry as its page shows it: the indexes in order, the limits in force and the bytes it holds."""
+
+    indexes: tuple[ShownIndex, ...]
+    limits: Limits
+    limits_version: int
+    used_bytes: int
 
 
-def set_limits(store: Store, caller: Caller, change: LimitsChange) -> Limits:
+@dataclass(frozen=True)
+class _LimitsRow:
+    """The limits row: its version, and each limit set, None for the default."""
+
+    row_version: int
+    file_bytes: int | None
+    quota_bytes: int | None
+    publishes_per_hour: int | None
+
+
+_SHOWN = """
+    SELECT id, url, username, password IS NOT NULL AS has_password, created_at AS added_at, created_by AS added_by,
+        row_version
+    FROM fcon.package_index WHERE tenant_id = %(tenant_id)s ORDER BY position, id
+"""
+_LIMITS_ROW = """
+    SELECT row_version, file_bytes, quota_bytes, publishes_per_hour
+    FROM fcon.registry_limit WHERE tenant_id = %(tenant_id)s
+"""
+
+
+def show_registry(store: Store, caller: Caller) -> ShownRegistry:
+    """The indexes, never a password, the limits, and the space used, for an administrator."""
+    require(store, caller, Action.MANAGE_REGISTRY)
+    with store.transaction(caller.context) as tx:
+        found = tx.fetch_all(ShownIndex, _SHOWN)
+        names = names_of(tx, [index.added_by for index in found])
+        row = tx.fetch_one(_LimitsRow, _LIMITS_ROW)
+        return ShownRegistry(
+            tuple(replace(index, added_by=names[index.added_by]) for index in found),
+            read_limits(tx),
+            1 if row is None else row.row_version,  # the row is added, at version 1, before its first change
+            stored_bytes(tx),
+        )
+
+
+def remove_shown_index(store: Store, caller: Caller, index: UUID, read_version: int) -> None:
+    """Takes the index with the id `index` off the list, for an administrator.
+
+    Raises `NotFoundError` when it is not listed, and `ChangedBySomeoneElseError` when it is no
+    longer at the version read.
+    """
+    require(store, caller, Action.MANAGE_REGISTRY)
+    with store.transaction(caller.context) as tx:
+        tx.delete(PACKAGE_INDEX, {"id": index}, read_version)
+
+
+def set_limits(store: Store, caller: Caller, change: LimitsChange, read_version: int | None = None) -> Limits:
     """Sets the limits `change` gives, the others kept, for an administrator; gives the limits now.
 
-    Raises `LimitNotAllowedError` for a limit not above zero.
+    A limit that is so already changes nothing. Raises `LimitNotAllowedError` for a limit not above
+    zero, and `ChangedBySomeoneElseError` when the limits are no longer at the version read.
     """
     require(store, caller, Action.MANAGE_REGISTRY)
     change.check()
     with store.transaction(caller.context) as tx:
         tx.insert_if_absent(REGISTRY_LIMIT, {})
-        row = tx.fetch_one(_LimitsRow, _LIMITS_ROW)
-        if row is not None and change.values():
-            tx.update(REGISTRY_LIMIT, {}, change.values(), row.row_version)
+        [row] = tx.fetch_all(_LimitsRow, _LIMITS_ROW + " FOR UPDATE")
+        values = {limit: value for limit, value in change.values().items() if value != vars(row)[limit]}
+        if values and read_version not in (None, row.row_version):
+            raise ChangedBySomeoneElseError
+        if values:
+            tx.update(REGISTRY_LIMIT, {}, values, row.row_version)
         return read_limits(tx)

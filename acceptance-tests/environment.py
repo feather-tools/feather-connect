@@ -5,6 +5,7 @@ import base64
 import os
 
 from pages.accessibility import AccessibilityCheck
+from pages.administration_pages import AuditPages, RegistryPages, TokensPage, UsersPages
 from pages.another_site import AnotherSite
 from pages.approvals import Approvals
 from pages.audit_log import AuditLog
@@ -20,6 +21,7 @@ from pages.connector_listing import ConnectorListing
 from pages.connector_project import ConnectorProject
 from pages.container_host import ContainerHost
 from pages.data_commands import DataCommands
+from pages.data_pages import DataPages
 from pages.database_commands import DatabaseCommands
 from pages.delivery_commands import DeliveryCommands
 from pages.event_commands import EventCommands
@@ -28,6 +30,7 @@ from pages.first_admin import FirstAdministrator
 from pages.flow_code import FlowCode
 from pages.flow_pages import FlowPage, FlowsPage
 from pages.flow_tests import FlowTests
+from pages.hold_pages import HoldPages
 from pages.project_commands import ProjectCommands
 from pages.readiness import Readiness
 from pages.form_expired_page import FormExpiredPage
@@ -37,6 +40,7 @@ from pages.not_found_page import NotFoundPage
 from pages.oauth2_project import OAuth2Project
 from pages.order_ledger_project import OrderLedgerProject
 from pages.overview_page import OverviewPage
+from pages.overview_pages import BudgetsPage, FlowPicturePage, ReadinessPage, RecordCountsPage, SearchPage
 from pages.package_installing import PackageInstalling
 from pages.package_pages import PackagePage, PackagesPage
 from pages.package_publishing import PackagePublishing
@@ -45,6 +49,7 @@ from pages.own_product import OwnProduct
 from pages.postgres_project import PostgresProject
 from pages.price_project import PriceProject
 from pages.sap_project import SapProject
+from pages.route_pages import DeliveryPage, RoutePage, RoutesPage
 from pages.run_actions import RunActions
 from pages.run_monitoring import RunMonitoring
 from pages.erp_control_api import ErpControlApi
@@ -63,6 +68,7 @@ from pages.template_project import TemplateProject
 from pages.terminal import Terminal
 from pages.user_commands import UserCommands
 from pages.store_table import StoreTable
+from pages.waits_pages import WhatWaitsPage, WhatWasSent
 from pages.workers import Workers
 from pages.workers_page import WorkersPage
 from pages.pos_control_api import PosControlApi
@@ -142,6 +148,10 @@ def before_scenario(context, scenario):
     context.first_admin = FirstAdministrator(context.world)
     context.user_commands = UserCommands(context.world)
     context.audit_log = AuditLog(context.world)
+    context.users_pages = UsersPages(context.world)
+    context.tokens_page = TokensPage(context.world)
+    context.audit_pages = AuditPages(context.world)
+    context.registry_pages = RegistryPages(context.world)
     context.own_product = OwnProduct(context.world)
     context.accessibility = AccessibilityCheck()
     context.terminal = Terminal(context.world)
@@ -193,7 +203,19 @@ def before_scenario(context, scenario):
     context.package_page = PackagePage(context.world)
     context.flows_page = FlowsPage(context.world)
     context.flow_page = FlowPage(context.world)
+    context.routes_page = RoutesPage(context.world)
+    context.route_page = RoutePage(context.world)
+    context.delivery_page = DeliveryPage(context.world)
+    context.what_waits_page = WhatWaitsPage(context.world)
+    context.what_was_sent = WhatWasSent(context.world)
+    context.hold_pages = HoldPages(context.world, context.approvals, context.audit_log)
     context.workers_page = WorkersPage(context.world)
+    context.data_pages = DataPages(context.world)
+    context.flow_picture = FlowPicturePage(context.world)
+    context.record_counts = RecordCountsPage(context.world)
+    context.readiness_page = ReadinessPage(context.world)
+    context.budgets_page = BudgetsPage(context.world)
+    context.search_page = SearchPage(context.world)
     context.run_actions = RunActions(context.world, context.catalog, context.audit_log)
     context.container_host = ContainerHost(context.world)
     context.standard_setup = StandardSetup(context.world, context.container_host)

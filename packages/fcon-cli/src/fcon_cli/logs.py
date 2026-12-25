@@ -1,11 +1,13 @@
 """The one logger: a single handler on the root logger.
 
 Readable text on a terminal and one JSON object per line elsewhere (FCON_LOG_FORMAT=text or json overrides).
-Uvicorn's loggers are left unconfigured (log_config=None), so their lines reach it too.
+Uvicorn's loggers are left unconfigured (log_config=None), so their lines reach it too,
+an address without its query.
 """
 
 import json
 import logging
+from copy import copy
 from datetime import UTC, datetime
 from typing import TextIO
 
@@ -87,19 +89,25 @@ class JsonLines(logging.Formatter):
         return json.dumps(line, ensure_ascii=False)
 
 
-def is_successful_health_check(record: logging.LogRecord) -> bool:
-    """Whether the record is Uvicorn's access line for a 2xx answer at /healthz or /readyz.
+def to_log(record: logging.LogRecord) -> logging.LogRecord | bool:
+    """The record as it is logged: Uvicorn's access line without its address's query, and none for a healthy check.
 
-    A monitor asks every few seconds, and a success says nothing new, so these lines are left out.
+    A query may hold what a person searched for, such as a name or a record's key. A monitor asks
+    /healthz or /readyz every few seconds, and a 2xx answer says nothing new, so it is left out.
     """
     if record.name != "uvicorn.access" or not isinstance(record.args, tuple) or len(record.args) != 5:
+        return True
+    client, method, address, version, status = record.args
+    path = str(address).partition("?")[0]
+    if path in HEALTH_PATHS and isinstance(status, int) and 200 <= status < 300:
         return False
-    _client, _method, path, _version, status = record.args
-    return str(path).split("?")[0] in HEALTH_PATHS and isinstance(status, int) and 200 <= status < 300
+    logged = copy(record)
+    logged.args = (client, method, path, version, status)
+    return logged
 
 
 def configure_logging(log_format: str, stream: TextIO) -> None:
-    """Send every log record to `stream` as text or JSON, leaving out successful health checks.
+    """Send every log record to `stream` as text or JSON, leaving out successful health checks and addresses' queries.
 
     log_format: "text", "json", or "" for text on a terminal, json elsewhere. Replaces the root logger's handlers and
     sets its level to INFO.
@@ -107,7 +115,7 @@ def configure_logging(log_format: str, stream: TextIO) -> None:
     as_json = log_format == "json" if log_format else not stream.isatty()
     handler = logging.StreamHandler(stream)
     handler.setFormatter(JsonLines() if as_json else Text())
-    handler.addFilter(lambda record: not is_successful_health_check(record))
+    handler.addFilter(to_log)
     root = logging.getLogger()
     root.handlers[:] = [handler]
     root.setLevel(logging.INFO)

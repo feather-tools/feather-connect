@@ -8,14 +8,24 @@ from fastapi.staticfiles import StaticFiles
 from starlette.types import ASGIApp
 
 from fcon_server import (
+    audit_pages,
     connection_pages,
     connector_pages,
+    data_pages,
+    delivery_pages,
     flow_pages,
     health,
+    hold_pages,
     hooks,
+    overview_pages,
     package_pages,
     pages,
+    registry_pages,
+    route_pages,
     run_pages,
+    token_pages,
+    user_pages,
+    waits_pages,
     worker_pages,
 )
 from fcon_server.api import routes as api
@@ -162,6 +172,17 @@ def build_app(  # noqa: PLR0913  # keyword-only settings with defaults: each cal
     app.include_router(package_pages.router())
     app.include_router(flow_pages.router())
     app.include_router(worker_pages.router())
+    app.include_router(route_pages.router())
+    app.include_router(route_pages.actions_router())
+    app.include_router(waits_pages.router())
+    app.include_router(delivery_pages.router())
+    app.include_router(data_pages.router())
+    app.include_router(user_pages.router())
+    app.include_router(token_pages.router())
+    app.include_router(audit_pages.router())
+    app.include_router(registry_pages.router())
+    app.include_router(overview_pages.router())
+    app.include_router(hold_pages.router())
     app.include_router(api.router(app.state.environment))
     app.include_router(hooks.router())
     app.mount(pages.STATIC_PATH, StaticFiles(directory=pages.STATIC_DIRECTORY))

@@ -1,16 +1,18 @@
 """A hold's waiting changes are shown a page at a time, paged by where each is kept (convention 14; approval-gate, decision 9)."""
 
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from uuid import UUID
 
 import pytest
 from gate_kit import DAY, OVER_TWO, PRICE_MOVES, NewRoute, Shop, approver, deliver, new_route, prices, waiting_holds
 from server_kit import Ledger, an_order
 
-from fcon_server.delivery import deciding, hold_changes, holds, kept
+from fcon_server.delivery import deciding, hold_changes, hold_groups, holds, kept, parts
 from fcon_server.delivery.hold_changes import Totals
+from fcon_server.delivery.hold_groups import By, ChangeGroup
 from fcon_server.delivery.kept import KeptChange
+from fcon_server.delivery.parts import NO_RULE, Group
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store, Transaction
 
@@ -153,3 +155,46 @@ def test_a_place_reads_back_as_it_was_written():
     place = hold_changes.Place(3, UUID("01a2a746-7f07-7343-af9d-1a79577197b5"), 7)
 
     assert hold_changes.place_of(place.text) == place
+
+
+# The groups a command asks for.
+
+
+def groups(route: Ledger, by: By) -> list[ChangeGroup] | None:
+    [hold_id] = waiting_holds(route)
+    return holds.show_hold(route.store, approver(route), hold_id, by=by).groups
+
+
+def test_a_hold_is_shown_in_groups_only_when_asked(route: NewRoute):
+    orders = five_held(route)
+    [hold_id] = waiting_holds(orders)
+
+    assert holds.show_hold(orders.store, approver(orders), hold_id).groups is None
+    assert groups(orders, "reason") == [ChangeGroup("price-moves", None, "amount moves over 30%", 5, 0)]
+
+
+def test_a_value_is_given_with_its_group_only_to_one_who_may_see_it(route: NewRoute):
+    orders = route({"approval": "every-record", "approval-group": "department"})
+    deliver(orders, Shop(), {**an_order(1001), "department": "dairy"})
+    [hold_id] = waiting_holds(orders)
+    seeing = replace(approver(orders), may_see_personal_data=True)
+    [kept_at] = orders.run(lambda tx: parts.waiting_of(tx, hold_id, locked=False))
+    assert kept_at.place is not None
+    group = Group("department", kept_at.place).text
+
+    assert groups(orders, "field") == [ChangeGroup(None, group, None, 1, 0)]
+    assert groups(orders, "reason") == [ChangeGroup(NO_RULE, None, None, 1, 0)]
+    assert holds.show_hold(orders.store, seeing, hold_id, by="field").groups == [
+        ChangeGroup(None, group, "dairy", 1, 0)
+    ]
+
+
+def test_a_hold_too_big_to_read_is_grouped_by_reason_alone(route: NewRoute, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(hold_groups, "MOST_READ", 2)
+    orders = five_held(route)
+    whole = route({"approval": "every-delivery"})
+    deliver(whole, Shop(), *(an_order(int(key)) for key in FIVE))
+
+    assert groups(orders, "reason") == [ChangeGroup("price-moves", None, None, 5, 0)]
+    assert groups(orders, "field") is None
+    assert groups(whole, "reason") is None

@@ -11,11 +11,13 @@ ask one.
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import partial
 from urllib.parse import quote
 
 from fcon_server.catalog.flows import LastRun, ShownFlow
 from fcon_server.catalog.known_settings import NONE, Kind, setting_named
-from fcon_server.catalog.operator_settings import InForce, Layer
+from fcon_server.catalog.operator_settings import Layer
+from fcon_server.overview_views import DrawnPicture
 from fcon_server.run_views import (
     FLOW_FIELD,
     FLOWS_PATH,
@@ -31,22 +33,24 @@ from fcon_server.run_views import (
     shell,
     when,
 )
+from fcon_server.setting_views import (
+    Asked,
+    SettingLine,
+    SettingsPage,
+    editable_line,
+    saved_text,
+    shown_line,
+    source_text,
+)
 from fcon_server.users.rights import Action
 
-EDIT_FIELD, CHANGED_FIELD = "edit", "changed"  # the setting whose form is open; what was just changed
 SWITCH = "on"  # the setting a flow's switch is
 EDITABLE = ("schedule", "time-zone")  # the settings changed on a flow's page
 # What a form posts beside the version read and the reason: the switch's new value, and the page it was on.
 TO_FIELD, SEEN_ON_FIELD = "to", "seen_on"
 THE_LIST = "list"
-SET_CHANGE, CLEAR_CHANGE = "set", "clear"
 NEVER_RUN = "never run"
 ONE_PER_ROW = "one per row of its table"
-
-
-def words_of(setting: str) -> str:
-    """A setting's name in words: `time-zone` as "time zone"."""
-    return setting.replace("-", " ")
 
 
 def flow_path(name: str) -> str:
@@ -180,45 +184,6 @@ def flows_view(who: Who, flows: Sequence[ShownFlow], changed: str = "", alert: s
 
 
 @dataclass(frozen=True)
-class Asked:
-    """What a flow's page was asked for: the setting whose form is open, and what was just changed.
-
-    When a refused form is opened again, `typed` is the value that was typed and `version` the
-    version first read; otherwise the form takes the value and version in force.
-    """
-
-    edit: str = ""
-    changed: str = ""
-    typed: str | None = None
-    version: int | None = None
-
-
-@dataclass(frozen=True)
-class EditForm:
-    """A setting's open Edit: where it posts, the version it read, its field's label, value and hint, and Cancel."""
-
-    action: str
-    version: int
-    label: str
-    value: str
-    hint: str
-    cancel_href: str
-
-
-@dataclass(frozen=True)
-class SettingLine:
-    """A setting as its flow's page shows it: the value in force, what an operator's stands over, its source, and its forms."""
-
-    setting: str
-    value: str
-    below: str | None
-    source: str
-    edit_href: str | None = None
-    editing: EditForm | None = None
-    clear: ActionForm | None = None
-
-
-@dataclass(frozen=True)
 class FlowView:
     """A flow's page: its switch, who set it, its package, its last run, and its settings in force."""
 
@@ -234,22 +199,8 @@ class FlowView:
     asks_reason: bool
     notice: str | None
     alert: str | None
+    picture: DrawnPicture | None
     never_run: str = NEVER_RUN
-
-
-def source_text(value: InForce) -> str:
-    """Where a value in force comes from: `code`, `default` or `operator: <who>, <when>`."""
-    if value.layer is Layer.OPERATOR and value.changed_at is not None:
-        return f"operator: {value.changed_by}, {when(value.changed_at)}"
-    return value.layer.value
-
-
-def _below(value: InForce) -> str | None:
-    """The value an operator's stands over: the code's own, or the default; None when no operator's is in force."""
-    if value.below is None:
-        return None
-    whose = "The code's own" if value.below.layer is Layer.CODE else "The default"
-    return f"{whose}: {value.below.value}"
 
 
 def _hint(flow: ShownFlow, setting: str) -> str:
@@ -259,44 +210,21 @@ def _hint(flow: ShownFlow, setting: str) -> str:
     return f"{expected[:1].upper()}{expected[1:]}.{every_row}"
 
 
-def _editable_line(who: Who, flow: ShownFlow, value: InForce, asked: Asked) -> SettingLine:
-    """A setting changed on the page: its Edit form when asked for, and the button that clears an operator's value."""
-    name, setting = flow.entry.name, value.setting
-    action = setting_path(name, setting)
-    editing = clear = None
-    if asked.edit == setting:
-        version = value.read_version if asked.version is None else asked.version
-        typed = value.value if asked.typed is None else asked.typed
-        label = words_of(setting).capitalize()
-        editing = EditForm(action, version, label, typed, _hint(flow, setting), flow_path(name))
-    if value.below is not None:
-        clear = ActionForm(
-            action,
-            "Use the code's value" if value.below.layer is Layer.CODE else "Use the default",
-            version=value.read_version,
-            about=f"for {setting}",
-            fields=(("change", CLEAR_CHANGE),),
-            asks_reason=who.protected,
-            is_quiet=True,
-            reason_id=f"clear-reason-{setting}",
-        )
-    edit_href = address(flow_path(name), ((EDIT_FIELD, setting),))
-    return SettingLine(setting, value.value, _below(value), source_text(value), edit_href, editing, clear)
-
-
 def _setting_lines(who: Who, flow: ShownFlow, asked: Asked) -> tuple[SettingLine, ...]:
     """Every setting but the switch, in the list's order, each row's schedule after the flow's."""
     may_change = who.may(Action.CHANGE_SETTINGS)
+    name = flow.entry.name
+    page = SettingsPage(flow_path(name), partial(setting_path, name), partial(_hint, flow), asks_reason=who.protected)
     lines: list[SettingLine] = []
     for value in flow.entry.settings:
         if value.setting == SWITCH:
             continue
         if value.setting in EDITABLE and may_change:
-            lines.append(_editable_line(who, flow, value, asked))
+            lines.append(editable_line(page, value, asked))
         else:
-            lines.append(SettingLine(value.setting, value.value, _below(value), source_text(value)))
+            lines.append(shown_line(value))
         if value.setting == "schedule":
-            lines += [SettingLine(row.setting, row.value, _below(row), source_text(row)) for row in flow.entry.slices]
+            lines += [shown_line(row) for row in flow.entry.slices]
     return tuple(lines)
 
 
@@ -304,11 +232,13 @@ def _notice(flow: ShownFlow, changed: str) -> str | None:
     """The line after a change: how the switch stands, or the setting saved; only a setting changed here is repeated."""
     if changed == SWITCH:
         return switched_text(flow)
-    return f"Saved the change to {changed}." if changed in EDITABLE else None
+    return saved_text(changed) if changed in EDITABLE else None
 
 
-def flow_view(who: Who, flow: ShownFlow, asked: Asked, alert: str | None = None) -> FlowView:
-    """A flow's page for `who`, its form opened as `asked`, with a refusal's text if any."""
+def flow_view(
+    who: Who, flow: ShownFlow, drawn: DrawnPicture | None, asked: Asked, alert: str | None = None
+) -> FlowView:
+    """A flow's page for `who`, with its picture, its form opened as `asked`, and a refusal's text if any."""
     name = flow.entry.name
     path = flow_path(name)
     return FlowView(
@@ -330,4 +260,5 @@ def flow_view(who: Who, flow: ShownFlow, asked: Asked, alert: str | None = None)
         asks_reason=who.protected,
         notice=_notice(flow, asked.changed),
         alert=alert,
+        picture=drawn,
     )

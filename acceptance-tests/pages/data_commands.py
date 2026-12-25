@@ -91,9 +91,11 @@ class Order:
         self.shop = shop
         self.day = day
         self.amount = amount
+        self.customer = None  # who ordered it, when the scenario says
 
     def copy(self, **changes):
         order = Order(self.order_id, self.shop, self.day, self.amount)
+        order.customer = self.customer
         for name, value in changes.items():
             setattr(order, name, value)
         return order
@@ -102,8 +104,9 @@ class Order:
         """The order as one JSON object, its amount a number with two decimals
         (written by hand: json.dumps would print 10.00 as 10.0)."""
         ordered_at = "%sT%s" % (self.day.isoformat(), ORDER_TIME % (self.order_id % 60))
-        return '{"order_id": %d, "shop": %d, "ordered_at": "%s", "amount": %s}' % (
-            self.order_id, self.shop, ordered_at, self.amount,
+        customer = "" if self.customer is None else ', "customer": %s' % json.dumps(self.customer)
+        return '{"order_id": %d, "shop": %d, "ordered_at": "%s", "amount": %s%s}' % (
+            self.order_id, self.shop, ordered_at, self.amount, customer,
         )  # fmt: skip
 
 
@@ -150,15 +153,22 @@ class DataCommands:
 
     # -- the dataset -----------------------------------------------------
 
-    def give_dataset(self, allows_empty=False):
-        """As setup: a dataset of orders of the scenario's own, in the catalog."""
-        self.dataset = catalog.add_dataset(self.world.product_database_url())
+    def give_dataset(self, allows_empty=False, personal=()):
+        """As setup: a dataset of orders of the scenario's own, in the catalog of a database of its own, which
+        the scenario's dashboard is started on (pages/connection_pages.py); its fields `personal` marked so."""
+        if self.world.scenario_database is None:
+            self.world.own_database(upgraded=True)
+        self.dataset = catalog.add_dataset(self.world.scenario_database, personal)
         self.allows_empty = allows_empty
         self.world.screen.note("a dataset %s in the catalog (as setup)" % self.dataset)
 
     def use_dataset(self, name):
         """The scenario's dataset is one its project declares, recorded in the catalog (the deliveries scenarios)."""
         self.dataset = name
+
+    def dataset_name(self):
+        """The scenario's dataset, by full name."""
+        return self._dataset()
 
     def _dataset(self):
         if self.dataset is None:
@@ -204,6 +214,13 @@ class DataCommands:
         self.read_slice = (shop, day)
         result = self._read_file([Order(order_id, shop, day, amount) for order_id in ids])
         return self._as_setup(result) if setup else result
+
+    def read_order_for(self, order_id, customer):
+        """As setup: a read of that one order of shop 12, ordered by `customer` on 18 Oct 2026."""
+        self.read_slice = (12, day_of("18 Oct 2026"))
+        order = Order(order_id, *self.read_slice)
+        order.customer = customer
+        return self._as_setup(self._read_file([order]))
 
     def _known(self, order_id):
         if order_id not in self.orders:
