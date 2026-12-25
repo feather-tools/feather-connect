@@ -215,9 +215,9 @@ def test_a_route_switched_on_when_on_already_does_not_restart(warehouse: Ledger)
 def test_a_route_the_catalog_records_for_a_live_dataset_starts_from_its_state(store: Store, tenant: Context):
     package = "shop-starts"
     dataset = f"{package}.orders"
-    developer = Caller(tenant, Role.DEVELOPER)
+    recorder = Caller(tenant, Role.OPERATOR)
     datasets = [{"name": dataset, **DATASET_DEFINITION}]
-    record(store, developer, read_definitions({"package": package, "version": "1.0", "datasets": datasets}))
+    record(store, recorder, read_definitions({"package": package, "version": "1.0", "datasets": datasets}))
     dataset_id = _entry(store, tenant, dataset)
     Ledger(store, tenant, dataset_id, dataset_id).read_in(an_order(1001))
     routes = [{"name": f"{package}.warehouse", "flow": f"{package}.copy", "dataset": dataset}]
@@ -227,7 +227,7 @@ def test_a_route_the_catalog_records_for_a_live_dataset_starts_from_its_state(st
 
     record(
         store,
-        developer,
+        recorder,
         read_definitions(
             {"package": package, "version": "1.1", "datasets": datasets, "flows": flows, "routes": routes}
         ),
@@ -299,11 +299,11 @@ def flow_to(dataset: str, package: str = "shop-moves") -> dict[str, object]:
 
 def test_a_route_moved_to_another_dataset_starts_from_that_datasets_state(store: Store, tenant: Context):
     package = "shop-moves"
-    developer = Caller(tenant, Role.DEVELOPER)
+    recorder = Caller(tenant, Role.OPERATOR)
     datasets = [{"name": f"{package}.{name}", **DATASET_DEFINITION} for name in ("orders", "returns")]
     record(
         store,
-        developer,
+        recorder,
         read_definitions({"package": package, "version": "1.0", "datasets": datasets, **flow_to("orders")}),
     )
     returns = _entry(store, tenant, f"{package}.returns")
@@ -311,7 +311,7 @@ def test_a_route_moved_to_another_dataset_starts_from_that_datasets_state(store:
 
     record(
         store,
-        developer,
+        recorder,
         read_definitions({"package": package, "version": "1.1", "datasets": datasets, **flow_to("returns")}),
     )
 

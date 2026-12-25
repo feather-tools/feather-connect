@@ -98,7 +98,7 @@ def _without_value(tx: Transaction, project: ProjectToCheck, environment: str) -
 def check_project(
     store: Store, caller: Caller, environment: Environment, project: ProjectToCheck
 ) -> list[CheckFinding]:
-    """What the environment finds wrong with the project, for a developer: settings without a value."""
+    """What the environment finds wrong with the project, for an operator: settings without a value."""
     require(store, caller, Action.CHECK_PROJECT)
     with store.transaction(caller.context) as tx:
         return _without_value(tx, project, environment.name)

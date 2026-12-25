@@ -28,7 +28,7 @@ from fcon_server.users.tokens import ACTIVE, DAYS, MOST_DAYS, ListedToken, MadeT
 
 TOKENS = Link("API tokens", TOKENS_PATH)
 REVOKED_FIELD = "revoked"  # `?revoked=<name>`: the list just after a token was revoked
-TOKEN_ROLES = (Role.VIEWER, Role.OPERATOR, Role.DEVELOPER)  # never the administrator's (server-commands, decision 1)
+TOKEN_ROLES = (Role.VIEWER, Role.OPERATOR)  # never the administrator's (server-commands, decision 1)
 
 
 def token_path(name: str) -> str:

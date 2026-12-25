@@ -5,7 +5,7 @@ base address the code gives, a client id it does not, a batch size and the secre
 route `PRICES_TO_ERP` writes through `ERP_ORDERS` unless told otherwise. `till_shop` gives a
 version whose dataset reads and whose route writes through `TILL`, a connector package's
 connection (ADR 0041): the source on its read side, the destination on its write side, both
-with the package's one settings class. `operator`, `viewer` and `developer` are callers; an
+with the package's one settings class. `operator`, `viewer` and `recorder` are callers; an
 operator's change gives a reason unless told otherwise.
 """
 
@@ -109,6 +109,6 @@ def viewer(context: Context) -> Caller:
     return Caller(context, Role.VIEWER)
 
 
-def developer(context: Context) -> Caller:
-    """A developer of the tenant, who records the package."""
-    return Caller(context, Role.DEVELOPER)
+def recorder(context: Context) -> Caller:
+    """An operator of the tenant who records the package, giving no reason."""
+    return Caller(context, Role.OPERATOR)

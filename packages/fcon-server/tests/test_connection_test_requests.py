@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from connections_kit import ERP, developer, operator, shop, viewer
+from connections_kit import ERP, operator, recorder, shop, viewer
 
 from fcon_server.catalog.recording import record
 from fcon_server.connections.refusals import NoSuchConnectionError
@@ -44,7 +44,7 @@ _REQUESTS = """
 
 @pytest.fixture
 def recorded(store: Store, tenant: Context) -> Context:
-    record(store, developer(tenant), shop())
+    record(store, recorder(tenant), shop())
     return tenant
 
 
@@ -124,7 +124,7 @@ def test_a_connection_is_shown_as_being_tested_while_its_request_is_open(store: 
 
 def test_a_request_no_live_worker_can_run_is_closed_for_a_new_one_a_live_worker_can(store: Store, recorded: Context):
     """Version 1.0's last worker stopped while its test was open; a worker hosting 2.0, which also uses it, runs."""
-    record(store, developer(recorded), shop("2.0"))
+    record(store, recorder(recorded), shop("2.0"))
     old = start_worker(store, recorded, "1.0", (SHOP_FLOWS,))
     request_test(store, operator(recorded), ERP)
     stop_worker(store, recorded, old)
@@ -136,7 +136,7 @@ def test_a_request_no_live_worker_can_run_is_closed_for_a_new_one_a_live_worker_
 
 
 def test_a_request_a_live_worker_can_still_run_is_kept(store: Store, recorded: Context):
-    record(store, developer(recorded), shop("2.0"))
+    record(store, recorder(recorded), shop("2.0"))
     start_worker(store, recorded, "1.0", (SHOP_FLOWS,))
     request_test(store, operator(recorded), ERP)
     start_worker(store, recorded, "1.0", (Hosted("shop-flows", "2.0"),))

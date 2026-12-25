@@ -105,7 +105,7 @@ def record(database_url: str, folder: Path, version: str) -> None:
         for name in [each for each in sys.modules if each.startswith("shop_flows")]:
             del sys.modules[name]
     store = Store(OneConnectionEach(database_url, "fcon-test"), SystemClock(), new_id)
-    recorded(store, Caller(DEFAULT, Role.DEVELOPER), read_definitions(definitions))
+    recorded(store, Caller(DEFAULT, Role.OPERATOR), read_definitions(definitions))
 
 
 @pytest.fixture

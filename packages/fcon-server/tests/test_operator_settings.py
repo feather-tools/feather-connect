@@ -65,7 +65,7 @@ def clocked(store_source: ConnectionSource) -> Store:
 @pytest.fixture
 def recorded(clocked: Store, tenant: Context) -> Context:
     """A tenant where shop-flows 1.0 has been recorded."""
-    record(clocked, Caller(tenant, Role.DEVELOPER), shop())
+    record(clocked, Caller(tenant, Role.OPERATOR), shop())
     return tenant
 
 
@@ -141,7 +141,7 @@ def test_the_operators_value_is_in_force_with_who_set_it_and_when(clocked: Store
 def test_the_latest_versions_code_value_is_in_force(clocked: Store, recorded: Context):
     record(
         clocked,
-        Caller(recorded, Role.DEVELOPER),
+        Caller(recorded, Role.OPERATOR),
         shop("1.1", datasets=[{"name": ORDERS, "settings": {"look-back": "2d"}}]),
     )
 
@@ -159,7 +159,7 @@ def test_another_tenants_entry_is_unknown(clocked: Store, recorded: Context, new
 
 
 def test_an_entry_no_longer_in_the_code_says_so(clocked: Store, recorded: Context):
-    record(clocked, Caller(recorded, Role.DEVELOPER), shop("2.0", datasets=[]))
+    record(clocked, Caller(recorded, Role.OPERATOR), shop("2.0", datasets=[]))
 
     shown = effective_settings(clocked, viewer(recorded), ORDERS)
 
@@ -216,7 +216,7 @@ def test_a_set_on_an_unknown_name_is_refused(clocked: Store, recorded: Context):
 
 
 def test_a_set_on_a_name_no_longer_in_the_code_is_refused(clocked: Store, recorded: Context):
-    record(clocked, Caller(recorded, Role.DEVELOPER), shop("2.0", datasets=[]))
+    record(clocked, Caller(recorded, Role.OPERATOR), shop("2.0", datasets=[]))
 
     with pytest.raises(NotInCodeError):
         set_setting(clocked, operator(recorded), ORDERS, "look-back", "3d", protected=False)
@@ -241,7 +241,7 @@ def test_a_refused_set_is_audited(  # the fixtures, and one refusal's four facts
 
 
 def test_a_refused_set_on_a_name_no_longer_in_the_code_is_audited(clocked: Store, recorded: Context, database_url: str):
-    record(clocked, Caller(recorded, Role.DEVELOPER), shop("2.0", datasets=[]))
+    record(clocked, Caller(recorded, Role.OPERATOR), shop("2.0", datasets=[]))
 
     with pytest.raises(NotInCodeError):
         set_setting(clocked, operator(recorded), ORDERS, "look-back", "3d", protected=False)
@@ -407,7 +407,7 @@ def test_a_cleared_value_can_be_set_again(clocked: Store, recorded: Context):
 
 def test_a_value_can_be_cleared_on_a_name_no_longer_in_the_code(clocked: Store, recorded: Context):
     set_setting(clocked, operator(recorded), ORDERS, "look-back", "3d", protected=False)
-    record(clocked, Caller(recorded, Role.DEVELOPER), shop("2.0", datasets=[]))
+    record(clocked, Caller(recorded, Role.OPERATOR), shop("2.0", datasets=[]))
 
     assert clear_setting(clocked, operator(recorded), ORDERS, "look-back", protected=False).had_value is True
 
@@ -458,7 +458,7 @@ def test_a_cleared_value_is_not_listed(clocked: Store, recorded: Context):
 
 def test_a_value_for_a_name_no_longer_in_the_code_is_listed_flagged(clocked: Store, recorded: Context):
     set_setting(clocked, operator(recorded), ORDERS, "look-back", "3d", protected=False)
-    record(clocked, Caller(recorded, Role.DEVELOPER), shop("2.0", datasets=[]))
+    record(clocked, Caller(recorded, Role.OPERATOR), shop("2.0", datasets=[]))
 
     assert list_operator_values(clocked, viewer(recorded)) == [
         OperatorValue(ORDERS, "look-back", "3d", is_in_code=False)
@@ -475,7 +475,7 @@ def test_a_change_while_a_switch_moves_the_entry_s_version_is_made_after_it(
     clocked: Store, recorded: Context, database_url: str
 ):
     """The entry is held, then read: read as it is held, it is missed once its version moves."""
-    record(clocked, Caller(recorded, Role.DEVELOPER), shop("1.1"))
+    record(clocked, Caller(recorded, Role.OPERATOR), shop("1.1"))
     move = (
         "UPDATE fcon.catalog_entry SET package_version_id = (SELECT id FROM fcon.package_version"
         " WHERE tenant_id = %(tenant)s AND version = '1.0') WHERE tenant_id = %(tenant)s AND name = %(name)s"
@@ -513,7 +513,7 @@ def with_stores(clocked: Store, tenant: Context) -> Context:
             {"values": {"store": "store-02"}, "schedule": None},
         ],
     }
-    record(clocked, Caller(tenant, Role.DEVELOPER), shop(flows=[flow]))
+    record(clocked, Caller(tenant, Role.OPERATOR), shop(flows=[flow]))
     return tenant
 
 
@@ -570,8 +570,8 @@ WAITING = {
 def test_a_flow_waiting_for_an_off_flow_of_another_package_stays_off(
     clocked: Store, tenant: Context, database_url: str
 ):
-    record(clocked, Caller(tenant, Role.DEVELOPER), STOCK)
-    record(clocked, Caller(tenant, Role.DEVELOPER), shop(flows=[WAITING]))
+    record(clocked, Caller(tenant, Role.OPERATOR), STOCK)
+    record(clocked, Caller(tenant, Role.OPERATOR), shop(flows=[WAITING]))
 
     with pytest.raises(
         WaitsForAnOffFlowError,
@@ -585,8 +585,8 @@ def test_a_flow_waiting_for_an_off_flow_of_another_package_stays_off(
 
 
 def test_a_flow_waiting_for_an_on_flow_of_another_package_is_switched_on(clocked: Store, tenant: Context):
-    record(clocked, Caller(tenant, Role.DEVELOPER), STOCK)
-    record(clocked, Caller(tenant, Role.DEVELOPER), shop(flows=[WAITING]))
+    record(clocked, Caller(tenant, Role.OPERATOR), STOCK)
+    record(clocked, Caller(tenant, Role.OPERATOR), shop(flows=[WAITING]))
     set_setting(clocked, operator(tenant), "stock-flows.stock-feed", "on", "on", protected=False)
 
     changed = set_setting(clocked, operator(tenant), "shop-flows.orders-sync", "on", "on", protected=False)
@@ -595,8 +595,8 @@ def test_a_flow_waiting_for_an_on_flow_of_another_package_is_switched_on(clocked
 
 
 def test_switching_a_flow_off_is_never_refused_for_what_it_waits_for(clocked: Store, tenant: Context):
-    record(clocked, Caller(tenant, Role.DEVELOPER), STOCK)
-    record(clocked, Caller(tenant, Role.DEVELOPER), shop(flows=[WAITING]))
+    record(clocked, Caller(tenant, Role.OPERATOR), STOCK)
+    record(clocked, Caller(tenant, Role.OPERATOR), shop(flows=[WAITING]))
 
     assert set_setting(clocked, operator(tenant), "shop-flows.orders-sync", "on", "off", protected=False).value == "off"
 
@@ -620,7 +620,7 @@ def tills(version: str = "1.0", *, free: str = "price below 1.00", **item: objec
 @pytest.fixture
 def with_tills(clocked: Store, tenant: Context) -> Context:
     """A tenant where the package with the route `tills` has been recorded."""
-    record(clocked, Caller(tenant, Role.DEVELOPER), tills())
+    record(clocked, Caller(tenant, Role.OPERATOR), tills())
     return tenant
 
 
@@ -717,7 +717,7 @@ def test_loosening_what_the_flow_requires_is_refused_saying_what_it_requires(
     ids=["both", "share-only", "number-only"],
 )
 def test_the_required_limits_are_said_as_they_are(clocked: Store, tenant: Context, limits: dict[str, str], said: str):
-    record(clocked, Caller(tenant, Role.DEVELOPER), tills(settings={FREE: "price below 1.00", **limits}))
+    record(clocked, Caller(tenant, Role.OPERATOR), tills(settings={FREE: "price below 1.00", **limits}))
 
     with pytest.raises(LooserThanRequiredError) as refused:
         set_tills(clocked, tenant, "mass-delete-least", "500")
@@ -757,7 +757,7 @@ def test_a_rule_that_is_not_required_can_be_switched_off(clocked: Store, with_ti
 
 def test_a_new_version_that_requires_more_is_shown_in_force_over_the_operators(clocked: Store, with_tills: Context):
     set_tills(clocked, with_tills, FREE, "price below 2.00")
-    record(clocked, Caller(with_tills, Role.DEVELOPER), tills("1.1", free="price below 5.00"))
+    record(clocked, Caller(with_tills, Role.OPERATOR), tills("1.1", free="price below 5.00"))
 
     assert of_tills(clocked, with_tills, FREE) == InForce(
         FREE, "price below 5.00", Layer.CODE, read_version=1, is_required=True, too_loose="price below 2.00"
@@ -767,7 +767,7 @@ def test_a_new_version_that_requires_more_is_shown_in_force_over_the_operators(c
 def test_one_limit_can_be_made_stricter_while_an_older_one_is_too_loose(clocked: Store, with_tills: Context):
     set_tills(clocked, with_tills, "mass-delete-number", "40")
     settings = {FREE: "price below 1.00", "mass-delete-number": 30}
-    record(clocked, Caller(with_tills, Role.DEVELOPER), tills("1.1", settings=settings))
+    record(clocked, Caller(with_tills, Role.OPERATOR), tills("1.1", settings=settings))
 
     assert set_tills(clocked, with_tills, "mass-delete-share", "5%") == "5%"
     assert of_tills(clocked, with_tills, "mass-delete-number").value == "30"
@@ -783,7 +783,7 @@ def test_a_change_to_a_precondition_a_new_version_no_longer_has_is_said_to_have_
     clocked: Store, with_tills: Context
 ):
     set_tills(clocked, with_tills, CLEARANCE, "flow code, hold group")
-    record(clocked, Caller(with_tills, Role.DEVELOPER), tills("1.1", settings={FREE: "price below 1.00"}))
+    record(clocked, Caller(with_tills, Role.OPERATOR), tills("1.1", settings={FREE: "price below 1.00"}))
 
     assert of_tills(clocked, with_tills, CLEARANCE) == InForce(
         CLEARANCE, "off", Layer.DEFAULT, read_version=1, lapsed="flow code, hold group"
@@ -803,6 +803,6 @@ def test_a_precondition_the_flow_does_not_have_is_refused(clocked: Store, with_t
 def test_a_route_that_replaces_whole_slices_says_what_waits_waits_whole(
     clocked: Store, tenant: Context, write_mode: str, whole: bool
 ):
-    record(clocked, Caller(tenant, Role.DEVELOPER), tills(write_mode=write_mode))
+    record(clocked, Caller(tenant, Role.OPERATOR), tills(write_mode=write_mode))
 
     assert effective_settings(clocked, viewer(tenant), TILLS).waits_whole is whole

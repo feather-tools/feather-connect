@@ -35,7 +35,7 @@ from fcon_server.store.tables import SESSION, SIGN_IN_ATTEMPT, USER
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.accounts import ACTIVE
 from fcon_server.users.passwords import hash_password, needs_rehash, password_matches
-from fcon_server.users.rights import Caller, Role
+from fcon_server.users.rights import Caller, Role, role_kept
 from fcon_server.users.rules import LONGEST, normal_name
 
 IDLE = timedelta(hours=12)
@@ -270,7 +270,7 @@ def signed_in(store: Store, clock: Clock, context: Context, session_id: str, *, 
     if is_use and now - session.last_seen_at >= SEEN_EVERY:
         with store.transaction(as_user) as tx, contextlib.suppress(ChangedBySomeoneElseError):
             tx.update(SESSION, key, {"last_seen_at": now}, session.row_version)  # unless another wrote it first
-    role = Role(session.role)
+    role = role_kept(session.role)
     return SignedIn(
         caller=Caller(
             as_user,
