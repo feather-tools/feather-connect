@@ -72,10 +72,19 @@ def test_files_that_name_no_package_count_towards_the_hour_s_publishes(site: Sit
     with pytest.raises(PublishRefusedError):
         publish_file(registry_of(site), operator, io.BytesIO(b"no zip"), 6)
 
-    with file.path.open("rb") as opened, pytest.raises(PublishRefusedError) as refused:
-        publish_file(registry_of(site), operator, opened, file.length)
+    for data in (file.path.read_bytes(), b"no zip"):
+        with pytest.raises(PublishRefusedError) as refused:
+            publish_file(registry_of(site), operator, io.BytesIO(data), len(data))
+        assert refused.value.check == "rate"
 
-    assert refused.value.check == "rate"
+
+def test_a_file_over_the_cap_that_names_no_package_is_refused_for_its_size(site: Site):
+    set_limits(site.store, site.as_role(Role.ADMINISTRATOR), LimitsChange(file_bytes=5))
+
+    with pytest.raises(PublishRefusedError) as refused:
+        publish_file(registry_of(site), site.as_role(Role.OPERATOR), io.BytesIO(b"no zip"), 6)
+
+    assert refused.value.check == "size"
 
 
 def test_a_zip_without_a_manifest_is_refused(site: Site):

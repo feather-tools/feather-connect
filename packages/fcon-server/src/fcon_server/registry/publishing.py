@@ -49,14 +49,10 @@ from fcon_server.registry.indexes import (
 )
 from fcon_server.registry.limits import (
     Limits,
-    check_file_size,
+    admit,
     check_quota,
-    check_rate,
     kept_under,
     lock_and_measure,
-    lock_limits,
-    note_attempt,
-    publishes_in_the_last_hour,
 )
 from fcon_server.registry.refusals import PublishRefusedError
 from fcon_server.registry.storage import (
@@ -249,11 +245,7 @@ class _Attempt:
         count and the note are made under the tenant's limits lock, so parallel publishes take turns.
         """
         with self._store.transaction(self._context) as tx:
-            limits = lock_limits(tx)
-            check_file_size(self._upload.length, limits)
-            check_rate(publishes_in_the_last_hour(tx, self._context.actor), limits, self._context.actor)
-            note_attempt(tx)
-        return limits
+            return admit(tx, self._upload.length, self._context.actor)
 
     def _start(self) -> _Row | None:
         """The incomplete version row this publish writes, made or taken over; None when it is published already.

@@ -14,7 +14,7 @@ from collections.abc import Iterator
 from typing import BinaryIO
 
 from fcon_sdk.package_file import Manifest, read_manifest
-from fcon_server.registry.limits import Limits, note_attempt, oversized
+from fcon_server.registry.limits import Limits, admit, oversized
 from fcon_server.registry.publishing import Published, Registry, Upload, open_package_file, publish, read_from
 from fcon_server.registry.refusals import PublishRefusedError
 from fcon_server.registry.storage import CHUNK_BYTES
@@ -32,10 +32,8 @@ def publish_file(registry: Registry, caller: Caller, file: BinaryIO, size: int) 
     """
     require(registry.store, caller, Action.PUBLISH)
     try:
-        manifest = _manifest_of(file)
+        manifest = _manifest_of(registry.store, caller, file, size)
     except PublishRefusedError as refused:
-        with registry.store.transaction(caller.context) as tx:
-            note_attempt(tx)
         _put_on_record(registry.store, caller, refused)
         raise
     checksum = hashlib.sha256()
@@ -52,10 +50,19 @@ def refuse_oversized(store: Store, caller: Caller, size: int, limits: Limits) ->
     return refused
 
 
-def _manifest_of(file: BinaryIO) -> Manifest:
-    """The file's description of itself; raises `PublishRefusedError` for a file that has none."""
-    with open_package_file(file) as archive:
-        return read_from(archive, read_manifest)
+def _manifest_of(store: Store, caller: Caller, file: BinaryIO, size: int) -> Manifest:
+    """The file's description of itself.
+
+    Raises `PublishRefusedError` for a file that has none, which `publish` never sees: so its size
+    and the hour's rate are checked here, before that is said, and the attempt is counted.
+    """
+    try:
+        with open_package_file(file) as archive:
+            return read_from(archive, read_manifest)
+    except PublishRefusedError:
+        with store.transaction(caller.context) as tx:
+            admit(tx, size, caller.context.actor)
+        raise
 
 
 def _chunks(file: BinaryIO) -> Iterator[bytes]:
