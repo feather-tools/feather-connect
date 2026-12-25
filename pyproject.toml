@@ -234,6 +234,7 @@ ignore_names = [
     "live_workers",
     "waiting_tasks",
     "parse_shard",  # scripts/acceptance_shards.py: called by acceptance-tests/run_acceptance.py, outside vulture's paths
+    "scenario_places",  # the same
     "assign",
     "allow_reuse_address",  # scripts/product_index.py: read by socketserver when the index binds its port
     # The Administration pages' fields that only their templates print (dashboard-pages, issue 176).
