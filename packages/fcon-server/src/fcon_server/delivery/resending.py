@@ -120,16 +120,22 @@ def settle_retried(
 
 
 _UNSENT = """
-    SELECT id, key, row_version FROM fcon.set_aside_record
-    WHERE tenant_id = %(tenant_id)s AND released_delivery_id = %(delivery_id)s AND state = 'retrying'
-    ORDER BY id FOR UPDATE
+    SELECT s.id, s.key, s.row_version FROM fcon.set_aside_record s
+    LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = s.version_id
+    LEFT JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = s.delivery_id
+    WHERE s.tenant_id = %(tenant_id)s AND s.released_delivery_id = %(delivery_id)s AND s.state = 'retrying'
+        AND EXISTS (
+            SELECT FROM fcon.cross_reference x
+            WHERE x.tenant_id = %(tenant_id)s AND x.route_id = s.route_id AND x.key = s.key
+                AND x.applied_commit >= coalesce(v.commit_number, d.commit_number))
+    ORDER BY s.id FOR UPDATE OF s
 """
 
 
 def resolve_unsent(tx: Transaction, delivery_id: UUID) -> None:
-    """Resolves the set-aside records a delivery now applied retried and no answer settled: they needed no sending.
+    """Resolves the set-aside records an applied delivery retried without sending: the route holds them already, or newer.
 
-    The route held them already, or newer. Left retrying, they would say so for ever.
+    One the route holds no such record of, as when its transforms sent nothing, is not said to have arrived.
     """
     for row in tx.fetch_all(_Retrying, _UNSENT, {"delivery_id": delivery_id}):
         tx.update(SET_ASIDE_RECORD, {"id": row.id}, {"state": "resolved"}, row.row_version)

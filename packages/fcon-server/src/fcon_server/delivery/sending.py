@@ -707,9 +707,11 @@ def held_newer(tx: Transaction, route_id: UUID, changes: Sequence[tuple[str, int
     return {row.change_id for row in tx.fetch_all(_ChangeId, _NEWER, params)}
 
 
-# Not counted as there: what the delivery the record was taken out of applied, or a released one, which may have
-# taken only some of the record's pieces; and what may be undone since: a delivery of the slice, at its commit or
-# later, reversed, being reversed, or applied with a reverse given up (no attempt succeeded since that began).
+# Counted as there only when applied by a delivery made after the one the record came from (ids are in the
+# order they were made): that one, or one before it, may have taken only some of its pieces, or be what a
+# replay was asked to repeat. Nor when applied by a released one, which may be a part of the record too, nor
+# when it may be undone since: a delivery of the slice, at its commit or later, reversed, being reversed, or
+# applied with a reverse given up (no attempt succeeded since that began).
 _SENT_ALREADY = """
     SELECT DISTINCT c.change_id FROM fcon.cross_reference x
     JOIN unnest(%(change_ids)s::text[], %(keys)s::text[], %(commits)s::bigint[], %(deletes)s::boolean[],
@@ -718,7 +720,7 @@ _SENT_ALREADY = """
             AND (NOT %(are_pieces)s OR c.change_id = x.change_id)
     JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = x.delivery_id
     WHERE x.tenant_id = %(tenant_id)s AND x.route_id = %(route_id)s AND d.dataset_id = %(dataset_id)s
-        AND d.kind <> 'released' AND d.id IS DISTINCT FROM c.origin_id
+        AND d.kind <> 'released' AND d.id > c.origin_id
         AND NOT EXISTS (
             SELECT FROM fcon.delivery u
             WHERE u.tenant_id = %(tenant_id)s AND u.route_id = d.route_id AND u.partition_id = d.partition_id
@@ -731,7 +733,7 @@ _SENT_ALREADY = """
 
 
 def _sent_already(tx: Transaction, delivery: Delivery, changes: Sequence[Change], *, are_pieces: bool) -> set[str]:
-    """The `change_id`s of a released delivery's changes that another delivery applied at the same commit.
+    """The `change_id`s of a released delivery's changes that a later delivery applied at the same commit.
 
     Each change is a whole record, whose pieces its key names, or, once approved, a piece of its own.
     """

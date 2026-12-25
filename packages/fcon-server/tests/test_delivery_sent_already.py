@@ -66,6 +66,21 @@ def answer(route: Ledger, attempt: Started, outcome: recording.Outcome) -> list[
     return route.run(send)
 
 
+def in_pieces(route: Ledger, delivery_id: UUID, *outcomes: tuple[int, recording.Outcome]) -> None:
+    """Sends the delivery's change of order 1001 as the pieces of these numbers, each answered so, and finishes it."""
+    attempt = route.started(delivery_id)
+
+    def send(tx: Transaction) -> None:
+        [change] = [each for each in sending.block_changes(tx, attempt, 0).changes if each.key == "1001"]
+        answers = [
+            recording.Answer.to(replace(change, change_id=f"1001#{number}"), outcome) for number, outcome in outcomes
+        ]
+        recording.block_done(tx, attempt, 0, answers)
+        recording.finish(tx, attempt)
+
+    route.run(send)
+
+
 def resent(route: Ledger, set_aside_id: UUID) -> list[str]:
     """Sends the set-aside record again; gives the keys that went."""
     made = route.run(lambda tx: resending.resend(tx, set_aside_id))
@@ -151,17 +166,31 @@ def test_a_record_a_reverse_given_up_may_have_undone_is_sent(route: Ledger):
 
 def test_a_record_of_which_one_piece_was_refused_is_sent_again_whole(route: Ledger):
     """The other piece was taken by the delivery that set the record aside, and says nothing of this one."""
-    attempt = route.started(route.seal(an_order(1001)))
-
-    def in_two_pieces(tx: Transaction) -> None:
-        [change] = sending.block_changes(tx, attempt, 0).changes
-        pieces = [replace(change, change_id=f"1001#{number}") for number in range(2)]
-        outcomes: list[recording.Outcome] = ["applied", "refused"]
-        answers = [recording.Answer.to(*each) for each in zip(pieces, outcomes, strict=True)]
-        recording.block_done(tx, attempt, 0, answers)
-        recording.finish(tx, attempt)
-
-    route.run(in_two_pieces)
+    in_pieces(route, route.seal(an_order(1001)), (0, "applied"), (1, "refused"))
     [row] = set_aside_rows(route)
 
     assert resent(route, row.id) == ["1001"]
+
+
+def test_a_delete_of_which_a_piece_was_refused_twice_still_goes(route: Ledger):
+    """The first delivery deleted the other piece; the replay sent only this one, and set the record aside last."""
+    in_pieces(route, route.seal(an_order(1001), an_order(1002)), (0, "applied"), (1, "applied"))
+    deleting = route.seal(an_order(1002), slices=[{"day": "2026-10-18"}])
+    in_pieces(route, deleting, (0, "applied"), (1, "refused"))
+    in_pieces(route, route.run(lambda tx: operating.replay(tx, deleting, "fixed there")), (1, "refused"))
+    [row] = set_aside_rows(route)
+
+    assert resent(route, row.id) == ["1001"]
+
+
+def test_a_resent_record_the_routes_transforms_drop_is_not_said_to_have_arrived(route: Ledger):
+    row = refused(route)
+    made = route.started(route.run(lambda tx: resending.resend(tx, row)))
+
+    def send_nothing(tx: Transaction) -> None:
+        recording.block_done(tx, made, 0, [])
+        recording.finish(tx, made)
+
+    route.run(send_nothing)
+
+    assert set_aside_rows(route) == [Row(row, "retrying")]
