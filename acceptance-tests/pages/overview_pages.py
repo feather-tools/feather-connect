@@ -181,7 +181,12 @@ class SearchPage(DashboardScreen):
     """The search: the header's form, on whichever page the user is, and what it finds at /search."""
 
     def search(self, words):
-        """Types the words in the header's search field and presses Enter, as a person does."""
+        """Types the words in the header's search field and presses Enter, as a person does.
+
+        A person just signed in has no page open yet: they search from the overview, where signing in leads.
+        """
+        if self.page.url == "about:blank":
+            self._open("/")
         field = self.page.locator(SEARCH_FORM).get_by_role("searchbox")
         if field.count() != 1:
             raise AssertionError("%d search fields in the header at %s" % (field.count(), self.where()))

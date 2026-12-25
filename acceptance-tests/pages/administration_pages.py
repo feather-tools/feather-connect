@@ -23,6 +23,7 @@ What the pages hold (openspec/changes/dashboard-pages, design decisions 5, 8, 10
 Every route, caption, label, column and text the steps rely on lives here; the steps only ask questions.
 """
 
+import re
 from urllib.parse import quote
 
 from pages.connection_pages import DashboardScreen
@@ -202,7 +203,9 @@ class AuditPages(AdministrationScreen):
         if rows != [{"name": who, "did": "changed", "item": "user %s" % name}]:
             return "expected one change of %s by %s, found %r at %s" % (name, who, rows, self.where())
         address = self.page.url
-        self._follow(self.page.get_by_role("link", name="What changed: user %s" % name, exact=True), "records")
+        # The item is in a visually hidden span, which the browser's name sets apart: "What changed : user ...".
+        record = re.compile(r"^What changed\s*: user %s$" % re.escape(name))
+        self._follow(self.page.get_by_role("link", name=record), "records")
         changes = self._rows("What changed", self.CHANGES)
         where = self.where()
         self._open(address)
