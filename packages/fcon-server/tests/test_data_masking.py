@@ -1,14 +1,23 @@
 """Personal values hidden wherever a page shows a record (dashboard-pages, design decision 2; R10.5)."""
 
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from uuid import UUID
 
 import pytest
 from data_kit import define_also
-from server_kit import Ledger
+from server_kit import Ledger, an_order
 
 from fcon_sdk.core.partitions import Field, Scheme, business_name
 from fcon_server.data.masking import HIDDEN, Personal, as_text, personal_of
+from fcon_server.users.audit_log import audit_record
+from fcon_server.users.rights import Caller, Role
+
+
+@dataclass(frozen=True)
+class _Id:
+    id: UUID
 
 
 def personal(ledger: Ledger) -> Personal:
@@ -87,3 +96,28 @@ def test_a_definition_whose_list_can_not_be_read_hides_every_field(warehouse: Le
     define_also(warehouse, **items)
 
     assert personal(warehouse).is_unreadable
+
+
+def _a_slices_record(ledger: Ledger) -> UUID:
+    """The audit record of the dataset's slice made by a read."""
+    sql = "SELECT id FROM fcon.audit WHERE tenant_id = %(tenant_id)s AND table_name = 'fcon.partition' ORDER BY id LIMIT 1"
+    found = ledger.run(lambda tx: tx.fetch_one(_Id, sql, {}))
+    assert found is not None
+    return found.id
+
+
+@pytest.mark.database
+@pytest.mark.parametrize(
+    ("named_personal", "is_hidden"), [(["ordered_at"], True), ([], False)], ids=["personal", "not"]
+)
+def test_a_slices_values_in_the_audit_log_are_hidden_as_its_name_is(
+    warehouse: Ledger, named_personal: list[str], is_hidden: bool
+):
+    define_also(warehouse, personal=named_personal)
+    warehouse.read_in(an_order(1001), slices=[{"day": "2026-10-18"}])
+
+    shown = audit_record(warehouse.store, Caller(warehouse.tenant, Role.ADMINISTRATOR), _a_slices_record(warehouse))
+
+    values = {field.name: field.after for field in shown.fields}
+    assert (values["values"] == HIDDEN, values["values_key"] == HIDDEN) == (is_hidden, is_hidden)
+    assert ("2026-10-18" in repr(shown)) is not is_hidden

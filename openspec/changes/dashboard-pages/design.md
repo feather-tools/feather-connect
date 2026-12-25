@@ -214,6 +214,8 @@ pass on a password they did not choose, and a typed one works the same).
   audited (tests: every page and action one role below).
 - A personal value reaches a viewer: masked in the service, in a comparison, a record's page and the
   search (tests: each with a personal field, its value nowhere in the page).
+- A personal value reaches the audit page: a slice's record there hides its values, its times and its
+  read position when its dataset names any field personal (adversarial review, round 2; test).
 - Someone without the approver grant opens or decides a hold: refused and audited in the service
   (tests: each page and action, an administrator without the grant included).
 - A value reaches an approver without the right to see personal data: in a line, a title, a group's

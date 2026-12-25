@@ -15,6 +15,7 @@ from datetime import datetime
 from typing import LiteralString, TypeGuard
 from uuid import UUID
 
+from fcon_server.data.masking import HIDDEN, personal_of
 from fcon_server.store.errors import NotFoundError
 from fcon_server.store.tables import TABLES
 from fcon_server.store.transaction import SECRET, Store, Transaction
@@ -360,6 +361,34 @@ _FIELDS = """
 """
 
 
+# A slice's values name it, and may be a person's: hidden when its dataset names any field personal.
+_SLICE_VALUES = frozenset({"values", "values_key", "labels", "starts_at", "ends_at", "position"})
+
+
+@dataclass(frozen=True)
+class _SliceOf:
+    """The dataset a slice is of, as the record of the slice says."""
+
+    dataset_id: UUID
+
+
+# Every record of a slice holds its dataset: a slice's dataset never changes.
+_SLICE_OF = """
+    SELECT (coalesce(after, before) ->> 'dataset_id')::uuid AS dataset_id FROM fcon.audit
+    WHERE tenant_id = %(tenant_id)s AND id = %(id)s AND table_name = 'fcon.partition'
+"""
+
+
+def _hidden_values(tx: Transaction, record_id: UUID) -> frozenset[str]:
+    """The fields of the record a page never shows the values of, being personal: a slice's, of a dataset with personal fields.
+
+    More than its name hides on the Data pages, whatever field the slice is split by: simpler, and never less.
+    """
+    slices = tx.fetch_all(_SliceOf, _SLICE_OF, {"id": record_id})
+    personal = [personal_of(tx, each.dataset_id, key_field="") for each in slices]
+    return _SLICE_VALUES if any(each.fields or each.is_unreadable for each in personal) else frozenset()
+
+
 def audit_record(store: Store, caller: Caller, record_id: UUID) -> AuditRecord:
     """One record and the fields it changed, for an administrator; `NotFoundError` when the tenant has none."""
     require(store, caller, Action.SEE_AUDIT_LOG)
@@ -370,9 +399,17 @@ def audit_record(store: Store, caller: Caller, record_id: UUID) -> AuditRecord:
         params = {"id": record_id, "longest": LONGEST_VALUE + 1, "filled": list(_FILLED), "secret": SECRET}
         found = tx.fetch_all(_Field, _FIELDS, params)
         [line] = _lines(tx, [record])
+        personal = _hidden_values(tx, record_id)
     secrets = _SECRETS.get(record.table_name, frozenset())
-    fields = tuple(_shown(field, is_secret=field.name in secrets) for field in found)
+    fields = tuple(
+        _masked(field) if field.name in personal else _shown(field, is_secret=field.name in secrets) for field in found
+    )
     return AuditRecord(line, record.row_key, record.request_id, fields)
+
+
+def _masked(field: _Field) -> AuditField:
+    """A personal field as a page shows it: that it had a value, never the value."""
+    return AuditField(field.name, field.before and HIDDEN, field.after and HIDDEN)
 
 
 def _shown(field: _Field, *, is_secret: bool) -> AuditField:
