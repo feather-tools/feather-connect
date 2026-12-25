@@ -192,6 +192,10 @@ weekly as a report, the Windows and macOS tests do not block, Dependabot propose
     in the hub's data or at a destination, whichever trigger, retry, replay or force push brought it
     and however things run side by side (the owner, 25-Dec-2026). Checked by review and the fault
     tests: a way for an older version to win is level 1.
+21. A delete is checked at the source first (R3.34): whatever found it, the source is asked for that
+    record by its id, and only a clear "not there" makes it a delete, never an error or no answer
+    (the owner, 25-Dec-2026; built by #164). A route's own `Delete()` is the flow's choice and needs
+    no check. Checked by review: a new way to delete without the check is level 1.
 
 **Adversarial reviews** (owner, 6-Dec-2026). An adversarial review the owner agreed to runs up
 to **5 rounds**, not 3: after each round's fixes, another round runs while the last one found
