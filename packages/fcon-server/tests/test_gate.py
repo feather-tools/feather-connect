@@ -11,9 +11,10 @@ from bs4 import BeautifulSoup
 from fastapi.testclient import TestClient
 from starlette.responses import Response
 from starlette.types import Message, Receive, Scope, Send
+from upload_kit import BOUNDARY, FORM_TYPE, AFile, Arriving, form_parts
 
 from fcon_server.app import create_app
-from fcon_server.gate import Gate, form_token, read_body
+from fcon_server.gate import LONGEST_FIRST_FIELD, Gate, first_field_token, form_token, read_body
 from fcon_server.signing import SecretKeys
 from fcon_server.store.clock import SystemClock
 from fcon_server.store.ids import new_id
@@ -79,6 +80,60 @@ def test_a_body_that_is_not_a_form_carries_no_token():
     token, _ = asyncio.run(form_token(request("application/json"), arriving(b'{"csrf_token": "abc"}')))
 
     assert token == ""
+
+
+FILE = ("file", AFile("a.fcon", b"PK" * 10))
+
+
+def token_of(arriving: Arriving, content_type: str = FORM_TYPE) -> str:
+    """The token the gate reads from the start of an upload."""
+    token, _ = asyncio.run(first_field_token(content_type, arriving))
+    return token
+
+
+def test_an_upload_s_token_is_its_first_field_whatever_chunks_it_comes_in():
+    body = form_parts([("csrf_token", "abc"), FILE])
+
+    assert token_of(Arriving([body])) == "abc"
+    assert token_of(Arriving([body[at : at + 1] for at in range(len(body))])) == "abc"
+
+
+def test_an_upload_is_read_no_further_than_its_token_then_given_whole():
+    start, rest = form_parts([("csrf_token", "abc"), ("install", "yes")], ends=False), [b"file"] * 50
+    arriving = Arriving([start, *rest])
+
+    async def read() -> tuple[int, list[bytes]]:
+        """How many messages the gate took, and every body the app then gets."""
+        _, receive = await first_field_token(FORM_TYPE, arriving)
+        return arriving.taken, [(await receive())["body"] for _ in range(51)]
+
+    assert asyncio.run(read()) == (1, [start, *rest])
+
+
+@pytest.mark.parametrize(
+    ("content_type", "body"),
+    [
+        (FORM_TYPE, form_parts([FILE, ("csrf_token", "abc")])),
+        ("multipart/form-data", form_parts([("csrf_token", "abc")])),
+        (FORM_TYPE, b"csrf_token=abc"),
+        (FORM_TYPE, b"before\r\n" + form_parts([("csrf_token", "abc")])),
+        (FORM_TYPE, f"--{BOUNDARY}\r\n\r\nabc\r\n--{BOUNDARY}--".encode()),
+        (FORM_TYPE, form_parts([("csrf_token", "a" * LONGEST_FIRST_FIELD)])),
+    ],
+    ids=["after-the-file", "no-boundary", "no-form", "text-before-it", "no-name", "too-long"],
+)
+def test_an_upload_whose_first_field_is_no_token_has_none(content_type: str, body: bytes):
+    assert token_of(Arriving([body]), content_type) == ""
+
+
+def test_a_first_field_that_never_ends_is_read_no_further_than_its_limit():
+    arriving = Arriving([form_parts([("csrf_token", "a")], ends=False)[:-2], *[b"a" * 1000] * 500])
+
+    assert (token_of(arriving), arriving.taken < 70) == ("", True)
+
+
+def test_a_visitor_gone_while_the_token_is_read_leaves_no_token():
+    assert token_of(Arriving([b"--"], cut_off=True)) == ""
 
 
 def test_a_refusal_the_database_cannot_record_still_gets_the_expired_page(caplog: pytest.LogCaptureFixture):

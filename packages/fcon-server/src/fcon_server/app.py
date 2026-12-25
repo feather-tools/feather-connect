@@ -37,6 +37,7 @@ from fcon_server.gate import Gate
 from fcon_server.middleware import HeadAsGet, SafetyHeaders
 from fcon_server.proxies import RealAddress, TrustedProxies
 from fcon_server.registry.indexes import Fetching, index_opener
+from fcon_server.run_views import PACKAGES_PATH
 from fcon_server.signing import SecretKeys
 from fcon_server.store.clock import Clock, SystemClock
 from fcon_server.store.context import Context
@@ -100,6 +101,7 @@ def create_app(  # noqa: PLR0913  # keyword-only settings with defaults: each ca
         choose_password_path=pages.CHOOSE_PASSWORD_PATH,
         while_choosing=pages.WHILE_CHOOSING,
         signed_prefixes=(hooks.PREFIX,),  # a webhook carries no cookie: its signature is its check
+        upload_paths=frozenset({PACKAGES_PATH}),  # a package file is published there
     )
     return with_middleware(RealAddress(gate, trusted_proxies, on_untrusted_forwarding))
 

@@ -20,7 +20,9 @@ A POST, PUT, PATCH or DELETE whose Origin names another site is refused before
 anything else, signed in or not, except a webhook's under `/hooks/`, checked by its signature; one behind sign-in whose form token (the field
 `csrf_token`, or the header `X-CSRF-Token`) is not the session's is refused too.
 Both get the form-expired page (403) and a refused audit record (design point
-5).
+5). A form is read whole for its token, but on a page that takes a file (`upload_paths`): there
+the token is the form's first field, and only the start of the form is read, never the file
+(publish-page-and-roles, decision 1).
 
 A user who must choose a password is sent to that page from every other but
 signing out.
@@ -31,6 +33,8 @@ A websocket is closed (1008) before any route: none is open by default.
 import hmac
 import logging
 from collections.abc import Callable
+from email import message_from_bytes
+from email.message import Message as Headed
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from fastapi import FastAPI
@@ -65,6 +69,8 @@ CHANGES = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 FORM_TOKEN_FIELD = "csrf_token"  # noqa: S105 - a field name, not a secret
 FORM_TOKEN_HEADER = "x-csrf-token"  # noqa: S105 - a header's name, not a secret
 FORM = "application/x-www-form-urlencoded"
+UPLOAD = "multipart/form-data"
+LONGEST_FIRST_FIELD = 64_000  # bytes read of an upload to find its token, its first field
 
 
 def comes_from_another_site(headers: Headers) -> bool:
@@ -116,6 +122,44 @@ async def form_token(scope: Scope, receive: Receive) -> tuple[str, Receive]:
     return parse_qs(body.decode("latin-1")).get(FORM_TOKEN_FIELD, [""])[0], receive
 
 
+def _boundary(content_type: str) -> str:
+    """The text between a multipart form's fields, as its content type gives it; "" for none."""
+    headed = Headed()
+    headed["content-type"] = content_type
+    return headed.get_boundary("")
+
+
+def _token_in(part: bytes) -> str:
+    """The token in a form's first part, its headers and value; "" when it is another field."""
+    headers, _, value = part.partition(b"\r\n\r\n")
+    name = message_from_bytes(headers).get_param("name", header="content-disposition")
+    return value.decode("latin-1") if name == FORM_TOKEN_FIELD else ""
+
+
+async def first_field_token(content_type: str, receive: Receive) -> tuple[str, Receive]:
+    """An upload's token, its first field, and a `receive` that gives the app the upload from its start.
+
+    Reads only until that field is complete, at most about `LONGEST_FIRST_FIELD`, so no file is
+    held in memory. The token is "" for a form that starts with anything else.
+    """
+    line = b"--" + _boundary(content_type).encode(errors="replace")
+    read: list[Message] = []
+    start, end, more = bytearray(), -1, True
+    while more and end < 0 and len(start) < LONGEST_FIRST_FIELD:
+        read.append(await receive())
+        start += read[-1].get("body", b"")
+        more = read[-1].get("more_body", False)  # a visitor who went away sends none
+        end = start.find(b"\r\n" + line, 0, LONGEST_FIRST_FIELD)
+
+    async def again() -> Message:
+        """The messages already read, one a call, then what `receive` gives."""
+        return read.pop(0) if read else await receive()
+
+    opening = line + b"\r\n"
+    is_field = end >= 0 and len(line) > len(b"--") and start.startswith(opening)
+    return _token_in(bytes(start[len(opening) : end])) if is_field else "", again
+
+
 class Gate:
     """Lets a request through to the app only when the gate's rules allow it, and answers it otherwise.
 
@@ -123,7 +167,7 @@ class Gate:
     signature and skip the Origin check; `while_choosing` are the
     paths a user who must choose a password may still open. `error_page` answers
     when the session cannot be read, and `form_expired_page` answers a refused
-    form.
+    form. `upload_paths` are the pages that take a file.
     """
 
     def __init__(  # noqa: PLR0913  # the site's pages and paths, by keyword; tests build a gate of their own
@@ -141,6 +185,7 @@ class Gate:
         choose_password_path: str,
         while_choosing: frozenset[str],
         signed_prefixes: tuple[str, ...] = (),
+        upload_paths: frozenset[str] = frozenset(),
     ) -> None:
         self.app = app
         self.store = store
@@ -154,6 +199,7 @@ class Gate:
         self.choose_password_path = choose_password_path
         self.while_choosing = while_choosing
         self.signed_prefixes = signed_prefixes
+        self.upload_paths = upload_paths
 
     def _is_open(self, path: str) -> bool:
         """Whether `path` is open to anyone: on the open list, or under an open prefix."""
@@ -204,7 +250,7 @@ class Gate:
             state["signed_in"] = found
             with bind(found.caller.context):
                 if changes:
-                    token, receive = await form_token(scope, receive)
+                    token, receive = await self._form_token(scope, receive)
                     if not hmac.compare_digest(token.encode(), found.form_token.encode()):
                         await self._refuse(scope, receive, send, found, WRONG_FORM_TOKEN)
                         return
@@ -212,6 +258,15 @@ class Gate:
                     await RedirectResponse(self.choose_password_path, status_code=303)(scope, receive, send)
                     return
                 await self.app(scope, receive, send)
+
+    async def _form_token(self, scope: Scope, receive: Receive) -> tuple[str, Receive]:
+        """The request's form token: from an upload's first field on a page that takes a file, else as `form_token` reads it."""
+        headers = Headers(scope=scope)
+        content_type = headers.get("content-type", "")
+        is_upload = scope["path"] in self.upload_paths and content_type.lower().startswith(UPLOAD)
+        if is_upload and FORM_TOKEN_HEADER not in headers:
+            return await first_field_token(content_type, receive)
+        return await form_token(scope, receive)
 
     async def _refuse(self, scope: Scope, receive: Receive, send: Send, found: SignedIn | None, reason: str) -> None:
         """The form-expired page (403), with a refused audit record in the request's context as the gate set it."""
