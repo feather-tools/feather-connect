@@ -6,6 +6,8 @@ send the delivery: it ends skipped, saying why, and blocks nothing should the ro
 """
 
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -16,7 +18,7 @@ from server_kit import DATASET_DEFINITION, Ledger, an_order
 from switch_kit import definitions_of, installed, switched_on
 
 from fcon_server.delivery import operating
-from fcon_server.delivery.left_behind import REVERSE_LEFT, ROUTE_LEFT
+from fcon_server.delivery.left_behind import OTHER_DATASET, REVERSE_LEFT, ROUTE_LEFT
 from fcon_server.engine.claims import ClaimedTask, claim
 from fcon_server.engine.settings import default_settings
 from fcon_server.store.context import Context
@@ -26,18 +28,21 @@ from fcon_server.worker.versions import hostable_versions
 pytestmark = [pytest.mark.database, pytest.mark.usefixtures("empty_queue")]
 
 ORDERS, ROUTE = "shop-flows.orders", "shop-flows.orders-to-crm"
+OPEN_ORDERS = "shop-flows.open-orders"
 OLD_FLOW, NEW_FLOW = "shop-flows.orders-sync", "shop-flows.orders-feed"
 
 
-def version_with(number: str, flow: str, *, has_route: bool = True, can_reverse: bool = False) -> bytes:
-    """shop-flows `number`'s answer: its one flow, the dataset of orders, and the flow's route to the CRM unless it has none."""
-    route: dict[str, Any] = {"name": ROUTE, "flow": flow, "dataset": ORDERS, "write_mode": "upsert"}
+def version_with(
+    number: str, flow: str, *, has_route: bool = True, can_reverse: bool = False, dataset: str = ORDERS
+) -> bytes:
+    """shop-flows `number`'s answer: its one flow, its dataset, and the flow's route to the CRM unless it has none."""
+    route: dict[str, Any] = {"name": ROUTE, "flow": flow, "dataset": dataset, "write_mode": "upsert"}
     if can_reverse:
         route["destination"] = {"can_reverse": True}
     return definitions_of(
         number,
-        flows=[{"name": flow, "dataset": ORDERS, "routes": [ROUTE] if has_route else []}],
-        datasets=[{"name": ORDERS, **DATASET_DEFINITION}],
+        flows=[{"name": flow, "dataset": dataset, "routes": [ROUTE] if has_route else []}],
+        datasets=[{"name": dataset, **DATASET_DEFINITION}],
         routes=[route] if has_route else [],
     )
 
@@ -65,9 +70,9 @@ class Shop:
     tenant: Context
     ledger: Ledger
 
-    def switch(self, flow: str, *, has_route: bool = True) -> None:
-        """1.3 installed and switched on, with the one flow `flow`, and the route unless it has none."""
-        installed(self.store, self.tenant, "1.3", version_with("1.3", flow, has_route=has_route))
+    def switch(self, flow: str, *, has_route: bool = True, dataset: str = ORDERS) -> None:
+        """1.3 installed and switched on, with the one flow `flow` of `dataset`, and the route unless it has none."""
+        installed(self.store, self.tenant, "1.3", version_with("1.3", flow, has_route=has_route, dataset=dataset))
         switched_on(self.store, self.tenant, "1.3")
 
     def tasks(self, delivery_id: UUID) -> list[Task]:
@@ -154,6 +159,34 @@ class TestTheRouteIsStillInTheCode:
         shop.switch(NEW_FLOW)
 
         assert shop.tasks(delivery_id) == [Task("queued", NEW_FLOW, "1.3", None)]
+
+    def test_one_another_transaction_holds_for_a_moment_is_moved_once_let_go(self, shop: Shop):
+        """A budget's wake locks the tasks it queues again: the switch waits for it, or the task would stay behind."""
+        delivery_id = shop.ledger.seal(an_order(1))
+        with ThreadPoolExecutor() as pool:
+            with shop.store.transaction(shop.tenant) as tx:
+                tx.execute(
+                    "UPDATE fcon.task SET row_version = row_version + 1"
+                    " WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s",
+                    {"id": delivery_id},
+                )
+                switching = pool.submit(shop.switch, NEW_FLOW)
+                with suppress(TimeoutError):
+                    switching.result(timeout=3)  # it waits for this transaction
+            switching.result(timeout=30)
+
+        assert shop.tasks(delivery_id) == [Task("queued", NEW_FLOW, "1.3", None)]
+
+
+def test_a_delivery_of_a_dataset_its_route_no_longer_reads_is_skipped(shop: Shop):
+    """The route starts from its new dataset's state; the new version's code never gets the old dataset's records."""
+    delivery_id = shop.ledger.seal(an_order(1))
+
+    shop.switch(NEW_FLOW, dataset=OPEN_ORDERS)
+
+    found = shop.ledger.read(delivery_id)
+    assert (found.state, found.reason) == ("skipped", OTHER_DATASET)
+    assert [task.state for task in shop.tasks(delivery_id)] == ["cancelled"]
 
 
 class TestTheRouteLeftTheCodeToo:
