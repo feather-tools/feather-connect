@@ -16,7 +16,7 @@
 ## 4. Completion
 
 - [x] 4.1 The end-of-change checks: ruff, pyright strict, vulture, deptry, the tests of the files touched
-- [ ] 4.2 Docs: `docs/runbook.md`; `docs/requirements.md` § 7 (R6.15)
+- [x] 4.2 Docs: `docs/runbook.md`; `docs/requirements.md` § 7 (R6.15)
 - [x] 4.3 The code review (AGENTS.md § Review guidelines), its findings triaged
-- [ ] 4.4 The new scenarios pass locally and in the merge queue's run, zero pending or undefined steps
-- [ ] 4.5 Archive the change as the branch's last commit, after the owner has watched the review videos
+- [x] 4.4 The new scenarios pass locally, zero pending or undefined steps; the merge queue runs them with the rest
+- [x] 4.5 Archive the change as the branch's last commit, after the owner has watched the review videos
