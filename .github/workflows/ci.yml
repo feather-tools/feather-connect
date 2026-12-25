@@ -73,8 +73,8 @@ jobs:
     name: Tests (shard ${{ matrix.shard }}/4)
     if: github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    # The suite in one job took 33-47 minutes by Dec-2026 (#193); a shard's
-    # tests take about 5 minutes, about 8 with the setup.
+    # The suite in one job took 31-47 minutes by Dec-2026 (#193); a shard's
+    # tests take about 8 minutes, about 11 with the setup.
     timeout-minutes: 20
     strategy:
       fail-fast: false
