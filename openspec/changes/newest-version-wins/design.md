@@ -1,7 +1,7 @@
 ## Context
 
 The owner agreed issue 164's design on 25-Dec-2026, in six points, and split it into four parts. This is
-the second, issue 206. It is built after 202 (endless cases) and 205 (Postgres fetches by key).
+the second, issue 206. It is built after 205 (Postgres fetches by key).
 
 Today every read of a slice, a comparison's or an event seal's, holds the slice's one read lock (ADR
 0024). Reads of a slice never overlap, and the last one sealed wins. Side by side, that rule is wrong: a
@@ -110,6 +110,13 @@ change go: the plan that came back for buckets whose events were being sealed, a
 that handed waiting events on. A task's read opens its slice's version before it asks; today a poll opens
 it with its first record. Clean-ups, orphans and waits look only at their own way.
 
+**A slice held by a killed read (202, 2).** A version belongs to a task, or to a command (`fcon data read`). A task's is
+freed by what happens to the task. A command's has only its lease, five minutes renewed with each block, and nothing
+looks at it today, so a killed command holds its slice for good. Now a read that finds its way taken by a version of no
+task, its lease run out by the database's clock, cleans that up and goes on. A read still checking deletes is a task's,
+so it is never touched. A command that was only slow finds its version gone at its next block or its seal, and stops:
+"another read took the slice over: read again".
+
 ### 6. No `fetch`, no comparison beside events
 
 Without `fetch` nothing can settle "not sure", and the events carry the record as the sender had it, at a
@@ -159,6 +166,9 @@ that comparison found waits until then; events don't.
 A dataset read from a table of slices fetches through its row's source, which the host must know how to do: the
 catalog says so for a package built with this version's library, and one built earlier counts as having no fetch.
 
+**An event that says a record was deleted.** Where the source has `fetch`, events only name a record, so the source is
+always asked. Where it has none, an event may carry "deleted": it is the source's own word, and is trusted.
+
 **From a file.** `fcon data read` in full reads a file that is the whole source, so a record it lacks is not there:
 the command says the delete itself. The in-memory engine asks the source, as a worker does.
 
@@ -179,17 +189,16 @@ wait behind; after a rejection the newest, the delete, is judged.
 
 ## Where this meets issue 202
 
+The owner moved 202 behind 208, before go-live (25-Dec-2026), so this change is built without it.
+
+- **A read that waits forever for its slice (202, 2)** is fixed here: decision 5.
 - **The ledger records pieces, not whether a whole record arrived (202, 10).** This change never sends a record a
-  second time at the same commit: a record asked for again or found by a check is either unchanged, and makes no
-  version, or changed, with a new commit. So it needs nothing of 202's answer, and adds no case to it. It relies
-  on what is there: a change is left out when the route holds a newer commit. 202 must keep that.
-- **A read that waits forever for its slice (202, 2).** Its fix will free a slice left open by a killed read. This
-  change makes the lock per way, so that fix then looks at the waiting read's own way, and must spare a version
-  kept for its checks.
-- **A database error retried forever (202, 1).** The checks start through the same path, and take its fix as it is.
-- **Events no version takes any more (202, 4).** The hub's own questions wait in the same inbox and end the same way.
-- **Commit numbers of another dataset (202, 8)** and **a delivery that no longer fits its route (202, 6 and 7)** are
-  about switches. Nothing here changes them.
+  second time at the same commit: one asked for again or found by a check is either unchanged, and makes no version, or
+  changed, with a new commit. So it adds no case there. It relies on today's rule that a change is left out when the
+  route already holds a newer one, and pins it with a test (15).
+- **A database error retried forever (202, 1)** and **events no version takes any more (202, 4)** stay there. The checks
+  start through the same path as any read, and the hub's own questions wait as any event does.
+- **202's other items** are about switches and lost workers of deliveries. Nothing here changes them.
 
 ## The fault tests that prove it
 
@@ -215,6 +224,9 @@ Against a real Postgres, with a source whose answers the test holds back and let
 13. A mass delete checked across three budget windows, a time-out and a killed worker: no key whose answer was stored is
     asked for again, and one version holds every delete. An access token that expires every few fetches changes nothing.
 14. A comparison's seal and an event seal of one slice at the same moment, both ways round: neither locks the other out.
+15. A route holds commit 6 of a record; a delivery of commit 5, retried or released later, leaves that record out.
+16. A command killed mid-read: the next read waits out its lease, then goes on. A slow command that lost its slice writes
+    nothing more. A read checking deletes, its worker dead, is not taken for one.
 
 Parts 207 and 208 add polls, syncs by id and force pushes to the same harness.
 
@@ -257,8 +269,11 @@ still runs, as it looks for an open read itself. The upgrade grants the app user
 **Undoing it:** put the previous version back. It ignores the new columns, infers deletes again, and refuses a second open
 read of a slice until the open ones end.
 
-## Open Questions
+## The owner's answers (25-Dec-2026)
 
-1. **An event that itself says a record was deleted.** A dataset whose events carry the record has no `fetch`, so its source
-   can't be asked. R3.34 says a connector that can't fetch can't delete; point 1 says existing flows keep working. This
-   design keeps such a delete, since the event is the source's own word for that one record.
+1. The plan, tickets, reads side by side, the early stop, and the failing comparison without `fetch`: approved.
+2. **An event that itself says a record was deleted:** the source is asked whenever the hub can fetch by key. Where it
+   can't, the event is trusted, as the source's own word (decision 7).
+3. Issue 202 comes after 208; its item 2 is built here.
+
+ADR 0055 is still to be accepted.

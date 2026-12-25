@@ -16,14 +16,16 @@
 - [ ] 2.9 running-work: an incomplete list fails the run after 100 checks
 - [ ] 2.10 running-work: checks within a budget, each order asked for once
 - [ ] 2.11 running-work and project-commands: a source that can't fetch deletes nothing, and the check warns
-- [ ] 2.12 stored-data: a read overtaken by another is refused
+- [ ] 2.12 running-work: a killed command's slice is read again
+- [ ] 2.13 events-and-readiness: an event that says an order was deleted
+- [ ] 2.14 stored-data: a read overtaken by another is refused
 
 ## 3. What no scenario drives — each arrives with the inner test that needs it
 
 - [ ] 3.1 The migration (adds only) and the app user's grant on the sequence; the previous version's statements run on the upgraded database
 - [ ] 3.2 The rule that orders two copies, as plain values: newer, older, not sure; no database, no clock
 - [ ] 3.3 An asked ticket committed before each question, an answered one with each block
-- [ ] 3.4 One open read per slice and way; a task's read takes its lock at its start; clean-ups touch only their own way
+- [ ] 3.4 One open read per slice and way; a task's read takes its lock at its start; clean-ups touch only their own way; a killed command's slice is freed once its lease has run out, and a command that lost its slice stops
 - [ ] 3.5 The seal: each copy and each "gone" compared by the rule; a record found unchanged that changed since; a record set aside is never taken as different; no delete inferred
 - [ ] 3.6 Tickets noted on unchanged and never-held records while another read of the dataset is open, and not otherwise; pages show no record that was never held
 - [ ] 3.7 Asking again: the trigger event stored in the seal, once per waiting key, its seal task added after; an event seal's own "not sure" waits as a try, then is set aside with its reason; no restart of a readiness quiet time
@@ -33,12 +35,12 @@
 - [ ] 3.11 The in-memory engine, `MemorySource` and `fcon data read` in full delete by the same rule
 - [ ] 3.12 A comparison of a million records sealed while an event seal is open: its time measured, noted in this file
 - [ ] 3.13 `comparison-without-fetch` and `full-read-without-fetch` in the flow library, and the plan's lasting failure in the same words; a read outside a task refused when the dataset changed since
-- [ ] 3.14 The fault tests of `design.md`, 1 to 14, in one harness parts 207 and 208 add to
+- [ ] 3.14 The fault tests of `design.md`, 1 to 16, in one harness parts 207 and 208 add to
 
 ## 4. Completion
 
 - [ ] 4.1 The end-of-change checks (outside-in-tdd § Reconcile): ruff, pyright strict, vulture, deptry per package, the tests of the files touched
-- [ ] 4.2 Docs: `docs/architecture.md`, `docs/runbook.md` (a record that kept changing, a comparison refused, an incomplete list), `docs/deploy.md` (replace the workers right after the upgrade), the connector guide on `fetch`, `docs/requirements.md` § 7 (R3.2, R3.34, Q-19)
+- [ ] 4.2 Docs: `docs/architecture.md`, `docs/runbook.md` (a record that kept changing, a comparison refused, an incomplete list), `docs/deploy.md` (replace the workers right after the upgrade), the connector guide on `fetch`, `docs/requirements.md` § 7 (R3.2, R3.34, Q-19), and issue 202's item 2 marked done there
 - [ ] 4.3 The security checklist and the code review (AGENTS.md § Review guidelines), its findings triaged
 - [ ] 4.4 The new and changed scenarios pass, zero pending or undefined steps; the merge queue runs the full suite
 - [ ] 4.5 The review videos recorded and copied to the demos folder for the owner

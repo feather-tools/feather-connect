@@ -101,6 +101,28 @@ Then it fails, saying the orders' source must be able to fetch an order by its k
 And an event with order 1001, status "paid", still reaches the warehouse within 30 seconds
 ```
 
+### Requirement: An event's word deletes a record only where the source can't be asked
+The system SHALL trust an event that says a record was deleted when the dataset's source can't fetch one record by its key, and otherwise ask the source.
+
+#### Scenario: The shop's event says order 1001 was deleted
+
+```gherkin
+Given a dataset of orders pushed by the shop as events, delivered to the route "warehouse"
+And the warehouse holds order 1001, status "paid"
+When the shop sends an event saying order 1001 was deleted
+Then within 30 seconds order 1001 is deleted at the warehouse
+```
+
+#### Scenario: An event names order 1001, which the shop still has
+
+```gherkin
+Given a dataset of orders whose events only name the order, delivered to the route "warehouse"
+And the warehouse holds order 1001, status "paid", which the shop's system still has
+When the shop sends an event naming order 1001
+Then the shop's system is asked for order 1001
+And the warehouse still holds order 1001, status "paid"
+```
+
 ## MODIFIED Requirements
 
 ### Requirement: Pushed data whose source lists every record is compared in full on its schedule

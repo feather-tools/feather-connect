@@ -11,8 +11,7 @@ records that still exist are taken as deleted.
 
 This change is issue 206, the second of the issue's four parts. It gives the hub a safe way to order
 two reads, delivers events while their own dataset is compared, and makes the source confirm each
-delete (R3.34). It follows 205 (Postgres fetches by key) and 202 (endless cases); 207 and 208 build
-on it.
+delete (R3.34). It follows 205 (Postgres fetches by key); 207 and 208 build on it.
 
 What people get: an event reaches its destinations within seconds, comparison or not; an older copy
 never overwrites a newer one; and a record is deleted only once its source says it is gone, so an
@@ -38,6 +37,8 @@ approver is never shown a false mass delete.
 - **BREAKING for one kind of dataset**: a pushed dataset can be compared on a schedule only when its
   source can also fetch one record by its key. `fcon check` refuses any other, saying what to add.
   A package published before this keeps taking its events; its scheduled comparison fails, saying why.
+- **A killed command no longer holds a slice for good** (202, item 2): the next read frees it once the
+  command has been silent for five minutes.
 - **A developer's changes-only read from the command line is refused** when another read of the
   dataset was kept since it began: "read again".
 - Three ADRs: 0053 (tickets), 0054 (reads of one slice side by side, superseding 0024) and 0055 (only the

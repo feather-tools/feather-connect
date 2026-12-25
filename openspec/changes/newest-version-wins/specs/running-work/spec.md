@@ -69,3 +69,15 @@ Then the run succeeds
 And the warehouse still holds orders 1001, 1002 and 1003
 And the read's log says 1 record was missing and not deleted, as the source can't fetch by key
 ```
+
+### Requirement: A killed read doesn't hold its slice for good
+The system SHALL let the next read of a slice go on once a developer's read that was killed has been silent for five minutes.
+
+#### Scenario: The orders are read after a killed command
+
+```gherkin
+Given a developer's read of the orders was killed part way, more than five minutes ago
+When a run of the orders starts
+Then the run succeeds
+And nothing of the killed read is kept
+```
