@@ -439,7 +439,7 @@ Postgres (`fcon_server.registry`):
 **From the dashboard** (#189): the Packages page's form posts the file to `/packages`, for an operator
 or above. The gate reads only the form's first field, its token, before it lets the file through
 (`fcon_server.gate`); the file is written to a temporary file as it arrives, under the same cap
-(`fcon_server.uploads`), and `fcon_server.registry.publishing_files` reads its package, version and
+(`fcon_server.uploads`), and, one file at a time, `fcon_server.registry.publishing_files` reads its package, version and
 checksum and calls the same `publish`. "Install it now" then asks for the install as the package's
 page does.
 

@@ -4,7 +4,7 @@
 temporary file: in memory up to 1 MB, then on disk, in the folder `TMPDIR` names. It never waits or
 fills the disk without end: an upload that sends nothing for `STALLED_AFTER_S`, or takes longer than
 `LONGEST_S` in all, is ended, and one over its most bytes is no longer kept. What still arrives of a refused upload is thrown away, up to
-as much again, because a browser shows no answer to a form it is still sending. The Packages page
+`THROWN_AWAY_BYTES`, because a browser shows no answer to a form it is still sending. The Packages page
 calls it, decides who may send a file, and publishes it.
 """
 
@@ -25,6 +25,7 @@ FILE_FIELD = "file"
 STALLED_AFTER_S = 60.0  # an upload that sends nothing for this long is ended (design decision 3)
 LONGEST_S = 3_600.0  # an upload arriving a little at a time is ended too (design decision 3)
 FORM_BYTES = 64_000  # what a form may have besides its file: the lines around it and the other fields
+THROWN_AWAY_BYTES = 1_000_000_000  # how much more of a refused upload is read, so that the browser shows why
 _MOST_FIELDS = 5
 _LONGEST_FIELD = 1_000
 
@@ -71,7 +72,6 @@ class UploadForm:
     """A request's form with one file of at most `most_bytes`; `close` it when the request ends, whatever happens."""
 
     def __init__(self, request: Request, most_bytes: int) -> None:
-        self._most_bytes = most_bytes
         self._declared = request.headers.get("content-length", "")
         self._says_its_type = "content-type" in request.headers
         self._ends_at = time.monotonic() + LONGEST_S
@@ -110,9 +110,9 @@ class UploadForm:
         return next((value for each, value in self._parser.items if each == name and isinstance(value, str)), "")
 
     async def throw_away(self) -> None:
-        """Reads what still arrives and keeps none of it: at most as many bytes as a file may have, then no more."""
+        """Reads what still arrives and keeps none of it: at most `THROWN_AWAY_BYTES`, then no more."""
         try:
-            async for _ in self._arriving(self._most_bytes):
+            async for _ in self._arriving(THROWN_AWAY_BYTES):
                 pass
         except UploadRefusedError, UploadTooLargeError, ClientDisconnect:
             return  # enough was read: the answer closes the connection

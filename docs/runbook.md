@@ -262,7 +262,8 @@ the sign-in".
 ### The dashboard says other files are being uploaded
 
 - **What it means:** the server is receiving two package files on the Packages page already, the
-  most it takes at a time, and refused a third before reading it. Nothing was kept.
+  most it takes at a time, and refused a third before reading it; or a publish waited 15 minutes
+  for the one before it. Nothing was kept.
 - **First checks:** the `fcon.registry` log lines name each publish that ends, and each upload that
   was cut off or stopped arriving. An upload that sends nothing for a minute, or
   takes over an hour, is ended.

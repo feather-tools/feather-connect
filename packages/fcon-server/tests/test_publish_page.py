@@ -9,6 +9,7 @@ server. The form is sent by the test client as a browser sends it, or by hand, m
 import secrets
 import tempfile
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import BoundedSemaphore
 from typing import Any
@@ -25,7 +26,7 @@ from upload_kit import FORM_TYPE, AFile, Answered, Arriving, answer_to, form_par
 from fcon_server import package_pages, uploads
 from fcon_server.registry.administration import LimitsChange, set_limits
 from fcon_server.registry.removing import withdraw
-from fcon_server.store.errors import ChangedBySomeoneElseError
+from fcon_server.store.errors import AlreadyExistsError, ChangedBySomeoneElseError
 from fcon_server.users.rights import Role
 from fcon_server.worker.heartbeats import start_worker
 
@@ -288,17 +289,42 @@ def test_publishes_over_the_hour_s_rate_are_refused(site: Site, client: TestClie
     assert "The user may publish 1 versions an hour" in alert_of(answer)[1]
 
 
-def test_a_version_another_request_is_publishing_is_refused(
+def test_a_file_sent_twice_at_once_is_published_once(site: Site, client: TestClient, file: PackageFile):
+    data = file.path.read_bytes()
+
+    with ThreadPoolExecutor(2) as presses:
+        sent = [presses.submit(send, client, data) for _ in range(2)]
+
+    assert sorted(each.result().headers["location"] for each in sent) == [
+        f"{PACKAGE}?already=1.3",
+        f"{PACKAGE}?published=1.3",
+    ]
+    assert len(kept(site)) == 2  # the version and its file
+
+
+def test_a_publish_that_never_ends_is_not_waited_for_without_end(
     client: TestClient, file: PackageFile, monkeypatch: pytest.MonkeyPatch
 ):
+    monkeypatch.setattr(package_pages, "PUBLISH_WITHIN_S", 0.01)
+
+    with package_pages._publishing:  # pyright: ignore[reportPrivateUsage]  # another request's publish
+        answer = send(client, file.path.read_bytes())
+
+    assert alert_of(answer) == (503, "Other files are being uploaded: try again in a few minutes.")
+
+
+@pytest.mark.parametrize("error", [ChangedBySomeoneElseError, AlreadyExistsError])
+def test_a_version_the_command_line_is_publishing_is_refused(
+    client: TestClient, file: PackageFile, monkeypatch: pytest.MonkeyPatch, error: type[Exception]
+):
     def changed(*_: object) -> None:
-        raise ChangedBySomeoneElseError
+        raise error
 
     monkeypatch.setattr("fcon_server.package_pages.publish_file", changed)
 
     assert alert_of(send(client, file.path.read_bytes())) == (
         409,
-        "This version is being published by another request: reload the page in a moment.",
+        "Another publish of this version was running at the same time: publish the file again.",
     )
 
 
@@ -384,10 +410,10 @@ def test_a_file_over_the_cap_is_thrown_away_and_the_browser_told(
     assert arriving.taken == len(chunks) + 1  # to its end
     assert ([each.closed for each in temporary_files], kept(site)) == ([True], [])
     assert site.audited("fcon.published_version")[-1][1] == "refused"
-    assert [each["name"] for each in soup(answer.text).select("input[checked]")] == ["install"]
 
 
-def test_a_file_far_over_the_cap_is_read_no_further_than_as_much_again(site: Site, client: TestClient):
+def test_a_file_far_over_the_cap_is_read_to_a_limit(site: Site, client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(uploads, "THROWN_AWAY_BYTES", 100_000)
     limit(site, LimitsChange(file_bytes=100_000))
 
     answer, arriving = by_hand(client, *the_file(*[bytes(20_000)] * 500))

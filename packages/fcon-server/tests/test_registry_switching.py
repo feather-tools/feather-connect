@@ -37,7 +37,7 @@ from fcon_server.registry.switching import (
 )
 from fcon_server.store.context import Context
 from fcon_server.store.errors import ChangedBySomeoneElseError
-from fcon_server.store.tables import CONNECTION_SECRET, PACKAGE_STATE
+from fcon_server.store.tables import CONNECTION_SECRET, PACKAGE, PACKAGE_STATE
 from fcon_server.store.transaction import Store, Transaction
 from fcon_server.users.rights import Caller, NotAllowedError, Role
 from fcon_server.worker.heartbeats import start_worker
@@ -599,6 +599,13 @@ def test_another_tenants_packages_are_not_listed(store: Store, tenant: Context, 
     installed(store, tenant, "1.3")
 
     assert list_packages(store, Caller(new_tenant(), Role.VIEWER)) == []
+
+
+def test_a_package_with_no_version_published_is_not_listed(store: Store, tenant: Context):
+    with store.transaction(tenant) as tx:
+        tx.insert(PACKAGE, {"name": "shop-flows"})
+
+    assert list_packages(store, Caller(tenant, Role.VIEWER)) == []
 
 
 def test_a_package_never_published_has_no_switch_to_cancel(store: Store, tenant: Context):

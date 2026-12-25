@@ -19,7 +19,7 @@ page, its form open; an install refused after the publish with the package's pag
 
 import logging
 from collections.abc import Callable
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Lock
 from typing import Annotated, BinaryIO, cast
 
 from fastapi import APIRouter, Form, Request
@@ -55,7 +55,7 @@ from fcon_server.run_pages import (
     with_reason,
 )
 from fcon_server.run_views import BEFORE_FIELD, PACKAGES_PATH
-from fcon_server.store.errors import ChangedBySomeoneElseError, NotFoundError, StoreError
+from fcon_server.store.errors import AlreadyExistsError, ChangedBySomeoneElseError, NotFoundError, StoreError
 from fcon_server.store.tables import PACKAGE_STATE
 from fcon_server.store.transaction import Store
 from fcon_server.uploads import UploadForm, UploadRefusedError, UploadTooLargeError
@@ -77,9 +77,13 @@ _waiting = BoundedSemaphore(MOST_WAITED_FOR)
 # disk (publish-page-and-roles, design decision 3); one more is refused.
 MOST_UPLOADS = 2
 _uploading = BoundedSemaphore(MOST_UPLOADS)
+# The files received are published one at a time, so a second press finds the first one's version
+# published, not half written. A publish waits this long for the one before it.
+_publishing = Lock()
+PUBLISH_WITHIN_S = 900.0
 INSTALL_FIELD = "install"
 _OTHERS_UPLOADING = "Other files are being uploaded: try again in a few minutes."
-_PUBLISHED_ELSEWHERE = "This version is being published by another request: reload the page in a moment."
+_PUBLISHED_ELSEWHERE = "Another publish of this version was running at the same time: publish the file again."
 
 
 def _finish_install(store: Store, caller: Caller, shown: InstallShown) -> None:
@@ -253,7 +257,16 @@ class _Publishing:
         return self._registry_refused(refuse_oversized(store_of(request), caller_of(request), size, self._limits))
 
     def _publish(self, file: BinaryIO, size: int) -> Response:
-        """Publishes the file received, and answers what came of it."""
+        """Publishes the file received, once no other is being published, and answers what came of it."""
+        if not _publishing.acquire(timeout=PUBLISH_WITHIN_S):
+            return self.refused(_OTHERS_UPLOADING, 503)
+        try:
+            return self._publish_alone(file, size)
+        finally:
+            _publishing.release()
+
+    def _publish_alone(self, file: BinaryIO, size: int) -> Response:
+        """Publishes the file, and answers what came of it; `fcon publish` may still send the same one meanwhile."""
         request, state = self._request, self._request.app.state
         registry = Registry(
             store_of(request), environment_of(request).name, state.encryption_key, cast(Fetching, state.fetching)
@@ -262,7 +275,7 @@ class _Publishing:
             published = publish_file(registry, caller_of(request), file, size)
         except PublishRefusedError as refusal:
             return self._registry_refused(refusal)
-        except ChangedBySomeoneElseError:
+        except AlreadyExistsError, ChangedBySomeoneElseError:
             return self.refused(_PUBLISHED_ELSEWHERE, 409)
         return _published_page(request, published, installs=self._installs())
 
