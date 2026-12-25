@@ -1,0 +1,54 @@
+# 0051. Which of two reads is newer is told by tickets from one database sequence, never by a clock
+
+- Status: proposed
+- Date: 2026-12-25
+- Decision-makers: the project owner
+- Decided in: issue #164, design point 2; built by the change `newest-version-wins`
+
+## Context and Problem Statement
+
+A dataset will be polled, pushed to, compared and synced by id at once, so two reads of one record
+overlap, and the one that ends last may hold the older copy. The newest version must always win
+(Q-19). Workers run on several machines whose clocks differ, and a source may give no change time, or
+only the day. The hub needs an order it can trust, and must know when it has none.
+
+## Considered Options
+
+- Tickets: a number from one Postgres sequence, drawn before the source is asked and again once the
+  answer is in. A read that asked after another had its answer is newer.
+- The database's clock at the same two moments.
+- The clocks of the workers.
+- The source's own change time, or the order in which reads are sealed.
+
+## Decision Outcome
+
+Chosen option: "tickets", because a sequence only goes up, for every machine, whatever any clock
+does. A clock can be set back, by a time correction or a move to a standby server; a read made after
+that would look older, and be dropped. In short:
+
+1. A read draws its *asked* ticket and commits it before it asks the source, and draws its *answered*
+   ticket in the transaction that stores each block. A read's versions keep both, for the whole read.
+2. Each record keeps the tickets of the read that last settled it.
+3. In the seal, under the slice's lock, a copy whose read asked after the kept answer wins. One
+   answered before the kept one was asked is left out. Any other overlapped: equal content changes
+   nothing, and different content is settled by asking the source for that record again.
+4. A read that finds a record unchanged, or gone and unknown to the hub, still settles it. That is
+   written only while another read of the dataset is open, as only such a read can bring an older copy.
+5. A time shown to people stays a time. Tickets are never shown and never leave the database.
+
+### Consequences
+
+- Good, because no clock of any machine, the database's included, decides which record is right.
+- Good, because "unsure" is a state the hub knows and settles, not a guess.
+- Bad, because a long read overlaps every read made during it, so each record they disagree on costs
+  one more call to the source.
+- Bad, because a comparison that ends while another read is open writes two numbers on every record
+  it listed.
+- Bad, because it trusts the source to answer with its current data: a source that answers from a
+  cache or a lagging copy can still give an old record to a new question.
+
+## More Information
+
+The database's clock (ADR 0029) stays right for leases and expiries, where a step costs a retry, not
+a wrong record. The database's own transaction numbers were rejected: they start again when a
+database is restored into a new server, and the kept tickets would not.
