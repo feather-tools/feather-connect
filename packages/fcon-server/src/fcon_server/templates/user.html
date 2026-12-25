@@ -39,4 +39,18 @@
 <h2>{{ view.switch_heading }}</h2>
 <p>{{ view.switch_text }}</p>
 <div class="actions">{% set form = view.switch %}{% include "_action_form.html" %}</div>
+<section class="adding" aria-labelledby="password-heading">
+<h2 id="password-heading">Password</h2>
+<p>If {{ view.shell.heading }} has lost their password, give them a new one here.</p>
+<form method="post" action="{{ view.password_action }}">
+{{ csrf_field() }}
+<input type="hidden" name="version" value="{{ view.role_form.version }}">
+<label for="new-password">New password</label>
+<input id="new-password" name="password" type="password" required autocomplete="new-password" aria-describedby="new-password-hint">
+<p class="detail" id="new-password-hint">{{ view.password_hint }}</p>
+<label for="new-password-again">New password again</label>
+<input id="new-password-again" name="password_again" type="password" required autocomplete="new-password">
+<p class="form-actions"><button type="submit">Reset the password</button></p>
+</form>
+</section>
 {% endblock %}

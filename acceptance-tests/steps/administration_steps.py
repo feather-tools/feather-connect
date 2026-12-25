@@ -55,6 +55,28 @@ def step_asks_for_own_password(context, name):
     assert not problems, "; ".join(problems)
 
 
+@given('"{name}" is signed in on another computer')
+def step_signed_in_elsewhere(context, name):
+    context.world.signed_in(OTHER_COMPUTER, name, context.user_commands.password_of(name), fresh=True)
+
+
+@when('the user resets the password of "{name}" to "{password}" on their page')
+def step_reset_password(context, name, password):
+    context.added = (name, password)  # what "signing in ... with that password" signs in with
+    context.users_pages.reset_password(name, password)
+    _ok(context.users_pages.reset_said_problem(name))
+
+
+@then('"{name}" is signed out on the other computer, and the password "{password}" is refused')
+def step_signed_out_elsewhere(context, name, password):
+    with context.world.on(OTHER_COMPUTER):
+        context.sign_in_page.open_dashboard()
+        problems = context.sign_in_page.asked_to_sign_in_problems()
+        context.sign_in_page.sign_in(name, password)
+        problems += context.sign_in_page.refusal_problems()
+    assert not problems, "; ".join(problems)
+
+
 @given('the user has the page of "{name}" open')
 def step_user_page_open(context, name):
     context.users_pages.open_user(name)

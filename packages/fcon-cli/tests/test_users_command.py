@@ -457,10 +457,14 @@ def test_the_only_administrator_is_a_problem(capsys: pytest.CaptureFixture[str],
 @pytest.mark.usefixtures("ann_and_ben")
 @pytest.mark.parametrize(
     "argv",
-    [("disable", "nobody"), ("enable", "nobody"), ("set-role", "nobody", "viewer")],
-    ids=["disable", "enable", "set-role"],
+    [("disable", "nobody"), ("enable", "nobody"), ("set-role", "nobody", "viewer"), ("reset-password", "nobody")],
+    ids=["disable", "enable", "set-role", "reset-password"],
 )
-def test_a_name_nobody_has_is_a_problem(capsys: pytest.CaptureFixture[str], argv: tuple[str, ...]):
+def test_a_name_nobody_has_is_a_problem(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], argv: tuple[str, ...]
+):
+    monkeypatch.setattr("sys.stdin", io.StringIO("a-reset-password-1\n"))
+
     assert users_run(capsys, *argv) == (
         2,
         "",
@@ -477,3 +481,48 @@ def test_a_user_added_as_an_approver_may_decide_holds(
     users_add(monkeypatch, capsys, "olga", "--role", "operator", "--approver")
 
     assert [user["is_hold_approver"] for user in users(database)] == [False, True]
+
+
+# -- a lost password -------------------------------------------------------
+
+
+@pytest.mark.database
+def test_a_reset_password_works_for_one_sign_in_and_says_so(
+    ann_and_ben: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    monkeypatch.setattr("sys.stdin", io.StringIO("ben-reset-password-1\n"))
+
+    assert users_run(capsys, "reset-password", "Ben@example.com") == (
+        0,
+        (
+            "reset the password of ben@example.com; every session of theirs has ended, and their API tokens still"
+            " work.\nThe new password works for one sign-in; then they choose their own.\n"
+        ),
+        "",
+    )
+    assert users(ann_and_ben)[1]["must_choose_password"] is True
+
+
+@pytest.mark.database
+def test_the_only_administrator_resets_their_own_password_on_the_server(
+    ann_and_ben: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    before = users(ann_and_ben)[0]["password_hash"]
+    monkeypatch.setattr("sys.stdin", io.StringIO("ann-reset-password-1\n"))
+
+    code, _, _ = users_run(capsys, "reset-password", "ann")
+
+    assert (code, users(ann_and_ben)[0]["password_hash"] != before) == (0, True)
+
+
+@pytest.mark.database
+@pytest.mark.usefixtures("ann_and_ben")
+def test_a_weak_reset_password_is_a_problem_and_never_printed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    monkeypatch.setattr("sys.stdin", io.StringIO("q7zx\n"))
+
+    code, out, err = users_run(capsys, "reset-password", "ben@example.com")
+
+    assert (code, out, err.splitlines()[0].startswith("error: the password is too short")) == (2, "", True)
+    assert "q7zx" not in out + err

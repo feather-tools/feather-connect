@@ -193,6 +193,21 @@ that no change read sends says so.
 Rejected: running the package's code for a preview (a host start for a look); only the counts kept
 under the rules in force (says nothing of a value not saved yet, which is what #171 asks).
 
+### 14. An administrator resets a lost password
+
+The owner, 25-Dec-2026. `users.managing.reset_password` gives the person a password the administrator
+types twice, as for a new user: it works for one sign-in (`must_choose_password`), then they choose
+their own. Every session of theirs ends in the same transaction; their API tokens are left as they
+are, since a token is its own secret. The store writes the audit record, whose password hash is a
+secret column, so the record says the hash changed and never holds it. The Users page has a
+"Password" form at the user's row version; `fcon users reset-password <name>` does the same on the
+server's machine as `system:cli`, which is how an administrator with no other administrator gets back
+in, as the first one is made there.
+
+Rejected: a reset link sent by email (no mail is sent yet, #127); a reset that also revokes the
+person's tokens (the owner kept them); a random password shown once (the administrator then has to
+pass on a password they did not choose, and a typed one works the same).
+
 ## Threats (security-baseline)
 
 - Someone below the role opens or posts to a page: each service requires its right, and a refusal is
@@ -216,6 +231,9 @@ under the rules in force (says nothing of a value not saved yet, which is what #
 - A destination's reason names a person: shown to an operator only (test).
 - An administrator locks everyone out: the last administrator can't be disabled or lowered (the
   service's rule, shown on the page).
+- A reset password is kept or reused: it works for one sign-in, is never put back in the form or
+  printed, the audit record holds no hash of it, and the reset ends every session at once, so
+  someone signed in with the lost one is out (tests).
 - A token used at a high rate fills the audit log: at most one record an hour.
 - A page is made to read without end: lists are 25 a page, stored blocks and versions looked through
   are capped, a search takes 200 characters at most, and a setting's value 300, refused before a rule

@@ -1,8 +1,9 @@
 """The Users pages through the whole app, signed in (dashboard-pages, issue 176; design decisions 8 and 10).
 
 An administrator adds a user with a password that works once, gives a role, gives and takes back
-the two rights besides it, disables and enables; refused below an administrator, for a change made
-since the page was read, and for the last administrator. A password is never put back.
+the two rights besides it, disables and enables, and resets a lost password; refused below an
+administrator, for a change made since the page was read, and for the last administrator. A password is
+never put back.
 """
 
 from collections.abc import Iterator
@@ -24,6 +25,8 @@ FIRST = "ben-first-password-1"
 OLIVE = "/users/olive"
 CHANGED = "Someone else changed the user olive since it was read: here it is as it is now."
 DOUBLE = {"password": FIRST, "password_again": FIRST}
+RESET = "olive-reset-password-1"
+RESETS = {"password": RESET, "password_again": RESET}
 
 
 @pytest.fixture
@@ -91,6 +94,7 @@ def test_a_developer_is_refused_the_pages_and_it_is_audited(site: Site, client: 
         ("/users/vera/role", {"role": "administrator", "version": "1"}),
         ("/users/vera/rights", {"right": "holds", "to": "yes", "version": "1"}),
         ("/users/vera/state", {"to": "disabled", "version": "1"}),
+        ("/users/vera/password", {**RESETS, "version": "1"}),
     ],
 )
 def test_an_operator_s_form_is_refused(site: Site, client: TestClient, path: str, sent: dict[str, str]):
@@ -284,3 +288,47 @@ def test_a_disabled_user_shows_so_in_the_list(site: Site, client: TestClient):
     disable_user(site.store, SystemClock(), site.as_role(Role.ADMINISTRATOR), "vera")
 
     assert row(page(client, "/users"), "vera")[4] == "disabled"
+
+
+# -- a lost password -----------------------------------------------------------------------------
+
+
+def test_a_reset_signs_them_out_and_the_password_works_for_one_sign_in(site: Site, client: TestClient):
+    with signed_in(site, "olive") as olive:
+        answer = send(client, page(client, OLIVE), "Reset the password", **RESETS)
+        assert olive.get("/").status_code == 303
+
+    assert (answer.status_code, answer.headers["location"]) == (303, f"{OLIVE}?changed=password")
+    said = (
+        "olive's new password works for one sign-in; then they choose their own."
+        " They are signed out everywhere; their API tokens still work."
+    )
+    assert words(page(client, answer.headers["location"]), ".notice") == [said]
+    client.cookies.clear()
+    token = str(form_of_sign_in(client)["value"])
+    signs_in = client.post("/sign-in", data={"username": "olive", "password": RESET, "sign_in_token": token})
+    assert signs_in.status_code == 303
+    assert client.get("/").headers["location"] == "/choose-password"
+
+
+@pytest.mark.parametrize(
+    ("typed", "refusal"),
+    [
+        ({"password": RESET, "password_again": "another-one-1"}, "The two entries are not the"),
+        ({"password": "q7zx", "password_again": "q7zx"}, "The password is too short"),
+    ],
+    ids=["different", "short"],
+)
+def test_a_reset_refused_says_why_and_puts_no_password_back(client: TestClient, typed: dict[str, str], refusal: str):
+    answer = send(client, page(client, OLIVE), "Reset the password", **typed)
+
+    status, alert = alert_of(answer)
+    assert (status, alert.startswith(refusal)) == (400, True), alert
+    assert typed["password"] not in answer.text
+
+
+def test_a_reset_of_a_user_changed_since_the_page_was_read_is_refused(site: Site, client: TestClient):
+    shown = page(client, OLIVE)
+    set_role(site.store, site.as_role(Role.ADMINISTRATOR), "olive", Role.DEVELOPER)
+
+    assert alert_of(send(client, shown, "Reset the password", **RESETS)) == (409, CHANGED)

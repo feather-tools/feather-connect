@@ -1,6 +1,6 @@
-"""Managing users (design points 2 and 10): list, disable, enable, a new role and a person's grants.
+"""Managing users (design points 2 and 10): list, disable, enable, a new role, a person's grants, a lost password reset.
 
-Each is audited through the store. Disabling ends every session at once; the
+Each is audited through the store. Disabling, and resetting a password, end every session at once; the
 last active administrator is never disabled or demoted, checked in the same
 transaction as the change.
 """
@@ -20,7 +20,7 @@ from fcon_server.store.context import Context
 from fcon_server.store.errors import ChangedBySomeoneElseError
 from fcon_server.store.ids import new_id
 from fcon_server.store.transaction import ConnectionSource, Store
-from fcon_server.users.accounts import AddedUser, NewUser, add_user
+from fcon_server.users.accounts import AddedUser, NewUser, WeakPasswordError, add_user
 from fcon_server.users.managing import (
     PAGE,
     Grants,
@@ -30,18 +30,22 @@ from fcon_server.users.managing import (
     disable_user,
     enable_user,
     list_users,
+    reset_password,
     set_grants,
     set_role,
     show_user,
     users_page,
 )
+from fcon_server.users.passwords import password_matches
 from fcon_server.users.rights import Caller, NotAllowedError, Role
 from fcon_server.users.sessions import Attempt, sign_in, signed_in
+from fcon_server.users.tokens import NewToken, make_token, token_caller
 
 pytestmark = pytest.mark.database
 
 NOW = datetime.now(UTC).replace(microsecond=0)  # inside the audit log's months
 PASSWORD = "blue-harbour-lamp"
+RESET = "green-meadow-kite-7"  # a password an administrator gives in a reset
 
 
 @pytest.fixture
@@ -130,6 +134,10 @@ def paging(store: Store, clock: FixedClock, caller: Caller) -> object:
     return users_page(store, caller)
 
 
+def resetting(name: str) -> Act:
+    return lambda store, clock, caller: reset_password(store, clock, caller, name, RESET)
+
+
 # -- the list ---------------------------------------------------------------
 
 
@@ -203,8 +211,9 @@ def test_the_list_has_only_the_tenants_users(fixed_store: Store, admin: Caller, 
         granting("ben@example.com"),
         showing("ben@example.com"),
         paging,
+        resetting("ben@example.com"),
     ],
-    ids=["list", "disable", "enable", "set-role", "set-grants", "show", "page"],
+    ids=["list", "disable", "enable", "set-role", "set-grants", "show", "page", "reset-password"],
 )
 @pytest.mark.usefixtures("ben")
 def test_only_an_administrator_manages_users(fixed_store: Store, clock: FixedClock, admin: Caller, act: Act):
@@ -413,7 +422,11 @@ def granting_as_read(store: Store, clock: FixedClock, caller: Caller, read: int)
     return set_grants(store, caller, "ben@example.com", Grants(may_decide_holds=True), read)
 
 
-@pytest.mark.parametrize("act", [disabling_as_read, making_viewer_as_read, granting_as_read])
+def resetting_as_read(store: Store, clock: FixedClock, caller: Caller, read: int) -> object:
+    return reset_password(store, clock, caller, "ben@example.com", RESET, read)
+
+
+@pytest.mark.parametrize("act", [disabling_as_read, making_viewer_as_read, granting_as_read, resetting_as_read])
 def test_a_user_changed_since_they_were_read_is_left_as_they_are(
     fixed_store: Store, clock: FixedClock, admin: Caller, ben: AddedUser, database_url: str, act: ReadAct
 ):
@@ -533,3 +546,62 @@ def test_two_administrators_demoting_each_other_at_once_leave_one(
         second.join(timeout=10)
 
     assert [type(found) for found in outcome] == [LastAdministratorError]
+
+
+# -- a lost password reset ----------------------------------------------------
+
+
+def test_a_reset_password_replaces_the_old_and_works_for_one_sign_in(
+    fixed_store: Store, clock: FixedClock, admin: Caller, ben: AddedUser, database_url: str
+):
+    reset_password(fixed_store, clock, admin, "Ben@Example.com", RESET)
+
+    row = user(database_url, ben)
+    assert password_matches(row["password_hash"], RESET)
+    assert not password_matches(row["password_hash"], "ben-own-password-1")
+    assert row["must_choose_password"] is True
+
+
+def test_a_reset_ends_every_session_at_once_and_keeps_the_tokens(
+    fixed_store: Store, clock: FixedClock, admin: Caller, ben: AddedUser
+):
+    cookies = [session_of(fixed_store, clock, admin.context, "ben@example.com", "ben-own-password-1") for _ in range(2)]
+    token = make_token(fixed_store, admin, NewToken("ben-ci", "ben@example.com", Role.OPERATOR)).token
+
+    reset_password(fixed_store, clock, admin, "ben@example.com", RESET)
+
+    assert [signed_in(fixed_store, clock, admin.context, cookie) for cookie in cookies] == [None, None]
+    assert token_caller(fixed_store, admin.context, token) is not None
+
+
+def test_a_reset_is_audited_as_the_caller_without_the_password(
+    fixed_store: Store, clock: FixedClock, admin: Caller, ben: AddedUser, database_url: str
+):
+    reset_password(fixed_store, clock, admin, "ben@example.com", RESET)
+
+    [record] = audit(database_url, admin.context, "update")
+    assert (record["row_key"], record["created_by"], record["after"]["must_choose_password"]) == (
+        str(ben.id),
+        "system:cli",
+        True,
+    )
+    assert RESET not in str(record)
+    assert "$argon2" not in str(record)
+
+
+@pytest.mark.usefixtures("ben")
+def test_a_reset_to_a_weak_password_is_refused_and_changes_nothing(
+    fixed_store: Store, clock: FixedClock, admin: Caller, ben: AddedUser, database_url: str
+):
+    before = user(database_url, ben)
+
+    with pytest.raises(WeakPasswordError):
+        reset_password(fixed_store, clock, admin, "ben@example.com", "short")
+
+    assert user(database_url, ben) == before
+
+
+@pytest.mark.usefixtures("ann")
+def test_a_reset_of_a_name_nobody_has_is_no_such_user(fixed_store: Store, clock: FixedClock, admin: Caller):
+    with pytest.raises(NoSuchUserError):
+        reset_password(fixed_store, clock, admin, "nobody", RESET)

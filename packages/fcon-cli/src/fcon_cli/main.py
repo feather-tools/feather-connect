@@ -114,6 +114,11 @@ def _add_user_parsers(commands: Any) -> None:
     set_grants.add_argument("name", help="the user's name")
     set_grants.add_argument("--approver", choices=YES_NO, help="whether they may decide holds, from an operator up")
     set_grants.add_argument("--personal-data", choices=YES_NO, help="whether they may see personal data unmasked")
+    reset = users_commands.add_parser(
+        "reset-password",
+        help="give a user who lost their password one that works for one sign-in; every session of theirs ends",
+    )
+    reset.add_argument("name", help="the user's name")
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -483,6 +488,8 @@ def _users_command(args: argparse.Namespace) -> None:
             user_commands.enable(settings, args.name, sys.stdout)
         case "set-role":
             user_commands.change_role(settings, args.name, Role(args.role), sys.stdout)
+        case "reset-password":
+            user_commands.reset(settings, args.name, sys.stdin, sys.stdout)
         case _:
             grants = Grants(YES_NO.get(args.approver), YES_NO.get(args.personal_data))
             user_commands.change_grants(settings, args.name, grants, sys.stdout)

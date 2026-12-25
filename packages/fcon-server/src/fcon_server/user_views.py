@@ -191,6 +191,8 @@ class UserView:
     switch_heading: str
     switch_text: str
     switch: ActionForm
+    password_action: str
+    password_hint: str
     notice: str | None
     alert: str | None
 
@@ -252,6 +254,8 @@ def _notice(user: ListedUser, changed: str) -> str | None:
         "role": f"{user.name} is now {article} {user.role}, from their next page.",
         "rights": "The change holds from their next page.",
         "state": f"{user.name} is {user.state}.",
+        "password": f"{user.name}'s new password works for one sign-in; then they choose their own."
+        " They are signed out everywhere; their API tokens still work.",
     }
     return said.get(changed)
 
@@ -287,6 +291,9 @@ def user_view(who: Who, user: ListedUser, changed: str = "", alert: str | None =
             fields=((TO_FIELD, "active" if is_disabled else DISABLED),),
             is_quiet=True,
         ),
+        f"{path}/password",
+        f"At least {SHORTEST} characters. It works for one sign-in; they then choose their own. They are signed"
+        " out everywhere at once; their API tokens keep working.",
         _notice(user, changed),
         alert,
     )

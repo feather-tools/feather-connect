@@ -35,7 +35,7 @@ waits only there (#188).
   slice's versions with what each added, changed and deleted; two versions compared; and one
   record followed by its key across versions and routes. Personal fields show as `****`, and a
   destination's own words only to an operator.
-- **Administration** (administrator, #176). Users: add, change role, disable and enable. API tokens: make one, shown once; revoke. The audit log: who did what to which item
+- **Administration** (administrator, #176). Users: add, change role, disable and enable, and reset a lost password (also `fcon users reset-password`; the owner, 25-Dec-2026). API tokens: make one, shown once; revoke. The audit log: who did what to which item
   and when, narrowed by person, action and item. The registry: its package indexes and its limits.
 - **Overview** (everyone signed in, #177). A picture of the flows, each box a link; record counts
   over a chosen period; why a flow waits; the calls each budget has used; and a search box on

@@ -46,13 +46,17 @@ not build the feature. A change that adds an alert adds its entry here (`change-
   No account is ever locked.
 - **First checks:** the audit records for that name (refused sign-ins, waits); whether the user is
   disabled (`fcon users list`).
-- **What to do:** ask them to wait a minute and try once more. Nothing sets a user's password
-  again yet: a lost password needs a new user (the Users page, or `fcon users add`).
+- **What to do:** ask them to wait a minute and try once more. A lost password is reset by an
+  administrator: "Reset the password" on the person's page under Administration, Users, or
+  `fcon users reset-password <name>` on the server's machine. The new password works for one
+  sign-in, then they choose their own; every session of theirs ends, and their API tokens keep
+  working. The audit log records the reset, never the password.
 
 ### The first administrator's password was lost
 
-- **What to do:** on the host, `fcon users add <name> --admin` makes another administrator; the
-  command asks for the password.
+- **What to do:** another administrator resets it on the Users page. With none, on the host,
+  `fcon users reset-password <name>` gives it a password for one sign-in; the command asks for it.
+  `fcon users add <name> --admin` makes another administrator instead.
 
 ### An operator's value is for a name the code no longer has
 

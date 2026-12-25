@@ -3,7 +3,8 @@
 The routes read and change through `fcon_server.users.managing` and `fcon_server.users.accounts`,
 as `fcon users` does, which refuse anyone but an administrator, keep one active administrator, and
 audit each change and refusal. A first password is typed twice, never put back, and works for one
-sign-in.
+sign-in; so does a password an administrator gives when one is lost, which also signs the person out
+everywhere (the owner, 25-Dec-2026).
 """
 
 from collections.abc import Callable
@@ -34,6 +35,7 @@ from fcon_server.users.managing import (
     LastAdministratorError,
     disable_user,
     enable_user,
+    reset_password,
     set_grants,
     set_role,
     show_user,
@@ -45,8 +47,8 @@ USER_PATH = USERS_PATH + "/{name}"
 NAME_RULE = "A name is 1 to 64 lowercase letters, digits and . _ - @ +; an email address works."
 
 
-class _FirstPasswordRefusedError(Exception):
-    """The first password breaks a rule, or was not typed the same twice."""
+class _PasswordRefusedError(Exception):
+    """A password typed for someone else breaks a rule, or was not typed the same twice."""
 
     def __init__(self, problem: PasswordProblem | ChoiceProblem) -> None:
         super().__init__(CHOICE_REFUSALS[problem])
@@ -60,7 +62,7 @@ class _NameRefusedError(Exception):
 
 
 _ADDING: dict[type[Exception], int] = {
-    _FirstPasswordRefusedError: 400,
+    _PasswordRefusedError: 400,
     _NameRefusedError: 400,
     RoleRefusedError: 400,
     NameTakenError: 409,
@@ -87,7 +89,7 @@ def _user_page(request: Request, name: str, alert: str | None = None, status_cod
 def _add(request: Request, typed: views.TypedUser, password: str, again: str) -> None:
     """Adds the user typed, with the first password typed twice."""
     if password != again:
-        raise _FirstPasswordRefusedError(ChoiceProblem.DIFFERENT)
+        raise _PasswordRefusedError(ChoiceProblem.DIFFERENT)
     new = NewUser(
         typed.name,
         password,
@@ -100,7 +102,18 @@ def _add(request: Request, typed: views.TypedUser, password: str, again: str) ->
     except NameNotAllowedError:
         raise _NameRefusedError from None
     except WeakPasswordError as refused:
-        raise _FirstPasswordRefusedError(refused.problem) from None
+        raise _PasswordRefusedError(refused.problem) from None
+
+
+def _reset(request: Request, name: str, typed: tuple[str, str], version: int) -> None:
+    """Gives the user the password typed twice, for one sign-in, and signs them out everywhere."""
+    password, again = typed
+    if password != again:
+        raise _PasswordRefusedError(ChoiceProblem.DIFFERENT)
+    try:
+        reset_password(store_of(request), clock_of(request), caller_of(request), name, password, version)
+    except WeakPasswordError as refused:
+        raise _PasswordRefusedError(refused.problem) from None
 
 
 def _changed_path(name: str, changed: str) -> str:
@@ -115,7 +128,7 @@ def _changed(request: Request, name: str, what: str, work: Callable[[], object])
         f"user {normal_name(name)}",
         _changed_path(name, what),
         lambda text, status: _user_page(request, name, text, status),
-        {LastAdministratorError: 409, RoleRefusedError: 400},
+        {LastAdministratorError: 409, RoleRefusedError: 400, _PasswordRefusedError: 400},
     )
 
 
@@ -189,5 +202,16 @@ def router() -> APIRouter:
         if to == "active":
             return _changed(request, name, "state", lambda: enable_user(store, caller, name, version))
         return _changed(request, name, "state", lambda: disable_user(store, clock_of(request), caller, name, version))
+
+    @routes.post(USER_PATH + "/password")
+    def password_form(
+        request: Request,
+        name: NameInAddress,
+        version: Annotated[int, Form()],
+        password: Annotated[str, Form()] = "",
+        password_again: Annotated[str, Form()] = "",
+    ) -> Response:
+        """Gives a user who lost their password one that works for one sign-in, and signs them out everywhere."""
+        return _changed(request, name, "password", lambda: _reset(request, name, (password, password_again), version))
 
     return routes

@@ -9,7 +9,9 @@ What the pages hold (openspec/changes/dashboard-pages, design decisions 5, 8, 10
   (`?add=yes`): Name, Role, First password, First password again. It is answered with the user's page.
 - /users/<name> has the facts "Role" and "Sees personal data" in a `dl.facts`, a form with a list "Role" and a
   button "Change role", and a button "Give the right to see personal data". A change made since the page was read is
-  answered with the page as it is now, 409, its alert naming the user.
+  answered with the page as it is now, 409, its alert naming the user. Its "Password" form has "New password",
+  "New password again" and the button "Reset the password"; the answer's `.notice` begins "<name>'s new password
+  works for one sign-in".
 - /tokens is a table captioned "API tokens": Token, State, Last used, ... "Make a token" opens a form: Name,
   Acts as, Role. Its answer shows the token once, in a `.new-token`. A token's "Revoke" leads to a page that
   confirms it.
@@ -33,6 +35,7 @@ ADDING = "?add=yes"
 FACT = "dl.facts > div:has(dt:text-is('%s')) dd"
 PERSONAL_DATA = "Sees personal data"
 GIVE_PERSONAL_DATA = "Give the right to see personal data"
+RESET = "Reset the password"
 NEW_TOKEN = ".new-token code"
 A_CALL = "/api/v1/packages"  # what the token is used for: the packages
 NEVER = "never"
@@ -113,6 +116,20 @@ class UsersPages(AdministrationScreen):
     def changed_meanwhile_problem(self, name, role):
         """Why the answer does not say that someone else changed the user, whose role is now `role`, if it does not."""
         return self._refused_saying(CONFLICT, ("someone else changed", name)) or self.shows_role_problem(role)
+
+    def reset_password(self, name, password):
+        """Gives the user a new password on their page, typed twice."""
+        self.open_user(name)
+        self._field("New password").fill(password)
+        self._field("New password again").fill(password)
+        self._press(RESET)
+
+    def reset_said_problem(self, name):
+        """Why the page does not say the reset was done, if it does not."""
+        said = " ".join(self.page.locator(".notice").all_inner_texts())
+        if self.response.status == OK and said.startswith("%s's new password works for one sign-in" % name):
+            return None
+        return "expected the reset said, found %r at %s" % (said, self.where())
 
     def give_personal_data(self, name):
         self.open_user(name)

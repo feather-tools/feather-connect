@@ -25,6 +25,8 @@
 - [x] 3.8 A person's right to see personal data, on the Users page and `fcon users`
 - [x] 3.9 The Holds pages (#188): the list, grouping, ordering, a part of one kind, the confirmation; `fcon holds` by group; a route's `review`
 - [x] 3.10 What waits and what was sent (#188): the settings with the 7 days beside each rule; a delivery's changes
+- [x] 3.11 A lost password reset by an administrator (#176, the owner, 25-Dec-2026): the service, the Users page's
+  form and `fcon users reset-password`, test-first, with the scenario "Ben's lost password reset on his page"
 
 ## 4. Completion
 

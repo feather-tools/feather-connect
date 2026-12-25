@@ -54,6 +54,11 @@ fcon tokens revoke ci
   <name> [--approver yes|no] [--personal-data yes|no]`, which shows them when neither is given;
   `fcon users list` shows them under HOLDS and PERSONAL DATA. They apply from the person's next
   request.
+- A person who lost their password gets one from an administrator: `fcon users reset-password
+  <name>` on the server's machine (asked twice on a terminal, else one line of stdin), or "Reset the
+  password" on their page under Administration, Users. It works for one sign-in, then they choose
+  their own; every session of theirs ends at once, and their tokens keep working. An administrator
+  with no other administrator uses the command, as the first administrator is made there.
 - It lasts 90 days unless told, at most 365. `revoke` stops it at once. Making and revoking are
   in the audit log; the token's actions are recorded as `token:<id>`.
 - `--publish` makes a token that may only publish package versions, for CI: every other route

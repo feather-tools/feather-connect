@@ -314,7 +314,7 @@ The change that closes an issue updates the Issues and Status of its requirement
 
 | ID | Requirement | M | Issues | Status |
 |---|---|---|---|---|
-| R10.1 | Local users and API tokens. An administrator adds users, resets passwords, disables leavers, and makes, lists and revokes tokens. A password set by an administrator works for one sign-in; each user then chooses their own. | M1 | #16, #57 | Done |
+| R10.1 | Local users and API tokens. An administrator adds users, resets passwords, disables leavers, and makes, lists and revokes tokens. A password set by an administrator works for one sign-in; each user then chooses their own. | M1 | #16, #57, #176 | Done |
 | R10.2 | Roles: viewer, operator, developer and administrator, plus two grants: deciding holds, and seeing personal data unmasked. | M1 | #16, #57, #36, #83 | Partial: roles built; the hold-deciding grant used (#36); the unmasking grant unused |
 | R10.3 | Secrets are referenced, never shown. They come from environment variables, files, or the database, encrypted with a key kept outside it. They are never logged or sent to a browser. | M1 | #50, #53, #105 | Partial: secrets never shown or logged; connection secrets stored in the database encrypted with a key kept outside it (#105); no file source |
 | R10.4 | Every action by a person, an agent or the system leaves a record that can't be changed, and so does every action that was refused. | M1 | #12, #16, #34 | Done |

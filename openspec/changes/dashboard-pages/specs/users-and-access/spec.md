@@ -36,6 +36,21 @@ When the user makes "ben@example.com" an operator on that page
 Then the page says someone else changed "ben@example.com" since it was read, and shows a developer
 ```
 
+### Requirement: A lost password is reset by an administrator
+The system SHALL let an administrator give a person who lost their password a new one, on the person's page or with `fcon users reset-password` on the server's machine. The new password works for one sign-in, after which the person chooses their own; every session of theirs ends at once, their API tokens keep working, and the audit log records the reset without the password (the owner, 25-Dec-2026).
+
+#### Scenario: Ben's lost password reset on his page
+
+```gherkin
+Given "ben@example.com" is an operator with the password "ben-own-password-1"
+And "ben@example.com" is signed in on another computer
+And the user is signed in as "ann", an administrator
+When the user resets the password of "ben@example.com" to "ben-reset-password-1" on their page
+Then "ben@example.com" is signed out on the other computer, and the password "ben-own-password-1" is refused
+And signing in as "ben@example.com" with that password asks for a password of their own
+And no password appears anywhere in the audit log
+```
+
 ### Requirement: API tokens made and revoked on a page
 The system SHALL let an administrator make an API token, shown once, and revoke one, and list each with its owner, role, scope, last use and expiry.
 

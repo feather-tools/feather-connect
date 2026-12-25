@@ -1,4 +1,7 @@
-"""The `fcon users` commands: `add`, `list`, `disable`, `enable`, `set-role` and `set-grants` (design § How it is built).
+"""The `fcon users` commands: `add`, `list`, `disable`, `enable`, `set-role`, `set-grants` and `reset-password`.
+
+`reset-password` is how an administrator who has no other administrator gets back in, on the server's machine
+(the owner, 25-Dec-2026); any other reset is done on the Users page too.
 
 They call the users service as `system:cli` in the request's tenant (`default` until M2). The password is asked twice
 on a terminal, else read as one line of stdin; it is never printed. Every refusal is a problem through the error
@@ -25,6 +28,7 @@ from fcon_server.users.managing import (
     disable_user,
     enable_user,
     list_users,
+    reset_password,
     set_grants,
     set_role,
     show_user,
@@ -156,3 +160,22 @@ def change_grants(settings: DatabaseSettings, name: str, grants: Grants, out: Te
         f" {_yes_no(user.may_decide_holds)}, sees personal data {_yes_no(user.may_see_personal_data)}.",
         file=out,
     )
+
+
+def reset(settings: DatabaseSettings, name: str, stdin: TextIO, out: TextIO) -> None:
+    """Give the user `name` the password read from `stdin` for one sign-in, ending every session of theirs.
+
+    Raises ProblemError when no password is given, the password is refused, or no user has the name.
+    """
+    store = open_store(settings)
+    password = read_password(stdin)
+    with _refusals():
+        try:
+            reset_password(store, SystemClock(), cli_caller(), name, password)
+        except WeakPasswordError as err:
+            raise ProblemError(problems.weak_password(err.problem)) from None
+    print(
+        f"reset the password of {normal_name(name)}; every session of theirs has ended, and their API tokens still work.",
+        file=out,
+    )
+    print("The new password works for one sign-in; then they choose their own.", file=out)

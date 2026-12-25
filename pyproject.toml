@@ -247,6 +247,7 @@ ignore_names = [
     "most_days",
     "no_fields",
     "none_listed",
+    "password_action",
     "password_hint",
     "remove_href",
     "revoke_href",

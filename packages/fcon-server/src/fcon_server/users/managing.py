@@ -1,7 +1,9 @@
-"""Managing users (design points 2 and 10): the list, disabling, enabling, a new role and a person's grants.
+"""Managing users (design points 2 and 10): the list, disabling, enabling, a new role, a person's grants, a password reset.
 
 For `fcon users` and the dashboard's Users pages. Each change is a store write, so it is audited;
-disabling ends every session of the user at once. A person's grants, to decide holds and to see
+disabling ends every session of the user at once, and so does a reset of a lost password (the owner,
+25-Dec-2026, dashboard-pages design decision 14). The password a reset gives works for one sign-in,
+as a new user's does; their API tokens stay, and the audit record never holds the password. A person's grants, to decide holds and to see
 personal data, are given and taken here and nowhere else (dashboard-pages, design decision 10); a
 session reads them with each request, so taking one ends nothing else.
 
@@ -25,10 +27,11 @@ from fcon_server.store.clock import Clock
 from fcon_server.store.errors import ChangedBySomeoneElseError
 from fcon_server.store.tables import USER
 from fcon_server.store.transaction import Store
-from fcon_server.users.accounts import ACTIVE
+from fcon_server.users.accounts import ACTIVE, WeakPasswordError
 from fcon_server.users.names import names_of
+from fcon_server.users.passwords import hash_password
 from fcon_server.users.rights import Action, Caller, Role, require
-from fcon_server.users.rules import normal_name
+from fcon_server.users.rules import normal_name, password_problem
 from fcon_server.users.sessions import end_sessions
 
 DISABLED = "disabled"
@@ -273,3 +276,27 @@ class Grants:
 def set_grants(store: Store, caller: Caller, name: str, grants: Grants, read_version: int | None = None) -> bool:
     """Gives the user the rights `grants` says, or takes them back; False when they were so already."""
     return _change(store, caller, name, _Change(**vars(grants), read_version=read_version))
+
+
+def reset_password(  # noqa: PLR0913  # the store, the clock, who asks, whose, the password and the version read
+    store: Store, clock: Clock, caller: Caller, name: str, password: str, read_version: int | None = None
+) -> None:
+    """Gives the user `password` for one sign-in, after which they choose their own, and ends every session of theirs.
+
+    For an administrator. Raises `WeakPasswordError` for a password that breaks a rule, `NoSuchUserError`
+    for a name no user has, and `ChangedBySomeoneElseError` for a user no longer at the version read.
+    """
+    require(store, caller, Action.MANAGE_USERS)
+    typed = normal_name(name)
+    if (problem := password_problem(password, typed)) is not None:
+        raise WeakPasswordError(problem)
+    password_hash = hash_password(password)  # before the transaction: it takes a while
+    with store.transaction(caller.context) as tx:
+        target = next((row for row in tx.fetch_all(_Locked, _LOCK, {"name": typed}) if row.name == typed), None)
+        if target is None:
+            raise NoSuchUserError(typed)
+        if read_version not in (None, target.row_version):
+            raise ChangedBySomeoneElseError
+        values = {"password_hash": password_hash, "must_choose_password": True}
+        tx.update(USER, {"id": target.id}, values, target.row_version)
+        end_sessions(tx, target.id, clock.now())
