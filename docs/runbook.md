@@ -101,8 +101,37 @@ not build the feature. A change that adds an alert adds its entry here (`change-
   naming the connection and the secret ("no FCON_ENCRYPTION_KEY", or sealed under another key).
 - **What to do:** set the secret with `fcon connections set-secret`; give the worker the same
   `FCON_ENCRYPTION_KEY` as the server; after the key was changed, give the old one as
-  `FCON_ENCRYPTION_KEY_PREVIOUS` until every secret was set again; after it was lost, set every
-  secret again. Then retry the task.
+  `FCON_ENCRYPTION_KEY_PREVIOUS` until `fcon secrets reseal` says it can be removed; after it was
+  lost, set every secret again. Then retry the task.
+
+### Changing the key secrets are encrypted with
+
+- **When:** `FCON_ENCRYPTION_KEY` leaked, or a person who knew it left. Connection secrets, OAuth2
+  tokens and package indexes' passwords are encrypted with it. When the key leaked together with
+  a copy of the database, the secrets themselves are known: change each at its own system too.
+- **What to do**, on one machine with `deploy/compose.yaml`; elsewhere the same, on every server
+  and worker:
+  1. Make a new key: `python -c "import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())"`.
+     Keep a copy where the old one is kept, apart from the database's backups.
+  2. In `deploy/.env`, set `FCON_ENCRYPTION_KEY_PREVIOUS` to the old key and `FCON_ENCRYPTION_KEY`
+     to the new one.
+  3. Restart the server and every worker: `docker compose -f deploy/compose.yaml up -d`. Everything
+     keeps working: both keys open. One left on the old key alone can't open what is encrypted
+     under the new one.
+  4. Encrypt the stored secrets again, in the server's container so it has the server's keys, saying
+     why and who asked:
+     `docker compose -f deploy/compose.yaml exec server fcon secrets reseal --reason "..."`.
+     It is safe while everything runs, and to stop and run again.
+  5. Check: run it once more. It must say "no secret was left to seal again" and that
+     `FCON_ENCRYPTION_KEY_PREVIOUS` can be removed.
+  6. Remove `FCON_ENCRYPTION_KEY_PREVIOUS` from `deploy/.env` and restart as in step 3. Keep the old
+     key as long as a backup made before step 4 may be restored: that backup's secrets need it.
+- **"Keep FCON_ENCRYPTION_KEY_PREVIOUS":** something was encrypted under another key while it ran,
+  so a server or worker still runs with the old one. Restart it with the new settings; run it again.
+- **"not sealed again: ...":** neither key opens that secret; the line says what to do. It was
+  unreadable before too, so it does not keep the previous key needed.
+- **Afterwards:** the audit log has one record of each run, with its counts. No secret shows as
+  changed: who set it, and when, stay as they were.
 
 ### A task fails with "read not configured" or "write not configured"
 
