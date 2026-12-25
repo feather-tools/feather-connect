@@ -9,7 +9,7 @@
 # Python suite as a routine step (AGENTS.md, Project).
 # A push to main runs only "image-arm64": the queue already tested what lands.
 # A job a trigger skips reports as skipped, which a required check accepts.
-# Tests and Acceptance each run as 4 parallel shards; the jobs named "Tests"
+# Tests run as 4 parallel shards and Acceptance as 8; the jobs named "Tests"
 # and "Acceptance" need them all, so main's required check names stay the same.
 # "other-systems" shows red when it fails but blocks nothing until M1 (#5).
 # "isolation" runs the tests that switch users, as root (host-isolation, #66).
@@ -231,16 +231,17 @@ jobs:
   # One shard of the suite: whole features, balanced by the recorded seconds
   # in acceptance-tests/feature-seconds.json (scripts/acceptance_shards.py).
   acceptance-shard:
-    name: Acceptance (shard ${{ matrix.shard }}/4)
+    name: Acceptance (shard ${{ matrix.shard }}/8)
     if: github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    # The whole suite in one job took 38 minutes (20-Dec-2026); shards run about
-    # 25-30 minutes each since #171's scenarios. A fifth shard can come later if it grows.
-    timeout-minutes: 45
+    # By the times recorded on 25-Dec-2026 (#196), a shard takes about 16 minutes
+    # with its setup, except the one that runs `approvals` alone: 18-24 minutes.
+    # More shards don't shorten that one, because a feature is never split.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     services:
       postgres:
         image: postgres:18
@@ -278,7 +279,7 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('acceptance-tests/uv.lock') }}
       - run: uv run --project acceptance-tests playwright install --with-deps chromium
-      - run: uv run --project acceptance-tests python acceptance-tests/run_acceptance.py --shard ${{ matrix.shard }}/4
+      - run: uv run --project acceptance-tests python acceptance-tests/run_acceptance.py --shard ${{ matrix.shard }}/8
       # The HTML report, screenshots, recordings and traces, for download.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
