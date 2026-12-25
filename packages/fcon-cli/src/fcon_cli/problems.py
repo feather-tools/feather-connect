@@ -824,7 +824,7 @@ def resealing_stopped() -> Problem:
         (
             "Those sealed already stay so, and the others still open with FCON_ENCRYPTION_KEY_PREVIOUS.",
             "If you did not stop it, check the database: fcon db status",
-            "Run it again for the rest: fcon secrets reseal",
+            "Run it again for the rest: fcon secrets reseal --by <your user name>",
         ),
     )
 

@@ -277,7 +277,7 @@ the server a new `FCON_ENCRYPTION_KEY` and the old one as `FCON_ENCRYPTION_KEY_P
 steps are in the [runbook](runbook.md#changing-the-key-secrets-are-encrypted-with).
 
 ```
-fcon secrets reseal [--reason "a colleague left"]
+fcon secrets reseal --by ann@example.com [--reason "a colleague left"]
 ```
 
 - It encrypts again, under the current key, every connection secret, OAuth2 token and package
@@ -286,8 +286,11 @@ fcon secrets reseal [--reason "a colleague left"]
 - It says how many it encrypted again, names each secret that neither key opens with what to do,
   and says whether `FCON_ENCRYPTION_KEY_PREVIOUS` can be removed. It never shows a secret or a key.
 - It ends with 0 when nothing is left to do, 1 when the previous key is still needed or a secret
-  must be set again, 2 when it could not run. The audit log has one record of the run, by
-  `system:fcon-secrets`, with the reason given and the counts.
+  must be set again, 2 when it could not run.
+- `--by` is your own user name, an active administrator's. The audit log has one record of the
+  run, by that person, with the counts; its reason names the command, then the reason given:
+  "fcon secrets reseal: a colleague left". The command takes the name as given: it can't check who
+  is typing, as whoever has the server's shell already has its database.
 
 ## Holds: what waits for approval
 

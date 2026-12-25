@@ -1,10 +1,11 @@
 """Tests of `fcon secrets reseal` (spec: secrets-key; reseal-secrets design decisions 1 and 5).
 
-An administrator runs it on the server's machine with the server's settings, as
-`system:fcon-secrets`. The first tests fake the service, so what the command says and its exit code
+An administrator runs it on the server's machine with the server's settings, naming themselves
+with `--by`. The first tests fake the service, so what the command says and its exit code
 are checked without a database; the marked one runs on a database of its own.
 """
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -17,13 +18,17 @@ from fcon_server.connections.sealing import EncryptionKey, new_key_text
 from fcon_server.registry.administration import NewIndex, add_index
 from fcon_server.resealing import NotOpened, Resealed
 from fcon_server.store.clock import SystemClock
+from fcon_server.store.context import Context
 from fcon_server.store.errors import StoreError
 from fcon_server.store.ids import new_id
 from fcon_server.store.migrate import upgrade
 from fcon_server.store.pool import OneConnectionEach
 from fcon_server.store.transaction import Store
-from fcon_server.users.rights import Caller
+from fcon_server.users.accounts import NewUser, add_user
+from fcon_server.users.managing import NoSuchUserError
+from fcon_server.users.rights import Action, Caller, NotAllowedError, Role
 from fcon_server.users.tenant import request_tenant
+from fcon_server.users.tokens import UserDisabledError
 
 CAN_GO = "Nothing needs the previous key any more: FCON_ENCRYPTION_KEY_PREVIOUS can be removed."
 LOST = NotOpened(request_tenant(), "the secret api-key of erp", "is broken", "set it again")
@@ -58,6 +63,15 @@ def fake(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakeResealing:
 
     monkeypatch.setattr(stored_secrets, "open_store", open_store)
     monkeypatch.setattr(stored_secrets, "reseal", service.reseal)
+
+    def named_caller(_store: object, context: Context, name: str) -> Caller:
+        if name == "nobody":
+            raise NoSuchUserError(name)
+        if name == "gone":
+            raise UserDisabledError(name)
+        return Caller(replace(context, actor=f"user:{name}"), Role.ADMINISTRATOR)
+
+    monkeypatch.setattr(stored_secrets, "named_caller", named_caller)
     return service
 
 
@@ -103,14 +117,37 @@ def test_the_command_says_how_the_run_ended_and_whether_the_previous_key_can_go(
 ):
     fake.ends = ended
 
-    assert main(["secrets", "reseal"]) == code
+    assert main(["secrets", "reseal", "--by", "ann"]) == code
     assert capsys.readouterr().out.splitlines() == said
 
 
-def test_the_run_is_the_secrets_commands_with_the_reason_given(fake: FakeResealing):
-    main(["secrets", "reseal", "--reason", "a colleague left"])
+def test_the_run_is_the_named_administrators_its_reason_naming_the_command(fake: FakeResealing):
+    main(["secrets", "reseal", "--by", "ann", "--reason", "a colleague left"])
 
-    assert fake.calls == [("system:fcon-secrets", "a colleague left", True)]
+    assert fake.calls == [("user:ann", "fcon secrets reseal: a colleague left", True)]
+
+
+def test_with_no_reason_given_the_reason_is_the_command(fake: FakeResealing):
+    main(["secrets", "reseal", "--by", "ann"])
+
+    assert [reason for _, reason, _ in fake.calls] == ["fcon secrets reseal"]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "said"),
+    [
+        ([], "the following arguments are required: --by"),
+        (["--by", "nobody"], "no user is named nobody"),
+        (["--by", "gone"], "the user gone is disabled"),
+    ],
+    ids=["no name", "an unknown one", "a disabled one"],
+)
+def test_without_an_active_users_name_nothing_runs(
+    fake: FakeResealing, capsys: pytest.CaptureFixture[str], arguments: list[str], said: str
+):
+    assert main(["secrets", "reseal", *arguments]) == 2
+    assert said in capsys.readouterr().err
+    assert fake.calls == []
 
 
 @pytest.mark.parametrize(
@@ -118,16 +155,17 @@ def test_the_run_is_the_secrets_commands_with_the_reason_given(fake: FakeReseali
     [
         (NoEncryptionKeyError(), "give the server FCON_ENCRYPTION_KEY"),
         (KeyboardInterrupt(), "Run it again for the rest: fcon secrets reseal"),
+        (NotAllowedError(Action.RESEAL_SECRETS), "ann may not: only an administrator or above may"),
         (StoreError(), "Run it again for the rest: fcon secrets reseal"),
     ],
-    ids=["no key", "stopped with Ctrl+C", "stopped by the database"],
+    ids=["no key", "stopped with Ctrl+C", "not an administrator", "stopped by the database"],
 )
 def test_a_run_that_cannot_end_is_a_problem_said(
     fake: FakeResealing, capsys: pytest.CaptureFixture[str], raised: BaseException, said: str
 ):
     fake.ends = raised
 
-    assert main(["secrets", "reseal"]) == 2
+    assert main(["secrets", "reseal", "--by", "ann"]) == 2
     assert said in capsys.readouterr().err
 
 
@@ -139,13 +177,14 @@ def test_a_password_sealed_under_the_previous_key_is_sealed_under_the_new_one(
     old = new_key_text()
     store = Store(OneConnectionEach(empty_database_url, "fcon-test"), SystemClock(), new_id)
     index = NewIndex("https://packages.example.com/simple/", "team", "1nd3x-passw0rd")
+    add_user(store, cli_caller(), NewUser("ann", "blue-harbour-lamp", Role.ADMINISTRATOR))
     add_index(store, cli_caller(), index, EncryptionKey(old))
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("FCON_DATABASE_URL", empty_database_url)
     monkeypatch.setenv("FCON_ENCRYPTION_KEY", new_key_text())
     monkeypatch.setenv("FCON_ENCRYPTION_KEY_PREVIOUS", old)
 
-    codes = [main(["secrets", "reseal"]), main(["secrets", "reseal"])]
+    codes = [main(["secrets", "reseal", "--by", "ann"]), main(["secrets", "reseal", "--by", "ann"])]
 
     assert codes == [0, 0]
     assert capsys.readouterr().out.splitlines() == [

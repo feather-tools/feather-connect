@@ -82,7 +82,7 @@ def step_names_lost(context, secret, name):
     _ok(context.secrets_key.named_as_not_moved(name, secret))
 
 
-@then('the audit log records one move of {count:d} secret, with the reason "{reason:CText}"')
+@then('the audit log records one move of {count:d} secret by that administrator, with the command and the reason "{reason:CText}"')
 def step_audited_once(context, count, reason):
     _ok(context.secrets_key.audit_problems(count, reason))
 

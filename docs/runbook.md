@@ -118,9 +118,9 @@ not build the feature. A change that adds an alert adds its entry here (`change-
   3. Restart the server and every worker: `docker compose -f deploy/compose.yaml up -d`. Everything
      keeps working: both keys open. One left on the old key alone can't open what is encrypted
      under the new one.
-  4. Encrypt the stored secrets again, in the server's container so it has the server's keys, saying
-     why and who asked:
-     `docker compose -f deploy/compose.yaml exec server fcon secrets reseal --reason "..."`.
+  4. Encrypt the stored secrets again, in the server's container so it has the server's keys, giving
+     your own user name, an administrator's, and why:
+     `docker compose -f deploy/compose.yaml exec server fcon secrets reseal --by <you> --reason "..."`.
      It is safe while everything runs, and to stop and run again.
   5. Check: run it once more. It must say "no secret was left to seal again" and that
      `FCON_ENCRYPTION_KEY_PREVIOUS` can be removed.
@@ -130,7 +130,7 @@ not build the feature. A change that adds an alert adds its entry here (`change-
   so a server or worker still runs with the old one. Restart it with the new settings; run it again.
 - **"not sealed again: ...":** neither key opens that secret; the line says what to do. It was
   unreadable before too, so it does not keep the previous key needed.
-- **Afterwards:** the audit log has one record of each run, with its counts. No secret shows as
+- **Afterwards:** the audit log has one record of each run, by the person named, with its counts. No secret shows as
   changed: who set it, and when, stay as they were.
 
 ### A task fails with "read not configured" or "write not configured"

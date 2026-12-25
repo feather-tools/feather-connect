@@ -17,7 +17,12 @@ from pages import connection_project as cp
 from support import stack
 
 RESEAL = ("secrets", "reseal")
+BY_FLAG = "--by"
 REASON_FLAG = "--reason"
+ADMINISTRATOR = "ann"  # who moves the secrets; her password is of no consequence
+ADMINISTRATOR_PASSWORD = "blue-harbour-lamp"
+COMMAND = "fcon secrets reseal"  # what the audit record's reason starts with
+USER_TABLE = "fcon.user"
 ADD_INDEX = ("registry", "indexes", "add")
 INDEX = "https://packages.example.com/simple/"
 INDEX_PASSWORD = "1ndex-passw0rd-0f-the-trial"
@@ -43,6 +48,7 @@ class SecretsKey:
         self.world = world
         self.connections = connections
         self.audit_log = audit_log
+        self.has_administrator = False
         self.moved = None  # what the last move said
         self.shown_before = None  # the secret's row in `fcon connections show` before the move
 
@@ -80,8 +86,13 @@ class SecretsKey:
         return (row.value, row.source, row.version)
 
     def move(self, reason=None):
-        """`fcon secrets reseal`, with the reason when given."""
-        self.moved = self.connections.run([*RESEAL, *([REASON_FLAG, reason] if reason else [])])
+        """`fcon secrets reseal --by ann`, an administrator, with the reason when given."""
+        if not self.has_administrator:
+            arguments = ["users", "add", ADMINISTRATOR, "--admin"]
+            added = self.connections.run(arguments, stdin_text=ADMINISTRATOR_PASSWORD + "\n")
+            assert added.ended_well(), "the administrator was not added: %r" % added
+            self.has_administrator = True
+        self.moved = self.connections.run([*RESEAL, BY_FLAG, ADMINISTRATOR, *([REASON_FLAG, reason] if reason else [])])
         return self.moved
 
     def said_moved(self, count):
@@ -109,10 +120,15 @@ class SecretsKey:
         return None if now == self.shown_before else "it showed %r, now %r" % (self.shown_before, now)
 
     def audit_problems(self, count, reason):
-        """Why the audit log has not exactly one record of a move, with that count and reason, if it has not."""
-        records = [record for record in self.audit_log.records() if record["table_name"] == AUDITED_AS]
-        found = [(record["after"][COUNT_FIELD], record["reason"]) for record in records]
-        return None if found == [(count, reason)] else "expected one move of %d (%s), found %r" % (count, reason, found)
+        """Why the audit log has not exactly one record of a move, by the administrator, with that count, the
+        command and the reason, if it has not."""
+        records = self.audit_log.records()
+        [person] = ["user:" + record["row_key"] for record in records
+                    if record["table_name"] == USER_TABLE and record["action"] == "insert"]  # fmt: skip
+        found = [(record["created_by"], record["after"][COUNT_FIELD], record["reason"]) for record in records
+                 if record["table_name"] == AUDITED_AS]  # fmt: skip
+        wanted = [(person, count, "%s: %s" % (COMMAND, reason))]
+        return None if found == wanted else "expected the moves %r, found %r" % (wanted, found)
 
     def places_holding_a_secret_or_key(self):
         """Every output, log and audit record that holds the API key or a key for secrets; never the value itself."""
