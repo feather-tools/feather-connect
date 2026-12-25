@@ -10,8 +10,9 @@ import logging
 import threading
 import time
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from functools import partial
 from uuid import UUID
 
 import pytest
@@ -19,7 +20,7 @@ import pytest
 from fcon_server.catalog import operator_settings
 from fcon_server.data.blocks import decode_records
 from fcon_server.data.partitions import ensure_partition, parse_scheme
-from fcon_server.data.reading import start_read
+from fcon_server.data.reading import ReadSettings, start_read
 from fcon_server.data.sealing import seal_in
 from fcon_server.data.versions import Dataset
 from fcon_server.engine.claims import ClaimedTask, claim
@@ -33,7 +34,7 @@ from fcon_server.store.ids import new_id
 from fcon_server.store.transaction import Store
 from fcon_server.users.rights import Caller, Role
 from fcon_server.worker.hosts import Host, HostedCode, start_host
-from fcon_server.worker.reads import INCOMPLETE, RunningTask, partition_of_task, run_read
+from fcon_server.worker.reads import INCOMPLETE, READ_OVER_TIME, RunningTask, partition_of_task, run_read
 
 pytestmark = [pytest.mark.database, pytest.mark.usefixtures("empty_queue")]
 
@@ -113,6 +114,10 @@ hanging = fc.Dataset("hanging", source=Hanging([], key="id"), key="id", change=f
 hanging_flow = fc.Flow("hanging-copy", hanging, to=[MemoryDestination("hanging-copy-destination")])
 moving = fc.Dataset("moving", source=Hanging([{"id": 1}, {"id": 2}], key="id", block_size=1), key="id", change=fc.Full())
 moving_flow = fc.Flow("moving-copy", moving, to=[MemoryDestination("moving-copy-destination")])
+long = fc.Dataset(
+    "long", source=Hanging([{"id": 1, "at": 1}, {"id": 2, "at": 2}], key="id", block_size=1), key="id", change=fc.Cursor("at")
+)
+long_flow = fc.Flow("long-copy", long, to=[MemoryDestination("long-copy-destination")])
 changes = fc.Dataset(
     "changes", source=MemorySource([{"id": 1, "at": 1}, {"id": 2, "at": 2}], key="id"), key="id", change=fc.Cursor("at")
 )
@@ -651,36 +656,89 @@ class Moved:
     moved: bool
 
 
-@pytest.mark.parametrize(("dataset", "tries_spent"), [("hanging", 1), ("moving", 0)])
-def test_a_read_stopped_over_its_time_limit_is_tried_again_spending_a_try_only_when_stuck(
-    store: Store, tenant: Context, recorded: HostedCode, host: Host, dataset: str, tries_spent: int
-):
-    claimed = claimed_read(store, tenant, recorded.hosted.package, dataset)
-    task = RunningTask(claimed, default_settings())
+def stopped_over_time(
+    store: Store, tenant: Context, recorded: HostedCode, claimed: ClaimedTask, once: Callable[[], bool]
+) -> None:
+    """Runs the claimed read in a host of its own, stopped for its time limit 1 s after `once` holds."""
+    host = start_host(recorded)
 
     def stop_over_time() -> None:
-        """As the supervisor stops it: 1 s after the read wrote its first block when it moves, else after 1 s."""
+        """Waits for `once`, 30 s at most, then a second more, and stops the host as the supervisor does."""
         deadline = time.monotonic() + 30
-        while dataset == "moving" and not read_moved(store, tenant, claimed) and time.monotonic() < deadline:
+        while not once() and time.monotonic() < deadline:
             time.sleep(0.05)
         time.sleep(1.0)
         host.stop("time_limit")
 
     timer = threading.Thread(target=stop_over_time)
     timer.start()
+    try:
+        run_read(store, tenant, RunningTask(claimed, default_settings()), host, recorded)
+    finally:
+        timer.join()
+        host.close()
 
-    run_read(store, tenant, task, host, recorded)
 
+def tries_and_attempts(store: Store, tenant: Context, claimed: ClaimedTask) -> tuple[Tries | None, list[Attempt]]:
+    """The task's state and tries spent, and how its attempts ended."""
     with store.transaction(tenant) as tx:
         tries = tx.fetch_one(
             Tries,
             "SELECT state, tries_spent FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
             {"id": claimed.id},
         )
-        attempts = tx.fetch_all(Attempt, _ATTEMPTS, {"id": claimed.id})
-    assert tries == Tries("queued", tries_spent)
-    assert attempts == [Attempt("retried", "over its time limit")]
+        return tries, tx.fetch_all(Attempt, _ATTEMPTS, {"id": claimed.id})
+
+
+@pytest.mark.parametrize("dataset", ["hanging", "moving"])
+def test_a_read_stopped_over_its_time_limit_spends_a_try_whether_or_not_it_wrote_a_block(
+    store: Store, tenant: Context, recorded: HostedCode, dataset: str
+):
+    """What it wrote is thrown away, so its next try starts over: a block written is no progress (issue 179)."""
+    claimed = claimed_read(store, tenant, recorded.hosted.package, dataset)
+
+    stopped_over_time(
+        store, tenant, recorded, claimed, lambda: dataset == "hanging" or read_moved(store, tenant, claimed)
+    )
+
+    assert tries_and_attempts(store, tenant, claimed) == (Tries("queued", 1), [Attempt("retried", READ_OVER_TIME)])
     assert stored_ids(store, tenant, recorded.hosted.package, dataset) == []
+
+
+def test_a_read_over_its_time_limit_at_its_last_try_fails_saying_what_to_do(
+    store: Store, tenant: Context, recorded: HostedCode, force_task: Callable[..., None]
+):
+    claimed = claimed_read(store, tenant, recorded.hosted.package, "moving")
+    last = default_settings().tries - 1
+    force_task(tenant, claimed.id, tries_spent=last)
+
+    stopped_over_time(
+        store, tenant, recorded, replace(claimed, tries_spent=last), lambda: read_moved(store, tenant, claimed)
+    )
+
+    assert tries_and_attempts(store, tenant, claimed) == (
+        Tries("failed", last + 1),
+        [Attempt("failed", READ_OVER_TIME)],
+    )
+    assert "FCON_WORKER_READ_TIME_LIMIT" in READ_OVER_TIME
+
+
+def test_a_long_read_that_sealed_part_of_the_way_spends_no_try(
+    store: Store, tenant: Context, recorded: HostedCode, monkeypatch: pytest.MonkeyPatch
+):
+    """A read of changes seals as it goes, moving its slice's position: its next try starts from there, so it gets on."""
+    small = partial(start_read, settings=ReadSettings(seal_every=1))
+    monkeypatch.setattr("fcon_server.worker.reads.start_read", small)
+    claimed = claimed_read(store, tenant, recorded.hosted.package, "long")
+
+    def has_sealed() -> bool:
+        """Whether the read's first seal moved the slice's position."""
+        return partition_of_task(store, tenant, claimed).position == {"offset": 1}
+
+    stopped_over_time(store, tenant, recorded, claimed, has_sealed)
+
+    assert has_sealed()
+    assert tries_and_attempts(store, tenant, claimed) == (Tries("queued", 0), [Attempt("retried", READ_OVER_TIME)])
 
 
 def test_a_read_whose_cancel_is_asked_for_ends_cancelled_after_its_current_block(
