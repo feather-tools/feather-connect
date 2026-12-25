@@ -494,7 +494,7 @@ flowchart LR
   api -- "state row: switching to B" --> pg[("Postgres")]
   worker["fcon worker<br/>every 10 s"] -- "reads the versions to host" --> pg
   worker -- "builds B, load check, host in a free slot" --> host["host of B"]
-  worker -- "first started: B switched on,<br/>catalog moved, dropped flows' work cancelled" --> pg
+  worker -- "first started: B switched on,<br/>catalog moved, dropped flows' work cancelled,<br/>their deliveries moved to B or ended" --> pg
   worker -- "a failed start, with its error" --> pg
 ```
 
