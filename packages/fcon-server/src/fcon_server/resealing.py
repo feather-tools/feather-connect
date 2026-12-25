@@ -328,6 +328,24 @@ def _record(store: Store, caller: Caller, moved: Mapping[_Found, _Moved], *, is_
             )
 
 
+def _left(store: Store, caller: Caller, moved: dict[_Found, _Moved], key: EncryptionKey) -> int:
+    """How many rows came under another key since they were looked at: a process still seals with it.
+
+    A row holding a value that does not open is looked at once more, since a value written beside it,
+    or in its place, may open: one that does is moved, added to `moved`, and its row counted.
+    """
+    left = 0
+    for found in _under_another_key(store, caller, key):
+        before = moved.get(found)
+        if before is None or before.is_whole:
+            left += 1
+            continue
+        again = _move(store, caller, found, key)
+        moved[found] = replace(again, count=before.count + again.count)
+        left += again.count > 0
+    return left
+
+
 def reseal(store: Store, caller: Caller, key: EncryptionKey | None) -> Resealed:
     """Seals again under the current key everything sealed under another, in every tenant, for an administrator.
 
@@ -342,13 +360,12 @@ def reseal(store: Store, caller: Caller, key: EncryptionKey | None) -> Resealed:
     try:
         for found in _under_another_key(store, caller, key):
             moved[found] = _move(store, caller, found, key)
+        left = _left(store, caller, moved, key)
         is_complete = True
     finally:
         _record(store, caller, moved, is_complete=is_complete)
-    known = {found for found, each in moved.items() if not each.is_whole}
-    left = [found for found in _under_another_key(store, caller, key) if found not in known]
     return Resealed(
         sum(each.count for each in moved.values()),
         tuple(value for each in moved.values() for value in each.not_opened),
-        len(left),
+        left,
     )

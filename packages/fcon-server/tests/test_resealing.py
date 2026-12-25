@@ -288,20 +288,63 @@ def test_a_row_removed_meanwhile_is_passed_over(
     assert reseal(store, admin(tenant), KEY) == Resealed(2, (), 0)
 
 
+def before_the_last_look(monkeypatch: pytest.MonkeyPatch, act: Callable[[], object]) -> None:
+    """Has `act` run once every row was moved, before the rows are listed again."""
+    look = resealing._under_another_key  # pyright: ignore[reportPrivateUsage] - the moment before the last look
+    looks: list[int] = []
+
+    def acted(*args: Any) -> Any:
+        looks.append(1)
+        if len(looks) == 2:
+            act()
+        return look(*args)
+
+    monkeypatch.setattr(resealing, "_under_another_key", acted)
+
+
 def test_a_secret_sealed_under_the_old_key_after_its_move_keeps_the_previous_key_needed(
     store: Store, tenant: Context, rows: Rows, monkeypatch: pytest.MonkeyPatch
 ):
     """A server not restarted yet: it still seals under the old key as its own."""
     secret = keep_secret(store, tenant)
-    record = resealing._record  # pyright: ignore[reportPrivateUsage] - the moment after the moves
-
-    def then_an_old_server_seals(*args: Any, **kwargs: Any) -> None:
-        record(*args, **kwargs)
-        replace_secret(rows, tenant, secret, "s3aled-late", OLD)
-
-    monkeypatch.setattr(resealing, "_record", then_an_old_server_seals)
+    before_the_last_look(monkeypatch, lambda: replace_secret(rows, tenant, secret, "s3aled-late", OLD))
 
     assert reseal(store, admin(tenant), KEY) == Resealed(1, (), 1)
+
+
+def test_a_token_sealed_under_the_old_key_beside_one_that_does_not_open_keeps_the_previous_key_needed(
+    store: Store, tenant: Context, rows: Rows, monkeypatch: pytest.MonkeyPatch
+):
+    side = keep_tokens(store, tenant, **access(tenant, LOST))
+    late = refresh(tenant)
+    before_the_last_look(
+        monkeypatch,
+        lambda: rows(
+            "UPDATE fcon.connection_token SET refresh_sealed = %s, refresh_key_id = %s WHERE id = %s",
+            *late.values(),
+            side,
+        ),
+    )
+
+    done = reseal(store, admin(tenant), KEY)
+
+    assert (done.count, len(done.not_opened), done.left) == (1, 1, 1)
+    assert row_of(rows, "connection_token", side)["refresh_key_id"] == KEY.key_id
+
+
+def test_a_run_stopped_at_its_last_look_is_not_audited_as_complete(
+    store: Store, tenant: Context, rows: Rows, monkeypatch: pytest.MonkeyPatch
+):
+    def stop() -> None:
+        raise KeyboardInterrupt
+
+    keep_secret(store, tenant)
+    before_the_last_look(monkeypatch, stop)
+
+    with pytest.raises(KeyboardInterrupt):
+        reseal(store, admin(tenant), KEY)
+
+    assert [record["after"]["is_complete"] for record in audited(rows, tenant)] == [False]
 
 
 def test_a_run_stopped_half_way_is_audited_and_the_next_moves_the_rest(
