@@ -5,8 +5,8 @@ A developer, an operator, CI or an AI agent reaches a server from the command li
 machine, without signing in to the dashboard and without the database's address. An
 environment is one server with its own database, such as staging or production; the command
 line knows each by a name the user gives it. A token is a long secret an administrator makes for
-one environment and belongs to one of its users: it carries a role (viewer, operator or
-developer, with the same rights as a user of that role; administration is done on the server's
+one environment and belongs to one of its users: it carries a role (viewer or operator,
+with the same rights as a user of that role; administration is done on the server's
 machine or by a signed-in administrator on the dashboard, never with a token, ADR 0050), and never acts above its user and, when needed, the right to see personal data. Every server
 command takes the environment's name, sends the token, and answers as text or in the same form
 a program reads from the project commands. In a protected environment, such as production,
@@ -21,7 +21,7 @@ The system SHALL let an administrator make a token for one of the environment's 
 #### Scenario: The new token shows the environment's name
 
 ```gherkin
-Given an administrator has made the token "ci" for the user "build-bot" with the developer role on "staging"
+Given an administrator has made the token "ci" for the user "build-bot" with the operator role on "staging"
 When the user asks for the status of "staging" with that token
 Then the answer names the environment "staging"
 ```
@@ -42,7 +42,7 @@ Then the command fails, saying retrying needs an operator
 #### Scenario: A disabled user's token is refused
 
 ```gherkin
-Given an administrator has made the token "ci" for the user "build-bot" with the developer role on "staging"
+Given an administrator has made the token "ci" for the user "build-bot" with the operator role on "staging"
 And the administrator has disabled "build-bot"
 When the user asks for the status of "staging" with that token
 Then the command fails, saying the token is not valid for "staging"
@@ -54,7 +54,7 @@ The system SHALL let an administrator revoke a token, which stops working at onc
 #### Scenario: A revoked token is refused
 
 ```gherkin
-Given an administrator has made the token "ci" for the user "build-bot" with the developer role on "staging"
+Given an administrator has made the token "ci" for the user "build-bot" with the operator role on "staging"
 And the administrator has revoked the token "ci"
 When the user asks for the status of "staging" with that token
 Then the command fails, saying the token is not valid for "staging"
@@ -68,7 +68,7 @@ The system SHALL refuse a token after its expiry, the same way as an unknown or 
 #### Scenario: The token's last day has passed
 
 ```gherkin
-Given an administrator made the token "ci" for the user "build-bot" with the developer role on "staging" to last 1 day, 2 days ago
+Given an administrator made the token "ci" for the user "build-bot" with the operator role on "staging" to last 1 day, 2 days ago
 When the user asks for the status of "staging" with that token
 Then the command fails, saying the token is not valid for "staging"
 ```
@@ -181,7 +181,7 @@ The system SHALL give every server command's answer in the project commands' rea
 #### Scenario: A program reads the environment's name
 
 ```gherkin
-Given an administrator has made the token "ci" for the user "build-bot" with the developer role on "staging"
+Given an administrator has made the token "ci" for the user "build-bot" with the operator role on "staging"
 When a program asks for the status of "staging" with that token
 Then the answer names the environment "staging"
 And the exit code says the command was fine

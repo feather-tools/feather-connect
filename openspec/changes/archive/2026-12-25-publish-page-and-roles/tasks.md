@@ -23,10 +23,10 @@
 ## 4. Completion
 
 - [x] 4.1 The static checks (ruff, pyright strict, vulture, deptry per package), and the tests of the files touched; the full suite runs in the merge queue
-- [ ] 4.2 Docs: `docs/server-commands.md`, `docs/deploy.md`, `docs/architecture.md`, `docs/runbook.md`, the SAP product feed project's README, `docs/requirements.md` § 7 (R7.7, R10.2)
+- [x] 4.2 Docs: `docs/server-commands.md`, `docs/deploy.md`, `docs/architecture.md`, `docs/runbook.md`, the SAP product feed project's README, `docs/requirements.md` § 7 (R7.7, R10.2)
 - [x] 4.3 The independent verifier's checklist (#189, items 1 to 6) in a real browser at 1280 px; the code review, at most three rounds
 - [x] 4.4 The new and changed scenarios pass, zero pending or undefined steps; their videos recorded
-- [ ] 4.5 Archive the change as the branch's last commit, after the owner has watched the review videos
+- [x] 4.5 Archive the change as the branch's last commit, after the owner has watched the review videos
 
 At archive the delta merges the requirements only. Bring these up to date by hand in `openspec/specs/`:
 

@@ -5,7 +5,8 @@ A team's flows reach a server as a *package version*: one file that the team bui
 repository, such as "shop-flows 1.3". The file holds the package, its *description* (its name,
 version and summary), and its *lock*: the exact version of every library the package uses, with
 each one's *hash*, a fingerprint that changes if a single byte does. The file's own fingerprint
-is its *checksum*. *Publishing* sends the file to an environment's server, which keeps it in its
+is its *checksum*. *Publishing* sends the file to an environment's server, from the command line or on
+the dashboard, which keeps it in its
 *registry* together with every library the lock names, so what is installed later is exactly what
 was tested. The libraries come from the environment's *package indexes*, the places libraries are
 downloaded from (PyPI unless an administrator lists others), or from the file itself when it was
@@ -213,4 +214,78 @@ And the password is nowhere on the page
 Given the user is signed in as "ann", an administrator
 When the user sets the registry to 30 publishes an hour
 Then the registry page shows 30 publishes an hour
+```
+
+### Requirement: Publish a package file on the dashboard
+The system SHALL let an operator or anyone above publish a built package file from the dashboard, behind the same checks and limits as the command, and refuse anyone else.
+
+#### Scenario: The file a developer handed over is published
+
+```gherkin
+Given the developer has built "shop-flows 1.3", which uses the library "tidy-dates 2.1", carrying its libraries
+And an operator is signed in to the dashboard of "staging"
+When the operator publishes the file on the packages page
+Then the page of "shop-flows" says "1.3" is published, and offers to install it
+And "staging" keeps "shop-flows 1.3" with its checksum
+```
+
+#### Scenario: Publishing works with scripts off
+
+```gherkin
+Given the user has switched scripts off in the browser
+And the developer has built "shop-flows 1.3", which uses the library "tidy-dates 2.1", carrying its libraries
+And an operator is signed in to the dashboard of "staging"
+When the operator publishes the file on the packages page
+Then the page of "shop-flows" says "1.3" is published, and offers to install it
+```
+
+#### Scenario: The same file again is published once
+
+```gherkin
+Given the developer has published "shop-flows 1.3" to "staging"
+And an operator is signed in to the dashboard of "staging"
+When the operator publishes the file on the packages page
+Then the page of "shop-flows" says "1.3" was already published
+```
+
+#### Scenario: A file that is no package is refused
+
+```gherkin
+Given an operator is signed in to the dashboard of "staging"
+When the operator publishes a file that is no package on the packages page
+Then the packages page says the file is not a package file, and to build it again
+And "staging" keeps no version
+```
+
+#### Scenario: A viewer cannot publish
+
+```gherkin
+Given a viewer is signed in to the dashboard of "staging"
+When the viewer sends a package file to the packages page
+Then the viewer is refused
+And "staging" keeps no version
+```
+
+### Requirement: Install right after publishing
+The system SHALL, when asked, install a version as soon as it is published from the dashboard, and keep it published, saying why, when the install is refused.
+
+#### Scenario: Published and installed in one step
+
+```gherkin
+Given the developer has built "shop-flows 1.3", which uses the library "tidy-dates 2.1", carrying its libraries
+And a worker is running for "staging"
+And an operator is signed in to the dashboard of "staging"
+When the operator publishes the file on the packages page, asking to install it now
+Then the page then shows "shop-flows 1.3" as installed, without the operator doing anything more
+```
+
+#### Scenario: A version that can't be installed stays published
+
+```gherkin
+Given the developer has built "shop-flows 1.3", whose code fails when it is imported, carrying its libraries
+And a worker is running for "staging"
+And an operator is signed in to the dashboard of "staging"
+When the operator publishes the file on the packages page, asking to install it now
+Then the page of "shop-flows" says why "1.3" was not installed, and offers to install it again
+And "staging" keeps "shop-flows 1.3"
 ```
