@@ -251,10 +251,8 @@ def test_a_limit_the_page_has_not_is_not_found(client: TestClient):
 # -- whose it is -----------------------------------------------------------------------------------
 
 
-def test_a_developer_is_refused_every_page_and_form(site: Site):
+def test_an_operator_is_refused_every_page_and_form(site: Site):
     path = listed(site)
-    with psycopg.connect(site.url) as connection:
-        connection.execute("UPDATE fcon.user SET role = 'developer' WHERE name = 'olive'")
     with signed_in(site, "olive") as olive:
         [token] = page(olive, "/runs").select("header form[method=post] input[type=hidden]")
         sent = {str(token["name"]): str(token["value"]), "version": "1", "value": "1", "url": TEAM}

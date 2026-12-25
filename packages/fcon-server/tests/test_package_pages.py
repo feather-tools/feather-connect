@@ -91,7 +91,12 @@ def test_a_switched_on_version_withdrawn_since_is_flagged(site: Site, client: Te
 
 def test_with_no_package_the_page_says_so(empty_database_url: str):
     with signed_in(a_site(empty_database_url)) as client:
-        assert "No package yet." in words(page(client, "/packages"), "main p")[0]
+        [button, said] = words(page(client, "/packages"), "main p")
+
+    assert (button, said) == (
+        "Publish a package",
+        "No package yet. Packages appear here once a version of one is published.",
+    )
 
 
 def test_a_long_error_is_cut_in_the_list():

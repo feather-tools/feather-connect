@@ -218,7 +218,7 @@ def test_the_list_has_only_the_tenants_users(fixed_store: Store, admin: Caller, 
 @pytest.mark.usefixtures("ben")
 def test_only_an_administrator_manages_users(fixed_store: Store, clock: FixedClock, admin: Caller, act: Act):
     with pytest.raises(NotAllowedError):
-        act(fixed_store, clock, replace(admin, role=Role.DEVELOPER))
+        act(fixed_store, clock, replace(admin, role=Role.OPERATOR))
 
 
 # -- disabling and enabling -------------------------------------------------
@@ -431,7 +431,7 @@ def test_a_user_changed_since_they_were_read_is_left_as_they_are(
     fixed_store: Store, clock: FixedClock, admin: Caller, ben: AddedUser, database_url: str, act: ReadAct
 ):
     read = show_user(fixed_store, admin, "ben@example.com").row_version
-    set_role(fixed_store, admin, "ben@example.com", Role.DEVELOPER, read)
+    set_role(fixed_store, admin, "ben@example.com", Role.ADMINISTRATOR, read)
     before = user(database_url, ben)
 
     with pytest.raises(ChangedBySomeoneElseError):

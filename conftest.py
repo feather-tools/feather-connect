@@ -15,7 +15,7 @@ cross-tenant test.
 
 `add_api_user`: adds a user, straight through the store with no password typed, for API tokens to
 belong to; `make_token`: a maker of API tokens in the tenant `default`, where the API's requests
-work, each named of its own and belonging to a developer of its own, who may see personal data when
+work, each named of its own and belonging to an operator of its own, who may see personal data when
 the token may (server-commands, design decision 1).
 
 `app_role`: a login role of the session's own, `fcon_test_app_<6 hex>`, for
@@ -193,18 +193,18 @@ type AddApiUser = Callable[..., uuid.UUID]
 
 @pytest.fixture
 def add_api_user(store: Store) -> AddApiUser:
-    """An adder of active developers, straight through the store: no password is typed or checked."""
+    """An adder of active operators, straight through the store: no password is typed or checked."""
 
     def add(
         context: Context, name: str, *, may_see_personal_data: bool = True, may_decide_holds: bool = False
     ) -> uuid.UUID:
-        """Adds the developer `name` to the context's tenant, an approver of holds or not, and gives their id."""
+        """Adds the operator `name` to the context's tenant, an approver of holds or not, and gives their id."""
         with store.transaction(context) as tx:
             key = tx.insert(
                 USER,
                 {
                     "name": name,
-                    "role": Role.DEVELOPER.value,
+                    "role": Role.OPERATOR.value,
                     "state": "active",
                     "is_personal_data_reader": may_see_personal_data,
                     "password_hash": "never used",

@@ -177,7 +177,7 @@ def record_catalog(folder: Path, database_url: str, version: str = "1.0.0") -> N
     with importing(project):
         definitions = catalog_definitions(import_declarations(project.module), package="shop-flows", version=version)
     store = Store(OneConnectionEach(database_url, "test"), SystemClock(), new_id)
-    caller = Caller(Context(tenant_id="default", actor="system:test", request_id="test"), Role.DEVELOPER)
+    caller = Caller(Context(tenant_id="default", actor="system:test", request_id="test"), Role.OPERATOR)
     record(store, caller, read_definitions(definitions))
 
 

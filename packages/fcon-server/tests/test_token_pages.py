@@ -97,10 +97,14 @@ def test_the_list_says_when_a_token_was_last_used(site: Site, client: TestClient
         ({"name": "ci", "user": "nobody"}, (400, "Choose the person the token acts as.")),
         ({"name": "ci", "user": "vera", "publish": "yes"}, (400, "The token ci would be a viewer's: a token that may")),
         ({"name": "ci", "user": "olive", "role": "administrator"}, (400, "A token is a viewer's")),
+        (
+            {"name": "ci", "user": "olive", "role": "developer"},
+            (400, "The developer role is retired: give the operator role instead."),
+        ),
         ({"name": "ci", "user": "olive", "role": "king"}, (400, "Choose one of the roles in the list.")),
         ({"name": "taken", "user": "olive"}, (409, "A token is named taken already.")),
     ],
-    ids=["name", "days", "too-long", "user", "publish", "administrator", "role", "taken"],
+    ids=["name", "days", "too-long", "user", "publish", "administrator", "retired", "role", "taken"],
 )
 def test_a_token_refused_leaves_the_form_open(
     site: Site, client: TestClient, typed: dict[str, str], refusal: tuple[int, str]

@@ -18,7 +18,7 @@ from uuid import UUID
 
 import psycopg
 import pytest
-from connections_kit import KEY_TEXT, OTHER_KEY_TEXT, developer, operator
+from connections_kit import KEY_TEXT, OTHER_KEY_TEXT, operator, recorder
 from psycopg.rows import dict_row
 from token_address_kit import TokenAddress
 
@@ -128,7 +128,7 @@ def set_secret_value(store: Store, context: Context, name: str, value: str) -> N
 @pytest.fixture
 def pos(store: Store, tenant: Context, token_address: TokenAddress) -> Context:
     """A tenant whose read side of "shop-pos" signs in at the stub token address with its client details and refresh token."""
-    record(store, developer(tenant), shop())
+    record(store, recorder(tenant), shop())
     set_value(store, tenant, "token_url", token_address.url)
     set_secret_value(store, tenant, "client-secret", CLIENT_SECRET)
     set_secret_value(store, tenant, "refresh-token", REFRESH_TOKEN)
@@ -290,7 +290,7 @@ def test_another_tenants_side_signs_in_on_its_own(
 ):
     signed_in(store, pos, token_address)
     other = new_tenant()
-    record(store, developer(other), shop())
+    record(store, recorder(other), shop())
     set_value(store, other, "token_url", token_address.url)
     set_secret_value(store, other, "client-secret", CLIENT_SECRET)
     set_secret_value(store, other, "refresh-token", REFRESH_TOKEN)
@@ -304,7 +304,7 @@ def test_a_client_credentials_grant_signs_in_without_a_refresh_token(
     store: Store, tenant: Context, token_address: TokenAddress
 ):
     by_client = declared("client_credentials")
-    record(store, developer(tenant), shop(by_client))
+    record(store, recorder(tenant), shop(by_client))
     set_value(store, tenant, "token_url", token_address.url)
     set_secret_value(store, tenant, "client-secret", CLIENT_SECRET)
     token_address.answers(body=A_TOKEN)
@@ -366,7 +366,7 @@ def test_a_dropped_refresh_tokens_hash_goes_back_to_the_operators(
 def test_a_dropped_refresh_token_leaves_no_hash_while_the_operator_has_pasted_none(
     store: Store, tenant: Context, token_address: TokenAddress, database: Database
 ):
-    record(store, developer(tenant), shop(declared("client_credentials")))
+    record(store, recorder(tenant), shop(declared("client_credentials")))
     set_value(store, tenant, "token_url", token_address.url)
     set_secret_value(store, tenant, "client-secret", CLIENT_SECRET)
     given_under_client_credentials(store, tenant, token_address)
@@ -544,7 +544,7 @@ def test_a_refused_token_address_redirect_says_to_fix_the_settings(
 
 
 def test_a_side_without_its_secrets_fails_before_any_call(store: Store, tenant: Context, token_address: TokenAddress):
-    record(store, developer(tenant), shop())
+    record(store, recorder(tenant), shop())
     set_value(store, tenant, "token_url", token_address.url)
 
     failed = get(store, tenant)
@@ -556,7 +556,7 @@ def test_a_side_without_its_secrets_fails_before_any_call(store: Store, tenant: 
 
 
 def test_a_side_without_its_refresh_token_names_it(store: Store, tenant: Context, token_address: TokenAddress):
-    record(store, developer(tenant), shop())
+    record(store, recorder(tenant), shop())
     set_value(store, tenant, "token_url", token_address.url)
     set_secret_value(store, tenant, "client-secret", CLIENT_SECRET)
 
@@ -585,7 +585,7 @@ def test_a_side_without_its_token_address_says_to_fix_the_settings(
             "datasets": [{"name": "shop-flows.invoices", "key": ["id"], "source": source}],
         }
     )
-    record(store, developer(tenant), definitions)
+    record(store, recorder(tenant), definitions)
     set_secret_value(store, tenant, "client-secret", CLIENT_SECRET)
     set_secret_value(store, tenant, "refresh-token", REFRESH_TOKEN)
     found = side_sign_in(source)
@@ -599,14 +599,14 @@ def test_a_side_without_its_token_address_says_to_fix_the_settings(
 def test_a_side_without_its_secrets_is_recorded_as_not_set(
     store: Store, tenant: Context, token_address: TokenAddress, database: Database
 ):
-    record(store, developer(tenant), shop())
+    record(store, recorder(tenant), shop())
     get(store, tenant)
 
     assert token_row(database, tenant)["failure"] == "not_set"
 
 
 def test_a_failure_found_again_is_not_recorded_again(store: Store, tenant: Context, database: Database):
-    record(store, developer(tenant), shop())
+    record(store, recorder(tenant), shop())
     get(store, tenant)
     first = token_row(database, tenant)
 

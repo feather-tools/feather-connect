@@ -79,12 +79,13 @@ _INSTALL_AUDITED = """
 
 
 def _with_module_changed(path, added):
-    """The package file at `path` rewritten in place, its wheel's flow module ending with `added`."""
+    """The package file at `path` rewritten in place, its own wheel's flow module ending with `added`; the
+    libraries it carries stay as they are, since the lock gives their hashes."""
     with zipfile.ZipFile(path) as source:
         members = [(member, source.read(member)) for member in source.infolist()]
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as copy:
         for member, data in members:
-            if member.filename.endswith(".whl"):
+            if member.filename.endswith(".whl") and not member.filename.startswith(pc.LIBRARIES):
                 data = _wheel_with_module_changed(data, added)
             copy.writestr(member, data)
 
@@ -125,11 +126,16 @@ class PackageInstalling:
             assert problem is None, problem
             self.checksums[package_version] = pp.checksum_of(self.publishing.file)
 
-    def published_changed(self, environment, package_version, added):
-        """The version built, its flow module ending with `added` in the package file, then published."""
-        self.publishing.build(package_version, libraries=[pp.LIBRARY])
+    def built_changed(self, package_version, added, bundle=False):
+        """The version built (carrying its libraries when `bundle`), its flow module ending with `added` in the
+        package file."""
+        self.publishing.build(package_version, libraries=[pp.LIBRARY], bundle=bundle)
         _with_module_changed(self.publishing.file, added)
         self.world.screen.note("the package file's flow module changed after the build")
+
+    def published_changed(self, environment, package_version, added):
+        """The version built, its flow module ending with `added` in the package file, then published."""
+        self.built_changed(package_version, added)
         self.publishing.publish(environment)
         problem = self.publishing.published()
         assert problem is None, problem

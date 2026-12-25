@@ -3,7 +3,7 @@
 An administrator makes a token on the server's machine (`fcon tokens`) or on the dashboard's page; a program sends it to the
 API as `Authorization: Bearer <token>`. A token is `fcon_` and 43 URL-safe characters (32 random
 bytes), shown once; `fcon.api_token` keeps only its SHA-256, a secret column the audit log never
-shows. A token has a name unique in its tenant, a role (viewer, operator or developer: never the
+shows. A token has a name unique in its tenant, a role (viewer or operator: never the
 administrator's), the right to see personal data or not, and an expiry, 90 days unless told, at
 most 365. Making and revoking are store writes, so both are audited.
 
@@ -37,7 +37,7 @@ from fcon_server.store.tables import API_TOKEN
 from fcon_server.store.transaction import Store
 from fcon_server.users.accounts import ACTIVE as USER_ACTIVE
 from fcon_server.users.managing import NoSuchUserError
-from fcon_server.users.rights import RIGHTS, Action, Caller, Role, require
+from fcon_server.users.rights import RIGHTS, Action, Caller, Role, require, role_kept
 from fcon_server.users.rules import normal_name
 
 PREFIX = "fcon_"
@@ -117,7 +117,7 @@ class RoleNotAllowedError(Exception):
     """A token never carries the administrator's role: administration stays on the server's machine."""
 
     def __init__(self) -> None:
-        super().__init__("a token is a viewer's, an operator's or a developer's, never an administrator's")
+        super().__init__("a token is a viewer's or an operator's, never an administrator's")
 
 
 def _with_article(role: Role) -> str:
@@ -192,8 +192,9 @@ def make_token(store: Store, caller: Caller, new: NewToken) -> MadeToken:
                 raise NoSuchUserError(user_name)
             if user.state != USER_ACTIVE:
                 raise UserDisabledError(user_name)
-            if new.may_only_publish and Role(user.role).rank < RIGHTS[Action.PUBLISH].rank:
-                raise PublishingNeedsAnOperatorError(f"the user {user_name} is {_with_article(Role(user.role))}")
+            user_role = role_kept(user.role)
+            if new.may_only_publish and user_role.rank < RIGHTS[Action.PUBLISH].rank:
+                raise PublishingNeedsAnOperatorError(f"the user {user_name} is {_with_article(user_role)}")
             expires_at = tx.now() + timedelta(days=new.expires_in_days)
             tx.insert(
                 API_TOKEN,
@@ -275,7 +276,7 @@ class _Presented:
         """The caller the token acts as at `now`: the lower role, both grants and its scope; None unless both are live."""
         if self.revoked_at is not None or self.expires_at <= now or self.user_state != USER_ACTIVE:
             return None
-        role = min(Role(self.role), Role(self.user_role), key=lambda each: each.rank)
+        role = min(role_kept(self.role), role_kept(self.user_role), key=lambda each: each.rank)
         may_see = self.is_personal_data_allowed and self.is_personal_data_reader
         may_decide = self.is_hold_approver and self.user_is_hold_approver
         return Caller(
@@ -310,7 +311,7 @@ class _Listed(_Token):
         return ListedToken(
             self.name,
             self.user_name,
-            Role(self.role),
+            role_kept(self.role),
             self.is_personal_data_allowed,
             self.expires_at,
             self.state(now),

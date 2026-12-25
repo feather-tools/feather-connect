@@ -38,6 +38,9 @@ DATASET_OF = "%s-records"  # a new flow's dataset, as `fcon new flow` names it
 A_FAILED_START = "the host did not start"  # what a failed start said, when the words name no error
 NO_SWITCH, SWITCHING = "none", "switching"  # a package's state in `fcon packages --json`
 STATE_HEADINGS = ("PACKAGE", "SWITCHED ON", "CHECKSUM", "STATE")  # of `fcon packages`: the state is the last column
+DESTINATION_OF = "%s-destination"  # a new flow's destination, and so its route, as `fcon new flow` names it
+APPLIED, SKIPPED = "applied", "skipped"  # a delivery's states
+ROUTE_LEFT = "its route is no longer in the code"
 LATER_S = 3600  # a queued run's plan task waits this long, so no worker takes it before the switch
 
 # What the commands say.
@@ -103,6 +106,14 @@ _FLOW = """
         ON setting.tenant_id = entry.tenant_id AND setting.entry_id = entry.id AND setting.setting = 'on'
     WHERE entry.kind = 'flow' AND entry.name = %(name)s
 """
+_DELIVERY = "SELECT state, reason FROM fcon.delivery WHERE id = %(id)s"
+_DELIVERY_TASKS = "SELECT state, package_version FROM fcon.task WHERE delivery_id = %(id)s ORDER BY created_at"
+_SENT_TIMES = "SELECT count(*) FROM fcon.delivery_attempt WHERE delivery_id = %(id)s"
+# "Time passes": the wait before the delivery's task may start, skipped, once the task is on the version switched to.
+_SEND_NOW = """
+    UPDATE fcon.task SET not_before = statement_timestamp()
+    WHERE delivery_id = %(id)s AND state = 'queued' AND package_version = %(version)s RETURNING id
+"""
 _TASK_VERSION = "SELECT state, package_version FROM fcon.task WHERE id = %(id)s"
 
 
@@ -118,6 +129,7 @@ class PackageSwitching:
         self.answer = None
         self.runs = {}  # flow -> the id of the run queued for it
         self.task = None  # the failed deliver task of the scenario
+        self.delivery = None  # the waiting delivery of the scenario
 
     # -- the database ------------------------------------------------------------------
 
@@ -161,6 +173,16 @@ class PackageSwitching:
         if not [each for each in source.glob("*.py") if each.name != "__init__.py"]:
             answer = project.fcon(NEW, FLOW, "price-feed")  # a version declares one flow at least
             assert answer.exit_code == pc.FINE, answer
+
+    def with_flow_taken_over(self, package_version, flow, taker):
+        """The project's flow `flow` is now `taker`, a flow of its own: the same dataset and the same destination."""
+        package, _ = pp.split(package_version)
+        project = self._project(package, self._first_flow(package))
+        old, new = flow.split(".", 1)[1], taker.split(".", 1)[1]
+        module = project.folder / "src" / package.replace("-", "_") / (old.replace("-", "_") + ".py")
+        text = module.read_text(encoding="utf-8")
+        assert 'fc.Flow("%s"' % old in text, text
+        module.write_text(text.replace('fc.Flow("%s"' % old, 'fc.Flow("%s"' % new), encoding="utf-8")
 
     def with_secret(self, package_version, connection, secret):
         """The project's destination is of the connection `connection`, which needs the secret `secret`."""
@@ -281,6 +303,14 @@ class PackageSwitching:
             "task_id"
         ]
 
+    def waiting_delivery(self, flow):
+        """A delivery of the flow's one route, waiting: no worker takes it before the switch."""
+        package, local = flow.split(".", 1)
+        self.installing._stop_worker()  # noqa: SLF001 - none claims it between its making and its wait
+        asked = {"package": package, "dataset": DATASET_OF % local, "route": DESTINATION_OF % local, "delay_s": LATER_S}
+        self.delivery = self.workers.engine_work("waiting-delivery", asked)["delivery_id"]
+        self.world.screen.note("a delivery of %s is waiting (%s)" % (flow, self.delivery))
+
     def retry(self, environment, on_switched_on=False):
         """`fcon retry <task> --env <environment>` (with `--on-switched-on-version`)."""
         return self._fcon(RETRY, self.task, pi.ENV_FLAG, environment, *([ON_SWITCHED_ON_FLAG] if on_switched_on else []))
@@ -355,6 +385,22 @@ class PackageSwitching:
     def run_cancelled(self, flow):
         state = self._one(_RUN_STATE, run_id=self.runs[flow])
         return None if state == "cancelled" else "the run of %s is %s" % (flow, state)
+
+    def delivery_sent_by(self, package_version):
+        """Why the waiting delivery was not sent, once, by the version, if it was not."""
+        _, version = pp.split(package_version)
+        self._rows(_SEND_NOW, id=self.delivery, version=version)
+        state, _ = self._rows(_DELIVERY, id=self.delivery)[0]
+        tasks = self._rows(_DELIVERY_TASKS, id=self.delivery)
+        attempts = self._one(_SENT_TIMES, id=self.delivery)
+        if (state, tasks, attempts) == (APPLIED, [("done", version)], 1):
+            return None
+        return "the delivery is %s, its tasks %r, sent %d times" % (state, tasks, attempts)
+
+    def delivery_skipped(self):
+        """Why the waiting delivery is not skipped, saying its route left the code, if it is not."""
+        state, reason = self._rows(_DELIVERY, id=self.delivery)[0]
+        return None if state == SKIPPED and ROUTE_LEFT in (reason or "") else "the delivery is %s: %s" % (state, reason)
 
     def flow_held(self, flow, package_version=None, *, switch=None, in_code=True):
         """Why the catalog does not hold the flow in the code (or out of it) at the version, switched so, if it does not."""

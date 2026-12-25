@@ -73,9 +73,8 @@ TOKEN_PREFIX = "fcon_"
 # Exit codes, as the project commands give them.
 FINE, FAILING, REFUSED = 0, 1, 2
 
-# The token the user's commands send when the scenario gives them none: a developer's.
+# The token the user's commands send when the scenario gives them none: an operator's.
 USERS_TOKEN = "user"
-USERS_ROLE = "developer"
 VIEWER = "viewer"
 OPERATOR = "operator"
 TOKENS_OWN_USER = "%s-bot"  # the user of a token whose scenario named none
@@ -329,7 +328,7 @@ class ServerCommands:
         """The environment started, and a token for the user when the scenario gave none."""
         self.start(environment)
         if _variable(environment, "TOKEN") not in self.settings:
-            self.own_token(USERS_TOKEN, USERS_ROLE)
+            self.own_token(USERS_TOKEN, OPERATOR)
 
     # -- the scenarios' data ---------------------------------------------------------
 

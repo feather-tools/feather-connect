@@ -34,13 +34,13 @@ def database(empty_database_url: str, monkeypatch: pytest.MonkeyPatch, tmp_path:
 
 
 def add_a_user(database: str, name: str, state: str = "active") -> None:
-    """Adds a developer named `name` to the tenant `default`, straight into the table: no password is typed."""
+    """Adds an operator named `name` to the tenant `default`, straight into the table: no password is typed."""
     with psycopg.connect(database) as connection:
         connection.execute(
             """
             INSERT INTO fcon.user (tenant_id, id, name, role, state, password_hash, must_choose_password,
                 created_at, created_by, updated_at, updated_by, row_version)
-            VALUES ('default', gen_random_uuid(), %s, 'developer', %s, 'never used', true,
+            VALUES ('default', gen_random_uuid(), %s, 'operator', %s, 'never used', true,
                 now(), 'system:test', now(), 'system:test', 1)
             """,
             [name, state],
@@ -54,7 +54,7 @@ def run(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, str, str]:
 
 
 def test_add_prints_the_token_once(database: str, capsys: pytest.CaptureFixture[str]):
-    code, out, _ = run(capsys, "add", "ci", "--user", "build-bot", "--role", "developer")
+    code, out, _ = run(capsys, "add", "ci", "--user", "build-bot", "--role", "operator")
 
     assert (code, len(TOKEN.findall(out))) == (0, 1)
 
@@ -66,7 +66,7 @@ def test_add_says_what_was_made(database: str, capsys: pytest.CaptureFixture[str
 
 
 def test_the_token_is_made_by_the_tokens_command(database: str, capsys: pytest.CaptureFixture[str]):
-    run(capsys, "add", "ci", "--user", "build-bot", "--role", "developer", "--personal-data")
+    run(capsys, "add", "ci", "--user", "build-bot", "--role", "operator", "--personal-data")
 
     with psycopg.connect(database) as connection:
         made = connection.execute(
@@ -113,6 +113,22 @@ def test_an_administrators_token_is_not_offered(database: str, capsys: pytest.Ca
     assert (code, "invalid choice" in err) == (2, True)
 
 
+def test_a_developers_token_is_refused_saying_to_give_the_operator_role(
+    database: str, capsys: pytest.CaptureFixture[str]
+):
+    said = run(capsys, "add", "ci", "--user", "build-bot", "--role", "developer")
+
+    assert said == (2, "", "error: the developer role is retired: give the operator role instead.\n")
+    assert run(capsys, "list")[1] == "no tokens yet.\n"
+
+
+def test_the_help_offers_a_token_the_two_roles(capsys: pytest.CaptureFixture[str]):
+    with pytest.raises(SystemExit):
+        main(["tokens", "add", "--help"])
+
+    assert "--role {viewer,operator} " in capsys.readouterr().out
+
+
 def test_a_name_taken_is_refused(database: str, capsys: pytest.CaptureFixture[str]):
     run(capsys, "add", "ci", "--user", "build-bot", "--role", "viewer")
 
@@ -137,7 +153,7 @@ def test_an_expiry_beyond_a_year_is_refused(database: str, capsys: pytest.Captur
 
 
 def test_the_list_never_shows_a_token(database: str, capsys: pytest.CaptureFixture[str]):
-    run(capsys, "add", "ci", "--user", "build-bot", "--role", "developer", "--personal-data")
+    run(capsys, "add", "ci", "--user", "build-bot", "--role", "operator", "--personal-data")
     run(capsys, "add", "dash", "--user", "build-bot", "--role", "viewer")
     run(capsys, "revoke", "dash")
     run(capsys, "add", "publish", "--user", "build-bot", "--role", "operator", "--publish")
@@ -148,10 +164,10 @@ def test_the_list_never_shows_a_token(database: str, capsys: pytest.CaptureFixtu
     assert (code, lines) == (
         0,
         [
-            "NAME     USER       ROLE       PERSONAL DATA  HOLDS  SCOPE         STATE    LAST USED  EXPIRES",
-            "ci       build-bot  developer  yes            no     all           active   never      <time>",
-            "dash     build-bot  viewer     no             no     all           revoked  never      <time>",
-            "publish  build-bot  operator   no             no     publish only  active   never      <time>",
+            "NAME     USER       ROLE      PERSONAL DATA  HOLDS  SCOPE         STATE    LAST USED  EXPIRES",
+            "ci       build-bot  operator  yes            no     all           active   never      <time>",
+            "dash     build-bot  viewer    no             no     all           revoked  never      <time>",
+            "publish  build-bot  operator  no             no     publish only  active   never      <time>",
         ],
     )
 
@@ -217,7 +233,7 @@ def test_a_publishing_token_below_an_operator_is_refused(database: str, capsys: 
                 "as publishing does."
             ),
             (
-                "  Give the token --role operator or developer, for a user who is an operator or above "
+                "  Give the token --role operator, for a user who is an operator or above "
                 "(fcon users set-role <name> operator)."
             ),
         ],

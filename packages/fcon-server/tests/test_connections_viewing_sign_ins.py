@@ -10,7 +10,7 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
-from connections_kit import KEY_TEXT, developer, operator
+from connections_kit import KEY_TEXT, operator, recorder
 
 import fcon_sdk as fc
 from fcon_sdk.kit import OAuth2
@@ -65,9 +65,7 @@ def shop(store: Store, tenant: Context) -> Context:
         {"name": "shop-flows.invoices", "key": ["id"], "source": connector(POS, signs_in=True)},
         {"name": "shop-flows.sales", "key": ["id"], "source": connector(TILL, signs_in=False)},
     ]
-    record(
-        store, developer(tenant), read_definitions({"package": "shop-flows", "version": "1.0", "datasets": datasets})
-    )
+    record(store, recorder(tenant), read_definitions({"package": "shop-flows", "version": "1.0", "datasets": datasets}))
     return tenant
 
 

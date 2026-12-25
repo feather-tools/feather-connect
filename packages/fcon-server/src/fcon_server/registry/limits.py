@@ -43,15 +43,20 @@ def shown_bytes(size: int) -> str:
     return f"{size} bytes"
 
 
-def check_file_size(length: int, limits: Limits) -> None:
-    """Refuses a file of `length` bytes over the file cap (check "size")."""
-    if length <= limits.file_bytes:
-        return
-    raise PublishRefusedError(
+def oversized(length: int, limits: Limits) -> PublishRefusedError:
+    """The refusal of a file of `length` bytes, over the file cap (check "size")."""
+    return PublishRefusedError(
         "size",
         f"the file has {shown_bytes(length)}, and a file may have at most {shown_bytes(limits.file_bytes)}",
         f"Leave the libraries out of the file, or ask an administrator: {RAISE_IT}.",
     )
+
+
+def check_file_size(length: int, limits: Limits) -> None:
+    """Refuses a file of `length` bytes over the file cap (check "size")."""
+    if length <= limits.file_bytes:
+        return
+    raise oversized(length, limits)
 
 
 def check_rate(published: int, limits: Limits, actor: str) -> None:
@@ -183,3 +188,15 @@ def publishes_in_the_last_hour(tx: Transaction, actor: str) -> int:
     """How many publishes `actor` attempted in the hour before the store's time, by the store's clock."""
     found = tx.fetch_one(_Count, _ATTEMPTS, {"actor": actor, "since": tx.now() - _HOUR})
     return 0 if found is None else found.count
+
+
+def admit(tx: Transaction, length: int, actor: str) -> Limits:
+    """Lets `actor` try to publish a file of `length` bytes, and notes the attempt; gives the limits.
+
+    Raises `PublishRefusedError` for a file over the cap, or an actor over the hour's rate.
+    """
+    limits = lock_limits(tx)
+    check_file_size(length, limits)
+    check_rate(publishes_in_the_last_hour(tx, actor), limits, actor)
+    note_attempt(tx)
+    return limits

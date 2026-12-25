@@ -30,7 +30,7 @@ from fcon_server.store.transaction import Store
 from fcon_server.users.accounts import ACTIVE, WeakPasswordError
 from fcon_server.users.names import names_of
 from fcon_server.users.passwords import hash_password
-from fcon_server.users.rights import Action, Caller, Role, require
+from fcon_server.users.rights import Action, Caller, Role, require, role_kept
 from fcon_server.users.rules import normal_name, password_problem
 from fcon_server.users.sessions import end_sessions
 
@@ -98,7 +98,7 @@ class _Listed:
         return ListedUser(
             self.name,
             self.display_name,
-            Role(self.role),
+            role_kept(self.role),
             self.state,
             self.may_decide_holds,
             self.may_see_personal_data,

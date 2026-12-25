@@ -11,7 +11,7 @@ from uuid import UUID
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store
 from fcon_server.users.managing import DISABLED, NoSuchUserError
-from fcon_server.users.rights import Caller, Role
+from fcon_server.users.rights import Caller, role_kept
 from fcon_server.users.rules import normal_name
 from fcon_server.users.tokens import UserDisabledError
 
@@ -40,4 +40,4 @@ def named_caller(store: Store, context: Context, name: str) -> Caller:
         raise NoSuchUserError(typed)
     if user.state == DISABLED:
         raise UserDisabledError(typed)
-    return Caller(replace(context, actor=f"user:{user.id}"), Role(user.role))
+    return Caller(replace(context, actor=f"user:{user.id}"), role_kept(user.role))

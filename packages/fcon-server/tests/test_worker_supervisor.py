@@ -37,6 +37,7 @@ from fcon_server.worker import supervisor
 from fcon_server.worker.heartbeats import Hosted
 from fcon_server.worker.hosts import HostedCode
 from fcon_server.worker.listing import ListedWorker, list_workers
+from fcon_server.worker.reads import READ_OVER_TIME
 from fcon_server.worker.supervisor import WorkerSettings, run_worker
 
 pytestmark = [pytest.mark.database, pytest.mark.usefixtures("empty_queue")]
@@ -558,7 +559,7 @@ def test_a_read_past_its_time_limit_is_stopped_to_be_tried_again(
     with worker_running(store, tenant, code, settings=replace(QUICK, read_time_limit_s=1.0)):
         assert wait_for(lambda: task_state(store, tenant, read) == "queued" and bool(attempts_of(store, tenant, read)))
 
-    assert attempts_of(store, tenant, read) == ["retried: over its time limit"]
+    assert attempts_of(store, tenant, read) == [f"retried: {READ_OVER_TIME}"]
 
 
 @dataclass(frozen=True)

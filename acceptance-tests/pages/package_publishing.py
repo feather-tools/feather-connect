@@ -28,7 +28,8 @@ API itself (`PUT /api/v1/packages/<package>/<version>`, with its length and
 connection closed, waited for in the server's log), and the twenty versions a
 token published in the last hour (copies of the file built, each with its own
 version in its manifest). A file "for a newer flow library" is the file built,
-its manifest's contract raised past any the server supports.
+its manifest's contract raised past any the server supports. On the dashboard, an operator publishes
+the file built last (pages/package_pages.py); no command then answers.
 
 What the registry holds is read from the environment's database
 (`fcon.package`, `fcon.published_version`, `fcon.package_library`,
@@ -96,6 +97,7 @@ QUOTA_USED_UP = ("the registry's quota of", "is used up", "an administrator can 
 NEEDS_AN_OPERATOR = "only an operator or above may publish package versions"
 
 PUBLISHED_STATE = "published"
+REFUSED_STATE = "refused"  # published, and its install refused: still kept
 VERSION_TABLE = "fcon.published_version"
 
 _VERSION_LINE = re.compile(r'^version = ".*"$', re.MULTILINE)
@@ -105,6 +107,10 @@ _VERSION_ROW = """
     SELECT v.id, v.state, v.checksum FROM fcon.published_version AS v
     JOIN fcon.package AS p ON p.tenant_id = v.tenant_id AND p.id = v.package_id
     WHERE p.name = %(package)s AND v.version = %(version)s
+"""
+_VERSIONS = """
+    SELECT p.name, v.version, v.state FROM fcon.published_version AS v
+    JOIN fcon.package AS p ON p.tenant_id = v.tenant_id AND p.id = v.package_id
 """
 _STORED = "SELECT is_complete, size FROM fcon.stored_file WHERE sha256 = %(sha256)s"
 _CHUNKS = "SELECT count(*) FROM fcon.stored_file_chunk WHERE sha256 = %(sha256)s"
@@ -381,8 +387,13 @@ class PackagePublishing:
         return None
 
     def published(self):
+        """Why `fcon publish` did not say the file built last is published, if it did not."""
         package, version = self.built
         return self._ended(FINE, PUBLISHED % (package, version, checksum_of(self.file)))
+
+    def published_if_by_command(self):
+        """As `published`, when the scenario published with the command; on the dashboard, no command answered."""
+        return None if self.answer is None else self.published()
 
     def already_published(self, package_version):
         return self._ended(FINE, ALREADY % split(package_version))
@@ -399,16 +410,22 @@ class PackagePublishing:
             return connection.execute(sql, values).fetchall()
 
     def keeps_version(self, package_version, checksum=None):
-        """Why the registry does not keep `package_version` published, its file complete (with `checksum`), if so."""
+        """Why the registry does not keep `package_version` published (its install refused or not asked for), its
+        file complete (with `checksum`), if so."""
         package, version = split(package_version)
         rows = self._query(_VERSION_ROW, {"package": package, "version": version})
-        if [row[1] for row in rows] != [PUBLISHED_STATE]:
+        if [row[1] for row in rows] not in ([PUBLISHED_STATE], [REFUSED_STATE]):
             return "the registry holds %s as %r" % (package_version, rows)
         kept = rows[0][2]
         if checksum is not None and kept != checksum:
             return "%s is kept with the checksum %s, not %s" % (package_version, kept, checksum)
         stored = self._query(_STORED, {"sha256": kept})
         return None if stored and stored[0][0] else "its file %s is not stored whole: %r" % (kept, stored)
+
+    def keeps_no_version(self):
+        """Why the registry holds a version, whole or not, if it does."""
+        rows = self._query(_VERSIONS, {})
+        return "the registry holds %r" % rows if rows else None
 
     def keeps_built_version(self):
         """Why the registry does not keep the version built last, with the file's checksum, if so."""

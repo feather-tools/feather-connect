@@ -55,6 +55,9 @@ services:
       # the setup's containers and the machine itself reach it, and Caddy replaces any
       # X-Forwarded-For a visitor sends with the one address it saw (docs/deploy.md).
       FCON_TRUSTED_PROXIES: ${FCON_TRUSTED_PROXIES:-172.16.0.0/12,192.168.0.0/16,10.0.0.0/8}
+      # A package file published on the dashboard waits here while it arrives. /tmp is memory, and
+      # a file may have 500 MB; the volume below is disk, and each file is gone with its request.
+      TMPDIR: /var/tmp
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -62,6 +65,8 @@ services:
     read_only: true
     tmpfs:
       - /tmp
+    volumes:
+      - server_uploads:/var/tmp
     cap_drop:
       - ALL
     security_opt:
@@ -150,3 +155,4 @@ volumes:
   caddy_data:
   caddy_config:
   worker_cache:
+  server_uploads:

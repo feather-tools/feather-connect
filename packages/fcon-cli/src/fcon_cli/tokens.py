@@ -32,7 +32,7 @@ from fcon_server.users.tokens import (
 
 ACTOR = "system:fcon-tokens"
 HEADINGS = ("NAME", "USER", "ROLE", "PERSONAL DATA", "HOLDS", "SCOPE", "STATE", "LAST USED", "EXPIRES")
-TOKEN_ROLES = (Role.VIEWER, Role.OPERATOR, Role.DEVELOPER)  # never the administrator's (design decision 1)
+TOKEN_ROLES = (Role.VIEWER, Role.OPERATOR)  # never the administrator's (design decision 1)
 
 
 def _caller() -> Caller:

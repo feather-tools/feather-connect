@@ -24,7 +24,8 @@ For the server commands: `ended-read` adds a run of a flow with a read task,
 claimed and ended done or failed, as a worker would (`claim`, `finish`,
 `fail`); `failed-delivery` adds a deliver task, claimed and failed with a
 lasting error, naming a starting delivery of a package of its own (a task's
-delivery must exist, #36); `operator-value` gives a catalog entry an operator's value of a
+delivery must exist, #36); `waiting-delivery` reads and seals one record of a dataset, so a
+route has a delivery waiting, its task not before a given time; `operator-value` gives a catalog entry an operator's value of a
 connector's setting through the store's helper, with its audit record, as no
 command takes a connector's setting yet.
 
@@ -61,6 +62,8 @@ from fcon_sdk.boundary.secrets import Redactor
 
 from fcon_server.data.blocks import BlockRecord, decode_records, encode_records
 from fcon_server.data.partitions import ensure_partition, parse_scheme
+from fcon_server.data.reading import start_read
+from fcon_server.data.versions import Dataset
 from fcon_server.engine.attempts import LastingError, PassingError, fail, finish, retry
 from fcon_server.engine.claims import claim
 from fcon_server.engine.runs import NewRun, add_run, start_run
@@ -219,16 +222,19 @@ def _named_id(tx, name):
     return rows[0].id
 
 
-def _claim_and_end(store, context, task_id, kind, outcome):
-    """The task claimed, as a worker claims it, and ended: done, or failed with a lasting error."""
-    with store.transaction(context) as tx:
-        claimed = claim(tx, default_settings(), kinds=[kind])
-        if claimed is None or claimed.id != task_id:
-            raise SystemExit("expected to claim the %s task %s, claimed %r" % (kind, task_id, claimed))
-        if outcome == "done":
-            finish(tx, claimed)
-        else:
-            fail(tx, claimed, LastingError(message=outcome))
+def _claim_and_end(tx, task_id, kind, outcome):
+    """The task claimed, as a worker claims it, and ended: done, or failed with a lasting error.
+
+    In the transaction that added it: a worker of the scenario that hosts the flow never sees it queued, so
+    it can't claim it first.
+    """
+    claimed = claim(tx, default_settings(), kinds=[kind])
+    if claimed is None or claimed.id != task_id:
+        raise SystemExit("expected to claim the %s task %s, claimed %r" % (kind, task_id, claimed))
+    if outcome == "done":
+        finish(tx, claimed)
+    else:
+        fail(tx, claimed, LastingError(message=outcome))
 
 
 def ended_read(store, context, asked):
@@ -238,7 +244,7 @@ def ended_read(store, context, asked):
         run_id = add_run(tx, NewRun(flow_id=flow_id, started_by="backfill"))
         start_run(tx, run_id)
         task_id = add_task(tx, NewTask(kind="read", flow_id=flow_id, package_version=asked["version"], run_id=run_id))
-    _claim_and_end(store, context, task_id, "read", asked["outcome"])
+        _claim_and_end(tx, task_id, "read", asked["outcome"])
     return {"run_id": str(run_id), "task_id": str(task_id)}
 
 
@@ -264,8 +270,30 @@ def failed_delivery(store, context, asked):
         flow_id = _named_id(tx, asked["flow"])
         task_id = add_task(tx, NewTask(kind="deliver", flow_id=flow_id, package_version=asked["version"],
                                        delivery_id=_a_delivery(tx)))  # fmt: skip
-    _claim_and_end(store, context, task_id, "deliver", asked["error"])
+        _claim_and_end(tx, task_id, "deliver", asked["error"])
     return {"task_id": str(task_id)}
+
+
+_DELIVER_LATER = """
+    UPDATE fcon.task SET not_before = statement_timestamp() + %(delay)s
+    WHERE tenant_id = %(tenant_id)s AND delivery_id = %(delivery_id)s
+"""
+
+
+def waiting_delivery(store, context, asked):
+    """One record read into the package's `dataset` and sealed: its delivery on `route`, waiting, its task not before
+    `delay_s` seconds from now."""
+    with store.transaction(context) as tx:
+        dataset_id = _entry_id(tx, asked["package"], asked["dataset"], "dataset")
+        route_id = _entry_id(tx, asked["package"], asked["route"], "route")
+    read = start_read(store, context, Dataset(dataset_id, "id"))
+    read.add([{"id": 1, "name": "first"}])
+    read.seal()
+    with store.transaction(context) as tx:
+        [delivery] = tx.fetch_all(_Id, "SELECT id FROM fcon.delivery WHERE tenant_id = %(tenant_id)s AND route_id = %(id)s",
+                                  {"id": route_id})  # fmt: skip
+        tx.execute(_DELIVER_LATER, {"delivery_id": delivery.id, "delay": timedelta(seconds=asked["delay_s"])})
+    return {"delivery_id": str(delivery.id)}
 
 
 def operator_value(store, context, asked):
@@ -524,6 +552,7 @@ WORK = {
     "stored": stored,
     "ended-read": ended_read,
     "failed-delivery": failed_delivery,
+    "waiting-delivery": waiting_delivery,
     "operator-value": operator_value,
     "clean-engine": clean_engine,
     "flow-run": flow_run,

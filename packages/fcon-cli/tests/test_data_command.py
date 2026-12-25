@@ -47,7 +47,7 @@ def database(empty_database_url: str, monkeypatch: pytest.MonkeyPatch, tmp_path:
     )
     store = Store(OneConnectionEach(empty_database_url, "test"), SystemClock(), new_id)
     record(
-        store, Caller(Context(tenant_id="default", actor="system:test", request_id="test"), Role.DEVELOPER), definitions
+        store, Caller(Context(tenant_id="default", actor="system:test", request_id="test"), Role.OPERATOR), definitions
     )
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("FCON_DATABASE_URL", empty_database_url)

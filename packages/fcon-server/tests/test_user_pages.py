@@ -16,7 +16,7 @@ from pages_kit import PASSWORD, Site, a_site, alert_of, fact, form_of, page, row
 
 from fcon_server.store.clock import SystemClock
 from fcon_server.users.accounts import NewUser, add_user
-from fcon_server.users.managing import PAGE, disable_user, set_role, show_user
+from fcon_server.users.managing import PAGE, disable_user, list_users, set_role, show_user
 from fcon_server.users.rights import Role
 
 pytestmark = pytest.mark.database
@@ -79,8 +79,7 @@ def test_the_users_are_paged_by_name(site: Site, client: TestClient):
 
 
 @pytest.mark.parametrize("path", ["/users", "/users?add=yes", OLIVE])
-def test_a_developer_is_refused_the_pages_and_it_is_audited(site: Site, client: TestClient, path: str):
-    set_role(site.store, site.as_role(Role.ADMINISTRATOR), "olive", Role.DEVELOPER)
+def test_an_operator_is_refused_the_pages_and_it_is_audited(site: Site, client: TestClient, path: str):
     with signed_in(site, "olive") as olive:
         assert olive.get(path).status_code == 403
 
@@ -145,14 +144,14 @@ def test_a_user_added_must_choose_their_own_password(site: Site, client: TestCli
 def test_a_user_refused_leaves_the_form_open_without_the_password(
     client: TestClient, typed: dict[str, str], refusal: tuple[int, str]
 ):
-    answer = send(client, page(client, "/users?add=yes"), "Add user", role="developer", personal_data="yes", **typed)
+    answer = send(client, page(client, "/users?add=yes"), "Add user", role="operator", personal_data="yes", **typed)
 
     status, alert = alert_of(answer)
     assert (status, alert.startswith(refusal[1])) == (refusal[0], True), alert
     form = form_of(soup(answer.text), "Add user")
     named = {str(field["name"]): field.get("value") for field in form.select("input")}
     assert (named["name"], named["password"], named["password_again"]) == (typed["name"], None, None)
-    assert [option["value"] for option in form.select("option[selected]")] == ["developer"]
+    assert [option["value"] for option in form.select("option[selected]")] == ["operator"]
     assert [box["name"] for box in form.select("input[checked]")] == ["personal_data"]
     assert FIRST not in answer.text
 
@@ -167,12 +166,36 @@ def test_a_name_no_field_can_send_is_refused(client: TestClient):
 
 
 def test_a_role_changed_is_said_and_shown(client: TestClient):
-    answer = send(client, page(client, OLIVE), "Change role", role="developer")
+    answer = send(client, page(client, OLIVE), "Change role", role="administrator")
 
     assert (answer.status_code, answer.headers["location"]) == (303, f"{OLIVE}?changed=role")
     shown = page(client, answer.headers["location"])
-    assert words(shown, ".notice") == ["olive is now a developer, from their next page."]
-    assert fact(shown, "Role") == "developer"
+    assert words(shown, ".notice") == ["olive is now an administrator, from their next page."]
+    assert fact(shown, "Role") == "administrator"
+
+
+def test_the_roles_offered_are_the_three(client: TestClient):
+    roles = ["viewer", "operator", "administrator"]
+
+    assert words(page(client, "/users?add=yes"), "#user-role option") == roles
+    assert words(page(client, OLIVE), "#role option") == roles
+
+
+RETIRED = "The developer role is retired: give the operator role instead."
+
+
+@pytest.mark.parametrize(
+    ("role", "refusal"),
+    [("developer", RETIRED), ("king", "Choose one of the roles in the list.")],
+    ids=["retired", "none"],
+)
+def test_a_role_no_list_offers_is_refused(site: Site, client: TestClient, role: str, refusal: str):
+    adding = send(client, page(client, "/users?add=yes"), "Add user", name="dee", role=role, **DOUBLE)
+    changing = send(client, page(client, OLIVE), "Change role", role=role)
+
+    assert (alert_of(adding), alert_of(changing)) == ((400, refusal), (400, refusal))
+    kept = {user.name: user.role for user in list_users(site.store, site.as_role(Role.ADMINISTRATOR))}
+    assert kept == {"ann": Role.ADMINISTRATOR, "olive": Role.OPERATOR, "vera": Role.VIEWER}
 
 
 @pytest.mark.parametrize(
@@ -223,18 +246,18 @@ def test_a_disabled_user_is_signed_out_and_can_be_let_in_again(site: Site, clien
 
 def test_a_change_made_since_the_page_was_read_is_kept(site: Site, client: TestClient):
     shown = page(client, OLIVE)
-    set_role(site.store, site.as_role(Role.ADMINISTRATOR), "olive", Role.DEVELOPER)
+    set_role(site.store, site.as_role(Role.ADMINISTRATOR), "olive", Role.VIEWER)
 
-    answer = send(client, shown, "Change role", role="viewer")
+    answer = send(client, shown, "Change role", role="administrator")
 
     assert alert_of(answer) == (409, CHANGED)
-    assert fact(soup(answer.text), "Role") == "developer"
+    assert fact(soup(answer.text), "Role") == "viewer"
 
 
 def test_a_form_pressed_twice_changes_it_once(site: Site, client: TestClient):
     shown = page(client, OLIVE)
 
-    answers = [send(client, shown, "Change role", role="developer").status_code for _ in range(2)]
+    answers = [send(client, shown, "Change role", role="viewer").status_code for _ in range(2)]
 
     assert answers == [303, 303]
     assert [each[1] for each in site.audited("fcon.user") if str(each[0]).startswith("user:")] == ["update"]
@@ -329,6 +352,6 @@ def test_a_reset_refused_says_why_and_puts_no_password_back(client: TestClient, 
 
 def test_a_reset_of_a_user_changed_since_the_page_was_read_is_refused(site: Site, client: TestClient):
     shown = page(client, OLIVE)
-    set_role(site.store, site.as_role(Role.ADMINISTRATOR), "olive", Role.DEVELOPER)
+    set_role(site.store, site.as_role(Role.ADMINISTRATOR), "olive", Role.VIEWER)
 
     assert alert_of(send(client, shown, "Reset the password", **RESETS)) == (409, CHANGED)

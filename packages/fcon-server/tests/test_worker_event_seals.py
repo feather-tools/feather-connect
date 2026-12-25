@@ -38,6 +38,7 @@ from fcon_server.events.claims import RETRY_WAITS, ClaimedEvent, claim_events, k
 from fcon_server.events.inbox import Event, pushed_dataset, store_events
 from fcon_server.events.ordering import EventMark
 from fcon_server.hosting import session
+from fcon_server.hosting.process import Crash
 from fcon_server.hosting.session import ReadEnding
 from fcon_server.store.context import Context
 from fcon_server.store.errors import StoreError
@@ -769,6 +770,38 @@ def test_a_host_crashing_mid_fetch_leaves_its_events_waiting_and_the_task_tried_
     task = shop.sealed()
 
     assert (task_state(shop, task.id), events(shop, "fetched")[0].state) == ("queued", "waiting")
+
+
+@dataclass(frozen=True)
+class Tried:
+    outcome: str
+    error_message: str | None
+    tries_spent: int
+
+
+def over_its_time_limit(*args: object) -> ReadEnding:
+    """A read whose host was stopped at the seal's time limit, as when a transform never ends."""
+    return ReadEnding("crashed", crash=Crash("time_limit", caused_by_task=True))
+
+
+def test_a_seal_whose_host_is_stopped_at_the_time_limit_spends_a_try_saying_so(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+):
+    """Issue 179: it ends as a read does, but is not told of the reads' own setting, which it does not have."""
+    monkeypatch.setattr("fcon_server.hosting.session.run_read", over_its_time_limit)
+
+    task = shop.push_and_seal("orders", an_order("evt-1", "paid"))
+
+    with shop.store.transaction(shop.tenant) as tx:
+        found = tx.fetch_one(
+            Tried,
+            "SELECT a.outcome, a.error_message, t.tries_spent FROM fcon.task t"
+            " JOIN fcon.task_attempt a ON a.tenant_id = %(tenant_id)s AND a.task_id = t.id"
+            " WHERE t.tenant_id = %(tenant_id)s AND t.id = %(id)s",
+            {"id": task.id},
+        )
+    assert found == Tried("retried", "over its time limit", 1)
+    assert (task_state(shop, task.id), events(shop)[0].state) == ("queued", "waiting")
 
 
 def test_a_host_crashing_leaves_the_task_waiting_out_the_engines_retry_wait(shop: Shop):

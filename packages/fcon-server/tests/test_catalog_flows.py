@@ -41,7 +41,7 @@ def recorded(store: Store, tenant: Context) -> Context:
         "flows": [{"name": HOURLY}, {"name": DAILY, "settings": {"schedule": "every 15m"}}],
         "datasets": [{"name": "shop-flows.orders", "key": ["id"]}],
     }
-    record(store, Caller(tenant, Role.DEVELOPER), read_definitions(data))
+    record(store, Caller(tenant, Role.OPERATOR), read_definitions(data))
     return tenant
 
 

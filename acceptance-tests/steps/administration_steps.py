@@ -82,6 +82,7 @@ def step_user_page_open(context, name):
     context.users_pages.open_user(name)
 
 
+@given('the operator has made "{name}" an {role} from the command line')
 @given('the operator has made "{name}" a {role} from the command line')
 def step_made_from_command_line(context, name, role):
     context.user_commands.set_role(name, role)
@@ -94,6 +95,7 @@ def step_make_on_that_page(context, name, role):
     context.users_pages.make(role)
 
 
+@then('the page says someone else changed "{name}" since it was read, and shows an {role}')
 @then('the page says someone else changed "{name}" since it was read, and shows a {role}')
 def step_changed_meanwhile(context, name, role):
     _ok(context.users_pages.changed_meanwhile_problem(name, role))

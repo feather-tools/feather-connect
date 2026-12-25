@@ -28,7 +28,7 @@ def site(empty_database_url: str) -> Site:
 def a_waiting_read(site: Site) -> None:
     """A read of "orders" waiting to run on orders 1.0."""
     data = {"package": "orders", "version": "1.0", "flows": [{"name": "orders.daily"}]}
-    record(site.store, site.as_role(Role.DEVELOPER), read_definitions(data))
+    record(site.store, site.as_role(Role.OPERATOR), read_definitions(data))
     with psycopg.connect(site.url) as connection:
         found = connection.execute("SELECT id FROM fcon.catalog_entry WHERE name = 'orders.daily'").fetchone()
     assert found is not None

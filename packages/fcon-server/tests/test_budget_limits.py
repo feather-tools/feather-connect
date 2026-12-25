@@ -276,7 +276,7 @@ def test_the_list_holds_the_budgets_the_code_names(store: Store, tenant: Context
         "datasets": [{"name": "shop-flows.orders", "key": ["order_id"], "budget": "shop-api"}],
         "routes": [{"name": "shop-flows.stock", "dataset": "shop-flows.orders", "budget": "stock-api"}],
     }
-    record(store, Caller(tenant, Role.DEVELOPER), read_definitions(definitions))
+    record(store, Caller(tenant, Role.OPERATOR), read_definitions(definitions))
 
     shown = list_budgets(store, viewer(tenant))
 

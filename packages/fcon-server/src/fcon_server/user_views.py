@@ -111,7 +111,7 @@ class UsersView:
 
 
 def _roles(chosen: str) -> tuple[Choice, ...]:
-    """The four roles, the chosen one marked."""
+    """The roles, the chosen one marked."""
     return tuple(Choice(role.value, role.value, role.value == chosen) for role in Role)
 
 

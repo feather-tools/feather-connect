@@ -15,7 +15,7 @@ from fcon_server.store.transaction import Transaction
 
 
 @dataclass(frozen=True)
-class _RouteFlow:
+class RouteFlow:
     """A route's flow entry and its package version, as the deliver task names them."""
 
     flow_id: UUID
@@ -51,13 +51,18 @@ class _Name:
 _ROUTE_NAME = "SELECT name FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND id = %(route_id)s"
 
 
+def route_flow(tx: Transaction, route_id: UUID) -> RouteFlow | None:
+    """The flow and package version the route's deliver tasks run on now; None when its definition names no flow in the catalog."""
+    return tx.fetch_one(RouteFlow, _ROUTE_FLOW, {"route_id": route_id})
+
+
 def add_deliver_task(tx: Transaction, route_id: UUID, delivery_id: UUID) -> None:
     """Adds the delivery's deliver task, of its route's flow and package version, unless it has one open.
 
     Raises `RouteWithoutFlowError` when the route's definition names no flow in its catalog,
     which a recorded package never does.
     """
-    found = tx.fetch_one(_RouteFlow, _ROUTE_FLOW, {"route_id": route_id})
+    found = route_flow(tx, route_id)
     if found is None:
         route = tx.fetch_one(_Name, _ROUTE_NAME, {"route_id": route_id})
         raise RouteWithoutFlowError(f"the route {route.name if route else route_id} names no flow in the catalog")
