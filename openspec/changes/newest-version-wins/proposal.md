@@ -6,12 +6,17 @@ side. The hub can't tell which of two reads is newer: whichever is sealed last w
 today only by never letting two reads of a slice run together, so a pushed dataset's events wait
 until its scheduled comparison ends, up to an hour for a large source, where Q-01 asks for 30 seconds.
 
-This change is the first of the issue's eight pull requests (`design.md`, "The whole issue"). It
-gives the hub a safe way to order two reads, and uses it at once: events are delivered while their
-own dataset is compared. The later ones build on it.
+And a full read deletes whatever it didn't find. When a list comes back incomplete, thousands of
+records that still exist are taken as deleted.
+
+This change is issue 206, the second of the issue's four parts. It gives the hub a safe way to order
+two reads, delivers events while their own dataset is compared, and makes the source confirm each
+delete (R3.34). It follows 205 (Postgres fetches by key) and 202 (endless cases); 207 and 208 build
+on it.
 
 What people get: an event reaches its destinations within seconds, comparison or not; an older copy
-never overwrites a newer one; and a record changed during a comparison is right as soon as it ends.
+never overwrites a newer one; and a record is deleted only once its source says it is gone, so an
+approver is never shown a false mass delete.
 
 ## What Changes
 
@@ -21,6 +26,12 @@ never overwrites a newer one; and a record changed during a comparison is right 
 - **The newest read wins**: a read clearly later than the kept one is taken, a clearly older one is
   left out. When the two overlapped and disagree, the hub asks the source for that record again.
   The same holds for a record one read found gone.
+- **A full read deletes nothing by itself**: the hub asks the source for each record the read lacked, by
+  its key. Only "not there" deletes. The checks stay within the call budget and go on where they stopped.
+- **An incomplete list is found out**: when more than half of the first 100 records checked are still
+  there, the read fails, saying so, and nothing of it is kept.
+- **BREAKING for a connector that can't fetch by key**: its full reads no longer delete. They count and
+  log the records they lacked, and `fcon check` warns, saying how to add `fetch`.
 - **Events no longer wait for a comparison**: a slice can be compared and take events at once.
 - **Asking again is bounded**: a record that keeps changing while it is asked for waits longer each
   time, then is set aside, saying so.
@@ -29,10 +40,11 @@ never overwrites a newer one; and a record changed during a comparison is right 
   A package published before this keeps taking its events; its scheduled comparison fails, saying why.
 - **A developer's changes-only read from the command line is refused** when another read of the
   dataset was kept since it began: "read again".
-- Two ADRs: 0052 (tickets) and 0053 (reads of one slice side by side, superseding 0024).
+- Three ADRs: 0053 (tickets), 0054 (reads of one slice side by side, superseding 0024) and 0055 (only the
+  source's answer deletes).
 
-Not in this change: polls beside a comparison, webhooks on a polled dataset, checking deletes at the
-source, sync by id, force push. Each comes in its own pull request.
+Not in this change: polls beside a comparison and webhooks on a polled dataset (#207); sync by id and
+force push (#208).
 
 ## Capabilities
 
@@ -46,19 +58,23 @@ None.
   of a record wins; a record the hub isn't sure of is asked for again; a scheduled comparison needs a
   source that can fetch one record.
 - `stored-data`: a command-line read overtaken by another is refused.
+- `running-work`: a full read run by a worker asks the source for each record it lacked before deleting it.
+- `project-commands`: the check warns of a full read whose source can't fetch one record.
 
 ## How we will know it is broken
 
 - **Logs** (with the tenant, task and dataset, never a key or a record): each seal counts the records
-  left out as older and those asked for again. A comparison refused for want of `fetch` says so.
+  left out as older and those asked for again; each full read counts the records it lacked, those still
+  there, those gone, and those the source gave no answer for. A comparison refused for want of `fetch` says so.
 - **Measures**: the inbox shows the records waiting to be asked for again, as it does events.
 - **Alerts**: none new. `docs/runbook.md` gets an entry for a record set aside because it kept
-  changing, and for a comparison refused.
+  changing, for a comparison refused, and for an incomplete list.
 
 ## Impact
 
-- `fcon-sdk`: a check on a flow with a pushed dataset. No new public name.
+- `fcon-sdk`: checks on a flow; the host fetches for one slice of a table; the in-memory engine and
+  `MemorySource` check deletes the same way. No new public name.
 - `fcon-server`: `data` (reading, sealing), `events` (claims, inbox), `worker` (plans, reads, seals,
   event seals), `engine` (the open seal task of a slice), the upgrade's grants.
 - One migration that only adds columns and a sequence, and replaces two unique indexes by wider ones.
-- Size: about 3,000 lines, two thirds of them tests.
+- Size: about 5,000 lines, two thirds of them tests.

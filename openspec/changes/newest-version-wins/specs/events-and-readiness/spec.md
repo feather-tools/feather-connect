@@ -104,7 +104,7 @@ And an event with order 1001, status "paid", still reaches the warehouse within 
 ## MODIFIED Requirements
 
 ### Requirement: Pushed data whose source lists every record is compared in full on its schedule
-The system SHALL read every record of a pushed dataset on its flow's schedule when its source can list them all and fetch one by its key, so a record whose event was lost is delivered and a record the source no longer has is deleted.
+The system SHALL read every record of a pushed dataset on its flow's schedule when its source can list them all and fetch one by its key, so a record whose event was lost is delivered and a record the source says it no longer has is deleted.
 
 #### Scenario: An order whose event was lost reaches the warehouse
 

@@ -1,17 +1,17 @@
-# 0053. A slice may have one open read of each way at a time; sealing and commit numbers stay as they are
+# 0054. A slice may have one open read of each way at a time; sealing and commit numbers stay as they are
 
 - Status: proposed (once accepted: accepted, supersedes ADR-0024)
 - Supersedes: ADR-0024
 - Date: 2026-12-25
 - Decision-makers: the project owner
-- Decided in: issue #164, design points 2 and 5; built by the change `newest-version-wins`
+- Decided in: issue #164, design points 2 and 5; built in issue #206
 
 ## Context and Problem Statement
 
 ADR 0024 lets a slice have one open read at a time, whatever kind. A full comparison can take an
 hour, and until it is sealed the slice's events, polls and syncs by id would wait, against Q-01. The
 owner decided that polls and events go on while a comparison runs. The lock was also what kept an
-older read from being sealed over a newer one; ADR 0052 now does that.
+older read from being sealed over a newer one; ADR 0053 now does that.
 
 ## Considered Options
 

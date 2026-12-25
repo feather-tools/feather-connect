@@ -1,9 +1,9 @@
-# 0052. Which of two reads is newer is told by tickets from one database sequence, never by a clock
+# 0053. Which of two reads is newer is told by tickets from one database sequence, never by a clock
 
 - Status: proposed
 - Date: 2026-12-25
 - Decision-makers: the project owner
-- Decided in: issue #164, design point 2; built by the change `newest-version-wins`
+- Decided in: issue #164, design point 2; built in issue #206
 
 ## Context and Problem Statement
 
@@ -26,9 +26,10 @@ Chosen option: "tickets", because a sequence only goes up, for every machine, wh
 does. A clock can be set back, by a time correction or a move to a standby server; a read made after
 that would look older, and be dropped. In short:
 
-1. A read draws its *asked* ticket and commits it before it asks the source, and draws its *answered*
-   ticket in the transaction that stores each block. A read's versions keep both, for the whole read.
-2. Each record keeps the tickets of the read that last settled it.
+1. A read draws an *asked* ticket and commits it before each question to the source: a list or a poll is
+   one question, a batch of keys another. It draws the *answered* ticket in the transaction that stores
+   a block. Each block keeps both.
+2. Each record keeps the tickets of the block that last settled it.
 3. In the seal, under the slice's lock, a copy whose read asked after the kept answer wins. One
    answered before the kept one was asked is left out. Any other overlapped: equal content changes
    nothing, and different content is settled by asking the source for that record again.
@@ -40,8 +41,8 @@ that would look older, and be dropped. In short:
 
 - Good, because no clock of any machine, the database's included, decides which record is right.
 - Good, because "unsure" is a state the hub knows and settles, not a guess.
-- Bad, because a long read overlaps every read made during it, so each record they disagree on costs
-  one more call to the source.
+- Bad, because a list is one long question: a block stored late in it overlaps every read made since
+  the list began, so each record they disagree on costs one more call to the source.
 - Bad, because a comparison that ends while another read is open writes two numbers on every record
   it listed.
 - Bad, because it trusts the source to answer with its current data: a source that answers from a
