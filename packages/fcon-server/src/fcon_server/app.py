@@ -98,6 +98,7 @@ def create_app(  # noqa: PLR0913  # keyword-only settings with defaults: each ca
         sign_in_path=pages.SIGN_IN_PATH,
         error_page=pages.error_page,
         form_expired_page=pages.form_expired_page,
+        form_too_large_page=pages.form_too_large_page,
         choose_password_path=pages.CHOOSE_PASSWORD_PATH,
         while_choosing=pages.WHILE_CHOOSING,
         signed_prefixes=(hooks.PREFIX,),  # a webhook carries no cookie: its signature is its check

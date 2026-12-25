@@ -321,14 +321,17 @@ def sign_out(store: Store, clock: Clock, signed_in: SignedIn) -> None:
 
 
 FOREIGN_ORIGIN = "the form came from another site"
+NO_FILE_TAKEN = "a file was sent to a page that takes none"
+FORM_TOO_LARGE = "the form was larger than any page sends"
 WRONG_FORM_TOKEN = "the form's token is not the session's"  # noqa: S105 - a reason, not a secret
 
 
 def refuse_form(store: Store, context: Context, session_id: UUID | None, reason: str) -> None:
     """Records a refused form, and changes nothing else (design point 5).
 
-    `reason` says why: it came from another site, or its form token was wrong; the person sees the
-    form-expired page either way. Audited against its session, or the tenant when it came with none (decision 3).
+    `reason` says why: it came from another site, held a file no page takes, was too large, or its
+    form token was wrong. The gate answers the page. Audited against its session, or the tenant when
+    it came with none (decision 3).
     """
     with store.transaction(context) as tx:
         tx.refuse(SESSION, "" if session_id is None else str(session_id), reason)

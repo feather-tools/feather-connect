@@ -24,6 +24,7 @@ from switch_kit import operator
 from upload_kit import FORM_TYPE, AFile, Answered, Arriving, answer_to, form_parts
 
 from fcon_server import package_pages, uploads
+from fcon_server.gate import LARGEST_FORM, THROWN_AWAY
 from fcon_server.registry.administration import LimitsChange, set_limits
 from fcon_server.registry.removing import withdraw
 from fcon_server.store.errors import AlreadyExistsError, ChangedBySomeoneElseError
@@ -369,6 +370,78 @@ def test_a_file_sent_to_another_page_is_refused(client: TestClient, file: Packag
     answer = client.post(f"{PACKAGE}/versions/1.3/install", content=body, headers={"content-type": FORM_TYPE})
 
     assert (answer.status_code, words(soup(answer.text), "h1")) == (403, ["This form has expired"])
+
+
+@pytest.mark.parametrize("path", ["/sign-in", "/sign-out", "/users", "/api/v1/check"])
+@pytest.mark.parametrize(
+    "content_type", [FORM_TYPE, " Multipart/Form-Data" + FORM_TYPE.removeprefix("multipart/form-data")]
+)
+def test_a_stranger_s_file_is_refused_unread(site: Site, path: str, content_type: str):
+    arriving = Arriving(the_file(b"PK"))
+    with signed_in(site) as client:
+        client.cookies.clear()
+
+        answer = answer_to(client, path, arriving, content_type)
+
+    assert (answer.status, arriving.taken) == (403, 0)
+    assert site.audited("fcon.session")[-1] == (
+        "system:anonymous",
+        "refused",
+        "a file was sent to a page that takes none",
+    )
+
+
+def _a_form_of(size: int) -> list[bytes]:
+    """A form of about `size` bytes in many fields, in chunks of 1 MB."""
+    return [b"f=" + b"a" * 999_997 + b"&"] * (size // 1_000_000)
+
+
+def test_a_sign_in_form_over_the_limit_is_told_so(site: Site):
+    arriving = Arriving(_a_form_of(30_000_000))
+    with signed_in(site) as client:
+        client.cookies.clear()
+
+        answer = answer_to(client, "/sign-in", arriving, "application/x-www-form-urlencoded")
+
+    assert (answer.status, arriving.taken) == (413, 2 + THROWN_AWAY // 1_000_000)
+    assert site.audited("fcon.session")[-1] == (
+        "system:anonymous",
+        "refused",
+        "the form was larger than any page sends",
+    )
+
+
+@pytest.mark.parametrize("path", ["/sign-out", PACKAGES])
+def test_a_signed_in_user_s_form_over_the_limit_is_told_so(site: Site, client: TestClient, path: str):
+    arriving = Arriving(_a_form_of(30_000_000))
+
+    answer = answer_to(client, path, arriving, "application/x-www-form-urlencoded")
+
+    assert (answer.status, arriving.taken) == (413, 2 + THROWN_AWAY // 1_000_000)
+    assert site.audited("fcon.session")[-1][1:] == ("refused", "the form was larger than any page sends")
+
+
+def test_a_header_s_token_does_not_lift_a_form_s_limit(client: TestClient):
+    headers = {"content-type": "application/x-www-form-urlencoded", "x-csrf-token": token_of(client)}
+
+    answer = client.post("/sign-out", content=b"".join(_a_form_of(2_000_000)), headers=headers)
+
+    assert (answer.status_code, words(soup(answer.text), "h1")) == (413, ["This form is too large"])
+
+
+def test_a_file_whose_token_is_in_the_header_is_published(client: TestClient, tmp_path: Path):
+    file = a_package_file(tmp_path, flow_code=secrets.token_bytes(LARGEST_FORM + 1))
+    body = form_parts([("file", AFile("a.fcon", file.path.read_bytes()))])
+
+    answer = client.post(PACKAGES, content=body, headers={"content-type": FORM_TYPE, "x-csrf-token": token_of(client)})
+
+    assert answer.headers["location"] == f"{PACKAGE}?published=1.3"
+
+
+def test_a_header_s_token_opens_no_other_page_to_a_file(client: TestClient):
+    headers = {"content-type": FORM_TYPE, "x-csrf-token": token_of(client)}
+
+    assert client.post("/tokens", content=form_parts([("file", AFile("a", b"x"))]), headers=headers).status_code == 403
 
 
 @pytest.mark.parametrize(

@@ -14,7 +14,15 @@ from starlette.types import Message, Receive, Scope, Send
 from upload_kit import BOUNDARY, FORM_TYPE, AFile, Arriving, form_parts
 
 from fcon_server.app import create_app
-from fcon_server.gate import LONGEST_FIRST_FIELD, Gate, first_field_token, form_token, read_body
+from fcon_server.gate import (
+    LARGEST_FORM,
+    LONGEST_FIRST_FIELD,
+    FormTooLargeError,
+    Gate,
+    first_field_token,
+    form_token,
+    read_body,
+)
 from fcon_server.signing import SecretKeys
 from fcon_server.store.clock import SystemClock
 from fcon_server.store.ids import new_id
@@ -60,6 +68,21 @@ def test_the_body_read_is_given_to_the_app_again():
         {"type": "http.request", "body": b"ab", "more_body": False},
         {"type": "http.disconnect"},
     ]
+
+
+def test_a_form_up_to_the_limit_is_read_and_one_over_it_is_not():
+    whole, _ = asyncio.run(read_body(arriving(b"a" * LARGEST_FORM)))
+
+    assert len(whole) == LARGEST_FORM
+    with pytest.raises(FormTooLargeError):
+        asyncio.run(read_body(arriving(b"a" * LARGEST_FORM, b"b")))
+
+
+def test_the_rest_of_a_form_over_the_limit_is_not_waited_for_without_end(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr("fcon_server.gate.FIRST_FIELD_WITHIN_S", 0.01)
+
+    with pytest.raises(FormTooLargeError):
+        asyncio.run(read_body(Arriving([b"a" * (LARGEST_FORM + 1)], silent=True)))
 
 
 def test_the_token_is_read_from_the_forms_field():
@@ -171,6 +194,7 @@ def test_a_websocket_is_closed_before_any_route():
         sign_in_path="/sign-in",
         error_page=Response,
         form_expired_page=Response,
+        form_too_large_page=Response,
         choose_password_path="/choose-password",
         while_choosing=frozenset(),
     )

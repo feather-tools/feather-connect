@@ -22,7 +22,9 @@ anything else, signed in or not, except a webhook's under `/hooks/`, checked by 
 Both get the form-expired page (403) and a refused audit record (design point
 5). A form is read whole for its token, but on a page that takes a file (`upload_paths`): there
 the token is the form's first field, and only the start of the form is read, never the file
-(publish-page-and-roles, decision 1).
+(publish-page-and-roles, decision 1). A form that may hold a file is refused everywhere else before
+it is read. Any other form has a size limit, `LARGEST_FORM`, counted as it arrives; one over it gets
+the form-too-large page (413).
 
 A user who must choose a password is sent to that page from every other but
 signing out.
@@ -55,6 +57,8 @@ from fcon_server.store.ids import NewId
 from fcon_server.store.transaction import Store
 from fcon_server.users.sessions import (
     FOREIGN_ORIGIN,
+    FORM_TOO_LARGE,
+    NO_FILE_TAKEN,
     REFRESHED_FIELD,
     WRONG_FORM_TOKEN,
     SignedIn,
@@ -72,6 +76,10 @@ FORM_TOKEN_FIELD = "csrf_token"  # noqa: S105 - a field name, not a secret
 FORM_TOKEN_HEADER = "x-csrf-token"  # noqa: S105 - a header's name, not a secret
 FORM = "application/x-www-form-urlencoded"
 UPLOAD = "multipart/form-data"
+# Bytes, as the API's bodies. The largest form a page sends, a hold's confirmation with 50 record
+# keys, and a connection's secret such as a key file, have far less.
+LARGEST_FORM = 1_000_000
+THROWN_AWAY = 10_000_000  # how much more of a form over it is read and not kept, so that the browser shows why
 LONGEST_FIRST_FIELD = 64_000  # bytes read of an upload to find its token, its first field
 FIRST_FIELD_WITHIN_S = 60.0  # how long that field may take to arrive: no upload is waited for without end
 
@@ -94,13 +102,32 @@ def _is_own_refresh(scope: Scope) -> bool:
     return scope["method"] == "GET" and REFRESHED_FIELD in query
 
 
+class FormTooLargeError(Exception):
+    """A form of more than `LARGEST_FORM` bytes, of which nothing is kept."""
+
+
+async def _throw_away(receive: Receive) -> None:
+    """Reads what still arrives and keeps none of it: `THROWN_AWAY` bytes at most, for a minute at most."""
+    arrived, more = 0, True
+    with contextlib.suppress(TimeoutError):
+        async with asyncio.timeout(FIRST_FIELD_WITHIN_S):
+            while more and arrived < THROWN_AWAY:
+                message = await receive()
+                arrived += len(message.get("body", b""))
+                more = message.get("more_body", False)
+
+
 async def read_body(receive: Receive) -> tuple[bytes, Receive]:
-    """The whole body, and a `receive` that gives it to the app again."""
-    body, more = b"", True
+    """The whole body, and a `receive` that gives it to the app again; raises `FormTooLargeError`."""
+    body, more = bytearray(), True
     while more:
         message = await receive()
         body += message.get("body", b"")
         more = message.get("more_body", False)
+        if len(body) > LARGEST_FORM:
+            if more:
+                await _throw_away(receive)
+            raise FormTooLargeError
     given = False
 
     async def again() -> Message:
@@ -109,17 +136,17 @@ async def read_body(receive: Receive) -> tuple[bytes, Receive]:
         if given:
             return await receive()
         given = True
-        return {"type": "http.request", "body": body, "more_body": False}
+        return {"type": "http.request", "body": bytes(body), "more_body": False}
 
-    return body, again
+    return bytes(body), again
 
 
 async def form_token(scope: Scope, receive: Receive) -> tuple[str, Receive]:
-    """The token in the header `X-CSRF-Token`, else in the form's field."""
+    """The token in the header `X-CSRF-Token`, else in the form's field; the form is read either way, for its size."""
     headers = Headers(scope=scope)
+    body, receive = await read_body(receive)
     if (token := headers.get(FORM_TOKEN_HEADER)) is not None:
         return token, receive
-    body, receive = await read_body(receive)
     if not headers.get("content-type", "").startswith(FORM):
         return "", receive
     return parse_qs(body.decode("latin-1")).get(FORM_TOKEN_FIELD, [""])[0], receive
@@ -173,7 +200,7 @@ class Gate:
     signature and skip the Origin check; `while_choosing` are the
     paths a user who must choose a password may still open. `error_page` answers
     when the session cannot be read, and `form_expired_page` answers a refused
-    form. `upload_paths` are the pages that take a file.
+    form, `form_too_large_page` one over the size limit. `upload_paths` are the pages that take a file.
     """
 
     def __init__(  # noqa: PLR0913  # the site's pages and paths, by keyword; tests build a gate of their own
@@ -188,6 +215,7 @@ class Gate:
         sign_in_path: str,
         error_page: Callable[[], Response],
         form_expired_page: Callable[[], Response],
+        form_too_large_page: Callable[[], Response],
         choose_password_path: str,
         while_choosing: frozenset[str],
         signed_prefixes: tuple[str, ...] = (),
@@ -202,6 +230,7 @@ class Gate:
         self.sign_in_path = sign_in_path
         self.error_page = error_page
         self.form_expired_page = form_expired_page
+        self.form_too_large_page = form_too_large_page
         self.choose_password_path = choose_password_path
         self.while_choosing = while_choosing
         self.signed_prefixes = signed_prefixes
@@ -232,15 +261,11 @@ class Gate:
         state["signed_in"] = None
         with bind(context):
             changes = scope["method"] in CHANGES
-            # A signed request (`signed_prefixes`, the webhooks) carries no cookie, so another site's
-            # Origin forges nothing: its signature is its check. `/api/` keeps the check: a browser
-            # holding a token has no business calling it from another site.
-            signed = scope["path"].startswith(self.signed_prefixes)  # none given: never
-            if changes and not signed and comes_from_another_site(Headers(scope=scope)):
-                await self._refuse(scope, receive, send, None, FOREIGN_ORIGIN)
+            if changes and (reason := self._refused_unread(scope)) is not None:
+                await self._refuse(scope, receive, send, None, reason)
                 return
             if self._is_open(scope["path"]):
-                await self.app(scope, receive, send)
+                await self._answer_open(scope, receive, send)
                 return
             session_id = HTTPConnection(scope).cookies.get(SESSION_COOKIE)
             try:
@@ -256,33 +281,73 @@ class Gate:
             state["signed_in"] = found
             with bind(found.caller.context):
                 if changes:
-                    token, receive = await self._form_token(scope, receive)
-                    if not hmac.compare_digest(token.encode(), found.form_token.encode()):
-                        await self._refuse(scope, receive, send, found, WRONG_FORM_TOKEN)
+                    refused, receive = await self._refused_form(scope, receive, found)
+                    if refused is not None:
+                        await self._refuse(scope, receive, send, found, refused)
                         return
                 if found.must_choose_password and scope["path"] not in self.while_choosing:
                     await RedirectResponse(self.choose_password_path, status_code=303)(scope, receive, send)
                     return
                 await self.app(scope, receive, send)
 
+    async def _answer_open(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Lets a request for an open path through, a form for an open page (sign-in) only when it is not too large.
+
+        What is under an open prefix, the API and the webhooks, limits the bodies it reads itself.
+        """
+        if scope["method"] in CHANGES and scope["path"] in self.open_paths:
+            try:
+                _, receive = await read_body(receive)
+            except FormTooLargeError:
+                await self._refuse(scope, receive, send, None, FORM_TOO_LARGE)
+                return
+        await self.app(scope, receive, send)
+
+    async def _refused_form(self, scope: Scope, receive: Receive, found: SignedIn) -> tuple[str | None, Receive]:
+        """Why a signed-in user's form is refused, or None, and a `receive` that gives the app the form."""
+        try:
+            token, receive = await self._form_token(scope, receive)
+        except FormTooLargeError:
+            return FORM_TOO_LARGE, receive
+        is_theirs = hmac.compare_digest(token.encode(), found.form_token.encode())
+        return None if is_theirs else WRONG_FORM_TOKEN, receive
+
+    def _refused_unread(self, scope: Scope) -> str | None:
+        """Why a change is refused before its body or its session is read, or None.
+
+        A signed request (`signed_prefixes`, the webhooks) carries no cookie, so another site's
+        Origin forges nothing: its signature is its check, and its receiver reads its body. `/api/`
+        keeps both checks: a browser holding a token has no business calling it from another site.
+        """
+        if scope["path"].startswith(self.signed_prefixes):  # none given: never
+            return None
+        headers = Headers(scope=scope)
+        if comes_from_another_site(headers):
+            return FOREIGN_ORIGIN
+        may_hold_a_file = UPLOAD in headers.get("content-type", "").lower()
+        return NO_FILE_TAKEN if may_hold_a_file and scope["path"] not in self.upload_paths else None
+
     async def _form_token(self, scope: Scope, receive: Receive) -> tuple[str, Receive]:
         """The request's form token: from an upload's first field on a page that takes a file, else as `form_token` reads it."""
         headers = Headers(scope=scope)
         content_type = headers.get("content-type", "")
         is_upload = scope["path"] in self.upload_paths and content_type.lower().startswith(UPLOAD)
-        if is_upload and FORM_TOKEN_HEADER not in headers:
-            return await first_field_token(content_type, receive)
-        return await form_token(scope, receive)
+        if not is_upload:
+            return await form_token(scope, receive)
+        if (token := headers.get(FORM_TOKEN_HEADER)) is not None:
+            return token, receive
+        return await first_field_token(content_type, receive)
 
     async def _refuse(self, scope: Scope, receive: Receive, send: Send, found: SignedIn | None, reason: str) -> None:
-        """The form-expired page (403), with a refused audit record in the request's context as the gate set it."""
+        """The form-expired page (403), or the form-too-large one (413), with a refused audit record in the request's context."""
         context: Context = scope["state"]["context"]
         session_id = None if found is None else found.session_id
         try:
             await run_in_threadpool(refuse_form, self.store, context, session_id, reason)
         except StoreError:
             logger.warning("a refused form could not be audited: the database did not answer")
-        await self.form_expired_page()(scope, receive, send)
+        page = self.form_too_large_page if reason == FORM_TOO_LARGE else self.form_expired_page
+        await page()(scope, receive, send)
 
     async def _session(self, context: Context, session_id: str | None, *, is_use: bool) -> SignedIn | None:
         """The signed-in user of the session `session_id` names, or None without a live session."""
