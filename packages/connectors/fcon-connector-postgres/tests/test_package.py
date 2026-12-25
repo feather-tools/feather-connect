@@ -15,6 +15,7 @@ from fcon_connector_postgres.reading import QuerySource, TableSource
 from fcon_connector_postgres.writing import Appender, SliceReplacer, TableWriter
 from fcon_sdk.boundary.self_check import installed_package
 from fcon_sdk.change_detection import Cursor, Full
+from fcon_sdk.connectors import implements
 from fcon_sdk.errors import FlowCodeError
 
 
@@ -54,6 +55,13 @@ def test_a_stream_without_a_cursor_is_read_whole_with_the_flows_delete_cap():
 
     assert isinstance(source, QuerySource) and source.binding is not None
     assert source.binding.change == Full(0.5)
+
+
+def test_both_streams_can_fetch_a_record_by_its_key():
+    table = package.stream("table", connection="shop-db", table="orders", key="order_id")
+    query = package.stream("query", connection="shop-db", sql="SELECT 1 AS id", key="id")
+
+    assert implements(table, "fetch") and implements(query, "fetch")  # what the catalog and `fcon check` go by
 
 
 def test_a_stream_without_its_key_is_refused():

@@ -10,6 +10,7 @@ from fcon_sdk.engine import ControlledClock, EngineSettings, Killed, MemoryEngin
 from fcon_sdk.testing.connector_kit import (
     KitFailure,
     check_current,
+    check_fetch,
     check_resend_after_crash,
     check_resend_after_retry,
     check_source_resumes,
@@ -35,6 +36,7 @@ __all__ = [
     "RunResult",
     "SearchFirstDestination",
     "check_current",
+    "check_fetch",
     "check_resend_after_crash",
     "check_resend_after_retry",
     "check_source_resumes",

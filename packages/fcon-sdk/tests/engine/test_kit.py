@@ -16,6 +16,7 @@ from fcon_sdk.testing import (
     MemorySource,
     SearchFirstDestination,
     check_current,
+    check_fetch,
     check_resend_after_crash,
     check_resend_after_retry,
     check_source_resumes,
@@ -195,6 +196,76 @@ def test_the_resume_check_names_the_record_lost_and_where_the_read_resumed() -> 
 def test_the_resume_check_needs_a_last_block() -> None:
     with pytest.raises(KitFailure, match="the read did not end with a last block"):
         check_source_resumes(NoLastBlock(), key="order_id")
+
+
+class Fetches(MemorySource):
+    """A memory source that fetches by key; its subclasses each get it wrong in one way."""
+
+    def fetch(self, ctx: fc.Context, keys: Sequence[str]) -> Iterator[fc.Block]:
+        held = {str(record["order_id"]): record for record in ORDERS}
+        gone = [fc.Deleted(key) for key in keys if key not in held]
+        yield fc.Block([held[key] for key in keys if key in held], deletes=gone, last=True)
+
+
+def _check_fetch(source: MemorySource) -> None:
+    check_fetch(source, key="order_id", missing="9999", ctx=_ctx())
+
+
+def test_the_fetch_check_passes_a_source_that_gives_each_record_as_it_is_read() -> None:
+    _check_fetch(Fetches(ORDERS, key="order_id"))
+
+
+class DeletesAll(Fetches):
+    """Says every key asked for is gone."""
+
+    def fetch(self, ctx: fc.Context, keys: Sequence[str]) -> Iterator[fc.Block]:
+        yield fc.Block(deletes=[fc.Deleted(key) for key in keys], last=True)
+
+
+class SaysNothingOfAny(Fetches):
+    """Answers nothing about any key."""
+
+    def fetch(self, ctx: fc.Context, keys: Sequence[str]) -> Iterator[fc.Block]:
+        yield fc.Block(last=True)
+
+
+class SpellsTotalsOtherwise(Fetches):
+    """Gives each record's total as text, where its read gives a number."""
+
+    def fetch(self, ctx: fc.Context, keys: Sequence[str]) -> Iterator[fc.Block]:
+        for block in super().fetch(ctx, keys):
+            yield fc.Block(
+                [{**each, "total": str(each["total"])} for each in block.records], deletes=block.deletes, last=True
+            )
+
+
+class LeavesOutTheMissing(Fetches):
+    """Never says a key is not there."""
+
+    def fetch(self, ctx: fc.Context, keys: Sequence[str]) -> Iterator[fc.Block]:
+        yield from (fc.Block(block.records, last=True) for block in super().fetch(ctx, keys))
+
+
+class NeverEnds(Fetches):
+    """Fetches with no last block."""
+
+    def fetch(self, ctx: fc.Context, keys: Sequence[str]) -> Iterator[fc.Block]:
+        yield from (fc.Block(block.records, deletes=block.deletes) for block in super().fetch(ctx, keys))
+
+
+@pytest.mark.parametrize(
+    ("source", "why"),
+    [
+        (DeletesAll, r"1001 is at the source, and fetch\(\) said Deleted"),
+        (SaysNothingOfAny, r"1001 is at the source, and fetch\(\) gave no record"),
+        (SpellsTotalsOtherwise, "1001 is not fetched as it is read"),
+        (LeavesOutTheMissing, r"9999 is not at the source, and fetch\(\) did not say Deleted"),
+        (NeverEnds, "the fetch did not end with a last block"),
+    ],
+)
+def test_the_fetch_check_names_what_a_source_gets_wrong(source: type[Fetches], why: str) -> None:
+    with pytest.raises(KitFailure, match=why):
+        _check_fetch(source(ORDERS, key="order_id"))
 
 
 class Readable(MemoryDestination):
