@@ -19,7 +19,7 @@ added or grow (it rewrites pytest-file-seconds.json, in UTF-8 on every system):
 
 A file's seconds are read from the timestamps GitHub puts on each line of
 pytest's progress output: each line's time since the line before it counts for
-the test file that line belongs to.
+the test file that line belongs to. Only the Linux Tests jobs' lines count.
 """
 
 import json
@@ -39,6 +39,9 @@ SECONDS_FILE = ROOT / "scripts" / "pytest-file-seconds.json"
 # files do not all land on the same shard.
 UNKNOWN_SECONDS = 5.0
 # `gh run view --log` lines: job name, step, then a timestamp and pytest's output.
+# Only the Linux Tests jobs count: a run's log also holds the other systems' and
+# the simulator's pytest output.
+_TESTS_JOB = re.compile(r"^Tests(?: \(shard \d+/\d+\))?$")
 _LINE = re.compile(r"^([^\t]+)\t[^\t]*\t(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?)\S* (.*)$")
 # pytest's colours, written into the log either as escape codes or as a literal "^[".
 _COLOUR = re.compile(r"(?:\x1b|\^\[)\[[0-9;]*m")
@@ -78,7 +81,7 @@ def seconds_from_log(log: str) -> dict[str, float]:
     last_at: dict[str, datetime] = {}  # job -> the time of its last line
     for line in log.splitlines():
         match = _LINE.match(line)
-        if not match:
+        if not match or not _TESTS_JOB.match(match[1]):
             continue
         job, at, text = match[1], datetime.fromisoformat(match[2]), _COLOUR.sub("", match[3])
         since, last_at[job] = last_at.get(job), at

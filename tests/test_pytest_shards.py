@@ -48,11 +48,13 @@ LOG_LINES = [
     "Tests (shard 2/2)\tRun\t2026-12-24T14:54:00.0000000Z ______ coverage: platform linux ______",
     "Tests (shard 1/2)\tRun\t2026-12-24T14:53:56.0000000Z ^[[32m===== 3 passed in 6.00s =====^[[0m",
     "Tests (shard 1/2)\tRun\t2026-12-24T14:53:59.0000000Z a line after the progress output",
+    "Tests (windows-latest, no database)\tRun\t2026-12-24T14:53:40.0000000Z collected 9 items",
+    "Tests (windows-latest, no database)\tRun\t2026-12-24T14:54:40.0000000Z one/test_a.py ..",
     "a line that is not from a job",
 ]
 
 
-def test_each_line_of_progress_counts_for_its_test_file_since_the_line_before():
+def test_each_line_of_the_linux_tests_jobs_progress_counts_for_its_test_file_since_the_line_before():
     seconds = pytest_shards.seconds_from_log("\n".join(LOG_LINES))
     assert seconds == {"one/deep/b_test.py": 0.5, "one/test_a.py": 5.0, "two/test_c.py": 0.1}
 
