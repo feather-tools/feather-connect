@@ -463,6 +463,7 @@ Each must pass before the milestone it belongs to is released.
 | Q-16 | A 100-million-row extract completes using the object-storage spool | Performance tests | M2 |
 | Q-17 | With several tenants, a request with another tenant's ids is refused on every address and tool | Cross-tenant tests | MX |
 | Q-18 | A webhook is acknowledged within 200 ms, whatever its destinations are doing | Performance tests | M1 |
+| Q-19 | The newest version of a record always wins: an older version never overwrites a newer one, in the hub's data or at a destination, whatever reads, pushes, manual syncs, force pushes, retries or replays run side by side or finish out of order (owner, 25-Dec-2026) | Fault tests, code review | M1 |
 
 ## 10. Limits the product keeps
 
