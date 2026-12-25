@@ -164,8 +164,10 @@ An empty list is refused before any check, as today, unless the dataset allows o
 from an older read after the list ended isn't noticed as missing; the next full read asks for it.
 
 Then, in the same task, it runs one fetch after another into the same read, 100 keys and then 500 at a time,
-exactly as an event seal does: the same frame to the host, budget and checks, and its batches cut the same way to what
-one window of the budget can pay for, so each one can finish. Each has its own asked ticket, so
+exactly as an event seal does: the same frame to the host, budget and checks. A batch never has more
+keys than one window of the budget has calls, so it can finish in one window even when the source takes a call for
+each key. (An event seal counts on one call a batch, so it can still get stuck there: a fault of today, reported
+apart.) Each has its own asked ticket, so
 its answers are newer than the list and than anything kept before it. Each takes the connection's sign-in anew,
 so checks that take hours don't outlive their token.
 
@@ -328,4 +330,4 @@ ADR 0055 is still to be accepted.
 |---|---|---|---|
 | 1 | 10 | 2 | Tickets are noted always, not only while another read is open (1, 2). Events are fetched by the definition in force (5, 6). The sample is judged from what is stored (7), the empty list refused first (11), next-seal look-ups name their kind (10), workers stopped for the upgrade (4), an unused take-over removed (9). Said more exactly: tries (8), no lock on events (12). Not changed: a record not noticed as missing waits for the next full read (3), as a list's silence only ever makes the hub ask |
 | 2 | 1 | 3 | By Claude Sonnet, as Codex had reached its usage limit. A turn that stored an answer is progress for the budget (1). The early stop needs 50 of 100, so a few missing records never trip it (2). What has no answer after the last try is kept and the rest sealed (3). Every pushed dataset notes tickets, scheduled or not (4). Its four level 3 findings each took a sentence: a "gone" stays in its slice, leases by the database's clock, one ticket for each request, a waiting question holds back no event |
-| 3 | 0 | 1 | By Claude Sonnet. A check's batches are cut to the budget's window, as an event seal's are (1). Level 3: a failed check moves no tickets; the hub asks again only with `fetch`, and holds back no event there, which replaces a condition of round 2; a changes-only read keeps the parts it had sealed. Not changed: a record on which the source hangs until the time limit keeps those after it from being checked. They are kept and counted in the log, never lost |
+| 3 | 0 | 1 | By Claude Sonnet. A check's batch has at most as many keys as the budget's window has calls (1). Level 3: a failed check moves no tickets; the hub asks again only with `fetch`, and holds back no event there, which replaces a condition of round 2; a changes-only read keeps the parts it had sealed. Not changed: a record on which the source hangs until the time limit keeps those after it from being checked. They are kept and counted in the log, never lost |
