@@ -106,6 +106,19 @@ deptry reads one package's `pyproject.toml`: run it from each package's director
 `uv run --directory packages/<package> deptry .`. Relaxed until the M1 release (#5): mutmut runs
 weekly as a report, the Windows and macOS tests do not block, Dependabot proposes monthly.
 
+**CI runs once, in the merge queue** (owner, 25-Dec-2026, #193). The comment at the top of
+`.github/workflows/ci.yml` says the same:
+
+- A pull request's own run has only the quick jobs, Checks and Specs. The full CI runs once, in
+  the merge queue, on the PR combined with the latest `main`.
+- A build never starts `gh workflow run ci.yml`; `workflow_dispatch` is only for debugging a CI
+  problem by hand.
+- Locally, run the tests of the files the change touches, plus the static checks (ruff, pyright,
+  vulture, deptry, and the scripts' checks); acceptance runs only new or changed scenarios by name.
+  The full Python suite never runs locally as a routine step.
+- A session marks its PR ready when its local checks pass, and the manager queues it. If the queue
+  fails, the session fixes the failing job and pushes, and the PR is queued again.
+
 **Conventions** (one line each; the reasons are in [`adr/`](adr/)):
 
 1. Settings come only from `FCON_*` environment variables, and from `.env` in development.

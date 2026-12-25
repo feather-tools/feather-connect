@@ -1,12 +1,16 @@
 # The checks every change passes (issue 4, point 9).
-# When they run (#152): a push to a pull request runs only the quick checks,
-# Checks and Specs. The merge queue (merge_group) runs everything, once, on the
-# pull request combined with the latest main; a manual run (workflow_dispatch)
-# does the same on any branch. A push to main runs only "image-arm64": the
-# queue already tested what lands. A job a trigger skips reports as skipped,
-# which a required check accepts.
-# Acceptance runs as 4 parallel shards; the job named "Acceptance" needs them
-# all, so main's required check names stay the same.
+# When they run (#152, #193): a push to a pull request runs only the quick
+# checks, Checks and Specs. The merge queue (merge_group) is the only full run:
+# everything, once, on the pull request combined with the latest main. If it
+# fails, fix the failing job and push, and the pull request is queued again.
+# A build never starts a manual run (workflow_dispatch, `gh workflow run
+# ci.yml`); it is there to debug a CI problem by hand. Locally, run only the
+# tests of the files a change touches, plus the static checks, never the full
+# Python suite as a routine step (AGENTS.md, Project).
+# A push to main runs only "image-arm64": the queue already tested what lands.
+# A job a trigger skips reports as skipped, which a required check accepts.
+# Tests and Acceptance each run as 4 parallel shards; the jobs named "Tests"
+# and "Acceptance" need them all, so main's required check names stay the same.
 # "other-systems" shows red when it fails but blocks nothing until M1 (#5).
 # "isolation" runs the tests that switch users, as root (host-isolation, #66).
 # Safety: every action pinned to its full commit id, a read-only token, no
@@ -62,13 +66,20 @@ jobs:
       # A migration on main is never edited, renamed or removed (design decision 6).
       - run: uv run scripts/check_migrations.py origin/main
 
-  tests:
-    name: Tests
+  # One shard of the Python suite: whole test files, balanced by the recorded
+  # seconds in scripts/pytest-file-seconds.json (scripts/pytest_shards.py).
+  # Each shard keeps its coverage data for the job named "Tests".
+  tests-shard:
+    name: Tests (shard ${{ matrix.shard }}/4)
     if: github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    # The suite took 24-29 minutes by Dec-2026, so 30 left no margin (#171); with the dashboard pages'
-    # tests it takes 33-40+ on a slow runner, so 40 left none either (#174, #188). Until #85 runs it in parallel.
-    timeout-minutes: 60
+    # The suite in one job took 31-47 minutes by Dec-2026 (#193); a shard's
+    # tests take about 8 minutes, about 11 with the setup.
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     services:
       postgres:
         image: postgres:18
@@ -95,9 +106,47 @@ jobs:
           enable-cache: true
           cache-dependency-glob: "**/uv.lock"
       - run: uv sync --locked
-      # 100% coverage across the three packages, the connector packages and scripts/ (pyproject.toml),
-      # without the isolation tests, which need root: the Isolation job runs them.
-      - run: uv run pytest -m "not isolation"
+      # Without the isolation tests, which need root: the Isolation job runs them.
+      # A shard covers only part of the code, so the 100% gate is the Tests job's.
+      # The files are read first, so that the step fails if the script does.
+      - run: |
+          files=$(uv run scripts/pytest_shards.py ${{ matrix.shard }}/4)
+          uv run pytest -m "not isolation" --cov-fail-under=0 $files
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-${{ matrix.shard }}
+          path: .coverage
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  # The required check: every shard passed, and their coverage combined is 100%
+  # across the three packages, the connector packages and scripts/ (pyproject.toml).
+  tests:
+    name: Tests
+    needs: tests-shard
+    if: ${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: test "$SHARDS" = success
+        env:
+          SHARDS: ${{ needs.tests-shard.result }}
+      # The source files, for the report's lines; the same path as the shards'.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: "**/uv.lock"
+      - run: uv sync --locked
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-*
+          path: ${{ runner.temp }}/coverage
+      - run: uv run coverage combine "$RUNNER_TEMP"/coverage/coverage-*/.coverage
+      - run: uv run coverage report --fail-under=100 --show-missing --skip-covered
 
   # The isolation tests (host-isolation, design decision 9): two package hosts started as two
   # users of the pool, which needs root. This job makes the users and the hosts' folder as the
@@ -185,8 +234,8 @@ jobs:
     name: Acceptance (shard ${{ matrix.shard }}/4)
     if: github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    # About 10 minutes each; the whole suite in one job took 38 (20-Dec-2026).
-    # Shards run about 25-30 minutes since #171's scenarios; a fifth shard can come later if it grows.
+    # The whole suite in one job took 38 minutes (20-Dec-2026); shards run about
+    # 25-30 minutes each since #171's scenarios. A fifth shard can come later if it grows.
     timeout-minutes: 45
     strategy:
       fail-fast: false
