@@ -47,7 +47,7 @@ from fcon_cli.settings import (
 from fcon_server.store.clock import Clock, SystemClock
 from fcon_server.users.accounts import NewUser
 from fcon_server.users.managing import Grants
-from fcon_server.users.rights import Role
+from fcon_server.users.rights import RetiredRoleError, Role, role_given
 from fcon_server.users.tokens import NewToken
 
 PROBLEM_EXIT = 2  # a mistake only a person can fix
@@ -84,6 +84,20 @@ class Parser(argparse.ArgumentParser):
         raise ProblemError(problems.usage(message, self.format_usage()))
 
 
+def _role_text(text: str) -> str:
+    """The role typed, as it was: one that is none is left to argparse, which lists the choices.
+
+    Raises ProblemError for a retired role, which argparse would only call an invalid choice.
+    """
+    try:
+        role_given(text)
+    except RetiredRoleError as err:
+        raise ProblemError(problems.role_retired(str(err))) from None
+    except ValueError:
+        pass  # argparse says so, with the choices
+    return text
+
+
 def _add_user_parsers(commands: Any) -> None:
     """Adds `fcon users` and its commands to the command line's subcommands."""
     users = commands.add_parser("users", help="add the people who sign in to the dashboard")
@@ -94,7 +108,9 @@ def _add_user_parsers(commands: Any) -> None:
     add.add_argument("name", help="1 to 64 lowercase letters, digits and . _ - @ +; an email address works")
     role = add.add_mutually_exclusive_group()
     role.add_argument("--admin", action="store_true", help="an administrator (the first user always is)")
-    role.add_argument("--role", choices=[r.value for r in Role], help="the user's role (default viewer)")
+    role.add_argument(
+        "--role", type=_role_text, choices=[r.value for r in Role], help="the user's role (default viewer)"
+    )
     add.add_argument("--display-name", help="the name shown beside the user name")
     add.add_argument("--approver", action="store_true", help="they may decide holds, from an operator up")
     add.add_argument(
@@ -107,7 +123,7 @@ def _add_user_parsers(commands: Any) -> None:
     enable.add_argument("name", help="the user's name")
     set_role = users_commands.add_parser("set-role", help="give a user another role, from their next page")
     set_role.add_argument("name", help="the user's name")
-    set_role.add_argument("role", choices=[r.value for r in Role], help="the new role")
+    set_role.add_argument("role", type=_role_text, choices=[r.value for r in Role], help="the new role")
     set_grants = users_commands.add_parser(
         "set-grants", help="give a user a right besides their role, or take it back; with none given, show them"
     )
@@ -293,7 +309,11 @@ def _add_tokens_parser(commands: Any) -> None:
     add.add_argument("name", help="1 to 64 of a-z, 0-9, . _ and -, such as ci")
     add.add_argument("--user", required=True, help="the user it belongs to: it never acts above them")
     add.add_argument(
-        "--role", required=True, choices=[role.value for role in token_commands.TOKEN_ROLES], help="the token's role"
+        "--role",
+        required=True,
+        type=_role_text,
+        choices=[role.value for role in token_commands.TOKEN_ROLES],
+        help="the token's role",
     )
     add.add_argument("--personal-data", action="store_true", help="it may see personal data unmasked")
     add.add_argument("--approver", action="store_true", help="it may decide holds, when its user may too")
