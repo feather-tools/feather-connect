@@ -2,7 +2,7 @@
 
 - `resend`: an open set-aside record is sent again, in a `released` delivery of its own; the
   record is `retrying` until that delivery answers for it (`settle_retried`): resolved when the
-  destination takes it, open again, with the new reason, when it refuses it.
+  destination takes it, or has it already (`resolve_unsent`), open again, with the new reason, when it refuses it.
 - `dismiss`: an open set-aside record is closed, saying why.
 - `correct_cross_reference`: the destination's id of a key is corrected, saying why; the audit
   record keeps the old one.
@@ -117,6 +117,22 @@ def settle_retried(
             values = {"state": "resolved"}
         tx.update(SET_ASIDE_RECORD, {"id": row.id}, values, row.row_version)
     return reopened
+
+
+_UNSENT = """
+    SELECT id, key, row_version FROM fcon.set_aside_record
+    WHERE tenant_id = %(tenant_id)s AND released_delivery_id = %(delivery_id)s AND state = 'retrying'
+    ORDER BY id FOR UPDATE
+"""
+
+
+def resolve_unsent(tx: Transaction, delivery_id: UUID) -> None:
+    """Resolves the set-aside records a delivery now applied retried and no answer settled: they needed no sending.
+
+    The route held them already, or newer. Left retrying, they would say so for ever.
+    """
+    for row in tx.fetch_all(_Retrying, _UNSENT, {"delivery_id": delivery_id}):
+        tx.update(SET_ASIDE_RECORD, {"id": row.id}, {"state": "resolved"}, row.row_version)
 
 
 @dataclass(frozen=True)
