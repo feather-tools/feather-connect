@@ -30,6 +30,8 @@ signing out.
 A websocket is closed (1008) before any route: none is open by default.
 """
 
+import asyncio
+import contextlib
 import hmac
 import logging
 from collections.abc import Callable
@@ -71,6 +73,7 @@ FORM_TOKEN_HEADER = "x-csrf-token"  # noqa: S105 - a header's name, not a secret
 FORM = "application/x-www-form-urlencoded"
 UPLOAD = "multipart/form-data"
 LONGEST_FIRST_FIELD = 64_000  # bytes read of an upload to find its token, its first field
+FIRST_FIELD_WITHIN_S = 60.0  # how long that field may take to arrive: no upload is waited for without end
 
 
 def comes_from_another_site(headers: Headers) -> bool:
@@ -140,16 +143,19 @@ async def first_field_token(content_type: str, receive: Receive) -> tuple[str, R
     """An upload's token, its first field, and a `receive` that gives the app the upload from its start.
 
     Reads only until that field is complete, at most about `LONGEST_FIRST_FIELD`, so no file is
-    held in memory. The token is "" for a form that starts with anything else.
+    held in memory. The token is "" for a form that starts with anything else, or whose first field
+    takes longer than `FIRST_FIELD_WITHIN_S`.
     """
     line = b"--" + _boundary(content_type).encode(errors="replace")
     read: list[Message] = []
     start, end, more = bytearray(), -1, True
-    while more and end < 0 and len(start) < LONGEST_FIRST_FIELD:
-        read.append(await receive())
-        start += read[-1].get("body", b"")
-        more = read[-1].get("more_body", False)  # a visitor who went away sends none
-        end = start.find(b"\r\n" + line, 0, LONGEST_FIRST_FIELD)
+    with contextlib.suppress(TimeoutError):  # no token was found then: the form is refused
+        async with asyncio.timeout(FIRST_FIELD_WITHIN_S):
+            while more and end < 0 and len(start) < LONGEST_FIRST_FIELD:
+                read.append(await receive())
+                start += read[-1].get("body", b"")
+                more = read[-1].get("more_body", False)  # a visitor who went away sends none
+                end = start.find(b"\r\n" + line, 0, LONGEST_FIRST_FIELD)
 
     async def again() -> Message:
         """The messages already read, one a call, then what `receive` gives."""

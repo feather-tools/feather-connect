@@ -13,6 +13,7 @@ import pytest
 from pages_kit import Site, a_site
 from registry_kit import a_package_file, a_zip_declaring_a_large_directory, a_zip_naming_a_member_in_broken_utf_8
 
+from fcon_server.registry.administration import LimitsChange, set_limits
 from fcon_server.registry.indexes import Fetching, index_opener
 from fcon_server.registry.limits import DEFAULTS
 from fcon_server.registry.publishing import Published, Registry
@@ -63,6 +64,18 @@ def test_a_file_that_names_no_package_is_refused_once_on_record(
     assert site.audited("fcon.published_version") == [(site.context.actor, "refused", f"file: {problem}")]
     [line] = [record.getMessage() for record in caplog.records if record.name == "fcon.registry"]
     assert f"publish of an uploaded file refused by its file check: {problem}" in line
+
+
+def test_files_that_name_no_package_count_towards_the_hour_s_publishes(site: Site, tmp_path: Path):
+    operator, file = site.as_role(Role.OPERATOR), a_package_file(tmp_path)
+    set_limits(site.store, site.as_role(Role.ADMINISTRATOR), LimitsChange(publishes_per_hour=1))
+    with pytest.raises(PublishRefusedError):
+        publish_file(registry_of(site), operator, io.BytesIO(b"no zip"), 6)
+
+    with file.path.open("rb") as opened, pytest.raises(PublishRefusedError) as refused:
+        publish_file(registry_of(site), operator, opened, file.length)
+
+    assert refused.value.check == "rate"
 
 
 def test_a_zip_without_a_manifest_is_refused(site: Site):

@@ -132,6 +132,12 @@ def test_a_first_field_that_never_ends_is_read_no_further_than_its_limit():
     assert (token_of(arriving), arriving.taken < 70) == ("", True)
 
 
+def test_a_first_field_that_stops_arriving_is_not_waited_for_without_end(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr("fcon_server.gate.FIRST_FIELD_WITHIN_S", 0.01)
+
+    assert token_of(Arriving([b"--"], silent=True)) == ""
+
+
 def test_a_visitor_gone_while_the_token_is_read_leaves_no_token():
     assert token_of(Arriving([b"--"], cut_off=True)) == ""
 

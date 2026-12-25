@@ -3,7 +3,8 @@
 `fcon publish` says the package, the version and the checksum before it sends the file; a browser
 sends only the file. So the Packages page keeps the file on disk while it arrives, and
 `publish_file` reads the three from it, then calls `publish`, with its checks, limits and words. A
-file refused before `publish` could name it is audited against the tenant and logged, once. The
+file refused before `publish` could name it is audited against the tenant and logged, once, and an
+unreadable one counts towards the hour's publishes, as the API's do. The
 name the browser gives the file is never used: anyone can type it.
 """
 
@@ -13,7 +14,7 @@ from collections.abc import Iterator
 from typing import BinaryIO
 
 from fcon_sdk.package_file import Manifest, read_manifest
-from fcon_server.registry.limits import Limits, oversized
+from fcon_server.registry.limits import Limits, note_attempt, oversized
 from fcon_server.registry.publishing import Published, Registry, Upload, open_package_file, publish, read_from
 from fcon_server.registry.refusals import PublishRefusedError
 from fcon_server.registry.storage import CHUNK_BYTES
@@ -33,6 +34,8 @@ def publish_file(registry: Registry, caller: Caller, file: BinaryIO, size: int) 
     try:
         manifest = _manifest_of(file)
     except PublishRefusedError as refused:
+        with registry.store.transaction(caller.context) as tx:
+            note_attempt(tx)
         _put_on_record(registry.store, caller, refused)
         raise
     checksum = hashlib.sha256()
