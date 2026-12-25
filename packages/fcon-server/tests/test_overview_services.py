@@ -13,6 +13,7 @@ from overview_kit import DAY, Shop, a_period, a_shop, declare
 from psycopg.types.json import Jsonb
 from server_kit import an_order
 
+from fcon_server.dashboard import search as search_module
 from fcon_server.dashboard.attention import Attention, attention
 from fcon_server.dashboard.budgets import User, budgets_shown
 from fcon_server.dashboard.picture import DESTINATIONS, FLOWS, ROUTES, SOURCES, picture
@@ -131,6 +132,15 @@ def test_no_more_names_of_a_kind_than_are_shown(store: Store, tenant: Context, v
     found = search(store, viewer, "more.")
 
     assert (len(found.names), found.is_cut) == (MOST_FOUND, True)
+
+
+@pytest.mark.usefixtures("shop")
+def test_more_records_of_a_key_than_are_shown_say_so(store: Store, viewer: Caller, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(search_module, "MOST_FOUND", 0)
+
+    found = search(store, viewer, "1002")
+
+    assert (found.records, found.is_cut) == ((), True)
 
 
 @pytest.mark.usefixtures("shop")

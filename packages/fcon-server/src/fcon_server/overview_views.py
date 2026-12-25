@@ -598,5 +598,7 @@ def search_view(who: Who, typed: str, found: Found) -> SearchView:
         records=records,
         names=tuple(NameLine(_named(who, each.kind, each.name), each.kind) for each in found.names),
         nothing=nothing,
-        more="More names hold these words. Type more of the name." if found.is_cut else None,
+        more="More are found than are shown. Type more of the name, or open the record from its dataset."
+        if found.is_cut
+        else None,
     )

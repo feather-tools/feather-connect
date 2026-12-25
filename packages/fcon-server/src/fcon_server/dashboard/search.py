@@ -52,7 +52,7 @@ class FoundRecord:
 
 @dataclass(frozen=True)
 class Found:
-    """What a search found; `is_cut` when a kind had more names than are shown."""
+    """What a search found; `is_cut` when a kind had more names, or the key more records, than are shown."""
 
     names: tuple[FoundName, ...] = ()
     records: tuple[FoundRecord, ...] = ()
@@ -77,6 +77,7 @@ _RECORDS = """
     JOIN fcon.partition p ON p.tenant_id = %(tenant_id)s AND p.id = r.partition_id
     LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = r.changed_version_id
     WHERE r.tenant_id = %(tenant_id)s AND r.dataset_id = ANY(%(datasets)s) AND r.key = %(key)s
+    ORDER BY r.dataset_id
     LIMIT %(limit)s
 """
 
@@ -97,9 +98,9 @@ def _names(tx: Transaction, caller: Caller, entries: Sequence[Entry], words: str
 
 
 def _records(tx: Transaction, entries: Sequence[Entry], key: str) -> list[FoundRecord]:
-    """The record of exactly this key in each dataset of the code, by the dataset's name."""
+    """The record of exactly this key in each dataset of the code, by the dataset's name: one more than are shown, if there is one."""
     names = {each.id: each.name for each in entries if each.kind == Kind.DATASET}
-    rows = tx.fetch_all(_Record, _RECORDS, {"datasets": list(names), "key": key, "limit": MOST_FOUND})
+    rows = tx.fetch_all(_Record, _RECORDS, {"datasets": list(names), "key": key, "limit": MOST_FOUND + 1})
     datasets = {each: dataset_of(tx, each) for each in {row.dataset_id for row in rows}}
     personal = {each: personal_of(tx, each, dataset.key_field) for each, dataset in datasets.items()}
     found = [
@@ -129,4 +130,5 @@ def search(store: Store, caller: Caller, typed: str) -> Found:
         names = _names(tx, caller, entries, words)
         records = _records(tx, entries, words) if _may(caller, Action.SEE_STORED_DATA) else []
     shown = [each for kind in OPENED_BY for each in [one for one in names if one.kind == kind][:MOST_FOUND]]
-    return Found(tuple(shown), tuple(records), is_cut=len(shown) < len(names))
+    is_cut = len(shown) < len(names) or len(records) > MOST_FOUND
+    return Found(tuple(shown), tuple(records[:MOST_FOUND]), is_cut=is_cut)

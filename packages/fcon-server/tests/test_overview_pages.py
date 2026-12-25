@@ -235,6 +235,9 @@ def test_a_flow_the_code_does_not_declare_is_said_so(vera: TestClient, path: str
 @pytest.mark.parametrize("path", ["/record-counts?flow=", "/readiness?flow=", "/flow-picture?flow=", "/search?q="])
 def test_an_address_no_name_can_have_shows_the_page_as_it_opens(vera: TestClient, path: str):
     opened, asked = page(vera, path), page(vera, f"{path}a%00b")
+    for each in (opened, asked):  # today's span ends now: two looks a minute apart differ there alone
+        for span in each.select("#counted-span"):
+            span.decompose()
 
     assert words(asked, "main") == words(opened, "main")
 
