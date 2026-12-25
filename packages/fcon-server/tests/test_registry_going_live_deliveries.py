@@ -9,6 +9,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -20,6 +21,7 @@ from switch_kit import definitions_of, installed, switched_on
 from fcon_server.budgets import budget_waits
 from fcon_server.delivery import operating
 from fcon_server.delivery.left_behind import OTHER_DATASET, REPLACES_SLICES, REVERSE_LEFT, ROUTE_LEFT
+from fcon_server.delivery.order import lock_slices
 from fcon_server.engine.claims import ClaimedTask, claim
 from fcon_server.engine.settings import default_settings
 from fcon_server.store.context import Context
@@ -41,6 +43,7 @@ def version_with(
     can_reverse: bool = False,
     dataset: str = ORDERS,
     write_mode: str = "upsert",
+    renamed_from: str | None = None,
 ) -> bytes:
     """shop-flows `number`'s answer: its one flow, its dataset, and the flow's route to the CRM unless it has none."""
     route: dict[str, Any] = {"name": ROUTE, "flow": flow, "dataset": dataset, "write_mode": write_mode}
@@ -49,7 +52,7 @@ def version_with(
     return definitions_of(
         number,
         flows=[{"name": flow, "dataset": dataset, "routes": [ROUTE] if has_route else []}],
-        datasets=[{"name": dataset, **DATASET_DEFINITION}],
+        datasets=[{"name": dataset, "renamed_from": renamed_from, **DATASET_DEFINITION}],
         routes=[route] if has_route else [],
     )
 
@@ -162,6 +165,7 @@ class TestTheRouteIsStillInTheCode:
             waiting_reason="budget",
             waits_for_budget="crm-calls",
             budget_waits_without_progress=2,
+            not_before=datetime.now(UTC) + timedelta(hours=20),  # the old budget's window
         )
 
         shop.switch(NEW_FLOW)
@@ -169,6 +173,7 @@ class TestTheRouteIsStillInTheCode:
         assert shop.tasks(delivery_id) == [Task("queued", NEW_FLOW, "1.3", None)]
         with shop.store.transaction(shop.tenant) as tx:  # its waits were the old budget's
             assert budget_waits(tx, shop.task_id(delivery_id)).budget_waits_without_progress == 0
+        assert shop.claimed("1.3") is not None  # it asks at once
 
     def test_one_another_transaction_holds_for_a_moment_is_moved_once_let_go(self, shop: Shop):
         """A budget's wake locks the tasks it queues again: the switch waits for it, or the task would stay behind."""
@@ -186,6 +191,16 @@ class TestTheRouteIsStillInTheCode:
             switching.result(timeout=30)
 
         assert shop.tasks(delivery_id) == [Task("queued", NEW_FLOW, "1.3", None)]
+
+
+def test_a_renamed_datasets_deliveries_go_on_and_nothing_is_sent_twice(shop: Shop):
+    """The same dataset under a new name: its route goes on, and does not start again from the state."""
+    delivery_id = shop.ledger.seal(an_order(1))
+
+    shop.switch(NEW_FLOW, dataset="shop-flows.sales-orders", renamed_from=ORDERS)
+
+    assert shop.ledger.deliveries() == [delivery_id]
+    assert shop.tasks(delivery_id) == [Task("queued", NEW_FLOW, "1.3", None)]
 
 
 def test_a_delivery_of_a_dataset_its_route_no_longer_reads_is_skipped(shop: Shop):
@@ -262,6 +277,17 @@ class TestTheRouteLeftTheCodeToo:
         shop.switch(NEW_FLOW, has_route=False)
 
         assert shop.ledger.read(delivery_id).state == "held"
+
+    def test_a_seal_holding_the_slice_never_blocks_the_switch(self, shop: Shop):
+        """The seal waits for the catalog the switch holds, so the switch never waits for the seal's slice."""
+        delivery_id = shop.ledger.seal(an_order(1))
+        partition_id = shop.ledger.read(delivery_id).partition_id
+
+        with shop.store.transaction(shop.tenant) as sealing:
+            lock_slices(sealing, [(shop.ledger.route_id, partition_id)])
+            shop.switch(NEW_FLOW, has_route=False)
+
+        assert self.ended(shop, delivery_id) == ("skipped", ROUTE_LEFT, ["cancelled"])
 
     def test_one_a_command_is_sending_right_now_is_left_to_it(self, shop: Shop):
         delivery_id = shop.ledger.seal(an_order(1))

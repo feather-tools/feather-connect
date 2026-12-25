@@ -26,8 +26,9 @@ from fcon_server.delivery.deliver_tasks import RouteFlow, route_flow
 from fcon_server.delivery.ledger import Content
 from fcon_server.delivery.operating import catch_up_after
 from fcon_server.delivery.order import is_being_delivered, lock_slices
-from fcon_server.delivery.routes import route
+from fcon_server.delivery.routes import route, route_is_in_code
 from fcon_server.engine.operators import cancel_task
+from fcon_server.engine.waits import wake_budget_waiters
 from fcon_server.store.tables import TASK
 from fcon_server.store.transaction import Transaction
 
@@ -59,6 +60,7 @@ class _Task:
     partition_id: UUID
     dataset_id: UUID
     content: Content
+    waits_for_budget: str | None
     is_route_in_code: bool
 
 
@@ -66,7 +68,7 @@ class _Task:
 # claimed by then, it is started work, left to its worker; queued again by its budget's wake, it is settled here.
 _UNSTARTED = """
     SELECT task.id, task.row_version, delivery.id AS delivery_id, delivery.route_id, delivery.partition_id,
-        delivery.dataset_id, delivery.content, route.is_in_code AS is_route_in_code
+        delivery.dataset_id, delivery.content, task.waits_for_budget, route.is_in_code AS is_route_in_code
     FROM fcon.task AS task
     JOIN fcon.delivery AS delivery ON delivery.tenant_id = task.tenant_id AND delivery.id = task.delivery_id
     JOIN fcon.catalog_entry AS route ON route.tenant_id = delivery.tenant_id AND route.id = delivery.route_id
@@ -80,7 +82,9 @@ def settle_dropped_flows(tx: Transaction, flow_ids: Sequence[UUID]) -> Settled:
     """Moves each unstarted deliver task of the flows, which left the code, to its route's flow now, or ends it and its delivery.
 
     Called in the transaction that takes a switch live, once the catalog's entries have moved.
-    A delivery another sender is sending now keeps its task, whose worker then settles it.
+    A delivery another sender is sending now keeps its task, whose worker then settles it. No slice
+    is locked, only each delivery's row, which its senders lock too: a seal holding a slice waits
+    for the catalog this transaction holds, and a large backlog would need a lock per slice.
     """
     stranded: list[tuple[_Task, str]] = []
     moved = 0
@@ -92,8 +96,7 @@ def settle_dropped_flows(tx: Transaction, flow_ids: Sequence[UUID]) -> Settled:
             continue
         _move(tx, task, flow)
         moved += 1
-    lock_slices(tx, [(task.route_id, task.partition_id) for task, _ in stranded])  # all first, sorted, as a seal does
-    ended = [(task, why) for task, why in stranded if end_without_route(tx, task.delivery_id, why)]
+    ended = [(task, why) for task, why in stranded if _end(tx, task.delivery_id, why)]
     for task, why in ended:
         cancel_task(tx, task.id, task.row_version)
         delivery = ledger.read(tx, task.delivery_id)
@@ -113,21 +116,36 @@ def _misfit(tx: Transaction, task: _Task) -> str | None:
 def _move(tx: Transaction, task: _Task, flow: RouteFlow) -> None:
     """Moves the task to the flow and its version, its "not before" kept; one waiting for a budget is queued to ask again.
 
-    Its waits so far were the old version's budget's, so they are not counted against the new one's.
+    Its waits so far were the old version's budget's, so they are not counted against the new one's,
+    and it asks at once rather than when the old budget's window ends.
     """
-    values = {"flow_id": flow.flow_id, "package_version": flow.package_version, "state": "queued"}
-    asks_afresh = {"waits_for_budget": None, "budget_waits_without_progress": 0, "budget_waited_until": None}
-    tx.update(TASK, {"id": task.id}, values | {"waiting_reason": None} | asks_afresh, task.row_version)
+    row_version = task.row_version
+    if task.waits_for_budget is not None:
+        row_version += wake_budget_waiters(tx, task.waits_for_budget, only=task.id)
+    values = {"flow_id": flow.flow_id, "package_version": flow.package_version}
+    asks_afresh = {"budget_waits_without_progress": 0, "budget_waited_until": None}
+    tx.update(TASK, {"id": task.id}, values | asks_afresh, row_version)
 
 
-def end_without_route(tx: Transaction, delivery_id: UUID, why: str = ROUTE_LEFT) -> bool:
-    """Ends a delivery nothing can send, its route having left the code or its dataset, saying `why`; False, changing nothing, while another sender is sending it.
+def end_without_route(tx: Transaction, delivery_id: UUID) -> bool:
+    """Ends, for a worker, a delivery whose route left the code, as `_end` does; False when it is to be tried again later.
+
+    So it is while another sender is sending it, and when the route is back in the code: a switch
+    back locks the slice, as this does, and starts the route with its open starting delivery.
+    """
+    found = ledger.read(tx, delivery_id)
+    lock_slices(tx, [(found.route_id, found.partition_id)])
+    if route_is_in_code(tx, found.route_id):
+        return False
+    return _end(tx, delivery_id, ROUTE_LEFT)
+
+
+def _end(tx: Transaction, delivery_id: UUID, why: str) -> bool:
+    """Ends a delivery nothing can send as it is, saying `why`; False, changing nothing, while another sender is sending it.
 
     One to be sent, cut short or failed is skipped; a reverse not finished is given up, the
     delivery applied as it was. One held for a person, or ended, stays as it is.
     """
-    found = ledger.read(tx, delivery_id)
-    lock_slices(tx, [(found.route_id, found.partition_id)])
     delivery = ledger.read(tx, delivery_id, held=True)
     if is_being_delivered(tx, delivery):
         return False

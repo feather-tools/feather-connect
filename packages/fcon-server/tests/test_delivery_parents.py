@@ -134,6 +134,21 @@ def test_a_child_whose_parent_arrived_goes(family: Family):
     assert waiting_rows(family.child) == []
 
 
+def test_a_waiting_child_whose_route_left_the_code_never_stops_its_parent(family: Family):
+    """Nothing can send the child now; its parent's block must still be recorded, or it is sent again and again."""
+    child_waiting(family)
+    family.child.run(
+        lambda tx: tx.execute(
+            "UPDATE fcon.catalog_entry SET is_in_code = false WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+            {"id": family.child.route_id},
+        )
+    )
+
+    family.parent.run(lambda tx: parents.release_children(tx, family.parent.route_id, ["1001"]))
+
+    assert waiting_rows(family.child) == [WaitingRow("1001", "1001", "waiting", None)]
+
+
 def test_a_deleted_parent_counts_as_not_arrived(family: Family):
     family.parent.read_in(an_order(1001))
     parent_delivery = family.parent.deliveries()[0]

@@ -28,6 +28,7 @@ from fcon_server.delivery import order
 from fcon_server.delivery.ledger import StateMoveError
 from fcon_server.delivery.left_behind import ROUTE_LEFT
 from fcon_server.delivery.order import Started
+from fcon_server.delivery.routes import RouteNotInCodeError
 from fcon_server.delivery.sending import LeaseLostError as LeaseLostAttemptError
 from fcon_server.delivery.sending import RecordsGoneError
 from fcon_server.engine.claims import ClaimedTask, claim
@@ -36,7 +37,7 @@ from fcon_server.engine.settings import default_settings
 from fcon_server.store.context import Context
 from fcon_server.store.errors import BusyError
 from fcon_server.store.ids import new_id
-from fcon_server.store.transaction import Store
+from fcon_server.store.transaction import Store, Transaction
 from fcon_server.worker.deliveries import ATTEMPT_LEASE_LOST, run_deliver
 from fcon_server.worker.hosts import Host, HostedCode, start_host
 from fcon_server.worker.reads import RunningTask
@@ -663,6 +664,37 @@ class TestARouteThatLeftTheCode:
         deliver(warehouse, claimed, host)
 
         assert (warehouse.state(delivery_id), warehouse.task(claimed.id).state) == ("skipped", "cancelled")
+
+    def test_one_whose_route_came_back_meanwhile_is_not_skipped(
+        self, warehouse: Warehouse, host: Host, monkeypatch: pytest.MonkeyPatch
+    ):
+        """A switch back between the look and the skip counts on this delivery: it starts the route with no other."""
+        delivery_id = warehouse.seal(1)
+        claimed = warehouse.claimed()
+
+        def gone(_: Transaction, route_id: UUID) -> None:
+            raise RouteNotInCodeError(route_id)
+
+        monkeypatch.setattr("fcon_server.worker.deliveries.route_in_code", gone)
+
+        deliver(warehouse, claimed, host)
+
+        assert (warehouse.state(delivery_id), warehouse.task(claimed.id).state) == ("waiting", "queued")
+
+    def test_another_routes_leaving_is_not_taken_for_its_own(
+        self, warehouse: Warehouse, host: Host, monkeypatch: pytest.MonkeyPatch
+    ):
+        warehouse.seal(1)
+        claimed = warehouse.claimed()
+
+        def another_gone(*_: object) -> None:
+            raise RouteNotInCodeError(new_id())
+
+        monkeypatch.setattr("fcon_server.delivery.outgoing.change_block", another_gone)
+
+        deliver(warehouse, claimed, host)
+
+        assert warehouse.task(claimed.id).state == "claimed"  # the sweeper's, which gives up at the third claim
 
     def test_one_another_sender_is_sending_is_asked_again_later(self, warehouse: Warehouse, host: Host):
         delivery_id = warehouse.seal(1)

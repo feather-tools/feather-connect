@@ -286,8 +286,9 @@ def run_deliver(  # noqa: PLR0913  # what one deliver task needs, its blocks' ti
             ended = _without_sign_in(store, context, task, request, jitter)
     except LeaseLostError:
         raise
-    except RouteNotInCodeError:  # found before its connection is asked for a token, or as the delivery starts
-        ended = _without_route(store, context, task, jitter)
+    except RouteNotInCodeError as err:  # found before its connection is asked for a token, or as the delivery starts
+        host.is_spent = True  # it may be waiting for an answer that never comes
+        ended = _without_route(store, context, task, err.route_id, jitter)
     except StoreError as err:  # busy, or out of reach: tried again, as a seal is
         with store.transaction(context) as tx:
             error = PassingError(_database_failed(err), spends_try=False)
@@ -389,16 +390,20 @@ def _not_startable(store: Store, context: Context, task: RunningTask, jitter: Ji
         return "cancelled"
 
 
-def _without_route(store: Store, context: Context, task: RunningTask, jitter: Jitter) -> str:
-    """Ends the delivery whose route left the code, saying why, and cancels the task; gives the task's state after.
+def _without_route(store: Store, context: Context, task: RunningTask, gone: UUID, jitter: Jitter) -> str:
+    """Ends the delivery whose route, `gone`, left the code, saying why, and cancels the task; gives the task's state after.
 
-    While another sender is sending it, the task is queued again instead, spending no try, and settles it then.
+    While another sender is sending it, or when the route is back in the code by now, the task is
+    queued again instead, spending no try, and settled or sent then.
+    Another route gone is an error of the hub's own, not this delivery's end: the task is left to the sweeper.
     """
     with store.transaction(context) as tx:
+        if ledger.read(tx, _delivery_of(task.claimed)).route_id != gone:
+            return _given_up(task.claimed, f"another route, {gone}, is not in the code")
         if end_without_route(tx, _delivery_of(task.claimed)):
             finish_cancelled(tx, task.claimed)
             return "cancelled"
-        error = PassingError("another sender is delivering it", order.LEASE, spends_try=False)
+        error = PassingError("its route left the code, or is sent by another", order.LEASE, spends_try=False)
         return retry(tx, task.claimed, task.settings, error, jitter)
 
 

@@ -108,15 +108,24 @@ def routes_of(tx: Transaction, dataset_id: UUID) -> list[Route]:
 
 
 class RouteNotInCodeError(LookupError):
-    """A route asked for that the code does not declare, or no longer does."""
+    """A route asked for that the code does not declare, or no longer does: `route_id`."""
+
+    def __init__(self, route_id: UUID) -> None:
+        super().__init__(f"no route {route_id} in the code")
+        self.route_id = route_id
 
 
 def route(tx: Transaction, route_id: UUID) -> Route:
     """The route `route_id`; raises `RouteNotInCodeError`, a `LookupError`, when it is not a route in the code."""
     found = tx.fetch_one(Route, _ROUTES, {"id": route_id, "dataset_id": None})
     if found is None:
-        raise RouteNotInCodeError(f"no route {route_id} in the code")
+        raise RouteNotInCodeError(route_id)
     return found
+
+
+def route_is_in_code(tx: Transaction, route_id: UUID) -> bool:
+    """Whether the code declares the route `route_id` now."""
+    return tx.fetch_one(Route, _ROUTES, {"id": route_id, "dataset_id": None}) is not None
 
 
 @dataclass(frozen=True)

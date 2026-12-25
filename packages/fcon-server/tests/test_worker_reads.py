@@ -744,6 +744,25 @@ def test_a_long_read_that_sealed_part_of_the_way_spends_no_try(
     )
 
 
+def test_a_stalled_read_gets_no_credit_for_another_reads_progress(store: Store, tenant: Context, recorded: HostedCode):
+    claimed = claimed_read(store, tenant, recorded.hosted.package, "long")  # it writes a block, seals none, then hangs
+
+    def another_sealed() -> bool:
+        """Another read of the slice moves its position, once this one has written its block."""
+        if not read_moved(store, tenant, claimed):
+            return False
+        with store.transaction(tenant) as tx:
+            tx.execute(
+                "UPDATE fcon.partition SET position = '{\"offset\": 9}' WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+                {"id": claimed.partition_id},
+            )
+        return True
+
+    stopped_over_time(store, tenant, recorded, claimed, another_sealed)
+
+    assert tries_and_attempts(store, tenant, claimed) == (Tries("queued", 1), [Attempt("retried", READ_OVER_TIME)])
+
+
 def test_a_read_whose_cancel_is_asked_for_ends_cancelled_after_its_current_block(
     store: Store, tenant: Context, recorded: HostedCode, host: Host, force_task: Callable[..., None]
 ):

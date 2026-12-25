@@ -171,6 +171,9 @@ _WAITING_FOR = (
     + _CHILD_COLUMNS
     + """WHERE w.tenant_id = %(tenant_id)s AND w.parent_route_id = %(route_id)s AND w.parent_key = ANY(%(keys)s)
         AND w.waits_for = 'parent' AND w.state = 'waiting'
+        AND EXISTS (
+            SELECT FROM fcon.catalog_entry child
+            WHERE child.tenant_id = %(tenant_id)s AND child.id = w.route_id AND child.is_in_code)
     ORDER BY w.id FOR UPDATE OF w"""
 )
 
@@ -178,7 +181,8 @@ _WAITING_FOR = (
 def release_children(tx: Transaction, route_id: UUID, keys: list[str]) -> list[UUID]:
     """Releases the children waiting for these keys of the parent route, locked by `children_to_release`.
 
-    Gives the released deliveries made: one per child route and slice.
+    Gives the released deliveries made: one per child route and slice. A child whose route left the
+    code can't be sent, so it stays waiting rather than fail its parent's block (issue 179).
     """
     if not keys:
         return []

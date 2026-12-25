@@ -223,7 +223,16 @@ def end_read(  # noqa: PLR0913  # where it runs, the task, its read and ending, 
         log.warning("task %s: given up, nothing more written; the sweeper returns it", task.claimed.id)
         return
     with store.transaction(context) as tx:
-        end_attempt(tx, task, ending, handed, got_on=partition_of(tx, task.claimed).position != started_at)
+        end_attempt(tx, task, ending, handed, got_on=_got_on(tx, task.claimed, read, started_at))
+
+
+def _got_on(tx: Transaction, claimed: ClaimedTask, read: Read, started_at: JsonValue) -> bool:
+    """Whether the read's own seals moved its slice's position off `started_at`, so its next try starts further on.
+
+    Another read of the slice may have moved it meanwhile: that is no progress of this one.
+    """
+    has_sealed = any(sealed.partition_id == claimed.partition_id for sealed in read.results)
+    return has_sealed and partition_of(tx, claimed).position != started_at
 
 
 def _park(  # noqa: PLR0913  # where it runs, the task, its read, the wait, and whether the read is kept
