@@ -33,10 +33,11 @@
 - [x] 4.1 The end-of-change checks (outside-in-tdd § Reconcile): ruff, pyright strict, vulture, deptry per package, pytest with 100% coverage, the dependency audit
 - [x] 4.2 Docs: `docs/architecture.md`, `docs/runbook.md`, `docs/server-commands.md`, `docs/requirements.md` § 7
 - [x] 4.3 The independent verifier's checklist, and the code and security review: three rounds, their findings triaged
-- [ ] 4.3a The pages looked at in a real browser at 1280 px: the machine this was built on has none
-- [ ] 4.4 Run the full suite: every scenario passes, zero pending or undefined steps; then refresh
+- [x] 4.3a The pages looked at in a real browser at 1280 px, by an independent verifier (25-Dec-2026); then Codex, three
+  rounds, and the owner's adversarial review, four rounds, its findings triaged (PR #192)
+- [x] 4.4 Run the full suite: every scenario passes, zero pending or undefined steps; then refresh
   `acceptance-tests/feature-seconds.json` from its log, since this change's seconds are estimates
-- [ ] 4.5 Archive the change as the branch's last commit, after the owner has watched the review videos
+- [x] 4.5 Archive the change as the branch's last commit, after the owner has watched the review videos
 
 At archive the delta merges the requirements only. Bring these up to date by hand in
 `openspec/specs/`, where this change makes them untrue:
