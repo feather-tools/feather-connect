@@ -67,20 +67,27 @@ it; the event's fetch asks (15), gets "shipped" (16) and is sealed. At the compa
 overlaps 15 to 16 and the content differs, so "paid" is left out and the order asked for again (asked 41).
 41 is after 16, so that answer wins, whatever it is.
 
-### 3. A read that changes nothing still settles the record, while another read is open
+### 3. Every answer settles its record, whether it changes anything or not
 
 A price goes 10, 12, then 10 again. The hub holds 10. A comparison lists 12; meanwhile a fetch finds 10,
-"unchanged". If the hub noted nothing, the comparison would look newer than the kept 10 and write 12. So
-the fetch notes its tickets on the record. The same goes for a record the hub never held that a fetch
-found gone: a row marked "not there" keeps the comparison from adding it.
+"unchanged". If the hub noted nothing, the comparison would look newer than the kept 10 and write 12.
 
-Only a read already asking can bring an older copy, so this is written only while another read of the
-dataset is open. A task's read commits its open version before it asks, so either the seal sees it, or it
-asks after the seal looked, and so after the sealed read had its answers.
+So for a dataset that can be read in more than one way (today: pushed and compared), a seal notes the tickets of
+every answer it has, always:
 
-*Cost:* a comparison sealed while an event seal is open writes two numbers on every record it listed, in
-place. Expected at a few seconds for a million records; measured in task 3.12. *Rejected:* one mark per
-slice instead: one event during the first load of a million products would make the hub ask for them all.
+- a record found unchanged;
+- one the hub can't use, as its shape check or the dataset's transform left it out: the kept copy stays, its tickets
+  move up, so an older copy or an older "gone" doesn't get past it;
+- one the hub never held that a fetch found gone or unusable: a row marked "not there", shown on no page.
+
+For that, its reads keep the key and fingerprint of all they read. A dataset read in one way only needs none of this:
+its reads never overlap, so it writes what it writes today.
+
+*Cost:* a comparison writes two numbers on every record it listed, in place, usually once a night. Expected at a few
+seconds for a million records; measured in task 3.12. *Rejected:* writing them only while another read is open. It
+saves most of that, but adds a condition that a poll sealed in parts, a resumed read and a crash each have to keep
+true (round 1, finding 1). Also one mark per slice: one event during the first load of a million products would make
+the hub ask for them all.
 
 ### 4. Asking again uses the inbox, and is bounded (convention 19)
 
