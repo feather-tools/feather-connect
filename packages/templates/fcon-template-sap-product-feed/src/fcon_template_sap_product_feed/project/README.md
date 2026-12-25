@@ -152,7 +152,7 @@ docker network connect --alias simulator fcon_default fcon-simulator-simulator-1
 The shop's database is any Postgres the worker can reach: from a container, the machine itself
 is `host.docker.internal`. Make its user and tables there as in step 5.
 
-**10. The first administrator, and a token to publish with.** The first administrator is made on
+**10. The first administrator.** The first administrator is made on
 the server; there is no page for it, since nobody can sign in yet. The command asks for a password:
 
 ```sh
@@ -160,11 +160,17 @@ the server; there is no page for it, since nobody can sign in yet. The command a
 docker compose -f deploy/compose.yaml exec server fcon users add admin
 ```
 
-Sign in at `https://connect.example.com` as `admin`. Under **Administration**, **API tokens**,
-press **Make a token**: name it `trial`, it acts as `admin`, with the role **operator**, and tick
-**May only publish packages**. The token is shown once: copy it. (The same on the server:
-`fcon tokens add trial --user admin --role operator --publish`.) A lost password is reset under
-**Administration**, **Users**, or with `fcon users reset-password <name>` on the server.
+Sign in at `https://connect.example.com` as `admin`. Others are added under **Administration**,
+**Users**; a developer needs no user here, and on a team's test server gets the role **operator**. A
+lost password is reset there too, or with `fcon users reset-password <name>` on the server.
+
+The commands below that end in `--env trial` do from a terminal what the pages do. They need the
+server's address and an operator's token, made under **Administration**, **API tokens**:
+
+```powershell
+$env:FCON_ENV_TRIAL_URL = "https://connect.example.com"
+$env:FCON_ENV_TRIAL_TOKEN = "fcon_..."
+```
 
 **11. Build the package file with its libraries** (the developer, on their machine). The local
 package index (step 2) must be running: the build takes Feather Connect's packages from it and
@@ -176,14 +182,10 @@ fcon build --bundle
 
 Hand `dist\sap-product-feed-0.1.0.fcon` to the administrator.
 
-**12. Publish it** (the administrator, on their own machine; no dashboard page publishes a file).
-The token from step 10 names the server:
-
-```powershell
-$env:FCON_ENV_TRIAL_URL = "https://connect.example.com"
-$env:FCON_ENV_TRIAL_TOKEN = "fcon_..."
-fcon publish sap-product-feed-0.1.0.fcon --env trial
-```
+**12. Publish it** (the administrator). Open **Packages** and press **Publish a package**. Choose
+`sap-product-feed-0.1.0.fcon` and press **Publish**. The package's page says that `0.1.0` is
+published. Ticking **Install it now** does step 13 too. (The same:
+`fcon publish sap-product-feed-0.1.0.fcon --env trial`, with `--install` for both.)
 
 **13. Install it.** Open **Packages**, then `sap-product-feed`: the version `0.1.0` is
 *published*. Press **Install** in its row. The page says "Installing sap-product-feed 0.1.0" and

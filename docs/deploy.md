@@ -160,8 +160,10 @@ Nobody can sign in until there is a user. Make the first administrator one of tw
   `docker compose -f deploy/compose.yaml logs server`. Sign in with it and choose your own.
   Once there is a user, the setting does nothing; remove it.
 
-Then add the others from the command line: `fcon users add <name> --role operator` (or
-`viewer`, `developer`, `--admin`). Their password works once: they choose their own at the
+Then add the others, on the dashboard's **Administration**, **Users**, or from the command line:
+`fcon users add <name> --role operator` (or `viewer`, `--admin`). A developer has no user on a
+production server: they hand the package file they built to an administrator, who publishes it on
+the **Packages** page. On a team's test server a developer gets the operator role. Their password works once: they choose their own at the
 first sign-in. `fcon users list`, `disable`, `enable` and `set-role` do the rest.
 
 ### The visitor's address
@@ -180,6 +182,15 @@ give Docker other address pools, set `FCON_TRUSTED_PROXIES` in `deploy/.env` to 
 Where Docker hides the visitor's address from Caddy (Docker Desktop, or IPv6 without
 `ip6tables`), every visitor arrives from one address, so the slowing by address slows everyone
 at once. A Linux machine taking visitors over IPv4 is fine.
+
+### Package files while they arrive
+
+A package file published on the dashboard, up to 500 MB unless an administrator raises the limit, is
+written to disk while it arrives and removed when the request ends; the registry keeps its own copy
+in Postgres. The server's disk is read-only and its `/tmp` is memory, so `deploy/compose.yaml` gives
+it the volume `server_uploads` and names it in `TMPDIR`. Leave twice the largest file free there: a
+server receives two at a time. On a host with a writable disk, nothing is needed; where `/tmp` is
+memory, set `TMPDIR` to a folder on disk.
 
 ### Logs
 

@@ -436,6 +436,13 @@ Postgres (`fcon_server.registry`):
 - **The sweeper** removes versions and files left incomplete for a day, so a publish that broke
   can simply be run again.
 
+**From the dashboard** (#189): the Packages page's form posts the file to `/packages`, for an operator
+or above. The gate reads only the form's first field, its token, before it lets the file through
+(`fcon_server.gate`); the file is written to a temporary file as it arrives, under the same cap
+(`fcon_server.uploads`), and `fcon_server.registry.publishing_files` reads its package, version and
+checksum and calls the same `publish`. "Install it now" then asks for the install as the package's
+page does.
+
 Publishing only keeps a version.
 
 ## Installing, withdrawing and uninstalling a version
