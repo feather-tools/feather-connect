@@ -1,4 +1,4 @@
-# 0051. Three roles: the developer role is retired (amends ADR 0016 and ADR 0032)
+# 0052. Three roles: the developer role is retired (amends ADR 0016 and ADR 0032)
 
 - Status: accepted (the owner, 25-Dec-2026)
 - Date: 2026-12-25

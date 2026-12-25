@@ -1,4 +1,4 @@
-"""The upgrade that retires the developer role, against a real Postgres 18 (issue #190; ADR 0051).
+"""The upgrade that retires the developer role, against a real Postgres 18 (issue #190; ADR 0052).
 
 Each test starts from a database upgraded by every file before
 `20261225T1200Z_developers_become_operators.sql`, with users and tokens of two tenants, then

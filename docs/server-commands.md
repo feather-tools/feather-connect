@@ -68,7 +68,7 @@ fcon tokens revoke ci
 - A token lives in one server's database, so it works only in that environment. Its name is 1 to
   64 of `a-z`, `0-9`, `.`, `_` and `-`, unique in the tenant, revoked or not.
 
-- There is no developer role (ADR 0051): `--role developer` is refused, saying to give the operator
+- There is no developer role (ADR 0052): `--role developer` is refused, saying to give the operator
   role. A developer who needs a team's **test** server gets the operator role there, which lets them
   publish, install, switch, set connections, run flows and check a project against it. A
   **production** server gives a developer nothing: they hand the built file to its administrator.

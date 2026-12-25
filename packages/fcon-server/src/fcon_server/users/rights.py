@@ -7,7 +7,7 @@ Deciding holds needs a grant besides the role (delivery-ledger, design decision 
 `require_hold_approver`. A token that may only publish is refused every action but publishing,
 whatever its role (package-registry, design decision 7).
 
-The developer role is retired (ADR 0051): `role_given` refuses it from a form or a command, and
+The developer role is retired (ADR 0052): `role_given` refuses it from a form or a command, and
 `role_kept` reads it in the database as an operator's.
 """
 
@@ -19,7 +19,7 @@ from fcon_server.store.tables import TENANT
 from fcon_server.store.transaction import Store
 
 ONLY_PUBLISH = "the token may only publish"  # a publishing token's refusal (package-registry, spec)
-_RETIRED = "developer"  # the role there is no longer (ADR 0051)
+_RETIRED = "developer"  # the role there is no longer (ADR 0052)
 
 
 class Role(StrEnum):

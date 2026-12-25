@@ -1,4 +1,4 @@
--- The developer role is retired (#190, ADR 0051): every user and API token that has it becomes an
+-- The developer role is retired (#190, ADR 0052): every user and API token that has it becomes an
 -- operator's, in every tenant, each with an audit record of its own. The rules on the two role
 -- columns still allow 'developer': the version before this one may be running during the upgrade.
 --
