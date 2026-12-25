@@ -26,6 +26,8 @@ WORKS_ONCE = "Their password works for one sign-in; then they choose their own."
 # How a command that is refused for a rule ends, and what it says when the
 # change would leave no active administrator (design point 10).
 REFUSED_EXIT = 2
+DEVELOPER = "developer"  # a role the product no longer has
+DEVELOPER_RETIRED = "the developer role is retired: give the operator role instead"
 ONLY_ADMINISTRATOR = "%s is the only administrator; make another one first."
 # `fcon users list`: a line of headings, then one line per user, the columns
 # apart by two spaces or more.
@@ -196,6 +198,27 @@ class UserCommands:
             and TRACEBACK not in result.output + result.errors
         )
         return refused, "expected exit %d saying %r; %r" % (REFUSED_EXIT, said, result)
+
+    def try_to_add_developer(self, name):
+        """`fcon users add <name> --role developer`; what it answered is in `result`."""
+        return self.add(name, "given-%s" % SAMPLE_PASSWORD, role=DEVELOPER)
+
+    def refused_as_developer(self):
+        """(yes?, why): the last command was refused, exit REFUSED_EXIT, saying the developer role is retired
+        and to give the operator role, with no stack trace."""
+        result = self.result
+        said = result.output + result.errors
+        refused = (
+            not result.timed_out
+            and result.exit_code == REFUSED_EXIT
+            and DEVELOPER_RETIRED in said
+            and TRACEBACK not in said
+        )
+        return refused, "expected exit %d saying %r; %r" % (REFUSED_EXIT, DEVELOPER_RETIRED, result)
+
+    def is_no_user(self, name):
+        """(yes?, why): `fcon users list` does not show `name`."""
+        return name not in self.users(), "`fcon users list` shows %r; %r" % (name, self.result)
 
     def is_active_administrator(self, name):
         """(yes?, why): `fcon users list` shows `name` as an active administrator."""
