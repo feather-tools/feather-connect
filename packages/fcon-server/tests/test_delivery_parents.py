@@ -159,6 +159,21 @@ def test_a_child_route_that_comes_back_replaces_what_waited_before_it_left(famil
     assert waiting_rows(family.child) == [WaitingRow("1001", "1001", "replaced", None)]
 
 
+def test_a_child_route_that_comes_back_to_its_open_starting_delivery_keeps_what_waits_from_it(family: Family):
+    """That delivery took the record out and never sends it, so only its parent's coming can."""
+    family.parent.read_in(an_order(1001))
+    family.child.run(lambda tx: start_route(tx, family.child.route_id, "added"))
+    [starting] = [each.id for each in made(family.child) if each.kind == "starting"]
+    family.child.move(family.child.deliveries()[0], "skipped")
+    attempt = family.child.started(starting)
+    assert split(family.child, attempt) == []
+
+    family.child.run(lambda tx: start_route(tx, family.child.route_id, "added"))
+
+    assert [each.id for each in made(family.child) if each.kind == "starting"] == [starting]
+    assert waiting_rows(family.child) == [WaitingRow("1001", "1001", "waiting", None)]
+
+
 def test_a_deleted_parent_counts_as_not_arrived(family: Family):
     family.parent.read_in(an_order(1001))
     parent_delivery = family.parent.deliveries()[0]

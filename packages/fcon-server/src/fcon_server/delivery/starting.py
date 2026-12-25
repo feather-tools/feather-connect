@@ -7,8 +7,8 @@ when absent), which a seal takes before it reads the routes, so a seal either co
 start (and its commit is in the start's) or sees the route (and makes its delivery after it). Then
 the route-and-slice locks, sorted. A restart withdraws the route's open holds, skips its waiting,
 held and failed deliveries ("restarted from the current state") and marks its waiting records
-replaced; a route back in the code has those that waited for their parent replaced, or they would go
-twice. Each slice with a sealed version gets a `starting` delivery of its state as of the last
+replaced; a slice given a new starting delivery has those that waited for their parent replaced, or they
+would go twice. Each slice with a sealed version gets a `starting` delivery of its state as of the last
 commit, pinned (an open one already standing there is the one); a `route_start` row records it.
 A route switched off starts nothing.
 """
@@ -91,9 +91,11 @@ _WAITING = """
     WHERE tenant_id = %(tenant_id)s AND route_id = %(route_id)s AND state = 'waiting' ORDER BY id FOR UPDATE
 """
 _WAITING_FOR_PARENT = """
-    SELECT id, row_version FROM fcon.waiting_record
-    WHERE tenant_id = %(tenant_id)s AND route_id = %(route_id)s AND state = 'waiting' AND waits_for = 'parent'
-    ORDER BY id FOR UPDATE
+    SELECT w.id, w.row_version FROM fcon.waiting_record w
+    JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = coalesce(w.origin_delivery_id, w.delivery_id)
+    WHERE w.tenant_id = %(tenant_id)s AND w.route_id = %(route_id)s AND w.state = 'waiting'
+        AND w.waits_for = 'parent' AND d.partition_id = %(partition_id)s
+    ORDER BY w.id FOR UPDATE OF w
 """
 _STANDING = """
     SELECT id, row_version FROM fcon.delivery
@@ -122,17 +124,24 @@ def start_route(tx: Transaction, route_id: UUID, reason: StartReason) -> int | N
     lock_slices(tx, [(route_id, slice_id) for slice_id in [*slices, *(d.partition_id for d in open_deliveries)]])
     if reason == "restarted":
         _clear_old_work(tx, route_id, [delivery.id for delivery in open_deliveries])
-    else:  # a route back in the code: what waited for its parent before it left is in the state sent now
-        for record in tx.fetch_all(_Row, _WAITING_FOR_PARENT, {"route_id": route_id}):
-            tx.update(WAITING_RECORD, {"id": record.id}, {"state": "replaced"}, record.row_version)
     for slice_id in slices:
         standing = tx.fetch_one(
             _Row, _STANDING, {"route_id": route_id, "partition_id": slice_id, "commit_number": commit}
         )
         if standing is None:
+            _replace_waiting_for_parent(tx, route_id, slice_id)
             add_delivery(tx, dataset_id, found, NewDelivery(slice_id, None, commit, "starting", "state"))
     tx.insert(ROUTE_START, {"route_id": route_id, "dataset_id": dataset_id, "as_of_commit": commit, "reason": reason})
     return commit
+
+
+def _replace_waiting_for_parent(tx: Transaction, route_id: UUID, slice_id: UUID) -> None:
+    """Replaces the slice's records still waiting for their parent from before the route left: its new state has them.
+
+    Only as that state's delivery is made: one standing already has taken them out, and never sends them.
+    """
+    for record in tx.fetch_all(_Row, _WAITING_FOR_PARENT, {"route_id": route_id, "partition_id": slice_id}):
+        tx.update(WAITING_RECORD, {"id": record.id}, {"state": "replaced"}, record.row_version)
 
 
 def _clear_old_work(tx: Transaction, route_id: UUID, delivery_ids: list[UUID]) -> None:
