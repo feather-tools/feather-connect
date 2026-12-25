@@ -654,9 +654,11 @@ class TestARouteThatLeftTheCode:
         delivery_id = warehouse.seal(1)
         claimed = warehouse.claimed()
         self.leave(warehouse)
-        monkeypatch.setattr(
-            "fcon_server.worker.deliveries.connection_values", lambda *_: WaitForSignIn(timedelta(minutes=1))
-        )
+
+        def waits(*_: object) -> WaitForSignIn:
+            return WaitForSignIn(timedelta(minutes=1))
+
+        monkeypatch.setattr("fcon_server.worker.deliveries.connection_values", waits)
 
         deliver(warehouse, claimed, host)
 
