@@ -174,6 +174,10 @@ weekly as a report, the Windows and macOS tests do not block, Dependabot propose
     replaying, waits on what won't come) is detected, stopped with a lasting failure or a visible
     state, and tells the operator what is wrong and what to do (the owner, 23-Dec-2026). Checked
     by review: an endless case is level 1.
+20. The newest version wins (Q-19): an older version of a record never overwrites a newer one,
+    in the hub's data or at a destination, whichever trigger, retry, replay or force push brought it
+    and however things run side by side (the owner, 25-Dec-2026). Checked by review and the fault
+    tests: a way for an older version to win is level 1.
 
 **Adversarial reviews** (owner, 6-Dec-2026). An adversarial review the owner agreed to runs up
 to **5 rounds**, not 3: after each round's fixes, another round runs while the last one found
