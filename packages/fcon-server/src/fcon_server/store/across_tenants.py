@@ -7,11 +7,13 @@ worker's claim of a connection's test (run-actions, design decision 3) serve eve
 can't be scoped to one; so do the sweeper's scans of registry uploads left incomplete
 (package-registry, design decision 8), and a worker's claim of an install, the sweeper's scan of
 answered installs and a worker's check of its cache of environments (package-install, design
-decisions 2, 3 and 8).
+decisions 2, 3 and 8); and the scan of what is not sealed under the current key, which is every
+tenant's (reseal-secrets, design decision 2, ADR 0051).
 `Transaction.fetch_across_tenants` runs a statement named here and refuses anything else; each
 row it gives carries its tenant, and every later statement runs in a context built from it.
 Their callers are in `fcon_server.engine`, the readiness check's in `fcon_server.events`, the
-budget wake's in `fcon_server.budgets`, and the test's claim in `fcon_server.worker`.
+budget wake's in `fcon_server.budgets`, the test's claim in `fcon_server.worker`, and the sealed
+rows' in `fcon_server.resealing`.
 """
 
 from collections.abc import Mapping
@@ -33,6 +35,7 @@ type AcrossTenants = Literal[
     "install_claim",
     "answered_installs",
     "kept_environments",
+    "sealed_under_another_key",
 ]
 
 # The engine's claim (`fcon_server.engine.claims`, design decision 6). Each (tenant, flow)'s
@@ -359,6 +362,18 @@ _KEPT_ENVIRONMENTS = """
     WHERE version.checksum = ANY(%(checksums)s::text[])
 """
 
+# The rows holding a value sealed, or a refresh token hashed, under another key than the current one
+# (`fcon_server.resealing`): their table and id, never what they hold. Params: key_id.
+_SEALED_UNDER_ANOTHER_KEY = """
+    SELECT tenant_id, 'connection_secret' AS kind, id FROM fcon.connection_secret WHERE key_id <> %(key_id)s
+    UNION ALL
+    SELECT tenant_id, 'connection_token', id FROM fcon.connection_token
+    WHERE access_key_id <> %(key_id)s OR refresh_key_id <> %(key_id)s OR refresh_hash_key_id <> %(key_id)s
+    UNION ALL
+    SELECT tenant_id, 'package_index', id FROM fcon.package_index WHERE password_key_id <> %(key_id)s
+    ORDER BY tenant_id, kind, id
+"""
+
 STATEMENTS: Mapping[AcrossTenants, LiteralString] = {
     "claim": _CLAIM,
     "expired_leases": _EXPIRED_LEASES,
@@ -375,4 +390,5 @@ STATEMENTS: Mapping[AcrossTenants, LiteralString] = {
     "install_claim": _INSTALL_CLAIM,
     "answered_installs": _ANSWERED_INSTALLS,
     "kept_environments": _KEPT_ENVIRONMENTS,
+    "sealed_under_another_key": _SEALED_UNDER_ANOTHER_KEY,
 }

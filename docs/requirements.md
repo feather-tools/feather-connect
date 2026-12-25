@@ -172,7 +172,7 @@ The change that closes an issue updates the Issues and Status of its requirement
 |---|---|---|---|---|
 | R3.1 | One dataset is delivered to any number of routes. Each route moves on, fails and recovers on its own. | M1 | #36, #82 | Done: deliveries per route, each on its own (#36), delivered by deliver tasks on workers (#82) |
 | R3.2 | Change is found by a change stamp with a look-back; by comparing a whole slice with the previous one, which also finds rows deleted for good; by reloading the slice; or by events pushed in. A custom strategy can be written in code. | M1 | #35, #50, #37, #58, #82 | Partial: comparison and change stamps run end to end on workers (#82); events pushed in, kept, fetched and sealed (#37); received by webhook, and a pushed dataset compared in full on its schedule through `list_all()` (#58) |
-| R3.3 | A dataset read by change stamp can also be compared in full on a schedule, to catch what the stamp missed. | M1 | #44, #82 | Planned |
+| R3.3 | A dataset read by change stamp can also be compared in full on a schedule, to catch what the stamp missed. | M1 | #44, #82, #164 | Planned |
 | R3.4 | Partitions name business slices with an explicit time zone. They are the unit of planning, reading again, checking and backfilling. | M1 | #35, #50, #82, #94 | Partial: declared and stored; a dataset's one slice planned on workers (#82); a table's slices, a row each, planned, read and scheduled per row (#94); a dataset split by a day, a month or a value is not planned yet |
 | R3.5 | Each read produces a version that is never changed afterwards. Versions are kept for a set time. | M1 | #35, #126 | Partial: versions kept unchanged; keeping times default to 180 days, nothing expires yet (retention is #126) |
 | R3.6 | Reading never waits for a destination. What was read is stored durably first, so a destination being down can't lose a read. | M1 | #35, #82, #36 | Done: versions stored, sealed by seal tasks and delivered from storage by deliver tasks on workers (#82) |
@@ -203,6 +203,8 @@ The change that closes an issue updates the Issues and Status of its requirement
 | R3.31 | The events the hub publishes have a declared, versioned shape. Adding a field keeps the version; a change that would break a subscriber is a new version, and the old one goes on until no subscriber uses it. | MX | — | None |
 | R3.32 | A destination that sends statuses over time (received, then processed, or failed hours later), as business documents exchanged with an application often do, keeps each delivery's state up to date from those statuses; a failure that arrives later fails the delivery, which can then be retried like any other. It extends R3.17. | MX | — | None |
 | R3.33 | Request and reply over events: a flow sends a request as an event and waits, within a time limit, for the reply that names it. | MX | — | None |
+| R3.34 | A record is deleted only once its source says it is gone. However a delete is found (a full comparison, a webhook, a manual sync), one record or thousands, the hub first asks the source for that record by its id, before anyone is asked to approve the delete; an error or no answer never counts as gone. A connector that can't fetch a record by its id can't delete (owner, 25-Dec-2026). | M1 | #164 | Planned |
+| R3.35 | One dataset can be fed by several triggers at once: a scheduled poll, webhooks, a scheduled full comparison, and an operator's sync by id. Each leads to the same steps after it: the record fetched, sealed into the dataset, then each route's transform, approval and delivery, written once (owner, 25-Dec-2026). | M1 | #164 | Planned |
 
 ### Area 4 — Transforming
 
@@ -233,6 +235,7 @@ The change that closes an issue updates the Issues and Status of its requirement
 | R5.11 | With several servers running, exactly one schedules. | M1 | #44 | Done |
 | R5.12 | A pause can be given an end, after which it lifts by itself. | M1 | #44 | Done |
 | R5.13 | Schedules and readiness can follow a business calendar: working days and public holidays, per environment. | MX | — | None |
+| R5.14 | An operator syncs records by their ids, at most 100 at a time, or starts a full comparison, from the dashboard, the command line or the API; it goes ahead of scheduled work. A force push sends a record that hasn't changed again, with a reason, to the routes chosen, and still goes through their approval rules (owner, 25-Dec-2026). | M1 | #164 | Planned |
 
 ### Area 6 — Reliability
 
@@ -327,7 +330,7 @@ The change that closes an issue updates the Issues and Status of its requirement
 | R10.11 | Tokens can expire, and each is limited to a role. | M1 | #57 | Done |
 | R10.12 | Repeated failed sign-ins are slowed, by user and by address. Signing out, or a new password, ends every session of that user. | M1 | #16 | Done |
 | R10.13 | There is always an administrator: the last one cannot lose the role. A token never acts above its user: when a user is demoted, disabled or removed, their tokens follow at once. | M1 | #16, #57 | Done: users are only disabled, never removed |
-| R10.14 | The key that encrypts stored secrets can be changed; every secret is then sealed again under the new key. | M1 | #129 | Planned |
+| R10.14 | The key that encrypts stored secrets can be changed; every secret is then sealed again under the new key. | M1 | #129 | Done |
 | R10.15 | Building a package warns when a secret is written out in plain instead of being named. | M1 | #52 | Done |
 | R10.16 | A person's data can be erased on request from every copy the hub keeps, and from what a destination holds when its route can delete. Fields marked as personal data are encrypted with a key for each person, and erasing destroys that key, so no sealed version is rewritten. Each erasure is recorded without the data, and applied again after a restore. Planned no later than early 2027, ahead of India's data protection duties (owner, 28-Nov-2026). | M2 | — | None: review the date around Feb-2027 (owner, 18-Dec-2026) |
 
