@@ -36,8 +36,9 @@ Non-goals: progress of an upload (it needs a script); resuming a broken one; bui
 The form's token is its first field. For a `multipart/form-data` POST to a path on a short list
 (the Packages page), the gate reads only until that first field is complete, at most 64 kB, checks it,
 and hands the route what it read followed by the rest as it arrives. A form whose first field is not
-the token is refused as every form without one is. Everywhere else a multipart form is refused as
-today, so no other page can be sent a file.
+the token is refused as every form without one is. Everywhere else a multipart form is refused
+before it is read. An ordinary form has a size limit, 1 MB, counted as it arrives, the sign-in page's
+too; one over it is answered with a page that says so (413). Webhooks and the API keep their own limits.
 
 Rejected: the route checking the token itself (one page outside the gate, where the next one is
 forgotten); the token in the address (it lands in logs and history); reading the form whole (500 MB
@@ -121,6 +122,8 @@ all (the audit page narrows by item, and would not find it from the person).
   before the file is read; refused and audited (tests: each).
 - Another site makes an operator's browser publish: the Origin and the form token, checked before the
   file is read (tests: a wrong token, none, a token after the file, another Origin).
+- A file is sent to a page that takes none, or a form is over its size limit: the gate refuses it
+  (tests: with and without a session, with the token in a header).
 - An operator, or a session taken over, fills the disk or memory: the cap is enforced on the bytes as
   they arrive, not on a length they declare; two at once; a stalled upload ends; the file is gone with
   the request; publishes an hour and the quota as before (tests: each).
