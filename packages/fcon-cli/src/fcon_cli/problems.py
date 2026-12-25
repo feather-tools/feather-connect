@@ -816,6 +816,19 @@ def connection_refused(reason: str) -> Problem:
     return Problem(Level.ERROR, f"{reason}.")
 
 
+def resealing_stopped() -> Problem:
+    """The problem when Ctrl+C or the database stopped `fcon secrets reseal` before its end: nothing is lost, and it is run again."""
+    return Problem(
+        Level.ERROR,
+        "stopped before every secret was sealed again.",
+        (
+            "Those sealed already stay so, and the others still open with FCON_ENCRYPTION_KEY_PREVIOUS.",
+            "If you did not stop it, check the database: fcon db status",
+            "Run it again for the rest: fcon secrets reseal --by <your user name>",
+        ),
+    )
+
+
 def no_secret_value() -> Problem:
     """The problem when set-secret was given no value."""
     return Problem(

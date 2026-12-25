@@ -125,7 +125,7 @@ def index_address(url: str) -> str:
     return url if url.endswith("/") else url + "/"
 
 
-def _place(tenant_id: str, url: str) -> Place:
+def password_place(tenant_id: str, url: str) -> Place:
     """Where an index's password is sealed: its tenant and its address."""
     return Place(tenant_id, f"package index {url}", "password")
 
@@ -178,7 +178,7 @@ def add_index(store: Store, caller: Caller, new: NewIndex, key: EncryptionKey | 
             values: dict[str, object] = {"url": url, "position": 1 if found is None else found.position}
             values["username"] = new.username
             if new.password is not None and key is not None:
-                values["password"] = key.seal(new.password, _place(tx.tenant_id, url))
+                values["password"] = key.seal(new.password, password_place(tx.tenant_id, url))
                 values["password_key_id"] = key.key_id
             tx.insert(PACKAGE_INDEX, values)
     except AlreadyExistsError:
@@ -221,7 +221,7 @@ def indexes_to_ask(tx: Transaction, key: EncryptionKey | None) -> list[PackageIn
         if row.password is not None and row.password_key_id is not None:
             if key is None:
                 raise NoKeyForPasswordError(row.url)
-            password = key.open(row.password, row.password_key_id, _place(tx.tenant_id, row.url))
+            password = key.open(row.password, row.password_key_id, password_place(tx.tenant_id, row.url))
         indexes.append(PackageIndex(row.url, row.username, password))
     return indexes or [PYPI]
 

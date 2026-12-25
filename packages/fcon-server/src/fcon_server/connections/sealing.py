@@ -7,7 +7,7 @@ name, and `open` refuses a value whose place is not the row's: a sealed value co
 row does not open. The key id, kept on the row, tells a value sealed under another key apart from
 a broken or moved one. FCON_ENCRYPTION_KEY_PREVIOUS, when given, still opens what it sealed, so
 the key can be replaced the way FCON_SECRET_KEY is; setting a secret again seals it under the
-current key. `keyed_hash` gives a value's HMAC-SHA256 under a key derived from the current one for
+current key, and `fcon secrets reseal` seals them all again (`fcon_server.resealing`). `keyed_hash` gives a value's HMAC-SHA256 under a key derived from the current one for
 a purpose, so equal values can be found without keeping them (a refresh token's, oauth2-tokens
 design decision 4). Never logs, and no error carries, a secret's or a key's value.
 """
@@ -73,19 +73,24 @@ def _fernet(text: str) -> tuple[Fernet, str]:
     return fernet, hmac.new(text.encode(), _KEY_ID_LABEL, hashlib.sha256).hexdigest()[:16]
 
 
+def _keyed_hash(text: bytes, value: str, purpose: bytes) -> str:
+    """The value's HMAC-SHA256, in hex, under a key derived from the key `text` for `purpose`."""
+    derived = hmac.new(text, purpose, hashlib.sha256).digest()
+    return hmac.new(derived, value.encode(), hashlib.sha256).hexdigest()
+
+
 class EncryptionKey:
     """FCON_ENCRYPTION_KEY, and FCON_ENCRYPTION_KEY_PREVIOUS if any, with their key ids; never shows a value."""
 
     def __init__(self, text: str, previous: str | None = None) -> None:
         """The key `text` gives, opening also what `previous` sealed; raises `NotAFernetKeyError` for either."""
         current, self.key_id = _fernet(text)
-        self._text = text.encode()
         keys = [current]
-        self._key_ids = {self.key_id}
+        self._texts = {self.key_id: text.encode()}  # by key id: the current key's, then the previous one's
         if previous is not None:
             older, older_id = _fernet(previous)
             keys.append(older)
-            self._key_ids.add(older_id)
+            self._texts.setdefault(older_id, previous.encode())
         self._fernet = MultiFernet(keys)
 
     def __repr__(self) -> str:  # never in a log or a traceback's locals
@@ -97,8 +102,12 @@ class EncryptionKey:
 
     def keyed_hash(self, value: str, purpose: bytes) -> str:
         """The value's HMAC-SHA256, in hex, under a key derived from the current key for `purpose`; its key id is `key_id`."""
-        derived = hmac.new(self._text, purpose, hashlib.sha256).digest()
-        return hmac.new(derived, value.encode(), hashlib.sha256).hexdigest()
+        return _keyed_hash(self._texts[self.key_id], value, purpose)
+
+    def is_hash_of(self, hashed: str, key_id: str, value: str, purpose: bytes) -> bool:
+        """Whether `hashed` is the value's keyed hash for `purpose` under the key `key_id` names; no for an unknown key."""
+        text = self._texts.get(key_id)
+        return text is not None and hmac.compare_digest(hashed, _keyed_hash(text, value, purpose))
 
     def open(self, sealed: bytes, key_id: str, place: Place) -> str:
         """The value `sealed` holds, sealed for `place` under the key `key_id` names.
@@ -106,7 +115,7 @@ class EncryptionKey:
         Raises `SealedUnderAnotherKeyError` when `key_id` is neither the current nor the previous
         key's, and `CannotOpenError` when the bytes are broken or were sealed for another place.
         """
-        if key_id not in self._key_ids:
+        if key_id not in self._texts:
             raise SealedUnderAnotherKeyError(place)
         try:
             opened: list[str] = json.loads(self._fernet.decrypt(sealed))

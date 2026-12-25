@@ -138,8 +138,8 @@ weekly as a report, the Windows and macOS tests do not block, Dependabot propose
     Feather Connect.
 11. Every table, call, token, session, log line, audit record and job carries the tenant; code
     takes it only from the request's or job's context, never from an address or a request body.
-    The engine's claim and the sweeper's scans read across tenants; the row found gives its
-    writes' tenant (ADR 0030).
+    The engine's claim, the sweeper's scans and the scan of what a changed key must seal again
+    (ADR 0051) read across tenants; the row found gives its writes' tenant (ADR 0030).
 12. Every table has `created_at` and `created_by`; a table whose rows change also has
     `updated_at`, `updated_by` and `row_version`. Times are `timestamptz` in UTC, from the clock
     object; SQL never calls `now()`, and leases and expiries several servers compare take the
@@ -166,7 +166,8 @@ weekly as a report, the Windows and macOS tests do not block, Dependabot propose
     counted in place by the budget service, never audited, while the limits stay audited (ADR
     0048; the owner, 23-Dec-2026); changes kept while they wait for approval, written and deleted
     set-based, never audited, so the audit log never holds a record, while the holds and waiting
-    records stay audited (ADR 0049; the owner, 23-Dec-2026); and the engine's own
+    records stay audited (ADR 0049; the owner, 23-Dec-2026); secrets sealed again under a new key,
+    which keep their row's version, time and "by", audited once per run (ADR 0051); and the engine's own
     moves, without an audit record, and its claim's index, not led by `tenant_id` (ADR 0030).
     Record state's last-changed version is a plain id, unindexed, so its updates stay HOT (ADR
     0020). Checked by review.
