@@ -27,14 +27,14 @@ does. A clock can be set back, by a time correction or a move to a standby serve
 that would look older, and be dropped. In short:
 
 1. A read draws an *asked* ticket and commits it before each question to the source: a list or a poll is
-   one question, a batch of keys another. It draws the *answered* ticket in the transaction that stores
+   one question, a request to fetch keys another. It draws the *answered* ticket in the transaction that stores
    a block. Each block keeps both.
 2. Each record keeps the tickets of the block that last settled it.
 3. In the seal, under the slice's lock, a copy whose read asked after the kept answer wins. One
    answered before the kept one was asked is left out. Any other overlapped: equal content changes
    nothing, and different content is settled by asking the source for that record again.
 4. Every answer settles its record, also one that found it unchanged, unusable, or gone and unknown to the
-   hub. A dataset that can be read in one way only needs no such note, as its reads never overlap.
+   hub. A dataset that can only ever be read in one way needs no such note, as its reads never overlap.
 5. A time shown to people stays a time. Tickets are never shown and never leave the database.
 
 ### Consequences

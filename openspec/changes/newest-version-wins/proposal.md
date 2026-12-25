@@ -27,8 +27,7 @@ approver is never shown a false mass delete.
   The same holds for a record one read found gone.
 - **A full read deletes nothing by itself**: the hub asks the source for each record the read lacked, by
   its key. Only "not there" deletes. The checks stay within the call budget and go on where they stopped.
-- **An incomplete list is found out**: when more than half of the first 100 records checked are still
-  there, the read fails, saying so, and nothing of it is kept.
+- **An incomplete list is found out**: when more than 50 of the first 100 records checked are still there, the read fails, saying so, and nothing of it is kept.
 - **BREAKING for a connector that can't fetch by key**: its full reads no longer delete. They count and
   log the records they lacked, and `fcon check` warns, saying how to add `fetch`.
 - **Events no longer wait for a comparison**: a slice can be compared and take events at once.

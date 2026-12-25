@@ -19,18 +19,19 @@
 - [ ] 2.12 running-work: a killed command's slice is read again
 - [ ] 2.13 events-and-readiness: an event that says an order was deleted
 - [ ] 2.14 stored-data: a read overtaken by another is refused
+- [ ] 2.15 running-work: an order the source always fails on is kept, and the rest delivered
 
 ## 3. What no scenario drives — each arrives with the inner test that needs it
 
 - [ ] 3.1 The migration (adds only) and the app user's grant on the sequence; the previous version's statements run on the upgraded database
 - [ ] 3.2 The rule that orders two copies, as plain values: newer, older, not sure; no database, no clock
 - [ ] 3.3 An asked ticket committed before each question, an answered one with each block
-- [ ] 3.4 One open read per slice and way; a task's read takes its lock at its start; clean-ups touch only their own way; a killed command's slice is freed once its lease has run out, and a command that lost its slice stops
+- [ ] 3.4 One open read per slice and way; a task's read takes its lock at its start; clean-ups touch only their own way; leases written from the database's clock; a killed command's slice is freed once its lease has run out, and a command that lost its slice stops
 - [ ] 3.5 The seal: each copy and each "gone" compared by the rule; a record found unchanged that changed since; a record set aside is never taken as different; no delete inferred
-- [ ] 3.6 Tickets noted for every answer (unchanged, unusable, never held) of a dataset that can be read in more than one way, and for no other; pages show no record that was never held
+- [ ] 3.6 Tickets noted for every answer (unchanged, unusable, never held) of a pushed dataset, scheduled or not, and for no other; pages show no record that was never held
 - [ ] 3.7 Asking again: the trigger event stored in the seal, once per waiting key, its seal task added after; an event seal's own "not sure" waits as a try, then is set aside with its reason; no restart of a readiness quiet time
 - [ ] 3.8 One open seal task of each kind per slice, every look-up of the next seal naming its kind; events fetched by the definition in force; the plan's coming back and the handing on of events taken out
-- [ ] 3.9 The missing records and their fetches in a complete read; taken over by the next attempt from what is stored, a try spared only when more answers are stored than at its start; a fresh sign-in for each fetch; the early stop; no answer set aside
+- [ ] 3.9 The missing records and their fetches in a complete read; taken over by the next attempt from what is stored, a try spared only when more answers are stored than at its start, and a budget wait then counted as progress; what has no answer after the last try kept, the rest sealed; a fresh sign-in for each fetch; the early stop; no answer set aside
 - [ ] 3.10 The host fetches for one slice of a table; the catalog says so; a package built earlier counts as having no fetch
 - [ ] 3.11 The in-memory engine, `MemorySource` and `fcon data read` in full delete by the same rule
 - [ ] 3.12 A comparison of a million unchanged records sealed: its time measured, noted in this file

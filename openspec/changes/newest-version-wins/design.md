@@ -34,8 +34,8 @@ id, force push and the SAP feed (#208); what a destination was sent twice (#202)
 
 A ticket is a number from one database sequence, as a shop's queue machine gives them. A read draws one
 before each question to its source (*asked*), committed before the question goes out, and one in the
-transaction that stores each block (*answered*). Each block keeps both. A list or a poll is one question;
-each batch of keys to fetch is another.
+transaction that stores each block (*answered*). Each block keeps both. A list or a poll is one question; each request to fetch keys is another, however many batches
+the host makes of it, as the worker sees none of them before it is asked.
 
 | Copy A | Copy B | What the hub knows |
 |---|---|---|
@@ -72,7 +72,7 @@ overlaps 15 to 16 and the content differs, so "paid" is left out and the order a
 A price goes 10, 12, then 10 again. The hub holds 10. A comparison lists 12; meanwhile a fetch finds 10,
 "unchanged". If the hub noted nothing, the comparison would look newer than the kept 10 and write 12.
 
-So for a dataset that can be read in more than one way (today: pushed and compared), a seal notes the tickets of
+So for a pushed dataset, scheduled or not, a seal notes the tickets of
 every answer it has, always:
 
 - a record found unchanged;
@@ -80,8 +80,9 @@ every answer it has, always:
   move up, so an older copy or an older "gone" doesn't get past it;
 - one the hub never held that a fetch found gone or unusable: a row marked "not there", shown on no page.
 
-For that, its reads keep the key and fingerprint of all they read. A dataset read in one way only needs none of this:
-its reads never overlap, so it writes what it writes today.
+For that, its reads keep the key and fingerprint of all they read. Any other dataset is read in one way only until
+#207: its reads never overlap, so it writes what it writes today. Whether a dataset is compared isn't asked: an
+operator can clear the schedule while a comparison is open.
 
 *Cost:* a comparison writes two numbers on every record it listed, in place, usually once a night. Expected at a few
 seconds for a million records; measured in task 3.12. *Rejected:* writing them only while another read is open. It
@@ -105,7 +106,11 @@ added in the next transaction, and by the sweeper if the worker dies in between.
   kept changing while it was read: send its event again". Until then the kept copy stays.
 - **How many:** at most the records other reads settled while the slower read was open.
 
-The hub's own questions are marked as such. One still waiting keeps a readiness period open, as its data
+Only a pushed dataset has an inbox, so only there does "not sure" ask again; elsewhere it can only be one new key that
+two rows of a table list at once, and the later seal wins, as today.
+
+The hub's own questions are marked as such. One that waits for its next try holds back no real event of its record: both
+are fetched, and tickets order the answers. One still waiting keeps a readiness period open, as its data
 isn't settled; it doesn't restart the source's quiet time, since the source sent nothing.
 
 *Rejected:* asking in the seal itself, which holds the slice's lock and would wait on the source.
@@ -123,9 +128,10 @@ record, so two polls of two flows can overlap. Clean-ups, orphans and waits look
 **A slice held by a killed read (202, 2).** A version belongs to a task, or to a command (`fcon data read`). A task's is
 freed by what happens to the task. A command's has only its lease, five minutes renewed with each block, and nothing
 looks at it today, so a killed command holds its slice for good. Now a read that finds its way taken by a version of no
-task, its lease run out by the database's clock, cleans that up and goes on. A read still checking deletes is a task's,
+task, its lease run out, cleans that up and goes on. A read still checking deletes is a task's,
 so it is never touched. `resume_read`, which takes over any read by its lease alone and which nothing but tests calls,
-is removed. A command that was only slow finds its version gone at its next block or its seal, and stops:
+is removed. Leases are written from the database's
+clock as well as judged by it; today they are written from the worker's. A command that was only slow finds its version gone at its next block or its seal, and stops:
 "another read took the slice over: read again".
 
 ### 6. No `fetch`, no comparison beside events; with `fetch`, always ask
@@ -161,21 +167,25 @@ so checks that take hours don't outlive their token.
 | The source's answer for a missing record | What happens |
 |---|---|
 | The record, or one the dataset's transform skips | Stored as read: the list left it out |
-| Not there | Stored as a delete, in the read's version |
-| An error for now, a crash, the time limit | The task is tried again, going on where it stopped |
+| Not there | Stored as a delete, in the read's version; it deletes only a record that is still in that slice |
+| An error for now, a crash, the time limit | The other batches go on, and the task is tried again for what has no answer. After its last try those records are kept, counted and logged, and the read is sealed without them |
 | An error for good, or no word about it | The record is kept, its key stored as read, and set aside as "fetch failed", as an event's is |
 
 **Going on.** When the list ends, the version keeps the list's asked ticket. A version with one isn't cleaned up
 when an attempt ends: the next attempt takes it over, as one that waited for its budget is today, and lists
 nothing again. What is left to check needs no cursor: the missing records are worked out again, and those already
 answered are among the version's stored keys and deletes. A try is spent unless the version holds more answers at its end than at its
-start, the rule issue 179 set for a stored position. A list cut short is thrown away, so it spends one. Missing records are finite, so it ends.
+start, the rule issue 179 set for a stored position. A list cut short is thrown away, so it spends one. Missing records are finite, so it ends. One record
+the source always fails on so holds up nothing else: the next full read asks for it again.
 
-**An incomplete list.** The keys are checked in the order of their hash, so the first 100 are a fair sample of
-all. They are counted from the stored answers, on taking a read over too, and no fetch goes past 100 before they are
-judged: a first fetch of 60 is followed by one of 40. When more than half of them are still there, the read fails for good: "the source's list is incomplete:
+Waiting for the budget keeps the version too, a comparison's as well once its list has ended. A turn that stored an
+answer counts as progress, so the rule that stops a task after three waits without any (`hosting/calls.py`) doesn't
+stop a long check.
+
+**An incomplete list.** The keys are checked in the order of their hash, so the first 100 answers are a fair sample of all. They are counted from the stored answers, on taking a read over too, and no fetch goes past 100 before they are
+judged: a first fetch of 60 is followed by one of 40. When more than 50 of those 100 are still there, the read fails for good: "the source's list is incomplete:
 73 of the first 100 records it left out are still there. Nothing was changed. Check the source, then run it
-again." Its version is cleaned up.
+again." Its version is cleaned up. With fewer than 100 answers there is no such test: each is only believed for its own record.
 
 **Example.** A comparison lacks 50,000 of 200,000 products. At 100 a query Postgres needs 500 queries. A source
 that takes one call for each, under a budget of 10,000 calls an hour, needs 5 hours, in five windows. Then one
@@ -241,14 +251,16 @@ Against a real Postgres, with a source whose answers the test holds back and let
     holds what the source has.
 11. A change of a record waits for approval. A comparison, an event, a record asked for again and a checked delete each
     bring a later one: none is sent before the decision, and after it the newest goes.
-12. An incomplete list, an error, a time-out and a silent source each delete nothing.
-13. A mass delete checked across three budget windows, a time-out and a killed worker: no key whose answer was stored is
+12. An incomplete list, an error, a time-out and a silent source each delete nothing. One record the source always fails
+    on is kept, and the read's other changes and deletes are sealed.
+13. A mass delete checked across six budget windows, a time-out and a killed worker: no key whose answer was stored is
     asked for again, and one version holds every delete. A sample of 100 cut in two, or stored just before a crash, is
     judged as a whole. An access token that expires every few fetches changes nothing.
 14. A comparison's seal and an event seal of one slice at the same moment, both ways round: neither locks the other out.
 15. A route holds commit 6 of a record; a delivery of commit 5, retried or released later, leaves that record out.
 16. A poll sealed in parts, with another read of its slice waiting for the lock: it gets in only after the last part.
 17. An event stored with its record under a version without `fetch`, sealed after a switch to one with it: it is fetched.
+    A schedule cleared while its comparison is open: the older copy still doesn't win.
 18. A command killed mid-read: the next read waits out its lease, then goes on. A slow command that lost its slice writes
     nothing more. A read checking deletes, its worker dead, is not taken for one.
 
@@ -310,3 +322,4 @@ ADR 0055 is still to be accepted.
 | Round | Level 1 | Level 2 | What came of it |
 |---|---|---|---|
 | 1 | 10 | 2 | Tickets are noted always, not only while another read is open (1, 2). Events are fetched by the definition in force (5, 6). The sample is judged from what is stored (7), the empty list refused first (11), next-seal look-ups name their kind (10), workers stopped for the upgrade (4), an unused take-over removed (9). Said more exactly: tries (8), no lock on events (12). Not changed: a record not noticed as missing waits for the next full read (3), as a list's silence only ever makes the hub ask |
+| 2 | 1 | 3 | By Claude Sonnet, as Codex had reached its usage limit. A turn that stored an answer is progress for the budget (1). The early stop needs 50 of 100, so a few missing records never trip it (2). What has no answer after the last try is kept and the rest sealed (3). Every pushed dataset notes tickets, scheduled or not (4). Its four level 3 findings each took a sentence: a "gone" stays in its slice, leases by the database's clock, one ticket for each request, a waiting question holds back no event |

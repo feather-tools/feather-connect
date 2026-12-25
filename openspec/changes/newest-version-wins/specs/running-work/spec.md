@@ -28,7 +28,7 @@ And the warehouse still holds orders 1001, 1002 and 1003
 ```
 
 ### Requirement: An incomplete list fails the read
-The system SHALL fail a full read, keeping nothing of it, when more than half of the first 100 records it lacked are still at the source, and say what to do.
+The system SHALL fail a full read, keeping nothing of it, when more than 50 of the first 100 records it lacked are still at the source, and say what to do.
 
 #### Scenario: The source gives a third of its orders
 
@@ -53,6 +53,21 @@ And the warehouse holds 1,000 orders, of which the source no longer has 250
 When a run of the orders ends
 Then each of the 250 orders was asked for once
 And within 30 seconds the warehouse holds 750 orders
+```
+
+### Requirement: A record the source gives no answer for is kept
+The system SHALL keep a record a full read lacked when the source still fails to answer for it after the last try, say in the log how many, and deliver the rest of the read.
+
+#### Scenario: The source always fails on order 1002
+
+```gherkin
+Given a dataset of orders read in full, whose source can fetch 1 order a call, delivered to the route "warehouse"
+And the warehouse holds orders 1001, 1002 and 1003
+And the source's list leaves out orders 1002 and 1003, fails when asked for order 1002, and no longer has order 1003
+When a run of the orders ends
+Then the run succeeds
+And within 30 seconds the warehouse holds orders 1001 and 1002 only
+And the read's log says 1 record was missing and could not be checked
 ```
 
 ### Requirement: A source that can't fetch one record deletes nothing
