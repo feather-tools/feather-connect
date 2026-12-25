@@ -17,6 +17,7 @@ from fcon_server.connections.sealing import EncryptionKey, new_key_text
 from fcon_server.registry.administration import NewIndex, add_index
 from fcon_server.resealing import NotOpened, Resealed
 from fcon_server.store.clock import SystemClock
+from fcon_server.store.errors import StoreError
 from fcon_server.store.ids import new_id
 from fcon_server.store.migrate import upgrade
 from fcon_server.store.pool import OneConnectionEach
@@ -117,8 +118,9 @@ def test_the_run_is_the_secrets_commands_with_the_reason_given(fake: FakeReseali
     [
         (NoEncryptionKeyError(), "give the server FCON_ENCRYPTION_KEY"),
         (KeyboardInterrupt(), "Run it again for the rest: fcon secrets reseal"),
+        (StoreError(), "Run it again for the rest: fcon secrets reseal"),
     ],
-    ids=["no key", "stopped with Ctrl+C"],
+    ids=["no key", "stopped with Ctrl+C", "stopped by the database"],
 )
 def test_a_run_that_cannot_end_is_a_problem_said(
     fake: FakeResealing, capsys: pytest.CaptureFixture[str], raised: BaseException, said: str

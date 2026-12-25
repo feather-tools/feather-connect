@@ -19,6 +19,7 @@ from fcon_cli.settings import DatabaseSettings, load_database_settings, load_enc
 from fcon_server.connections.refusals import NoEncryptionKeyError
 from fcon_server.connections.sealing import EncryptionKey
 from fcon_server.resealing import NotOpened, Resealed, reseal
+from fcon_server.store.errors import StoreError
 from fcon_server.users.tenant import request_tenant
 
 ACTOR = "system:fcon-secrets"
@@ -72,14 +73,14 @@ def _print(done: Resealed, out: TextIO) -> None:
 def reseal_all(settings: DatabaseSettings, key: EncryptionKey | None, reason: str | None, out: TextIO) -> int:
     """Seals every secret again under `key` and says on `out` how it ended; gives the exit code.
 
-    Raises ProblemError without a key, and when the run is stopped with Ctrl+C.
+    Raises ProblemError without a key, and when Ctrl+C or the database stops the run part of the way.
     """
     store = open_store(settings)
     try:
         done = reseal(store, cli_caller(reason, ACTOR), key)
     except NoEncryptionKeyError as err:
         raise ProblemError(problems.connection_refused(str(err))) from None
-    except KeyboardInterrupt:
+    except KeyboardInterrupt, StoreError:  # Ctrl+C, or the database away or a row locked too long
         raise ProblemError(problems.resealing_stopped()) from None
     _print(done, out)
     needs_a_person = any(value.needs_a_person for value in done.not_opened)

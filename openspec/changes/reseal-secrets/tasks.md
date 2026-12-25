@@ -19,8 +19,8 @@
 
 ## 4. Completion
 
-- [ ] 4.1 The end-of-change checks for the files touched: ruff, pyright strict, vulture, deptry; the full suite runs in the merge queue
+- [x] 4.1 The end-of-change checks for the files touched: ruff, pyright strict, vulture, deptry; the full suite runs in the merge queue
 - [x] 4.2 Docs: `docs/runbook.md`, `docs/deploy.md`, `docs/server-commands.md`, `docs/architecture.md`, `AGENTS.md` conventions 11, 12, 14
-- [ ] 4.3 The code review (AGENTS.md § Review guidelines), its findings triaged
+- [x] 4.3 The code review (AGENTS.md § Review guidelines), its findings triaged
 - [x] 4.4 The review videos of the new scenarios
 - [ ] 4.5 `docs/requirements.md` § 7 (R10.14) and the change archived, after the owner's OK
