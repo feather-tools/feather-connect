@@ -1,0 +1,225 @@
+"""What becomes of a dropped flow's waiting deliveries when a switch is taken live (issue 179, convention 19).
+
+A deliver task not started moves, with its delivery, to the flow and version that have its route
+now, so the new version sends it, once and in order. When the route left the code too, nothing can
+send the delivery: it ends skipped, saying why, and blocks nothing should the route come back.
+"""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+from uuid import UUID
+
+import pytest
+from delivery_kit import fail
+from server_kit import DATASET_DEFINITION, Ledger, an_order
+from switch_kit import definitions_of, installed, switched_on
+
+from fcon_server.delivery import operating
+from fcon_server.delivery.left_behind import REVERSE_LEFT, ROUTE_LEFT
+from fcon_server.engine.claims import ClaimedTask, claim
+from fcon_server.engine.settings import default_settings
+from fcon_server.store.context import Context
+from fcon_server.store.transaction import Store
+from fcon_server.worker.versions import hostable_versions
+
+pytestmark = [pytest.mark.database, pytest.mark.usefixtures("empty_queue")]
+
+ORDERS, ROUTE = "shop-flows.orders", "shop-flows.orders-to-crm"
+OLD_FLOW, NEW_FLOW = "shop-flows.orders-sync", "shop-flows.orders-feed"
+
+
+def version_with(number: str, flow: str, *, has_route: bool = True, can_reverse: bool = False) -> bytes:
+    """shop-flows `number`'s answer: its one flow, the dataset of orders, and the flow's route to the CRM unless it has none."""
+    route: dict[str, Any] = {"name": ROUTE, "flow": flow, "dataset": ORDERS, "write_mode": "upsert"}
+    if can_reverse:
+        route["destination"] = {"can_reverse": True}
+    return definitions_of(
+        number,
+        flows=[{"name": flow, "dataset": ORDERS, "routes": [ROUTE] if has_route else []}],
+        datasets=[{"name": ORDERS, **DATASET_DEFINITION}],
+        routes=[route] if has_route else [],
+    )
+
+
+@dataclass(frozen=True)
+class Id:
+    id: UUID
+
+
+@dataclass(frozen=True)
+class Task:
+    """A delivery's task: its state, its flow's name, its version, and whether it waits for a budget."""
+
+    state: str
+    flow: str
+    package_version: str
+    waits_for_budget: str | None
+
+
+@dataclass
+class Shop:
+    """shop-flows 1.2 switched on, its one flow delivering orders to the CRM."""
+
+    store: Store
+    tenant: Context
+    ledger: Ledger
+
+    def switch(self, flow: str, *, has_route: bool = True) -> None:
+        """1.3 installed and switched on, with the one flow `flow`, and the route unless it has none."""
+        installed(self.store, self.tenant, "1.3", version_with("1.3", flow, has_route=has_route))
+        switched_on(self.store, self.tenant, "1.3")
+
+    def tasks(self, delivery_id: UUID) -> list[Task]:
+        """The delivery's tasks, oldest first."""
+        with self.store.transaction(self.tenant) as tx:
+            return tx.fetch_all(
+                Task,
+                "SELECT t.state, f.name AS flow, t.package_version, t.waits_for_budget FROM fcon.task t"
+                " JOIN fcon.catalog_entry f ON f.tenant_id = t.tenant_id AND f.id = t.flow_id"
+                " WHERE t.tenant_id = %(tenant_id)s AND f.tenant_id = %(tenant_id)s AND t.delivery_id = %(id)s"
+                " ORDER BY t.created_at, t.id",
+                {"id": delivery_id},
+            )
+
+    def task_id(self, delivery_id: UUID) -> UUID:
+        """The id of the delivery's one task."""
+        with self.store.transaction(self.tenant) as tx:
+            [found] = tx.fetch_all(
+                Id,
+                "SELECT id FROM fcon.task WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s",
+                {"id": delivery_id},
+            )
+        return found.id
+
+    def claimed(self, version: str) -> ClaimedTask | None:
+        """The next deliver task a worker hosting shop-flows `version` alone would take."""
+        with self.store.transaction(self.tenant) as tx:
+            return claim(tx, default_settings(), hosted=[("shop-flows", version)], kinds=["deliver"])
+
+
+@pytest.fixture
+def shop(store: Store, tenant: Context) -> Shop:
+    installed(store, tenant, "1.2", version_with("1.2", OLD_FLOW, can_reverse=True))
+    switched_on(store, tenant, "1.2")
+    with store.transaction(tenant) as tx:
+        dataset, route = (
+            tx.fetch_one(
+                Id,
+                "SELECT id FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND name = %(name)s",
+                {"name": each},
+            )
+            for each in (ORDERS, ROUTE)
+        )
+    assert dataset is not None and route is not None
+    return Shop(store, tenant, Ledger(store, tenant, dataset.id, route.id))
+
+
+class TestTheRouteIsStillInTheCode:
+    def test_the_new_version_takes_the_waiting_deliveries_oldest_first(self, shop: Shop):
+        first, second = shop.ledger.seal(an_order(1)), shop.ledger.seal(an_order(1, amount="11.00"))
+
+        shop.switch(NEW_FLOW)
+
+        moved = [Task("queued", NEW_FLOW, "1.3", None)]
+        assert (shop.tasks(first), shop.tasks(second)) == (moved, moved)
+        assert (shop.ledger.read(first).state, shop.ledger.read(second).state) == ("waiting", "waiting")
+        assert shop.claimed("1.2") is None
+        taken = shop.claimed("1.3")
+        assert taken is not None and taken.delivery_id == first
+        assert [each.version for each in hostable_versions(shop.store, shop.tenant)] == ["1.3"]
+
+    def test_a_delivery_cut_short_goes_on_from_its_block_done(self, shop: Shop):
+        """The same delivery goes on, so what it sent already is not sent again."""
+        delivery_id = shop.ledger.seal(an_order(1))
+        shop.ledger.started(delivery_id)
+
+        shop.switch(NEW_FLOW)
+
+        assert shop.ledger.read(delivery_id).state == "applying"
+        assert shop.tasks(delivery_id) == [Task("queued", NEW_FLOW, "1.3", None)]
+
+    def test_one_waiting_for_a_budget_is_queued_to_ask_the_new_versions(
+        self, shop: Shop, force_task: Callable[..., None]
+    ):
+        delivery_id = shop.ledger.seal(an_order(1))
+        force_task(
+            shop.tenant,
+            shop.task_id(delivery_id),
+            state="waiting",
+            waiting_reason="budget",
+            waits_for_budget="crm-calls",
+        )
+
+        shop.switch(NEW_FLOW)
+
+        assert shop.tasks(delivery_id) == [Task("queued", NEW_FLOW, "1.3", None)]
+
+
+class TestTheRouteLeftTheCodeToo:
+    def ended(self, shop: Shop, delivery_id: UUID) -> tuple[str, str | None, list[str]]:
+        """The delivery's state and reason, and its tasks' states."""
+        found = shop.ledger.read(delivery_id)
+        return found.state, found.reason, [task.state for task in shop.tasks(delivery_id)]
+
+    def test_a_waiting_delivery_is_skipped_saying_why(self, shop: Shop):
+        delivery_id = shop.ledger.seal(an_order(1))
+
+        shop.switch(NEW_FLOW, has_route=False)
+
+        assert self.ended(shop, delivery_id) == ("skipped", ROUTE_LEFT, ["cancelled"])
+
+    def test_one_cut_short_is_skipped_too(self, shop: Shop):
+        delivery_id = shop.ledger.seal(an_order(1))
+        shop.ledger.started(delivery_id)
+        lose_leases(shop)
+
+        shop.switch(NEW_FLOW, has_route=False)
+
+        assert self.ended(shop, delivery_id) == ("skipped", ROUTE_LEFT, ["cancelled"])
+
+    def test_a_failed_one_queued_to_be_tried_again_is_skipped_too(self, shop: Shop):
+        delivery_id = shop.ledger.seal(an_order(1))
+        fail(shop.ledger, delivery_id)
+
+        shop.switch(NEW_FLOW, has_route=False)
+
+        assert self.ended(shop, delivery_id) == ("skipped", ROUTE_LEFT, ["cancelled"])
+
+    def test_a_reverse_not_finished_is_given_up(self, shop: Shop):
+        delivery_id = shop.ledger.seal(an_order(1))
+        shop.ledger.apply(delivery_id)
+        shop.ledger.run(lambda tx: tx.execute("DELETE FROM fcon.task WHERE tenant_id = %(tenant_id)s", {}))
+        shop.ledger.run(lambda tx: operating.reverse(tx, delivery_id, "sent by mistake"))
+
+        shop.switch(NEW_FLOW, has_route=False)
+
+        assert self.ended(shop, delivery_id) == ("applied", REVERSE_LEFT, ["cancelled"])
+
+    def test_a_delivery_held_for_a_person_stays_held(self, shop: Shop):
+        delivery_id = shop.ledger.seal(an_order(1))
+        shop.ledger.hold_whole(delivery_id)
+
+        shop.switch(NEW_FLOW, has_route=False)
+
+        assert shop.ledger.read(delivery_id).state == "held"
+
+    def test_one_a_command_is_sending_right_now_is_left_to_it(self, shop: Shop):
+        delivery_id = shop.ledger.seal(an_order(1))
+        shop.ledger.started(delivery_id)  # `fcon data deliver`: its attempt's lease is live
+
+        shop.switch(NEW_FLOW, has_route=False)
+
+        assert shop.ledger.read(delivery_id).state == "applying"
+        assert [task.state for task in shop.tasks(delivery_id)] == ["queued"]
+
+
+def lose_leases(shop: Shop) -> None:
+    """Every running attempt's lease ends, as when its sender died."""
+    shop.ledger.run(
+        lambda tx: tx.execute(
+            "UPDATE fcon.delivery_attempt SET lease_ends_at = statement_timestamp() - interval '1 second'"
+            " WHERE tenant_id = %(tenant_id)s",
+            {},
+        )
+    )

@@ -10,6 +10,7 @@ that records the delivery's (decision 6's table):
 | tried again (a passing error) | queued, spending no try, after a wait that grows with the delivery's tries |
 | waiting behind an earlier delivery, paused, being delivered | queued, no try spent: a minute, the pause, a lease |
 | it cannot start (held, skipped, superseded, lost) | cancelled; done if applied or reversed |
+| its route left the code | cancelled, the delivery skipped, saying why (`delivery.left_behind`) |
 
 A failed delivery whose task an operator retried (`fcon retry`) is moved to waiting first, with
 fresh tries. What waits for a person is judged before anything is sent (`fcon_server.delivery.gate`,
@@ -54,8 +55,10 @@ from fcon_server.delivery import gate, ledger, operating, order, outgoing, paren
 from fcon_server.delivery.gate import CannotKeepError, ShapedOtherwiseError
 from fcon_server.delivery.gate_host import CannotReadError
 from fcon_server.delivery.ledger import StateMoveError
+from fcon_server.delivery.left_behind import end_without_route
 from fcon_server.delivery.order import BeingDelivered, Paused, Started, WaitingBehind
 from fcon_server.delivery.recording import ErrorKind
+from fcon_server.delivery.routes import RouteNotInCodeError
 from fcon_server.engine.attempts import (
     LastingError,
     PassingError,
@@ -296,7 +299,7 @@ def _delivered(  # noqa: PLR0913  # the task, where it runs, its host, what the 
     """Starts the task's delivery and sends it, or ends the task as the ledger's answer says; gives its state after.
 
     A slice that can no longer be read fails the delivery and the task as lasting, as `fcon data
-    deliver` fails it.
+    deliver` fails it. A route that left the code ends both (`_without_route`).
     """
     try:
         with store.transaction(context) as tx:
@@ -305,6 +308,8 @@ def _delivered(  # noqa: PLR0913  # the task, where it runs, its host, what the 
             started_state = ledger.read(tx, _delivery_of(task.claimed)).state
     except StateMoveError:
         return _not_startable(store, context, task, timing.jitter)
+    except RouteNotInCodeError:
+        return _without_route(store, context, task, timing.jitter)
     except SnapshotError as err:  # the delivery fails too, so its route and slice do not wait behind it
         return _failed_unstarted(store, context, task, timing.jitter, str(err))
     if isinstance(answer, Started):
@@ -379,6 +384,19 @@ def _not_startable(store: Store, context: Context, task: RunningTask, jitter: Ji
             return retry(tx, task.claimed, task.settings, error, jitter)
         finish_cancelled(tx, task.claimed)
         return "cancelled"
+
+
+def _without_route(store: Store, context: Context, task: RunningTask, jitter: Jitter) -> str:
+    """Ends the delivery whose route left the code, saying why, and cancels the task; gives the task's state after.
+
+    While another sender is sending it, the task is queued again instead, spending no try, and settles it then.
+    """
+    with store.transaction(context) as tx:
+        if end_without_route(tx, _delivery_of(task.claimed)):
+            finish_cancelled(tx, task.claimed)
+            return "cancelled"
+        error = PassingError("another sender is delivering it", order.LEASE, spends_try=False)
+        return retry(tx, task.claimed, task.settings, error, jitter)
 
 
 def _wait(

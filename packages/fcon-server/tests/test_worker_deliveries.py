@@ -25,6 +25,7 @@ from fcon_server.data.snapshot import SnapshotError
 from fcon_server.data.versions import Dataset
 from fcon_server.delivery import order
 from fcon_server.delivery.ledger import StateMoveError
+from fcon_server.delivery.left_behind import ROUTE_LEFT
 from fcon_server.delivery.order import Started
 from fcon_server.delivery.sending import LeaseLostError as LeaseLostAttemptError
 from fcon_server.delivery.sending import RecordsGoneError
@@ -621,6 +622,39 @@ class TestWhatCannotBeRead:
 
         assert warehouse.attempts(delivery_id) == [Attempt("failed", "the record 1 is in version 1, which is lost")]
         assert (warehouse.state(delivery_id), warehouse.task(claimed.id).state) == ("failed", "failed")
+
+
+class TestARouteThatLeftTheCode:
+    """Its flow stayed, or its task had started, as a version without the route was switched on (issue 179)."""
+
+    def leave(self, warehouse: Warehouse) -> None:
+        """The package's route leaves the code, as a switch to a version without it writes."""
+        with warehouse.store.transaction(warehouse.tenant) as tx:
+            tx.execute(
+                "UPDATE fcon.catalog_entry SET is_in_code = false WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+                {"id": warehouse.entry("warehouse")},
+            )
+
+    def test_its_waiting_delivery_is_skipped_and_the_task_cancelled(self, warehouse: Warehouse, host: Host):
+        delivery_id = warehouse.seal(1)
+        claimed = warehouse.claimed()
+        self.leave(warehouse)
+
+        deliver(warehouse, claimed, host)
+
+        found = warehouse.ledger.read(delivery_id)
+        assert (found.state, found.reason) == ("skipped", ROUTE_LEFT)
+        assert (warehouse.task(claimed.id).state, warehouse.received()) == ("cancelled", [])
+
+    def test_one_another_sender_is_sending_is_asked_again_later(self, warehouse: Warehouse, host: Host):
+        delivery_id = warehouse.seal(1)
+        warehouse.ledger.started(delivery_id)  # `fcon data deliver`: its attempt's lease is live
+        claimed = warehouse.claimed()
+        self.leave(warehouse)
+
+        deliver(warehouse, claimed, host)
+
+        assert (warehouse.state(delivery_id), warehouse.task(claimed.id).state) == ("applying", "queued")
 
 
 def test_an_error_of_the_hubs_own_leaves_the_task_to_the_sweeper(
