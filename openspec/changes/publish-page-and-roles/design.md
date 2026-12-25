@@ -67,7 +67,8 @@ Python and every host already use).
 ### 3. An upload can't hold the server
 
 Two uploads are received at once by a server; a third is refused with 503, to try again in a few
-minutes. An upload that sends nothing for 60 seconds is ended, so none holds its place for ever.
+minutes. An upload that sends nothing for 60 seconds, or takes over an hour in all, is ended, so
+none holds its place for ever.
 The rate, 20 publishes an hour for a person, is counted by `publish` as before.
 
 Rejected: no limit (each upload may take 500 MB of disk, and an operator's session can open many); a
