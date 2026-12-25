@@ -53,7 +53,7 @@ logged in the same form.
 
 The order: the caller's right, before any of the file is read; the size, while it arrives, against
 the registry's cap; then everything `publish` checks. A file over the cap is no longer written, and
-the rest of it is thrown away as it arrives, up to as much again, because a browser shows no answer
+the rest of it is thrown away as it arrives, up to 1 GB, because a browser shows no answer
 to a form it is still sending. Past that the connection is closed.
 
 In the standard setup the server gets a volume for these files, named by `TMPDIR`; its `/tmp` stays
@@ -69,6 +69,11 @@ Python and every host already use).
 Two uploads are received at once by a server; a third is refused with 503, to try again in a few
 minutes. An upload that sends nothing for 60 seconds, or takes over an hour in all, is ended, so
 none holds its place for ever.
+The files received are published one at a time, so a second press while the first is being published
+finds it published; a publish waits 15 minutes for the one before it, then is refused as above. The
+registry alone does not give that: a second publish takes over a first that is unfinished, as one cut
+off is, and two at once could both fail (found by the verifier).
+
 The rate, 20 publishes an hour for a person, is counted by `publish` as before.
 
 Rejected: no limit (each upload may take 500 MB of disk, and an operator's session can open many); a
