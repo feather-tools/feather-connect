@@ -219,16 +219,19 @@ def _named_id(tx, name):
     return rows[0].id
 
 
-def _claim_and_end(store, context, task_id, kind, outcome):
-    """The task claimed, as a worker claims it, and ended: done, or failed with a lasting error."""
-    with store.transaction(context) as tx:
-        claimed = claim(tx, default_settings(), kinds=[kind])
-        if claimed is None or claimed.id != task_id:
-            raise SystemExit("expected to claim the %s task %s, claimed %r" % (kind, task_id, claimed))
-        if outcome == "done":
-            finish(tx, claimed)
-        else:
-            fail(tx, claimed, LastingError(message=outcome))
+def _claim_and_end(tx, task_id, kind, outcome):
+    """The task claimed, as a worker claims it, and ended: done, or failed with a lasting error.
+
+    In the transaction that added it: a worker of the scenario that hosts the flow never sees it queued, so
+    it can't claim it first.
+    """
+    claimed = claim(tx, default_settings(), kinds=[kind])
+    if claimed is None or claimed.id != task_id:
+        raise SystemExit("expected to claim the %s task %s, claimed %r" % (kind, task_id, claimed))
+    if outcome == "done":
+        finish(tx, claimed)
+    else:
+        fail(tx, claimed, LastingError(message=outcome))
 
 
 def ended_read(store, context, asked):
@@ -238,7 +241,7 @@ def ended_read(store, context, asked):
         run_id = add_run(tx, NewRun(flow_id=flow_id, started_by="backfill"))
         start_run(tx, run_id)
         task_id = add_task(tx, NewTask(kind="read", flow_id=flow_id, package_version=asked["version"], run_id=run_id))
-    _claim_and_end(store, context, task_id, "read", asked["outcome"])
+        _claim_and_end(tx, task_id, "read", asked["outcome"])
     return {"run_id": str(run_id), "task_id": str(task_id)}
 
 
@@ -264,7 +267,7 @@ def failed_delivery(store, context, asked):
         flow_id = _named_id(tx, asked["flow"])
         task_id = add_task(tx, NewTask(kind="deliver", flow_id=flow_id, package_version=asked["version"],
                                        delivery_id=_a_delivery(tx)))  # fmt: skip
-    _claim_and_end(store, context, task_id, "deliver", asked["error"])
+        _claim_and_end(tx, task_id, "deliver", asked["error"])
     return {"task_id": str(task_id)}
 
 

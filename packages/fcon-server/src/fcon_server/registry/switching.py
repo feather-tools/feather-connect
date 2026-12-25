@@ -118,7 +118,14 @@ _READ_VERSION: LiteralString = """
     JOIN fcon.package AS package ON package.tenant_id = state.tenant_id AND package.id = state.package_id
     WHERE state.tenant_id = %(tenant_id)s AND package.tenant_id = %(tenant_id)s AND package.name = %(package)s
 """
-_ALL = _LISTED + ' ORDER BY package.name COLLATE "und-x-icu"'
+# A package whose every publish was refused or cut off has a row, and nothing to list.
+_HAS_A_VERSION = """
+    AND EXISTS (
+        SELECT 1 FROM fcon.published_version AS version
+        WHERE version.tenant_id = %(tenant_id)s AND version.package_id = package.id AND version.state <> 'incomplete'
+    )
+"""
+_ALL = _LISTED + _HAS_A_VERSION + ' ORDER BY package.name COLLATE "und-x-icu"'
 _ONE = _LISTED + " AND package.name = %(package)s"
 _LIVE_WORKERS = """
     SELECT count(*) AS count FROM fcon.worker
@@ -398,7 +405,7 @@ def restart_switch(store: Store, caller: Caller, package: str) -> PackageShown:
 
 
 def list_packages(store: Store, caller: Caller) -> list[PackageShown]:
-    """Every package of the registry, sorted by name, with its switched-on version and switch; for a viewer."""
+    """Every package with a version published, sorted by name, with its switched-on version and switch; for a viewer."""
     require(store, caller, Action.SEE_PACKAGES)
     with store.transaction(caller.context) as tx:
         return tx.fetch_all(PackageShown, _ALL)

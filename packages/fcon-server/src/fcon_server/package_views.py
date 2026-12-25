@@ -7,7 +7,8 @@ addresses and forms, so the templates only print. A package's state is in the wo
 error to one line, the package's page shows it whole. The forms post the version of the package's
 state row the page read (decision 2). A package's page refreshes itself while an install or a
 switch is in progress (decision 4), unless it answers a refusal or asks a reason, which a refresh
-would take away. The refresh is no one's use, so a page left open is still signed out for
+would take away. The list opens a form to publish a package file (publish-page-and-roles), and a
+package's page says that a version was just published only when it lists that version. The refresh is no one's use, so a page left open is still signed out for
 idleness; and with no worker running nothing moves until one starts, so the page stops
 refreshing and says how to start one (nothing waits forever; the owner, 23-Dec-2026).
 """
@@ -16,9 +17,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from urllib.parse import quote
 
+from fcon_server.administration_forms import ADD_FIELD, YES
 from fcon_server.connection_views import connection_path
 from fcon_server.flow_views import flow_path
 from fcon_server.registry.going_live import MOST_FAILED_STARTS
+from fcon_server.registry.limits import shown_bytes
 from fcon_server.registry.package_versions import PackagePage, VersionRow
 from fcon_server.registry.state_words import StateWords, state_words
 from fcon_server.registry.switch_preview import FlowChange, SwitchPreview
@@ -39,6 +42,7 @@ from fcon_server.run_views import (
 from fcon_server.users.rights import Action
 from fcon_server.users.sessions import REFRESHED_FIELD
 
+PUBLISHED_FIELD, ALREADY_FIELD = "published", "already"  # the version just published, or found published already
 TARGET_FIELD = "target"  # what Cancel the switch posts beside the version read: the switch's version
 REFRESH_S = 5  # how often a page with something in progress refreshes itself
 LONGEST_ERROR = 120  # characters of a failed switch's error in the list
@@ -56,6 +60,11 @@ _VERSION_BADGES = {
 def package_path(package: str, before: str = "") -> str:
     """A package's page, at the versions older than `before` when given."""
     return address(f"{PACKAGES_PATH}/{quote(package, safe='')}", ((BEFORE_FIELD, before),))
+
+
+def published_path(package: str, version: str, *, already: bool) -> str:
+    """A package's page, saying that the version is published, or was `already`."""
+    return address(package_path(package), ((ALREADY_FIELD if already else PUBLISHED_FIELD, version),))
 
 
 def version_path(package: str, version: str, action: str) -> str:
@@ -91,11 +100,32 @@ class PackageLine:
 
 
 @dataclass(frozen=True)
+class PublishForm:
+    """The form to publish a package file: the most a file may have, as a person reads it, and whether Install it now is ticked."""
+
+    most: str
+    installs: bool
+    action: str = PACKAGES_PATH
+    cancel_href: str = PACKAGES_PATH
+
+
+def publish_form(most_bytes: int, *, installs: bool = False) -> PublishForm:
+    """The form to publish a file of at most `most_bytes`, Install it now ticked when `installs`."""
+    return PublishForm(shown_bytes(most_bytes), installs)
+
+
+@dataclass(frozen=True)
 class PackagesView:
-    """The Packages page: one line per package."""
+    """The Packages page: one line per package, and the form to publish one when it is open, else its button's address.
+
+    `add_href` is None for someone who may not publish.
+    """
 
     shell: Shell
     lines: tuple[PackageLine, ...]
+    add_href: str | None
+    publishing: PublishForm | None
+    alert: str | None
     empty: str = "No package yet. Packages appear here once a version of one is published."
 
 
@@ -116,8 +146,10 @@ def one_line(error: str) -> str:
     return first if len(first) <= LONGEST_ERROR else f"{first[: LONGEST_ERROR - 1].rstrip()}…"
 
 
-def packages_view(who: Who, packages: Sequence[PackageShown]) -> PackagesView:
-    """The Packages page for `who`."""
+def packages_view(
+    who: Who, packages: Sequence[PackageShown], publishing: PublishForm | None = None, alert: str | None = None
+) -> PackagesView:
+    """The Packages page for `who`, with the form to publish when it is open, and a refusal's text if any."""
     lines: list[PackageLine] = []
     for each in packages:
         words = _words(each)
@@ -129,7 +161,11 @@ def packages_view(who: Who, packages: Sequence[PackageShown]) -> PackagesView:
             )
         )
     return PackagesView(
-        shell=shell(who, current=PACKAGES_PATH, heading="Packages", path=PACKAGES_PATH), lines=tuple(lines)
+        shell=shell(who, current=PACKAGES_PATH, heading="Packages", path=PACKAGES_PATH),
+        lines=tuple(lines),
+        add_href=address(PACKAGES_PATH, ((ADD_FIELD, YES),)) if who.may(Action.PUBLISH) else None,
+        publishing=publishing,
+        alert=alert,
     )
 
 
@@ -280,13 +316,39 @@ def _installing(page: PackagePage, *, refreshes: bool) -> str | None:
     return f"{installing}. {then}"
 
 
-def package_view(who: Who, page: PackagePage, before: str = "", alert: str | None = None) -> PackageView:
-    """A package's page for `who`, at the page of versions that started `before` (empty for the newest), with a refusal if any."""
+@dataclass(frozen=True)
+class PackageAsked:
+    """What a package's page is asked to show besides the package.
+
+    The versions older than `before` (empty for the newest), a refusal's text (`alert`), and the
+    version its address says was just `published`, or was found published `already`.
+    """
+
+    before: str = ""
+    alert: str | None = None
+    published: str = ""
+    already: str = ""
+
+
+def _publish_notice(page: PackagePage, asked: PackageAsked) -> str | None:
+    """That a version was just published, or was already; only for one the page lists, as anyone can type an address."""
+    listed = {each.version for each in page.versions}
+    if asked.published in listed:
+        return f"{page.package.package} {asked.published} is published."
+    if asked.already in listed:
+        return f"{page.package.package} {asked.already} was published already: nothing was published twice."
+    return None
+
+
+def package_view(who: Who, page: PackagePage, asked: PackageAsked) -> PackageView:
+    """A package's page for `who`, as `asked`."""
+    before, alert = asked.before, asked.alert
     package = page.package
     path, words = package_path(package.package), _words(package)
     panel = _panel(who, page)
     in_progress = (bool(page.installing) or package.state == SWITCHING) and not page.is_without_worker
     refreshes = in_progress and alert is None and not (panel is not None and who.protected)
+    notices = (_publish_notice(page, asked), _installing(page, refreshes=refreshes))
     here = address(path, ((BEFORE_FIELD, before), (REFRESHED_FIELD, "1")))  # a refresh that is no one's use
     return PackageView(
         shell=shell(
@@ -308,7 +370,7 @@ def package_view(who: Who, page: PackagePage, before: str = "", alert: str | Non
         if page.older is None
         else Link("Older versions", address(path, ((BEFORE_FIELD, page.older.text()),))),
         newest=Link("Newest versions", path) if before else None,
-        notice=_installing(page, refreshes=refreshes),
+        notice=" ".join(each for each in notices if each) or None,
         alert=alert,
         refresh=f"{REFRESH_S}; url={here}" if refreshes else None,
     )

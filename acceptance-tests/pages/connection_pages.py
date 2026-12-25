@@ -241,13 +241,15 @@ class DashboardScreen:
         self.page.wait_for_load_state()
         self.response = answer.value
 
-    def _post_by_hand(self, path, fields):
-        """Posts a form's `fields` to `path` as the browser would, with the session's form token but no button:
-        why it was not refused as not allowed to this role, if it was not."""
+    def _post_by_hand(self, path, fields, has_file=False):
+        """Posts a form's `fields` to `path` as the browser would, with the session's form token but no button
+        (as a form that sends a file, the token its first field, when `has_file`): why it was not refused as not
+        allowed to this role, if it was not."""
         self._open(OVERVIEW_PATH)
         token = self.page.locator("input[name=%s]" % FORM_TOKEN_FIELD).first.get_attribute("value")
-        answer = self.page.request.post(urljoin(self.page.url, path), form={FORM_TOKEN_FIELD: token or "", **fields},
-                                        max_redirects=0)  # fmt: skip
+        form = {FORM_TOKEN_FIELD: token or "", **fields}
+        sent = {"multipart": form} if has_file else {"form": form}
+        answer = self.page.request.post(urljoin(self.page.url, path), max_redirects=0, **sent)
         # An expired form is a 403 too: the page's words tell a role's refusal from it.
         if answer.status == REFUSED_STATUS and NOT_ALLOWED in answer.text():
             return None

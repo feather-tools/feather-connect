@@ -334,12 +334,12 @@ def test_another_tenant_s_records_are_not_there(office: Office, new_tenant: Call
 
 @pytest.mark.parametrize("act", ["list", "record"])
 def test_only_an_administrator_reads_it(office: Office, act: str):
-    developer = replace(office.ann, role=Role.DEVELOPER)
+    operator = replace(office.ann, role=Role.OPERATOR)
     with pytest.raises(NotAllowedError):
         if act == "list":
-            audit_page(office.store, developer, AuditFilter())
+            audit_page(office.store, operator, AuditFilter())
         else:
-            audit_record(office.store, developer, uuid4())
+            audit_record(office.store, operator, uuid4())
 
 
 def test_a_sign_in_is_listed_as_the_person_s(office: Office):

@@ -24,8 +24,8 @@ from connections_kit import (
     WRITE_KEY_VALUE,
     ErpSettings,
     ErpWriteSettings,
-    developer,
     operator,
+    recorder,
     shop,
     till_shop,
 )
@@ -51,7 +51,7 @@ TEST_ADDRESS = "https://erp-test.example.test/api"
 @pytest.fixture
 def recorded(store: Store, tenant: Context) -> Context:
     """A tenant where shop-flows 1.0 has been recorded, its source and destination both on `ERP`."""
-    record(store, developer(tenant), shop(destination=ERP))
+    record(store, recorder(tenant), shop(destination=ERP))
     return tenant
 
 
@@ -180,7 +180,7 @@ def test_task_values_never_show_a_secret_in_their_repr():
 @pytest.fixture
 def till(store: Store, tenant: Context) -> Context:
     """A tenant where shop-flows 1.0 has been recorded, reading and writing through the till package's connection."""
-    record(store, developer(tenant), till_shop())
+    record(store, recorder(tenant), till_shop())
     return tenant
 
 
@@ -248,7 +248,7 @@ def orders_signed_with(secret: str | None, version: str = "1.0") -> PackageDefin
 def test_a_secret_that_is_also_a_webhooks_is_never_given_to_a_host(
     store: Store, recorded: Context, caplog: pytest.LogCaptureFixture
 ):
-    record(store, developer(recorded), orders_signed_with(API_KEY))
+    record(store, recorder(recorded), orders_signed_with(API_KEY))
     set_secret(store, operator(recorded), Target(ERP, API_KEY), SECRET_VALUE, key=KEY)
 
     with caplog.at_level(logging.WARNING, logger="fcon.worker"):
@@ -263,8 +263,8 @@ def test_a_secret_that_is_also_a_webhooks_is_never_given_to_a_host(
 def test_a_secret_once_a_webhooks_is_never_given_to_a_host(
     store: Store, recorded: Context, caplog: pytest.LogCaptureFixture, later: str | None
 ):
-    record(store, developer(recorded), orders_signed_with(API_KEY))
-    record(store, developer(recorded), orders_signed_with(later, version="2.0"))
+    record(store, recorder(recorded), orders_signed_with(API_KEY))
+    record(store, recorder(recorded), orders_signed_with(later, version="2.0"))
     set_secret(store, operator(recorded), Target(ERP, API_KEY), SECRET_VALUE, key=KEY)
 
     assert task_values(store, recorded, ERP, ErpSettings.schema(), KEY).secrets == {}
@@ -322,10 +322,10 @@ def pos_flows(version: str, sign_in: OAuth2 | None) -> PackageDefinitions:
 
 
 def test_a_sign_in_secret_is_never_handed_to_a_version_that_no_longer_signs_in(store: Store, tenant: Context):
-    record(store, developer(tenant), pos_flows("1.0", SIGNS_IN))
+    record(store, recorder(tenant), pos_flows("1.0", SIGNS_IN))
     set_secret(store, operator(tenant), Target("shop-pos", "read.client-secret"), "cl13nt-s3cr3t", key=KEY)
     later = pos_flows("2.0", None)
-    record(store, developer(tenant), later)
+    record(store, recorder(tenant), later)
 
     values = connection_values(store, tenant, later.definitions[0].body, SignInKit(KEY))
 

@@ -45,7 +45,7 @@ def site(empty_database_url: str) -> Site:
         "datasets": [{"name": "shop-flows.orders", "key": ["id"]}],
         "routes": [{"name": "shop-flows.to-till", "dataset": "shop-flows.orders"}],
     }
-    record(site.store, site.as_role(Role.DEVELOPER), read_definitions(data))
+    record(site.store, site.as_role(Role.OPERATOR), read_definitions(data))
     return site
 
 

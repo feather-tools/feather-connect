@@ -1,6 +1,24 @@
-{#- The Packages page: every package, its switched-on version, and its state in the words of `fcon packages`. -#}
+{#- The Packages page: every package, its switched-on version, and its state in the words of `fcon packages`;
+    and the form to publish a package file. The form's token stays its first field: the gate reads no further
+    (publish-page-and-roles, design decision 1). -#}
 {% extends "app.html" %}
 {% block content %}
+{% include "_alert.html" %}
+{% if view.publishing %}
+<section class="adding" aria-labelledby="publish-heading">
+<h2 id="publish-heading">Publish a package</h2>
+<form method="post" action="{{ view.publishing.action }}" enctype="multipart/form-data">
+{{ csrf_field() }}
+<label for="publish-file">Package file</label>
+<input id="publish-file" name="file" type="file" accept=".fcon" required aria-describedby="publish-file-hint">
+<p class="detail" id="publish-file-hint">The .fcon file that fcon build --bundle wrote in dist/, at most {{ view.publishing.most }}.</p>
+<p class="tick"><input id="publish-install" name="install" type="checkbox" value="yes"{% if view.publishing.installs %} checked{% endif %}> <label for="publish-install">Install it now</label></p>
+<p class="form-actions"><button type="submit">Publish</button> <a href="{{ view.publishing.cancel_href }}">Cancel</a></p>
+</form>
+</section>
+{% elif view.add_href %}
+<p class="opens"><a class="button" href="{{ view.add_href }}">Publish a package</a></p>
+{% endif %}
 {% if view.lines %}
 <table class="compact">
 <caption class="visually-hidden">Packages</caption>

@@ -227,7 +227,7 @@ def test_another_tenants_indexes_are_not_its_own(store: Store, tenant: Context, 
 @pytest.mark.database
 def test_only_an_administrator_manages_the_indexes(store: Store, tenant: Context):
     with pytest.raises(NotAllowedError):
-        add_index(store, Caller(tenant, Role.DEVELOPER), NewIndex(TEAM), None)
+        add_index(store, Caller(tenant, Role.OPERATOR), NewIndex(TEAM), None)
 
 
 @pytest.mark.database
@@ -326,9 +326,9 @@ def test_a_limit_that_is_so_already_changes_nothing(store: Store, tenant: Contex
 @pytest.mark.database
 @pytest.mark.parametrize("act", ["show", "remove"])
 def test_only_an_administrator_sees_the_registrys_page(store: Store, tenant: Context, act: str):
-    developer = Caller(tenant, Role.DEVELOPER)
+    operator = Caller(tenant, Role.OPERATOR)
     with pytest.raises(NotAllowedError):
         if act == "show":
-            show_registry(store, developer)
+            show_registry(store, operator)
         else:
-            remove_shown_index(store, developer, new_id(), 1)
+            remove_shown_index(store, operator, new_id(), 1)

@@ -288,9 +288,30 @@ the sign-in".
 - **What to do:** build the archive with the installed package version and import it into CPI,
   then test again.
 
+### The dashboard says other files are being uploaded
+
+- **What it means:** the server is receiving two package files on the Packages page already, the
+  most it takes at a time, and refused a third before reading it; or a publish waited 15 minutes
+  for the one before it. Nothing was kept.
+- **First checks:** the `fcon.registry` log lines name each publish that ends, and each upload that
+  was cut off or stopped arriving. An upload that sends nothing for a minute, or
+  takes over an hour, is ended.
+- **What to do:** press Publish again in a few minutes, or use `fcon publish`, which has no such
+  limit. If a file often stops arriving, check the network and any proxy's limit on a request's size
+  or time in front of the server.
+
+### The dashboard says the server has no room to receive a file
+
+- **What it means:** the disk where a package file waits while it arrives is full, or can't be
+  written. Nothing was kept. The `fcon.registry` log line has the system's error.
+- **First checks:** the free space of the folder `TMPDIR` names (the volume `server_uploads` in the
+  standard setup): it needs twice the largest file (`docs/deploy.md`).
+- **What to do:** free space there, then publish again; `fcon publish` needs no such space.
+
 ### A publish fails because a package index can't be reached
 
-- **What it means:** `fcon publish` was refused with `publish-index`: the server could not reach
+- **What it means:** `fcon publish` was refused with `publish-index`, or the Packages page with the
+  same words: the server could not reach
   one of the environment's package indexes to fetch a library the package's lock pins. Nothing
   of the version was kept; the same command can be run again.
 - **First checks:** `fcon registry indexes list` on the server's machine shows the indexes, in

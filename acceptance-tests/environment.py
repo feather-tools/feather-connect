@@ -58,6 +58,7 @@ from pages.erp_control_page import ErpControlPage
 from pages.erp_program import ErpProgram
 from pages.server_commands import ServerCommands
 from pages.scenario_engine import ScenarioEngine
+from pages.retired_role import RetiredRole
 from pages.scheduling import Scheduling
 from pages.server_log import ServerLog
 from pages.shop_webhook import ShopWebhook
@@ -167,6 +168,7 @@ def before_scenario(context, scenario):
     context.run_monitoring = RunMonitoring(context.world, context.user_commands)
     context.host_isolation = HostIsolation(context.world, context.workers, context.run_monitoring)
     context.server_commands = ServerCommands(context.world, context.catalog, context.project_commands, context.user_commands)
+    context.retired_role = RetiredRole(context.world, context.server_commands, context.audit_log)
     context.package_publishing = PackagePublishing(context.world, context.project_commands, context.server_commands,
                                                    context.audit_log, context.server_log)  # fmt: skip
     context.package_installing = PackageInstalling(context.world, context.package_publishing, context.workers,

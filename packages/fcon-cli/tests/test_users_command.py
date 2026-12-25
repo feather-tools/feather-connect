@@ -435,8 +435,33 @@ def test_a_role_that_does_not_exist_is_a_usage_problem(capsys: pytest.CaptureFix
     assert (code, first.startswith("error: argument role: invalid choice: 'boss' "), choices.replace("'", "")) == (
         2,
         True,
-        "viewer, operator, developer, administrator).",
+        "viewer, operator, administrator).",
     )
+
+
+@pytest.mark.database
+@pytest.mark.parametrize(
+    "argv",
+    [("add", "dee", "--role", "developer"), ("set-role", "ben@example.com", "developer")],
+    ids=["add", "set-role"],
+)
+def test_making_a_developer_is_a_problem_saying_to_give_the_operator_role(
+    ann_and_ben: str, capsys: pytest.CaptureFixture[str], argv: tuple[str, ...]
+):
+    before = users(ann_and_ben)
+
+    said = users_run(capsys, *argv)
+
+    assert said == (2, "", "error: the developer role is retired: give the operator role instead.\n")
+    assert users(ann_and_ben) == before
+
+
+@pytest.mark.parametrize("command", ["add", "set-role"])
+def test_the_help_offers_the_three_roles(capsys: pytest.CaptureFixture[str], command: str):
+    with pytest.raises(SystemExit):
+        main(["users", command, "--help"])
+
+    assert "{viewer,operator,administrator}" in capsys.readouterr().out
 
 
 @pytest.mark.database
