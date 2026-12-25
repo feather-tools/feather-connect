@@ -330,7 +330,7 @@ The change that closes an issue updates the Issues and Status of its requirement
 | R10.11 | Tokens can expire, and each is limited to a role. | M1 | #57 | Done |
 | R10.12 | Repeated failed sign-ins are slowed, by user and by address. Signing out, or a new password, ends every session of that user. | M1 | #16 | Done |
 | R10.13 | There is always an administrator: the last one cannot lose the role. A token never acts above its user: when a user is demoted, disabled or removed, their tokens follow at once. | M1 | #16, #57 | Done: users are only disabled, never removed |
-| R10.14 | The key that encrypts stored secrets can be changed; every secret is then sealed again under the new key. | M1 | #129 | Planned |
+| R10.14 | The key that encrypts stored secrets can be changed; every secret is then sealed again under the new key. | M1 | #129 | Done |
 | R10.15 | Building a package warns when a secret is written out in plain instead of being named. | M1 | #52 | Done |
 | R10.16 | A person's data can be erased on request from every copy the hub keeps, and from what a destination holds when its route can delete. Fields marked as personal data are encrypted with a key for each person, and erasing destroys that key, so no sealed version is rewritten. Each erasure is recorded without the data, and applied again after a restore. Planned no later than early 2027, ahead of India's data protection duties (owner, 28-Nov-2026). | M2 | — | None: review the date around Feb-2027 (owner, 18-Dec-2026) |
 
