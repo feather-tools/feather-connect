@@ -96,8 +96,8 @@ def settle_dropped_flows(tx: Transaction, flow_ids: Sequence[UUID]) -> Settled:
             continue
         _move(tx, task, flow)
         moved += 1
-    ended = [(task, why) for task, why in stranded if _end(tx, task.delivery_id, why)]
-    for task, why in ended:
+    ended = [task for task, why in stranded if _end(tx, task.delivery_id, why)]
+    for task in ended:
         cancel_task(tx, task.id, task.row_version)
         delivery = ledger.read(tx, task.delivery_id)
         if delivery.state == "skipped" and delivery.reason == REPLACES_SLICES:  # not one an operator skipped, or held
