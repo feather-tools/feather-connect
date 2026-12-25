@@ -1,6 +1,6 @@
 # 0050. An administrator looks after users, tokens and the registry on the dashboard too (amends ADR 0032)
 
-- Status: proposed (for the owner to accept with the change)
+- Status: accepted (the owner, 25-Dec-2026)
 - Date: 2026-12-24
 - Decision-makers: the project owner
 - Decided in: issue #176

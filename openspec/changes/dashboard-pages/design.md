@@ -7,8 +7,9 @@ settings (`fcon_server.registry`), readiness (`fcon_server.events`) and budgets
 its changes to users, set-aside records and the registry take no row version. The pages of #173 set how a
 page with forms works here: server-rendered, a form per action, a redirect after one that worked,
 the page with the refusal's words after one that did not. The user left the design of the screens to
-the builder on 24-Dec-2026; the mockups and the choices behind them are with the issues' comments,
-for the owner to confirm.
+the builder on 24-Dec-2026; the mockups and the choices behind them are with the issues' comments.
+The owner accepted every choice in those comments, and ADR 0050, on 25-Dec-2026, and asked for one
+more: an administrator resets a lost password (decision 14).
 
 ```mermaid
 flowchart LR
@@ -143,7 +144,9 @@ Rejected: a drawing library in the browser (a Node toolchain, ADR 0003); HTML bo
 An approver without it sees keys, reasons and counts (#171, point 20). A token could have the right,
 but nothing gave a person theirs (`fcon.user.is_personal_data_reader`, false for all), so nobody could
 see what they approve, on a page or with a token, which acts with both. An administrator gives and
-takes it, and the approver grant, on the Users page and with `fcon users`, audited. The pages' caller
+takes it, and the approver grant, on the Users page and with `fcon users`, audited. Deciding a hold
+needs both an operator's role or above and the approver grant: the owner, 25-Dec-2026, correcting
+#188's "whatever their role". The pages' caller
 carries both. The Data pages stay masked for all (decision 2).
 
 Rejected: every approver sees values (the owner decided otherwise in #171); values hidden from all
@@ -235,4 +238,4 @@ One migration that adds a nullable column and indexes. The previous release igno
 
 ## Open Questions
 
-None that stops the build. The choices for the owner to confirm are in the issues' comments.
+None. The owner accepted the choices in the issues' comments on 25-Dec-2026.

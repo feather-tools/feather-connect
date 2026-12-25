@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: The Holds pages are an approver's
-The system SHALL show the holds, and let anyone decide one, only to an operator or above who has been given the right to decide holds: neither the role nor the right is enough alone, an administrator's role included.
+The system SHALL show the holds, and let anyone decide one, only to an operator or above who has been given the right to decide holds: neither the role nor the right is enough alone, an administrator's role included (the owner, 25-Dec-2026).
 
 #### Scenario: An operator who is no approver is refused
 
