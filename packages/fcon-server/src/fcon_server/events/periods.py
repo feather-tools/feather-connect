@@ -3,17 +3,20 @@
 `flow_periods` lists a waiting flow's periods, newest first, with their state and what each waits
 for; `close_period` closes one, making its row when the check has not yet, through the store's
 insert or update, so the close carries its audit record with who and why (the context's reason).
-`periods_page` gives the dashboard's page of them, of every flow that waits or of one.
+`periods_page` gives the dashboard's page of them, of every flow that waits or of one. A split value is a
+slice's value, so the page hides it, in what a period waits for too, when a dataset the flow waits for
+names a field personal (dashboard-pages, design decision 2): simpler than telling which field, and never less.
 The `fcon readiness` commands call the first two; the leader's check (`fcon_server.events.readiness`) then
 counts a closed period as ready.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from fcon_server.dashboard.paging import Key
+from fcon_server.data.masking import HIDDEN, personal_of
 from fcon_server.events.readiness_facts import WaitingFlow
 from fcon_server.events.readiness_rules import Period, period_of
 from fcon_server.store.context import Context
@@ -214,6 +217,44 @@ _PAGE = """
 """
 
 
+@dataclass(frozen=True)
+class _Waited:
+    """A dataset a flow split by a slice's field waits for."""
+
+    flow: str
+    dataset_id: UUID
+
+
+_SPLIT_FLOWS_WAIT_FOR = """
+    SELECT flow.name AS flow, dataset.id AS dataset_id
+    FROM fcon.catalog_entry AS flow
+    JOIN fcon.catalog_definition AS code
+        ON code.tenant_id = %(tenant_id)s AND code.package_version_id = flow.package_version_id
+            AND code.entry_id = flow.id
+    CROSS JOIN LATERAL jsonb_array_elements(code.definition -> 'ready' -> 'datasets') AS waited
+    JOIN fcon.catalog_entry AS dataset
+        ON dataset.tenant_id = %(tenant_id)s AND dataset.kind = 'dataset' AND dataset.name = waited ->> 'dataset'
+    WHERE flow.tenant_id = %(tenant_id)s AND flow.kind = 'flow' AND flow.is_in_code
+        AND jsonb_typeof(code.definition -> 'ready' -> 'datasets') = 'array'
+        AND code.definition -> 'ready' ->> 'split' IS NOT NULL
+"""
+
+
+def _flows_with_personal_splits(tx: Transaction) -> set[str]:
+    """The flows whose split values may be a person's: a dataset they wait for names a field personal."""
+    personal = (
+        (each.flow, personal_of(tx, each.dataset_id, key_field=""))
+        for each in tx.fetch_all(_Waited, _SPLIT_FLOWS_WAIT_FOR)
+    )
+    return {flow for flow, found in personal if found.fields or found.is_unreadable}
+
+
+def _hidden_split(period: FlowPeriod) -> FlowPeriod:
+    """The period with its split value, which is not empty, hidden wherever what it waits for repeats it."""
+    waiting_for = [each.replace(period.split_value, HIDDEN) for each in period.waiting_for]
+    return replace(period, split_value=HIDDEN, waiting_for=waiting_for)
+
+
 def periods_page(store: Store, caller: Caller, flow: str | None = None, before: Key | None = None) -> PeriodsPage:
     """The periods older than `before` (else the newest), of every flow or of `flow`; for anyone who may see the overview."""
     require(store, caller, Action.SEE_OVERVIEW)
@@ -226,6 +267,7 @@ def periods_page(store: Store, caller: Caller, flow: str | None = None, before: 
     with store.transaction(caller.context) as tx:
         found = tx.fetch_all(FlowPeriod, _PAGE, params)
         flows = tuple(row.name for row in tx.fetch_all(_FlowName, _WAITING_FLOWS))
-    shown = tuple(found[:PAGE])
+        hidden = _flows_with_personal_splits(tx)
+    shown = tuple(_hidden_split(each) if each.flow in hidden and each.split_value else each for each in found[:PAGE])
     older = Key(shown[-1].starts_at, shown[-1].id) if len(found) > PAGE else None
     return PeriodsPage(shown, older, flows)

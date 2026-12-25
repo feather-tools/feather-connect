@@ -379,6 +379,10 @@ _SLICE_OF = """
 """
 
 
+# A readiness period's split value is a slice's value, repeated in what it waits for: never shown here.
+_ALWAYS_HIDDEN = {"fcon.readiness_period": frozenset({"split_value", "waiting_for"})}
+
+
 def _hidden_values(tx: Transaction, record_id: UUID) -> frozenset[str]:
     """The fields of the record a page never shows the values of, being personal: a slice's, of a dataset with personal fields.
 
@@ -399,7 +403,7 @@ def audit_record(store: Store, caller: Caller, record_id: UUID) -> AuditRecord:
         params = {"id": record_id, "longest": LONGEST_VALUE + 1, "filled": list(_FILLED), "secret": SECRET}
         found = tx.fetch_all(_Field, _FIELDS, params)
         [line] = _lines(tx, [record])
-        personal = _hidden_values(tx, record_id)
+        personal = _hidden_values(tx, record_id) | _ALWAYS_HIDDEN.get(record.table_name, frozenset())
     secrets = _SECRETS.get(record.table_name, frozenset())
     fields = tuple(
         _masked(field) if field.name in personal else _shown(field, is_secret=field.name in secrets) for field in found

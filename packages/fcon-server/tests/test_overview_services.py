@@ -6,26 +6,35 @@ Periods come newest first, a page at a time. What needs a look is counted now.
 """
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import timedelta
+from uuid import UUID
 
 import pytest
 from overview_kit import DAY, Shop, a_period, a_shop, declare
 from psycopg.types.json import Jsonb
-from server_kit import an_order
+from server_kit import DATASET_DEFINITION, an_order
 
 from fcon_server.dashboard import search as search_module
 from fcon_server.dashboard.attention import Attention, attention
 from fcon_server.dashboard.budgets import User, budgets_shown
 from fcon_server.dashboard.picture import DESTINATIONS, FLOWS, ROUTES, SOURCES, picture
 from fcon_server.dashboard.search import LONGEST_SEARCH, MOST_FOUND, Found, FoundRecord, search
+from fcon_server.data.masking import HIDDEN
 from fcon_server.events.periods import PAGE, periods_page
 from fcon_server.store.clock import SystemClock
 from fcon_server.store.context import Context
 from fcon_server.store.tables import BUDGET
 from fcon_server.store.transaction import Store
+from fcon_server.users.audit_log import audit_record
 from fcon_server.users.rights import Caller, Role
 
 pytestmark = pytest.mark.database
+
+
+@dataclass(frozen=True)
+class _Id:
+    id: UUID
 
 
 @pytest.fixture
@@ -146,6 +155,43 @@ def test_more_records_of_a_key_than_are_shown_say_so(store: Store, viewer: Calle
 @pytest.mark.usefixtures("shop")
 def test_another_tenants_names_and_records_are_not_found(store: Store, stranger: Caller):
     assert (search(store, stranger, "shop"), search(store, stranger, "1002")) == (Found(), Found())
+
+
+@pytest.mark.parametrize(("named_personal", "is_hidden"), [(["customer"], True), ([], False)], ids=["personal", "not"])
+def test_a_split_value_is_hidden_when_a_dataset_waited_for_names_a_personal_field(
+    store: Store, tenant: Context, viewer: Caller, named_personal: list[str], is_hidden: bool
+):
+    ready = {"datasets": [{"dataset": "crm.people", "route": None}], "period": "day", "split": "who"}
+    people = {**DATASET_DEFINITION, "personal": named_personal}
+    _, report = declare(
+        store, tenant, "crm", {("dataset", "crm.people"): people, ("flow", "crm.report"): {"ready": ready}}
+    )
+    waits = Jsonb(["crm.people", "who Asha Rao to be a row of the flow's table of slices"])
+    a_period(store, tenant, report, DAY, split_value="Asha Rao", waiting_for=waits)
+
+    [found] = periods_page(store, viewer, "crm.report").periods
+
+    shown = HIDDEN if is_hidden else "Asha Rao"
+    assert (found.split_value, found.waiting_for) == (
+        shown,
+        ["crm.people", f"who {shown} to be a row of the flow's table of slices"],
+    )
+
+
+def test_a_periods_split_value_is_never_shown_in_the_audit_log(store: Store, tenant: Context):
+    [flow] = declare(store, tenant, "crm", {("flow", "crm.report"): {}})
+    a_period(store, tenant, flow, DAY, split_value="Asha Rao", waiting_for=Jsonb(["who Asha Rao to be a row"]))
+    admin = Caller(tenant, Role.ADMINISTRATOR)
+    with store.transaction(tenant) as tx:
+        [record] = tx.fetch_all(
+            _Id,
+            "SELECT id FROM fcon.audit WHERE tenant_id = %(tenant_id)s AND table_name = 'fcon.readiness_period'",
+            {},
+        )
+
+    shown = audit_record(store, admin, record.id)
+
+    assert "Asha" not in repr(shown)
 
 
 # -- the budgets -------------------------------------------------------------------------------
