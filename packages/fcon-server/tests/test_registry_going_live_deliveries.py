@@ -230,6 +230,17 @@ def test_a_route_that_now_replaces_whole_slices_gets_the_slices_state_instead_of
     assert shop.tasks(catch_up) == [Task("queued", NEW_FLOW, "1.3", None)]
 
 
+def test_a_delivery_an_operator_skipped_before_the_switch_stays_skipped(shop: Shop):
+    """Skipped, never tried, its task not yet cancelled: the switch does not send its slice after all."""
+    delivery_id = shop.ledger.seal(an_order(1))
+    shop.ledger.run(lambda tx: operating.skip(tx, delivery_id, "a wrong price"))
+
+    shop.switch(NEW_FLOW, write_mode="replace_slice")
+
+    assert shop.ledger.deliveries() == [delivery_id]
+    assert shop.ledger.read(delivery_id).reason == "a wrong price"
+
+
 class TestTheRouteLeftTheCodeToo:
     def ended(self, shop: Shop, delivery_id: UUID) -> tuple[str, str | None, list[str]]:
         """The delivery's state and reason, and its tasks' states."""

@@ -20,6 +20,7 @@ from fcon_server.delivery import deciding, listing, operating, parents, recordin
 from fcon_server.delivery.holding import ToHold
 from fcon_server.delivery.order import Started
 from fcon_server.delivery.sending import Change
+from fcon_server.delivery.starting import start_route
 from fcon_server.store.context import Context
 from fcon_server.store.tables import CROSS_REFERENCE
 from fcon_server.store.transaction import Store, Transaction
@@ -147,6 +148,15 @@ def test_a_waiting_child_whose_route_left_the_code_never_stops_its_parent(family
     family.parent.run(lambda tx: parents.release_children(tx, family.parent.route_id, ["1001"]))
 
     assert waiting_rows(family.child) == [WaitingRow("1001", "1001", "waiting", None)]
+
+
+def test_a_child_route_that_comes_back_replaces_what_waited_before_it_left(family: Family):
+    """Its starting delivery sends every record there is, so one still waiting from before would go twice."""
+    child_waiting(family)
+
+    family.child.run(lambda tx: start_route(tx, family.child.route_id, "added"))
+
+    assert waiting_rows(family.child) == [WaitingRow("1001", "1001", "replaced", None)]
 
 
 def test_a_deleted_parent_counts_as_not_arrived(family: Family):
