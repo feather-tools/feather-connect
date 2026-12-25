@@ -228,15 +228,15 @@ jobs:
       - run: uv sync --locked
       - run: uv run scripts/check_templates.py "$RUNNER_TEMP/templates"
 
-  # One shard of the suite: whole features, balanced by the recorded seconds
-  # in acceptance-tests/feature-seconds.json (scripts/acceptance_shards.py).
+  # One shard of the suite, balanced by the recorded seconds in
+  # acceptance-tests/feature-seconds.json: whole features, except that one longer
+  # than a fair share is split by scenario (scripts/acceptance_shards.py).
   acceptance-shard:
     name: Acceptance (shard ${{ matrix.shard }}/8)
     if: github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     # By the times recorded on 25-Dec-2026 (#196), a shard takes about 16 minutes
-    # with its setup, except the one that runs `approvals` alone: 18-24 minutes.
-    # More shards don't shorten that one, because a feature is never split.
+    # with its setup; the first two queue runs took 11-20, by the machine.
     timeout-minutes: 30
     strategy:
       fail-fast: false

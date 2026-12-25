@@ -1,10 +1,11 @@
 """Split the acceptance suite's features into shards that take about the same time (#152).
 
 CI runs the suite as several parallel jobs; `acceptance-tests/run_acceptance.py
---shard i/n` asks this module which feature files job i of n runs. A feature
-stays whole, and features go to shards by their recorded seconds, in
-`acceptance-tests/feature-seconds.json`; a feature with no recorded time goes
-to the lightest shard.
+--shard i/n` asks this module what job i of n runs. Features go to shards by
+their recorded seconds, in `acceptance-tests/feature-seconds.json`; a feature
+with no recorded time goes to the lightest shard. A feature stays whole unless
+it takes longer than a fair share of the suite: then its scenarios are dealt out
+among as many parts as bring each under that share.
 
 Refresh the recorded seconds from a full CI run's log, after features are added
 or grow (it rewrites feature-seconds.json, in UTF-8 on every system):
@@ -14,10 +15,11 @@ or grow (it rewrites feature-seconds.json, in UTF-8 on every system):
 
 A feature's seconds are wall-clock, from the time it starts in the log to the
 time the next feature starts (or the suite ends), so the hooks around each
-scenario are counted too.
+scenario are counted too; the parts of a split feature are added up.
 """
 
 import json
+import math
 import re
 import sys
 from collections.abc import Mapping, Sequence
@@ -32,6 +34,7 @@ UNKNOWN_SECONDS = 60.0
 # `gh run view --log` lines: job name, step, then a timestamp and behave's output.
 _LINE = re.compile(r"^([^\t]+)\t[^\t]*\t(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)\S* (.*)$")
 _FEATURE_START = re.compile(r"^(\S+spec\.feature)\s+Feature:")
+_SCENARIO = re.compile(r"^\s*Scenario(?: Outline)?:")
 _SUITE_END = re.compile(r"^\d+ features? passed")
 
 
@@ -52,22 +55,45 @@ def parse_shard(text: str) -> tuple[int, int]:
     return int(match[1]), int(match[2])
 
 
-def assign(locations: Sequence[str], seconds: Mapping[str, float], count: int) -> list[list[str]]:
+def scenario_places(location: str, text: str) -> list[str]:
+    """Where each scenario of a feature file is, as behave takes it: `<file>:<line>`."""
+    return [f"{location}:{number}" for number, line in enumerate(text.splitlines(), 1) if _SCENARIO.match(line)]
+
+
+def assign(
+    locations: Sequence[str], seconds: Mapping[str, float], count: int, places: Mapping[str, Sequence[str]]
+) -> list[list[str]]:
     """Share the feature files out among `count` shards, longest first, each to the lightest shard.
 
-    Features of the same capability (a spec and a change's delta) go together.
-    Each shard keeps the files in the order given.
+    Features of the same capability (a spec and a change's delta) go together, unless the capability
+    takes longer than a fair share: then it goes in parts, each some of its scenarios. `places` gives
+    each file's scenarios (`scenario_places`); a file it does not name is never split.
+    Each shard keeps the files, and a file's scenarios, in the order given.
     """
     groups: dict[str, list[str]] = {}
     for location in locations:
         groups.setdefault(capability_of(location), []).append(location)
+    fair_share = sum(seconds.get(name, UNKNOWN_SECONDS) for name in groups) / count
+    parts: list[tuple[float, list[str]]] = []  # what goes to one shard, with its seconds
+    for name in sorted(groups):
+        needed = seconds.get(name, UNKNOWN_SECONDS)
+        split = _split(groups[name], places, math.ceil(needed / fair_share) if needed > fair_share else 1)
+        parts += [(needed / len(split), part) for part in split]
     loads = [0.0] * count
-    shard_of: dict[str, int] = {}
-    for name in sorted(groups, key=lambda n: (-seconds.get(n, UNKNOWN_SECONDS), n)):
+    shards: list[list[str]] = [[] for _ in range(count)]
+    for needed, part in sorted(parts, key=lambda each: -each[0]):
         lightest = loads.index(min(loads))
-        shard_of[name] = lightest
-        loads[lightest] += seconds.get(name, UNKNOWN_SECONDS)
-    return [[loc for loc in locations if shard_of[capability_of(loc)] == shard] for shard in range(count)]
+        loads[lightest] += needed
+        shards[lightest] += part
+    given = [place for location in locations for place in (location, *places.get(location, ()))]
+    return [sorted(shard, key=given.index) for shard in shards]
+
+
+def _split(files: Sequence[str], places: Mapping[str, Sequence[str]], count: int) -> list[list[str]]:
+    """The files whole when `count` is 1, else their scenarios dealt out in turn among at most `count` parts."""
+    scenarios = [place for file in files for place in places.get(file, [file])]
+    count = min(count, len(scenarios))
+    return [list(files)] if count <= 1 else [scenarios[part::count] for part in range(count)]
 
 
 def seconds_from_log(log: str) -> dict[str, int]:
