@@ -123,7 +123,8 @@ period, hold none open and restart no quiet time. An event that isn't settled is
 
 `fcon.version` gains `way`: `read`, `comparison` or `fetch`; the unique index on a slice's open version takes
 it in. Where the definition in force has no `fetch`, every read, an event seal's too, is of the way `read`, and opens only
-when the slice has no open read of any way: they wait for each other, as today. The way is also in the index on a slice's open seal task, by whether it is hosted; every look-up of a slice's next seal
+when the slice has no open read of any way: they wait for each other, as today. The unique index on a slice's open
+seal task takes in whether the task is hosted (an event seal's); every look-up of a slice's next seal
 (to hand on events, a wait or a retry, to cancel one for the other, in the sweeper and an operator's retry) names the
 kind it means, so an event seal never leaves its events to a comparison's. Two parts of the webhooks change go: the plan that came back for buckets whose events were being sealed, and the comparison's seal
 that handed waiting events on. A task's read opens its slice's version before it asks, and holds the slice until its
