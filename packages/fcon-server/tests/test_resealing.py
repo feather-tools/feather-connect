@@ -332,6 +332,15 @@ def test_a_token_sealed_under_the_old_key_beside_one_that_does_not_open_keeps_th
     assert row_of(rows, "connection_token", side)["refresh_key_id"] == KEY.key_id
 
 
+def test_a_secret_no_key_opened_set_again_meanwhile_is_no_longer_named(
+    store: Store, tenant: Context, rows: Rows, monkeypatch: pytest.MonkeyPatch
+):
+    secret = keep_secret(store, tenant, key=LOST)
+    before_the_last_look(monkeypatch, lambda: replace_secret(rows, tenant, secret, "s3t-again", KEY))
+
+    assert reseal(store, admin(tenant), KEY) == Resealed(0, (), 0)
+
+
 def test_a_run_stopped_at_its_last_look_is_not_audited_as_complete(
     store: Store, tenant: Context, rows: Rows, monkeypatch: pytest.MonkeyPatch
 ):
@@ -421,6 +430,7 @@ def test_a_sides_tokens_under_a_lost_key_are_named_and_only_the_refresh_token_ne
         ("the refresh token the system gave the read side of shop-pos", True),
     ]
     assert (done.count, done.left) == (0, 0)
+    assert "fcon connections set-secret shop-pos read.<name> --reason" in done.not_opened[1].fix
 
 
 # -- the refresh token's hash --------------------------------------------------------------------

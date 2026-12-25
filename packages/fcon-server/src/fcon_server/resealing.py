@@ -133,7 +133,7 @@ def _held_secret(tenant_id: str, row: _Secret) -> _Sealed:
         row.key_id,
         Place(tenant_id, row.connection, row.secret),
         f"the secret {row.secret} of {row.connection}",
-        f"set it again: fcon connections set-secret {row.connection} {row.secret}",
+        f'set it again: fcon connections set-secret {row.connection} {row.secret} --reason "..."',
     )
 
 
@@ -235,7 +235,10 @@ def _held_tokens(tenant_id: str, row: _Tokens) -> dict[str, _Sealed]:
         )
     if row.refresh_sealed is not None and row.refresh_key_id is not None:
         place = refresh_place(tenant_id, row.connection, row.side)
-        fix = f"set the {row.side} side's refresh token again: fcon connections set-secret {row.connection}"
+        fix = (
+            f"set the side's refresh token again, by the name fcon connections show {row.connection} lists it under: "
+            f'fcon connections set-secret {row.connection} {row.side}.<name> --reason "..."'
+        )
         held["refresh"] = _Sealed(
             row.refresh_sealed, row.refresh_key_id, place, f"the refresh token the system gave {where}", fix
         )
@@ -333,9 +336,13 @@ def _left(store: Store, caller: Caller, moved: dict[_Found, _Moved], key: Encryp
 
     A row holding a value that does not open is looked at once more, since a value written beside it,
     or in its place, may open: one that does is moved, added to `moved`, and its row counted.
+    A row no longer listed was set again or removed meanwhile, and is no longer named.
     """
     left = 0
-    for found in _under_another_key(store, caller, key):
+    listed = _under_another_key(store, caller, key)
+    for found in moved.keys() - set(listed):
+        moved[found] = replace(moved[found], not_opened=())
+    for found in listed:
         before = moved.get(found)
         if before is None or before.is_whole:
             left += 1
