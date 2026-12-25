@@ -35,10 +35,14 @@ Non-goals: making keys; more than one previous key; checking values already unde
 
 Run like `fcon registry` and `fcon users`: an administrator, on the server's machine, with the
 server's own settings (`docker compose exec server fcon secrets reseal`), so the two keys are the
-ones the server runs with and never travel. Its actor is `system:fcon-secrets`; `--reason` says
-who and why in the audit record.
+ones the server runs with and never travel. `--by` names the administrator who runs it: the
+run is that user's (`user:<id>`), checked with their own role, and its audit reason is the command's
+name, then `--reason` if given (the owner, 25-Dec-2026). The name is not proved: whoever has the
+server's shell already has its database and its keys.
 
-Rejected: through the API with a token, as `fcon budgets` (a long request, and a new remote way
+Rejected: `system:fcon-secrets` as the actor (says what ran, not who, for the one command that
+touches every secret); asking for the user's password (guards nothing from someone with the
+database). Also rejected: through the API with a token, as `fcon budgets` (a long request, and a new remote way
 to touch every secret, for something done once a year by the person who changes the server's
 settings anyway); part of `fcon connections` (it covers package indexes too); by the server at
 start (nobody asked for it, and several servers start at once).
@@ -98,6 +102,8 @@ convention 19).
 
 - A signed-in user or a token's holder moves or probes secrets: there is no route; the service
   checks the administrator's right all the same (test: an operator is refused).
+- Someone with the server's shell names another administrator: not stopped, since they could write
+  the database directly; the documentation says the name is taken as given.
 - A secret or a key shows in the output, the log, an error or the audit: only places and counts
   are ever written (test: every one is searched for the values and both keys).
 - A sealed value copied to another row is made valid by being sealed again there: it is opened at
@@ -121,4 +127,4 @@ and run the command again.
 
 ## Open Questions
 
-None for the build. For the owner: ADR 0051.
+None for the build. The owner accepted ADR 0051 on 25-Dec-2026.

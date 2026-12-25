@@ -61,7 +61,7 @@ And it names the secret "erp-api-key" of "erp-prices" as one no key opens, to be
 ```
 
 ### Requirement: Each move is recorded once, without a secret
-The system SHALL record each run in the audit log once, with who ran it, the reason given and how many secrets moved; no output, log line or audit record ever holds a secret or a key.
+The system SHALL record each run in the audit log once, by the administrator named as running it, with the command, the reason given and how many secrets moved; no output, log line or audit record ever holds a secret or a key.
 
 #### Scenario: The audit log has the move with its count
 
@@ -69,7 +69,7 @@ The system SHALL record each run in the audit log once, with who ran it, the rea
 Given the operator has set the secret "erp-api-key" of "erp-prices" to the key the ERP accepts
 And the server has been given a new key for secrets, the one before it as the previous key
 When the administrator moves the secrets to the new key, giving the reason "a colleague left"
-Then the audit log records one move of 1 secret, with the reason "a colleague left"
+Then the audit log records one move of 1 secret by that administrator, with the command and the reason "a colleague left"
 And no output, log line or audit record holds the API key or either key for secrets
 ```
 

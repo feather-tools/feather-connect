@@ -1,6 +1,6 @@
 # 0051. Secrets sealed again under a new key: one audit record a run, and no new version
 
-- Status: proposed
+- Status: accepted (the owner, 25-Dec-2026)
 - Date: 2026-12-25
 - Decision-makers: the project owner
 - Decided in: issue #129 (`openspec/changes/reseal-secrets`, design decisions 2 and 3)
