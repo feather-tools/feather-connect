@@ -93,7 +93,7 @@ the hub ask for them all.
 ### 4. Asking again uses the inbox, and is bounded (convention 19)
 
 The seal stores a trigger event for each record it isn't sure of, in its own transaction, unless an
-unclaimed one for that record already waits; it only looks for that one, and locks no event. It takes no lock on a
+unclaimed one for that record waits that may be taken now; it only looks for that one, and locks no event. It takes no lock on a
 run there either: an event seal locks its run
 before the slice, so taking the two the other way round would lock both out. The slice's seal task is
 added in the next transaction, and by the sweeper if the worker dies in between.
@@ -106,22 +106,24 @@ added in the next transaction, and by the sweeper if the worker dies in between.
   kept changing while it was read: send its event again". Until then the kept copy stays.
 - **How many:** at most the records other reads settled while the slower read was open.
 
-Only a pushed dataset whose definition in force has `fetch` can be asked again. For any other the later seal wins, as
-today: two rows of a table that list one new key at once, or a developer's own read beside events that carry their
-records.
+A copy the hub isn't sure of is never written. Only a pushed dataset whose definition in force has `fetch` can be asked
+again; for any other the copy is left out and counted. That is only a new key that two rows of a table list at once,
+which stays the first one's, or a `fetch` taken away while a comparison was open. Else, without `fetch`, no two reads
+overlap (decision 5).
 
 With `fetch`, a waiting event or question holds back no other of its record: tickets order the answers. Today an
 event that waits for its next try holds back the later ones of its record; that stays where events carry the record.
 
-The hub's own questions are marked as such. One still waiting keeps a readiness period open, as its data
-isn't settled; it doesn't restart the source's quiet time, since the source sent nothing.
+The hub's own questions are marked as such, and readiness doesn't count them: the source sent nothing, so they make no
+period, hold none open and restart no quiet time. An event that isn't settled is still open, and holds its own period.
 
 *Rejected:* asking in the seal itself, which holds the slice's lock and would wait on the source.
 
 ### 5. One open read per slice and way (ADR 0054)
 
 `fcon.version` gains `way`: `read`, `comparison` or `fetch`; the unique index on a slice's open version takes
-it in. So does the index on a slice's open seal task, by whether it is hosted; every look-up of a slice's next seal
+it in. Where the definition in force has no `fetch`, every read, an event seal's too, is of the way `read`, and opens only
+when the slice has no open read of any way: they wait for each other, as today. The way is also in the index on a slice's open seal task, by whether it is hosted; every look-up of a slice's next seal
 (to hand on events, a wait or a retry, to cancel one for the other, in the sweeper and an operator's retry) names the
 kind it means, so an event seal never leaves its events to a comparison's. Two parts of the webhooks change go: the plan that came back for buckets whose events were being sealed, and the comparison's seal
 that handed waiting events on. A task's read opens its slice's version before it asks, and holds the slice until its
@@ -164,10 +166,10 @@ An empty list is refused before any check, as today, unless the dataset allows o
 from an older read after the list ended isn't noticed as missing; the next full read asks for it.
 
 Then, in the same task, it runs one fetch after another into the same read, 100 keys and then 500 at a time,
-exactly as an event seal does: the same frame to the host, budget and checks. A batch never has more
-keys than one window of the budget has calls, so it can finish in one window even when the source takes a call for
-each key. (An event seal counts on one call a batch, so it can still get stuck there: a fault of today, reported
-apart.) Each has its own asked ticket, so
+exactly as an event seal does: the same frame to the host, budget and checks. A batch that
+one whole window of the budget can't finish is asked again with at most as many keys as the window has calls, so it can
+finish even when the source takes a call for each key. The version keeps that size for the checks after it. (An event
+seal counts on one call a batch, so it can still get stuck there: a fault of today, reported apart.) Each has its own asked ticket, so
 its answers are newer than the list and than anything kept before it. Each takes the connection's sign-in anew,
 so checks that take hours don't outlive their token.
 
@@ -260,7 +262,7 @@ Against a real Postgres, with a source whose answers the test holds back and let
     bring a later one: none is sent before the decision, and after it the newest goes.
 12. An incomplete list, an error, a time-out and a silent source each delete nothing. One record the source always fails
     on is kept, and the read's other changes and deletes are sealed.
-13. A mass delete checked across six budget windows, each smaller than the dataset's fetch batch, a time-out and a killed worker: no key whose answer was stored is
+13. A mass delete checked across six budget windows, each smaller than the dataset's fetch batch, by a source that takes a call for each key, a time-out and a killed worker: no key whose answer was stored is
     asked for again, and one version holds every delete. A sample of 100 cut in two, or stored just before a crash, is
     judged as a whole. An access token that expires every few fetches changes nothing.
 14. A comparison's seal and an event seal of one slice at the same moment, both ways round: neither locks the other out.
@@ -268,7 +270,10 @@ Against a real Postgres, with a source whose answers the test holds back and let
 16. A poll sealed in parts, with another read of its slice waiting for the lock: it gets in only after the last part.
 17. An event stored with its record under a version without `fetch`, sealed after a switch to one with it: it is fetched.
     A schedule cleared while its comparison is open: the older copy still doesn't win.
-18. A command killed mid-read: the next read waits out its lease, then goes on. A slow command that lost its slice writes
+18. Without `fetch`: a command's full read and an event seal of one slice at once, both ways round: one waits for the other.
+    A version that takes `fetch` away while a comparison is open: its older copy isn't written, and no event is lost.
+19. The hub's own question makes no readiness period, and fires none.
+20. A command killed mid-read: the next read waits out its lease, then goes on. A slow command that lost its slice writes
     nothing more. A read checking deletes, its worker dead, is not taken for one.
 
 Parts 207 and 208 add polls, syncs by id and force pushes to the same harness.
@@ -308,7 +313,7 @@ never a key.
 ## Migration Plan
 
 One migration, adding only: the sequence `fcon.read_ticket`; `asked` and `answered`, optional, on `fcon.record_block` and
-`fcon.record_state`; `way`, with a default, and `list_asked`, optional, on `fcon.version`; `sealed_ticket`, optional, on
+`fcon.record_state`; `way`, with a default, and `list_asked` and `check_batch`, optional, on `fcon.version`; `sealed_ticket`, optional, on
 `fcon.dataset_progress`. Two unique indexes are replaced by wider ones, as earlier migrations did: the previous
 version's server goes on beside it; its workers are stopped (Risks). The upgrade grants the app user the sequence.
 
@@ -330,4 +335,5 @@ ADR 0055 is still to be accepted.
 |---|---|---|---|
 | 1 | 10 | 2 | Tickets are noted always, not only while another read is open (1, 2). Events are fetched by the definition in force (5, 6). The sample is judged from what is stored (7), the empty list refused first (11), next-seal look-ups name their kind (10), workers stopped for the upgrade (4), an unused take-over removed (9). Said more exactly: tries (8), no lock on events (12). Not changed: a record not noticed as missing waits for the next full read (3), as a list's silence only ever makes the hub ask |
 | 2 | 1 | 3 | By Claude Sonnet, as Codex had reached its usage limit. A turn that stored an answer is progress for the budget (1). The early stop needs 50 of 100, so a few missing records never trip it (2). What has no answer after the last try is kept and the rest sealed (3). Every pushed dataset notes tickets, scheduled or not (4). Its four level 3 findings each took a sentence: a "gone" stays in its slice, leases by the database's clock, one ticket for each request, a waiting question holds back no event |
-| 3 | 0 | 1 | By Claude Sonnet. A check's batch has at most as many keys as the budget's window has calls (1). Level 3: a failed check moves no tickets; the hub asks again only with `fetch`, and holds back no event there, which replaces a condition of round 2; a changes-only read keeps the parts it had sealed. Not changed: a record on which the source hangs until the time limit keeps those after it from being checked. They are kept and counted in the log, never lost |
+| 3 | 0 | 1 | By Claude Sonnet. A check's batch is cut to what the budget's window can pay for (1). Level 3: a failed check moves no tickets; the hub asks again only with `fetch`, and holds back no event there, which replaces a condition of round 2; a changes-only read keeps the parts it had sealed. Not changed: a record on which the source hangs until the time limit keeps those after it from being checked. They are kept and counted in the log, never lost |
+| 4 | 1 | 2 | By Claude Sonnet. Without `fetch`, all reads of a slice take turns, as today, and a copy the hub isn't sure of is never written: round 3 had let the later one win (1, 4). The batch is cut only once it proved too big (2). Readiness doesn't count the hub's own questions (3). A question that waits hours for its next try no longer stands in for a new one (5) |

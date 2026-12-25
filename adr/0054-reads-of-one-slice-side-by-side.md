@@ -27,8 +27,8 @@ Chosen option: "one open read per slice and way". In short:
    two comparisons, or two fetches of one slice never run together; one of each may.
 2. A read run by a task takes its lock before it asks the source, whatever it then finds, and holds it
    until its last seal, also when it is sealed in parts.
-3. A dataset whose source can't fetch by key is read in one way only, by batch reads or by its events,
-   so its reads never overlap.
+3. Where a dataset's source can't fetch by key, a slice has one open read of any way, as before: nothing
+   could settle which of two overlapping copies is newer.
 4. A slice may have one open seal task of each kind, a run's and an event seal's, for the same reason.
 5. Kept from ADR 0024, unchanged: sealing takes a transaction lock per slice, in id order; and the
    commit number comes from the dataset's progress row, taken last, so commits become visible in order.

@@ -32,7 +32,7 @@ that would look older, and be dropped. In short:
 2. Each record keeps the tickets of the block that last settled it.
 3. In the seal, under the slice's lock, a copy whose read asked after the kept answer wins. One
    answered before the kept one was asked is left out. Any other overlapped: equal content changes
-   nothing, and different content is settled by asking the source for that record again.
+   nothing, and different content is never written, but settled by asking the source for that record again.
 4. Every answer settles its record, also one that found it unchanged, unusable, or gone and unknown to the
    hub. A dataset that can only ever be read in one way needs no such note, as its reads never overlap.
 5. A time shown to people stays a time. Tickets are never shown and never leave the database.
