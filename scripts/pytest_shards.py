@@ -11,7 +11,7 @@ their recorded seconds, in `scripts/pytest-file-seconds.json`; a file with no
 recorded time goes to the lightest shard. Every test file under the
 `testpaths` of pyproject.toml runs on exactly one shard.
 
-Refresh the recorded seconds from a full CI run's log, after test files are
+Refresh the recorded seconds from a merge-queue run's log, after test files are
 added or grow (it rewrites pytest-file-seconds.json, in UTF-8 on every system):
 
     gh run view <run id> --log > run.log
@@ -100,13 +100,30 @@ def _write_lines(lines: Iterable[str]) -> None:
     sys.stdout.write("".join(f"{line}\n" for line in lines))
 
 
+def _read_log(path: str) -> str:
+    """A saved log's text: UTF-8, or UTF-16 as Windows PowerShell 5.1's `>` writes it."""
+    data = Path(path).read_bytes()
+    return data.decode("utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig")
+
+
+def _refresh(paths: Sequence[str], out: Path) -> int:
+    """Write the seconds file from CI run logs; refuse, keeping the file, when they hold no Tests job."""
+    seconds = seconds_from_log("\n".join(_read_log(path) for path in paths))
+    if not seconds:
+        sys.stderr.write(
+            "no Tests job's progress in that log: name a merge-queue run's log, whose Tests shards ran"
+            f" (a pull request's own run has none); {out} is unchanged\n"
+        )
+        return 1
+    out.write_text(json.dumps(seconds, indent=2) + "\n", encoding="utf-8")
+    sys.stderr.write(f"wrote {out}\n")
+    return 0
+
+
 def main(argv: Sequence[str], out: Path = SECONDS_FILE, root: Path = ROOT) -> int:
     """Print shard i of n's test files, or with --refresh write the seconds file from CI run logs."""
     if argv[:1] == ["--refresh"] and argv[1:]:
-        log = "\n".join(Path(path).read_text(encoding="utf-8") for path in argv[1:])
-        out.write_text(json.dumps(seconds_from_log(log), indent=2) + "\n", encoding="utf-8")
-        sys.stderr.write(f"wrote {out}\n")
-        return 0
+        return _refresh(argv[1:], out)
     if len(argv) == 1:
         try:
             index, count = parse_shard(argv[0])

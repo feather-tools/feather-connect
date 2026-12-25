@@ -67,6 +67,24 @@ def test_the_refresh_writes_the_seconds_file_in_utf8(tmp_path: Path):
     assert json.loads(out.read_text(encoding="utf-8"))["one/test_a.py"] == 5.0
 
 
+def test_a_log_saved_by_windows_powershell_in_utf16_is_read(tmp_path: Path):
+    log = tmp_path / "run.log"
+    log.write_text("\n".join(LOG_LINES), encoding="utf-16")
+    out = tmp_path / "pytest-file-seconds.json"
+    assert pytest_shards.main(["--refresh", str(log)], out) == 0
+    assert json.loads(out.read_text(encoding="utf-8"))["one/test_a.py"] == 5.0
+
+
+def test_a_log_with_no_tests_job_leaves_the_seconds_file_as_it_was(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    log = tmp_path / "run.log"
+    log.write_text("Checks\tRun\t2026-12-24T14:53:50.0000000Z All checks passed!", encoding="utf-8")
+    out = tmp_path / "pytest-file-seconds.json"
+    out.write_text('{"one/test_a.py": 5.0}\n', encoding="utf-8")
+    assert pytest_shards.main(["--refresh", str(log)], out) == 1
+    assert out.read_text(encoding="utf-8") == '{"one/test_a.py": 5.0}\n'
+    assert "merge-queue run" in capsys.readouterr().err
+
+
 def test_a_shard_prints_its_test_files_one_per_line(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
     make_project(tmp_path)
     seconds = tmp_path / "seconds.json"
