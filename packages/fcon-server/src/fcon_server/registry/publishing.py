@@ -22,7 +22,7 @@ import zipfile
 import zlib
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import BinaryIO, Literal
 from uuid import UUID
 
 from fcon_sdk.package_file import (
@@ -224,9 +224,9 @@ class _Attempt:
         self._store_body()
         self._check_quota()
         with self._opened() as archive:
-            manifest = _read(archive, read_manifest)
+            manifest = read_from(archive, read_manifest)
             check_described(manifest, upload.package, upload.version, self._registry.environment)
-            libraries = _read(archive, read_lock)
+            libraries = read_from(archive, read_lock)
             kept = tuple(
                 self._keep(archive, library, wheel, limits) for library in libraries for wheel in library.wheels
             )
@@ -435,8 +435,8 @@ class _Attempt:
         self._storage.remove(upload.checksum)
 
 
-def open_package_file(file: io.RawIOBase | io.BufferedIOBase) -> zipfile.ZipFile:
-    """The stored `file` opened as a zip, once its end record shows a directory small enough to read whole.
+def open_package_file(file: io.RawIOBase | io.BufferedIOBase | BinaryIO) -> zipfile.ZipFile:
+    """The `file` opened as a zip, once its end record shows a directory small enough to read whole.
 
     Raises `PublishRefusedError` ("file") for a directory over its caps, and for any file
     `zipfile` can't open: never an error the API would answer as the server's own.
@@ -450,7 +450,7 @@ def open_package_file(file: io.RawIOBase | io.BufferedIOBase) -> zipfile.ZipFile
         raise PublishRefusedError("file", "the file is not a package file: it is not a zip archive", _REBUILD) from None
 
 
-def _read[T](archive: zipfile.ZipFile, reader: Callable[[zipfile.ZipFile], T]) -> T:
+def read_from[T](archive: zipfile.ZipFile, reader: Callable[[zipfile.ZipFile], T]) -> T:
     """What `reader` reads from the package file: its manifest or its lock; refuses what it refuses, naming its check."""
     try:
         return reader(archive)

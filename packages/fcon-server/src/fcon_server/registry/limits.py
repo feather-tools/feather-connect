@@ -43,15 +43,20 @@ def shown_bytes(size: int) -> str:
     return f"{size} bytes"
 
 
-def check_file_size(length: int, limits: Limits) -> None:
-    """Refuses a file of `length` bytes over the file cap (check "size")."""
-    if length <= limits.file_bytes:
-        return
-    raise PublishRefusedError(
+def oversized(length: int, limits: Limits) -> PublishRefusedError:
+    """The refusal of a file of `length` bytes, over the file cap (check "size")."""
+    return PublishRefusedError(
         "size",
         f"the file has {shown_bytes(length)}, and a file may have at most {shown_bytes(limits.file_bytes)}",
         f"Leave the libraries out of the file, or ask an administrator: {RAISE_IT}.",
     )
+
+
+def check_file_size(length: int, limits: Limits) -> None:
+    """Refuses a file of `length` bytes over the file cap (check "size")."""
+    if length <= limits.file_bytes:
+        return
+    raise oversized(length, limits)
 
 
 def check_rate(published: int, limits: Limits, actor: str) -> None:
