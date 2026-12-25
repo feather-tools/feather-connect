@@ -9,6 +9,7 @@ calls it, decides who may send a file, and publishes it.
 """
 
 import asyncio
+import logging
 import time
 from collections.abc import AsyncGenerator
 from typing import BinaryIO
@@ -17,6 +18,8 @@ from fastapi import Request
 from starlette.datastructures import Headers, UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.requests import ClientDisconnect
+
+logger = logging.getLogger("fcon.registry")
 
 FILE_FIELD = "file"
 STALLED_AFTER_S = 60.0  # an upload that sends nothing for this long is ended (design decision 3)
@@ -91,6 +94,12 @@ class UploadForm:
         except UploadRefusedError, UploadTooLargeError:
             await self.throw_away()
             raise
+        except OSError:
+            logger.exception("an uploaded file could not be kept while it arrived: is the disk TMPDIR names full?")
+            await self.throw_away()
+            raise UploadRefusedError(
+                507, "The server has no room to receive the file: ask an administrator to free disk space on it."
+            ) from None
         file = next((value for name, value in self._parser.items if name == FILE_FIELD), None)
         if not isinstance(file, UploadFile) or not file.size:
             raise UploadRefusedError(400, "Choose the package file: fcon build --bundle writes it in dist/.")

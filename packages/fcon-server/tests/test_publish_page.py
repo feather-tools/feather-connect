@@ -418,6 +418,23 @@ def test_an_upload_that_stops_arriving_or_takes_too_long_is_ended(
     assert [each.closed for each in temporary_files] == [True]
 
 
+def test_a_full_disk_is_said_and_logged(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    async def full(*_: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr("starlette.datastructures.UploadFile.write", full)
+
+    answer = send(client, b"PK")
+
+    assert alert_of(answer) == (
+        507,
+        "The server has no room to receive the file: ask an administrator to free disk space on it.",
+    )
+    assert "is the disk TMPDIR names full?" in caplog.text
+
+
 def test_an_upload_cut_off_leaves_one_line_in_the_log(
     site: Site, client: TestClient, caplog: pytest.LogCaptureFixture, temporary_files: list[Any]
 ):

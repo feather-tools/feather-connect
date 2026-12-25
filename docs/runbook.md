@@ -270,6 +270,14 @@ the sign-in".
   limit. If a file often stops arriving, check the network and any proxy's limit on a request's size
   or time in front of the server.
 
+### The dashboard says the server has no room to receive a file
+
+- **What it means:** the disk where a package file waits while it arrives is full, or can't be
+  written. Nothing was kept. The `fcon.registry` log line has the system's error.
+- **First checks:** the free space of the folder `TMPDIR` names (the volume `server_uploads` in the
+  standard setup): it needs twice the largest file (`docs/deploy.md`).
+- **What to do:** free space there, then publish again; `fcon publish` needs no such space.
+
 ### A publish fails because a package index can't be reached
 
 - **What it means:** `fcon publish` was refused with `publish-index`, or the Packages page with the
