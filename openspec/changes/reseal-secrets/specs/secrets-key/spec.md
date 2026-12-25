@@ -40,6 +40,7 @@ The system SHALL keep showing who set each secret and when, as before its move, 
 
 ```gherkin
 Given the operator has set the secret "erp-api-key" of "erp-prices" to the key the ERP accepts
+And the connection "erp-prices" shows who set the secret "erp-api-key" and when
 And the server has been given a new key for secrets, the one before it as the previous key
 When the administrator moves the secrets to the new key
 Then the connection "erp-prices" shows the secret "erp-api-key" exactly as before the move

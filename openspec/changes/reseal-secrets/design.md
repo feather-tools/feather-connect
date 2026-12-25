@@ -64,8 +64,8 @@ Its value is the same, so `row_version`, `updated_at` and `updated_by` stay. The
 promises who set a secret and when; an operator's form stays valid; and a side's access token is
 bound to its secrets' versions (`SideValues.fingerprint`), so a new version would make every
 OAuth2 side sign in again at once, against systems that limit sign-ins. The rows are written with
-plain SQL and no record each; the run writes one audit record per tenant it found rows in, and
-one in the caller's when it found none, an `update` of `fcon.encryption_key` (a name in the log,
+plain SQL and no record each; the run writes one audit record in the caller's tenant and
+one in each other tenant it moved rows of, an `update` of `fcon.encryption_key` (a name in the log,
 not a table) with the counts. It is written when the run ends, stopped or failed too. ADR 0051.
 
 Rejected: `tx.update` for each row (an audit record per secret, and all of the above lost).
