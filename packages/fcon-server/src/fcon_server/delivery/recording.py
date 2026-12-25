@@ -327,14 +327,18 @@ class _Open:
     kept_block_id: UUID | None
 
 
-# Each one's own commit: its version's, else the delivery's that set it aside or took it out.
+# Each one's own commit: its version's, else the delivery's that set it aside or took it out. One given back
+# by a skipped released delivery goes at the same commit too, once a slice's state has sent it: resent, it
+# would go twice. Not for one of the same delivery, which may have been a piece of the record only.
 _OPEN_SET_ASIDE = """
     SELECT s.id, s.row_version, NULL::uuid AS kept_block_id FROM fcon.set_aside_record s
     LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = s.version_id
     LEFT JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = s.delivery_id
     JOIN unnest(%(keys)s::text[], %(commits)s::bigint[]) AS t (key, commit_number) ON t.key = s.key
     WHERE s.tenant_id = %(tenant_id)s AND s.route_id = %(route_id)s AND s.state = 'open'
-        AND coalesce(v.commit_number, d.commit_number) < t.commit_number
+        AND (coalesce(v.commit_number, d.commit_number) < t.commit_number
+            OR (%(sends_state)s AND s.reason_kind = 'skipped' AND s.delivery_id <> %(delivery_id)s
+                AND coalesce(v.commit_number, d.commit_number) = t.commit_number))
     ORDER BY s.id FOR UPDATE OF s
 """
 _WAITING = """
@@ -363,6 +367,7 @@ def _replace_older(tx: Transaction, delivery: Delivery, taken: Mapping[str, int]
     if waiting:
         kept.drop_decided(tx, [found.kept_block_id for found in waiting])
         behind.release_freed(tx, delivery.route_id)
+    params |= {"sends_state": delivery.content == "state", "delivery_id": delivery.id}
     for found in tx.fetch_all(_Open, _OPEN_SET_ASIDE, params):
         tx.update(SET_ASIDE_RECORD, {"id": found.id}, {"state": "replaced"}, found.row_version)
 

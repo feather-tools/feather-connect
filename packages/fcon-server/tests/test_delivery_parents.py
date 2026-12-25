@@ -12,6 +12,7 @@ from uuid import UUID
 
 import pytest
 from gate_kit import approver, waiting_holds
+from psycopg.errors import LockNotAvailable
 from psycopg.types.json import Jsonb
 from server_kit import Ledger, a_catalog, an_order, kept_of
 
@@ -22,6 +23,7 @@ from fcon_server.delivery.order import Started
 from fcon_server.delivery.sending import Change
 from fcon_server.delivery.starting import start_route
 from fcon_server.store.context import Context
+from fcon_server.store.errors import StoreError
 from fcon_server.store.tables import CROSS_REFERENCE
 from fcon_server.store.transaction import Store, Transaction
 
@@ -78,6 +80,11 @@ class WaitingRow:
     parent_key: str | None
     state: str
     released_delivery_id: UUID | None
+
+
+@dataclass(frozen=True)
+class State:
+    state: str
 
 
 def waiting_rows(route: Ledger) -> list[WaitingRow]:
@@ -138,12 +145,7 @@ def test_a_child_whose_parent_arrived_goes(family: Family):
 def test_a_waiting_child_whose_route_left_the_code_never_stops_its_parent(family: Family):
     """Nothing can send the child now; its parent's block must still be recorded, or it is sent again and again."""
     child_waiting(family)
-    family.child.run(
-        lambda tx: tx.execute(
-            "UPDATE fcon.catalog_entry SET is_in_code = false WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
-            {"id": family.child.route_id},
-        )
-    )
+    family.child.run(lambda tx: in_the_code(tx, family.child.route_id, is_in_code=False))
 
     family.parent.run(lambda tx: parents.release_children(tx, family.parent.route_id, ["1001"]))
 
@@ -172,6 +174,82 @@ def test_a_child_route_that_comes_back_to_its_open_starting_delivery_keeps_what_
 
     assert [each.id for each in made(family.child) if each.kind == "starting"] == [starting]
     assert waiting_rows(family.child) == [WaitingRow("1001", "1001", "waiting", None)]
+
+
+def in_the_code(tx: Transaction, route_id: UUID, *, is_in_code: bool) -> None:
+    """Takes the route out of the code, or back in, as a switch does."""
+    tx.execute(
+        "UPDATE fcon.catalog_entry SET is_in_code = %(is_in_code)s WHERE tenant_id = %(tenant_id)s AND id = %(id)s",
+        {"id": route_id, "is_in_code": is_in_code},
+    )
+
+
+def test_a_child_route_that_comes_back_releases_what_its_parent_came_for_meanwhile(family: Family):
+    """The parent came while the child's route was away, and may never come again; its open starting delivery stands."""
+    family.parent.read_in(an_order(1001))
+    child = family.child
+    child.run(lambda tx: start_route(tx, child.route_id, "added"))
+    [starting] = [each.id for each in made(child) if each.kind == "starting"]
+    child.move(child.deliveries()[0], "skipped")
+    assert split(child, child.started(starting)) == []
+    child.run(lambda tx: in_the_code(tx, child.route_id, is_in_code=False))
+    family.parent.apply(family.parent.deliveries()[0])
+    assert [row.state for row in waiting_rows(child)] == ["waiting"]
+
+    child.run(lambda tx: in_the_code(tx, child.route_id, is_in_code=True))
+    child.run(lambda tx: start_route(tx, child.route_id, "added"))
+
+    [released] = [each.id for each in made(child) if each.kind == "released"]
+    assert waiting_rows(child) == [WaitingRow("1001", "1001", "released", released)]
+
+
+def test_a_switch_back_waits_for_a_parents_block_that_passes_over_its_child(family: Family):
+    """Else neither would release the child: the block saw its route gone, and the switch sees no parent yet."""
+    child_waiting(family)
+    child = family.child
+    child.run(lambda tx: in_the_code(tx, child.route_id, is_in_code=False))
+
+    def switch_back(tx: Transaction) -> None:
+        tx.execute("SET LOCAL lock_timeout = '200ms'")
+        in_the_code(tx, child.route_id, is_in_code=True)
+
+    def parents_block(tx: Transaction) -> None:
+        keys = parents.children_to_release(tx, family.parent.route_id, ["1001"])
+        assert parents.release_children(tx, family.parent.route_id, keys) == []
+        with pytest.raises(StoreError) as refused:
+            child.run(switch_back)
+        assert isinstance(refused.value.__cause__, LockNotAvailable)
+
+    family.parent.run(parents_block)
+
+
+def set_aside_states(route: Ledger) -> list[str]:
+    """The states of the route's set-aside records."""
+    rows = route.run(
+        lambda tx: tx.fetch_all(
+            State,
+            "SELECT state FROM fcon.set_aside_record"
+            " WHERE tenant_id = %(tenant_id)s AND route_id = %(route_id)s ORDER BY id",
+            {"route_id": route.route_id},
+        )
+    )
+    return [row.state for row in rows]
+
+
+def test_a_record_given_back_is_replaced_once_a_start_has_sent_it(family: Family):
+    """Left open, an operator would send it a second time (Q-04)."""
+    first = child_waiting(family)
+    child = family.child
+    child.run(lambda tx: recording.block_done(tx, first, 0, []))
+    child.run(lambda tx: recording.finish(tx, first))
+    family.parent.apply(family.parent.deliveries()[0])
+    child.move(next(each.id for each in made(child) if each.kind == "released"), "skipped")
+    assert set_aside_states(child) == ["open"]
+
+    child.run(lambda tx: start_route(tx, child.route_id, "added"))
+    child.apply(next(each.id for each in made(child) if each.kind == "starting"))
+
+    assert set_aside_states(child) == ["replaced"]
 
 
 def test_a_deleted_parent_counts_as_not_arrived(family: Family):

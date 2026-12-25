@@ -21,6 +21,7 @@ from fcon_server.delivery import kept, ledger
 from fcon_server.delivery.ledger import Delivery, withdraw
 from fcon_server.delivery.making import NewDelivery, add_delivery
 from fcon_server.delivery.order import lock_slices
+from fcon_server.delivery.parents import release_ready_children
 from fcon_server.delivery.routes import route
 from fcon_server.delivery.set_aside import give_back
 from fcon_server.store.tables import DATASET_PROGRESS, ROUTE_START, WAITING_RECORD
@@ -131,6 +132,8 @@ def start_route(tx: Transaction, route_id: UUID, reason: StartReason) -> int | N
         if standing is None:
             _replace_waiting_for_parent(tx, route_id, slice_id)
             add_delivery(tx, dataset_id, found, NewDelivery(slice_id, None, commit, "starting", "state"))
+    # What an open starting delivery took out, when the parent came while this route was away.
+    release_ready_children(tx, route_id)
     tx.insert(ROUTE_START, {"route_id": route_id, "dataset_id": dataset_id, "as_of_commit": commit, "reason": reason})
     return commit
 

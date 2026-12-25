@@ -9,7 +9,8 @@ is not a tombstone.
 - `children_to_release` and `release_children` (the parent side of `recording.block_done`):
   the children waiting for the keys the parent route just took go, as one `released` delivery
   per child route and slice.
-- `release_ready_children` (each deliver run): the route's waiting children whose parent is there.
+- `release_ready_children` (each deliver run, and as a route comes back to the code): the route's
+  waiting children whose parent is there.
 - `expire_waiting_children` (each deliver run): children waiting longer than the route's
   `parent-wait-limit`, by the database's clock, are set aside as "parent missing", naming the key.
 
@@ -111,7 +112,7 @@ _HAS_CHILDREN = """
     JOIN fcon.catalog_definition d
         ON d.tenant_id = e.tenant_id AND d.package_version_id = e.package_version_id AND d.entry_id = e.id
     JOIN fcon.catalog_entry p ON p.tenant_id = %(tenant_id)s AND p.id = %(route_id)s
-    WHERE e.tenant_id = %(tenant_id)s AND d.tenant_id = %(tenant_id)s AND e.kind = 'route' AND e.is_in_code
+    WHERE e.tenant_id = %(tenant_id)s AND d.tenant_id = %(tenant_id)s AND e.kind = 'route'
         AND d.definition -> 'parent' ->> 'route' = p.name
     LIMIT 1
 """
@@ -120,6 +121,7 @@ _HAS_CHILDREN = """
 def children_to_release(tx: Transaction, route_id: UUID, keys: Iterable[str]) -> list[str]:
     """Locks the keys a parent route is taking, when some route is its child; gives the keys locked.
 
+    A child that left the code counts, by its last version: it may be coming back as this runs.
     Taken before the parent's cross-references are written, as the lock order says.
     """
     if tx.fetch_one(_Id, _HAS_CHILDREN, {"route_id": route_id}) is None:
@@ -178,15 +180,30 @@ _WAITING_FOR = (
 )
 
 
+# Locked against the switch that would bring one back: it waits for this parent's block, then finds the
+# parent there (`release_ready_children`); one that came first is waited for, and its children released.
+_LOCK_ROUTES_AWAY = """
+    SELECT child.id FROM fcon.catalog_entry child
+    WHERE child.tenant_id = %(tenant_id)s AND NOT child.is_in_code AND EXISTS (
+        SELECT FROM fcon.waiting_record w
+        WHERE w.tenant_id = %(tenant_id)s AND w.route_id = child.id AND w.parent_route_id = %(route_id)s
+            AND w.parent_key = ANY(%(keys)s) AND w.waits_for = 'parent' AND w.state = 'waiting')
+    ORDER BY child.id FOR SHARE OF child
+"""
+
+
 def release_children(tx: Transaction, route_id: UUID, keys: list[str]) -> list[UUID]:
     """Releases the children waiting for these keys of the parent route, locked by `children_to_release`.
 
     Gives the released deliveries made: one per child route and slice. A child whose route left the
-    code can't be sent, so it stays waiting rather than fail its parent's block (issue 179).
+    code can't be sent, so it stays waiting rather than fail its parent's block (issue 179),
+    until its route comes back (`fcon_server.delivery.starting`).
     """
     if not keys:
         return []
-    return _release(tx, tx.fetch_all(_Child, _WAITING_FOR, {"route_id": route_id, "keys": keys}))
+    params = {"route_id": route_id, "keys": keys}
+    tx.execute(_LOCK_ROUTES_AWAY, params)
+    return _release(tx, tx.fetch_all(_Child, _WAITING_FOR, params))
 
 
 def _release(tx: Transaction, children: Sequence[_Child]) -> list[UUID]:
@@ -223,14 +240,17 @@ _READY = (
 
 
 def release_ready_children(tx: Transaction, route_id: UUID) -> list[UUID]:
-    """Releases the route's waiting children whose parent reached the parent route; gives the deliveries made."""
+    """Releases the route's waiting children whose parent reached the parent route; gives the deliveries made.
+
+    No key is locked, as a route may wait for very many: a parent arriving now releases its children itself.
+    """
     found = route(tx, route_id)
     parent = None if found.parent_route is None else tx.fetch_one(_Id, _ROUTE_NAMED, {"name": found.parent_route})
     if parent is None:
         return []
     params = {"route_id": route_id, "parent_route_id": parent.id}
     waited = [row.parent_key for row in tx.fetch_all(_ParentKey, _KEYS_WAITED_FOR, params)]
-    present = _present(tx, parent.id, _lock_keys(tx, parent.id, waited))
+    present = _present(tx, parent.id, waited)
     if not present:
         return []
     return _release(tx, tx.fetch_all(_Child, _READY, {**params, "keys": sorted(present)}))
