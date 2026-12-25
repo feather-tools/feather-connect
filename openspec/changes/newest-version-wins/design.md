@@ -118,7 +118,7 @@ A pushed dataset whose source lists but can't fetch has no way to settle "not su
 carry the record as the sender had it, at a time the hub can't know. The owner decided that only a
 connector with `fetch` combines triggers. So `fcon check` refuses a flow with a schedule over such a
 dataset (`comparison-without-fetch`), and a plan on a package published earlier, or given a schedule
-by an operator, fails for good with the same words. Its events go on. See Open Questions, 1.
+by an operator, fails for good with the same words. Its events go on. (The owner, 25-Dec-2026.)
 
 A changes-only read outside a task (`fcon data read`, a developer's command) doesn't know its slices, so
 it takes no lock at its start. If another
@@ -226,8 +226,7 @@ the upgrade wins, as today. Nothing has to be read again.
 
 ### Beside issue 179 (how a timed-out read spends its tries)
 
-Its working option, not confirmed by the owner yet, is that a time-out spends no try only when it moved
-the slice's stored position. Pull request 1 fits it: a comparison has no stored position, so each
+The owner confirmed that a time-out spends no try only when it moved the slice's stored position. Pull request 1 fits it: a comparison has no stored position, so each
 time-out spends a try and it ends. Pull request 2 needs one addition: the last record checked counts as
 progress too, though it isn't the slice's position. Without that, a long mass delete would use up its
 tries and never finish.
@@ -258,17 +257,19 @@ grants the app user the sequence.
 **Undoing it:** put the previous version back. It ignores the new columns, and refuses a second open
 read of a slice until the open ones end.
 
-## Open Questions
+## The owner's answers (25-Dec-2026)
 
-1. **A package already published that pushes and compares with no `fetch`.** Recommended: its scheduled
-   comparison fails, saying what to add, and its events go on. The other choice is to keep today's
-   behaviour for it: events wait for the comparison, and a late event can replace a newer listed copy.
-   No built-in connector is affected.
-2. **For pull request 2: a list that is clearly incomplete.** Check all 50,000 missing records, or stop
-   early? Recommended: when more than half of the first 100 checked are still there, fail the comparison
-   as incomplete rather than spend 50,000 calls.
-3. **For pull request 4: a record that moves to another slice.** A route keeps its order within a
-   slice. If a record moves from slice A to B, and A's older delivery is retried after B's was sent,
-   nothing in the code found so far stops the older one landing last. It can't happen to a split by the
-   key's hash, or to SAP's prices, whose sales area is part of the key. Recommended: prove it with a
-   test and close it in pull request 4, before a dataset can be split by a field that changes.
+The owner approved the plan, the split in eight pull requests, this change's specs, and ADRs 0052 and
+0053, and answered:
+
+1. **A published package that is pushed to and compared but has no `fetch`:** its scheduled comparison
+   fails, saying what to add, and its events go on (decision 6).
+2. **Pull request 2, a list that is clearly incomplete:** when more than half of the first 100 missing
+   records are still at the source, the comparison stops there and fails, saying what to do.
+3. **Pull request 4, a record that moves to another slice:** a route keeps its order within a slice, so
+   an older delivery of slice A retried after slice B's was sent may land last. Pull request 4 proves
+   whether it can, and closes it, before a dataset can be split by a field that changes. A split by the
+   key's hash can't have it, nor SAP's prices, whose sales area is part of the key.
+4. **An adversarial review of this design** runs before any code.
+5. **Issue 179:** a try spends nothing only when it moved the stored position. That the last record
+   checked counts as progress too is pull request 2's to add.
