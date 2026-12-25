@@ -46,6 +46,10 @@ Rejected: failing it (a retry could never work, and a failed delivery would bloc
 when the route comes back); refusing the switch while such deliveries wait (the operator could not
 drop a route whose destination is gone for good).
 
+The same goes for a delivery whose route now reads another dataset (the route starts from that one's
+state), and for changes whose route now replaces whole slices: sent as they are they would remove
+the records that did not change, so a catch-up sends the slice's current state instead.
+
 A worker makes the same decision when it starts a delivery whose route has left, so a flow that
 stayed, or a task already started, is covered too.
 
