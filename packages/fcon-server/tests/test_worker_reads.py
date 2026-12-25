@@ -34,7 +34,7 @@ from fcon_server.store.ids import new_id
 from fcon_server.store.transaction import Store
 from fcon_server.users.rights import Caller, Role
 from fcon_server.worker.hosts import Host, HostedCode, start_host
-from fcon_server.worker.reads import INCOMPLETE, READ_OVER_TIME, RunningTask, partition_of_task, run_read
+from fcon_server.worker.reads import INCOMPLETE, READ_GOES_ON, READ_OVER_TIME, RunningTask, partition_of_task, run_read
 
 pytestmark = [pytest.mark.database, pytest.mark.usefixtures("empty_queue")]
 
@@ -738,7 +738,10 @@ def test_a_long_read_that_sealed_part_of_the_way_spends_no_try(
     stopped_over_time(store, tenant, recorded, claimed, has_sealed)
 
     assert has_sealed()
-    assert tries_and_attempts(store, tenant, claimed) == (Tries("queued", 0), [Attempt("retried", READ_OVER_TIME)])
+    assert tries_and_attempts(store, tenant, claimed) == (
+        Tries("queued", 0),
+        [Attempt("retried", READ_GOES_ON)],
+    )
 
 
 def test_a_read_whose_cancel_is_asked_for_ends_cancelled_after_its_current_block(

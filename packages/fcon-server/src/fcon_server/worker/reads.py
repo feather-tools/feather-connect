@@ -81,6 +81,7 @@ READ_OVER_TIME = (
     "over its time limit, and what it read is not kept, so each try starts over: raise FCON_WORKER_READ_TIME_LIMIT "
     "on the workers, or read less at a time (smaller slices); a read that hangs needs its source or its package fixed"
 )
+READ_GOES_ON = "over its time limit, part of what it read stored: its next try goes on from there"
 CRASHED = "its package crashed"
 INCOMPLETE = "its package said a complete read was done before its last block"
 WAITING_FOR_SIGN_IN = "waiting for the connection's sign-in"
@@ -308,7 +309,9 @@ def end_attempt(
     """
     crash = ending.crash
     if crash is not None and crash.kind == "time_limit":
-        message = READ_OVER_TIME if task.claimed.kind == "read" else OVER_TIME
+        message = OVER_TIME  # an event seal's, which has no setting of its own
+        if task.claimed.kind == "read":
+            message = READ_GOES_ON if got_on else READ_OVER_TIME
         retry(tx, task.claimed, task.settings, PassingError(message, spends_try=not got_on))
     elif crash is not None:
         end_crashed(tx, task.claimed, task.settings)

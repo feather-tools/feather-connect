@@ -6,9 +6,10 @@ started must not leave their deliveries waiting for a task that never comes:
 - the route is still in the code, under another flow, reading the same dataset: the task moves to that flow and the new
   version. The delivery stays as it is, so it goes on in its order, from its first block not done.
 - the route left the code too, or reads another dataset now: no code can send the delivery, so it
-  ends skipped, saying why, and its task is cancelled. Nothing is lost: a route that comes back to
-  the code, or to the dataset, starts from the current state (ADR 0034), and a skipped delivery
-  does not stand in its way.
+  ends skipped, saying why, and its task is cancelled. A route that comes back to the code, or to
+  the dataset, starts from the current state (ADR 0034), and a skipped delivery does not stand in
+  its way. That state holds every record there is, but names none deleted meanwhile, as at any
+  start of a route: those stay at the destination, as the reason says.
 - the route now replaces whole slices, and the delivery holds only changes: sent so, it would remove
   the records that did not change. It is skipped, and a catch-up sends the slice's current state.
 
@@ -32,7 +33,7 @@ from fcon_server.store.transaction import Transaction
 
 ROUTE_LEFT = (
     "its route is no longer in the code; switch to a version that has the route, "
-    "and it starts again from the dataset's current state"
+    "and it starts again from the dataset's current state (records deleted meanwhile stay at the destination)"
 )
 OTHER_DATASET = "its route now reads another dataset, and starts from that one's current state"
 REPLACES_SLICES = "its route now replaces whole slices, so the slice's current state is sent instead"

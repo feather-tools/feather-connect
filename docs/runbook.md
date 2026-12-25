@@ -545,8 +545,9 @@ route is still there need nothing: the new version sends them, in order.
   that took the switch live logged how many went on and how many ended: "of the flows shop-flows 1.3
   no longer has, 2 deliveries go on with it, 1 ended with their route".
 - **What to do:** nothing, if the route was dropped on purpose. If not, switch to a version that has
-  the route (`fcon switch <package> <version>`): it starts from the dataset's current state, so what
-  was skipped is sent with it. An undo given up is finished by hand at the destination.
+  the route (`fcon switch <package> <version>`): it starts from the dataset's current state, so every
+  record is sent again. Records deleted at the source meanwhile are not in that state: remove them at
+  the destination by hand. An undo given up is finished by hand at the destination.
 
 ### A deliver task failed
 
