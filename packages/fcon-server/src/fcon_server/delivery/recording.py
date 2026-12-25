@@ -375,7 +375,6 @@ def _replace_older(tx: Transaction, delivery: Delivery, taken: Mapping[str, int]
 def finish(tx: Transaction, attempt: Started) -> None:
     """Applies the delivery: its attempt succeeded, its pinned commit let go.
 
-    A set-aside record it retried and had nothing to send for, there already, is resolved.
     Raises `BlocksNotDoneError` while a block is not done, and `LeaseLostError` as every service.
     """
     left = blocks_to_send(tx, attempt)
@@ -384,7 +383,6 @@ def finish(tx: Transaction, attempt: Started) -> None:
     delivery = running_delivery(tx, attempt)
     running = check_running(tx, attempt)
     tx.update(DELIVERY_ATTEMPT, {"id": running.id}, {"state": "succeeded", "ended_at": tx.now()}, running.row_version)
-    resending.resolve_unsent(tx, delivery.id)
     ledger.move(tx, delivery, "applied")
 
 

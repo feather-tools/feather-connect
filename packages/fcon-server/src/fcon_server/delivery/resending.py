@@ -2,7 +2,7 @@
 
 - `resend`: an open set-aside record is sent again, in a `released` delivery of its own; the
   record is `retrying` until that delivery answers for it (`settle_retried`): resolved when the
-  destination takes it, or has it already (`resolve_unsent`), open again, with the new reason, when it refuses it.
+  destination takes it, open again, with the new reason, when it refuses it.
 - `dismiss`: an open set-aside record is closed, saying why.
 - `correct_cross_reference`: the destination's id of a key is corrected, saying why; the audit
   record keeps the old one.
@@ -117,28 +117,6 @@ def settle_retried(
             values = {"state": "resolved"}
         tx.update(SET_ASIDE_RECORD, {"id": row.id}, values, row.row_version)
     return reopened
-
-
-_UNSENT = """
-    SELECT s.id, s.key, s.row_version FROM fcon.set_aside_record s
-    LEFT JOIN fcon.version v ON v.tenant_id = %(tenant_id)s AND v.id = s.version_id
-    LEFT JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = s.delivery_id
-    WHERE s.tenant_id = %(tenant_id)s AND s.released_delivery_id = %(delivery_id)s AND s.state = 'retrying'
-        AND EXISTS (
-            SELECT FROM fcon.cross_reference x
-            WHERE x.tenant_id = %(tenant_id)s AND x.route_id = s.route_id AND x.key = s.key
-                AND x.applied_commit >= coalesce(v.commit_number, d.commit_number))
-    ORDER BY s.id FOR UPDATE OF s
-"""
-
-
-def resolve_unsent(tx: Transaction, delivery_id: UUID) -> None:
-    """Resolves the set-aside records an applied delivery retried without sending: the route holds them already, or newer.
-
-    One the route holds no such record of, as when its transforms sent nothing, is not said to have arrived.
-    """
-    for row in tx.fetch_all(_Retrying, _UNSENT, {"delivery_id": delivery_id}):
-        tx.update(SET_ASIDE_RECORD, {"id": row.id}, {"state": "resolved"}, row.row_version)
 
 
 @dataclass(frozen=True)

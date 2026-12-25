@@ -575,8 +575,6 @@ only there (other routes and slices go on).
   the dashboard the route's page groups its failed deliveries by error, a delivery's own page says
   which version it waits behind, and the Set aside tab sends a record again or dismisses it with a
   reason; one set aside as it was read has no route, so it can only be dismissed.
-  A record that arrived meanwhile, with a route's start or a catch-up, is not sent twice: sending it
-  again sends nothing and closes it. To send the same data again on purpose, replay its delivery.
 - **What to do:** if the cause is fixed (a password, a missing field at the destination),
   `fcon data retry <delivery id>`. If a newer version holds the slice's whole state, `fcon data
   supersede <delivery id> --by <newer id>` lets the newer one carry it. If the version should

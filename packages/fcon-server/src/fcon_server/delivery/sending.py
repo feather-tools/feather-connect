@@ -24,8 +24,6 @@ never running the route's transforms again.
 A key the route already holds at a higher commit (its cross-reference's `applied_commit`) is
 left out and counted replaced, so a late delivery never overwrites newer data; each record is
 judged by its own commit, and a state sent to a route replacing whole slices is never cut.
-So is a record resent or released that another delivery applied at the same commit (issue 179):
-only a replay, asked for on purpose, sends the same again.
 `keep_alive` renews the lease from a timer (`KeptAlive`) while a block is in flight, up to the
 route's time limit.
 """
@@ -247,7 +245,7 @@ class Approved:
 
 @dataclass(frozen=True)
 class BlockOfChanges:
-    """A block's changes to send, and how many were left out because the route holds them newer, or already.
+    """A block's changes to send, and how many were left out because the route holds them newer.
 
     Where an approver let them go, they are pieces written as they are: `approved` has each as it was
     kept, by its change id, and `undeleted` are the deletes the destination skips, which the ledger records.
@@ -298,15 +296,13 @@ def blocks_to_send(tx: Transaction, attempt: Started) -> list[BlockToSend]:
 
 
 def block_changes(tx: Transaction, attempt: Started, block: int) -> BlockOfChanges:
-    """The changes of the delivery's block `block`, without those the route holds newer, or a released record already."""
+    """The changes of the delivery's block `block`, without those the route holds newer."""
     delivery = running_delivery(tx, attempt)
     approved = None if delivery.state == "reversing" else _approved_changes(tx, delivery, block, attempt)
     changes = _source_changes(tx, delivery, block, attempt) if approved is None else approved.changes
     newer: set[str] = set()
     if is_guarded(tx, delivery):
         newer = held_newer(tx, delivery.route_id, [(change.change_id, change.commit_number) for change in changes])
-    if delivery.kind == "released" and delivery.state != "reversing":
-        newer |= _sent_already(tx, delivery, changes, are_pieces=approved is not None)
     going = [change for change in changes if change.change_id not in newer]
     left_out = len(changes) - len(going)
     if approved is None:
@@ -705,49 +701,6 @@ def held_newer(tx: Transaction, route_id: UUID, changes: Sequence[tuple[str, int
         "commits": [commit for _, commit in changes],
     }
     return {row.change_id for row in tx.fetch_all(_ChangeId, _NEWER, params)}
-
-
-# Counted as there only when applied by a delivery made after the one the record came from (ids are in the
-# order they were made): that one, or one before it, may have taken only some of its pieces, or be what a
-# replay was asked to repeat. Nor when applied by a released one, which may be a part of the record too, nor
-# when it may be undone since: a delivery of the slice, at its commit or later, reversed, being reversed, or
-# applied with a reverse given up (no attempt succeeded since that began).
-_SENT_ALREADY = """
-    SELECT DISTINCT c.change_id FROM fcon.cross_reference x
-    JOIN unnest(%(change_ids)s::text[], %(keys)s::text[], %(commits)s::bigint[], %(deletes)s::boolean[],
-            %(origins)s::uuid[]) AS c (change_id, key, commit_number, is_delete, origin_id)
-        ON c.key = x.key AND c.commit_number = x.applied_commit AND c.is_delete = x.is_deleted
-            AND (NOT %(are_pieces)s OR c.change_id = x.change_id)
-    JOIN fcon.delivery d ON d.tenant_id = %(tenant_id)s AND d.id = x.delivery_id
-    WHERE x.tenant_id = %(tenant_id)s AND x.route_id = %(route_id)s AND d.dataset_id = %(dataset_id)s
-        AND d.kind <> 'released' AND d.id > c.origin_id
-        AND NOT EXISTS (
-            SELECT FROM fcon.delivery u
-            WHERE u.tenant_id = %(tenant_id)s AND u.route_id = d.route_id AND u.partition_id = d.partition_id
-                AND u.commit_number >= x.applied_commit
-                AND (u.state IN ('reversing', 'reversed') OR (u.state = 'applied' AND NOT EXISTS (
-                    SELECT FROM fcon.delivery_attempt a
-                    WHERE a.tenant_id = %(tenant_id)s AND a.delivery_id = u.id AND a.state = 'succeeded'
-                        AND a.number >= u.tries_from_attempt))))
-"""
-
-
-def _sent_already(tx: Transaction, delivery: Delivery, changes: Sequence[Change], *, are_pieces: bool) -> set[str]:
-    """The `change_id`s of a released delivery's changes that a later delivery applied at the same commit.
-
-    Each change is a whole record, whose pieces its key names, or, once approved, a piece of its own.
-    """
-    params = {
-        "route_id": delivery.route_id,
-        "dataset_id": delivery.dataset_id,
-        "change_ids": [change.change_id for change in changes],
-        "keys": [change.key for change in changes],
-        "commits": [change.commit_number for change in changes],
-        "deletes": [change.op == "delete" for change in changes],
-        "origins": [None if change.origin is None else change.origin.delivery_id for change in changes],
-        "are_pieces": are_pieces,
-    }
-    return {row.change_id for row in tx.fetch_all(_ChangeId, _SENT_ALREADY, params)}
 
 
 @dataclass(frozen=True)

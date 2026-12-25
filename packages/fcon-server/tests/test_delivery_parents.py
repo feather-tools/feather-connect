@@ -313,32 +313,6 @@ def test_a_record_sent_again_can_wait_for_its_parent_and_still_goes(family: Fami
     assert split(family.child, last) == ["1001"]
 
 
-def test_a_replayed_child_that_waited_for_its_parent_is_sent_again(family: Family):
-    """Its first sending, before the replay, is what the replay was asked to repeat."""
-    parent, child = family.parent, family.child
-    parent.read_in(an_order(1001))
-    parent.apply(parent.deliveries()[0])
-    [first] = child.deliveries()
-    child.apply(first)
-
-    def parent_is_there(tx: Transaction, *, is_there: bool) -> None:
-        tx.execute(
-            "UPDATE fcon.cross_reference SET is_deleted = NOT %(is_there)s"
-            " WHERE tenant_id = %(tenant_id)s AND route_id = %(route_id)s",
-            {"route_id": parent.route_id, "is_there": is_there},
-        )
-
-    parent.run(lambda tx: parent_is_there(tx, is_there=False))
-    replay = child.started(child.run(lambda tx: operating.replay(tx, first, "the destination lost it")))
-    assert split(child, replay) == []
-    child.run(lambda tx: recording.block_done(tx, replay, 0, []))
-    child.run(lambda tx: recording.finish(tx, replay))
-    parent.run(lambda tx: parent_is_there(tx, is_there=True))
-    [released] = child.run(lambda tx: parents.release_ready_children(tx, child.route_id))
-
-    assert split(child, child.started(released)) == ["1001"]
-
-
 def test_release_ready_children_releases_those_whose_parent_is_there(family: Family):
     child_waiting(family)
     parent_delivery = family.parent.deliveries()[0]
