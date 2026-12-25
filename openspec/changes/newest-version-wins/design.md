@@ -92,7 +92,8 @@ the hub ask for them all.
 ### 4. Asking again uses the inbox, and is bounded (convention 19)
 
 The seal stores a trigger event for each record it isn't sure of, in its own transaction, unless an
-unclaimed one for that record already waits. It takes no lock on a run there: an event seal locks its run
+unclaimed one for that record already waits; it only looks for that one, and locks no event. It takes no lock on a
+run there either: an event seal locks its run
 before the slice, so taking the two the other way round would lock both out. The slice's seal task is
 added in the next transaction, and by the sweeper if the worker dies in between.
 
@@ -112,24 +113,32 @@ isn't settled; it doesn't restart the source's quiet time, since the source sent
 ### 5. One open read per slice and way (ADR 0054)
 
 `fcon.version` gains `way`: `read`, `comparison` or `fetch`; the unique index on a slice's open version takes
-it in. So does the index on a slice's open seal task, by whether it is hosted. Two parts of the webhooks
-change go: the plan that came back for buckets whose events were being sealed, and the comparison's seal
-that handed waiting events on. A task's read opens its slice's version before it asks; today a poll opens
-it with its first record. Clean-ups, orphans and waits look only at their own way.
+it in. So does the index on a slice's open seal task, by whether it is hosted; every look-up of a slice's next seal
+(to hand on events, a wait or a retry, to cancel one for the other, in the sweeper and an operator's retry) names the
+kind it means, so an event seal never leaves its events to a comparison's. Two parts of the webhooks change go: the plan that came back for buckets whose events were being sealed, and the comparison's seal
+that handed waiting events on. A task's read opens its slice's version before it asks, and holds the slice until its
+last seal: one sealed in parts opens the next version in the same transaction. Today a poll opens it with its first
+record, so two polls of two flows can overlap. Clean-ups, orphans and waits look only at their own way.
 
 **A slice held by a killed read (202, 2).** A version belongs to a task, or to a command (`fcon data read`). A task's is
 freed by what happens to the task. A command's has only its lease, five minutes renewed with each block, and nothing
 looks at it today, so a killed command holds its slice for good. Now a read that finds its way taken by a version of no
 task, its lease run out by the database's clock, cleans that up and goes on. A read still checking deletes is a task's,
-so it is never touched. A command that was only slow finds its version gone at its next block or its seal, and stops:
+so it is never touched. `resume_read`, which takes over any read by its lease alone and which nothing but tests calls,
+is removed. A command that was only slow finds its version gone at its next block or its seal, and stops:
 "another read took the slice over: read again".
 
-### 6. No `fetch`, no comparison beside events
+### 6. No `fetch`, no comparison beside events; with `fetch`, always ask
 
 Without `fetch` nothing can settle "not sure", and the events carry the record as the sender had it, at a
 time the hub can't know. So `fcon check` refuses a flow with a schedule over a pushed dataset whose source
 lists but can't fetch (`comparison-without-fetch`). A plan of a package published earlier, or given a
 schedule by an operator, fails for good with the same words, and its events go on (the owner, 25-Dec-2026).
+
+Whether an event is fetched is decided when it is sealed, by the dataset's definition in force, not by how the event
+was stored. With `fetch`, every event only names its record, also one that arrived with the record in it under an
+earlier version. An event seal still pinned to an earlier version without `fetch`, when the one in force has it, takes
+no event: it ends, and the slice's next seal, of the version in force, takes them.
 
 A changes-only read outside a task (`fcon data read`, a developer's command) doesn't know its slices, so it
 takes no lock at its start. If another read of the dataset was sealed since it began, its seal is refused:
@@ -140,6 +149,9 @@ takes no lock at its start. If another read of the dataset was sealed since it b
 Sealing infers no delete any more. When the list ends, the worker works out the **missing** records: present
 in the slice, not among the keys read, and last settled before the list was asked for. One settled since was
 read by someone later, so its absence from this list says nothing; the next comparison looks at it.
+
+An empty list is refused before any check, as today, unless the dataset allows one. A record that comes into the hub
+from an older read after the list ended isn't noticed as missing; the next full read asks for it.
 
 Then, in the same task, it runs one fetch after another into the same read, 100 keys and then 500 at a time,
 exactly as an event seal does: the same frame to the host, budget and checks. Each has its own asked ticket, so
@@ -156,11 +168,12 @@ so checks that take hours don't outlive their token.
 **Going on.** When the list ends, the version keeps the list's asked ticket. A version with one isn't cleaned up
 when an attempt ends: the next attempt takes it over, as one that waited for its budget is today, and lists
 nothing again. What is left to check needs no cursor: the missing records are worked out again, and those already
-answered are among the version's stored keys and deletes. A try is spent unless an answer was stored in it, the
-rule issue 179 set for a stored position. Missing records are finite, so it ends.
+answered are among the version's stored keys and deletes. A try is spent unless the version holds more answers at its end than at its
+start, the rule issue 179 set for a stored position. A list cut short is thrown away, so it spends one. Missing records are finite, so it ends.
 
 **An incomplete list.** The keys are checked in the order of their hash, so the first 100 are a fair sample of
-all; a first fetch cut short is made up to 100 by the next. When more than half of them are still there, the read fails for good: "the source's list is incomplete:
+all. They are counted from the stored answers, on taking a read over too, and no fetch goes past 100 before they are
+judged: a first fetch of 60 is followed by one of 40. When more than half of them are still there, the read fails for good: "the source's list is incomplete:
 73 of the first 100 records it left out are still there. Nothing was changed. Check the source, then run it
 again." Its version is cleaned up.
 
@@ -215,7 +228,8 @@ Against a real Postgres, with a source whose answers the test holds back and let
    the order is asked for once more.
 2. The price that went 10, 12, 10: the comparison's 12 is never sealed over the 10.
 3. A comparison lists an order; a fetch finds it gone; it isn't added back, held before or not.
-4. An order made during the comparison, which didn't list it, isn't deleted, nor asked for.
+4. An order made during the comparison, which didn't list it, isn't deleted, nor asked for. One found gone by a check,
+   then made again and fetched but not usable, isn't deleted by the older answer.
 5. A block answered before the kept one was asked, but sealed after it, is dropped with no question.
 6. The kept record changes after a read found it unchanged, and before that read is sealed.
 7. A record that changes at every fetch waits longer each time and ends set aside.
@@ -229,10 +243,13 @@ Against a real Postgres, with a source whose answers the test holds back and let
     bring a later one: none is sent before the decision, and after it the newest goes.
 12. An incomplete list, an error, a time-out and a silent source each delete nothing.
 13. A mass delete checked across three budget windows, a time-out and a killed worker: no key whose answer was stored is
-    asked for again, and one version holds every delete. An access token that expires every few fetches changes nothing.
+    asked for again, and one version holds every delete. A sample of 100 cut in two, or stored just before a crash, is
+    judged as a whole. An access token that expires every few fetches changes nothing.
 14. A comparison's seal and an event seal of one slice at the same moment, both ways round: neither locks the other out.
 15. A route holds commit 6 of a record; a delivery of commit 5, retried or released later, leaves that record out.
-16. A command killed mid-read: the next read waits out its lease, then goes on. A slow command that lost its slice writes
+16. A poll sealed in parts, with another read of its slice waiting for the lock: it gets in only after the last part.
+17. An event stored with its record under a version without `fetch`, sealed after a switch to one with it: it is fetched.
+18. A command killed mid-read: the next read waits out its lease, then goes on. A slow command that lost its slice writes
     nothing more. A read checking deletes, its worker dead, is not taken for one.
 
 Parts 207 and 208 add polls, syncs by id and force pushes to the same harness.
@@ -255,8 +272,11 @@ as today. Nothing has to be read again.
 
 - [A source answers from a cache or a lagging copy] → its answer to a new question can be old, and no order of
   questions shows it. Said in the connector guide: `fetch` must read current data.
-- [An upgrade with an old worker still running] → until it stops, its seals don't check tickets and still infer
-  deletes. `docs/deploy.md` says to replace the workers right after the upgrade.
+- [A worker of the previous version beside this one] → its seals don't check tickets and still infer deletes, so it
+  could write an older copy over a newer one. So for this upgrade the workers are stopped first, and started again
+  with the new version: work waits in the database for those minutes, the server and the webhooks go on.
+  `docs/deploy.md` says so, and an upgrade note repeats it. A read an old worker left finished but not sealed has no
+  tickets, so it is "not sure" against anything read since.
 - [A comparison's seal gets longer] → decision 3's cost, measured against Q-01 in task 3.12.
 - [A seal path without the check] → one function seals (`seal_in`); test 10 runs every way through it.
 
@@ -270,11 +290,11 @@ never a key.
 
 One migration, adding only: the sequence `fcon.read_ticket`; `asked` and `answered`, optional, on `fcon.record_block` and
 `fcon.record_state`; `way`, with a default, and `list_asked`, optional, on `fcon.version`; `sealed_ticket`, optional, on
-`fcon.dataset_progress`. Two unique indexes are replaced by wider ones, as earlier migrations did: the previous version
-still runs, as it looks for an open read itself. The upgrade grants the app user the sequence.
+`fcon.dataset_progress`. Two unique indexes are replaced by wider ones, as earlier migrations did: the previous
+version's server goes on beside it; its workers are stopped (Risks). The upgrade grants the app user the sequence.
 
-**Undoing it:** put the previous version back. It ignores the new columns, infers deletes again, and refuses a second open
-read of a slice until the open ones end.
+**Undoing it:** stop the workers, cancel the runs that still have an open read, and put the previous version back. It
+ignores the new columns, infers deletes again, and has one read of a slice at a time.
 
 ## The owner's answers (25-Dec-2026)
 
@@ -284,3 +304,9 @@ read of a slice until the open ones end.
 3. Issue 202 comes after 208; its item 2 is built here.
 
 ADR 0055 is still to be accepted.
+
+## The adversarial review (Codex, up to 5 rounds)
+
+| Round | Level 1 | Level 2 | What came of it |
+|---|---|---|---|
+| 1 | 10 | 2 | Tickets are noted always, not only while another read is open (1, 2). Events are fetched by the definition in force (5, 6). The sample is judged from what is stored (7), the empty list refused first (11), next-seal look-ups name their kind (10), workers stopped for the upgrade (4), an unused take-over removed (9). Said more exactly: tries (8), no lock on events (12). Not changed: a record not noticed as missing waits for the next full read (3), as a list's silence only ever makes the hub ask |

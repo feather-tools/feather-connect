@@ -25,8 +25,8 @@ Chosen option: "one open read per slice and way". In short:
 
 1. The read lock is still an open version row with a lease, now unique per slice and way. Two polls,
    two comparisons, or two fetches of one slice never run together; one of each may.
-2. A read run by a task takes its lock before it asks the source, whatever it then finds, so every
-   read under way can be seen by the others' seals.
+2. A read run by a task takes its lock before it asks the source, whatever it then finds, and holds it
+   until its last seal, also when it is sealed in parts.
 3. A dataset whose source can't fetch by key is read in one way only, by batch reads or by its events,
    so its reads never overlap.
 4. A slice may have one open seal task of each kind, a run's and an event seal's, for the same reason.

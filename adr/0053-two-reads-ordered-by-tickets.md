@@ -33,8 +33,8 @@ that would look older, and be dropped. In short:
 3. In the seal, under the slice's lock, a copy whose read asked after the kept answer wins. One
    answered before the kept one was asked is left out. Any other overlapped: equal content changes
    nothing, and different content is settled by asking the source for that record again.
-4. A read that finds a record unchanged, or gone and unknown to the hub, still settles it. That is
-   written only while another read of the dataset is open, as only such a read can bring an older copy.
+4. Every answer settles its record, also one that found it unchanged, unusable, or gone and unknown to the
+   hub. A dataset that can be read in one way only needs no such note, as its reads never overlap.
 5. A time shown to people stays a time. Tickets are never shown and never leave the database.
 
 ### Consequences
@@ -43,8 +43,7 @@ that would look older, and be dropped. In short:
 - Good, because "unsure" is a state the hub knows and settles, not a guess.
 - Bad, because a list is one long question: a block stored late in it overlaps every read made since
   the list began, so each record they disagree on costs one more call to the source.
-- Bad, because a comparison that ends while another read is open writes two numbers on every record
-  it listed.
+- Bad, because a comparison writes two numbers on every record it listed.
 - Bad, because it trusts the source to answer with its current data: a source that answers from a
   cache or a lagging copy can still give an old record to a new question.
 
