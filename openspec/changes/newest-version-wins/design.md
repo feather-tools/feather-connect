@@ -111,10 +111,7 @@ again; for any other the copy is left out and counted. That is only a new key th
 which stays the first one's, or a `fetch` taken away while a comparison was open. Else, without `fetch`, no two reads
 overlap (decision 5).
 
-With `fetch`, a waiting event or question holds back no other of its record: tickets order the answers. A fetch that
-settles a record also ends its other waiting events and questions stored before the one it answered, as it asked after
-all of them. So none is left to be sealed later with the older record it carried. Today an
-event that waits for its next try holds back the later ones of its record; that stays where events carry the record.
+With `fetch`, a waiting event or question holds back no other of its record: tickets order the answers. Today an event that waits for its next try holds back the later ones of its record; that stays where events carry the record.
 
 The hub's own questions are marked as such, and readiness doesn't count them: the source sent nothing, so they make no
 period, hold none open and restart no quiet time. An event that isn't settled is still open, and holds its own period.
@@ -150,8 +147,9 @@ lists but can't fetch (`comparison-without-fetch`). A plan of a package publishe
 schedule by an operator, fails for good with the same words, and its events go on (the owner, 25-Dec-2026).
 
 Whether an event is fetched is decided when it is sealed, by the dataset's definition in force, not by how the event
-was stored. With `fetch`, every event only names its record, also one that arrived with the record in it under an
-earlier version. An event seal still pinned to an earlier version without `fetch`, when the one in force has it, takes
+was stored. With `fetch`, every event only names its record. It is stored so already today; one
+that arrived with the record in it, under an earlier version without `fetch`, loses that copy when its fetch fails and
+it goes back to waiting, so the old copy can't be sealed later. An event seal still pinned to an earlier version without `fetch`, when the one in force has it, takes
 no event: it ends, and the slice's next seal, of the version in force, takes them.
 
 When a later version takes `fetch` away, an event or question that only names its record can't be answered any more. It
@@ -195,8 +193,8 @@ answered are among the version's stored keys and deletes. A try is spent unless 
 start, the rule issue 179 set for a stored position. A list cut short is thrown away, so it spends one. Missing records are finite, so it ends. One record
 the source always fails on so holds up nothing else: the next full read asks for it again.
 
-Waiting for the budget keeps the version too, a comparison's as well once its list has ended. A turn that stored an
-answer counts as progress, so the rule that stops a task after three waits without any (`hosting/calls.py`) doesn't
+Waiting for the budget keeps the version too, a comparison's as well once its list has ended. The end of the list and
+a turn that stored an answer count as progress, so the list's calls are never held against the first batch, and the rule that stops a task after three waits without any (`hosting/calls.py`) doesn't
 stop a long check.
 
 **An incomplete list.** The keys are checked in the order of their hash, so the first 100 answers are a fair sample of all. They are counted from the stored answers, on taking a read over too, and no fetch goes past 100 before they are
@@ -280,7 +278,7 @@ Against a real Postgres, with a source whose answers the test holds back and let
     A schedule cleared while its comparison is open: the older copy still doesn't win.
 18. Without `fetch`: a command's full read and an event seal of one slice at once, both ways round: one waits for the other.
     A version that takes `fetch` away while a comparison is open: its older copy isn't written. Events and questions that wait at that moment delete nothing and bring back no older
-    record: each is ended by a newer answer, sealed, or set aside.
+    record: each is fetched, or set aside.
 19. The hub's own question makes no readiness period, and fires none.
 20. A command killed mid-read: the next read waits out its lease, then goes on. A slow command that lost its slice writes
     nothing more. A read checking deletes, its worker dead, is not taken for one.
@@ -346,4 +344,4 @@ ADR 0055 is still to be accepted.
 | 2 | 1 | 3 | By Claude Sonnet, as Codex had reached its usage limit. A turn that stored an answer is progress for the budget (1). The early stop needs 50 of 100, so a few missing records never trip it (2). What has no answer after the last try is kept and the rest sealed (3). Every pushed dataset notes tickets, scheduled or not (4). Its four level 3 findings each took a sentence: a "gone" stays in its slice, leases by the database's clock, one ticket for each request, a waiting question holds back no event |
 | 3 | 0 | 1 | By Claude Sonnet. A check's batch is cut to what the budget's window can pay for (1). Level 3: a failed check moves no tickets; the hub asks again only with `fetch`, and holds back no event there, which replaces a condition of round 2; a changes-only read keeps the parts it had sealed. Not changed: a record on which the source hangs until the time limit keeps those after it from being checked. They are kept and counted in the log, never lost |
 | 4 | 1 | 2 | By Claude Sonnet. Without `fetch`, all reads of a slice take turns, as today, and a copy the hub isn't sure of is never written: round 3 had let the later one win (1, 4). The batch is cut only once it proved too big (2). Readiness doesn't count the hub's own questions (3). A question that waits hours for its next try no longer stands in for a new one (5) |
-| 5 | 1 | 1 | By Claude Sonnet. When `fetch` is taken away, a waiting event that only names its record is set aside, never read as a delete, and a fetch ends the older events of its record (1). A batch that doesn't fit is halved until it does (2). Level 3: a third crash of the host fails the read, as today. The rounds end here, so these fixes had no review of their own |
+| 5 | 1 | 1 | By Claude Sonnet. When `fetch` is taken away, a waiting event that only names its record is set aside, never read as a delete, and an event loses the record it carried once its fetch failed (1). A batch that doesn't fit is halved until it does (2). Level 3: a third crash of the host fails the read, as today. The rounds end here, so these fixes had no independent review. The author's own check of them took out a rule that ended older events by the time they were stored, which is a server's clock; and found that the list's calls must not count against the first check |

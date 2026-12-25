@@ -48,7 +48,7 @@ The system SHALL keep the checks of a full read within the source's call budget,
 #### Scenario: 250 cancelled orders and a budget of 2 calls a minute
 
 ```gherkin
-Given a dataset of orders read in full, whose source can fetch 50 orders a call, within a budget of 2 calls a minute
+Given a dataset of orders read in full, whose source is asked for 50 orders at a time, one call each time, within a budget of 2 calls a minute
 And the warehouse holds 1,000 orders, of which the source no longer has 250
 When a run of the orders ends
 Then each of the 250 orders was asked for once
