@@ -26,7 +26,7 @@
 - [ ] 3.8 One open seal task of each kind per slice; the plan's coming back and the handing on of events taken out
 - [ ] 3.9 A comparison of a million records sealed while an event seal is open: its time measured, noted in this file
 - [ ] 3.10 `comparison-without-fetch` in the flow library, and the plan's lasting failure in the same words; a read outside a task refused when the dataset changed since
-- [ ] 3.11 The fault tests of `design.md`, 1 to 10, in one harness the next pull requests add to
+- [ ] 3.11 The fault tests of `design.md`, 1 to 11, in one harness the next pull requests add to
 
 ## 4. Completion
 

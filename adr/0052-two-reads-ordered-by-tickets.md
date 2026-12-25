@@ -1,4 +1,4 @@
-# 0051. Which of two reads is newer is told by tickets from one database sequence, never by a clock
+# 0052. Which of two reads is newer is told by tickets from one database sequence, never by a clock
 
 - Status: proposed
 - Date: 2026-12-25

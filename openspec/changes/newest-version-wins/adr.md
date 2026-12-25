@@ -11,7 +11,7 @@ owner accepts it. The rest is in `design.md`.
 
 ## In-Force ADRs Reviewed
 
-- 0024 (read and sealing locks): superseded by 0052 once that is accepted. Its sealing lock and its
+- 0024 (read and sealing locks): superseded by 0053 once that is accepted. Its sealing lock and its
   commit numbers are kept, and restated there.
 - 0013 (concurrency), 0020 and 0022 (sealed versions, bulk rows): kept; record state gains two columns.
 - 0029 (the database's clock for expiries): kept; tickets are not an expiry.
@@ -20,7 +20,7 @@ owner accepts it. The rest is in `design.md`.
 
 ## New Durable ADRs Created
 
-- [0051](../../../adr/0051-two-reads-ordered-by-tickets.md): two reads ordered by tickets from one
+- [0052](../../../adr/0052-two-reads-ordered-by-tickets.md): two reads ordered by tickets from one
   database sequence. Proposed.
-- [0052](../../../adr/0052-reads-of-one-slice-side-by-side.md): reads of one slice side by side, one of
+- [0053](../../../adr/0053-reads-of-one-slice-side-by-side.md): reads of one slice side by side, one of
   each way. Proposed; supersedes 0024.

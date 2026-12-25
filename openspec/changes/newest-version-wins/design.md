@@ -28,7 +28,7 @@ ask again; the fault tests that prove Q-19 inside the hub.
 
 ## Decisions
 
-### 1. Two reads are ordered by tickets, not by a clock (ADR 0051)
+### 1. Two reads are ordered by tickets, not by a clock (ADR 0052)
 
 A ticket is a number from one database sequence, as a shop's queue machine gives them: a later ticket
 always has a higher number, whichever machine asked. A read draws one before it asks the source
@@ -73,7 +73,7 @@ a fetch finds 10, "unchanged". If the hub noted nothing, the comparison would lo
 never held that a fetch found gone: a row marked "not there" keeps the comparison from adding it.
 
 Only a read already under way can bring an older copy, so this is written only while another read of
-the dataset is open. A read's lock is taken before it asks (ADR 0052), so the seal can see it.
+the dataset is open. A read's lock is taken before it asks (ADR 0053), so the seal can see it.
 
 *Cost:* a comparison that is sealed while an event seal is open writes two numbers on every record it
 listed, in place, with no index to change. Expected at a few seconds for a million records; measured
@@ -102,7 +102,7 @@ data isn't settled; but it doesn't restart the source's quiet time, since the so
 *Rejected:* asking in the seal itself (it holds the slice's lock and would wait on the source); a table
 of its own, which would need the inbox's claims, tries, budget and page all over again.
 
-### 5. One open read per slice and way (ADR 0052)
+### 5. One open read per slice and way (ADR 0053)
 
 `fcon.version` gains `way`: `read`, `comparison` or `fetch`; the unique index on a slice's open version
 takes it in. So does the index on a slice's open seal task, by whether it is hosted. Two parts of the
@@ -130,6 +130,24 @@ read started: read again". So is any record left "not sure" where the source has
 Every copy that wins becomes a version with a higher commit number, and a route sends a slice's
 versions in that order, one at a time, retries included. An older copy never becomes a version.
 
+**Behind a change that waits for approval.** A route keeps every later change of a waiting record behind
+it. It finds them by the record's key and the commit number, in any slice, and never looks at what
+brought the change. So the rule holds for each trigger as long as each one reaches the route with a
+commit number:
+
+| Trigger | How it reaches the route | Behind a waiting change of the same record |
+|---|---|---|
+| Poll, comparison, webhook, sync by id, a record asked for again | A new version, with a higher commit | Waits behind it, as today |
+| Force push (pull request 5) | No new version: the record hasn't changed. Its delivery takes the dataset's last commit, under the slice's sealing lock | Waits behind it: a change at the same commit or a later one does |
+
+**Example.** Item 1001 waits for approval at 200.00. A webhook brings 120.00: it waits behind. An operator
+force pushes 1001: that copy, 120.00, waits behind too. After a rejection the newest one is judged and
+sent. A force push made while 200.00 is still the newest sends 200.00 a second time after an approval,
+and never around it. The answer to a sync or a force push says "waits behind a change awaiting approval".
+
+*Rejected* for the force push: a delivery sent on its own, beside the route's line. It would pass both
+the waiting change and any delivery still on its way.
+
 ## The fault tests that prove Q-19
 
 Against a real Postgres, with a source whose answers the test holds back and lets go one at a time:
@@ -149,9 +167,12 @@ Against a real Postgres, with a source whose answers the test holds back and let
 10. A thousand random orderings of polls, comparisons, fetches and changes over a few records, from
     printed seeds. After each seal, no record went back to a copy the source had earlier than the kept
     one; once all is quiet, the hub holds what the source has.
+11. A change of a record waits for approval on a route. A comparison, an event and a record asked for
+   again each bring a later one: none is sent before the decision, and after it the newest goes.
 
 The next pull requests add theirs to the same harness: a slow poll that ends after a sync by id (3 and
-6 below), a false mass delete (2), a force push racing a normal send (6).
+5 below), a false mass delete (2), a force push racing a normal send, and test 11 for a poll (3), a
+sync by id and a force push (5).
 
 ## The whole issue, in eight pull requests
 
@@ -180,7 +201,9 @@ neither.
 queries. A source that takes one call for each, under a budget of 10,000 calls an hour, needs 5 hours.
 At the budget's limit the read is parked as any other, with "checked through product 1204" as its
 cursor, and goes on from there in the next window. A window that allows not even one batch fails for
-good, as today. Only then is one version sealed, with every confirmed delete in it, so the mass-delete
+good, as today. Checks can also outlast the read's time limit: 50,000 calls of 0.3 seconds take over 4
+hours. So a read stopped by its limit goes on from the last record checked, not from the start, and
+spends no try when that moved on. Only then is one version sealed, with every confirmed delete in it, so the mass-delete
 limit sees their true number and an approver sees only real ones.
 
 *Rejected:* checking through the inbox, 500 at a time: each batch would be a version of its own, and
@@ -200,6 +223,14 @@ limit sees their true number and an approver sees only real ones.
 
 Stored records have no tickets at first. That counts as older than any ticket, so the first read after
 the upgrade wins, as today. Nothing has to be read again.
+
+### Beside issue 179 (how a timed-out read spends its tries)
+
+Its working option, not confirmed by the owner yet, is that a time-out spends no try only when it moved
+the slice's stored position. Pull request 1 fits it: a comparison has no stored position, so each
+time-out spends a try and it ends. Pull request 2 needs one addition: the last record checked counts as
+progress too, though it isn't the slice's position. Without that, a long mass delete would use up its
+tries and never finish.
 
 ## Risks / Trade-offs
 

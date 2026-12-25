@@ -29,7 +29,7 @@ never overwrites a newer one; and a record changed during a comparison is right 
   A package published before this keeps taking its events; its scheduled comparison fails, saying why.
 - **A developer's changes-only read from the command line is refused** when another read of the
   dataset was kept since it began: "read again".
-- Two ADRs: 0051 (tickets) and 0052 (reads of one slice side by side, superseding 0024).
+- Two ADRs: 0052 (tickets) and 0053 (reads of one slice side by side, superseding 0024).
 
 Not in this change: polls beside a comparison, webhooks on a polled dataset, checking deletes at the
 source, sync by id, force push. Each comes in its own pull request.
