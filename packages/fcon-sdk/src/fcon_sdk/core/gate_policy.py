@@ -38,6 +38,8 @@ LIMITS = (NUMBER, SHARE, WHEN, LEAST)
 RULE = "approval-rule."  # then the rule's name
 
 BY_SLICE = "slice"  # the group that is a slice; any other names a field
+LONGEST_GROUP = 100  # characters
+WHAT_A_GROUP_IS = f"slice, or the name of a field of at most {LONGEST_GROUP} characters, such as department"
 NOT_SET = "none"  # a limit that is not set
 MOST_RECORDS = 999_999_999  # the largest number of records a limit takes, as every count setting
 
@@ -51,6 +53,11 @@ WHAT_A_SHARE_IS = "a percentage from 0% to 100%, such as 10%"
 def is_rule_name(name: str) -> bool:
     """Whether a rule can have this name, the end of its setting's."""
     return _RULE_NAME.fullmatch(name) is not None
+
+
+def is_group(text: str) -> bool:
+    """Whether a text can say what waits together: `slice`, or what could be a field's name, one line and not too long."""
+    return bool(text.strip()) and text.isprintable() and len(text) <= LONGEST_GROUP
 
 
 def read_share(text: str) -> Decimal | None:

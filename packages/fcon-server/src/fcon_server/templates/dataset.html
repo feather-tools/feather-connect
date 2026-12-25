@@ -1,0 +1,34 @@
+{#- A dataset's page: what reads and sends it, the box that follows a record, its slices (dashboard-pages). -#}
+{% extends "app.html" %}
+{% block content %}
+{% include "_alert.html" %}
+<dl class="facts">
+{% for fact in view.facts %}
+<div><dt>{{ fact.name }}</dt><dd>{% for link in fact.links %}{% if link.href %}<a href="{{ link.href }}">{{ link.text }}</a>{% else %}{{ link.text }}{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}</dd></div>
+{% endfor %}
+</dl>
+<form class="filter" method="get" action="{{ view.record_action }}">
+<label for="record-key">Record’s key</label>
+<input id="record-key" name="key" type="text" required>
+<button type="submit">Follow record</button>
+</form>
+{% if view.lines %}
+<table class="compact values">
+<caption>Slices</caption>
+<thead><tr><th scope="col">Slice</th><th scope="col" class="number">Version</th><th scope="col" class="number">Records</th><th scope="col">Last changed</th></tr></thead>
+<tbody>
+{% for line in view.lines %}
+<tr>
+<th scope="row"><a href="{{ line.href }}">{{ line.name }}</a></th>
+<td class="number">{{ line.version }}</td>
+<td class="number">{{ line.records }}</td>
+<td>{{ line.last_changed }}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}
+<p>{{ view.empty }}</p>
+{% endif %}
+{% include "_first_next.html" %}
+{% endblock %}

@@ -3,7 +3,7 @@
 A definitions file is JSON: `package`, `version`, and the lists `flows`, `datasets` and `routes`,
 each item an object with a `name`, optionally `renamed_from` and `settings` (the code's values
 of operator settings). Everything else in an item is what the code decides; it is kept whole,
-never read, but for a route's `approval_required`, which has to name rules of its settings. The optional list `connector_packages` names the connector packages the code binds,
+never read, but for a route's `approval_required`, which has to name rules of its settings, and its `review`, which has to name fields. The optional list `connector_packages` names the connector packages the code binds,
 with their versions and what they offer (connector-packages, design decision 6); it is kept
 whole, and only a file that has one counts it in its checksum, so other files' checksums stay
 as they were. Names, the version and every code value are checked here, at the edge; the code's
@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import cast
 
 from fcon_sdk.core.gate_policy import RULE
+from fcon_sdk.review import WHAT_A_REVIEW_IS, read_review
 from fcon_server.catalog.known_settings import (
     BadValueError,
     DecidedByCodeError,
@@ -176,6 +177,14 @@ def _settings(kind: Kind, name: str, item: JsonObject) -> dict[str, str]:
     return canonical
 
 
+def _check_route(name: str, item: JsonObject, settings: dict[str, str]) -> None:
+    """Refuses a route's item whose approval requirements or review are not ones."""
+    if "approval_required" in item:
+        _check_approval_required(name, item["approval_required"], settings)
+    if "review" in item and read_review(item["review"]) is None:
+        raise NotDefinitionsError(f"the review of {name} does not say which fields show a change", WHAT_A_REVIEW_IS)
+
+
 def _check_approval_required(name: str, given: object, settings: dict[str, str]) -> None:
     """Refuses a route's `approval_required` that does not say which of its rules, and whether its limits, are required."""
     required = _as_object(given)
@@ -208,8 +217,8 @@ def _definition(package: str, kind: Kind, item: JsonObject) -> Definition:
             "A rename names a flow, dataset or route of the same package.",
         )
     settings = _settings(kind, name, item)
-    if kind is Kind.ROUTE and "approval_required" in item:
-        _check_approval_required(name, item["approval_required"], settings)
+    if kind is Kind.ROUTE:
+        _check_route(name, item, settings)
     body = {**item, "settings": settings} if "settings" in item else dict(item)
     return Definition(kind, name, cast(str | None, renamed_from), settings, body)
 

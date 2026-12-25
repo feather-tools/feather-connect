@@ -113,6 +113,19 @@ def test_a_refusal_names_the_line_with_what_a_rule_is():
     )
 
 
+@pytest.mark.parametrize("line", ["a" + " " * 64_000, "p" * 291 + " changes, "])
+def test_a_long_line_that_is_no_rule_is_refused_without_being_repeated(line: str):
+    with pytest.raises(RuleError) as refused:
+        read_rule(line)
+
+    assert str(refused.value) == f"a rule of {len(line):,} characters is too long: a rule has at most 300"
+
+
+@pytest.mark.parametrize("line", ["p" * 292 + " changes", "p" * 400 + " changes", "a" + " " * 280 + "moves over 5"])
+def test_a_long_rule_that_is_stored_is_read(line: str):
+    assert read_rule(line) is not None
+
+
 def test_every_rules_spelling_reads_back_as_the_same_rule():
     """The property over 2,000 rules made up from a fixed seed: writing then reading gives the rule back."""
     pick = random.Random(171)  # noqa: S311  # made-up cases, no secret

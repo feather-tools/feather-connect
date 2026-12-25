@@ -88,10 +88,14 @@ def encode_records(records: Sequence[BlockRecord]) -> bytes:
 def read_columns(data: bytes, columns: list[str] | None = None) -> Any:
     """The block's table, or only `columns` of it, once its format is checked.
 
+    A block of no records has no field's column: its empty table is given without `columns`.
+
     Raises `BlockFormatError` for a block it cannot read.
     """
     try:
         # One thread: a block is small, and pyarrow's thread pool can hang a process as it exits (Linux).
+        if columns is not None and not pq.read_metadata(io.BytesIO(data)).num_rows:
+            columns = None
         table = pq.read_table(io.BytesIO(data), columns=columns, use_threads=False)
     except pa.ArrowInvalid as err:
         raise BlockFormatError("the block is not a Parquet file") from err
@@ -131,6 +135,8 @@ def decode_fingerprints(data: bytes, key_field: str) -> list[tuple[Any, bytes | 
     Raises `BlockFormatError` for a block it cannot read.
     """
     table = read_columns(data, [key_field, FINGERPRINT])
+    if not table.num_rows:
+        return []
     key = table.schema.field(key_field)
     return [
         (value_of(key, value), fingerprint)
@@ -146,6 +152,8 @@ def decode_column(data: bytes, name: str) -> list[Any]:
     Raises `BlockFormatError` for a block it cannot read.
     """
     table = read_columns(data, [name])
+    if not table.num_rows:
+        return []
     field = table.schema.field(name)
     return [value_of(field, value) for value in table.column(name).to_pylist()]
 

@@ -217,12 +217,24 @@ body.app {
 }
 
 .top .who {
-  margin-left: auto;
   color: var(--muted);
 }
 
 .top form {
   display: block;
+}
+
+.top .find {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-left: auto;
+}
+
+.find input {
+  width: 14rem;
+  margin: 0;
+  padding: 0.25rem 0.625rem;
 }
 
 .top button {
@@ -668,4 +680,351 @@ div.alert {
 .alert strong {
   display: block;
   margin-bottom: 0.25rem;
+}
+
+/* The dashboard's pages by subject (dashboard-pages): tabs over the pages under one menu item,
+   and numbers at the right of their column. */
+
+.tabs ul {
+  margin-bottom: 1rem;
+  border-bottom: 1px solid var(--border);
+  gap: 0.25rem 0.5rem;
+  font-size: 0.9375rem;
+}
+
+.tabs a {
+  display: block;
+  padding: 0.375rem 0.75rem;
+  border-radius: 0.375rem 0.375rem 0 0;
+  text-decoration: none;
+}
+
+.compact .number {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* What happened to a delivery, an answer, a record or a route (dashboard-pages), and a filter's fields. */
+
+.state-on,
+.state-applied,
+.state-resolved,
+.state-added {
+  background: var(--ok-bg);
+  color: var(--ok-text);
+}
+
+.state-refused,
+.state-lost,
+.state-crashed,
+.state-deleted {
+  background: var(--bad-bg);
+  color: var(--bad-text);
+}
+
+.state-paused,
+.state-applying,
+.state-reversing,
+.state-retrying,
+.state-unanswered,
+.state-changed {
+  background: var(--busy-bg);
+  color: var(--busy-text);
+}
+
+.filter input {
+  width: 14rem;
+  margin: 0;
+  padding: 0.25rem 0.625rem;
+}
+
+/* A cell that holds a name, an item or a reason may be one long word, and breaks anywhere; every other word stays whole. */
+.compact .long {
+  overflow-wrap: anywhere;
+}
+
+/* A table of many columns, for a page 1280 pixels wide: its cells stand closer, and a column with a time takes
+   only the width of its two lines, which leaves the names room to stay whole. */
+.wide th,
+.wide td {
+  padding-left: 0.5rem;
+  padding-right: 0.5rem;
+}
+
+.wide .time {
+  white-space: normal;
+}
+
+/* Its names break where they are marked to, and within a word only when a part is wider than its cell can be. */
+.wide .long {
+  min-width: 7rem;
+  overflow-wrap: break-word;
+}
+
+.wide td.time,
+.wide th.time {
+  width: 7.5rem;
+}
+
+.pair input {
+  width: 6rem;
+}
+
+/* The Administration pages (dashboard-pages, issue 176): the button that opens a form to add, the form
+   under it, a new token shown once, and values as the audit log keeps them. */
+
+table + .opens {
+  margin-top: 1rem;
+}
+
+.opens a.button {
+  padding: 0.5rem 0.875rem;
+}
+
+.adding {
+  max-width: 24rem;
+  margin-bottom: 1.5rem;
+}
+
+.adding .detail {
+  margin-bottom: 0.5rem;
+}
+
+.adding .tick {
+  margin: 0.25rem 0;
+}
+
+.tick input {
+  width: auto;
+  margin: 0 0.375rem 0 0;
+}
+
+.tick label {
+  font-weight: 400;
+}
+
+.new-token {
+  padding: 0.75rem 1rem;
+  background: var(--surface);
+  border: 1px solid var(--field-border);
+  border-radius: 0.375rem;
+  overflow-wrap: anywhere;
+}
+
+.kept {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+/* The pages under Overview (dashboard-pages): the flow picture, the counts, the search. */
+
+.picture {
+  overflow-x: auto;
+  margin-bottom: 1rem;
+  padding: 0.75rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+.picture svg {
+  display: block;
+  width: 100%;
+  min-width: 56rem;
+  height: auto;
+  font-size: 12px;
+}
+
+.picture text {
+  fill: var(--text);
+}
+
+.picture .title,
+.picture .note {
+  fill: var(--muted);
+}
+
+.picture .title,
+.picture .name {
+  font-weight: 600;
+}
+
+.picture .line {
+  fill: none;
+  stroke: var(--field-border);
+  stroke-width: 1.5;
+}
+
+.picture .line.is-wait {
+  stroke-dasharray: 5 4;
+}
+
+.picture .box {
+  fill: var(--surface);
+  stroke: var(--field-border);
+}
+
+.picture .box.is-off {
+  fill: var(--idle-bg);
+  stroke-dasharray: 4 3;
+}
+
+.picture .box.is-failed {
+  fill: var(--bad-bg);
+  stroke: var(--bad-text);
+}
+
+.picture .box.is-busy {
+  fill: var(--busy-bg);
+  stroke: var(--busy-text);
+}
+
+.picture a .name {
+  fill: var(--accent);
+  text-decoration: underline;
+}
+
+.picture a:focus-visible .box {
+  stroke: var(--focus);
+  stroke-width: 3;
+}
+
+.as-table {
+  margin-bottom: 1rem;
+}
+
+.compact .total th,
+.compact .total td {
+  border-top: 2px solid var(--border);
+  font-weight: 600;
+}
+
+/* The Holds pages (dashboard-pages, approvals): groups with their own buttons, changes that open, and
+   what a decision will do. */
+
+.opening {
+  color: inherit;
+  font-size: 1.125rem;
+}
+
+.decide {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+}
+
+.row-actions .decide {
+  margin-bottom: 0;
+}
+
+.mass-delete ul {
+  margin: 0.25rem 0 0;
+  padding-left: 1.25rem;
+}
+
+.detail + .changes-list {
+  margin-top: 0.75rem;
+}
+
+.changes-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.changes-list > li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  padding: 0.5rem 0;
+  border-top: 1px solid var(--border);
+}
+
+.change-line {
+  flex: 1;
+  min-width: 0;
+}
+
+.change-line summary {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.change-line summary .detail {
+  display: inline;
+}
+
+.change-line .says,
+.change-line .why {
+  display: block;
+}
+
+.change-line .says {
+  font-variant-numeric: tabular-nums;
+}
+
+.change-line .why {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.change-line table {
+  margin: 0.5rem 0;
+}
+
+.change-line .value {
+  overflow-wrap: anywhere;
+}
+
+.change-line .is-changed td {
+  font-weight: 600;
+}
+
+.confirm {
+  max-width: 32rem;
+  margin-bottom: 1rem;
+  padding: 1.25rem;
+}
+
+/* What waits (dashboard-pages, #188): a rule or a limit tried on the last 7 days, then saved. */
+
+.waits select {
+  width: 100%;
+}
+
+.add-rule {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.5rem 0.75rem;
+  margin-bottom: 0.5rem;
+}
+
+.add-rule label {
+  display: block;
+}
+
+.add-rule input {
+  width: 20rem;
+  max-width: 100%;
+  margin: 0;
+}
+
+.add-rule button {
+  margin: 0;
+  padding: 0.5rem 1rem;
+}
+
+.tried-value {
+  max-width: 44rem;
+  margin: 0.75rem 0;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+}
+
+.tried-value .tried {
+  margin: 0 0 0.5rem;
+  font-weight: 600;
 }

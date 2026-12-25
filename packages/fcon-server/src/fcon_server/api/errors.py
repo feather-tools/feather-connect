@@ -20,10 +20,11 @@ from fcon_server.budgets.limits import LimitsRefusedError
 from fcon_server.delivery.deciding import (
     DecisionNeedsReasonError,
     HoldDecidedError,
+    MixedApprovalError,
     NoSuchHoldError,
     NotDecidedInPartError,
-    NothingOfItWaitsError,
 )
+from fcon_server.delivery.parts import NothingOfItWaitsError
 from fcon_server.engine.errors import StateMoveError
 from fcon_server.registry.install_refusals import VersionActionRefusedError
 from fcon_server.registry.refusals import PublishRefusedError
@@ -66,6 +67,7 @@ _HOLD_ERRORS = (
     NothingOfItWaitsError,
     NotDecidedInPartError,
     DecisionNeedsReasonError,
+    MixedApprovalError,
     HoldDecidedError,
 )
 
@@ -81,9 +83,16 @@ def _hold_error(err: Exception) -> ApiError:
     if isinstance(err, NothingOfItWaitsError):
         return ApiError(404, "nothing-waits", str(err), "See what waits: fcon holds show <hold>.")
     if isinstance(err, NotDecidedInPartError):
-        return ApiError(422, "decided-whole", str(err), "Decide it without --rule or --key.")
+        return ApiError(422, "decided-whole", str(err), "Decide it without --rule, --group, --key or --kind.")
     if isinstance(err, DecisionNeedsReasonError):
         return ApiError(422, "needs-a-reason", str(err), "Say why with --reason.")
+    if isinstance(err, MixedApprovalError):
+        return ApiError(
+            422,
+            "mixed-approval",
+            str(err),
+            "Approve --kind changes, then --kind deletes, or name both: --kind changes --kind deletes.",
+        )
     return ApiError(409, "hold-decided", str(err), "See the holds: fcon holds.")
 
 

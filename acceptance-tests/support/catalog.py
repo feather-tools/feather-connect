@@ -15,15 +15,22 @@ from support import stack
 PACKAGE_PREFIX = "shop-flows-"
 DATASET_LOCAL_NAME = "orders"
 SOURCE = "shop-api.orders"
-KEY = ["order_id"]
+# The dataset as the product's own definitions say it: its key, and split by shop and by the day ordered on, in UTC,
+# as the reads split it (pages/data_commands.py).
+KEY = "order_id"
+PARTITION = [{"name": "shop", "kind": "value", "source": "shop"}, {"name": "day", "kind": "day", "source": "ordered_at"}]
+TIME_ZONE = "UTC"
 
 
-def add_dataset(database_url):
+def add_dataset(database_url, personal=()):
     """Records a dataset of the scenario's own in the catalog of that
-    database, under the default tenant. Returns its full name."""
+    database, under the default tenant, its fields `personal` marked so.
+    Returns its full name."""
     package = PACKAGE_PREFIX + uuid.uuid4().hex[:6]
     name = "%s.%s" % (package, DATASET_LOCAL_NAME)
-    declared = {"package": package, "version": "1.0", "datasets": [{"name": name, "source": SOURCE, "key": KEY}]}
+    dataset = {"name": name, "source": SOURCE, "key": KEY, "partition": PARTITION, "time_zone": TIME_ZONE,
+               "personal": list(personal)}  # fmt: skip
+    declared = {"package": package, "version": "1.0", "datasets": [dataset]}
     folder = Path(tempfile.mkdtemp(prefix="fcon-definitions-"))
     try:
         path = folder / "definitions.json"

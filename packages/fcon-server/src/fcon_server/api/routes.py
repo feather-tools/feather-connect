@@ -32,6 +32,8 @@ from fcon_server.api.status import Status, environment_status
 from fcon_server.budgets.limits import ListedBudget, NewLimits, clear_limits, list_budgets, set_limits
 from fcon_server.catalog.definitions import CodeValueError, NotDefinitionsError, read_definitions
 from fcon_server.delivery import deciding, holds
+from fcon_server.delivery.hold_groups import By
+from fcon_server.delivery.parts import Group, Kind, Part, group_of
 from fcon_server.registry.indexes import Fetching
 from fcon_server.registry.installing import InstallAsked, InstallShown, install, wait_for_install
 from fcon_server.registry.publishing import Published, Registry, Upload, publish
@@ -119,14 +121,32 @@ def _approver(request: Request, caller: Calling) -> None:
     require_hold_approver(_store(request), caller)
 
 
-def _part(body: dict[str, object]) -> deciding.Part:
-    """The part of a hold the body names: the changes of a `rule`, or of the records of these `keys`; 422 otherwise."""
+def _part(body: dict[str, object]) -> Part:
+    """The part of a hold the body names: a `rule`'s changes, a `group`'s, these `keys`', and of which `kinds`; 422 otherwise."""
     rule, keys = body.get("rule"), body.get("keys", [])
     if rule is not None and (not isinstance(rule, str) or not rule):
         raise bad_request("rule is not a rule's name", "Send the rule as the hold gives it, or leave it out.")
     if not isinstance(keys, list) or not all(isinstance(key, str) for key in cast(list[object], keys)):
         raise bad_request("keys is not a list of records' keys", 'Send ["<key>", ...], as the hold gives them.')
-    return deciding.Part(rule, frozenset(cast(list[str], keys)))
+    return Part(rule, frozenset(cast(list[str], keys)), _group(body.get("group")), _kinds(body.get("kinds")))
+
+
+def _group(given: object) -> Group | None:
+    """The group a body names, as a hold shown by its field gives it; 422 for a text that names none."""
+    named = group_of(given) if isinstance(given, str) else None
+    if given is not None and named is None:
+        raise bad_request("group is not a group of a hold", "Send the group as GET /holds/<id>?by=field gives it.")
+    return named
+
+
+def _kinds(given: object) -> frozenset[Kind] | None:
+    """The kinds a body decides, None when it does not say; 422 for anything but `changes`, `deletes` or both."""
+    if given is None:
+        return None
+    named = cast(list[object], given) if isinstance(given, list) else []
+    if not named or any(each not in ("changes", "deletes") for each in named):
+        raise bad_request("kinds is not a list of kinds", 'Send ["changes"], ["deletes"] or ["changes", "deletes"].')
+    return frozenset(cast(list[Kind], named))
 
 
 def _decide(  # noqa: PLR0913  # the request, who asks, of what environment, and what is decided
@@ -387,13 +407,17 @@ def _add_holds(routes: APIRouter, environment: Environment) -> None:
 
     @routes.get("/holds/{hold_id}")
     def shown_hold(
-        request: Request, caller: Calling, hold_id: UUID, start: Annotated[str | None, Query(alias="from")] = None
+        request: Request,
+        caller: Calling,
+        hold_id: UUID,
+        start: Annotated[str | None, Query(alias="from")] = None,
+        by: By | None = None,
     ) -> dict[str, holds.HoldWithChanges]:
         """One hold with a page of what it would change, from the place an earlier page's `next` gave; for an approver.
 
-        The values only with the right to see personal data.
+        `by` asks for its groups too, by reason or by the route's group field. The values only with the right to see personal data.
         """
-        return {"hold": holds.show_hold(_store(request), caller, hold_id, start)}
+        return {"hold": holds.show_hold(_store(request), caller, hold_id, start, by)}
 
     @routes.post("/holds/{hold_id}/approve")
     def approve(

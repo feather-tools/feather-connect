@@ -14,6 +14,7 @@ from gate_kit import (
     DAY,
     NO_LIMITS,
     OVER_TWO,
+    PRICE_MOVES,
     NewRoute,
     Shop,
     approve,
@@ -34,13 +35,16 @@ from fcon_sdk.changes import Change
 from fcon_sdk.core.keys import change_id
 from fcon_server.delivery import deciding, sending
 from fcon_server.delivery.deciding import (
+    Covered,
     Decided,
     DecisionNeedsReasonError,
     HoldDecidedError,
+    MixedApprovalError,
+    NoSuchHoldError,
     NotDecidedInPartError,
-    NothingOfItWaitsError,
-    Part,
 )
+from fcon_server.delivery.hold_changes import Place
+from fcon_server.delivery.parts import Group, NothingOfItWaitsError, Part, waiting_of
 from fcon_server.store.context import Context
 from fcon_server.store.errors import ChangedBySomeoneElseError
 from fcon_server.store.transaction import Store
@@ -207,6 +211,232 @@ def test_a_piece_of_a_record_waits_on_when_another_piece_of_it_went(route: NewRo
     assert waiting(orders) == [("1001", "low")]
 
 
+# A group of a hold, by the route's group field.
+
+
+BY_DEPARTMENT = {**RULES, "approval-group": "department"}
+
+
+def group_of(orders: Ledger, hold_id: UUID, key: str, field: str = "department") -> Part:
+    """The group of the hold that this order is in, named by where the order is kept."""
+    [place] = [each.place for each in orders.run(lambda tx: waiting_of(tx, hold_id, locked=False)) if each.key == key]
+    assert place is not None
+    return Part(group=Group(field, place))
+
+
+def dairy_and_bakery(route: NewRoute) -> tuple[Shop, Ledger, UUID]:
+    """A hold of order 1001 of the dairy department and 1002 and 1003 of the bakery's, each too high."""
+    shop, orders = Shop(), route(BY_DEPARTMENT)
+    dairy = {**an_order(1001, amount="200.00"), "department": "dairy"}
+    bakery = [{**an_order(each, amount="300.00"), "department": "bakery"} for each in (1002, 1003)]
+    deliver(orders, shop, dairy, *bakery)
+    [hold_id] = waiting_holds(orders)
+    return shop, orders, hold_id
+
+
+def test_one_group_is_approved_and_the_others_wait_on(route: NewRoute):
+    shop, orders, hold_id = dairy_and_bakery(route)
+
+    decided = decide(orders, hold_id, group_of(orders, hold_id, "1001"))
+    deliver_all(orders, shop)
+
+    assert (shop.got, decided.left) == ([("upsert", "1001")], 2)
+    assert [key for key, _ in waiting(orders)] == ["1002", "1003"]
+
+
+def test_a_group_is_named_by_any_of_its_changes(route: NewRoute):
+    _, orders, hold_id = dairy_and_bakery(route)
+    first, last = (group_of(orders, hold_id, key) for key in ("1002", "1003"))
+
+    assert covered(orders, hold_id, first) == covered(orders, hold_id, last)
+    assert decide(orders, hold_id, last).left == 1
+
+
+def test_a_group_the_hold_or_the_route_does_not_have_is_refused(route: NewRoute):
+    _, orders, hold_id = dairy_and_bakery(route)
+    of_another_field = group_of(orders, hold_id, "1001", "amount")
+    of_no_change = Part(group=Group("department", Place(0, UUID(int=7), 0)))
+    decided = group_of(orders, hold_id, "1001")
+    decide(orders, hold_id, decided)
+
+    for part in (of_another_field, of_no_change, decided):
+        with pytest.raises(NothingOfItWaitsError):
+            decide(orders, hold_id, part)
+
+    assert len(waiting(orders)) == 2
+
+
+def test_a_group_named_with_a_rule_is_what_both_fit(route: NewRoute):
+    orders = route(BY_DEPARTMENT)
+    low, high = an_order(1001, amount="0.50"), an_order(1002, amount="200.00")
+    deliver(orders, Shop(), {**low, "department": "dairy"}, {**high, "department": "bakery"})
+    [hold_id] = waiting_holds(orders)
+    dairy = group_of(orders, hold_id, "1001")
+
+    with pytest.raises(NothingOfItWaitsError):
+        decide(orders, hold_id, replace(dairy, rule="high"))
+
+    assert decide(orders, hold_id, replace(dairy, rule="low")).left == 1
+
+
+def test_what_a_group_would_decide_names_it_as_the_page_does(route: NewRoute):
+    _, orders, hold_id = dairy_and_bakery(route)
+    dairy = group_of(orders, hold_id, "1001")
+    seeing = replace(approver(orders), may_see_personal_data=True)
+
+    seen = deciding.covered(orders.store, seeing, hold_id, dairy)
+    unseen = covered(orders, hold_id, dairy)
+
+    assert (seen.group and seen.group.says, seen.number, seen.new) == ("dairy", 2, 1)
+    assert (unseen.group and unseen.group.says, unseen.number) == (None, 2)
+
+
+def test_a_group_of_a_hold_too_big_to_group_is_not_named(route: NewRoute, monkeypatch: pytest.MonkeyPatch):
+    _, orders, hold_id = dairy_and_bakery(route)
+    monkeypatch.setattr(deciding, "MOST_READ", 2)
+
+    found = covered(orders, hold_id, group_of(orders, hold_id, "1002"))
+
+    assert (found.changes, found.group, found.number) == (2, None, None)
+
+
+def test_a_group_is_none_of_a_route_that_groups_by_slice(route: NewRoute):
+    _, orders, hold_id = low_and_high(route)
+
+    with pytest.raises(NothingOfItWaitsError):
+        decide(orders, hold_id, group_of(orders, hold_id, "1001", "slice"))
+
+
+def test_the_changes_no_rule_holds_are_a_part_too(route: NewRoute):
+    orders = route({"approval": "every-record", **PRICE_MOVES, **NO_LIMITS})
+    deliver(orders, Shop(), an_order(1001), an_order(1002))
+    [hold_id] = waiting_holds(orders)
+
+    assert decide(orders, hold_id, Part(rule="-")).left == 0
+
+
+# Deletes are not approved together with other changes, unless both are named.
+
+
+def a_price_and_two_deletes(route: NewRoute) -> tuple[Shop, Ledger, UUID]:
+    """A hold of a price too low for order 1001 and the deletes of 1002 and 1003."""
+    shop, orders = Shop(), route(RULES)
+    deliver(orders, shop, *(an_order(each) for each in (1001, 1002, 1003)))
+    shop.written.clear()
+    deliver(orders, shop, an_order(1001, amount="0.50"), slices=DAY)
+    [hold_id] = waiting_holds(orders)
+    return shop, orders, hold_id
+
+
+def test_a_price_and_deletes_are_not_approved_in_one_go(route: NewRoute):
+    _, orders, hold_id = a_price_and_two_deletes(route)
+
+    with pytest.raises(MixedApprovalError, match="1 change and 2 deletes"):
+        decide(orders, hold_id)
+
+    assert len(waiting(orders)) == 3
+
+
+def test_the_change_is_approved_alone_and_the_deletes_wait_on(route: NewRoute):
+    shop, orders, hold_id = a_price_and_two_deletes(route)
+
+    decide(orders, hold_id, Part(kinds=frozenset({"changes"})), reason=None)
+    deliver_all(orders, shop)
+
+    assert (shop.got, [key for key, _ in waiting(orders)]) == ([("upsert", "1001")], ["1002", "1003"])
+
+
+def test_the_deletes_are_approved_on_their_own_with_a_reason(route: NewRoute):
+    shop, orders, hold_id = a_price_and_two_deletes(route)
+    deletes = Part(kinds=frozenset({"deletes"}))
+
+    with pytest.raises(DecisionNeedsReasonError):
+        decide(orders, hold_id, deletes, reason=None)
+    decide(orders, hold_id, deletes)
+    deliver_all(orders, shop)
+
+    assert (shop.got, waiting(orders)) == ([("delete", "1002"), ("delete", "1003")], [("1001", "low")])
+
+
+def test_both_kinds_named_are_approved_together(route: NewRoute):
+    _, orders, hold_id = a_price_and_two_deletes(route)
+
+    assert decide(orders, hold_id, Part(kinds=frozenset({"changes", "deletes"}))).left == 0
+
+
+def test_all_of_a_hold_is_rejected_whatever_its_kinds(route: NewRoute):
+    _, orders, hold_id = a_price_and_two_deletes(route)
+
+    assert decide(orders, hold_id, approve=False).state == "rejected"
+
+
+def test_a_kind_the_part_has_none_of_is_refused(route: NewRoute):
+    _, orders, hold_id = low_and_high(route)
+
+    with pytest.raises(NothingOfItWaitsError):
+        decide(orders, hold_id, Part(kinds=frozenset({"deletes"})))
+
+
+def a_whole_delivery_that_deletes(route: NewRoute) -> tuple[Ledger, UUID]:
+    """A delivery held as one: order 1001 changed, 1002 deleted."""
+    shop, orders = Shop(), route({"approval": "every-delivery"})
+    deliver(orders, shop, an_order(1001), an_order(1002))
+    approve(orders)
+    deliver_all(orders, shop)
+    deliver(orders, shop, an_order(1001, amount="12.00"), slices=DAY)
+    [hold_id] = waiting_holds(orders)
+    return orders, hold_id
+
+
+def test_a_whole_deliverys_deletes_are_named_when_its_kinds_are(route: NewRoute):
+    orders, hold_id = a_whole_delivery_that_deletes(route)
+
+    with pytest.raises(MixedApprovalError, match="deletes"):
+        decide(orders, hold_id, Part(kinds=frozenset({"changes"})))
+    with pytest.raises(NotDecidedInPartError):
+        decide(orders, hold_id, Part(kinds=frozenset({"deletes"})))
+
+    assert decide(orders, hold_id, Part(kinds=frozenset({"changes", "deletes"}))).state == "approved"
+
+
+# What a decision would do, before it is made.
+
+
+def covered(route: Ledger, hold_id: UUID, part: Part | None = None, row_version: int | None = None) -> Covered:
+    return deciding.covered(route.store, approver(route), hold_id, part or Part(), row_version)
+
+
+def test_what_a_decision_covers_is_said_before_it_is_made_and_nothing_changes(route: NewRoute):
+    _, orders, hold_id = a_price_and_two_deletes(route)
+    before = hold(orders, hold_id)
+
+    assert covered(orders, hold_id) == Covered(changes=1, deletes=2, waiting=3)
+    assert covered(orders, hold_id, Part(rule="low")) == Covered(changes=1, deletes=0, waiting=3)
+    assert (hold(orders, hold_id), len(waiting(orders))) == (before, 3)
+
+
+def test_a_whole_delivery_is_covered_whole(route: NewRoute):
+    orders, hold_id = a_whole_delivery_that_deletes(route)
+
+    assert covered(orders, hold_id) == Covered(changes=1, deletes=1, waiting=2, is_whole=True)
+    with pytest.raises(NotDecidedInPartError):
+        covered(orders, hold_id, Part(rule="low"))
+
+
+def test_what_a_decided_hold_or_one_no_one_has_covers_is_refused(route: NewRoute):
+    _, orders, hold_id = low_and_high(route)
+    seen = hold(orders, hold_id).row_version
+    decide(orders, hold_id, Part(rule="high"))
+
+    with pytest.raises(ChangedBySomeoneElseError):
+        covered(orders, hold_id, row_version=seen)
+    decide(orders, hold_id)
+    with pytest.raises(HoldDecidedError):
+        covered(orders, hold_id)
+    with pytest.raises(NoSuchHoldError):
+        covered(orders, orders.route_id)
+
+
 # Two approvers.
 
 
@@ -285,7 +515,7 @@ def test_approving_a_delete_needs_a_reason(route: NewRoute):
     [hold_id] = waiting_holds(orders)
 
     with pytest.raises(DecisionNeedsReasonError, match="needs a reason"):
-        decide(orders, hold_id, reason=None)
+        decide(orders, hold_id, Part(rule="gone"), reason=None)
     decide(orders, hold_id, Part(rule="low"), reason=None)
 
     assert waiting(orders) == [("1002", "gone")]
@@ -332,6 +562,7 @@ def test_a_whole_delivery_that_may_delete_unseen_needs_a_reason(route: NewRoute,
     deliver(orders, shop, an_order(1001, amount="12.00"), slices=DAY)
     [hold_id] = waiting_holds(orders)
     assert [change.op for change in kept_changes(orders)] == ["upsert"]
+    assert covered(orders, hold_id) == Covered(changes=1, deletes=0, waiting=1, is_whole=True, may_delete_unseen=True)
 
     with pytest.raises(DecisionNeedsReasonError, match="needs a reason"):
         decide(orders, hold_id, reason=None)

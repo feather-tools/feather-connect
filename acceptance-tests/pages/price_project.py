@@ -28,6 +28,7 @@ PRICES = "prices"
 PRICES_FLOW = "prices-out"
 TILLS = "tills"
 ITEM, STORE, PRICE, DEPARTMENT = "item", "store", "price", "department"
+NAME = "name"
 OTHER_PRICE = "50.00"  # the price of an item the scenario names no price for
 HELD_FILE = "tills.json"  # {"12": {"1001": {"item": 1001, "price": "100.00", ...}}}
 RATE_FILE = "day-rate.txt"  # the euros one unit of the source's prices is worth today, read by the route's transform
@@ -102,7 +103,7 @@ prices_flow = fc.Flow(
     "%(prices_flow)s",
     prices,
     to=[fc.Route(%(tills_class)s("%(tills)s", replaces_store=%(replaces)r), name="%(tills)s",
-                 write_mode="%(write_mode)s"%(approval)s)],
+                 write_mode="%(write_mode)s"%(approval)s%(review)s)],
 )
 '''
 
@@ -150,11 +151,13 @@ class ItemPrice:
     department: str = "dairy"
     for_sale: bool = True
     clearance: bool = False
+    name: str | None = None  # what the item is called; an item without one is known by its number
 
     def json_line(self):
         """The item as one JSON object, its price a number with two decimals (json.dumps would print 100.0)."""
         others = {"item": self.item, "store": self.store, "unit": self.unit, DEPARTMENT: self.department,
                   "for_sale": self.for_sale, "clearance": self.clearance}  # fmt: skip
+        others |= {} if self.name is None else {NAME: self.name}
         return '%s, "price": %s}' % (json.dumps(others)[:-1], self.price)
 
 
@@ -173,6 +176,7 @@ class PriceProject(dp.DeliveryProject):
         self.flow_rules = {}  # the rules the flow itself gives its route: name -> its line
         self.rules_required = False  # the flow marks them required
         self.clearance_needs_approval = False  # the flow's own code says clearance items need approval
+        self.titled_by_name = False  # the flow says a change of its route is titled by the item's name
         self.stores = {}  # store -> item -> ItemPrice, as the source has them now
         self._changed_stores = set()  # the stores changed at the source since the last read
         self.removed = []  # the items the scenario took away last
@@ -195,6 +199,7 @@ class PriceProject(dp.DeliveryProject):
             "write_mode": "replace_slice" if self.replaces_store else "upsert",
             "tills_class": "ReadableTills" if self.readable else "Tills",
             "approval": self._approval_code(),
+            "review": ", review=fc.Review(title=%r)" % NAME if self.titled_by_name else "",
         }  # fmt: skip
 
     def _approval_code(self):
@@ -236,6 +241,12 @@ class PriceProject(dp.DeliveryProject):
         """A new version of the package, its flow giving its route that rule instead, recorded."""
         self.flow_rules = dict([rule])
         self.install_new_version()
+
+    def title_by_name(self, item, name):
+        """A new version of the package, its flow titling an item by its name, recorded; the source calls the item that."""
+        self.titled_by_name = True
+        self.install_new_version()
+        self.change_item(self.store_of(item), item, name=name)
 
     def install_without_precondition(self):
         """A new version of the package, its flow's code no longer saying clearance items need approval, recorded."""

@@ -9,7 +9,8 @@ uses the same words for a wrong name and a wrong password.
 
 import hmac
 import logging
-from dataclasses import dataclass, field
+import re
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Annotated, Any, cast
@@ -86,6 +87,16 @@ def csrf_field(context: TemplateContext) -> Markup:
 
 
 cast(dict[str, Any], templates.globals)["csrf_field"] = csrf_field
+
+
+def with_breaks(name: str) -> Markup:
+    """A name such as `shop.orders-to-warehouse` that a narrow cell breaks after a dot, dash, underscore or slash first."""
+    parts = [part for part in _PARTS.split(name) if part]
+    return Markup("<wbr>").join(parts)
+
+
+_PARTS = re.compile(r"(?<=[._/-])")
+cast(dict[str, Any], templates.filters)["with_breaks"] = with_breaks
 
 
 @dataclass(frozen=True)
@@ -274,6 +285,15 @@ def not_allowed_view() -> MessageView:
     )
 
 
+def no_approver_view() -> MessageView:
+    """The page for one whose role is enough but who has not the right to approve held deliveries."""
+    return replace(
+        not_allowed_view(),
+        text="This page needs the right to approve held deliveries, which a person has besides their role. "
+        "Ask an administrator if you need it.",
+    )
+
+
 def render(name: str, view: object, status_code: int = 200, request: Request | None = None) -> HTMLResponse:
     """The template `name` filled with `view` (and `request`, for the form token), as an HTML answer."""
     html = templates.get_template(name).render(view=view, request=request)
@@ -293,6 +313,11 @@ def form_expired_page() -> HTMLResponse:
 def not_allowed_page() -> HTMLResponse:
     """The not-allowed page, answered with status 403."""
     return render("message.html", not_allowed_view(), status_code=403)
+
+
+def no_approver_page() -> HTMLResponse:
+    """The page for one who is no approver, answered with status 403."""
+    return render("message.html", no_approver_view(), status_code=403)
 
 
 async def http_error(request: Request, exc: Exception) -> Response:

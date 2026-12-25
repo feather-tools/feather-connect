@@ -554,6 +554,47 @@ a `<meta http-equiv="refresh">`, unless it asks for a reason or answers a refusa
 running (then it says to start one). The refresh's address carries `refreshed=1`, which the gate
 does not count as use, so a page left open is still signed out for idleness.
 
+## The dashboard's Routes, Data, Holds, Overview and Administration pages
+
+These pages (OpenSpec change `dashboard-pages`, #174 to #177 and #188) follow the same rules: a
+service checks the right and writes the audit record, a form posts the version its page read, a
+list is paged by key, and what a page is narrowed to is in its address. A page looks through a
+bounded number of stored blocks and versions, then offers to look further or says why it can't.
+
+| Pages | Who | What they read and change |
+|---|---|---|
+| **Routes** (`/routes`, `/deliveries/<id>`; `route_pages`, `delivery_pages`) | operator | Each route's state, open work and last delivery; its deliveries, the failed ones grouped by their last attempt's error; its set-aside records, sent again or dismissed with a reason (`delivery.acting`); pause for 1 hour, 4 hours, 1 day or 7 days, resume, switch, settings. A delivery's counts, attempts, answers and what was sent; **Retry** on a failed one requeues its last task, as `fcon retry` does |
+| **What waits** (`/routes/<name>/what-waits`; `waits_pages`) | operator | The approval settings, which of them the flow requires, and how many of the last 7 days' changes each rule or limit would have held, a value typed and not saved included (`delivery.trying`: 20,000 changes at most, each rule counted alone whatever the mode; no count of a rule with a limit for someone without the personal-data right, where the dataset has personal fields) |
+| **Holds** (`/holds`; `hold_pages`) | approver, an operator or above | The holds, waiting ones first, oldest on top; one by reason, by the route's group field or by record; a confirmation that says what a decision will do, then the decision |
+| **Data** (`/data`; `data_pages`) | anyone signed in; settings changed by an operator | The datasets, their slices and versions; two versions compared, at most 200 versions and 20,000 changes apart; one record by its key, through its versions and on each route |
+| **Overview** (`/`, `/flow-picture`, `/record-counts`, `/readiness`, `/budgets`, `/search`; `overview_pages`) | anyone signed in | Today's record counts and what needs a look; the flow picture, an SVG placed and drawn on the server (200 boxes at most) with a table of the same links under it; record counts for today (UTC), the last 24 hours or a day; the periods flows wait for; the budgets; the header's search, for part of a name or exactly a record's key |
+| **Administration** (`/users`, `/tokens`, `/audit`, `/registry`; `user_pages`, `token_pages`, `audit_pages`, `registry_pages`) | administrator | What `fcon users`, `fcon tokens` and `fcon registry` do (ADR 0050), and the audit log, narrowed by who, action, kind and item. A new token is shown once, in the answer to its form |
+
+**Personal data.** On the Data pages each field a dataset's definition names as personal, now or
+in any older definition, and the person key, reads `****` for everyone, in a slice's name too
+(`data.masking`). On the Routes, delivery and Holds pages, in `fcon holds` and in the holds API, a
+slice's name is whole for a person with the personal-data right only. What a route sends is made by its transforms, which may have renamed such a field:
+so a hold and a delivery show values only to a person with the personal-data right, and the others
+see keys, kinds of change, rules and counts, and `****` for a destination's id that is a key a
+transform made. What was there before a change sent is what the route had sent last (at most 200
+blocks of answers back): what an approver was shown is deleted once the changes are sent (ADR 0049).
+The right, like the approver's, is given on the Users
+page or with `fcon users`, and is read with each request. The server's access log leaves out an
+address's query, which may hold a key searched for.
+
+**Deciding a hold.** A hold of up to 5,000 changes is read whole, grouped, and shown with the
+biggest change first by the fields the route's `review` names; a bigger one is shown in the order
+it is kept, as it is to an approver without the personal-data right, since the order would tell
+them how big. A group is named by one of its changes, never by its value or a digest of it, which
+could be guessed. Deletes are approved apart from other changes; a delivery held as one, decided
+whole, asks for a tick for its deletes. The hold's row version makes a second press decide nothing.
+
+**Record counts** are by when the data was read or the delivery made: new, changed and deleted
+records from the versions sealed in the period, unchanged ones from the read tasks that ended in it
+(a read from the command line has no task, so its unchanged records are not counted), and what has
+become by now of the deliveries made in it. An API token's last use is kept to the hour, so a busy
+token adds at most one audit record an hour; the audit page leaves those out.
+
 ## The dashboard's Connectors pages
 
 The Connectors list (`/connectors`) and a package's page (`/connectors/<package>/<version>`) are
@@ -664,12 +705,12 @@ Around the ledger:
   one frame a block.
 - **Holds**: what waits is a hold, of records, of a group, or of a whole delivery, until a person
   with the approver right (on the user and on the token) approves or rejects it, whole or in part
-  (`fcon holds`). Each waiting change is kept as it would be sent, with what the destination had,
-  in zstd Parquet blocks (`kept_change_block`, written in bulk and never audited, ADR 0049); an
-  approval sends that copy, in the original order, after reading the destination once more: a
-  value changed there since waits again. Later changes of a waiting record or group wait behind
-  it (`waiting_record`, `earlier`), and a delivery waiting whole holds back its slice's later ones.
-  The in-memory engine and `fcon data deliver` apply the same gate.
+  (`fcon holds`, or the Holds pages). Each waiting change is kept as it would be sent, with what the
+  destination had, in zstd Parquet blocks (`kept_change_block`, written in bulk and never audited,
+  ADR 0049); an approval sends that copy, in the original order, after reading the destination once
+  more: a value changed there since waits again. Later changes of a waiting record or group wait
+  behind it (`waiting_record`, `earlier`), and a delivery waiting whole holds back its slice's later
+  ones. The in-memory engine and `fcon data deliver` apply the same gate.
 - **Parent before child**: a route that names a parent route keeps a child record waiting until
   its parent's key has reached the destination, then releases it in a `released` delivery; after
   the route's `parent-wait-limit` it is set aside.

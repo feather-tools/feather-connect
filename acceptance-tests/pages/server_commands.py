@@ -242,7 +242,7 @@ class ServerCommands:
             extra = [APPROVER_FLAG] if approver else []
             self.users.add_with_given_password(name, role, GIVEN_PASSWORD % name, extra=extra)
 
-    def _may_see_personal_data(self, name):
+    def may_see_personal_data(self, name):
         """The user `name` may see personal data, written to the environment's database."""
         with psycopg.connect(self.world.scenario_database, autocommit=True) as connection:
             given = connection.execute(_USER_SEES_PERSONAL_DATA, {"name": name}).fetchall()
@@ -256,7 +256,7 @@ class ServerCommands:
         one that may see personal data has its user given that right too."""
         self._user(user, role, approver=user_is_approver)
         if personal_data:
-            self._may_see_personal_data(user)
+            self.may_see_personal_data(user)
         arguments = [TOKENS, ADD, name, USER_FLAG, user, ROLE_FLAG, role]
         if expires_in_days is not None:
             arguments += [EXPIRES_FLAG, str(expires_in_days)]

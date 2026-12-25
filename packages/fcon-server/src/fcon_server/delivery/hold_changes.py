@@ -143,6 +143,24 @@ def _of_delivery_hold(tx: Transaction, delivery_id: UUID, start: Place) -> list[
 
 
 @dataclass(frozen=True)
+class KeptPage:
+    """A page of a hold's changes as they are kept, and where the next page starts: None when this is the last."""
+
+    changes: list[KeptChange]
+    next: str | None
+
+
+def kept_page(tx: Transaction, hold_id: UUID, held_whole: UUID | None, start: Place = _FIRST) -> KeptPage:
+    """A page of the waiting hold's changes, from `start`, in the order they would go; `held_whole` as `changes_of` takes it."""
+    if held_whole is None:
+        found = _of_records_hold(tx, hold_id, start)
+    else:
+        found = _of_delivery_hold(tx, held_whole, start)
+    following = found[HOLD_PAGE][0].text if len(found) > HOLD_PAGE else None
+    return KeptPage([change for _, change in found[:HOLD_PAGE]], following)
+
+
+@dataclass(frozen=True)
 class ChangesPage:
     """A page of what a hold would change, and where the next page starts: None when this is the last."""
 
@@ -163,15 +181,12 @@ def changes_of(  # noqa: PLR0913  # the hold, what it holds, what follows it, th
 
     `held_whole` is the delivery it holds as one, None for a hold of records; `following` says what waits behind it.
     """
-    if held_whole is None:
-        found = _of_records_hold(tx, hold_id, start)
-    else:
-        found = _of_delivery_hold(tx, held_whole, start)
+    page = kept_page(tx, hold_id, held_whole, start)
     shown = [
         _shown(change, following.by_key[change.key], may_see_personal_data=may_see_personal_data)
-        for _, change in found[:HOLD_PAGE]
+        for change in page.changes
     ]
-    return ChangesPage(shown, found[HOLD_PAGE][0].text if len(found) > HOLD_PAGE else None)
+    return ChangesPage(shown, page.next)
 
 
 @dataclass(frozen=True)
@@ -223,6 +238,31 @@ _WHOLE_COUNTED = """
         AND NOT EXISTS (
             SELECT FROM fcon.waiting_record w WHERE w.tenant_id = %(tenant_id)s AND w.kept_block_id = k.id)
 """
+
+
+@dataclass(frozen=True)
+class _Unkept:
+    """How many changes of a hold wait and are not kept, or whether its whole delivery has none kept."""
+
+    records: int
+    is_whole: bool
+
+
+# A hold from before what waits was kept has nothing a page could show, though it can be decided.
+_UNKEPT = """
+    SELECT (SELECT count(*) FROM fcon.waiting_record w WHERE w.tenant_id = %(tenant_id)s
+            AND w.hold_id = %(hold_id)s AND w.state = 'waiting' AND w.kept_block_id IS NULL) AS records,
+        %(held_whole)s::uuid IS NOT NULL AND NOT EXISTS (SELECT FROM fcon.kept_change_block k
+            WHERE k.tenant_id = %(tenant_id)s AND k.delivery_id = %(held_whole)s) AS is_whole
+"""
+
+
+def unkept_of(tx: Transaction, hold_id: UUID, held_whole: UUID | None) -> int | None:
+    """How many of the waiting hold's changes were not kept, so can't be shown: 0 for none, None for a whole delivery's."""
+    found = tx.fetch_one(_Unkept, _UNKEPT, {"hold_id": hold_id, "held_whole": held_whole})
+    if found is None:  # pragma: no cover - a SELECT of values gives one row
+        raise LookupError(hold_id)
+    return None if found.is_whole else found.records
 
 
 def totals_of(tx: Transaction, hold_id: UUID, held_whole: UUID | None, *, paged: bool = True) -> Totals:

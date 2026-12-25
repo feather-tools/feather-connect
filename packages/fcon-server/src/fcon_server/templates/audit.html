@@ -1,0 +1,47 @@
+{#- The audit log: who did what to which item and when, newest first, narrowed as the address says. -#}
+{% extends "app.html" %}
+{% block content %}
+<form class="filter" method="get" action="/audit">
+<label for="audit-by">By</label>
+<select id="audit-by" name="by">
+{% for choice in view.by %}<option value="{{ choice.value }}"{% if choice.is_chosen %} selected{% endif %}>{{ choice.text }}</option>{% endfor %}
+</select>
+<label for="audit-name">Or by name</label>
+<input id="audit-name" name="name" type="text" maxlength="200" value="{{ view.name }}">
+<label for="audit-action">Action</label>
+<select id="audit-action" name="action">
+{% for choice in view.actions %}<option value="{{ choice.value }}"{% if choice.is_chosen %} selected{% endif %}>{{ choice.text }}</option>{% endfor %}
+</select>
+<label for="audit-kind">Kind</label>
+<select id="audit-kind" name="kind">
+{% for choice in view.kinds %}<option value="{{ choice.value }}"{% if choice.is_chosen %} selected{% endif %}>{{ choice.text }}</option>{% endfor %}
+</select>
+<label for="audit-item">Item</label>
+<input id="audit-item" name="item" type="text" maxlength="200" value="{{ view.item }}">
+<button type="submit">Show</button>
+</form>
+{% if view.lines %}
+<table class="compact wide">
+<caption class="visually-hidden">Audit log</caption>
+<thead><tr><th scope="col">When</th><th scope="col">Who</th><th scope="col">Did</th><th scope="col">Item</th><th scope="col">Reason</th><th scope="col"><span class="visually-hidden">Record</span></th></tr></thead>
+<tbody>
+{% for line in view.lines %}
+<tr>
+<th scope="row" class="time">{{ line.at }}</th>
+<td class="long">{{ line.who }}</td>
+<td>{{ line.did }}</td>
+<td class="kept">{{ line.item }}</td>
+<td class="kept">{{ line.reason }}</td>
+<td><a href="{{ line.href }}">What changed<span class="visually-hidden">: {{ line.item }}</span></a></td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+{% else %}
+<p>{{ view.empty }}</p>
+{% endif %}
+<p class="paging">
+{% if view.newest %}<a href="{{ view.newest.href }}">{{ view.newest.text }}</a>{% endif %}
+{% if view.older %}<a href="{{ view.older.href }}" rel="next">{{ view.older.text }}</a>{% endif %}
+</p>
+{% endblock %}

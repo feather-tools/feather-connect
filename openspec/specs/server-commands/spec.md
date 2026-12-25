@@ -6,8 +6,8 @@ machine, without signing in to the dashboard and without the database's address.
 environment is one server with its own database, such as staging or production; the command
 line knows each by a name the user gives it. A token is a long secret an administrator makes for
 one environment and belongs to one of its users: it carries a role (viewer, operator or
-developer, with the same rights as a user of that role; administration stays on the server's
-machine), and never acts above its user and, when needed, the right to see personal data. Every server
+developer, with the same rights as a user of that role; administration is done on the server's
+machine or by a signed-in administrator on the dashboard, never with a token, ADR 0050), and never acts above its user and, when needed, the right to see personal data. Every server
 command takes the environment's name, sends the token, and answers as text or in the same form
 a program reads from the project commands. In a protected environment, such as production,
 every change needs a reason, the same rule as for operator settings. Covers R1.5 (in part),

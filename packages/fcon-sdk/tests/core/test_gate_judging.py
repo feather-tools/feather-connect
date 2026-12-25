@@ -4,16 +4,19 @@ A delivery is judged piece by piece (`judge`), and first as a whole when somethi
 more than one change (`Tally`, `Verdict`). The rules themselves are tested in `test_gate_matching`.
 """
 
+import random
 from collections.abc import Mapping
 from decimal import Decimal
 
 import pytest
 
 from fcon_sdk.changes import Op, Record
-from fcon_sdk.core.gate import NoRecord, Piece
+from fcon_sdk.core.gate import NoRecord, Piece, read_rule
 from fcon_sdk.core.gate_judging import (
     MASS_DELETE,
     NOT_KNOWN_HOW_MANY,
+    Apart,
+    HeldAlone,
     Holdings,
     Judged,
     Tally,
@@ -443,3 +446,65 @@ def test_a_piece_of_a_group_that_waits_names_it(said: Policy, department: str, i
     found = waiting_group(said, piece({"department": department}), {dairy, group_digest("meat")})
 
     assert found == (dairy if is_behind else None)
+
+
+# -- each rule apart ---------------------------------------------------------------------------
+
+ALONE = {
+    "moves": "price moves over 30%",
+    "moves-group": "price moves over 50.00, hold group",
+    "low": "price below 60, hold delivery",
+    "high": "price above 150",
+    "kind": "department changes",
+    "new": "any new, hold group",
+    "gone": "any delete",
+}
+
+
+def _held_by_the_gate(alone: Policy, pieces: list[tuple[str, Piece]], holdings: Holdings, *, replaces: bool) -> int:
+    """How many changes a policy of one rule holds, as a sender judges the delivery: the records left out with the whole."""
+    tally = Tally(alone, replaces_slices=replaces)
+    for key, each in pieces:
+        tally.add(key, each)
+    verdict = tally.verdict(holdings)
+    left_out = len(tally.removed(holdings)) if verdict.is_whole else 0
+    return left_out + sum(judge(alone, verdict, each, clears_absent=replaces).waits for _, each in pieces)
+
+
+@pytest.mark.parametrize("replaces", [False, True])
+@pytest.mark.parametrize("group", ["slice", "department"])
+def test_each_rule_apart_holds_what_the_gate_would_were_it_the_only_one(replaces: bool, group: str):
+    chance = random.Random(7)  # noqa: S311  # the cases of a test, the same each time
+    for _ in range(60):
+        pieces: list[tuple[str, Piece]] = []
+        for number in range(chance.randint(0, 6)):
+            price, was = (Decimal(chance.choice([10, 50, 100, 110, 200])) for _ in range(2))
+            department = {} if chance.random() < 0.3 else {"department": chance.choice(["dairy", "bakery"])}
+            current = chance.choice([{"price": was, "department": "dairy"}, NoRecord.NOT_THERE])
+            op: Op = chance.choice(["upsert", "upsert", "delete"])
+            pieces.append((str(number), piece({"price": price, **department}, op, current)))
+        keys = frozenset(str(number) for number in range(chance.randint(0, 9)))
+        holdings = Holdings(len(keys), keys if replaces else frozenset())
+        no_limits = {"mass-delete-number": "none", "mass-delete-share": "none", "approval-group": group}
+        policies = {name: policy(**no_limits, **{f"approval-rule.{name}": line}) for name, line in ALONE.items()}
+
+        apart = Apart({name: each.rules[name].rule for name, each in policies.items()}, group, replaces_slices=replaces)
+        for key, each in pieces:
+            apart.add(key, each)
+
+        assert {name: held.changes for name, held in apart.held(holdings).items()} == {
+            name: _held_by_the_gate(each, pieces, holdings, replaces=replaces) for name, each in policies.items()
+        }
+
+
+def test_a_change_beside_a_record_not_known_is_not_compared_apart():
+    unknown = piece(DOUBLED, current=NoRecord.NOT_KNOWN)
+    apart = Apart(
+        {"moves": read_rule("price moves over 30%, hold group"), "high": read_rule("price above 150")},
+        "department",
+        replaces_slices=False,
+    )
+    for key, each in (("1001", unknown), ("1002", piece(DOUBLED)), ("1003", piece(SMALL))):
+        apart.add(key, each)
+
+    assert apart.held(Holdings(3)) == {"moves": HeldAlone(1, not_compared=1), "high": HeldAlone(2, not_compared=0)}

@@ -347,6 +347,34 @@ def test_what_a_routes_flow_requires_is_kept_whole():
     assert read_definitions(a_route(approval_required=required)).definitions[0].body["approval_required"] == required
 
 
+def test_what_a_routes_changes_are_shown_by_is_kept_whole():
+    review = {"title": "name", "fields": ["price"]}
+
+    assert read_definitions(a_route(review=review)).definitions[0].body["review"] == review
+
+
+@pytest.mark.parametrize(
+    "review",
+    [
+        "name",
+        {},
+        {"title": "name"},
+        {"title": 3, "fields": []},
+        {"title": None, "fields": []},
+        {"title": "", "fields": ["price"]},
+        {"title": "name", "fields": "price"},
+        {"title": "name", "fields": [3]},
+        {"title": "name", "fields": ["price", "price"]},
+    ],
+    ids=str,
+)
+def test_a_review_that_is_not_one_is_refused(review: object):
+    with pytest.raises(NotDefinitionsError) as refused:
+        read_definitions(a_route(review=review))
+
+    assert str(refused.value) == "the review of shop-flows.tills does not say which fields show a change"
+
+
 @pytest.mark.parametrize(
     "required",
     [

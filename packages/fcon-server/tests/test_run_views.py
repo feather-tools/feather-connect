@@ -7,6 +7,7 @@ import pytest
 
 from fcon_server.dashboard.runs import RunRow, TaskRow
 from fcon_server.run_views import (
+    ADMINISTRATION_TABS,
     Who,
     address,
     lasted,
@@ -93,3 +94,17 @@ def test_the_shell_warns_when_package_hosts_run_unisolated_and_only_then() -> No
 )
 def test_a_refusal_reads_as_a_sentence_and_keeps_a_name_as_it_is(text: str, said: str):
     assert sentence(text) == said
+
+
+def test_the_tabs_beside_a_page_mark_it() -> None:
+    """The page's own address is the one marked; a page with none has no tabs."""
+    who = Who("staging", "ann", "administrator")
+    users = shell(who, current="/users", heading="API tokens", path="/tokens", tabs=ADMINISTRATION_TABS)
+
+    assert [(tab.text, tab.is_current) for tab in users.tabs] == [
+        ("Users", False),
+        ("API tokens", True),
+        ("Audit log", False),
+        ("Registry", False),
+    ]
+    assert shell(who, current="/runs", heading="Runs", path="/runs").tabs == ()

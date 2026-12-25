@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 from server_kit import Ledger, a_catalog, an_order, kept_of
 
+from fcon_sdk.core.gate_judging import group_digest
 from fcon_server.delivery import hold_changes, sending
 from fcon_server.delivery.holding import ToHold
 from fcon_server.delivery.listing import route_name
@@ -159,6 +160,37 @@ def test_an_approver_decides_part_of_a_hold(
     assert f"part of the hold {hold['id']} is approved{one}; 2 change(s) still wait." in by_rule
     assert f"part of the hold {hold['id']} is rejected{one}; 1 change(s) still wait." in one_key
     assert f"the hold {hold['id']} is approved{one}." in the_last
+    _, listed_after = fcon("holds", "--env", "staging")
+    _, shown_after = fcon("holds", "show", hold["id"], "--env", "staging")
+    assert [" ".join(line.split()[-6:]) for line in listed_after.splitlines() if line.startswith(hold["id"])] == [
+        "in parts: 2 approved, 1 rejected"
+    ]
+    assert f"the hold {hold['id']} is decided in parts: 2 approved, 1 rejected: nothing of it waits." in shown_after
+
+
+@pytest.mark.usefixtures("staging")
+def test_holds_of_one_slice_are_told_apart_by_their_group(
+    fcon: Fcon, store: Store, make_token: Callable[..., str], monkeypatch: pytest.MonkeyPatch
+):
+    settings = {"approval": "by-group", "approval-group": "customer"}
+    dataset_id, routes = a_catalog(store, DEFAULT, {"tills": {"settings": settings}})
+    route = Ledger(store, DEFAULT, dataset_id, routes["tills"])
+    attempt = route.started(route.seal(an_order(1001), {**an_order(1002), "customer": "Bo"}))
+    changes = route.run(lambda tx: sending.block_changes(tx, attempt, 0)).changes
+    held = [kept_of(change) for change in changes]
+    route.take_out(
+        attempt, *(ToHold(each, group_digest((each.record or {})["customer"])) for each in held), per_group=True
+    )
+    approver(make_token, monkeypatch)
+    name = route.run(lambda tx: route_name(tx, route.route_id))
+
+    holds = [each for each in listed(fcon) if each["route"] == name]
+    _, output = fcon("holds", "--env", "staging")
+    _, shown = fcon("holds", "show", holds[0]["id"], "--env", "staging")
+
+    assert [each["group"] for each in holds] == ["customer 1", "customer 2"]
+    assert "GROUP" in output and "customer 2" in output
+    assert f"the hold {holds[0]['id']} of customer 1 is waiting: 1 change(s) shown here" in shown
 
 
 # As it was shown.
@@ -345,3 +377,78 @@ def test_showing_a_hold_needs_its_id(fcon: Fcon, make_token: Callable[..., str],
     code, output = fcon("holds", "show", "--env", "staging")
 
     assert code == 2 and "showing a hold needs its id" in output
+
+
+# In groups, and deletes apart.
+
+
+@pytest.fixture
+def mixed(store: Store) -> Ledger:
+    """A route grouped by department whose one hold is of order 1001, of the dairy, and the delete of 1002."""
+    settings = {"approval-group": "department"}
+    dataset_id, routes = a_catalog(store, DEFAULT, {"tills": {"settings": settings}})
+    route = Ledger(store, DEFAULT, dataset_id, routes["tills"])
+    attempt = route.started(route.seal(an_order(1001), an_order(1002)))
+    dairy, gone = route.run(lambda tx: sending.block_changes(tx, attempt, 0)).changes
+    changes = (
+        kept_of(dairy, record={"department": "dairy"}, rule="low", line="amount below 1.00"),
+        kept_of(gone, op="delete", record=None, rule="gone", line="any delete"),
+    )
+    route.take_out(attempt, *(ToHold(change) for change in changes))
+    return route
+
+
+@pytest.mark.usefixtures("staging")
+def test_a_hold_is_shown_in_groups_that_a_decision_names(
+    fcon: Fcon, mixed: Ledger, make_token: Callable[..., str], monkeypatch: pytest.MonkeyPatch
+):
+    approver(make_token, monkeypatch)
+    hold = hold_of(fcon, mixed)["id"]
+
+    _, by_reason = fcon("holds", "show", hold, "--by", "reason", "--env", "staging")
+    _, by_field = fcon("holds", "show", hold, "--by", "field", "--env", "staging")
+    [group, *_] = [line.split()[0] for line in by_field.splitlines() if line.startswith("department=")]
+    code, output = fcon("holds", "reject", hold, "--group", group, "--reason", "no", "--env", "staging")
+
+    assert any(line.split() == ["low", "amount", "below", "1.00", "1"] for line in by_reason.splitlines())
+    assert "WHICH IS" in by_field
+    assert code == 0 and "1 change(s) still wait." in output
+
+
+@pytest.mark.usefixtures("staging")
+def test_a_hold_its_route_does_not_group_says_so(
+    fcon: Fcon, orders_held: Ledger, make_token: Callable[..., str], monkeypatch: pytest.MonkeyPatch
+):
+    approver(make_token, monkeypatch)
+
+    _, output = fcon("holds", "show", hold_of(fcon, orders_held)["id"], "--by", "field", "--env", "staging")
+
+    assert "It is not shown by field: the route names no group field, or too many changes wait." in output
+
+
+@pytest.mark.usefixtures("staging")
+def test_deletes_are_approved_apart_unless_the_hold_is_approved_as_shown(
+    fcon: Fcon, mixed: Ledger, make_token: Callable[..., str], monkeypatch: pytest.MonkeyPatch
+):
+    approver(make_token, monkeypatch)
+    hold = hold_of(fcon, mixed)
+    asked = ["holds", "approve", hold["id"], "--reason", "sold out", "--env", "staging"]
+
+    refused, said = fcon(*asked)
+    only, changes = fcon(*asked, "--kind", "changes", "--as-shown", str(hold["row_version"]))
+
+    assert refused != 0 and "mixed-approval" in said and "--kind changes --kind deletes" in said
+    assert only == 0 and "1 change(s) still wait." in changes
+
+
+@pytest.mark.usefixtures("staging")
+def test_a_hold_approved_as_shown_takes_its_deletes_too(
+    fcon: Fcon, mixed: Ledger, make_token: Callable[..., str], monkeypatch: pytest.MonkeyPatch
+):
+    approver(make_token, monkeypatch)
+    hold = hold_of(fcon, mixed)
+    as_shown = ["--as-shown", str(hold["row_version"]), "--reason", "sold out"]
+
+    code, output = fcon("holds", "approve", hold["id"], *as_shown, "--env", "staging")
+
+    assert code == 0 and f"the hold {hold['id']} is approved" in output

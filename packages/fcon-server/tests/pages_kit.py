@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 from httpx2 import Response
 
 from fcon_server.app import create_app
+from fcon_server.connections.sealing import EncryptionKey
 from fcon_server.signing import SecretKeys
 from fcon_server.store.clock import SystemClock
 from fcon_server.store.context import Context
@@ -67,9 +68,19 @@ def a_site(url: str) -> Site:
 
 
 @contextmanager
-def signed_in(site: Site, name: str = "olive", *, protected: bool = False) -> Generator[TestClient]:
-    """A client of the whole app, its pool open, signed in as `name`; it does not follow redirects."""
-    app = create_app(site.url, keys=KEYS, environment="staging", protected=protected, secure_cookies=False, pool_size=2)
+def signed_in(
+    site: Site, name: str = "olive", *, protected: bool = False, key: EncryptionKey | None = None
+) -> Generator[TestClient]:
+    """A client of the whole app, its pool open, signed in as `name`, with an encryption key if given; it does not follow redirects."""
+    app = create_app(
+        site.url,
+        keys=KEYS,
+        environment="staging",
+        protected=protected,
+        secure_cookies=False,
+        pool_size=2,
+        encryption_key=key,
+    )
     with TestClient(app, follow_redirects=False) as client:
         token = soup(client.get("/sign-in").text).select_one("input[name=sign_in_token]")
         assert token is not None
@@ -78,7 +89,8 @@ def signed_in(site: Site, name: str = "olive", *, protected: bool = False) -> Ge
 
 
 def soup(html: str) -> BeautifulSoup:
-    return BeautifulSoup(html, "html.parser")
+    """The page, without the marks where a name may break: they are no part of its text."""
+    return BeautifulSoup(html.replace("<wbr>", ""), "html.parser")
 
 
 def page(client: TestClient, path: str) -> BeautifulSoup:

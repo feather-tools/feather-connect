@@ -31,7 +31,7 @@ from fcon_server.users.tokens import (
 )
 
 ACTOR = "system:fcon-tokens"
-HEADINGS = ("NAME", "USER", "ROLE", "PERSONAL DATA", "HOLDS", "SCOPE", "STATE", "EXPIRES")
+HEADINGS = ("NAME", "USER", "ROLE", "PERSONAL DATA", "HOLDS", "SCOPE", "STATE", "LAST USED", "EXPIRES")
 TOKEN_ROLES = (Role.VIEWER, Role.OPERATOR, Role.DEVELOPER)  # never the administrator's (design decision 1)
 
 
@@ -72,9 +72,9 @@ def add(settings: DatabaseSettings, new: NewToken, out: TextIO) -> None:
 
 
 def show_list(settings: DatabaseSettings, out: TextIO) -> None:
-    """Print on `out` the tokens as a table of name, user, role, personal data, holds, scope, state and expiry.
+    """Print on `out` the tokens as a table of name, user, role, personal data, holds, scope, state, last use and expiry.
 
-    Never a token.
+    The last use is to the hour. Never a token.
     """
     listed = list_tokens(open_store(settings), _caller())
     if not listed:
@@ -89,6 +89,7 @@ def show_list(settings: DatabaseSettings, out: TextIO) -> None:
             "yes" if each.may_decide_holds else "no",
             "publish only" if each.may_only_publish else "all",
             each.state,
+            "never" if each.last_used_at is None else _when(each.last_used_at),
             _when(each.expires_at),
         )
         for each in listed

@@ -45,6 +45,19 @@ def test_every_action_names_the_least_role_it_needs():
     assert set(RIGHTS) == set(Action)
 
 
+@pytest.mark.parametrize(
+    ("action", "least"),
+    [
+        (Action.SEE_STORED_DATA, Role.VIEWER),
+        (Action.SEE_DELIVERIES, Role.OPERATOR),
+        (Action.ACT_ON_SET_ASIDE, Role.OPERATOR),
+        (Action.SEE_AUDIT_LOG, Role.ADMINISTRATOR),
+    ],
+)
+def test_the_dashboards_pages_by_subject_need(action: Action, least: Role):
+    assert RIGHTS[action] is least
+
+
 def test_a_role_at_the_least_one_is_allowed():
     require(NO_DATABASE, Caller(CONTEXT, Role.VIEWER), Action.SEE_OVERVIEW)
 

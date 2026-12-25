@@ -127,10 +127,14 @@ general prices: FG-1001 costs 349.00 rupees in 1000/10 until 31 December 2029, 3
 
 A server is Feather Connect's standard setup on one Linux machine with Docker,
 `deploy/compose.yaml` (the database upgrade, the server, a worker and Caddy), started as
-`docs/deploy.md` says. Below, the server is at `https://connect.example.com`; the commands marked
-**server** run on that machine, in the checkout, the others on yours, in the project's folder.
+`docs/deploy.md` says. Below, the server is at `https://connect.example.com`.
 
-**9. Let the worker reach ERP 1** (only for this trial). On the server, add to `deploy/.env`:
+Who does what: the developer builds the package file on their machine (step 11) and hands it to
+the administrator, who does everything on the server. A developer needs no access to it. Most
+steps are on the dashboard; each says the `fcon` command that does the same. The commands marked
+**server** run on that machine, in the checkout; they are the steps no dashboard page does.
+
+**9. Let the worker reach ERP 1** (only for this trial; server). Add to `deploy/.env`:
 
 ```
 FCON_SIGN_IN_ALLOW_HTTP=true
@@ -148,76 +152,98 @@ docker network connect --alias simulator fcon_default fcon-simulator-simulator-1
 The shop's database is any Postgres the worker can reach: from a container, the machine itself
 is `host.docker.internal`. Make its user and tables there as in step 5.
 
-**10. Make yourself an administrator and a token** (server). The token is printed once:
+**10. The first administrator, and a token to publish with.** The first administrator is made on
+the server; there is no page for it, since nobody can sign in yet. The command asks for a password:
 
 ```sh
 # server
 docker compose -f deploy/compose.yaml exec server fcon users add admin
-docker compose -f deploy/compose.yaml exec server fcon tokens add trial --user admin --role developer
 ```
 
-Name the server and the token in your project's `fcon.local.toml`, never in `fcon.toml`:
+Sign in at `https://connect.example.com` as `admin`. Under **Administration**, **API tokens**,
+press **Make a token**: name it `trial`, it acts as `admin`, with the role **operator**, and tick
+**May only publish packages**. The token is shown once: copy it. (The same on the server:
+`fcon tokens add trial --user admin --role operator --publish`.) A lost password is reset under
+**Administration**, **Users**, or with `fcon users reset-password <name>` on the server.
 
-```toml
-[environments.trial]
-url = "https://connect.example.com"
-token = "fcon_..."
-```
-
-**11. Build the package file with its libraries, publish it and install it.** The local package
-index (step 2) must be running: the build takes Feather Connect's packages from it and puts them,
-with every other library, into the file, so the server needs no package index.
+**11. Build the package file with its libraries** (the developer, on their machine). The local
+package index (step 2) must be running: the build takes Feather Connect's packages from it and
+puts them, with every other library, into the file, so the server needs no package index.
 
 ```powershell
 fcon build --bundle
-fcon publish dist\sap-product-feed-0.1.0.fcon --env trial --install
 ```
 
-**12. Set the connections** (server). The switch in step 13 waits until they are set. The
-dashboard's Connections page lists them only once the version is switched on, so set them with
-the command line now (each secret is asked for; give the database user's password):
+Hand `dist\sap-product-feed-0.1.0.fcon` to the administrator.
 
-```sh
-# server
-c="docker compose -f deploy/compose.yaml exec server fcon connections"
-$c set sap-erp read.base_url http://simulator:8131/systems/erp-1/ --reason "SAP product feed trial"
-$c set sap-erp read.token_url http://simulator:8131/systems/erp-1/oauth/token --reason "SAP product feed trial"
-$c set sap-erp read.client_id fcon-erp-1 --reason "SAP product feed trial"
-$c set-secret sap-erp read.client-secret --reason "SAP product feed trial"   # any value: ERP 1 takes any
-$c set shop-db write.host host.docker.internal --reason "SAP product feed trial"
-$c set shop-db write.port 5442 --reason "SAP product feed trial"
-$c set shop-db write.database shop --reason "SAP product feed trial"
-$c set shop-db write.user shop_feed --reason "SAP product feed trial"
-$c set shop-db write.tls_mode disable --reason "SAP product feed trial"
-$c set-secret shop-db write.password --reason "SAP product feed trial"
-```
-
-**13. Switch the version on**, and see it live once a worker has started it:
+**12. Publish it** (the administrator, on their own machine; no dashboard page publishes a file).
+The token from step 10 names the server:
 
 ```powershell
-fcon switch sap-product-feed 0.1.0 --env trial --reason "first trial"
-fcon packages --env trial
+$env:FCON_ENV_TRIAL_URL = "https://connect.example.com"
+$env:FCON_ENV_TRIAL_TOKEN = "fcon_..."
+fcon publish sap-product-feed-0.1.0.fcon --env trial
 ```
 
-**14. Test the connections** in the dashboard: sign in at `https://connect.example.com`, open
-Connections, then `sap-erp`, and test it: the read side signs in and both streams read a block.
-From here on, its settings can be changed there too.
+**13. Install it.** Open **Packages**, then `sap-product-feed`: the version `0.1.0` is
+*published*. Press **Install** in its row. The page says "Installing sap-product-feed 0.1.0" and
+refreshes itself until a worker has installed it, a minute or two. (The same:
+`fcon install sap-product-feed 0.1.0 --env trial`, with an operator's token not limited to publishing.)
 
-**15. Switch the flows on** (server). They are off until an operator switches them on; then each
-runs every 15 minutes, the code's schedule:
+**14. Set the connections.** The switch in step 15 waits until they are set. Open
+**Connections**: `sap-erp` and `shop-db` are listed, from the version installed. On each
+connection's page, press **Edit** beside a setting, type the value and a reason
+("SAP product feed trial"), and **Save**; a secret has **Set** in the Secrets table:
 
-```sh
-# server
-docker compose -f deploy/compose.yaml exec server fcon settings set sap-product-feed.products-feed on on --reason "SAP product feed trial"
-docker compose -f deploy/compose.yaml exec server fcon settings set sap-product-feed.prices-feed on on --reason "SAP product feed trial"
-```
+| Connection | Setting | Value |
+|---|---|---|
+| `sap-erp` | `read.base_url` | `http://simulator:8131/systems/erp-1/` |
+| `sap-erp` | `read.token_url` | `http://simulator:8131/systems/erp-1/oauth/token` |
+| `sap-erp` | `read.client_id` | `fcon-erp-1` |
+| `sap-erp` | secret `read.client-secret` | any value: ERP 1 takes any |
+| `shop-db` | `write.host` | `host.docker.internal` |
+| `shop-db` | `write.port` | `5442` |
+| `shop-db` | `write.database` | `shop` |
+| `shop-db` | `write.user` | `shop_feed` |
+| `shop-db` | `write.tls_mode` | `disable` |
+| `shop-db` | secret `write.password` | the database user's password |
 
-To change the schedule, `... fcon settings set sap-product-feed.prices-feed schedule "every 1h"`;
-`fcon settings clear` puts the code's back.
+(The same on the server: `fcon connections set sap-erp read.base_url <value> --reason "..."`,
+and `fcon connections set-secret sap-erp read.client-secret --reason "..."`, which asks for it.)
 
-**16. Watch it.** The dashboard's Overview and Runs show each run, its tasks and its log;
-`fcon runs --env trial` lists them on your machine. Within 15 minutes the shop's tables hold the
-products and prices, as in step 8. Change a price on ERP 1's control page
-(`http://127.0.0.1:8131/` on the server) and the next run brings it.
+**15. Switch the version on.** Back on the package's page, the version's row has **Switch to
+0.1.0**. It opens a page that lists the flows it brings, `products-feed` and `prices-feed`; give
+a reason if it asks, and press **Switch to 0.1.0**. A connection still missing a value is named
+there, with a link to it. The package's page shows the switch until a worker has started the
+version; then **Switched on** reads `0.1.0`. (The same: `fcon switch sap-product-feed 0.1.0 --env
+trial --reason "first trial"`, and `fcon packages --env trial`.)
 
-Installing, switching and switching flows on have no dashboard page yet (issue #173).
+**16. Test the connections.** Open **Connections**, then `sap-erp`, and press **Test
+connection**: the read side signs in and both streams read a block. Do the same for `shop-db`.
+
+**17. Switch the flows on.** They are off until an operator switches them on. Open **Flows**: each
+flow's row has **Switch on**. Once on, each runs every 15 minutes, the code's schedule. To change
+it, open the flow, press **Edit** beside `schedule`, type `every 1h` and **Save**; **Use the
+code's value for schedule** puts the code's back. (The same on the server: `fcon settings set
+sap-product-feed.prices-feed on on --reason "..."`, `... schedule "every 1h"`, and `fcon settings
+clear`.)
+
+**18. Watch it.** On the dashboard:
+
+- **Overview** shows today's records and what needs a look; its tabs have the flow picture
+  (**Flow picture**), the counts of a day (**Record counts**), why a flow waits (**Readiness**) and
+  the call budgets (**Budgets**).
+- **Runs** shows each run, its tasks and its log (`fcon runs --env trial`).
+- **Routes** shows `products-to-postgres` and `prices-to-postgres`: their deliveries, what failed
+  and why, the records the database refused (**Set aside**), what waits for approval (**What
+  waits**), and each route's settings.
+- **Data** shows what the hub keeps of `products` and `prices`: each slice's versions, two versions
+  compared, and one record followed by its key to the routes that sent it.
+- **Holds** shows the changes waiting for an approver, if a route's settings hold some. Deciding
+  them needs an operator or above with the right to approve, given under **Administration**,
+  **Users**.
+
+The search box at the top of every page finds a flow, dataset, route or connection by its name,
+and a record by its key. Within 15 minutes the shop's tables hold the products and prices, as in
+step 8. Change a price on ERP 1's control page (`http://127.0.0.1:8131/` on the server) and the
+next run brings it.

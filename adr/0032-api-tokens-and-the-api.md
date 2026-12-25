@@ -1,6 +1,6 @@
 # 0032. Server commands reach the server through a JSON API with tokens an administrator makes
 
-- Status: accepted
+- Status: accepted; amended by [0050](0050-administration-on-the-dashboard.md) (administration on the dashboard too)
 - Date: 2026-12-05
 - Decision-makers: the project owner (accepted 5-Dec-2026)
 - Decided in: issue #57 (build 7 of issue #49, point 7 and round 1's server commands)
