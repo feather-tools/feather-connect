@@ -39,8 +39,9 @@ operator switched it away).
 ### 3. A delivery whose route left the code is skipped
 
 Nothing can send it: a delivery starts only for a route in the code. A route that comes back
-starts from its dataset's current state (ADR 0034), which holds all the skipped delivery held, and
-newer. An undo not finished is given up, saying to finish it at the destination.
+starts from its dataset's current state (ADR 0034), which holds every record there is. As at any
+start of a route, a record deleted meanwhile is not named, so it stays at the destination; the
+reason and the runbook say so. An undo not finished is given up, saying to finish it at the destination.
 
 Rejected: failing it (a retry could never work, and a failed delivery would block the route's slice
 when the route comes back); refusing the switch while such deliveries wait (the operator could not

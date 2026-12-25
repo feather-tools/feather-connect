@@ -18,7 +18,8 @@ operator is told what to do (convention 19). Two cases break that rule (issue #1
 - **Deliveries waiting when their flow leaves go on, or end visibly.** Where the new version still
   has their route, under another flow, the new version sends them: in the same order, from where
   they were, nothing twice. Where the route is gone too, no code can send them, so each is skipped,
-  saying why. If the route comes back, it starts from the dataset's current state, so nothing is lost.
+  saying why. If the route comes back, it starts from the dataset's current state; records deleted
+  meanwhile stay at the destination, as at any start of a route.
 - The same holds for a delivery whose flow stayed but whose route left, and for one already being
   worked on when the switch took effect.
 
