@@ -148,7 +148,7 @@ fcon publish dist/shop-flows-1.3.fcon --env staging
 - An operator or an administrator can publish the same file on the dashboard instead: **Packages**,
   **Publish a package**, with **Install it now** for `--install`. The checks, the limits and the
   audit record are the same (the owner, 25-Dec-2026, #189). A server receives two such files at a
-  time, and ends one that sends nothing for a minute.
+  time, and ends one that sends nothing for a minute or takes over an hour.
 - Publishing needs no reason in a protected environment: a published version changes nothing
   that runs. Every publish and refusal is in the audit log, with the token or user that sent it.
 

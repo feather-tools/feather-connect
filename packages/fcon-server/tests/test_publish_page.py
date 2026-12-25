@@ -403,16 +403,17 @@ def test_a_declared_size_is_the_one_a_refusal_names(site: Site, client: TestClie
     assert alert_of(answer)[1].startswith("The file has 200.")
 
 
-def test_an_upload_that_stops_arriving_is_ended(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, temporary_files: list[Any]
+@pytest.mark.parametrize("limit", ["STALLED_AFTER_S", "LONGEST_S"])
+def test_an_upload_that_stops_arriving_or_takes_too_long_is_ended(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, temporary_files: list[Any], limit: str
 ):
-    monkeypatch.setattr(uploads, "STALLED_AFTER_S", 0.05)
+    monkeypatch.setattr(uploads, limit, 0.05)
 
     answer, _ = by_hand(client, *the_file(b"PK")[:1], silent=True)
 
     assert (answer.status, words(soup(answer.text), "[role=alert]")) == (
         408,
-        ["The upload stopped arriving: publish the file again."],
+        ["The upload stopped arriving, or took over an hour: publish the file again."],
     )
     assert [each.closed for each in temporary_files] == [True]
 

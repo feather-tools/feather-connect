@@ -264,7 +264,8 @@ the sign-in".
 - **What it means:** the server is receiving two package files on the Packages page already, the
   most it takes at a time, and refused a third before reading it. Nothing was kept.
 - **First checks:** the `fcon.registry` log lines name each publish that ends, and each upload that
-  was cut off or stopped arriving. An upload that sends nothing for a minute is ended.
+  was cut off or stopped arriving. An upload that sends nothing for a minute, or
+  takes over an hour, is ended.
 - **What to do:** press Publish again in a few minutes, or use `fcon publish`, which has no such
   limit. If a file often stops arriving, check the network and any proxy's limit on a request's size
   or time in front of the server.

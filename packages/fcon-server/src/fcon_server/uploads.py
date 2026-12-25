@@ -2,13 +2,14 @@
 
 `UploadForm` reads a request's multipart form through Starlette's parser, which keeps the file in a
 temporary file: in memory up to 1 MB, then on disk, in the folder `TMPDIR` names. It never waits or
-fills the disk without end: an upload that sends nothing for `STALLED_AFTER_S` is ended, and one
-over its most bytes is no longer kept. What still arrives of a refused upload is thrown away, up to
+fills the disk without end: an upload that sends nothing for `STALLED_AFTER_S`, or takes longer than
+`LONGEST_S` in all, is ended, and one over its most bytes is no longer kept. What still arrives of a refused upload is thrown away, up to
 as much again, because a browser shows no answer to a form it is still sending. The Packages page
 calls it, decides who may send a file, and publishes it.
 """
 
 import asyncio
+import time
 from collections.abc import AsyncGenerator
 from typing import BinaryIO
 
@@ -19,6 +20,7 @@ from starlette.requests import ClientDisconnect
 
 FILE_FIELD = "file"
 STALLED_AFTER_S = 60.0  # an upload that sends nothing for this long is ended (design decision 3)
+LONGEST_S = 3_600.0  # an upload arriving a little at a time is ended too (design decision 3)
 FORM_BYTES = 64_000  # what a form may have besides its file: the lines around it and the other fields
 _MOST_FIELDS = 5
 _LONGEST_FIELD = 1_000
@@ -69,6 +71,7 @@ class UploadForm:
         self._most_bytes = most_bytes
         self._declared = request.headers.get("content-length", "")
         self._says_its_type = "content-type" in request.headers
+        self._ends_at = time.monotonic() + LONGEST_S
         self._stream = request.stream()
         self._parser = _WholeFormParser(request.headers, self._arriving(most_bytes + FORM_BYTES))
 
@@ -112,14 +115,16 @@ class UploadForm:
                 await value.close()
 
     async def _arriving(self, most: int) -> AsyncGenerator[bytes]:
-        """The request's bytes as they arrive, at most `most`; refuses more, and a sender who stopped sending."""
+        """The request's bytes as they arrive, at most `most`; refuses more, and a sender who stopped or takes too long."""
         arrived = 0
         while True:
             try:
-                async with asyncio.timeout(STALLED_AFTER_S):
+                async with asyncio.timeout(min(STALLED_AFTER_S, self._ends_at - time.monotonic())):
                     chunk = await anext(self._stream, None)
             except TimeoutError:
-                raise UploadRefusedError(408, "The upload stopped arriving: publish the file again.") from None
+                raise UploadRefusedError(
+                    408, "The upload stopped arriving, or took over an hour: publish the file again."
+                ) from None
             if chunk is None:
                 return
             arrived += len(chunk)
