@@ -153,14 +153,19 @@ def step_look_at_indexes(context, environment):
 
 @then('"{environment:Said}" keeps "{package:Said}" with its checksum')
 def step_keeps_with_checksum(context, environment, package):
-    _ok(_registry(context).published())
+    _ok(_registry(context).published_if_by_command())
     _ok(_registry(context).keeps_built_version())
 
 
 @then('"{environment:Said}" keeps "{package:Said}"')
 def step_keeps(context, environment, package):
-    _ok(_registry(context).published())
+    _ok(_registry(context).published_if_by_command())
     _ok(_registry(context).keeps_version(package))
+
+
+@then('"{environment:Said}" keeps no version')
+def step_keeps_no_version(context, environment):
+    _ok(_registry(context).keeps_no_version())
 
 
 @then('it keeps "{library:Said}" for it')

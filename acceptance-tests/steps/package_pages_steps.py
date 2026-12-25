@@ -142,6 +142,57 @@ def step_cancel_switch(context, package):
     _page(context).cancel_switch(package)
 
 
+# -- publishing a package file (package-registry) ---------------------------------------------------
+
+
+@when("the operator publishes the file on the packages page")
+def step_publish_file(context):
+    """The file the developer built last, handed over."""
+    context.packages_page.publish(context.package_publishing.file)
+
+
+@when("the operator publishes the file on the packages page, asking to install it now")
+def step_publish_file_and_install(context):
+    context.packages_page.publish(context.package_publishing.file, install=True)
+
+
+@when("the operator publishes a file that is no package on the packages page")
+def step_publish_no_package(context):
+    context.packages_page.publish_no_package()
+
+
+@when("the viewer sends a package file to the packages page")
+def step_viewer_sends_file(context):
+    """A file the operator could have published: only the viewer's role stands in its way."""
+    file = context.package_publishing.build(pp.PACKAGE)
+    context.viewer_not_refused = context.packages_page.publish_refused_problem(file)
+
+
+@then("the viewer is refused")
+def step_viewer_publish_refused(context):
+    _ok(context.viewer_not_refused)
+
+
+@then('the page of "{package:Said}" says "{version:Said}" is published, and offers to install it')
+def step_says_published(context, package, version):
+    _ok(_page(context).published_problem(package, version))
+
+
+@then('the page of "{package:Said}" says "{version:Said}" was already published')
+def step_says_published_already(context, package, version):
+    _ok(_page(context).published_already_problem(package, version))
+
+
+@then("the packages page says the file is not a package file, and to build it again")
+def step_says_no_package(context):
+    _ok(context.packages_page.no_package_problem())
+
+
+@then('the page of "{package:Said}" says why "{version:Said}" was not installed, and offers to install it again')
+def step_says_not_installed(context, package, version):
+    _ok(_page(context).not_installed_problem(package, version))
+
+
 # -- who may see the pages ------------------------------------------------------------------------
 
 

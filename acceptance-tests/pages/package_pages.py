@@ -32,6 +32,16 @@ What the pages hold (openspec/changes/packages-flows-workers-pages, design decis
   package's page; a refusal with a page whose alert says why: 400 when a reason is needed, 409 when
   someone else changed the package since it was read (the package's page, as it is now).
 
+What they add to publish a package file (openspec/changes/publish-page-and-roles, design decisions 1 to 4):
+
+- The list's link "Publish a package" opens a form on the same page (`?add=yes`): a file field "Package
+  file", a checkbox "Install it now" and the button "Publish". It is posted to /packages as
+  `multipart/form-data`, the form token its first field.
+- A file published is answered with a redirect to the package's page, whose notice says "shop-flows 1.3
+  is published.", or that it "was published already: nothing was published twice."; with Install it
+  now, the page shows the install as if Install had been pressed.
+- A file refused is answered with the Packages page, its alert giving the problem and what to do.
+
 An install asked for is a row of `fcon.install_request`, by its version.
 
 Every route, caption, label, column and text the steps rely on lives here; the steps only ask questions.
@@ -57,6 +67,16 @@ LIST_CAPTION = "Packages"
 LIST_COLUMNS = {"package": "Package", "switched on": "Switched on", "state": "State"}
 NONE_ON = "none"
 
+# The list's form to publish a package file.
+PUBLISH_A_PACKAGE = "Publish a package"
+FILE_FIELD, INSTALL_FIELD, PUBLISH = "Package file", "Install it now", "Publish"
+FILE_NAME = "file"  # the file field's name in the form posted
+FILE_TYPE = "application/octet-stream"
+NO_PACKAGE = {"name": "holiday-list.txt", "mimeType": "text/plain", "buffer": b"This is a list, not a package.\n"}
+NOT_A_PACKAGE = ("the file is not a package file", "build the package file again with fcon build")
+IS_PUBLISHED = "%s %s is published."
+PUBLISHED_ALREADY = "%s %s was published already: nothing was published twice."
+
 # A package's page.
 FACTS = "dl.facts > div"
 SWITCHED_ON_FACT, SWITCH_FACT = "Switched on", "Switch"
@@ -66,6 +86,7 @@ VERSION_COLUMNS = {"version": "Version", "state": "State"}
 BADGE = ".badge"
 PUBLISHED, INSTALLING, INSTALLED, REFUSED, IS_ON = "published", "installing", "installed", "refused", "switched on"
 INSTALL = "Install %s"
+INSTALL_AGAIN = "Install again %s"  # for a refused version
 INSTALLING_LINE = "Installing %s %s: waiting for a worker"
 WHAT_TO_DO = "publish a new version"  # the end of what a refused version's page says to do, in any case
 TRY_AGAIN, CANCEL_SWITCH = "Try again", "Cancel the switch"
@@ -136,6 +157,34 @@ class PackagesPage(DashboardScreen):
             return "the page says %r of %s, the command %r" % (shown, package, said_by_the_command)
         return None
 
+    # -- publishing a package file --------------------------------------------------------------------
+
+    def publish(self, file, install=False):
+        """Opens the list's form, chooses `file` (a path, or a file made up), ticks Install it now when asked,
+        and presses Publish."""
+        self._open(LIST_PATH)
+        self._follow(self.page.get_by_role("link", name=PUBLISH_A_PACKAGE, exact=True), "links %r" % PUBLISH_A_PACKAGE)
+        self.page.get_by_label(FILE_FIELD, exact=True).set_input_files(file)
+        if install:
+            self.page.get_by_label(INSTALL_FIELD, exact=True).check()
+        self._follow(self.page.get_by_role("button", name=PUBLISH, exact=True), "buttons %r" % PUBLISH)
+
+    def publish_no_package(self):
+        """Publishes a text file."""
+        self.publish(NO_PACKAGE)
+
+    def no_package_problem(self):
+        """Why the answer is not the Packages page refusing the file as no package file, if it is not."""
+        if urlparse(self.page.url).path != LIST_PATH:
+            return "expected the Packages page, got %s" % self.where()
+        return self._refused_saying(REFUSED_STATUSES["refused"], NOT_A_PACKAGE)
+
+    def publish_refused_problem(self, file):
+        """Why the package file at the path, posted without the page's form, is not refused to this role, if it
+        is not."""
+        sent = {"name": file.name, "mimeType": FILE_TYPE, "buffer": file.read_bytes()}
+        return self._post_by_hand(LIST_PATH, {FILE_NAME: sent}, has_file=True)
+
     def switch_refused_problem(self, package, version):
         """Why a switch of the package to the version, posted without the page's button, is not refused to this
         role, if it is not."""
@@ -189,6 +238,36 @@ class PackagePage(DashboardScreen):
     def _version_problem(self, version, state, within_s=SHOWN_WITHIN_S):
         """Why the version's row does not come to show that state, by itself, if it does not."""
         return self._shown_problem(self._row(VERSIONS_CAPTION, version).locator(BADGE), [state], within_s)
+
+    # -- after a publish -----------------------------------------------------------------------------
+
+    def _says_problem(self, package, notice):
+        """Why the page a publish led to is not the package's, with that notice, if it is not."""
+        self.package = package
+        if urlparse(self.page.url).path != package_path(package):
+            return "expected the page of %s, got %s; its alert: %r" % (package, self.where(), self.alert())
+        said = [" ".join(text.split()) for text in self.page.get_by_role("status").all_inner_texts()]
+        return None if notice in said else "expected the notice %r, the page says %r at %s" % (notice, said, self.where())
+
+    def published_problem(self, package, version):
+        """Why the page does not say the version is published, with Install for it, if it does not."""
+        problem = self._says_problem(package, IS_PUBLISHED % (package, version))
+        return problem or self._version_problem(version, PUBLISHED) or self._offers_problem(INSTALL % version)
+
+    def published_already_problem(self, package, version):
+        """Why the page does not say the version was published already, if it does not."""
+        return self._says_problem(package, PUBLISHED_ALREADY % (package, version))
+
+    def not_installed_problem(self, package, version):
+        """Why the package's page does not come to say why the version was not installed, with Install again for
+        it, if it does not."""
+        self.package = package
+        problem = self._heading_problem(package) or self.comes_to_show_refused_problem(version)
+        return problem or self._offers_problem(INSTALL_AGAIN % version)
+
+    def _offers_problem(self, button):
+        count = self._button(button).count()
+        return None if count == 1 else "%d buttons %r (expected 1) at %s" % (count, button, self.where())
 
     # -- installing ----------------------------------------------------------------------------------
 
