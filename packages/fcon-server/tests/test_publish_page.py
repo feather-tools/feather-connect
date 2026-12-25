@@ -132,8 +132,8 @@ def test_the_packages_offer_to_publish_one(client: TestClient):
     )
     assert [(each["name"], each["type"]) for each in form.select("input")] == [
         ("csrf_token", "hidden"),
-        ("install", "checkbox"),
         ("file", "file"),
+        ("install", "checkbox"),
     ]
     assert not form.select("input[checked]")
 
