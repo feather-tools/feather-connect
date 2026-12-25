@@ -58,6 +58,8 @@ class Action(StrEnum):
     # The package registry (package-registry, design decisions 6 and 7).
     PUBLISH = "publish package versions"
     MANAGE_REGISTRY = "manage the package registry"
+    # Sealing every stored secret again under a new key (reseal-secrets, design § Threats).
+    RESEAL_SECRETS = "seal the secrets again"
     # Installing, withdrawing and uninstalling (package-install, design decision 5).
     INSTALL_VERSIONS = "install package versions"
     WITHDRAW_VERSIONS = "withdraw package versions"
@@ -95,6 +97,7 @@ RIGHTS = {
     Action.CHANGE_BUDGETS: Role.OPERATOR,
     Action.PUBLISH: Role.OPERATOR,
     Action.MANAGE_REGISTRY: Role.ADMINISTRATOR,
+    Action.RESEAL_SECRETS: Role.ADMINISTRATOR,
     Action.INSTALL_VERSIONS: Role.OPERATOR,
     Action.WITHDRAW_VERSIONS: Role.OPERATOR,
     Action.UNINSTALL_VERSIONS: Role.OPERATOR,

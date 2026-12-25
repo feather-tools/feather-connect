@@ -181,6 +181,10 @@ BUDGET_WINDOW = Table("fcon.budget_window", key=("tenant_id", "id"), changes=Tru
 # runs and tasks, and the readiness periods its checks make (events-and-readiness, decision 6).
 ENGINE_WORK = (*ENGINE, READINESS_PERIOD)
 
+# No table, but a name in the audit log: a run of `fcon secrets reseal` is recorded once against the key
+# secrets are sealed under, not once per row (ADR 0051).
+ENCRYPTION_KEY = Table("fcon.encryption_key", key=("tenant_id",), changes=True)
+
 TABLES = (
     TENANT,
     USER,
