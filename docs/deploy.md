@@ -296,7 +296,7 @@ The same image runs twice per deploy: once for the upgrade, then as the product.
 | `FCON_SECRET_KEY` | Both | At least 32 random characters, signing the sign-in form. Required. Make one with `openssl rand -hex 32`. |
 | `FCON_ENCRYPTION_KEY` | Both, server and worker | A Fernet key (32 random bytes in URL-safe base64, 44 characters), another than `FCON_SECRET_KEY`, encrypting connection secrets in the database (ADR 0036). Unset: secrets can't be set, and tasks get none. Keep a copy apart from the database's backups; losing it means setting every secret again. |
 | `FCON_SIGN_IN_ALLOW_HTTP` | Worker, and `fcon` commands that test connections or run flows | `true` lets an OAuth2 connection sign in, and send its access token, over plain http: only for simulated systems in development. Default `false`: a sign-in at an http address fails (#88). Never set it in production. |
-| `FCON_ENCRYPTION_KEY_PREVIOUS` | Both, while changing the key | The old encryption key, so secrets sealed under it still open. Remove it once every secret was set again. |
+| `FCON_ENCRYPTION_KEY_PREVIOUS` | Both, while changing the key | The old encryption key, so secrets sealed under it still open. Remove it once `fcon secrets reseal` says so. |
 | `FCON_SECRET_KEY_PREVIOUS` | Both, while changing the key | The old key, so sign-in forms already open still work. Remove it a day later. |
 | `FCON_FIRST_ADMIN` | Either | A user name: on a start with no users, made an administrator with a one-time password, written in the log once. |
 | `FCON_TRUSTED_PROXIES` | Both | The proxies whose `X-Forwarded-For` is believed: addresses or ranges, comma-separated, or `*` where only the proxy can reach the server. Unset: none. The setup on one machine sets Docker's private ranges. |
@@ -317,10 +317,10 @@ The same image runs twice per deploy: once for the upgrade, then as the product.
 signed in: sessions are kept in the database, not signed with the key.
 
 **Changing the encryption key:** set the new one as `FCON_ENCRYPTION_KEY` and the old one as
-`FCON_ENCRYPTION_KEY_PREVIOUS`, for the product and its workers, and restart. Secrets sealed
-under the old key still open; each secret set again is sealed under the new one. Remove the old
-key once every secret was set again (`fcon connections show` lists them); a command that seals
-them all again comes with R10.14.
+`FCON_ENCRYPTION_KEY_PREVIOUS`, for the product and its workers, and restart; run
+`fcon secrets reseal` in the server's container, which encrypts every stored secret again under
+the new key; and remove the old one once it says so. The steps are in the runbook,
+[Changing the key secrets are encrypted with](runbook.md#changing-the-key-secrets-are-encrypted-with).
 
 ## Not yet
 

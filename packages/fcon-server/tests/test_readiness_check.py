@@ -346,6 +346,31 @@ def test_a_period_changed_while_checked_is_left_for_the_next_check(
     assert (shop.period().state, shop.runs()) == ("waiting", [])
 
 
+def test_a_period_another_check_made_meanwhile_is_left_to_it(
+    shop: Shop, check: Callable[[], None], caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+):
+    """A whole other check runs between this check's read, which finds no period, and its write."""
+    report_waiting_for_orders(shop)
+    shop.switch_on()
+    shop.read("orders", an_order(1001))
+
+    def read_then_checked_by_another(tx: Transaction, flow: WaitingFlow, now: datetime) -> FlowFacts:
+        facts = read_facts(tx, flow, now)
+        # Only once this flow is read: the scan also gives flows other tests left in the code.
+        if flow.flow_id == shop.flow_id:
+            monkeypatch.setattr(readiness, "read_facts", read_facts)
+            check()
+        return facts
+
+    monkeypatch.setattr(readiness, "read_facts", read_then_checked_by_another)
+
+    with caplog.at_level(logging.INFO, logger="fcon.readiness"):
+        check()
+
+    assert (len(shop.runs()), shop.period().state) == (1, "fired")
+    assert "changed while checked" in caplog.text
+
+
 def test_a_flow_switched_off_after_its_facts_were_read_is_not_fired(
     shop: Shop, check: Callable[[], None], database_url: str, monkeypatch: pytest.MonkeyPatch
 ):

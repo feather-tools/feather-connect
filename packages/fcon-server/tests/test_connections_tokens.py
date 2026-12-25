@@ -18,7 +18,7 @@ from uuid import UUID
 
 import psycopg
 import pytest
-from connections_kit import KEY_TEXT, operator, recorder
+from connections_kit import KEY_TEXT, OTHER_KEY_TEXT, operator, recorder
 from psycopg.rows import dict_row
 from token_address_kit import TokenAddress
 
@@ -36,6 +36,7 @@ from fcon_server.connections.sign_in_values import (
     side_sign_in,
 )
 from fcon_server.connections.tokens import (
+    REFRESH_HASH,
     HandedToken,
     SignInFailed,
     SignInKit,
@@ -1012,6 +1013,27 @@ def test_a_new_refresh_token_is_dropped_when_another_worker_kept_its_own_meanwhi
     get(store, pos)
 
     assert token_row(database, pos)["refresh_hash"] == "theirs"
+
+
+def test_a_new_refresh_token_is_kept_when_the_secrets_were_sealed_again_meanwhile(
+    store: Store, pos: Context, token_address: TokenAddress, database: Database
+):
+    """The key changed: the side's hash moved to the new key during the call, its refresh token the same (reseal-secrets)."""
+    changed = EncryptionKey(OTHER_KEY_TEXT, KEY_TEXT)
+    token_address.answers(body={**A_TOKEN, "refresh_token": ROTATED})
+    token_address.server.before_answer = lambda: set_row(
+        database,
+        pos,
+        "lease_id = %(l)s, refresh_hash = %(h)s, refresh_hash_key_id = %(k)s",
+        l=new_id(),
+        h=changed.keyed_hash(REFRESH_TOKEN, REFRESH_HASH),
+        k=changed.key_id,
+    )
+
+    get(store, pos, key=changed)
+    row = token_row(database, pos)
+
+    assert row["refresh_hash"] == changed.keyed_hash(ROTATED, REFRESH_HASH)
 
 
 # -- audited and logged, never a secret ------------------------------------------------------

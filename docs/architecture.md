@@ -678,6 +678,12 @@ connection made by a connector package has a read side and a write side, each fi
 `<side>.<name>` (`read.api-key`) in the same tables; a task is handed its own side's values only,
 and its test is the package's self-check, whose lines are kept with the test (ADR 0041).
 
+When the key is changed, `fcon secrets reseal` (`fcon_server.resealing`) seals again under the
+current key everything the previous one sealed: connection secrets, the OAuth2 tokens of a side,
+package indexes' passwords, and the keyed hash of a refresh token. It takes one row at a time,
+locked, in a transaction of its own, across every tenant, beside a running server; a row keeps
+its version and who changed it, and the run has one audit record in each tenant (ADR 0051).
+
 ## Deliveries: the ledger
 
 Sealing a version makes one delivery per route that takes its dataset, for the version's slice

@@ -75,6 +75,16 @@ NO_NEW_REFRESH: dict[str, object] = {
 }
 
 
+def access_place(tenant_id: str, connection: str, side: str) -> Place:
+    """Where a side's access token is sealed (A10)."""
+    return Place(tenant_id, connection, f"{side}.#access")
+
+
+def refresh_place(tenant_id: str, connection: str, side: str) -> Place:
+    """Where the refresh token the system gave a side is sealed (A10)."""
+    return Place(tenant_id, connection, f"{side}.#refresh")
+
+
 @dataclass(frozen=True)
 class SignInKit:
     """What the service signs in with: the worker's key, the development setting, and how long a worker looks again.
@@ -301,7 +311,7 @@ def _good(row: _Row, values: SideValues, left: timedelta) -> bool:
 def _token(context: Context, asked: tuple[SideSignIn, SideValues], row: _Row, key: EncryptionKey) -> Token | None:
     """The row's access token opened, sent after the side's scheme to its base origin; None when it does not open."""
     side, values = asked
-    place = Place(context.tenant_id, side.connection, f"{side.side}.#access")
+    place = access_place(context.tenant_id, side.connection, side.side)
     try:  # a row with a token id holds its sealed token and key id (the table's check)
         opened = key.open(bytes(cast(bytes, row.access_sealed)), cast(str, row.access_key_id), place)
     except CannotOpenError:  # sealed under a key no longer given: a new one is got
@@ -423,7 +433,7 @@ def _refresh_token(context: Context, asking: _Asking, pasted: str | None, key: E
     claimed = asking.claimed
     if claimed.refresh_sealed is None or claimed.refresh_key_id is None:
         return pasted
-    place = Place(context.tenant_id, asking.side.connection, f"{asking.side.side}.#refresh")
+    place = refresh_place(context.tenant_id, asking.side.connection, asking.side.side)
     try:
         return key.open(bytes(claimed.refresh_sealed), claimed.refresh_key_id, place)
     except CannotOpenError:  # sealed under a key no longer given: the operator's is the starting point again
@@ -489,7 +499,7 @@ def _rotated(context: Context, side: SideSignIn, refresh_token: str | None, key:
     """
     if refresh_token is None:
         return {}
-    place = Place(context.tenant_id, side.connection, f"{side.side}.#refresh")
+    place = refresh_place(context.tenant_id, side.connection, side.side)
     return {
         "refresh_sealed": key.seal(refresh_token, place),
         "refresh_key_id": key.key_id,
@@ -497,6 +507,17 @@ def _rotated(context: Context, side: SideSignIn, refresh_token: str | None, key:
         "refresh_hash_key_id": key.key_id,
         "refresh_grant": side.declaration.grant,
     }
+
+
+def _still_holds(context: Context, asking: _Asking, row: _Row, key: EncryptionKey) -> bool:
+    """Whether the side's row still holds the refresh token it had at the claim, by its hash.
+
+    The hash may have moved to the current key since (`fcon_server.resealing`), the token the same.
+    """
+    if row.refresh_hash == asking.claimed.refresh_hash:
+        return True
+    used = _refresh_token(context, asking, asking.values.parts.get("refresh_token"), key)
+    return used is not None and row.refresh_hash == key.keyed_hash(used, REFRESH_HASH)
 
 
 def _write_answer(
@@ -516,13 +537,13 @@ def _write_answer(
         if row.generation != asking.row.generation:
             return None
         if row.lease_id != asking.lease_id:
-            if rotated and row.refresh_hash == asking.claimed.refresh_hash:
+            if rotated and _still_holds(context, asking, row, key):
                 tx.update(CONNECTION_TOKEN, {"id": row.id}, rotated, row.row_version)
             return None
         token_id = new_id()
         changes: dict[str, object] = {"lease_id": None, "lease_until": None, **rotated}
         if isinstance(answer, Issued):
-            place = Place(context.tenant_id, side.connection, f"{side.side}.#access")
+            place = access_place(context.tenant_id, side.connection, side.side)
             changes |= {
                 "token_id": token_id,
                 "access_sealed": key.seal(answer.access_token, place),

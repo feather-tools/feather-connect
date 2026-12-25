@@ -1,7 +1,7 @@
 """The `fcon` command.
 
 The operator commands (`server`, `db`, `users`, `tokens`, `registry`, `catalog`, `settings`, `connections`,
-`connectors`, `data`, `worker`, `workers`) say every problem they stop for through the error helper (fcon_cli.problems)
+`connectors`, `secrets`, `data`, `worker`, `workers`) say every problem they stop for through the error helper (fcon_cli.problems)
 on stderr, with exit code 2; a connection's test that failed ends with 1. The project commands (`new`, `check`, `run`,
 `test`, `build`, fcon_cli.project) and the server commands (`status`, `runs`, `retry`, `holds`, `budgets`, `publish`,
 `install`, `withdraw`, `uninstall`, `switch`, `packages`, fcon_cli.server_commands) print a report, as text or
@@ -22,7 +22,7 @@ from fcon_cli import connections as connection_commands
 from fcon_cli import connectors as connector_commands
 from fcon_cli import data as data_commands
 from fcon_cli import deliveries as ledger_commands
-from fcon_cli import delivering, problems, pushing, server_commands
+from fcon_cli import delivering, problems, pushing, server_commands, stored_secrets
 from fcon_cli import operator_settings as settings_commands
 from fcon_cli import readiness as readiness_commands
 from fcon_cli import registry as registry_commands
@@ -165,6 +165,7 @@ def _parser() -> argparse.ArgumentParser:
     _add_data_commands(commands)
     _add_tokens_parser(commands)
     registry_commands.add_parsers(commands)
+    stored_secrets.add_parsers(commands)
     worker = commands.add_parser("worker", help="run a worker: it runs the work of the package versions it hosts")
     worker.add_argument(
         "--package",
@@ -556,11 +557,18 @@ def _registry_command(args: argparse.Namespace) -> None:
     registry_commands.run_command(args, sys.stdin, sys.stdout)
 
 
-# The commands an administrator runs on the server's machine: the people, their API tokens, the registry's indexes and limits.
-_ADMINISTRATION_COMMANDS: dict[str, Callable[[argparse.Namespace], None]] = {
+def _secrets_command(args: argparse.Namespace) -> int:
+    """Run the `fcon secrets` command in `args` with the database and the keys the settings give; gives its exit code."""
+    return stored_secrets.run_command(args, sys.stdout)
+
+
+# The commands an administrator runs on the server's machine: the people, their API tokens, the registry's indexes and
+# limits, the key of the stored secrets. One that gives no exit code ends with 0.
+_ADMINISTRATION_COMMANDS: dict[str, Callable[[argparse.Namespace], int | None]] = {
     "users": _users_command,
     "tokens": _tokens_command,
     "registry": _registry_command,
+    "secrets": _secrets_command,
 }
 
 # The commands on the catalog's entries: what the code declares, their settings, a waiting flow's periods.
@@ -574,14 +582,14 @@ _CATALOG_COMMANDS: dict[str, Callable[[argparse.Namespace], None]] = {
 def _operator_command(args: argparse.Namespace, clock: Clock | None) -> int | None:
     """Runs an operator command: `fcon db`, `users`, `tokens`, `registry`, `data`, `catalog`, `settings` or `readiness`.
 
-    Or `connections`, `connectors`, `worker` or `workers`. Gives its exit code; None for
+    Or `connections`, `connectors`, `secrets`, `worker` or `workers`. Gives its exit code; None for
     `fcon server`, which `main` starts.
     """
     match args.command:
         case "db":
             _database_command(args.db_command, clock or SystemClock())
-        case "users" | "tokens" | "registry":
-            _ADMINISTRATION_COMMANDS[args.command](args)
+        case "users" | "tokens" | "registry" | "secrets":
+            return _ADMINISTRATION_COMMANDS[args.command](args) or 0
         case "data":
             return _data_command(args)
         case "catalog" | "settings" | "readiness":

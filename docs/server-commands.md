@@ -280,6 +280,28 @@ fcon registry limits [--file-mb 500] [--quota-gb 10] [--publishes-per-hour 20]
   all after. A file's size is in MB and the quota in GB (decimal), each a whole number from 1 to
   1,000,000. The defaults: 500 MB a file, 10 GB in all, 20 publishes an hour per token or user.
 
+## Changing the key of the stored secrets
+
+An administrator runs it on the server's machine, with the server's own settings, after giving
+the server a new `FCON_ENCRYPTION_KEY` and the old one as `FCON_ENCRYPTION_KEY_PREVIOUS`; the
+steps are in the [runbook](runbook.md#changing-the-key-secrets-are-encrypted-with).
+
+```
+fcon secrets reseal --by ann@example.com [--reason "a colleague left"]
+```
+
+- It encrypts again, under the current key, every connection secret, OAuth2 token and package
+  index's password still under the previous one, while the server and the workers run. A value
+  replaced meanwhile is kept. Stopped half way, run it again: it goes on with the rest.
+- It says how many it encrypted again, names each secret that neither key opens with what to do,
+  and says whether `FCON_ENCRYPTION_KEY_PREVIOUS` can be removed. It never shows a secret or a key.
+- It ends with 0 when nothing is left to do, 1 when the previous key is still needed or a secret
+  must be set again, 2 when it could not run.
+- `--by` is your own user name, an active administrator's. The audit log has one record of the
+  run, by that person, with the counts; its reason names the command, then the reason given:
+  "fcon secrets reseal: a colleague left". The command takes the name as given: it can't check who
+  is typing, as whoever has the server's shell already has its database.
+
 ## Holds: what waits for approval
 
 A route's approval gate sends normal changes at once and keeps unusual ones waiting for a person

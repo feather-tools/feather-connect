@@ -44,6 +44,7 @@ from pages.overview_pages import BudgetsPage, FlowPicturePage, ReadinessPage, Re
 from pages.package_installing import PackageInstalling
 from pages.package_pages import PackagePage, PackagesPage
 from pages.package_publishing import PackagePublishing
+from pages.secrets_key import SecretsKey
 from pages.package_switching import PackageSwitching
 from pages.own_product import OwnProduct
 from pages.postgres_project import PostgresProject
@@ -192,6 +193,7 @@ def before_scenario(context, scenario):
     context.connection_project = ConnectionProject(context.world, context.catalog)
     context.connections = ConnectionCommands(context.world, context.connection_project, context.audit_log,
                                              context.workers, scenario.feature.name)  # fmt: skip
+    context.secrets_key = SecretsKey(context.world, context.connections, context.audit_log)
     context.shop_webhook = ShopWebhook(context.world, context.events_project, context.scenario_engine,
                                        context.connections, context.event_commands, context.server_log)  # fmt: skip
     context.connector_project = ConnectorProject(context.world, context.catalog, context.workers, context.connections)
