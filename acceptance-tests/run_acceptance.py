@@ -3,8 +3,9 @@
 
     run_acceptance.py [--specs] [--print-locations] [--shard i/n] [behave options]
 
---shard i/n runs only shard i of n: whole features, balanced by the seconds in
-feature-seconds.json (scripts/acceptance_shards.py), as CI's parallel jobs do.
+--shard i/n runs only shard i of n, balanced by the seconds in feature-seconds.json
+(scripts/acceptance_shards.py), as CI's parallel jobs do: whole features, except
+that one longer than a fair share is split by scenario.
 """
 
 import json
@@ -19,7 +20,7 @@ sys.path.append(str(HERE.parent / "scripts"))
 
 from extract_gherkin import ExtractionError, extract_all  # noqa: E402
 from openspec_effective_spec import CompositionError, effective_locations, source_of_truth_locations  # noqa: E402
-from acceptance_shards import assign, parse_shard  # noqa: E402
+from acceptance_shards import assign, parse_shard, scenario_places  # noqa: E402
 
 
 def take_shard(argv):
@@ -65,8 +66,10 @@ def main(argv):
     if shard:
         index, count = shard
         seconds = json.loads((HERE / "feature-seconds.json").read_text(encoding="utf-8"))
-        locations = assign(locations, seconds, count)[index - 1]
-        sys.stderr.write("[shard] %d/%d runs %d feature file(s)\n" % (index, count, len(locations)))
+        # Read after the composition, which blanks the scenarios a change supersedes.
+        places = {each: scenario_places(each, (HERE / each).read_text(encoding="utf-8")) for each in locations}
+        locations = assign(locations, seconds, count, places)[index - 1]
+        sys.stderr.write("[shard] %d/%d runs %d feature file(s) or scenario(s)\n" % (index, count, len(locations)))
         # More shards than features: this one has nothing to run.
         if not locations:
             return 0
