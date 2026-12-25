@@ -20,6 +20,7 @@ import psycopg
 import pytest
 from server_kit import Ledger
 
+from fcon_server.connections.tokens import WaitForSignIn
 from fcon_server.data.reading import start_read
 from fcon_server.data.snapshot import SnapshotError
 from fcon_server.data.versions import Dataset
@@ -645,6 +646,21 @@ class TestARouteThatLeftTheCode:
         found = warehouse.ledger.read(delivery_id)
         assert (found.state, found.reason) == ("skipped", ROUTE_LEFT)
         assert (warehouse.task(claimed.id).state, warehouse.received()) == ("cancelled", [])
+
+    def test_its_old_connection_is_not_asked_to_sign_in(
+        self, warehouse: Warehouse, host: Host, monkeypatch: pytest.MonkeyPatch
+    ):
+        """A connection waiting for its sign-in would put the task off again and again, for a route that is gone."""
+        delivery_id = warehouse.seal(1)
+        claimed = warehouse.claimed()
+        self.leave(warehouse)
+        monkeypatch.setattr(
+            "fcon_server.worker.deliveries.connection_values", lambda *_: WaitForSignIn(timedelta(minutes=1))
+        )
+
+        deliver(warehouse, claimed, host)
+
+        assert (warehouse.state(delivery_id), warehouse.task(claimed.id).state) == ("skipped", "cancelled")
 
     def test_one_another_sender_is_sending_is_asked_again_later(self, warehouse: Warehouse, host: Host):
         delivery_id = warehouse.seal(1)

@@ -59,6 +59,7 @@ from fcon_server.delivery.left_behind import end_without_route
 from fcon_server.delivery.order import BeingDelivered, Paused, Started, WaitingBehind
 from fcon_server.delivery.recording import ErrorKind
 from fcon_server.delivery.routes import RouteNotInCodeError
+from fcon_server.delivery.routes import route as route_in_code
 from fcon_server.engine.attempts import (
     LastingError,
     PassingError,
@@ -186,10 +187,12 @@ def _request(
 
     The values are its destination's connection's settings and secrets (`handing.connection_values`),
     or why its connection gave it no token. Whether to reverse is set once the delivery has
-    started, from the state it started in.
+    started, from the state it started in. Raises `RouteNotInCodeError` for a route that left the
+    code: nothing of its old connection is asked for.
     """
     with store.transaction(context) as tx:
         route_id = ledger.read(tx, _delivery_of(task.claimed)).route_id
+        route_in_code(tx, route_id)
         found = tx.fetch_one(_Route, _ROUTE, {"id": route_id, "version": task.claimed.package_version})
     assert found is not None  # noqa: S101 - a delivery's route is in its tenant's catalog at the task's version
     local = found.name.removeprefix(f"{found.package}.")
@@ -283,6 +286,8 @@ def run_deliver(  # noqa: PLR0913  # what one deliver task needs, its blocks' ti
             ended = _without_sign_in(store, context, task, request, jitter)
     except LeaseLostError:
         raise
+    except RouteNotInCodeError:  # found before its connection is asked for a token, or as the delivery starts
+        ended = _without_route(store, context, task, jitter)
     except StoreError as err:  # busy, or out of reach: tried again, as a seal is
         with store.transaction(context) as tx:
             error = PassingError(_database_failed(err), spends_try=False)
@@ -299,7 +304,7 @@ def _delivered(  # noqa: PLR0913  # the task, where it runs, its host, what the 
     """Starts the task's delivery and sends it, or ends the task as the ledger's answer says; gives its state after.
 
     A slice that can no longer be read fails the delivery and the task as lasting, as `fcon data
-    deliver` fails it. A route that left the code ends both (`_without_route`).
+    deliver` fails it.
     """
     try:
         with store.transaction(context) as tx:
@@ -308,8 +313,6 @@ def _delivered(  # noqa: PLR0913  # the task, where it runs, its host, what the 
             started_state = ledger.read(tx, _delivery_of(task.claimed)).state
     except StateMoveError:
         return _not_startable(store, context, task, timing.jitter)
-    except RouteNotInCodeError:
-        return _without_route(store, context, task, timing.jitter)
     except SnapshotError as err:  # the delivery fails too, so its route and slice do not wait behind it
         return _failed_unstarted(store, context, task, timing.jitter, str(err))
     if isinstance(answer, Started):

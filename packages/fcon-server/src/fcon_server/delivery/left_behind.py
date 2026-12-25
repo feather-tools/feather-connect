@@ -9,6 +9,8 @@ started must not leave their deliveries waiting for a task that never comes:
   ends skipped, saying why, and its task is cancelled. Nothing is lost: a route that comes back to
   the code, or to the dataset, starts from the current state (ADR 0034), and a skipped delivery
   does not stand in its way.
+- the route now replaces whole slices, and the delivery holds only changes: sent so, it would remove
+  the records that did not change. It is skipped, and a catch-up sends the slice's current state.
 
 A worker ends a delivery the second way too, when its task was already started, or its flow stayed,
 as the route left (`end_without_route`).
@@ -20,6 +22,8 @@ from uuid import UUID
 
 from fcon_server.delivery import ledger
 from fcon_server.delivery.deliver_tasks import RouteFlow, route_flow
+from fcon_server.delivery.ledger import Content
+from fcon_server.delivery.operating import catch_up_after
 from fcon_server.delivery.order import is_being_delivered, lock_slices
 from fcon_server.delivery.routes import route
 from fcon_server.engine.operators import cancel_task
@@ -31,6 +35,7 @@ ROUTE_LEFT = (
     "and it starts again from the dataset's current state"
 )
 OTHER_DATASET = "its route now reads another dataset, and starts from that one's current state"
+REPLACES_SLICES = "its route now replaces whole slices, so the slice's current state is sent instead"
 REVERSE_LEFT = "its undo did not finish: its route is no longer in the code as it was, so undo it at the destination"
 
 
@@ -52,6 +57,7 @@ class _Task:
     route_id: UUID
     partition_id: UUID
     dataset_id: UUID
+    content: Content
     is_route_in_code: bool
 
 
@@ -59,7 +65,7 @@ class _Task:
 # claimed by then, it is started work, left to its worker; queued again by its budget's wake, it is settled here.
 _UNSTARTED = """
     SELECT task.id, task.row_version, delivery.id AS delivery_id, delivery.route_id, delivery.partition_id,
-        delivery.dataset_id, route.is_in_code AS is_route_in_code
+        delivery.dataset_id, delivery.content, route.is_in_code AS is_route_in_code
     FROM fcon.task AS task
     JOIN fcon.delivery AS delivery ON delivery.tenant_id = task.tenant_id AND delivery.id = task.delivery_id
     JOIN fcon.catalog_entry AS route ON route.tenant_id = delivery.tenant_id AND route.id = delivery.route_id
@@ -79,25 +85,37 @@ def settle_dropped_flows(tx: Transaction, flow_ids: Sequence[UUID]) -> Settled:
     moved = 0
     for task in tx.fetch_all(_Task, _UNSTARTED, {"flows": list(flow_ids)}):
         flow = route_flow(tx, task.route_id) if task.is_route_in_code else None
-        if flow is None:
-            stranded.append((task, ROUTE_LEFT))
-            continue
-        if route(tx, task.route_id).dataset_id != task.dataset_id:
-            stranded.append((task, OTHER_DATASET))
+        why = ROUTE_LEFT if flow is None else _misfit(tx, task)
+        if flow is None or why is not None:
+            stranded.append((task, why or ROUTE_LEFT))
             continue
         _move(tx, task, flow)
         moved += 1
     lock_slices(tx, [(task.route_id, task.partition_id) for task, _ in stranded])  # all first, sorted, as a seal does
-    ended = [task for task, why in stranded if end_without_route(tx, task.delivery_id, why)]
-    for task in ended:
+    ended = [(task, why) for task, why in stranded if end_without_route(tx, task.delivery_id, why)]
+    for task, why in ended:
         cancel_task(tx, task.id, task.row_version)
+        if why == REPLACES_SLICES:
+            catch_up_after(tx, ledger.read(tx, task.delivery_id))
     return Settled(moved, len(ended))
 
 
+def _misfit(tx: Transaction, task: _Task) -> str | None:
+    """Why the task's delivery can't be sent by its route as the code declares it now; None when it can."""
+    now = route(tx, task.route_id)
+    if now.dataset_id != task.dataset_id:
+        return OTHER_DATASET
+    return REPLACES_SLICES if now.replaces_slices and task.content != "state" else None
+
+
 def _move(tx: Transaction, task: _Task, flow: RouteFlow) -> None:
-    """Moves the task to the flow and its version, its "not before" kept; one waiting for a budget is queued to ask again."""
+    """Moves the task to the flow and its version, its "not before" kept; one waiting for a budget is queued to ask again.
+
+    Its waits so far were the old version's budget's, so they are not counted against the new one's.
+    """
     values = {"flow_id": flow.flow_id, "package_version": flow.package_version, "state": "queued"}
-    tx.update(TASK, {"id": task.id}, values | {"waiting_reason": None, "waits_for_budget": None}, task.row_version)
+    asks_afresh = {"waits_for_budget": None, "budget_waits_without_progress": 0, "budget_waited_until": None}
+    tx.update(TASK, {"id": task.id}, values | {"waiting_reason": None} | asks_afresh, task.row_version)
 
 
 def end_without_route(tx: Transaction, delivery_id: UUID, why: str = ROUTE_LEFT) -> bool:

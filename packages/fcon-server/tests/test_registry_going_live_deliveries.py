@@ -17,8 +17,9 @@ from delivery_kit import fail
 from server_kit import DATASET_DEFINITION, Ledger, an_order
 from switch_kit import definitions_of, installed, switched_on
 
+from fcon_server.budgets import budget_waits
 from fcon_server.delivery import operating
-from fcon_server.delivery.left_behind import OTHER_DATASET, REVERSE_LEFT, ROUTE_LEFT
+from fcon_server.delivery.left_behind import OTHER_DATASET, REPLACES_SLICES, REVERSE_LEFT, ROUTE_LEFT
 from fcon_server.engine.claims import ClaimedTask, claim
 from fcon_server.engine.settings import default_settings
 from fcon_server.store.context import Context
@@ -33,10 +34,16 @@ OLD_FLOW, NEW_FLOW = "shop-flows.orders-sync", "shop-flows.orders-feed"
 
 
 def version_with(
-    number: str, flow: str, *, has_route: bool = True, can_reverse: bool = False, dataset: str = ORDERS
+    number: str,
+    flow: str,
+    *,
+    has_route: bool = True,
+    can_reverse: bool = False,
+    dataset: str = ORDERS,
+    write_mode: str = "upsert",
 ) -> bytes:
     """shop-flows `number`'s answer: its one flow, its dataset, and the flow's route to the CRM unless it has none."""
-    route: dict[str, Any] = {"name": ROUTE, "flow": flow, "dataset": dataset, "write_mode": "upsert"}
+    route: dict[str, Any] = {"name": ROUTE, "flow": flow, "dataset": dataset, "write_mode": write_mode}
     if can_reverse:
         route["destination"] = {"can_reverse": True}
     return definitions_of(
@@ -70,9 +77,9 @@ class Shop:
     tenant: Context
     ledger: Ledger
 
-    def switch(self, flow: str, *, has_route: bool = True, dataset: str = ORDERS) -> None:
-        """1.3 installed and switched on, with the one flow `flow` of `dataset`, and the route unless it has none."""
-        installed(self.store, self.tenant, "1.3", version_with("1.3", flow, has_route=has_route, dataset=dataset))
+    def switch(self, flow: str, **changed: Any) -> None:
+        """1.3 installed and switched on, with the one flow `flow`, its route or dataset `changed` as `version_with` takes it."""
+        installed(self.store, self.tenant, "1.3", version_with("1.3", flow, **changed))
         switched_on(self.store, self.tenant, "1.3")
 
     def tasks(self, delivery_id: UUID) -> list[Task]:
@@ -154,11 +161,14 @@ class TestTheRouteIsStillInTheCode:
             state="waiting",
             waiting_reason="budget",
             waits_for_budget="crm-calls",
+            budget_waits_without_progress=2,
         )
 
         shop.switch(NEW_FLOW)
 
         assert shop.tasks(delivery_id) == [Task("queued", NEW_FLOW, "1.3", None)]
+        with shop.store.transaction(shop.tenant) as tx:  # its waits were the old budget's
+            assert budget_waits(tx, shop.task_id(delivery_id)).budget_waits_without_progress == 0
 
     def test_one_another_transaction_holds_for_a_moment_is_moved_once_let_go(self, shop: Shop):
         """A budget's wake locks the tasks it queues again: the switch waits for it, or the task would stay behind."""
@@ -187,6 +197,22 @@ def test_a_delivery_of_a_dataset_its_route_no_longer_reads_is_skipped(shop: Shop
     found = shop.ledger.read(delivery_id)
     assert (found.state, found.reason) == ("skipped", OTHER_DATASET)
     assert [task.state for task in shop.tasks(delivery_id)] == ["cancelled"]
+
+
+def test_a_route_that_now_replaces_whole_slices_gets_the_slices_state_instead_of_the_changes(shop: Shop):
+    """Sent only the changes, its destination would remove every record of the slice that did not change."""
+    first, second = shop.ledger.seal(an_order(1), an_order(2)), shop.ledger.seal(an_order(1, amount="11.00"))
+
+    shop.switch(NEW_FLOW, write_mode="replace_slice")
+
+    assert [(shop.ledger.read(each).state, shop.ledger.read(each).reason) for each in (first, second)] == [
+        ("skipped", REPLACES_SLICES),
+        ("skipped", REPLACES_SLICES),
+    ]
+    [catch_up] = [each for each in shop.ledger.deliveries() if each not in (first, second)]
+    made = shop.ledger.read(catch_up)
+    assert (made.state, made.kind, made.content) == ("waiting", "catch_up", "state")
+    assert shop.tasks(catch_up) == [Task("queued", NEW_FLOW, "1.3", None)]
 
 
 class TestTheRouteLeftTheCodeToo:
