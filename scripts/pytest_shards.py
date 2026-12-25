@@ -46,8 +46,9 @@ _LINE = re.compile(r"^([^\t]+)\t[^\t]*\t(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)
 # pytest's colours, written into the log either as escape codes or as a literal "^[".
 _COLOUR = re.compile(r"(?:\x1b|\^\[)\[[0-9;]*m")
 _FILE_START = re.compile(r"^(\S+\.py) ")
-# The end of the progress output: the coverage table, or a section of failures.
-_PROGRESS_END = re.compile(r"^(?:_{3,}|={3,}) ")
+# The end of the progress output: the coverage table, a section of failures or
+# the summary; not the header that opens the session.
+_PROGRESS_END = re.compile(r"^(?:_{3,} |={3,} (?!test session starts))")
 
 
 def test_files(root: Path = ROOT) -> list[str]:
@@ -79,14 +80,15 @@ def seconds_from_log(log: str) -> dict[str, float]:
     totals: dict[str, float] = {}
     current: dict[str, str] = {}  # job -> the test file its progress output is in
     last_at: dict[str, datetime] = {}  # job -> the time of its last line
+    finished: set[str] = set()  # jobs past their progress output, whose coverage table lists source files
     for line in log.splitlines():
         match = _LINE.match(line)
-        if not match or not _TESTS_JOB.match(match[1]):
+        if not match or not _TESTS_JOB.match(match[1]) or match[1] in finished:
             continue
         job, at, text = match[1], datetime.fromisoformat(match[2]), _COLOUR.sub("", match[3])
         since, last_at[job] = last_at.get(job), at
         if _PROGRESS_END.match(text):
-            current.pop(job, None)
+            finished.add(job)
             continue
         if start := _FILE_START.match(text):
             current[job] = start[1]

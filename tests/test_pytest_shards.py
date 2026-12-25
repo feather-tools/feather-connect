@@ -39,6 +39,7 @@ def test_every_test_file_of_this_repo_runs_on_exactly_one_shard():
 
 
 LOG_LINES = [
+    "Tests (shard 1/2)\tRun\t2026-12-24T14:53:49.0000000Z ===== test session starts =====",
     "Tests (shard 1/2)\tRun\t2026-12-24T14:53:50.0000000Z collected 9 items",
     "Tests (shard 1/2)\tRun\t2026-12-24T14:53:52.0000000Z one/test_a.py ^[[32m.^[[0m^[[32m.^[[0m",
     "Tests (shard 2/2)\tRun\t2026-12-24T14:53:52.4000000Z collected 4 items",
@@ -47,7 +48,7 @@ LOG_LINES = [
     "Tests (shard 1/2)\tRun\t2026-12-24T14:53:55.5000000Z one/deep/b_test.py .",
     "Tests (shard 2/2)\tRun\t2026-12-24T14:54:00.0000000Z ______ coverage: platform linux ______",
     "Tests (shard 1/2)\tRun\t2026-12-24T14:53:56.0000000Z ^[[32m===== 3 passed in 6.00s =====^[[0m",
-    "Tests (shard 1/2)\tRun\t2026-12-24T14:53:59.0000000Z a line after the progress output",
+    "Tests (shard 2/2)\tRun\t2026-12-24T14:54:01.0000000Z packages/x/src/x/y.py     10      2      4      1    75%   3-4",
     "Tests (windows-latest, no database)\tRun\t2026-12-24T14:53:40.0000000Z collected 9 items",
     "Tests (windows-latest, no database)\tRun\t2026-12-24T14:54:40.0000000Z one/test_a.py ..",
     "a line that is not from a job",
