@@ -10,6 +10,7 @@ that records the delivery's (decision 6's table):
 | tried again (a passing error) | queued, spending no try, after a wait that grows with the delivery's tries |
 | waiting behind an earlier delivery, paused, being delivered | queued, no try spent: a minute, the pause, a lease |
 | it cannot start (held, skipped, superseded, lost) | cancelled; done if applied or reversed |
+| its route left the code | cancelled, the delivery skipped, saying why (`delivery.left_behind`) |
 
 A failed delivery whose task an operator retried (`fcon retry`) is moved to waiting first, with
 fresh tries. What waits for a person is judged before anything is sent (`fcon_server.delivery.gate`,
@@ -54,8 +55,11 @@ from fcon_server.delivery import gate, ledger, operating, order, outgoing, paren
 from fcon_server.delivery.gate import CannotKeepError, ShapedOtherwiseError
 from fcon_server.delivery.gate_host import CannotReadError
 from fcon_server.delivery.ledger import StateMoveError
+from fcon_server.delivery.left_behind import end_without_route
 from fcon_server.delivery.order import BeingDelivered, Paused, Started, WaitingBehind
 from fcon_server.delivery.recording import ErrorKind
+from fcon_server.delivery.routes import RouteNotInCodeError
+from fcon_server.delivery.routes import route as route_in_code
 from fcon_server.engine.attempts import (
     LastingError,
     PassingError,
@@ -183,10 +187,12 @@ def _request(
 
     The values are its destination's connection's settings and secrets (`handing.connection_values`),
     or why its connection gave it no token. Whether to reverse is set once the delivery has
-    started, from the state it started in.
+    started, from the state it started in. Raises `RouteNotInCodeError` for a route that left the
+    code: nothing of its old connection is asked for.
     """
     with store.transaction(context) as tx:
         route_id = ledger.read(tx, _delivery_of(task.claimed)).route_id
+        route_in_code(tx, route_id)
         found = tx.fetch_one(_Route, _ROUTE, {"id": route_id, "version": task.claimed.package_version})
     assert found is not None  # noqa: S101 - a delivery's route is in its tenant's catalog at the task's version
     local = found.name.removeprefix(f"{found.package}.")
@@ -280,6 +286,9 @@ def run_deliver(  # noqa: PLR0913  # what one deliver task needs, its blocks' ti
             ended = _without_sign_in(store, context, task, request, jitter)
     except LeaseLostError:
         raise
+    except RouteNotInCodeError as err:  # found before its connection is asked for a token, or as the delivery starts
+        host.is_spent = True  # it may be waiting for an answer that never comes
+        ended = _without_route(store, context, task, err.route_id, jitter)
     except StoreError as err:  # busy, or out of reach: tried again, as a seal is
         with store.transaction(context) as tx:
             error = PassingError(_database_failed(err), spends_try=False)
@@ -379,6 +388,23 @@ def _not_startable(store: Store, context: Context, task: RunningTask, jitter: Ji
             return retry(tx, task.claimed, task.settings, error, jitter)
         finish_cancelled(tx, task.claimed)
         return "cancelled"
+
+
+def _without_route(store: Store, context: Context, task: RunningTask, gone: UUID, jitter: Jitter) -> str:
+    """Ends the delivery whose route, `gone`, left the code, saying why, and cancels the task; gives the task's state after.
+
+    While another sender is sending it, or when the route is back in the code by now, the task is
+    queued again instead, spending no try, and settled or sent then.
+    Another route gone is an error of the hub's own, not this delivery's end: the task is left to the sweeper.
+    """
+    with store.transaction(context) as tx:
+        if ledger.read(tx, _delivery_of(task.claimed)).route_id != gone:
+            return _given_up(task.claimed, f"another route, {gone}, is not in the code")
+        if end_without_route(tx, _delivery_of(task.claimed)):
+            finish_cancelled(tx, task.claimed)
+            return "cancelled"
+        error = PassingError("its route left the code, or is sent by another", order.LEASE, spends_try=False)
+        return retry(tx, task.claimed, task.settings, error, jitter)
 
 
 def _wait(

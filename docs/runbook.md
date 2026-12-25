@@ -564,6 +564,41 @@ The scheduler's lock needs a session of its own: behind a connection pooler in t
 several servers each think they hold it, and their ticks keep failing on a passed term ("term N
 lost"). Point the servers at Postgres directly, or at a pooler in session mode.
 
+### A read fails "over its time limit"
+
+A read may run for an hour (`FCON_WORKER_READ_TIME_LIMIT`, in seconds, on the workers). Past it the
+worker stops the read, throws away what it had read and tries again later, from where it started:
+six tries in all, then the read and its run fail. The last attempt says "over its time limit, and
+what it read is not kept, so each try starts over".
+
+A read of changes that is only long doesn't fail this way: it stores what it has read every 200,000
+changed records, so its next try starts further on and uses up no try.
+
+- **First checks:** the run's page shows each attempt and the read's log. Several attempts that each
+  ran the whole time limit, with records coming in, mean a slow or large read; a log that stops at
+  the same place each time means a source, or its package, that hangs there.
+- **What to do:** for a large read, raise `FCON_WORKER_READ_TIME_LIMIT` on every worker and restart
+  them, or have the developer split the dataset into smaller slices. For one that hangs, fix the
+  source or the package. Then start the flow again: a failed run is final, and the next run reads
+  from where the last sealed one stopped.
+- **When to escalate:** a read that hangs with a source that answers other clients goes to the
+  package's developer, with the attempts' log.
+
+### Deliveries were skipped: "its route is no longer in the code"
+
+A new version of a package was switched on that no longer has the route, so nothing can send what
+still waited for it. Each such delivery is skipped with that reason, instead of waiting for good;
+an undo not finished is given up ("its undo did not finish"). Deliveries whose flow left but whose
+route is still there need nothing: the new version sends them, in order.
+
+- **First checks:** `fcon data deliveries <route>` lists them, by the route's old name. The worker
+  that took the switch live logged how many went on and how many ended: "of the flows shop-flows 1.3
+  no longer has, 2 deliveries go on with it, 1 ended with their route".
+- **What to do:** nothing, if the route was dropped on purpose. If not, switch to a version that has
+  the route (`fcon switch <package> <version>`): it starts from the dataset's current state, so every
+  record is sent again. Records deleted at the source meanwhile are not in that state: remove them at
+  the destination by hand. An undo given up is finished by hand at the destination.
+
 ### A deliver task failed
 
 A deliver task fails with its delivery: a lasting error from the destination, the route's last
