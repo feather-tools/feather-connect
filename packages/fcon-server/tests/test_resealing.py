@@ -76,7 +76,7 @@ def wait_until(condition: Callable[[], bool], within_s: float = 10) -> None:
 
 
 def admin(context: Context, reason: str | None = None) -> Caller:
-    return Caller(replace(context, actor="system:fcon-secrets", reason=reason), Role.ADMINISTRATOR)
+    return Caller(replace(context, actor="user:ann", reason=reason), Role.ADMINISTRATOR)
 
 
 def keep_secret(
@@ -503,7 +503,7 @@ def test_a_run_is_audited_once_with_its_counts_who_and_why(store: Store, tenant:
     reseal(store, admin(tenant, "a colleague left"), KEY)
 
     [record] = audited(rows, tenant)
-    assert (record["created_by"], record["reason"]) == ("system:fcon-secrets", "a colleague left")
+    assert (record["created_by"], record["reason"]) == ("user:ann", "a colleague left")
     assert record["after"] == {"secrets_sealed_again": 2, "secrets_not_opened": 1, "is_complete": True}
     assert len(rows("SELECT id FROM fcon.audit WHERE tenant_id = %s", tenant.tenant_id)) == before + 1
 
