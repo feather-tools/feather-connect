@@ -118,7 +118,8 @@ def answer_of(
 ) -> WebAnswer:
     """An answer with a JSON body (a text as it is), its headers in lower case as the kit gives them."""
     raw = body.encode() if isinstance(body, str) else json.dumps(body).encode()
-    return WebAnswer(status, {name.lower(): value for name, value in (headers or {}).items()}, raw, is_redirected)
+    redirected_to = f"{BASE_URL}/elsewhere" if is_redirected else None
+    return WebAnswer(status, {name.lower(): value for name, value in (headers or {}).items()}, raw, redirected_to)
 
 
 def busy(call: Call, status: int = 503) -> PassingAnswer:

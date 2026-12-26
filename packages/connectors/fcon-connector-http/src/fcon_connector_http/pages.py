@@ -151,9 +151,10 @@ class NextLink(_Way):
     again: ClassVar[str] = "the link"
 
     def next(self, request: Request, answer: Answer) -> Request | None:
-        """The page the answer links to, a link without an address taken from where the answer was."""
+        """The page the answer links to, a link without an address taken from where the answer came."""
         link = next_link(answer.headers) if self.at is None else value_at(answer.body, self.at)
-        return Request(urljoin(request.address, link)) if isinstance(link, str) and link else None
+        came_from = answer.redirected_to or request.address
+        return Request(urljoin(came_from, link)) if isinstance(link, str) and link else None
 
 
 @dataclass(frozen=True)

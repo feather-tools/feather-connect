@@ -249,6 +249,19 @@ def test_an_answer_says_whether_it_came_after_a_redirect(apis: tuple[Api, Api], 
     assert client(side).signed_in("GET", f"{side.address}{path}").is_redirected is is_redirected
 
 
+@pytest.mark.parametrize(
+    ("path", "answered_at"), [("/ok", None), ("/here", "/ok?key=k3y"), ("/moved/404", "/status/404")]
+)
+def test_an_answer_after_a_redirect_names_the_address_that_gave_it(
+    apis: tuple[Api, Api], path: str, answered_at: str | None
+):
+    side, _ = apis
+
+    answer = client(side).signed_in("GET", f"{side.address}{path}")
+
+    assert answer.redirected_to == (None if answered_at is None else f"{side.address}{answered_at}")
+
+
 def test_an_answer_that_may_pass_gives_its_status(apis: tuple[Api, Api]):
     side, _ = apis
 

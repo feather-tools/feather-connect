@@ -7,7 +7,7 @@ have no key, and `PAGES_WITHOUT_NEW` pages in a row that bring nothing new each 
 """
 
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, cast
 
 from fcon_connector_http.answers import NO_CONTENT, Answer, answer_in, key_in, says_more, value_at
@@ -79,7 +79,7 @@ class RecordList:
         if not is_success(answer):
             raise refused_call(answer, what)
         read = answer_in(answer, self.path)
-        return Answer(read.status, read.headers, read.body, self._found(read))
+        return replace(read, records=self._found(read))
 
     def _is_last_again(self, given: Sequence[frozenset[str]]) -> bool:
         """Whether the API gave the last page of a counted list again, as some do for any later number.

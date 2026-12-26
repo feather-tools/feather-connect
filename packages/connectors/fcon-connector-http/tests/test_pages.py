@@ -5,6 +5,7 @@ are never taken for the end", "A page seen before stops the read".
 """
 
 from collections.abc import Mapping
+from dataclasses import replace
 
 import pytest
 
@@ -85,6 +86,12 @@ def test_a_link_in_the_answer_is_followed_from_where_it_was():
     assert NextLink("links.next").next(ORDERS, page(1, {"links": {"next": "?page=2"}})) == Request(
         "https://shop.example.test/orders?page=2", {}
     )
+
+
+def test_a_link_after_a_redirect_is_followed_from_where_the_answer_came():
+    answer = replace(page(1, {"links": {"next": "?page=2"}}), redirected_to="https://shop.example.test/v2/orders")
+
+    assert NextLink("links.next").next(ORDERS, answer) == Request("https://shop.example.test/v2/orders?page=2", {})
 
 
 @pytest.mark.parametrize("body", [{}, {"next": None}, {"next": 2}])

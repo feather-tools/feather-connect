@@ -60,14 +60,20 @@ class WebAnswer:
     """What the other system answered: its status, its headers (names in lower case) and its body.
 
     A header sent several times, such as `Link`, is here once, its values joined with ", " (RFC 9110).
-    `is_redirected` is true for the answer of another address than the one called, which says
-    nothing of what the called address names: a "not found" there is no "not found" here.
+    `redirected_to` is the address that gave it, when another than the one called: its answer says
+    nothing of what the called address names, a "not found" there is no "not found" here, and a
+    link in it without an address is from there.
     """
 
     status: int
     headers: Mapping[str, str]
     body: bytes = field(repr=False)
-    is_redirected: bool = False
+    redirected_to: str | None = field(default=None, repr=False)
+
+    @property
+    def is_redirected(self) -> bool:
+        """Whether another address than the one called gave the answer."""
+        return self.redirected_to is not None
 
     @property
     def retry_after(self) -> timedelta | None:
@@ -173,10 +179,15 @@ def _body(what: str, answer: Any) -> bytes:  # Any: an answer http.client gives,
 def _answer_or_retry(method: str, url: str, err: urllib.error.HTTPError) -> WebAnswer:
     """An error status as an answer, or `Retry` for one that may change on its own."""
     what = f"{method} {urlsplit(url).hostname}"
-    answer = WebAnswer(err.code, _headers(err.headers), b"", is_redirected=err.url != url)
+    answer = WebAnswer(err.code, _headers(err.headers), b"", _redirected_to(url, err.url))
     if err.code in _PASSING or err.code >= 500:
         raise PassingAnswer(err.code, answer.retry_after, f"{what} answered {err.code}") from None
     return replace(answer, body=_body(what, err.fp))
+
+
+def _redirected_to(called: str, answered: str) -> str | None:
+    """The address that answered, when a redirect made it another than the one called."""
+    return None if answered == called else answered
 
 
 def _elsewhere(url: str) -> str:
@@ -456,7 +467,7 @@ class WebClient:
                     answer.status,
                     _headers(answer.headers),
                     _body(f"{method} {urlsplit(url).hostname}", answer),
-                    is_redirected=answer.url != url,
+                    _redirected_to(url, answer.url),
                 )
         except urllib.error.HTTPError as err:
             with err:  # its body is read here or never

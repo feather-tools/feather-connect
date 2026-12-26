@@ -41,13 +41,15 @@ MISSING = _Missing()
 class Answer:
     """An answer of the API as a flow's own function is given it: its status, headers (names in lower case) and JSON.
 
-    `records` are the records found in it, for a function that says how pages follow.
+    `records` are the records found in it, for a function that says how pages follow, and
+    `redirected_to` the address that gave it, when a redirect made it another than the one called.
     """
 
     status: int
     headers: Mapping[str, str]
     body: Any = field(repr=False)  # Any: the API's own JSON, which the flow knows
     records: tuple[Record, ...] = field(default=(), repr=False)
+    redirected_to: str | None = field(default=None, repr=False)
 
 
 def _refused_constant(_: str) -> object:
@@ -67,7 +69,7 @@ def answer_in(answer: WebAnswer, path: str) -> Answer:
     """The answer with its JSON read, null for "no content"; raises `Fail` naming `path` for one that is not JSON."""
     try:
         body = None if answer.status == NO_CONTENT else _json(answer.body)
-        return Answer(answer.status, answer.headers, body)
+        return Answer(answer.status, answer.headers, body, redirected_to=answer.redirected_to)
     except ValueError:
         raise Fail(f"the answer of {path} is not JSON") from None
 
