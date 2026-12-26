@@ -117,7 +117,11 @@ class FetchingSource(RecordSource):
         yield Block(records, deletes=map(Deleted, gone), last=True)
 
     def _one(self, api: Api, key: str) -> Record | None:
-        """The record of `key`, None when the API says it is not there."""
+        """The record of `key`, None when the API says it is not there.
+
+        Raises `Fail` for an answer without it, or with two objects of that key side by side, such
+        as an order and its customer: which is the record is not known.
+        """
         path = cast(str, self.one)
         try:
             url = api.url(filled(path, KEY, key))
@@ -131,6 +135,11 @@ class FetchingSource(RecordSource):
         found = holding(answer_in(answer, path).body, lambda record: key_in(record, self.key) == key)
         if not found:
             raise Fail(f'the answer of {path} holds no record with the "{self.key}" asked for')
+        if len(found) > 1:
+            raise Fail(
+                f'the answer of {path} holds {len(found)} objects with the "{self.key}" asked for, '
+                "so it is not known which is the record"
+            )
         return found[0]
 
     def _check_path_finds_one(self, api: Api, missing: Sequence[str]) -> None:

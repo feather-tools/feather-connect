@@ -715,6 +715,17 @@ def test_an_answer_without_the_record_asked_for_is_never_a_delete(context: MakeC
     assert failed.value.reason == 'the answer of /orders/{key} holds no record with the "id" asked for'
 
 
+def test_an_answer_with_two_objects_of_the_key_asked_for_fails(context: MakeContext):
+    body = {"customer": {"id": 1002, "status": "archived"}, "order": {"id": 1002, "total": 60}}
+
+    with pytest.raises(Fail) as failed:
+        fetched(context(lambda _: answer_of(body)), "1002", deleted=Marked("status", "archived"))
+
+    assert failed.value.reason == (
+        'the answer of /orders/{key} holds 2 objects with the "id" asked for, so it is not known which is the record'
+    )
+
+
 def test_a_refusal_is_never_a_delete(context: MakeContext):
     with pytest.raises(Fail, match=r"^/orders/\{key\} answered 403: not yours$"):
         fetched(context(lambda _: answer_of({"message": "not yours"}, 403)), "1002")
