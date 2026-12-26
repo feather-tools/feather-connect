@@ -234,7 +234,8 @@ def _make_days(connection: Connection, now: datetime) -> None:
 def _grant(connection: Connection, app_user: str) -> None:
     """Gives `app_user` the app's rights, unless it is the owner this connection signs in as.
 
-    It reads and writes every `fcon` table, and only reads and adds to `fcon.audit` and its months.
+    It reads and writes every `fcon` table, draws from every `fcon` sequence (the read tickets), and
+    only reads and adds to `fcon.audit` and its months.
     """
     owner = connection.execute("SELECT current_user").fetchone()
     if owner is not None and owner[0] == app_user:
@@ -242,6 +243,7 @@ def _grant(connection: Connection, app_user: str) -> None:
     user = sql.Identifier(app_user)
     connection.execute(sql.SQL("GRANT USAGE ON SCHEMA fcon TO {}").format(user))
     connection.execute(sql.SQL("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA fcon TO {}").format(user))
+    connection.execute(sql.SQL("GRANT USAGE ON ALL SEQUENCES IN SCHEMA fcon TO {}").format(user))
     months = connection.execute(
         "SELECT inhrelid::regclass::text FROM pg_inherits WHERE inhparent = 'fcon.audit'::regclass"
     ).fetchall()
