@@ -63,10 +63,11 @@ class _Named:
 
 @dataclass(frozen=True)
 class _Pair:
-    """A connection and one of its settings or secrets that has a value."""
+    """A connection and one of its settings or secrets that has a value; a setting's comes with it, a secret's is never read."""
 
     connection: str
     name: str
+    value: str
 
 
 ASKED_VERSION: LiteralString = """
@@ -88,17 +89,17 @@ _CONNECTED = """
         AND e.kind IN ('dataset', 'route')
     ORDER BY d.name
 """
-_SETTINGS = "SELECT connection, setting AS name FROM fcon.connection_setting WHERE tenant_id = %(tenant_id)s AND value IS NOT NULL"
-_SECRETS = "SELECT connection, secret AS name FROM fcon.connection_secret WHERE tenant_id = %(tenant_id)s"
+_SETTINGS = "SELECT connection, setting AS name, value FROM fcon.connection_setting WHERE tenant_id = %(tenant_id)s AND value IS NOT NULL"
+_SECRETS = "SELECT connection, secret AS name, '' AS value FROM fcon.connection_secret WHERE tenant_id = %(tenant_id)s"
 
 
 def _value_problems(tx: Transaction, version_id: UUID) -> list[Problem]:
     """A problem for each setting or secret the version's connections need with no value in the environment."""
     named = tx.fetch_all(_Named, _CONNECTED, {"version_id": version_id})
-    settings = {(each.connection, each.name) for each in tx.fetch_all(_Pair, _SETTINGS)}
+    settings = {(each.connection, each.name): each.value for each in tx.fetch_all(_Pair, _SETTINGS)}
     secrets = {(each.connection, each.name) for each in tx.fetch_all(_Pair, _SECRETS)}
     missing = missing_values(
-        needed_values((each.name, each.definition) for each in named), settings=settings, secrets=secrets
+        needed_values(((each.name, each.definition) for each in named), settings), settings=settings, secrets=secrets
     )
     return [
         Problem(

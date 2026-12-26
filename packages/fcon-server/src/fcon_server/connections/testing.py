@@ -9,12 +9,12 @@ the first whose connector has a test is the test (connection-secrets decision 6)
 A connection that an entry reaches through a connector package's stream or operation is tested
 by the package's self-check instead (connector-packages, design decision 5): the host is handed
 both sides' values, this test alone, and gives a line per side, stream and operation; a warning
-is added when both sides share their credentials. When the package signs in with OAuth2, each
-set side gets its token through the shared token service before the host starts, as a task's
-does (leaving the side's token row), and the host is handed only the access token and the side's
-sign-in; a side not set (no value handed, none of its sign-in's stored) is skipped before any
-call, and a side whose sign-in failed or must wait is handed only why, which its line says. Both sides signing in with one client id, compared
-here, are warned about (oauth2-tokens, design decision 10; issue 88, A14). It logs one line on
+is added when both sides share their credentials. When the connection signs in, each set side is
+signed in before the host starts, as a task's is (`signing_in`; an OAuth2 side leaves its token
+row), and the host is handed only what its calls send; a side not set (no value handed, none of
+its sign-in's stored) is skipped before any call, and a side whose sign-in failed or must wait is
+handed only why, which its line says. Both sides signing in with one client id, one key or as one
+user, compared here, are warned about (oauth2-tokens, design decision 10; issue 88, A14). It logs one line on
 `fcon.connectors`: the tenant, the connection and each line's outcome, never a value.
 
 The host is started here and closed after; one with no answer within the time limit is
@@ -25,20 +25,21 @@ asked for on a page.
 """
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any, cast
 
-from fcon_sdk.boundary.self_check import SideValues
+from fcon_sdk.boundary.self_check import CheckLine, SideValues
 from fcon_sdk.kit.sides import is_side_set
-from fcon_sdk.kit.sign_in import ACCESS_TOKEN
 from fcon_server.connections.changing import record_test
 from fcon_server.connections.for_tasks import TaskValues, task_values
 from fcon_server.connections.named import SIDES, Use, connection_of, connector_of, connector_package_of, uses
 from fcon_server.connections.refusals import NoTestError, NotUsedByPackageError
 from fcon_server.connections.sealing import EncryptionKey
 from fcon_server.connections.self_check import SAME_CLIENT_ID, SHARED_CREDENTIALS, shared_credentials, summary
-from fcon_server.connections.sign_in_values import SideSignIn, is_sign_in_stored, read_side_values, side_sign_in
-from fcon_server.connections.tokens import SignInFailed, SignInKit, WaitForSignIn, get_side_token
+from fcon_server.connections.sign_in_values import is_sign_in_stored, side_sign_in
+from fcon_server.connections.signing_in import identity, sign_side_in, worker_only
+from fcon_server.connections.tokens import SignInFailed, SignInKit, WaitForSignIn
 from fcon_server.hosting.process import AS_THE_WORKER, HostSetup
 from fcon_server.hosting.session import (
     TEST_TIME_LIMIT_S,
@@ -153,77 +154,74 @@ def _connectors_test(test: _Test, entries: list[tuple[_Entry, Use]]) -> Connecti
         host.close()
 
 
-def _signed_in(test: _Test, signing_in: SideSignIn) -> SideValues:
-    """A set side as the host is handed it once signed in through the token service: its values but the sign-in's, its token.
+def _signed_in(test: _Test, connector: Mapping[str, Any], values: TaskValues) -> SideValues:
+    """A side of a connection that signs in as the host is handed it: its `values`, and what its calls sign in with.
 
-    A side whose sign-in failed, or must wait, is handed only why.
+    A side not set is handed nothing, before any call; one whose sign-in failed, or must wait, only why.
     """
-    context = test.caller.context
-    token = get_side_token(test.store, context, signing_in, test.kit)
-    if isinstance(token, SignInFailed):
-        return SideValues({}, sign_in_failed=token.message)
-    if isinstance(token, WaitForSignIn):
-        return SideValues({}, sign_in_failed=f"{MUST_WAIT}: test again in {int(token.wait.total_seconds())} s")
-    schema = signing_in.schema
-    worker_only = signing_in.declaration.worker_only()
-    handed = task_values(test.store, context, test.connection, schema, test.key, signing_in.side, worker_only)
-    sign_in = {"scheme": token.scheme, "origin": token.origin, "allow_http": test.kit.allow_http}
-    return SideValues(handed.settings, {**handed.secrets, ACCESS_TOKEN: token.access_token}, sign_in)
+    if not _is_signing_in_set(test, connector, values):
+        return SideValues({})
+    signed = sign_side_in(test.store, test.caller.context, connector, test.kit)
+    if isinstance(signed, SignInFailed):
+        return SideValues({}, sign_in_failed=signed.message)
+    if isinstance(signed, WaitForSignIn):
+        return SideValues({}, sign_in_failed=f"{MUST_WAIT}: test again in {int(signed.wait.total_seconds())} s")
+    if signed is None:
+        return SideValues({})
+    return SideValues(values.settings, {**values.secrets, **signed.secrets}, signed.sign_in)
 
 
-def _same_client_id(test: _Test, signing_in: SideSignIn) -> bool:
-    """Whether both sides sign in with one client id, compared in this trusted process (A14)."""
-    context = test.caller.context
-    with test.store.transaction(context) as tx:
-        ids = [
-            read_side_values(tx, context, replace(signing_in, side=side), test.key).parts.get("client_id")
-            for side in SIDES
-        ]
-    return ids[0] is not None and ids[0] == ids[1]
+def _is_signing_in_set(test: _Test, connector: Mapping[str, Any], values: TaskValues) -> bool:
+    """Whether a side that signs in is set: any value handed for it, or any of its sign-in's values stored (A14).
 
-
-def _is_signing_in_set(test: _Test, signing_in: SideSignIn, values: TaskValues) -> bool:
-    """Whether a side that signs in is set: any value handed for it, or any of its sign-in's values stored (A14)."""
-    if is_side_set(values.settings, values.secrets):
+    A side whose operator chooses its sign-in is asked by `sign_side_in` itself.
+    """
+    fixed = side_sign_in(connector)
+    if fixed is None or is_side_set(values.settings, values.secrets):
         return True
     with test.store.transaction(test.caller.context) as tx:
-        return is_sign_in_stored(tx, signing_in)
+        return is_sign_in_stored(tx, fixed)
 
 
-def _sides(test: _Test, connector: dict[str, Any]) -> tuple[dict[str, SideValues], bool]:
-    """What each side is handed, and whether to warn that writes are not separated from reads.
+def _shared_warning(test: _Test, sides: Mapping[str, Mapping[str, Any]]) -> CheckLine | None:
+    """The warning that writes are not separated from reads: both set sides sign in as one client, with one key, or as one user (A14)."""
+    context = test.caller.context
+    read, write = (identity(test.store, context, sides[side], test.key) for side in SIDES)
+    if read is None or read != write:
+        return None
+    return SAME_CLIENT_ID if read.what == "client id" else SHARED_CREDENTIALS
 
-    A connection that signs in with OAuth2 signs each set side in first (`_signed_in`); its
-    sign-in's fields are left out of what is read here, so none is warned about as left out.
+
+def _sides(test: _Test, connector: Mapping[str, Any]) -> tuple[dict[str, SideValues], CheckLine | None]:
+    """What each side is handed, and the warning, if any, that writes are not separated from reads.
+
+    A connection that signs in signs each set side in first (`_signed_in`); its sign-in's fields
+    are left out of what is read here, so none is warned about as left out.
     """
     schema = cast(dict[str, Any] | None, connector.get("settings_schema"))
-    context = test.caller.context
-    signing_in = side_sign_in(connector)
-    worker_only = frozenset[str]() if signing_in is None else signing_in.declaration.worker_only()
-    values = {
-        side: task_values(test.store, context, test.connection, schema, test.key, side, worker_only) for side in SIDES
-    }
-    shared = shared_credentials(values["read"].secrets, values["write"].secrets)
-    if signing_in is None:
+    context, fields = test.caller.context, worker_only(connector)
+    values = {side: task_values(test.store, context, test.connection, schema, test.key, side, fields) for side in SIDES}
+    shared = SHARED_CREDENTIALS if shared_credentials(values["read"].secrets, values["write"].secrets) else None
+    if connector.get("sign_in") is None:
         return {side: SideValues(each.settings, each.secrets) for side, each in values.items()}, shared
-    each_side = {side: replace(signing_in, side=side) for side in SIDES}
-    is_set = {side: _is_signing_in_set(test, each_side[side], each) for side, each in values.items()}
-    sides = {side: _signed_in(test, each_side[side]) if is_set[side] else SideValues({}) for side in SIDES}
-    return sides, shared or (all(is_set.values()) and _same_client_id(test, signing_in))
+    each_side = {side: {**connector, "side": side} for side in SIDES}
+    sides = {side: _signed_in(test, each_side[side], each) for side, each in values.items()}
+    if any(each == SideValues({}) for each in sides.values()):  # a side not set shares nothing
+        return sides, None
+    return sides, _shared_warning(test, each_side) or shared
 
 
 def _self_check(test: _Test, connector: dict[str, Any], package: str) -> ConnectionTestEnding:
     """The connector package's self-check, handed both sides' values; warned when they share credentials; logged."""
     context = test.caller.context
-    sides, shared = _sides(test, connector)
+    sides, warning = _sides(test, connector)
     request = SelfCheckRequest(test.code.hosted.package, test.code.contract, package, test.connection, sides)
     host = start_host(test.code, test.setup)
     try:
         ending = run_self_check(host.process, request, test.time_limit_s)
     finally:
         host.close()
-    if shared:
-        warning = SAME_CLIENT_ID if side_sign_in(connector) is not None else SHARED_CREDENTIALS
+    if warning is not None:
         ending = replace(ending, lines=(*ending.lines, warning))
     log.info(
         "tenant %s: %s self-checked %s with %s: %s: %s",

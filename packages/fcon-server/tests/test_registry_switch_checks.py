@@ -5,6 +5,8 @@
 to an older version that has not served.
 """
 
+from choice_kit import connector
+
 from fcon_server.registry.switch_checks import Needed, missing_values, needed_values, never_served
 from fcon_server.registry.version_order import is_older
 
@@ -22,7 +24,7 @@ ORDERS = {"name": "shop-flows.orders", "source": {"connection": "shop-api", "set
 
 
 def test_a_required_setting_and_secret_without_default_are_needed():
-    assert needed_values([("shop-flows.orders", ORDERS)]) == [
+    assert needed_values([("shop-flows.orders", ORDERS)], {}) == [
         Needed("shop-api", "base_address", is_secret=False),
         Needed("shop-api", "api-key", is_secret=True),
     ]
@@ -36,12 +38,12 @@ def test_a_secret_is_needed_whether_or_not_its_field_has_a_default():
     }
 
     assert needed_values(
-        [("shop-flows.to-crm", {"destination": {"connection": "crm", "settings_schema": schema}})]
+        [("shop-flows.to-crm", {"destination": {"connection": "crm", "settings_schema": schema}})], {}
     ) == [Needed("crm", "crm-token", is_secret=True)]
 
 
 def test_a_connector_without_a_connection_needs_nothing():
-    assert needed_values([("shop-flows.orders", {"source": {"settings_schema": SCHEMA}})]) == []
+    assert needed_values([("shop-flows.orders", {"source": {"settings_schema": SCHEMA}})], {}) == []
 
 
 def test_a_route_needs_its_destinations_values():
@@ -52,7 +54,7 @@ def test_a_route_needs_its_destinations_values():
         }
     }
 
-    assert needed_values([("shop-flows.to-crm", route)]) == [Needed("crm", "t", is_secret=True)]
+    assert needed_values([("shop-flows.to-crm", route)], {}) == [Needed("crm", "t", is_secret=True)]
 
 
 def test_a_sides_values_are_named_by_side():
@@ -62,7 +64,26 @@ def test_a_sides_values_are_named_by_side():
         "settings_schema": {"properties": {"key": {}}, "required": ["key"]},
     }
 
-    assert needed_values([("shop-flows.orders", {"source": source})]) == [Needed("erp", "read.key", is_secret=False)]
+    assert needed_values([("shop-flows.orders", {"source": source})], {}) == [
+        Needed("erp", "read.key", is_secret=False)
+    ]
+
+
+def test_a_side_whose_sign_in_is_not_chosen_needs_only_the_choice():
+    orders = [("shop-flows.orders", {"source": connector("read")})]
+
+    assert needed_values(orders, {}) == [Needed("shop-api", "read.sign_in", is_secret=False)]
+
+
+def test_a_side_needs_what_its_chosen_kind_needs():
+    orders = [("shop-flows.orders", {"source": connector("read")})]
+    held = {("shop-api", "read.sign_in"): "api_key", ("shop-api", "write.sign_in"): "password"}
+
+    assert needed_values(orders, held) == [
+        Needed("shop-api", "read.sign_in", is_secret=False),
+        Needed("shop-api", "read.base_url", is_secret=False),
+        Needed("shop-api", "read.api-key", is_secret=True),
+    ]
 
 
 def test_a_table_datasets_rows_each_need_their_sources_values():
@@ -75,18 +96,18 @@ def test_a_table_datasets_rows_each_need_their_sources_values():
         "source": None,
     }
 
-    assert needed_values([("shop-flows.stock", table)]) == [Needed("store", "key", is_secret=False)]
+    assert needed_values([("shop-flows.stock", table)], {}) == [Needed("store", "key", is_secret=False)]
 
 
 def test_a_value_needed_twice_is_named_once():
-    assert needed_values([("a", ORDERS), ("b", ORDERS)]) == [
+    assert needed_values([("a", ORDERS), ("b", ORDERS)], {}) == [
         Needed("shop-api", "base_address", is_secret=False),
         Needed("shop-api", "api-key", is_secret=True),
     ]
 
 
 def test_the_missing_values_are_those_with_no_value_in_the_environment():
-    needed = needed_values([("shop-flows.orders", ORDERS)])
+    needed = needed_values([("shop-flows.orders", ORDERS)], {})
 
     missing = missing_values(needed, settings={("shop-api", "base_address")}, secrets=set())
 

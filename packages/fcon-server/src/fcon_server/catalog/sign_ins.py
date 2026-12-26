@@ -109,11 +109,11 @@ def _checked(name: str, connector: Json) -> str | None:
     except FlowCodeError as err:
         raise SignInDeclarationError(name, err) from None
     properties = cast(Json, schema["properties"])  # read by `check_fields`, which found the sign-in's fields in it
-    marked = {
+    marked = frozenset(
         field
         for field, described in properties.items()
         if isinstance(described, Mapping) and cast(Json, described).get(SIGN_IN_MARK) is True
-    }
+    )
     if marked != sign_in.named_fields():
         named = ", ".join(sorted(marked ^ sign_in.named_fields()))
         refused = FlowCodeError(
