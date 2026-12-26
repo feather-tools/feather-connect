@@ -1,0 +1,178 @@
+# fcon-connector-http
+
+Feather Connect's connector for JSON web APIs, shown as "Connector for JSON web APIs": it reads
+and writes the records of a system that answers JSON over a web API, with no connector written
+for it (issue #210, R13.3). The flow describes the API; the operator gives its address and
+chooses how each side signs in (ADR 0057). A flow package binds it through the
+`fcon.connectors` entry point (ADR 0041).
+
+**Support level: alpha.** It is built and tested against a stub shop's web API; what it offers
+may still change.
+
+## A flow from start to finish
+
+Orders read from a shop, and prices and orders written to it:
+
+```python
+from datetime import timedelta
+
+import fcon_connector_http as http
+import fcon_connector_postgres as postgres
+import fcon_sdk as fc
+
+# Read: GET /orders?page=1, ?page=2, ... then ?updated_since=<the last change read, less 10 minutes>
+orders = fc.Dataset(
+    "orders",
+    http.package.stream(
+        "records",
+        connection="shop-api",
+        path="/orders",
+        records="data.orders",
+        key="id",
+        pages=http.PageNumber("page", size=100),
+        changed=http.ChangedSince("updated_since", field="updated_at"),
+        overlap=timedelta(minutes=10),
+        one="/orders/{key}",
+        deleted=http.Marked("status", "archived"),
+    ),
+)
+order_copy = postgres.package.operation("upsert", connection="reporting-db", table="orders", key="id")
+orders_in = fc.Flow("orders-in", orders, to=[order_copy])
+
+# Write: PUT /prices/<sku>, one call a price; DELETE /prices/<sku> for a deleted one
+prices = fc.Dataset(
+    "prices",
+    postgres.package.stream("table", connection="price-db", table="prices", key="sku", cursor="changed_at"),
+)
+prices_to_shop = fc.Route(
+    http.package.operation(
+        "records",
+        connection="shop-api",
+        key="sku",
+        set=http.Call("PUT", "/prices/{key}"),
+        delete=http.Call("DELETE", "/prices/{key}"),
+        repeat=http.SetById(),
+    ),
+    name="prices-to-shop",
+)
+prices_out = fc.Flow("prices-out", prices, to=[prices_to_shop])
+
+# Write: POST /orders once for a new order, then PATCH /orders/<the shop's id for it>
+orders_to_shop = http.package.operation(
+    "records",
+    connection="shop-api",
+    key="id",
+    create=http.Call("POST", "/orders"),
+    update=http.Call("PATCH", "/orders/{key}"),
+    repeat=http.IdempotencyKey(),
+)
+```
+
+Then, for each environment, an operator opens the connection `shop-api`, chooses how each side
+signs in and gives its address and key (or by command: `fcon connections set shop-api
+read.sign_in api_key --reason ...`, `read.base_url`, `fcon connections set-secret shop-api
+read.api-key`), and tests the connection. The flow's code is the same everywhere.
+
+## Reading: the stream `records`
+
+| Option | What it says |
+|---|---|
+| `path`, `params` | the list's path under the connection's address, and its parameters |
+| `records` | where the list is in the answer, a dotted place such as `"data.orders"`; a function `(answer) -> list` for any other shape; left out when the answer is the list |
+| `key` | the field that identifies a record |
+| `pages` | how pages follow (below); left out for a list in one answer |
+| `changed` | `ChangedSince(param, field=)`: the parameter that asks for what changed since a time, and the record's field that says when it changed |
+| `overlap` | the dataset's look-back: how long before the last change read the next read starts. Give one, such as 10 minutes: a record the API shows late, or changed in the same second, is then still read |
+| `one` | the path of one record, such as `"/orders/{key}"`, for a dataset told of changes by events |
+| `deleted` | `Marked(field, value)`: the mark of a record the API keeps and says is deleted |
+
+`path` and `key` are needed. Pages follow by one of:
+
+- `PageNumber("page", size=100)`: a number, the first one `first=1`. A page of fewer records than
+  `size` is the last, so `size` is the number the API really gives; `size_param="per_page"` sends it.
+- `Offset("offset", size=100, size_param="limit")`: how many records to pass over, likewise.
+- `CursorIn("meta.next_cursor", "cursor")`: a cursor at a place in the answer, sent in a parameter.
+- `NextLink()`: the next link of the `Link` header, or `NextLink("links.next")`, one in the answer.
+- a function `(request, answer) -> next request, or None` of your own:
+
+```python
+def after_the_last(request: http.Request, answer: http.Answer) -> http.Request | None:
+    """The page after the last order given, while the shop says there are more."""
+    return request.with_params(after=answer.records[-1]["id"]) if answer.body["more"] else None
+```
+
+An `Answer` has the `status`, the `headers` (names in lower case), the `body` (its JSON) and, for
+`pages`, the `records` found; a `Request` its `url` and `params`.
+
+A read fails, keeping none of its pages, when a page can't be read, when a cursor, a link or a
+page comes a second time, and when the answer itself says there is more than the flow's way finds:
+a next link in its `Link` header, or a field such as `next`, `next_cursor` or `has_more`. A function
+of your own decides alone which page is the last.
+
+With `changed`, the first read asks for everything. A read's position is the latest change it saw,
+never later than its own start, and is kept only once the whole read is done. When the flow's
+`path` or `params` change, the next read asks for everything again. Without `changed`, each read
+asks for the whole list, and the hub keeps only what differs.
+
+**A record missing from a list is kept.** The hub never deletes one because the list no longer
+gives it, until it can ask the API for that record first (#206); `fcon check` says so. A record is
+deleted when it carries the mark `deleted=` names, or when an event names it and the API answers
+its own path (`one=`) with "not found" (404 or 410). An error, a refusal or an answer without the
+record is never taken for a delete. Don't give such a dataset `change=fc.Full()`: that deletes
+whatever a list leaves out.
+
+## Writing: the operation `records`
+
+Each record is one call. `key` is the record's key field, which also holds the API's own id in its
+answers. A flow gives:
+
+- `set=Call("PUT", "/prices/{key}")`: one call that creates or updates the record by its key; or
+- `create=Call("POST", "/orders")`, and `update=Call("PATCH", "/orders/{key}")` for a record the hub
+  created before: `{key}` is then the API's id for it, taken from the answer to its create (the
+  `key` field, else the end of its `Location` header). Without `update=`, a later change of the
+  record is set aside, except with `ExternalId`, where the create is sent again; and
+- `delete=Call("DELETE", "/orders/{key}")`, if deletes are sent; without it they are skipped.
+
+`{key}` is escaped whole, so a key never changes the path. `repeat` is needed: it says how a call
+sent again, after an answer that was lost, does no harm.
+
+| `repeat` | When |
+|---|---|
+| `SetById()` | the call sets the whole record by its id; not for a call that creates |
+| `IdempotencyKey(header="Idempotency-Key")` | the API does the work of a key once; each change sends its own, the same on every try |
+| `ExternalId("external_id")` | the API keeps one record for each id of ours, sent in that field: the record's key, unless it holds a value there |
+| `SearchFirst("/orders?reference={key}")` | the API can be searched: each create is preceded by a search, and a record found is updated, not created. The answer must hold the key in a field of the record, or say "not found" or an empty list |
+
+A record the API refuses (a 4xx answer) is set aside with the API's own message, cut to 300
+characters. No access (401, 403) or a wrong path or method fails the delivery, since every record would get it. A
+busy API, an error of its own (5xx) or no answer is tried again.
+
+## The connection
+
+Each side, read and write, is set apart. `sign_in` and `base_url` have no default.
+
+| `sign_in` | What the side needs |
+|---|---|
+| `none` | nothing |
+| `api_key` | the secret `api-key`, sent in `header` (`X-Api-Key` unless set) |
+| `password` | `user` and the secret `password`, sent as HTTP Basic |
+| `client_details` | OAuth2: `token_url`, `client_id`, the secret `client-secret`, `scope` if any, and `client_auth` (`basic` or `body`) |
+| `refresh_token` | OAuth2: the same, and the secret `refresh-token` |
+
+The hub signs in; the package's code is given the address alone. A call, a redirect and a next
+link stay on that address's origin, over https. Testing the connection asks each set side's address:
+any answer says it was reached, "not found" included; a refused sign-in or no answer fails it.
+
+## Limits
+
+- JSON only, one record in a call when writing; no GraphQL, XML, files or batches of records.
+- Change times are ISO 8601 texts, a time or a day; a number of seconds since 1970 is not read.
+- A list paged by number or offset can pass over a record when another one leaves an earlier page
+  while it is read: use a cursor or a link where the API has one, or order the list by something
+  that doesn't change.
+- A list that no longer gives a record keeps it, until #206.
+- `IdempotencyKey` holds as long as the API remembers a key: check how long before a failed delivery
+  is retried days later.
+- A route that splits a record gives each piece a key of its own, or `SetById` and `SearchFirst` set
+  the pieces after the first aside.
+- Each key fetched for an event is a call of its own.
