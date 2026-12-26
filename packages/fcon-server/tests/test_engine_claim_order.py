@@ -191,6 +191,19 @@ def test_of_two_overdue_turns_the_trigger_served_longest_ago_goes_first(
     assert flow.claims() == "comparison"
 
 
+def test_work_started_by_hand_still_goes_first_when_a_long_comparisons_turn_is_due(
+    flow: Flow, tenant: Context, force_task: ForceTask
+):
+    """Comparisons longer than a minute leave their turn due at every claim: it must not shut out the operator's sync."""
+    served = flow.waits("comparison")
+    flow.claims()
+    force_task(tenant, served, last_claimed_at=ago(seconds=61))
+    flow.waits("comparison", waited=timedelta(minutes=5))
+    flow.waits("manual", waited=timedelta(minutes=2))
+
+    assert flow.claims() == "manual"
+
+
 def test_a_turn_goes_to_the_task_that_waited_longest(flow: Flow, store: Store, tenant: Context):
     flow.waits("poll", waited=timedelta(minutes=2))
     longest = flow.waits("poll", waited=timedelta(minutes=9))

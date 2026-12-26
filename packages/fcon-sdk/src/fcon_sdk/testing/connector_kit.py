@@ -223,5 +223,8 @@ def check_fetch(source: Source, *, key: str, missing: str, ctx: Context | None =
             raise KitFailure(f"{each} is at the source, and fetch() gave no record for it")
         if canonical_json(fetched[each]) != canonical_json(record):  # as the hub's fingerprint tells them apart
             raise KitFailure(f"{each} is not fetched as it is read: an unchanged record would look changed")
+    not_asked = sorted(deleted - {*read, missing})
+    if not_asked:
+        raise KitFailure(f"{not_asked[0]} was not asked for, and fetch() said Deleted for it")
     if missing in fetched or missing not in deleted:
         raise KitFailure(f"{missing} is not at the source, and fetch() did not say Deleted for it")

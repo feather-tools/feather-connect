@@ -251,6 +251,14 @@ class ScalesTotalsOtherwise(Fetches):
             yield fc.Block(records, deletes=block.deletes, last=True)
 
 
+class DeletesOneNotAsked(Fetches):
+    """Answers every key well, and also says a key no one asked for is gone."""
+
+    def fetch(self, ctx: fc.Context, keys: Sequence[str]) -> Iterator[fc.Block]:
+        for block in super().fetch(ctx, keys):
+            yield fc.Block(block.records, deletes=[*block.deletes, fc.Deleted("5555")], last=True)
+
+
 class LeavesOutTheMissing(Fetches):
     """Never says a key is not there."""
 
@@ -272,6 +280,7 @@ class NeverEnds(Fetches):
         (SaysNothingOfAny, r"1001 is at the source, and fetch\(\) gave no record"),
         (SpellsTotalsOtherwise, "1001 is not fetched as it is read"),
         (ScalesTotalsOtherwise, "1001 is not fetched as it is read"),
+        (DeletesOneNotAsked, r"5555 was not asked for, and fetch\(\) said Deleted for it"),
         (LeavesOutTheMissing, r"9999 is not at the source, and fetch\(\) did not say Deleted"),
         (NeverEnds, "the fetch did not end with a last block"),
     ],

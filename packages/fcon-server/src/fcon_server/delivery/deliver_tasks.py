@@ -7,7 +7,8 @@ The engine's unique rule (one open task per delivery) makes a second add a no-op
 back to waiting while its task is still queued keeps that task.
 It has the trigger of the read that made its version, so an event's change goes to the
 destinations as urgently as it was read; and since a route's deliveries of a slice go in order, it
-lends that trigger to the ones waiting in front of it (ADR 0056).
+lends that trigger to the ones waiting in front of it, and to one tried again in front of it later
+(ADR 0056).
 """
 
 from dataclasses import dataclass
@@ -62,6 +63,23 @@ _STARTED_BY = """
     JOIN fcon.task AS task ON task.tenant_id = version.tenant_id AND task.id = version.read_id
     WHERE delivery.tenant_id = %(tenant_id)s AND version.tenant_id = %(tenant_id)s
         AND task.tenant_id = %(tenant_id)s AND delivery.id = %(delivery_id)s
+    LIMIT 1
+"""
+
+# The urgent trigger of an open deliver task of the same route and slice, its delivery after this one:
+# a delivery tried again in front of it takes it, as one waiting in front of it was lent it.
+_BORROWED = """
+    SELECT behind_task.trigger
+    FROM fcon.delivery AS this
+    JOIN fcon.delivery AS behind
+        ON behind.tenant_id = this.tenant_id AND behind.route_id = this.route_id
+            AND behind.partition_id = this.partition_id
+            AND (behind.commit_number, behind.id) > (this.commit_number, this.id)
+    JOIN fcon.task AS behind_task ON behind_task.tenant_id = behind.tenant_id AND behind_task.delivery_id = behind.id
+    WHERE this.tenant_id = %(tenant_id)s AND behind.tenant_id = %(tenant_id)s
+        AND behind_task.tenant_id = %(tenant_id)s AND this.id = %(delivery_id)s
+        AND behind_task.state IN ('queued', 'waiting', 'claimed') AND behind_task.trigger = ANY(%(urgent)s::text[])
+    ORDER BY behind_task.trigger = 'manual' DESC
     LIMIT 1
 """
 
@@ -130,6 +148,10 @@ def add_deliver_task(tx: Transaction, route_id: UUID, delivery_id: UUID) -> None
 
 
 def _started_by(tx: Transaction, delivery_id: UUID) -> Trigger:
-    """What started the read that made the delivery's version; a scheduled poll when no one read did."""
+    """What started the delivery's read, a poll when no one read did; or the urgency of a delivery behind it."""
     found = tx.fetch_one(_Started, _STARTED_BY, {"delivery_id": delivery_id})
-    return "poll" if found is None else found.trigger
+    trigger: Trigger = "poll" if found is None else found.trigger
+    if trigger in URGENT:
+        return trigger
+    borrowed = tx.fetch_one(_Started, _BORROWED, {"delivery_id": delivery_id, "urgent": list(URGENT)})
+    return trigger if borrowed is None else borrowed.trigger

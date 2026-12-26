@@ -119,7 +119,7 @@ _CLAIM = """
         FROM claimable
     ),
     served AS (
-        SELECT waited.*, CASE WHEN place_in_trigger = 1 AND trigger_rank > 0 THEN (
+        SELECT waited.*, CASE WHEN place_in_trigger = 1 THEN (
             SELECT coalesce(max(sooner.last_claimed_at), '-infinity')
             FROM fcon.task AS sooner
             WHERE sooner.tenant_id = waited.tenant_id AND sooner.flow_id = waited.flow_id

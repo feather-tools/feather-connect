@@ -100,6 +100,21 @@ def test_a_delivery_tried_again_keeps_what_started_it(warehouse: Ledger, force_t
     assert started_by(warehouse, delivery_id) == "event"
 
 
+def test_a_delivery_tried_again_takes_the_urgency_of_one_waiting_behind_it(
+    warehouse: Ledger, force_task: Callable[..., None]
+):
+    in_front = sealed(warehouse, "comparison", an_order(1))
+    warehouse.move(in_front, "applying", "failed")
+    tasks = "SELECT id FROM fcon.task WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s"
+    for task in warehouse.run(lambda tx: tx.fetch_all(_Id, tasks, {"id": in_front})):
+        force_task(warehouse.tenant, task.id, state="failed")
+    sealed(warehouse, "event", an_order(1, amount="99.00"))
+
+    warehouse.move(in_front, "waiting")
+
+    assert started_by(warehouse, in_front) == "event"
+
+
 def test_an_events_delivery_lends_its_urgency_to_those_in_front_of_it(warehouse: Ledger):
     in_front = sealed(warehouse, "comparison", an_order(1))
 

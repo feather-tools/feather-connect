@@ -106,6 +106,18 @@ def test_a_key_is_never_read_as_sql(shop: Shop, context: MakeContext):
     assert (_found(blocks), _gone(blocks)) == ([], [key])
 
 
+@pytest.mark.parametrize(("column", "row"), [("jsonb", """'"ABC"'"""), ("int[]", "'{1,2}'")])
+def test_a_key_of_a_type_whose_text_is_not_its_value_fails_the_fetch_when_it_cannot_be_cast(
+    shop: Shop, context: MakeContext, column: str, row: str
+):
+    """A key read as "ABC" or [1, 2] is spelled so, and no such text casts back: the row is there all the same."""
+    shop.execute(f"CREATE TABLE orders (order_id {column}); INSERT INTO orders VALUES ({row})")  # noqa: S608  # the test's own
+    source = TableSource(table=shop.table("orders"), key="order_id")
+
+    with pytest.raises(Fail):
+        _fetch(source, shop, context, "ABC" if column == "jsonb" else "[1, 2]")
+
+
 def test_a_value_the_querys_own_code_refuses_fails_the_fetch(shop: Shop, context: MakeContext):
     """The error is of the same kind as a key its column can't hold, but the row is there."""
     shop.execute(ORDERS)
