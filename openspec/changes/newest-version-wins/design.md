@@ -1,7 +1,8 @@
 ## Context
 
 The owner agreed issue 164's design on 25-Dec-2026, in six points, and split it into four parts. This is
-the second, issue 206. It is built after 205 (Postgres fetches by key).
+the second, issue 206. It is built on 205 (Postgres fetches by key, the order of a flow's work by trigger, ADR 0056),
+merged 26-Dec-2026.
 
 Today every read of a slice, a comparison's or an event seal's, holds the slice's one read lock (ADR
 0024). Reads of a slice never overlap, and the last one sealed wins. Side by side, that rule is wrong: a
@@ -145,8 +146,11 @@ lists but can't fetch (`comparison-without-fetch`). A plan of a package publishe
 schedule by an operator, fails for good with the same words, and its events go on (the owner, 25-Dec-2026).
 
 Whether an event is fetched is decided when it is sealed, by the dataset's definition in force, not by how the event
-was stored. With `fetch`, every event only names its record, as it is stored already today; one stored with its record
-under an earlier version without `fetch` is fetched all the same, and its copy is never used. An event seal still pinned
+was stored. With `fetch`, every event only names its record: since 205 the inbox keeps only the key of one sent whole
+or saying "deleted" (the owner, 26-Dec-2026). It goes by the dataset's recorded definition, so one stored with its
+record under an earlier version without `fetch` is fetched all the same, and its copy is never used. One stored by its
+key alone while the version in force has no `fetch` yet, recorded before it was switched on, is fetched as by any
+version: the fetch fails, as one that fails, and is never read as a delete. An event seal still pinned
 to an earlier version without `fetch`, when the one in force has it, takes no event: it ends, and the slice's next seal,
 of the version in force, takes them.
 
@@ -176,7 +180,9 @@ exactly as an event seal does: the same frame to the host, budget and checks. A 
 one whole window of the budget can't pay for fails the read for good, as an event seal's does today: "a batch of 500
 needs more calls than budget shop-api allows in a window: raise the limit, or lower `fetch-batch-size`". Each has its own asked ticket, so
 its answers are newer than the list and than anything kept before it. Each takes the connection's sign-in anew,
-so checks that take hours don't outlive their token.
+so checks that take hours don't outlive their token. The checks are the comparison's own work: scheduled, within the
+share of the budget it may use (ADR 0056); a batch that the scheduled share of a window can't pay for fails as above.
+The hub's own questions (decision 4) are events, and go first as any event does.
 
 | The source's answer for a missing record | What happens |
 |---|---|
@@ -213,8 +219,8 @@ that comparison found waits until then; events don't.
 A dataset read from a table of slices fetches through its row's source, which the host must know how to do: the
 catalog says so for a package built with this version's library, and one built earlier counts as having no fetch.
 
-**An event that says a record was deleted.** Where the source has `fetch`, events only name a record, so the source is
-always asked. Where it has none, an event may carry "deleted": it is the source's own word, and is trusted.
+**An event that says a record was deleted.** Where the source has `fetch`, the inbox keeps only its key (205), so the
+source is always asked. Where it has none, an event may carry "deleted": it is the source's own word, and is trusted.
 
 **From a file.** `fcon data read` in full reads a file that is the whole source, so a record it lacks is not there:
 the command says the delete itself. The in-memory engine asks the source, as a worker does.
