@@ -18,13 +18,13 @@
 
 - [x] 3.1 The library: a `Secret | None` field without a value is None, its schema says so, and the switch-on checks don't need it (design 5)
 - [x] 3.2 The library: `fcon_sdk.kit.tables`, taken out of the Postgres connector, whose tests stay as they are (design 7)
-- [ ] 3.3 The workspace member `packages/connectors/fcon-connector-duckdb`: `pyproject.toml` (fcon-sdk and duckdb), the entry point, the package object "Connector for DuckDB and MotherDuck"; the root `pyproject.toml`, the image's Dockerfile and CI name it
-- [ ] 3.4 The connection: a file or MotherDuck, the wait for a busy file, a missing file, the file's permissions, DuckDB's limits; errors as `Retry`, `Fail` or a refused row, no value in a message (design 3, 4, 8)
-- [ ] 3.5 The record of changes: its SQL, written with each block, pruned past 30 days, `find`, `reverse` (design 6; ADR 0042)
-- [ ] 3.6 The writers: upsert, replace a slice, append, deletes as chosen, refused rows found (design 1, 2); the kit's resend checks
-- [ ] 3.7 What the table has now (`current`), with the kit's check
-- [ ] 3.8 The sources: `table` and `query`, by a change column or whole, from a copy; `fetch`; the kit's resume and fetch checks (design 3)
-- [ ] 3.9 The self-check: each side opens the database; each operation tries the record of changes
+- [x] 3.3 The workspace member `packages/connectors/fcon-connector-duckdb`: `pyproject.toml` (fcon-sdk and duckdb), the entry point, the package object "Connector for DuckDB and MotherDuck"; the root `pyproject.toml`, the image's Dockerfile and CI name it
+- [x] 3.4 The connection: a file or MotherDuck, the wait for a busy file, a missing file, the file's permissions, DuckDB's limits; errors as `Retry`, `Fail` or a refused row, no value in a message (design 3, 4, 8)
+- [x] 3.5 The record of changes: its SQL, written with each block, pruned past 30 days, `find`, `reverse` (design 6; ADR 0042)
+- [x] 3.6 The writers: upsert, replace a slice, append, deletes as chosen, refused rows found (design 1, 2); the kit's resend checks
+- [x] 3.7 What the table has now (`current`), with the kit's check
+- [x] 3.8 The sources: `table` and `query`, by a change column or whole, from a copy; `fetch`; the kit's resume and fetch checks (design 3)
+- [x] 3.9 The self-check: each side opens the database; each operation tries the record of changes
 - [ ] 3.10 Docs: the package's README (what it supports, its limits, the record's SQL, trying MotherDuck by hand, trademarks), `docs/architecture.md`, `docs/deploy.md` (the file's folder on the worker), `docs/runbook.md` (a busy, missing or closed-off file), `docs/requirements.md` § 7 (R13.3, R13.14, R3.34)
 
 ## 4. Completion
