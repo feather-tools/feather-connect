@@ -138,7 +138,7 @@ def erp_answers(method: str, path: str) -> set[str]:
     description: nothing else. A service's `$metadata`: 500 when the security token cannot be
     fetched. A GET of an entity set through either iFlow: 400 for a query option it does not take,
     500 when the security token it fetches cannot be fetched, and 404 for one entity it does not
-    hold. A PATCH: 400, 404, 412, 428. A POST: 400.
+    hold. A PATCH: 400, 404, 412, 428. A POST: 400, and 504 when its answer is lost after posting.
     """
     if path == "/oauth/token":
         return {"200", "400", "401"}
@@ -151,7 +151,7 @@ def erp_answers(method: str, path: str) -> set[str]:
         return {"200", "400", "401", "403", "500"} | ({"404"} if one else set())
     if method == "PATCH":
         return {"204", "400", "401", "403", "404", "412", "428"}
-    return {"201", "400", "401", "403"}
+    return {"201", "400", "401", "403", "504"}
 
 
 def test_each_erp_call_lists_every_status_it_can_answer_and_no_other() -> None:

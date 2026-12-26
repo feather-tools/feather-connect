@@ -270,7 +270,9 @@ the sign-in".
   the calls the iFlow's allow-list lacks.
 - **What to do:** import the iFlow archive this package version builds
   (`python -m fcon_connector_sap_s4_cpi.iflow fcon-iflow.zip`) and deploy it; check the technical
-  user has the role `fcon.read`. Never widen the read allow-list by hand.
+  user has the role `fcon.read`. Never widen the read allow-list by hand. A posting that fails the
+  same way ("refused posting the sales orders") is the write entry point's: its role is
+  `fcon.write`, and its allow-list is never widened by hand either.
 
 ### An SAP read fails because SAP refused it
 
@@ -287,6 +289,53 @@ the sign-in".
   in CPI was built by another package version.
 - **What to do:** build the archive with the installed package version and import it into CPI,
   then test again.
+
+### An SAP posting fails because SAP refused the security token
+
+- **What it means:** "SAP refused the security token for posting the sales orders (or the goods
+  movements), after fetching it again": SAP turned down the token the connector fetched for the
+  block, and the one it fetched again for the same document. The connector never fetches a third
+  time, so nothing loops. A session SAP drops at once (a load balancer without sticky sessions in
+  front of SAP, a session timeout set very short) causes it.
+- **First checks:** the task's log line gives the block's correlation id; find the message with
+  that application id in CPI's message monitor and see SAP's answer to the post. Test the
+  connection: its write side fetches a token on each operation's documents.
+- **What to do:** have the SAP basis team check that SAP keeps the session the token was fetched in
+  (sticky sessions to one application server, the session timeout); then retry the delivery. The
+  sales already posted are found by their reference and not posted again.
+
+### A sale is refused by SAP
+
+- **What it means:** the delivery's outcome for that sale is refused with SAP's own message, such as
+  "The material FG-9999 does not exist or is not activated.": SAP turned down that document (400,
+  404, 409 or 422). The other sales of the block were posted.
+- **First checks:** the delivery's outcomes (`fcon deliveries`), the message for the sale.
+- **What to do:** correct what SAP names, in SAP (the product, the customer) or in the flow's route
+  transform (the order type, the plant, the movement type); the sale is sent again with its next
+  change, or by replaying the delivery.
+
+### A posted sale changed, and its change was refused
+
+- **What it means:** "posted as sales order 1000000001 (or material document 2026/4900000001):
+  change or cancel it in SAP": the sale had been posted, and a later version of it, or its delete,
+  reached the operation. The hub never changes or deletes a posted document.
+- **What to do:** make the correction in SAP: change or cancel the sales order, or reverse the
+  material document there. The refusal stays as the delivery's outcome; nothing else to do in the
+  hub.
+
+### A posting fails because SAP holds two documents for one sale
+
+- **What it means:** "SAP holds two sales orders (or material documents) for INV-000001,
+  1000000001 and 1000000002: remove the one posted twice in SAP, or change its customer reference so it
+  no longer names the sale, then retry": a block that may have
+  reached SAP was looked up before it was sent again, and SAP held two documents with that sale's
+  reference. Someone posted the sale by hand, or another system used the same reference.
+- **First checks:** both documents in SAP; which one is this hub's (its creation time, the CPI
+  message by the block's correlation id).
+- **What to do:** delete the extra sales order in SAP, or change its customer reference; for a
+  material document, reverse the extra one and change its reference document, since a reversal
+  keeps the original with its reference. When one document names the sale, retry the delivery: it
+  finds that one and keeps its number.
 
 ### The dashboard says other files are being uploaded
 

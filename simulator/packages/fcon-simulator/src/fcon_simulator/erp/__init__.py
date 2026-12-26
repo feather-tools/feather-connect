@@ -2,8 +2,8 @@
 
 `system()` is the entry point `erp-1` (group `fcon_simulator.systems`): it reads the module's
 own settings, the hub's webhook address and secret, from the environment and declares the system:
-its products and prices (kinds.py), the sales orders and material documents programs post and
-their items (documents.py), its starting set, its routes (iflows.py) with the webhook listening
+its products and prices (kinds.py), the sales orders and material documents programs post,
+their items and a sales order item's prices (documents.py), its starting set, its routes (iflows.py) with the webhook listening
 (webhook.py), its own failure scenarios (iflows.py, writes.py, info.py), its answers to the common
 ones in the ERP's error format, and openapi.json, the description of every call it answers (kept
 in step by a test). Design: openspec/changes/erp-simulator/design.md, and connector-sap-s4-cpi's (issue 124).
@@ -15,13 +15,19 @@ from importlib.resources import files
 
 from fastapi import APIRouter
 
-from fcon_simulator.erp.documents import MATERIAL_DOCUMENT_ITEMS, MATERIAL_DOCUMENTS, SALES_ORDER_ITEMS, SALES_ORDERS
-from fcon_simulator.erp.iflows import ALLOW_LIST_REFUSED, ANSWERED_BY, ERP, ERP_REFUSES_PRODUCTS, routes
+from fcon_simulator.erp.documents import (
+    MATERIAL_DOCUMENT_ITEMS,
+    MATERIAL_DOCUMENTS,
+    SALES_ORDER_ITEM_PRICES,
+    SALES_ORDER_ITEMS,
+    SALES_ORDERS,
+)
+from fcon_simulator.erp.iflows import ALLOW_LIST_REFUSED, ANSWER_LOST, ANSWERED_BY, ERP, ERP_REFUSES_PRODUCTS, routes
 from fcon_simulator.erp.info import OLD_IFLOW
 from fcon_simulator.erp.kinds import PRICES, PRODUCTS
 from fcon_simulator.erp.odata import error_answer
 from fcon_simulator.erp.webhook import Send, Webhook, hub_address, post_json, webhook_secret
-from fcon_simulator.erp.writes import CSRF_FETCH_FAILED, CSRF_TOKEN_EXPIRED, STALE_ETAG
+from fcon_simulator.erp.writes import CSRF_FETCH_FAILED, CSRF_TOKEN_EXPIRED, CSRF_TOKEN_EXPIRED_ONCE, STALE_ETAG
 from fcon_simulator.kit import Answer, SimulatedSystem, SystemState
 
 NAME = "erp-1"
@@ -64,7 +70,7 @@ def erp_system(environ: Mapping[str, str], send: Send = post_json) -> SimulatedS
         name=NAME,
         title=TITLE,
         serves=(PRODUCTS, PRICES, SALES_ORDERS, MATERIAL_DOCUMENTS),
-        receives=(SALES_ORDER_ITEMS, MATERIAL_DOCUMENT_ITEMS),
+        receives=(SALES_ORDER_ITEMS, SALES_ORDER_ITEM_PRICES, MATERIAL_DOCUMENT_ITEMS),
         routes=routes_with_webhook,
         starting_set=files(__package__) / "starting_set.json",
         scenarios=(
@@ -72,6 +78,8 @@ def erp_system(environ: Mapping[str, str], send: Send = post_json) -> SimulatedS
             STALE_ETAG,
             CSRF_FETCH_FAILED,
             CSRF_TOKEN_EXPIRED,
+            CSRF_TOKEN_EXPIRED_ONCE,
+            ANSWER_LOST,
             OLD_IFLOW,
             ERP_REFUSES_PRODUCTS,
         ),

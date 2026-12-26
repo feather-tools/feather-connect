@@ -22,6 +22,7 @@ never is raised in that call as `BudgetWait` or `BudgetNeverFits`, which package
 catch. Without an asker no call asks anything.
 """
 
+import http.client
 import threading
 import urllib.error
 import urllib.request
@@ -49,7 +50,11 @@ UNUSABLE_GRANTS = 3  # grants ending before they can be used that a call waits o
 
 @dataclass(frozen=True)
 class WebAnswer:
-    """What the other system answered: its status, its headers (names in lower case) and its body."""
+    """What the other system answered: its status, its headers (names in lower case) and its body.
+
+    A header the answer repeats holds every value: `set-cookie`'s joined by a line break, since a
+    cookie's `Expires` holds a comma, any other's by `, ` (sap-s4-cpi-writes, design decision 6).
+    """
 
     status: int
     headers: Mapping[str, str]
@@ -143,6 +148,14 @@ def origin_of(url: str) -> str:
     return f"{parts.scheme.lower()}://{(parts.hostname or '').lower()}{port}"
 
 
+def _headers(given: Message) -> dict[str, str]:
+    """An answer's headers by their lower-case names, a repeated header's values joined as `WebAnswer` says."""
+    values: dict[str, list[str]] = {}
+    for name, value in given.items():
+        values.setdefault(name.lower(), []).append(value)
+    return {name: ("\n" if name == "set-cookie" else ", ").join(spelled) for name, spelled in values.items()}
+
+
 def _retry_after(headers: Message) -> timedelta | None:
     """The wait a `Retry-After` header asks for, when it gives whole seconds; None otherwise."""
     said = (headers.get("Retry-After") or "").strip()
@@ -153,7 +166,7 @@ def _answer_or_retry(method: str, url: str, err: urllib.error.HTTPError) -> WebA
     """An error status as an answer, or `Retry` for one that may change on its own."""
     if err.code in _PASSING or err.code >= 500:
         raise Retry(_retry_after(err.headers), f"{method} {urlsplit(url).hostname} answered {err.code}") from None
-    return WebAnswer(err.code, {k.lower(): v for k, v in err.headers.items()}, err.read())
+    return WebAnswer(err.code, _headers(err.headers), err.read())
 
 
 def _elsewhere(url: str) -> Fail:
@@ -373,16 +386,26 @@ class WebClient:
         return call
 
     @staticmethod
+    def _received(open_: Any, call: urllib.request.Request, timeout_s: float) -> WebAnswer:  # Any: as `_sent`
+        """Sends the call and reads its whole answer, an error status's body too, for `_sent` to judge a cut one."""
+        try:
+            with open_(call, timeout=timeout_s) as answer:
+                return WebAnswer(answer.status, _headers(answer.headers), answer.read())
+        except urllib.error.HTTPError as err:
+            with err:  # its body is read here or never
+                return _answer_or_retry(call.get_method(), call.full_url, err)
+
+    @staticmethod
     def _sent(
         open_: Any, call: urllib.request.Request, timeout_s: float
     ) -> WebAnswer:  # Any: urlopen, or an opener's open
         """Sends the call and gives the answer; raises `Retry` for one that may change on its own or no answer."""
         method, url = call.get_method(), call.full_url
         try:
-            with open_(call, timeout=timeout_s) as answer:
-                return WebAnswer(answer.status, {k.lower(): v for k, v in answer.headers.items()}, answer.read())
-        except urllib.error.HTTPError as err:
-            with err:  # its body is read here or never
-                return _answer_or_retry(method, url, err)
+            return WebClient._received(open_, call, timeout_s)
         except (urllib.error.URLError, TimeoutError) as err:
             raise Retry(reason=f"{method} {urlsplit(url).hostname} could not be reached: {err}") from None
+        except (http.client.HTTPException, ConnectionError) as err:  # dropped or cut short after the call was sent
+            raise Retry(
+                reason=f"{method} {urlsplit(url).hostname} gave no whole answer: {type(err).__name__}"
+            ) from None

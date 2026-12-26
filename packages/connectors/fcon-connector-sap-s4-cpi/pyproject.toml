@@ -1,7 +1,7 @@
 [project]
 name = "fcon-connector-sap-s4-cpi"
 version = "0.1.0"
-description = "Feather Connect's connector for SAP S/4HANA through SAP Integration Suite (CPI): reads products and selling prices through one iFlow."
+description = "Feather Connect's connector for SAP S/4HANA through SAP Integration Suite (CPI): reads products and selling prices, and posts sales as sales orders and goods movements, through one iFlow."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.14"
