@@ -1,6 +1,6 @@
 # 0054. A slice may have one open read of each way at a time; sealing and commit numbers stay as they are
 
-- Status: proposed (once accepted: accepted, supersedes ADR-0024)
+- Status: accepted (the owner, 26-Dec-2026)
 - Supersedes: ADR-0024
 - Date: 2026-12-25
 - Decision-makers: the project owner

@@ -1,6 +1,6 @@
 # 0024. The read lock is the open version; sealing takes a transaction lock per partition; the commit number is taken last
 
-- Status: accepted
+- Status: accepted; superseded by [0054](0054-reads-of-one-slice-side-by-side.md) (one open read of each way per slice)
 - Date: 2026-11-28
 - Decision-makers: the project owner
 - Decided in: issue #31, review rounds 1–3 (locks and commit numbers); built in issue #35

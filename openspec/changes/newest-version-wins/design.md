@@ -334,9 +334,15 @@ ignores the new columns, infers deletes again, and has one read of a slice at a 
    can't, the event is trusted, as the source's own word (decision 7).
 3. Issue 202 comes after 208; its item 2 is built here.
 
-ADR 0055 is still to be accepted.
+## The owner's answers (26-Dec-2026)
 
-## The adversarial review (Codex, up to 5 rounds)
+After the fifth round the owner agreed to what the review changed: the early stop at more than 50 of the
+first 100; a record the source keeps failing on is kept and counted; workers stop briefly for the upgrade;
+the extra writing per full comparison of a pushed dataset; and, without `fetch`, a copy the hub isn't sure
+of is never written. ADRs 0053, 0054 and 0055 are accepted. One more round by Codex, the sixth and last,
+reviews round 5's fixes and how the rules work together.
+
+## The adversarial review (Codex, up to 6 rounds)
 
 | Round | Level 1 | Level 2 | What came of it |
 |---|---|---|---|

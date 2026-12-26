@@ -1,6 +1,6 @@
 # 0055. Only the source's answer for a record deletes it; sealing infers no delete
 
-- Status: proposed
+- Status: accepted (the owner, 26-Dec-2026)
 - Date: 2026-12-25
 - Decision-makers: the project owner
 - Decided in: issue #164, design point 6 and the plan's question 3; built in issue #206

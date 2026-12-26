@@ -5,13 +5,13 @@
 
 ## Review Summary
 
-Three choices bind every later part of issue 164. The owner approved the first two on 25-Dec-2026; they
-become accepted once the adversarial review leaves them standing. The third writes down how the
-owner's decision on deletes is built, and is **proposed**.
+Three choices bind every later part of issue 164. The owner approved the first two on 25-Dec-2026, and
+accepted all three on 26-Dec-2026, after the fifth review round. The third writes down how the owner's
+decision on deletes is built.
 
 ## In-Force ADRs Reviewed
 
-- 0024 (read and sealing locks): superseded by 0054 once that is accepted. Its sealing lock and its
+- 0024 (read and sealing locks): superseded by 0054. Its sealing lock and its
   commit numbers are kept, and restated there.
 - 0013 (concurrency), 0020 and 0022 (sealed versions, bulk rows): kept. Record state gains two columns;
   sealing no longer infers deletes (0055).

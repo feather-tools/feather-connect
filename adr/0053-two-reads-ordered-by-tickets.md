@@ -1,6 +1,6 @@
 # 0053. Which of two reads is newer is told by tickets from one database sequence, never by a clock
 
-- Status: proposed
+- Status: accepted (the owner, 26-Dec-2026)
 - Date: 2026-12-25
 - Decision-makers: the project owner
 - Decided in: issue #164, design point 2; built in issue #206
