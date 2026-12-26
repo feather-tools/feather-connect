@@ -80,7 +80,7 @@ class RecordDestination(Destination):
         """Sends an upsert to the call for it, as the top of this file says."""
         calls = self.calls
         if calls.set is not None:
-            self._taken(self._send(api, calls.set, change), calls.set)
+            self._taken(self._send(api, calls.set, change), calls.set, change)
             return Outcome("applied", dest_id=self._key_of(change))
         is_known = change.change_id in change.dest_ids
         if is_known and (calls.update is not None or not isinstance(calls.repeat, ExternalId)):
@@ -97,14 +97,14 @@ class RecordDestination(Destination):
         answer = self._send(api, call, change)
         if answer.status == CONFLICT and isinstance(self.calls.repeat, ExternalId):
             return self._updated(api, change, None)
-        self._taken(answer, call)
+        self._taken(answer, call, change)
         return Outcome("applied", dest_id=self._id_given(answer))
 
     def _updated(self, api: Api, change: Change, api_id: str | None) -> Outcome:
         """Updates a record the API has, `api_id` its id there when known; raises `SetAside` without a call that updates."""
         if self.calls.update is None:
             raise SetAside(_NO_UPDATE)
-        self._taken(self._send(api, self.calls.update, change, api_id), self.calls.update)
+        self._taken(self._send(api, self.calls.update, change, api_id), self.calls.update, change)
         return Outcome("applied", dest_id=api_id)
 
     def _deleted(self, api: Api, change: Change) -> Outcome:
@@ -119,7 +119,7 @@ class RecordDestination(Destination):
         answer = self._send(api, call, change, change.dest_ids.get(change.change_id))
         if is_not_there(answer, str(call)):
             return Outcome("already_current")
-        self._taken(answer, call)
+        self._taken(answer, call, change)
         return Outcome("applied")
 
     def _send(self, api: Api, call: Call, change: Change, api_id: str | None = None) -> WebAnswer:
@@ -128,16 +128,17 @@ class RecordDestination(Destination):
         body = None if change.op == "delete" or record is None else body_of(self._with_external_id(change, record))
         return api.send(call.method, self._path(call, change, api_id), body, self._headers(change))
 
-    def _taken(self, answer: WebAnswer, call: Call) -> None:
+    def _taken(self, answer: WebAnswer, call: Call, change: Change) -> None:
         """Returns when the API took the call; else raises what its refusal is.
 
-        One that still works on an earlier try with the same idempotency key says when to ask again.
+        A conflict over an idempotency key is asked again when the API says when to, or when an
+        earlier try may have reached it: that one may still be at work, or have written the record.
         """
         if is_success(answer):
             return
         is_same_key = answer.status == CONFLICT and isinstance(self.calls.repeat, IdempotencyKey)
-        if is_same_key and "retry-after" in answer.headers:
-            raise Retry(answer.retry_after, f"{call} answered {CONFLICT}: the API still works on an earlier try")
+        if is_same_key and (change.maybe_sent or "retry-after" in answer.headers):
+            raise Retry(answer.retry_after, f"{call} answered {CONFLICT}: the API may still work on an earlier try")
         raise refused_write(answer, str(call), names_the_record=call.names_the_record)
 
     # -- what a call carries -------------------------------------------------------------------------------------

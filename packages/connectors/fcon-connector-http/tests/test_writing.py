@@ -333,23 +333,32 @@ def test_every_try_sends_the_changes_idempotency_key(context: MakeContext):
     assert [call.headers["X-Request-Id"] for call in ctx.http.calls] == ["idem-1003-0"] * 2
 
 
+@pytest.mark.parametrize("maybe_sent", [False, True])
 @pytest.mark.parametrize(
     ("said", "wait"), [("7", timedelta(seconds=7)), ("Sat, 26 Dec 2026 12:00:00 GMT", None)], ids=["seconds", "a-date"]
 )
-def test_a_conflict_that_says_when_to_ask_again_is_asked_again(context: MakeContext, said: str, wait: timedelta | None):
+def test_a_conflict_that_says_when_to_ask_again_is_asked_again(
+    context: MakeContext, said: str, wait: timedelta | None, maybe_sent: bool
+):
     ctx = context(lambda _: answer_of({"message": "in progress"}, 409, {"Retry-After": said}))
 
-    with pytest.raises(Retry, match="the API still works on an earlier try") as raised:
-        creating().write_each(ctx.ctx, upsert("1003", ORDER, maybe_sent=True))
+    with pytest.raises(Retry, match="the API may still work on an earlier try") as raised:
+        creating().write_each(ctx.ctx, upsert("1003", ORDER, maybe_sent=maybe_sent))
 
     assert raised.value.after == wait
 
 
-@pytest.mark.parametrize("maybe_sent", [False, True])
-def test_a_conflict_that_does_not_is_the_records_own_refusal(context: MakeContext, maybe_sent: bool):
+def test_a_conflict_with_a_try_that_may_have_been_sent_is_asked_again(context: MakeContext):
+    ctx = context(lambda _: answer_of({"message": "in progress"}, 409))
+
+    with pytest.raises(Retry, match=r"^POST /orders answered 409: the API may still work on an earlier try$"):
+        creating().write_each(ctx.ctx, upsert("1003", ORDER, maybe_sent=True))
+
+
+def test_a_conflict_on_the_first_try_is_the_records_own_refusal(context: MakeContext):
     ctx = context(lambda _: answer_of({"message": "number taken"}, 409))
 
-    outcome = creating().write_each(ctx.ctx, upsert("1003", ORDER, maybe_sent=maybe_sent))
+    outcome = creating().write_each(ctx.ctx, upsert("1003", ORDER))
 
     assert (outcome.status, outcome.reason) == ("refused", "the API answered 409: number taken")
 

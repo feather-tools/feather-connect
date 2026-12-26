@@ -169,21 +169,71 @@ def test_an_api_that_gives_fewer_than_it_is_asked_for_is_read_to_its_end(context
     assert ids_of(blocks_of(orders(pages=way), context(answer))) == list(range(250))
 
 
-@pytest.mark.parametrize("status", [404, 410])
-def test_a_second_page_not_found_after_a_first_not_full_is_the_end(context: MakeContext, status: int):
-    ctx = context(lambda call: answer_of([{"id": 1}]) if call.query["page"] == "1" else answer_of("<html>", status))
+def by_page(*answers: WebAnswer) -> Any:
+    """An API answering each page number with one of the answers, the last one again for any later page."""
 
-    assert ids_of(blocks_of(orders(pages=PageNumber("page", size=2)), ctx)) == [1]
-
-
-@pytest.mark.parametrize("missing", ["2", "3"])
-def test_a_page_not_found_after_a_full_one_fails_the_read(context: MakeContext, missing: str):
     def answer(call: Call) -> WebAnswer:
-        page = call.query["page"]
-        return answer_of("", 404) if page == missing else answer_of([{"id": f"{page}-{n}"} for n in range(2)])
+        return answers[min(int(call.query["page"]), len(answers)) - 1]
 
-    with pytest.raises(Fail, match=f"^page {missing} of /orders answered 404$"):
-        blocks_of(orders(pages=PageNumber("page", size=2)), context(answer))
+    return answer
+
+
+NUMBERED = PageNumber("page", size=2)
+MORE_NOT_FOUND = (
+    "the answer of /orders has more pages, and the way the flow names did not find the next: check its pages="
+)
+
+
+def test_a_page_shorter_than_the_one_before_it_is_not_the_end(context: MakeContext):
+    way, answer = pages([{"id": 1}, {"id": 2}], [{"id": 3}], [{"id": 4}, {"id": 5}])
+
+    assert ids_of(blocks_of(orders(pages=way), context(answer))) == [1, 2, 3, 4, 5]
+
+
+@pytest.mark.parametrize("status", [404, 410])
+@pytest.mark.parametrize("body", ["", {"message": "no such page"}], ids=["empty", "json"])
+@pytest.mark.parametrize("before", [1, 2], ids=["second-page", "third-page"])
+def test_a_page_not_found_after_the_first_is_the_end(context: MakeContext, status: int, body: object, before: int):
+    given = [answer_of([{"id": number}]) for number in range(before)]
+    ctx = context(by_page(*given, answer_of(body, status)))
+
+    assert ids_of(blocks_of(orders(pages=NUMBERED), ctx)) == list(range(before))
+
+
+@pytest.mark.parametrize(
+    ("missing", "reason"),
+    [
+        (
+            answer_of("<html>", 404),
+            "page 2 of /orders answered 404 with something other than JSON: check that the API has that path",
+        ),
+        (answer_of("", 404, is_redirected=True), "page 2 of /orders was redirected to an address that answered 404"),
+        (answer_of("", 400), "page 2 of /orders answered 400"),
+    ],
+    ids=["a-web-page", "redirected", "refused"],
+)
+def test_another_answer_than_the_apis_not_found_is_never_the_end(context: MakeContext, missing: WebAnswer, reason: str):
+    with pytest.raises(Fail) as failed:
+        blocks_of(orders(pages=NUMBERED), context(by_page(answer_of([{"id": 1}]), missing)))
+
+    assert failed.value.reason == reason
+
+
+def test_a_page_a_cursor_names_is_never_missing_at_the_end(context: MakeContext):
+    ctx = context(lambda call: answer_of("", 404) if "cursor" in call.query else answer_of({"orders": [], "next": 2}))
+
+    with pytest.raises(Fail, match=r"^page 2 of /orders answered 404$"):
+        blocks_of(orders(records="orders", pages=CursorIn("next", "cursor")), ctx)
+
+
+@pytest.mark.parametrize("last", [answer_of("", 404), answer_of({"orders": []})], ids=["not-found", "empty"])
+def test_no_page_ends_a_list_whose_page_before_said_there_is_more(context: MakeContext, last: WebAnswer):
+    ctx = context(by_page(answer_of({"orders": [{"id": 1}], "has_more": True}), last))
+
+    with pytest.raises(Fail) as failed:
+        blocks_of(orders(records="orders", pages=NUMBERED), ctx)
+
+    assert failed.value.reason == MORE_NOT_FOUND
 
 
 def test_more_pages_than_the_flow_names_fail_the_read(context: MakeContext):
@@ -204,9 +254,7 @@ def test_more_pages_than_the_named_way_finds_fail_the_read(context: MakeContext)
     with pytest.raises(Fail) as failed:
         blocks_of(orders(records="orders", pages=Offset("offset", size=100)), context(answer))
 
-    assert failed.value.reason == (
-        "the answer of /orders has more pages, and the way the flow names did not find the next: check its pages="
-    )
+    assert failed.value.reason == MORE_NOT_FOUND
 
 
 def test_the_flows_own_function_decides_which_page_is_the_last(context: MakeContext):
@@ -243,6 +291,30 @@ def test_an_api_that_ignores_the_page_asked_for_stops_the_read(context: MakeCont
         blocks_of(orders(pages=PageNumber("page", size=2)), ctx)
 
 
+def test_a_last_page_given_again_is_the_end(context: MakeContext):
+    ctx = context(by_page(answer_of([{"id": 1}, {"id": 2}]), answer_of([{"id": 3}])))
+
+    assert set(ids_of(blocks_of(orders(pages=NUMBERED), ctx))) == {1, 2, 3}
+    assert len(ctx.http.calls) == 3
+
+
+def test_a_page_before_the_last_given_again_stops_the_read(context: MakeContext):
+    first, second = answer_of([{"id": 1}]), answer_of([{"id": 2}])
+
+    with pytest.raises(Fail, match=r"^page 3 of /orders gave the same records as an earlier one$"):
+        blocks_of(orders(pages=NUMBERED), context(by_page(first, second, first)))
+
+
+def test_pages_that_mix_the_same_records_for_ever_stop_the_read(context: MakeContext):
+    """Each page leaves out another of the same 30 orders."""
+    ctx = context(lambda call: answer_of([{"id": n} for n in range(30) if n != int(call.query["page"])]))
+
+    with pytest.raises(
+        Fail, match=r"^20 pages of /orders in a row brought no record not read before, and the list goes on$"
+    ):
+        blocks_of(orders(pages=NUMBERED), ctx)
+
+
 def empty_pages(count: int) -> Any:
     """An API that gives so many empty pages, each with a new cursor, then order 1."""
 
@@ -257,7 +329,7 @@ def test_a_cursor_that_moves_on_for_ever_over_nothing_stops_the_read(context: Ma
     ctx = context(empty_pages(1000))
 
     with pytest.raises(
-        Fail, match=r"^20 pages of /orders in a row brought no record, and the API says there are more$"
+        Fail, match=r"^20 pages of /orders in a row brought no record not read before, and the list goes on$"
     ):
         blocks_of(orders(records="orders", pages=CursorIn("next", "cursor")), ctx)
 
@@ -563,6 +635,18 @@ def test_a_list_that_wants_a_sign_in_the_side_does_not_have_fails_the_whole_task
 
 def test_the_last_record_of_an_empty_list_is_deleted(context: MakeContext):
     assert fetched(context(shop([])), "1002").deletes == (Deleted("1002"),)
+
+
+def test_an_empty_first_page_that_says_there_is_more_deletes_nothing(context: MakeContext):
+    ctx = context(lambda call: answer_of("", 404) if call.path != "/orders" else empty_pages(1)(call))
+
+    with pytest.raises(Fail) as failed:
+        fetched(ctx, "1002", records="orders", pages=CursorIn("next", "cursor"))
+
+    assert failed.value.reason == (
+        "the path for one record, /orders/{key}, finds none, and its list can't show that the path is right: "
+        "page 1 of /orders is empty, and more pages follow"
+    )
 
 
 def test_a_record_found_by_the_same_fetch_shows_the_path_right(context: MakeContext):

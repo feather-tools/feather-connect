@@ -10,7 +10,7 @@ import pytest
 
 from fcon_connector_http.answers import Answer
 from fcon_connector_http.calls import Request
-from fcon_connector_http.pages import CursorIn, NextLink, Offset, PageNumber, Pages, checked_pages
+from fcon_connector_http.pages import CursorIn, NextLink, Offset, PageNumber, checked_pages
 
 from .conftest import refused_as
 
@@ -32,7 +32,7 @@ def test_the_first_page_is_asked_by_its_number_and_size():
 def test_the_first_page_is_followed_by_the_next_number_however_many_it_holds(first: int):
     way = PageNumber("page", size=2)
 
-    following = way.next(way.start(ORDERS), page(first), None)
+    following = way.next(way.start(ORDERS), page(first))
 
     assert following is not None and following.params == {"status": "paid", "page": 2}
 
@@ -40,49 +40,30 @@ def test_the_first_page_is_followed_by_the_next_number_however_many_it_holds(fir
 def test_an_offset_moves_on_by_the_records_given():
     way = Offset("offset", size=100, size_param="limit")
 
-    following = way.next(way.start(ORDERS), page(50), None)
+    following = way.next(way.start(ORDERS), page(50))
 
     assert following is not None and following.params == {"status": "paid", "offset": 50, "limit": 100}
 
 
 @pytest.mark.parametrize("way", [PageNumber("page", size=100), Offset("offset", size=100)], ids=["number", "offset"])
-@pytest.mark.parametrize(
-    ("given", "before", "is_last"),
-    [(0, None, True), (0, 50, True), (49, 50, True), (50, 50, False), (51, 50, False)],
-    ids=["an-empty-list", "empty", "shorter", "as-long", "longer"],
-)
-def test_a_list_ends_with_a_page_shorter_than_the_one_before_it(
-    way: PageNumber | Offset, given: int, before: int | None, is_last: bool
-):
-    assert (way.next(way.start(ORDERS), page(given), before) is None) == is_last
-
-
-@pytest.mark.parametrize(
-    ("way", "may_end"),
-    [
-        (PageNumber("page", size=2), [True, False]),
-        (Offset("offset", size=2), [True, False]),
-        (NextLink(), [False, False]),
-    ],
-    ids=["number", "offset", "link"],
-)
-def test_only_a_list_asked_past_a_first_page_not_full_may_have_no_second(way: Pages, may_end: list[bool]):
-    assert [way.may_end_at(first) for first in (1, 2)] == may_end
+@pytest.mark.parametrize(("given", "is_last"), [(0, True), (1, False), (100, False)])
+def test_only_an_empty_page_has_none_after_it(way: PageNumber | Offset, given: int, is_last: bool):
+    assert (way.next(way.start(ORDERS), page(given)) is None) == is_last
 
 
 def test_a_cursor_in_the_answer_is_sent_for_the_next_page():
-    following = CursorIn("meta.next", "cursor").next(ORDERS, page(0, {"meta": {"next": "c-2"}}), None)
+    following = CursorIn("meta.next", "cursor").next(ORDERS, page(0, {"meta": {"next": "c-2"}}))
 
     assert following is not None and following.params == {"status": "paid", "cursor": "c-2"}
 
 
 @pytest.mark.parametrize("body", [{}, {"next": None}, {"next": ""}, {"next": False}, []])
 def test_an_answer_without_a_cursor_is_the_last(body: object):
-    assert CursorIn("next", "cursor").next(ORDERS, page(1, body), None) is None
+    assert CursorIn("next", "cursor").next(ORDERS, page(1, body)) is None
 
 
 def test_a_cursor_of_zero_is_a_cursor():
-    following = CursorIn("next", "cursor").next(ORDERS, page(1, {"next": 0}), None)
+    following = CursorIn("next", "cursor").next(ORDERS, page(1, {"next": 0}))
 
     assert following is not None and following.params["cursor"] == 0
 
@@ -90,31 +71,31 @@ def test_a_cursor_of_zero_is_a_cursor():
 def test_the_link_headers_next_link_is_followed():
     header = '<https://shop.example.test/orders?page=1>; rel="prev", </orders?page=3>; rel="last next"'
 
-    assert NextLink().next(ORDERS, page(1, headers={"link": header}), None) == Request(
+    assert NextLink().next(ORDERS, page(1, headers={"link": header})) == Request(
         "https://shop.example.test/orders?page=3", {}
     )
 
 
 @pytest.mark.parametrize("headers", [{}, {"link": '<https://shop.example.test/orders?page=1>; rel="prev"'}])
 def test_an_answer_with_no_next_link_is_the_last(headers: dict[str, str]):
-    assert NextLink().next(ORDERS, page(1, headers=headers), None) is None
+    assert NextLink().next(ORDERS, page(1, headers=headers)) is None
 
 
 def test_a_link_in_the_answer_is_followed_from_where_it_was():
-    assert NextLink("links.next").next(ORDERS, page(1, {"links": {"next": "?page=2"}}), None) == Request(
+    assert NextLink("links.next").next(ORDERS, page(1, {"links": {"next": "?page=2"}})) == Request(
         "https://shop.example.test/orders?page=2", {}
     )
 
 
 @pytest.mark.parametrize("body", [{}, {"next": None}, {"next": 2}])
 def test_an_answer_whose_place_holds_no_link_is_the_last(body: object):
-    assert NextLink("next").next(ORDERS, page(1, body), None) is None
+    assert NextLink("next").next(ORDERS, page(1, body)) is None
 
 
 def test_the_flows_own_function_gives_the_next_request():
     way = checked_pages(lambda request, answer: request.with_params(after=answer.records[-1]["id"]))
 
-    following = way.next(way.start(ORDERS), page(2), None)
+    following = way.next(way.start(ORDERS), page(2))
 
     assert following is not None and following.params == {"status": "paid", "after": 1}
 
@@ -123,7 +104,7 @@ def test_a_function_that_gives_no_request_is_refused():
     way = checked_pages(lambda request, answer: "/orders?page=2")  # pyright: ignore[reportArgumentType]  # no request
 
     with refused_as("next-not-a-request"):
-        way.next(ORDERS, page(1), None)
+        way.next(ORDERS, page(1))
 
 
 def test_pages_that_are_no_way_are_refused_at_load():

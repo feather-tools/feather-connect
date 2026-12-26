@@ -6,14 +6,14 @@ for the end, and never goes on for ever: a page asked for or given before, a pag
 have no key, and `PAGES_WITHOUT_NEW` pages in a row that bring nothing new each fail the read.
 """
 
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
 from fcon_connector_http.answers import NO_CONTENT, Answer, answer_in, key_in, says_more, value_at
 from fcon_connector_http.calls import Api, Request
 from fcon_connector_http.pages import OnePage, Pages
-from fcon_connector_http.refusals import NOT_FOUND, is_success, refused_call
+from fcon_connector_http.refusals import is_not_there, is_success, refused_call
 from fcon_sdk.changes import Fail, Record
 from fcon_sdk.errors import FlowCodeError
 
@@ -32,50 +32,61 @@ class RecordList:
     pages: Pages
 
     def pages_from(self, api: Api, params: Mapping[str, object]) -> Iterator[Answer]:
-        """The answer of each page, its records found, until the last.
+        """The answer of each page, its records found, until the last; of a counted list, until one with none or the last again.
 
         Raises `Fail` for a page that can't be read or brings nothing new, and `Retry` for one that may pass.
         """
         request: Request | None = self.pages.start(Request(api.url(self.path), params))
         asked: set[str] = set()
         keys: set[str] = set()
-        before: int | None = None  # how many records the page before had
+        given: list[frozenset[str]] = []  # the keys of each page
+        before: Answer | None = None
         without_new = 0
         while request is not None:
             asked.add(request.address)
-            answer = self._page(api, request, len(asked), before)
-            if answer is None:
-                return
-            following = self.pages.next(request, answer, before)
+            answer = self._page(api, request, len(asked))
+            given.append(self._keys_of(answer, len(asked)))
+            following = None if self._is_last_again(given) else self.pages.next(request, answer)
+            without_new = 0 if given[-1] - keys else without_new + 1
             if following is None:
-                self._refuse_more(answer)
+                self._refuse_more(answer, before)
             elif following.address in asked:
                 raise Fail(f"{self.pages.again} came back a second time, reading {self.path}")
-            given = self._keys_of(answer, len(asked))
-            without_new = without_new + 1 if given <= keys else 0
-            if following is not None and without_new:
-                self._refuse_nothing_new(given, len(asked), without_new)
-            keys |= given
+            else:
+                self._refuse_nothing_new(given, without_new)
+            keys |= given[-1]
             yield answer
-            request, before = following, len(answer.records)
+            request, before = following, answer
 
     def first_page(self, api: Api, params: Mapping[str, object]) -> tuple[Record, ...]:
-        """The records of the list's first page alone."""
-        return next(self.pages_from(api, params)).records
+        """The records of the list's first page alone; raises `Fail` for an empty one that others follow: it proves nothing."""
+        pages = self.pages_from(api, params)
+        first = next(pages).records
+        if not first and next(pages, None) is not None:
+            raise Fail(f"page 1 of {self.path} is empty, and more pages follow")
+        return first
 
-    def _page(self, api: Api, request: Request, number: int, before: int | None) -> Answer | None:
-        """The answer of one page, its records found; None for a second page the API doesn't have.
+    def _page(self, api: Api, request: Request, number: int) -> Answer:
+        """The answer of one page, its records found.
 
-        Its refusal, or a passing error, names the page and the status.
+        A page past the first of a counted list that the API says is not there is one with no records.
+        Any other refusal, or a passing error, names the page and the status.
         """
         what = f"page {number} of {self.path}"
         answer = api.read(request.address, what)
-        if number == 2 and before is not None and self.pages.may_end_at(before) and answer.status in NOT_FOUND:
-            return None
+        if number > 1 and self.pages.is_counted and is_not_there(answer, what):
+            return Answer(answer.status, answer.headers, None)
         if not is_success(answer):
             raise refused_call(answer, what)
         read = answer_in(answer, self.path)
         return Answer(read.status, read.headers, read.body, self._found(read))
+
+    def _is_last_again(self, given: Sequence[frozenset[str]]) -> bool:
+        """Whether the API gave the last page of a counted list again, as some do for any later number.
+
+        Only from the third page on: a second like the first may be an API that ignores the page asked for.
+        """
+        return self.pages.is_counted and len(given) > 2 and given[-1] == given[-2]
 
     def _found(self, answer: Answer) -> tuple[Record, ...]:
         """The records in an answer, none for "no content" or null at their place; raises `Fail` when there is no list of them."""
@@ -105,25 +116,27 @@ class RecordList:
             return f"the answer of {self.path} is not a list: say where in it the records are"
         return f'the answer of {self.path} has no list at "{self.records}"'
 
-    def _keys_of(self, answer: Answer, number: int) -> set[str]:
+    def _keys_of(self, answer: Answer, number: int) -> frozenset[str]:
         """The keys of a page's records; raises `Fail` when it has records and none has a key: `key=` is hardly right."""
-        keys = {key for record in answer.records if (key := key_in(record, self.key)) is not None}
+        keys = frozenset(key for record in answer.records if (key := key_in(record, self.key)) is not None)
         if answer.records and not keys:
             raise Fail(f'no record on page {number} of {self.path} has the field "{self.key}": check key=')
         return keys
 
-    def _refuse_nothing_new(self, given: set[str], number: int, without_new: int) -> None:
-        """Raises `Fail` for a page that gives again what earlier ones gave, or the last of too many empty ones."""
-        if given:
-            raise Fail(f"page {number} of {self.path} gave the same records as an earlier one")
+    def _refuse_nothing_new(self, given: Sequence[frozenset[str]], without_new: int) -> None:
+        """Raises `Fail` for a page that gives the records of an earlier one again, or the last of too many with no new one."""
+        *earlier, last = given
+        if last and last in earlier:
+            raise Fail(f"page {len(given)} of {self.path} gave the same records as an earlier one")
         if without_new >= PAGES_WITHOUT_NEW:
             raise Fail(
-                f"{without_new} pages of {self.path} in a row brought no record, and the API says there are more"
+                f"{without_new} pages of {self.path} in a row brought no record not read before, and the list goes on"
             )
 
-    def _refuse_more(self, answer: Answer) -> None:
-        """Raises `Fail` when the last page the flow's way finds itself says that there is another."""
-        if self.pages.finds_all or not says_more(answer):
+    def _refuse_more(self, last: Answer, before: Answer | None) -> None:
+        """Raises `Fail` when the last page the flow's way finds says there is another, or, in a counted list, the one before it."""
+        ends = (last, before) if self.pages.is_counted and before is not None else (last,)
+        if self.pages.finds_all or not any(says_more(answer) for answer in ends):
             return
         if isinstance(self.pages, OnePage):
             raise Fail(f"the answer of {self.path} has more pages, and the flow names no way they follow")

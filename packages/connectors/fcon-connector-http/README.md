@@ -102,9 +102,14 @@ def after_the_last(request: http.Request, answer: http.Answer) -> http.Request |
     return request.with_params(after=answer.records[-1]["id"]) if answer.body["more"] else None
 ```
 
-A list paged by number or offset ends with a page shorter than the one before it, or an empty one.
-An API may give fewer records than it is asked for, so a first page shorter than `size` is not taken
-for the end: the next is asked for once more, and "not found" there means there is none.
+A list paged by number or offset is asked on until a page has no records, so each read of a list makes
+one call more than the list has pages. A short page is not taken for the end: an API may give fewer
+records than it is asked for. Two other answers end the list as an empty page does:
+
+- "not found" (404 or 410), in JSON or without a body and not after a redirect, for a page after the first;
+- from the third page on, the page before it once more: some APIs give their last page for any later number.
+
+None of them ends it when the page before said that there is more: the read then fails.
 
 An `Answer` has the `status`, the `headers` (names in lower case), the `body` (its JSON) and, for
 `pages`, the `records` found; a `Request` its `url` and `params`.
@@ -112,9 +117,9 @@ An `Answer` has the `status`, the `headers` (names in lower case), the `body` (i
 Null where the records should be, and an answer with no content (204), are an empty list. A read
 fails, keeping none of its pages, when:
 
-- a page can't be read, or a cursor, a link or a page comes a second time;
+- a page can't be read, or a cursor, a link or a page comes a second time, but for the last page above;
 - a page has records and none has the field `key` names;
-- 20 pages in a row bring no record while the API says there are more;
+- 20 pages in a row bring no record that the read didn't have, and the list goes on;
 - the answer itself says there is more than the flow's way finds: a next link in its `Link` header,
   or a field such as `next`, `next_cursor` or `has_more`. A function of your own decides alone which
   page is the last.
@@ -130,7 +135,8 @@ deleted when it carries the mark `deleted=` names, or when an event names it and
 its own path (`one=`) with "not found" (404 or 410), in JSON or without a body. That counts only when
 the path finds another record: one fetched at the same time, else one from the list's first page.
 A mistyped path finds none, so it deletes nothing and the fetch fails, saying so. When the list is
-empty, there is no other to find, and the "not found" stands. An error, a refusal, a web page, an
+empty, there is no other to find, and the "not found" stands; an empty first page that others follow
+shows nothing, and the fetch fails. An error, a refusal, a web page, an
 answer without the record or a "not found" after a redirect is never taken for a delete.
 
 `change=fc.Full()` is refused for such a dataset, by `fcon check` and when a version is built: it
@@ -164,7 +170,7 @@ without either place is refused when the code is loaded.
 | `repeat` | When |
 |---|---|
 | `SetById()` | the call sets the whole record by its key; not for a call that creates |
-| `IdempotencyKey(header="Idempotency-Key")` | the API does the work of a key once; each change sends its own, the same on every try. A 409 with `Retry-After` is tried again; another is the record's refusal |
+| `IdempotencyKey(header="Idempotency-Key")` | the API does the work of a key once; each change sends its own, the same on every try. A 409 is tried again when it has `Retry-After`, or when an earlier try may have reached the API; another is the record's refusal |
 | `ExternalId("external_id")` | the API keeps one record for each id of ours, sent in that field: the record's key, unless it holds a value there. A 409 says it has the record already |
 | `SearchFirst("/orders?reference={key}", records="data.orders", key="reference")` | the API can be searched: each create is preceded by a search |
 
@@ -228,7 +234,12 @@ token) of `fcon_sdk.boundary.signing_in`.
   missing until its own next change, unless `overlap` still covers it. Use a cursor or a link where
   the API has one, or order the list by something that doesn't change.
 - An API that gives its last page again for any later number fails the read of a list that fits on
-  one page, short of `size`: leave `pages=` out, or say how pages follow with a function of your own.
+  one page, since an API that ignores the page asked for answers the same: leave `pages=` out, or say
+  how pages follow with a function of your own.
+- A page that comes again from the third on is taken for the last. So when exactly a page's worth of
+  records joins the front of a list while it is read, the read ends early, as if one had been skipped.
+- One record in a delivery's block is slow in the hub too, not only at the API. Where `set=` or `update=`
+  names the record by `{key}`, an operator may raise the route's `batch-size` for a large first load.
 - A list that no longer gives a record keeps it, until #206.
 - The keys of a whole list are held in memory while it is read.
 - `{id}` comes only from the body of the create's answer: an API that gives the new record's address in
