@@ -1,6 +1,7 @@
 """The iFlow archive the customer imports into SAP Integration Suite, built from the package's source (design 7).
 
-Spec: sap-s4-cpi-connector, "The package builds the iFlow the customer imports". CPI itself can't
+Spec: sap-s4-cpi-connector, "The package builds the iFlow archive with both allow-lists" and
+"Postings reach SAP as the write side's own user"; sap-s4-cpi-writes' design decision 7. CPI itself can't
 run here: the tests check the archive's files, its parameters, and the flow's entry points; the
 owner checks once in a CPI sandbox that it imports and runs (design decision 7).
 """
@@ -57,8 +58,8 @@ def test_the_read_entry_point_lets_through_exactly_the_packages_reads(archive: z
     assert _parameters(archive)["READ_ALLOW_LIST"].split(";") == list(ALLOW_LIST.read)
 
 
-def test_the_write_entry_point_lets_nothing_through(archive: zipfile.ZipFile):
-    assert _parameters(archive)["WRITE_ALLOW_LIST"] == ""
+def test_the_write_entry_point_lets_through_exactly_the_packages_postings(archive: zipfile.ZipFile):
+    assert _parameters(archive)["WRITE_ALLOW_LIST"].split(";") == list(ALLOW_LIST.write)
 
 
 def test_the_iflow_says_the_version_the_package_needs(archive: zipfile.ZipFile):
@@ -196,12 +197,66 @@ def test_each_adapter_has_the_properties_cpi_knows(archive: zipfile.ZipFile, dir
     assert found == [known, known]
 
 
-def test_the_receivers_pass_only_the_headers_named_and_find_the_cloud_connector(archive: zipfile.ZipFile):
+def _receiver(archive: zipfile.ZipFile, entry_point: str) -> dict[str, str]:
+    """The properties of the receiver that calls SAP for `entry_point` ("Read", "Write")."""
     flow = ET.fromstring(archive.read(IFLOW))  # noqa: S314  # the package's own file
-    adapters = [_properties(each) for each in flow.iter(f"{BPMN}messageFlow")]
+    [found] = [
+        each for each in flow.iter(f"{BPMN}messageFlow") if each.get("id") == f"MessageFlow_Receiver{entry_point}"
+    ]
+    return _properties(found)
 
-    for receiver in (each for each in adapters if each["direction"] == "Receiver"):
-        assert receiver["locationID"] == "{{CLOUD_CONNECTOR_LOCATION_ID}}"
-        assert receiver["allowedRequestHeaders"] == "Accept|Content-Type|If-Match|X-Correlation-Id"
-        assert receiver["allowedResponseHeaders"] == "Content-Type|ETag|sap-message"
-        assert receiver["enableMPLAttachments"] == "false"  # SAP's answers stay out of CPI's message log
+
+@pytest.mark.parametrize("entry_point", ["Read", "Write"])
+def test_each_receiver_finds_the_cloud_connector_and_keeps_saps_answers_out_of_the_log(
+    archive: zipfile.ZipFile, entry_point: str
+):
+    receiver = _receiver(archive, entry_point)
+
+    assert receiver["locationID"] == "{{CLOUD_CONNECTOR_LOCATION_ID}}"
+    assert receiver["enableMPLAttachments"] == "false"  # SAP's answers stay out of CPI's message log
+
+
+def test_the_read_receiver_passes_only_the_headers_of_a_read(archive: zipfile.ZipFile):
+    receiver = _receiver(archive, "Read")
+
+    assert receiver["allowedRequestHeaders"] == "Accept|Content-Type|If-Match|X-Correlation-Id"
+    assert receiver["allowedResponseHeaders"] == "Content-Type|ETag|sap-message"
+
+
+def test_the_write_receiver_passes_the_security_token_and_session_both_ways(archive: zipfile.ZipFile):
+    receiver = _receiver(archive, "Write")
+
+    assert receiver["allowedRequestHeaders"] == "Accept|Content-Type|If-Match|X-Correlation-Id|X-CSRF-Token|Cookie"
+    assert receiver["allowedResponseHeaders"] == "Content-Type|ETag|sap-message|X-CSRF-Token|Set-Cookie|Location"
+
+
+def test_the_write_receiver_sends_the_body_posted(archive: zipfile.ZipFile):
+    assert (_receiver(archive, "Write")["httpShouldSendBody"], _receiver(archive, "Read")["httpShouldSendBody"]) == (
+        "true",
+        "false",
+    )
+
+
+def test_the_flow_lets_the_security_token_and_session_in_from_the_hub(archive: zipfile.ZipFile):
+    flow = ET.fromstring(archive.read(IFLOW))  # noqa: S314  # the package's own file
+    settings = flow.find(f"{BPMN}collaboration/{BPMN}extensionElements")  # the flow's own, not its adapters'
+    assert settings is not None
+    allowed = _properties(settings)["allowedHeaderList"]
+
+    assert {"X-CSRF-Token", "Cookie"} <= set(allowed.split("|"))
+
+
+def test_the_write_entry_point_calls_sap_as_the_write_user_and_the_read_entry_point_as_the_read_user(
+    archive: zipfile.ZipFile,
+):
+    assert (_receiver(archive, "Write")["credentialName"], _receiver(archive, "Read")["credentialName"]) == (
+        "{{S4_WRITE_CREDENTIAL}}",
+        "{{S4_CREDENTIAL}}",
+    )
+
+
+def test_the_write_user_is_named_fcon_s4_write_until_the_customer_names_another(archive: zipfile.ZipFile):
+    assert (_parameters(archive)["S4_WRITE_CREDENTIAL"], _parameters(archive)["S4_CREDENTIAL"]) == (
+        "FCON_S4_WRITE",
+        "FCON_S4_READ",
+    )

@@ -248,6 +248,7 @@ def test_a_goods_issue_without_a_posting_date_is_posted_today(program: Program, 
         "MaterialDocumentYear": "2027",
         "GoodsMovementCode": "03",
         "PostingDate": "2027-01-31",
+        "ReferenceDocument": "",
     }
 
 
@@ -288,7 +289,9 @@ def test_a_sales_order_it_cannot_take_is_refused_whole(program: Program, state: 
     assert_nothing_kept(state)
 
 
-@pytest.mark.parametrize("quantity", ["0", "-1", "1.0001", "lots", "NaN", "Infinity", "10000000000", True, None, [2]])
+@pytest.mark.parametrize(
+    "quantity", ["0", "-1", "1.0001", "lots", "NaN", "Infinity", "10000000000", "1e30", True, None, [2]]
+)
 def test_a_quantity_that_is_not_above_0_with_at_most_3_places_is_refused(
     program: Program, state: SystemState, quantity: object
 ):
@@ -497,12 +500,14 @@ def test_a_key_that_is_not_the_sets_is_refused(program: Program, path: str, says
 @pytest.mark.parametrize(
     ("path", "expand", "says"),
     [
-        (SALES_ORDERS_PATH, "to_Partner", "$expand can only name to_Item, not 'to_Partner'."),
-        (SALES_ORDERS_PATH + "('1000000001')", "to_Item/to_PricingElement", "$expand can only name to_Item, not 'to_Item/to_PricingElement'."),
+        (SALES_ORDERS_PATH, "to_Partner", "$expand can only name to_Item, to_Item/to_PricingElement, not 'to_Partner'."),
+        (SALES_ORDERS_PATH + "('1000000001')", "to_Item/to_ScheduleLine", "$expand can only name to_Item, to_Item/to_PricingElement, not 'to_Item/to_ScheduleLine'."),
     ],
     ids=["list", "one"],
 )  # fmt: skip
-def test_an_expand_of_anything_but_the_items_is_refused(program: Program, path: str, expand: str, says: str):
+def test_an_expand_of_anything_but_the_items_or_their_prices_is_refused(
+    program: Program, path: str, expand: str, says: str
+):
     program.post(ORDERS, order())
 
     assert refusal(program.read(path, **{"$expand": expand})) == (400, says)

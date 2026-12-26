@@ -2,9 +2,10 @@
 
 Feather Connect's connector for SAP S/4HANA through SAP Integration Suite (CPI), shown as
 "Connector for SAP S/4HANA through SAP Integration Suite (CPI)": it reads products and selling
-prices from SAP S/4HANA's standard APIs, through one integration flow (an iFlow) in your SAP
-Integration Suite (issue #124, R13.8, ADR 0047). A flow package binds it through the
-`fcon.connectors` entry point (ADR 0041). This version only reads; writes come with #154.
+prices from SAP S/4HANA's standard APIs, and posts a store's sales into it as sales orders and
+goods movements, through one integration flow (an iFlow) in your SAP Integration Suite (issues
+#124 and #154, R13.8, ADR 0047). A flow package binds it through the `fcon.connectors` entry
+point (ADR 0041).
 
 **Support level: alpha.** It is built and tested against a simulated SAP S/4HANA behind a
 simulated iFlow; what it offers may still change.
@@ -108,16 +109,112 @@ A price SAP pushes to the hub's webhook receiver names its key; the hub reads th
 (#58). SAP pushes no deletes: compare the prices and products in full on a schedule to find what
 SAP no longer holds.
 
+## Posting sales (the write side)
+
+Operations. Each sale a flow routes to them is posted once into SAP through the iFlow's write
+entry point, as SAP's own document, with SAP's standard released APIs:
+
+| Operation | Posts | SAP's number, the delivery's destination id | The sale's id goes in |
+|---|---|---|---|
+| `sales_orders` | `API_SALES_ORDER_SRV`, `A_SalesOrder` with its items (`to_Item`) | the sales order, `1000000001` | `PurchaseOrderByCustomer` (35 characters) |
+| `goods_movements` | `API_MATERIAL_DOCUMENT_SRV`, `A_MaterialDocumentHeader` with its items (`to_MaterialDocumentItem`) | the material document's year and number, `2026/4900000001` | `ReferenceDocument` (16 characters) |
+
+A record is the document in SAP's own field names: the header's fields, and its items as a list
+under the items' navigation, each item a JSON object; SAP's documentation says what each field is.
+The flow's route transform maps a sale to it, since the order type, the sales organisation, the
+sold-to party, the plant, the storage location and the movement type are your own set-up. To keep
+the price charged at the till, give each sales order item its pricing condition under
+`to_PricingElement`, so SAP's price list does not replace it:
+
+```python
+def to_sales_order(sale: dict[str, object]) -> dict[str, object]:
+    """A sale of the store as a sales order (a route transform's work: your order type and sales area)."""
+    return {
+        "SalesOrderType": "OR",
+        "SalesOrganization": "1010",
+        "DistributionChannel": "10",
+        "OrganizationDivision": "00",
+        "SoldToParty": "10100001",
+        "to_Item": [
+            {
+                "Material": "FG-1001",
+                "RequestedQuantity": "2",
+                "RequestedQuantityUnit": "PC",
+                "to_PricingElement": [
+                    {"ConditionType": "PPR0", "ConditionRateValue": "340.00", "ConditionCurrency": "INR"}
+                ],
+            }
+        ],
+    }
+
+
+def to_goods_movement(sale: dict[str, object]) -> dict[str, object]:
+    """The same sale as a goods issue from the store's storage location."""
+    return {
+        "GoodsMovementCode": "03",
+        "to_MaterialDocumentItem": [
+            {
+                "Material": "FG-1001",
+                "Plant": "1010",
+                "StorageLocation": "101A",
+                "GoodsMovementType": "251",
+                "QuantityInEntryUnit": "2",
+                "EntryUnit": "PC",
+            }
+        ],
+    }
+```
+
+A return is a sale of its own to the same operations, with a returns order type and the reverse
+movement type (252); leave out of the goods movement the items that hold no stock.
+
+**Posted once.** The connector sets the sale's reference to its id, the record's key (with
+`#<n>` added for the pieces after the first, when a route transform splits a record), so SAP's
+users find the sale by its number. When the hub says a sale may have reached SAP already (an
+attempt cut short), the connector looks it up by that reference first ("search first") and keeps
+the document it finds. Two documents found for one sale fail the block, naming both.
+
+**What is refused**, as the delivery's outcome for that sale, the rest of the block posted:
+
+- before calling SAP, a record that is not an object, has no items or more than 1000, sets the
+  reference itself, or a sale whose id is longer than the reference holds ("SAP's reference
+  document holds at most 16 characters: INV-0000000000001 has 17");
+- a sale SAP turns down (400, 404, 409 or 422), with SAP's own message, cut to 300 characters;
+- a sale already posted that changed, or was deleted: "posted as sales order 1000000001: change or
+  cancel it in SAP". The hub never changes or deletes a posted document; the correction is made in
+  SAP. The delete of a sale never posted is already current.
+
+Any other refusal fails the block, with one reason, rather than refusing every sale one by one:
+CPI's (its allow-list, its role), SAP's 403 (the write user lacks a right), any other status.
+
+**SAP's security token.** SAP asks for a token before any change. The connector fetches it once
+for each block of an operation (a GET of the documents with `$top=0` and `X-CSRF-Token: Fetch`)
+and sends it, and SAP's session cookies, with each post of the block; it keeps them for that block
+only, never stores or logs them. A token SAP refuses is fetched once more and that post sent once
+more; refused again, the block fails: "SAP refused the security token for posting the sales
+orders, after fetching it again".
+
+```python
+sales_orders = sap.operation("sales_orders", connection="shop-erp")
+goods_movements = sap.operation("goods_movements", connection="shop-erp")
+```
+
+Each block logs its start and its correlation id, which the iFlow keeps as the CPI message's
+application id. No token, cookie, secret or value of a record is ever in a log line or a reason.
+
 ## The connection
 
-Only the read side is used in this version: `base_url`, `token_url`, `client_id`, the secret
-`client_secret`, `language` (`EN` unless set) and `condition_type` (`PPR0` unless set).
+Each side is set apart, the read side for the streams and the write side for the operations:
+`base_url`, `token_url`, `client_id`, the secret `client_secret`, `language` (`EN` unless set) and
+`condition_type` (`PPR0` unless set). The write side uses only the first four.
 
 - `base_url` is your CPI runtime's address, such as
   `https://<tenant>.it-cpi<region>.cfapps.<landscape>.hana.ondemand.com`. The connector adds the
-  iFlow's entry point (`/http/fcon/read`) itself, so a side can't be pointed at the other's.
+  iFlow's entry point (`/http/fcon/read`, `/http/fcon/write`) itself, so a side can't be pointed at
+  the other's.
 - `token_url`, `client_id` and `client_secret` are the client details of the CPI service key of
-  the technical user below; `token_url` is the key's `tokenurl` (ending `/oauth/token`). The hub
+  the side's technical user below (the read side's with the role `fcon.read`, the write side's with
+  `fcon.write`); `token_url` is the key's `tokenurl` (ending `/oauth/token`). The hub
   signs in with client credentials and sends the access token only to `base_url` (ADR 0044); the
   package's code never sees the secret.
 - `language` is the language a product's name is read in, as SAP spells it (`EN`, `DE`).
@@ -129,7 +226,9 @@ call of the package that the iFlow's allow-list lacks. It then reads each API's 
 changes nothing, and names every entity set, navigation and property the package reads that the
 metadata lacks (such as "SAP's API_SLSPRICINGCONDITIONRECORD_SRV lacks
 A_SlsPrcgConditionRecord.NumberOfDaysSinceLastChange, which this package reads": a release may not have the day count),
-then reads the first page of each stream. The write side says it is not configured.
+then reads the first page of each stream. On the write side, after the version and the write
+allow-list, it fetches SAP's security token on the sales orders and on the material documents,
+which posts nothing; the operations have no test of their own.
 
 Every call carries `X-Correlation-Id`, one new id per read, which the iFlow keeps as the
 message's application id: search for it in CPI's message monitor to find a failed read. A refused
@@ -144,8 +243,10 @@ point, give it the role fcon.read". Any other refusal gives its status alone, su
 
 The iFlow passes each call on to SAP's standard APIs unchanged and refuses any call off its
 allow-list. It has two entry points, each with its own allow-list and role: `/http/fcon/read/*`
-(role `fcon.read`) and `/http/fcon/write/*` (role `fcon.write`), whose allow-list is empty in this
-version. When SAP S/4HANA can't be reached (the Cloud Connector, the network), the iFlow
+(role `fcon.read`) and `/http/fcon/write/*` (role `fcon.write`). The write entry point lets
+through only the GET and the POST of `A_SalesOrder` and `A_MaterialDocumentHeader` (the token
+fetch, the search by reference, the post), passes SAP's security token, session cookies and
+`Location` both ways, and calls SAP as a user of its own. When SAP S/4HANA can't be reached (the Cloud Connector, the network), the iFlow
 answers 502, or 504 when SAP did not answer in time, marked as its own answer.
 
 1. **Build the archive** with the version of this package your flows use:
@@ -154,24 +255,30 @@ answers 502, or 504 when SAP did not answer in time, marked as its own answer.
    uv run python -m fcon_connector_sap_s4_cpi.iflow fcon-iflow.zip
    ```
 
-   Its read allow-list holds exactly the calls the package makes (its source is
+   Its read and write allow-lists hold exactly the calls the package makes (their source is
    `fcon_connector_sap_s4_cpi/allow_list.toml`).
 2. **Import it** into a package of your SAP Integration Suite (Design, Integrations and APIs,
    Import), and configure its parameters: `S4_VIRTUAL_HOST` and `S4_VIRTUAL_PORT` (SAP
    S/4HANA's virtual host and port in your Cloud Connector), `CLOUD_CONNECTOR_LOCATION_ID` (empty
-   for the subaccount's only Cloud Connector), `S4_CREDENTIAL` (the user credential below) and
-   `SAP_CLIENT`. Leave `IFLOW_VERSION`, `READ_ALLOW_LIST` and `WRITE_ALLOW_LIST` as the build set
+   for the subaccount's only Cloud Connector), `S4_CREDENTIAL` and `S4_WRITE_CREDENTIAL` (the user
+   credentials below, `FCON_S4_READ` and `FCON_S4_WRITE` unless you name others) and `SAP_CLIENT`. Leave `IFLOW_VERSION`, `READ_ALLOW_LIST` and `WRITE_ALLOW_LIST` as the build set
    them. Deploy it.
-3. **One SAP user, display only**: create a technical user in SAP S/4HANA with display rights on
-   `API_PRODUCT_SRV` and `API_SLSPRICINGCONDITIONRECORD_SRV`, nothing more, and deploy its user
-   and password in CPI as the user credential `S4_CREDENTIAL` names. Every call reaches SAP as
-   this user.
+3. **Two SAP users.** The read user, display only: a technical user in SAP S/4HANA with display
+   rights on `API_PRODUCT_SRV` and `API_SLSPRICINGCONDITIONRECORD_SRV`, nothing more, deployed in
+   CPI as the user credential `S4_CREDENTIAL` names; every read reaches SAP as this user. The
+   write user: another technical user with the rights to create and display sales orders
+   (`API_SALES_ORDER_SRV`) and material documents (`API_MATERIAL_DOCUMENT_SRV`), nothing more,
+   deployed as the user credential `S4_WRITE_CREDENTIAL` names; every posting reaches SAP as this
+   user. SAP must keep a session on one application server for the token to be accepted (sticky
+   sessions behind a load balancer).
 4. **One CPI technical user with the role `fcon.read`**: first create the custom roles `fcon.read`
    and `fcon.write` (Monitor, Integrations and APIs, User Roles), which a new tenant does not have.
    Give the client below `fcon.read` alone. Create a service instance of Process
    Integration Runtime (plan `integration-flow`) with the role `fcon.read` and the grant type
    client credentials, and a service key of it. Its `clientid`, `clientsecret` and `tokenurl` are
    the read side's `client_id`, `client_secret` and `token_url`.
+   **And one with the role `fcon.write`** for the write side, made the same way with `fcon.write`
+   alone: its key's details are the write side's.
 5. **Test the connection** in Feather Connect.
 
 A new version of this package that changes its calls comes with a new iFlow version: build and
@@ -179,7 +286,10 @@ import its archive again, and the connection's test says so until you do.
 
 ## Limits
 
-- Reads only: no writes until #154; the write entry point lets nothing through.
+- Posts only: a posted document is never changed or reversed by the hub (#216); no PATCH,
+  `If-Match` or `$batch` (#217); the write side does not fall back to the read side's client
+  (#218).
+- One document per sale per operation, posted one call each; a block's token is fetched once.
 - Prices are found changed by the day, not the minute: each read reads again every price changed
   or made on the days since the last read began, and one day more.
 - One condition type per connection; set a second connection for another.

@@ -23,21 +23,34 @@ from fcon_sdk.settings import Settings
 
 BASE_URL = "https://tenant.it-cpi.example.test"
 READ_ENTRY = f"{BASE_URL}/http/fcon/read/"
+WRITE_ENTRY = f"{BASE_URL}/http/fcon/write/"
+ENTRY_POINTS = "/http/fcon/"  # under the base address, each entry point's name
 NOW = datetime(2026, 12, 20, 9, 0, tzinfo=UTC)  # the tests' clock
 
 
 @dataclass(frozen=True)
 class Call:
-    """One signed-in call a connector made: its method, address and headers."""
+    """One signed-in call a connector made: its method, address, headers and body."""
 
     method: str
     url: str
     headers: Mapping[str, str]
+    body: bytes | None = None
+
+    @property
+    def entry_point(self) -> str:
+        """The iFlow's entry point called: "read" or "write"."""
+        return urlsplit(self.url).path.removeprefix(ENTRY_POINTS).split("/", 1)[0]
 
     @property
     def path(self) -> str:
-        """The SAP path under the read entry point, decoded: `sap/opu/odata/sap/API_PRODUCT_SRV/A_Product`."""
-        return unquote(urlsplit(self.url).path.removeprefix(urlsplit(READ_ENTRY).path))
+        """The SAP path under the entry point, decoded: `sap/opu/odata/sap/API_PRODUCT_SRV/A_Product`."""
+        return unquote(urlsplit(self.url).path.removeprefix(f"{ENTRY_POINTS}{self.entry_point}/"))
+
+    @property
+    def json(self) -> object:
+        """The body sent, as JSON."""
+        return json.loads(self.body or b"null")
 
     @property
     def query(self) -> dict[str, str]:
@@ -65,7 +78,7 @@ class FakeWeb:
         timeout_s: float = 30.0,
         cost: int = 1,
     ) -> WebAnswer:
-        call = Call(method, url, dict(headers or {}))
+        call = Call(method, url, dict(headers or {}), body)
         self.calls.append(call)
         return self.answer(call)
 
