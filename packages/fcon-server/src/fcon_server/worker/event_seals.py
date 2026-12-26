@@ -1,6 +1,8 @@
 """A hosted seal task's effect, run by a worker hosting its package (events-and-readiness, design decisions 3 and 4).
 
-The seal task of a pushed slice seals its waiting events, in order:
+The seal task of a pushed slice seals its waiting events, in order (a task pinned to a version that
+can't fetch, once the version in force can, takes none: it ends done, and the slice's next seal, of
+the version in force, takes them):
 
 1. what an earlier attempt of the task left open is cleaned up (a worker that died mid-fetch);
 2. a changes-only read is started under the task's id and its version of the slice opened at
@@ -12,9 +14,11 @@ The seal task of a pushed slice seals its waiting events, in order:
    dataset is on, its events are claimed row by row (`fcon_server.events.claims`), with the task's claim
    token and an expiry of the seal's time limit (at least the dataset's `fetch-time-limit`) plus
    a minute; none claimed, the read
-   is cleaned up and the task ends done; the host is handed the full events' records (each
-   key's newest, unless older than the one kept) or the keys to fetch; its blocks are written
-   fenced by the task's token, as any read's (`hosting.session.run_read`);
+   is cleaned up and the task ends done; the host is handed the keys to fetch, every key where
+   the dataset's definition in force fetches by key, however its events were stored, else the full
+   events' records (each key's newest, unless older than the one kept) (newest-version-wins,
+   decision 6); its blocks are written fenced by the task's token, as any read's
+   (`hosting.session.run_read`);
 4. one transaction, held to the seal's time limit: the run locked, the claim checked (a lost claim
    rolls it all back), the read sealed (`seal_in`, which makes the deliveries), the events marked,
    each sealed key's mark moved, the task ended done, and the slice's next seal task added while
@@ -33,7 +37,7 @@ dataset's `fetch-time-limit` for each batch of keys: the seal then ends done, ea
 tried once more, as a key left unanswered.
 A pushed dataset that names a budget asks for its fetch's calls through the session: a fetch that
 reaches a limit gives its events back untried, its read cleaned up, and parks the task waiting for
-the budget, as the slice's one open seal (call-budgets, design decision 6).
+the budget, as the slice's one open event seal (call-budgets, design decision 6).
 Log lines name counts, the task, its tenant and the dataset, never a key or a record.
 """
 
@@ -140,11 +144,12 @@ class _Claim:
     settings: FetchSettings
 
 
-def _claimed(
-    store: Store, context: Context, task: RunningTask, partition: PartitionDefinition, seal: timedelta
+def _claimed(  # noqa: PLR0913  # where it runs, the task, its slice, the seal's limit, whether to fetch
+    store: Store, context: Context, task: RunningTask, partition: PartitionDefinition, seal: timedelta, *, fetches: bool
 ) -> _Claim:
     """Claims the slice's events, fenced by the task's lease, and decides what goes to the host.
 
+    Every event is fetched by its key where the dataset's definition in force `fetches` (`chosen`).
     Events an earlier attempt left claimed are taken back first: the seal holds the slice's read lock.
     None is claimed when no flow reading the dataset is switched on any more: its events wait.
     The claim lasts as long as the seal may run, `seal` being its time limit, and at least the
@@ -166,7 +171,7 @@ def _claimed(
         is_cut = len(events) == most and has_events_left(tx, _partition_id(claimed.partition_id))
     if limit is not None and most < SEAL_AT and is_cut:  # a claim at its cap with nothing left was not cut
         _note_split(store, context, claimed, f"{limit.reason}; {most} events in this seal")
-    return _Claim(events, chosen(events, kept), settings)
+    return _Claim(events, chosen(events, kept, fetches=fetches), settings)
 
 
 def _note_split(store: Store, context: Context, claimed: ClaimedTask, reason: str) -> None:
@@ -237,7 +242,13 @@ def run_event_seal(  # noqa: PLR0913  # a hosted task's own arguments, and the s
         )
         return
     dataset = dataset_of(partition.dataset_id, partition.definition, partition.package_version_id)
-    way: Way = "fetch" if fetches_in_force(store, context, partition) else "read"
+    fetches = fetches_in_force(store, context, partition)
+    if fetches and partition.definition.get("event_kind") != "trigger":  # pinned to a version that can't fetch
+        _end_without_events(
+            store, context, task, partition
+        )  # the slice's next seal, of the version in force, takes them
+        return
+    way: Way = "fetch" if fetches else "read"
     values = cast(Values, partition.values)
     try:  # the slice's read lock of its way, before its events are claimed
         read = start_task_read(store, context, dataset, claimed, values, complete=False, way=way)
@@ -245,7 +256,7 @@ def run_event_seal(  # noqa: PLR0913  # a hosted task's own arguments, and the s
         with store.transaction(context) as tx:
             retry(tx, claimed, task.settings, PassingError(str(err), spends_try=False))
         return
-    claim = _claimed(store, context, task, partition, timedelta(seconds=seal_time_limit_s))
+    claim = _claimed(store, context, task, partition, timedelta(seconds=seal_time_limit_s), fetches=fetches)
     if not claim.events:
         _end_without_events(store, context, task, partition)
         return
@@ -507,16 +518,18 @@ def _would_queue_again(ending: ReadEnding, rejection: Rejection | None) -> bool:
 
 @dataclass(frozen=True)
 class _NextSeal:
-    """The slice's next seal task, queued or waiting."""
+    """The slice's next event seal, queued or waiting."""
 
     id: UUID
 
 
-# Locked, waiting for a worker claiming it meanwhile, whose claim skips it while locked here: the
-# seal that runs in this one's stead, and gets its rerun, is still queued or waiting when it is given.
+# The slice's next event seal, never a comparison's, which takes no events (newest-version-wins,
+# decision 5). Locked, waiting for a worker claiming it meanwhile, whose claim skips it while locked
+# here: the seal that runs in this one's stead, and gets its rerun, is still queued or waiting when
+# it is given.
 _NEXT_SEAL = """
     SELECT id FROM fcon.task
-    WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND partition_id = %(partition_id)s
+    WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND partition_id = %(partition_id)s AND is_hosted
         AND state IN ('queued', 'waiting')
     FOR UPDATE
 """
@@ -526,19 +539,19 @@ _NEXT_SEAL = """
 # (oauth2-tokens, design decision 8; B6). An engine move: no audit record.
 _NEXT_SEAL_RERUN_USED = """
     UPDATE fcon.task SET sign_in_rerun_used = true
-    WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND partition_id = %(partition_id)s
+    WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND partition_id = %(partition_id)s AND is_hosted
         AND state IN ('queued', 'waiting')
 """
 
 
 def _next_seal(tx: Transaction, partition_id: UUID) -> UUID | None:
-    """The slice's next seal task, queued or waiting, locked till the transaction ends: the one open seal a slice may have."""
+    """The slice's next event seal, queued or waiting, locked till the transaction ends: the one open event seal a slice may have."""
     found = tx.fetch_one(_NextSeal, _NEXT_SEAL, {"partition_id": partition_id})
     return None if found is None else found.id
 
 
 def _has_next_seal(tx: Transaction, partition_id: UUID) -> bool:
-    """Whether the slice has its next seal task queued or waiting (`_next_seal`)."""
+    """Whether the slice has its next event seal queued or waiting (`_next_seal`)."""
     return _next_seal(tx, partition_id) is not None
 
 

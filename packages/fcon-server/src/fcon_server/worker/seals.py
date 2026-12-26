@@ -7,12 +7,11 @@ token, so a lost lease rolls the seal back. A read that cannot be sealed (`Empty
 complete read found nothing in a slice that may not be empty) has the run's done reads cleaned up
 and fails the task, so the run fails and the slice is free for the next run; so does a route
 whose definition names no flow in the catalog, whose deliveries could get no task. A pushed
-dataset's comparison seal hands the events that came meanwhile, which found it holding their slice,
-to a hosted seal of their own (webhooks review 2). A database error,
+dataset's events have seal tasks of their own beside its comparison's (newest-version-wins, decision
+5), so this one takes none of them. A database error,
 or a seal over its time limit, tries it again later; the reads stay open.
 """
 
-from dataclasses import dataclass
 from uuid import UUID
 
 from fcon_server.data.reading import clean_up_in
@@ -24,11 +23,10 @@ from fcon_server.engine.barrier import reads_to_seal
 from fcon_server.engine.claims import ClaimedTask
 from fcon_server.engine.errors import LeaseLostError
 from fcon_server.engine.runs import lock_run
-from fcon_server.events.inbox import ensure_seal_tasks, pushed_dataset
 from fcon_server.store.context import Context
 from fcon_server.store.errors import StoreError
 from fcon_server.store.transaction import Store, Transaction
-from fcon_server.worker.definitions import change_kind, dataset_of, partition_of
+from fcon_server.worker.definitions import dataset_of, partition_of
 from fcon_server.worker.reads import RunningTask
 from fcon_server.worker.supervised import limit_time, log_ended, retry_after
 
@@ -74,30 +72,6 @@ def _seal(tx: Transaction, claimed: ClaimedTask) -> None:
     for read_id in reads_to_seal(tx, claimed).done:
         seal_in(tx, dataset, read_id)
     finish(tx, claimed)
-    if change_kind(partition.definition) == "events" and tx.fetch_one(
-        _Waiting, _EVENT_WAITING, {"id": claimed.partition_id}
-    ):
-        # events stored while this comparison's seal held the slice got it instead of a hosted seal of their own
-        ensure_seal_tasks(tx, pushed_dataset(tx, partition.dataset_name), [_partition_of(claimed)])
-
-
-@dataclass(frozen=True)
-class _Waiting:
-    """An event of the slice still waiting for its seal."""
-
-    id: UUID
-
-
-_EVENT_WAITING = """
-    SELECT id FROM fcon.inbox_event WHERE tenant_id = %(tenant_id)s AND partition_id = %(id)s AND state = 'waiting'
-    LIMIT 1
-"""
-
-
-def _partition_of(claimed: ClaimedTask) -> UUID:
-    """The seal task's slice: every seal task has one."""
-    assert claimed.partition_id is not None  # noqa: S101 - a seal task names its partition (engine-tasks, decision 4)
-    return claimed.partition_id
 
 
 def _dataset_name(store: Store, context: Context, claimed: ClaimedTask) -> str:

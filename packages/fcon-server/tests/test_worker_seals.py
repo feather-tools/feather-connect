@@ -268,7 +268,7 @@ _HOSTED_SEALS = """
 """
 
 
-def test_events_that_came_while_a_comparison_held_their_bucket_get_their_seal_when_it_seals(
+def test_an_event_that_comes_while_a_comparisons_seal_waits_gets_a_seal_of_its_own(
     store: Store, tenant: Context, package: str
 ):
     with store.transaction(tenant) as tx:
@@ -280,19 +280,9 @@ def test_events_that_came_while_a_comparison_held_their_bucket_get_their_seal_wh
         run_id = add_run(tx, NewRun(flow_id=flow.id, started_by="backfill"))
         assert run_id is not None
         start_run(tx, run_id)
-        add_task(tx, NewTask("read", flow.id, "1.0", run_id=run_id, partition_id=partition.id))
-        add_task(tx, NewTask("seal", flow.id, "1.0", run_id=run_id, partition_id=partition.id))
-        read = claim(tx, default_settings())
-        assert read is not None
-        found = partition_of(tx, read)
-    definition = dataset_of(found.dataset_id, found.definition, found.package_version_id)
-    start_read(store, tenant, definition, [{"bucket": 0}], read_id=read.id).add([{"id": 1}])
-    with store.transaction(tenant) as tx:  # an event comes while the comparison's seal holds the bucket
-        store_events(tx, pushed_dataset(tx, f"{package}.listed"), [Event("evt-2", record={"id": 2})])
-        finish(tx, read)
-        seal = claim(tx, default_settings())
-    assert seal is not None
+        add_task(tx, NewTask("seal", flow.id, "1.0", run_id=run_id, partition_id=partition.id))  # the comparison's
 
-    sealed(store, tenant, seal)
+    with store.transaction(tenant) as tx:
+        store_events(tx, pushed_dataset(tx, f"{package}.listed"), [Event("evt-2", record={"id": 2})])
 
     assert state(store, tenant, _HOSTED_SEALS, partition.id) == ["queued"]

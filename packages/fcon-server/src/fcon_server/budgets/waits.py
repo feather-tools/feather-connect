@@ -109,8 +109,8 @@ def park(  # noqa: PLR0913  # the task, the wait the take answered, and the bloc
 def hand_on(tx: Transaction, claimed: ClaimedTask, next_id: UUID, waited: MustWait) -> None:
     """Hands the claimed task's wait to `next_id`, the queued task that runs in its stead, queued again at once if there is room.
 
-    A seal told to wait while its slice's next seal is queued is cancelled for it (the slice has one
-    open seal); without its wait, the next one would run into the full budget at once, unseen, again
+    An event seal told to wait while its slice's next one is queued is cancelled for it (the slice has
+    one open event seal); without its wait, the next one would run into the full budget at once, unseen, again
     and again (convention 19).
     """
     full_ends = full_until(tx, waited.budget, waited.priority, waited.calls, is_urgent=claimed.trigger in URGENT)

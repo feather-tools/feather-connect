@@ -118,14 +118,7 @@ def killed_after_each_step(hub: Hub, killed: Callable[[Hub, int, list[object]], 
     [
         killed_event_seal,
         killed_comparison_read,
-        pytest.param(
-            killed_comparison_seal,
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="task 3.9: one open seal task of each kind per slice (today a killed comparison seal is never"
-                " returned beside a queued event seal, which then loops)",
-            ),
-        ),
+        killed_comparison_seal,
     ],
     ids=["event-seal", "comparison-read", "comparison-seal"],
 )
@@ -160,7 +153,7 @@ def test_09_events_sealed_by_workers_whose_clocks_disagree_keep_the_shops_order(
 
 
 @pytest.mark.parametrize("clock", list(CLOCKS.values()), ids=list(CLOCKS))
-@pytest.mark.xfail(strict=True, reason="task 3.9: events sealed beside a comparison of their slice")
+@pytest.mark.xfail(strict=True, reason="task 3.6: the seal compares each copy by its tickets")
 def test_09_a_comparison_overlapped_by_an_event_gives_the_same_result_whatever_the_workers_clocks(
     hub: Hub, clock: Callable[[], Clock]
 ):
@@ -220,7 +213,6 @@ def slice_locked(hub: Hub) -> Generator[None]:
 
 
 @pytest.mark.parametrize("comparison_first", [True, False], ids=["comparison-first", "event-seal-first"])
-@pytest.mark.xfail(strict=True, reason="task 3.9: events sealed beside a comparison of their slice")
 def test_14_a_comparisons_seal_and_an_event_seal_at_the_same_moment_both_end_done(hub: Hub, comparison_first: bool):
     hub.shop.has({str(ORDER): order(ORDER, "paid")})
     hub.start_comparison()
@@ -228,7 +220,9 @@ def test_14_a_comparisons_seal_and_an_event_seal_at_the_same_moment_both_end_don
     hub.run_next(hub.worker(), "read")
     hub.shop.has({str(ORDER): order(ORDER, "shipped")})
     hub.push(ORDER)
-    seals = [lambda: hub.run_next(hub.worker(), "seal"), lambda: hub.run_next(hub.worker(), "event-seal")]
+    hub.ready_now()
+    claimed = {each.is_hosted: each for each in (hub.claimed(["seal"]), hub.claimed(["seal"])) if each is not None}
+    seals = [lambda: hub.worker().run(claimed[False]), lambda: hub.worker().run(claimed[True])]  # both claimed first
 
     with slice_locked(hub):  # both wait for the slice's lock, then go at once
         steps = [hub.background(each) for each in (seals if comparison_first else seals[::-1])]

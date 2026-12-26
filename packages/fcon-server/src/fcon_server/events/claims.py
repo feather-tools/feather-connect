@@ -213,14 +213,16 @@ class Chosen:
     superseded: frozenset[UUID] = field(default_factory=frozenset[UUID])
 
 
-def chosen(claimed: Sequence[ClaimedEvent], kept: Mapping[str, EventMark]) -> Chosen:
+def chosen(claimed: Sequence[ClaimedEvent], kept: Mapping[str, EventMark], *, fetches: bool = False) -> Chosen:
     """What goes to the host for the claimed events, given the mark kept for each key.
 
-    Trigger events fetch each key once. A full event older than the one kept for its key is left
-    out first, so it never hides a newer one; of the key's others, the newest is sealed, and every
-    other is older than it.
+    Where the dataset's definition in force `fetches` by key, or any event only names its record,
+    each key is fetched once: an event's own copy is never used then (newest-version-wins, design
+    decision 6). Else a full event older than the one kept for its key is left out first, so it
+    never hides a newer one; of the key's others, the newest is sealed, and every other is older
+    than it.
     """
-    if any(each.kind == "trigger" for each in claimed):
+    if fetches or any(each.kind == "trigger" for each in claimed):
         return Chosen(fetch=tuple(dict.fromkeys(each.key for each in claimed)))
     older = {each.id for each in claimed if each.key in kept and is_older(each.mark, kept[each.key])}
     by_key: dict[str, list[ClaimedEvent]] = defaultdict(list)

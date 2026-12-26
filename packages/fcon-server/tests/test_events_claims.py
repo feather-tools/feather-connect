@@ -10,7 +10,7 @@ from uuid import UUID
 
 from fcon_sdk.boundary.event_reads import EventRecord, spelled_event
 from fcon_sdk.boundary.frames import BLOCK_CAP, HEADER_CAP
-from fcon_server.events.claims import ClaimedEvent, chosen, cut_to_fit, fitting, in_claim_order
+from fcon_server.events.claims import Chosen, ClaimedEvent, chosen, cut_to_fit, fitting, in_claim_order
 from fcon_server.events.ordering import EventMark
 
 TEN = datetime(2026, 10, 18, 10, 0, tzinfo=UTC)
@@ -53,6 +53,13 @@ def test_an_event_older_than_the_kept_one_never_hides_a_newer_one_of_its_key():
     retry = an_event(2, payload_text='{"status": "new"}', sequence=9)
 
     assert chosen([update, retry], {"1001": EventMark(10, TEN)}).sent == (update,)
+
+
+def test_an_event_stored_with_its_record_is_fetched_once_the_definition_in_force_fetches():
+    """Newest-version-wins, design decision 6: whether an event is fetched is decided at its seal, not by how it was stored."""
+    sent_whole = an_event(1, payload_text='{"status": "as-sent"}')
+
+    assert chosen([sent_whole], {}, fetches=True) == Chosen(fetch=("1001",))
 
 
 def test_a_claim_hands_over_no_more_keys_than_a_frames_header_holds():

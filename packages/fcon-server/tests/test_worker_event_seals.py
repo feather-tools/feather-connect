@@ -978,6 +978,20 @@ def test_a_host_crashing_while_its_slices_next_seal_is_queued_ends_the_task_for_
     )
 
 
+def test_a_host_crashing_while_only_a_comparisons_seal_of_its_slice_is_queued_is_tried_again(shop: Shop):
+    """A comparison's seal never takes an event seal's events (newest-version-wins, design decision 5)."""
+    shop.crashes()
+    shop.push("fetched", Event("evt-1", key="1001"))
+    task = shop.claimed()
+    with shop.store.transaction(shop.tenant) as tx:  # the comparison's seal of the slice
+        run_id = add_run(tx, NewRun(task.flow_id, "backfill"))
+        add_task(tx, NewTask("seal", task.flow_id, "1.0", run_id=run_id, partition_id=task.partition_id))
+
+    shop.sealed(task)
+
+    assert task_state(shop, task.id) == "queued"
+
+
 def test_a_reclaimed_task_cleans_up_its_earlier_read_and_takes_its_events_again(shop: Shop):
     shop.holds({"1001": {"order_id": 1001, "status": "paid"}})
     shop.push("fetched", Event("evt-1", key="1001"))

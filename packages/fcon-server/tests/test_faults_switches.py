@@ -35,7 +35,6 @@ def hub(
         yield opened
 
 
-@pytest.mark.xfail(strict=True, reason="task 3.9: events fetched by the definition in force")
 def test_17_an_event_stored_with_its_record_before_fetch_came_in_is_fetched(
     store: Store, store_source: ConnectionSource, tenant: Context, database_url: str, tmp_path: Path
 ):

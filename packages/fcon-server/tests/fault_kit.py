@@ -558,23 +558,24 @@ class Hub:
             )
             budgets.wake(tx, "shop-api")
 
-    def claimed(self, kinds: Sequence[str] = KINDS) -> ClaimedTask | None:
+    def claimed(self, kinds: Sequence[str] = KINDS, *, hosting: bool = True) -> ClaimedTask | None:
         """The tenant's next task of these kinds, claimed; None when there is none.
 
         What can be claimed now goes first; only when nothing can, the waits run out at once (`ready_now`),
-        as time passing would, so a task tried again later never starves the others.
+        as time passing would, so a task tried again later never starves the others. A claim not
+        `hosting` the package takes no event seal: a run's seal only, as one beside them is claimed.
         """
-        found = self._claim(kinds)
+        found = self._claim(kinds, hosting=hosting)
         if found is None:
             self.ready_now()
-            found = self._claim(kinds)
+            found = self._claim(kinds, hosting=hosting)
         return found
 
-    def _claim(self, kinds: Sequence[str]) -> ClaimedTask | None:
+    def _claim(self, kinds: Sequence[str], *, hosting: bool) -> ClaimedTask | None:
         """Claims the next task of these kinds; another tenant's, which an earlier test left behind, is cancelled."""
         while True:
             with self.store.transaction(self.tenant) as tx:
-                hosted = [(self.package, version) for version in self.codes]
+                hosted = [(self.package, version) for version in self.codes] if hosting else []
                 found = claim(tx, SETTINGS, hosted, kinds, self.tenant.tenant_id)
             if found is None or found.tenant_id == self.tenant.tenant_id:
                 return found
@@ -585,8 +586,11 @@ class Hub:
                 )
 
     def run_next(self, worker: Worker, kind: str) -> ClaimedTask:
-        """Claims the next task of `kind` and runs it with `worker`: "plan", "read", "seal", or "event-seal"."""
-        claimed = self.claimed(["seal"] if kind == "event-seal" else [kind])
+        """Claims the next task of `kind` and runs it with `worker`: "plan", "read", "seal", or "event-seal".
+
+        A "seal" is a run's, never an event seal queued beside it (newest-version-wins, decision 5).
+        """
+        claimed = self.claimed(["seal"] if kind == "event-seal" else [kind], hosting=kind != "seal")
         assert claimed is not None, f"no {kind} task to run"
         assert claimed.is_hosted == (kind == "event-seal"), f"the next {claimed.kind} task is not an {kind}"
         worker.run(claimed)
