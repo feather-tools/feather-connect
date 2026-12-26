@@ -209,6 +209,7 @@ def test_following_a_record_shows_its_slice_its_last_change_and_its_fields(
     )
 
 
+@pytest.mark.xfail(strict=True, reason="task 3.13: fcon data read in full says its deletes itself")
 def test_a_record_a_complete_read_left_out_was_removed_at_the_source(
     database: str, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ):
@@ -336,6 +337,7 @@ def test_an_empty_complete_read_is_refused_saying_it_would_empty_the_slice(
     )
 
 
+@pytest.mark.xfail(strict=True, reason="task 3.13: fcon data read in full says its deletes itself")
 def test_a_refused_empty_read_leaves_the_slice_free_for_the_next(
     database: str, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ):
