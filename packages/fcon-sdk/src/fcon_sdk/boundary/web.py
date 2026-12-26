@@ -386,17 +386,23 @@ class WebClient:
         return call
 
     @staticmethod
+    def _received(open_: Any, call: urllib.request.Request, timeout_s: float) -> WebAnswer:  # Any: as `_sent`
+        """Sends the call and reads its whole answer, an error status's body too, for `_sent` to judge a cut one."""
+        try:
+            with open_(call, timeout=timeout_s) as answer:
+                return WebAnswer(answer.status, _headers(answer.headers), answer.read())
+        except urllib.error.HTTPError as err:
+            with err:  # its body is read here or never
+                return _answer_or_retry(call.get_method(), call.full_url, err)
+
+    @staticmethod
     def _sent(
         open_: Any, call: urllib.request.Request, timeout_s: float
     ) -> WebAnswer:  # Any: urlopen, or an opener's open
         """Sends the call and gives the answer; raises `Retry` for one that may change on its own or no answer."""
         method, url = call.get_method(), call.full_url
         try:
-            with open_(call, timeout=timeout_s) as answer:
-                return WebAnswer(answer.status, _headers(answer.headers), answer.read())
-        except urllib.error.HTTPError as err:
-            with err:  # its body is read here or never
-                return _answer_or_retry(method, url, err)
+            return WebClient._received(open_, call, timeout_s)
         except (urllib.error.URLError, TimeoutError) as err:
             raise Retry(reason=f"{method} {urlsplit(url).hostname} could not be reached: {err}") from None
         except (http.client.HTTPException, ConnectionError) as err:  # dropped or cut short after the call was sent

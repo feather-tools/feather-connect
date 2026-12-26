@@ -26,8 +26,8 @@ class _Answers(BaseHTTPRequestHandler):
         if self.path == "/dropped":  # the call taken, then the connection closed with no answer
             self.close_connection = True
             return
-        if self.path == "/cut":  # an answer promising more body than it sends
-            self.send_response(200)
+        if self.path in ("/cut", "/cut-refusal"):  # an answer promising more body than it sends
+            self.send_response(200 if self.path == "/cut" else 400)
             self.send_header("Content-Length", "100")
             self.end_headers()
             self.wfile.write(b"part")
@@ -67,7 +67,10 @@ def test_an_answers_other_repeated_header_is_joined_by_a_comma(address: str, pat
     assert answer.headers["x-part"] == "a, b"
 
 
-@pytest.mark.parametrize(("path", "error"), [("/dropped", "RemoteDisconnected"), ("/cut", "IncompleteRead")])
+@pytest.mark.parametrize(
+    ("path", "error"),
+    [("/dropped", "RemoteDisconnected"), ("/cut", "IncompleteRead"), ("/cut-refusal", "IncompleteRead")],
+)
 def test_a_call_answered_with_no_whole_answer_is_retried(address: str, path: str, error: str):
     with pytest.raises(Retry, match=f"GET 127.0.0.1 gave no whole answer: {error}"):
         WebClient().request("GET", f"{address}{path}")
