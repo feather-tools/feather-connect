@@ -21,7 +21,7 @@ deletes as the words choose) or the route "order-log" (append), each through the
 database's read user and write user, TLS turned off unless the scenario says otherwise: the
 database offers none.
 
-A delivery is waited for as the worker makes it after a run; a reverse is asked for with
+Runs, events and deliveries are pages/flow_runs.py's; a reverse is asked for with
 `fcon data reverse <delivery> --reason <text>` and made by the worker. The deliveries, their
 attempts and the reads' counts are read from the scenario's database. Every name, code text and
 phrase of the flow package the steps rely on lives here.
@@ -29,16 +29,14 @@ phrase of the flow package the steps rely on lives here.
 
 import time
 import tomllib
-import uuid
 from datetime import timedelta
 from decimal import Decimal
 
 import psycopg
 
 from pages import shop_database as db
-from pages.connector_project import FIRST_VERSION, MODULE, PACKAGE, ConnectorProject
-from pages.database_commands import Result
-from pages.workers import DELIVERY_ENDED_STATES
+from pages.connector_project import FIRST_VERSION, MODULE, PACKAGE
+from pages.flow_runs import DATA, POLL_S, FlowRuns
 from support import stack
 
 POSTGRES_PACKAGE = "fcon-connector-postgres"
@@ -61,11 +59,10 @@ PAID_QUERY = "SELECT * FROM orders WHERE status = 'paid'"
 WHOLE_DELETE_CAP = 1.0  # a full read may delete every order: the scenarios delete one of two
 DELETES = {"remove the row": "apply", "leave the row": "skip", "mark it in": "soft"}  # by the words' choice
 
-# The hub's words and states for a delivery and a reverse (the deliveries' ledger).
-APPLIED, REVERSED = "applied", "reversed"
-DATA, REVERSE, REASON_FLAG = "data", "reverse", "--reason"
+# The hub's words and state for a reverse (the deliveries' ledger).
+REVERSED = "reversed"
+REVERSE, REASON_FLAG = "reverse", "--reason"
 REVERSE_ENDS_WITHIN_S = 90  # the worker's next look for work, its host's start and the reverse
-POLL_S = 1.0
 
 # What the package says (fcon_connector_postgres), as the steps check it.
 NO_LONGER_HOLDS = "the record of changes no longer holds delivery %s"
@@ -98,7 +95,6 @@ from fcon_connector_postgres import package as postgres
 _ORDERS = ('\norders = fc.Dataset("%(dataset)s", source=postgres.stream("table", connection="%(connection)s", '
            'table="%(table)s", key="%(key)s"%(options)s)%(change)s)\n')  # fmt: skip
 _NAMED_BY_EVENTS = ", change=fc.Events()"  # the dataset is told of changes by events, and fetches each
-STORED_WITHIN_S = 90  # a worker's start, its host's, a few seconds until the events are sealed, and the fetch
 _PAID_ORDERS = ('\npaid_orders = fc.Dataset("%(dataset)s", source=postgres.stream("query", connection="%(connection)s", '
                 'sql=%(sql)r, key="%(key)s", cursor="%(cursor)s"))\n')  # fmt: skip
 _BY_STORE = ('\norders = fc.Dataset("%(dataset)s", source=fc.Slices("%(field)s", [\n%(rows)s]), key="%(key)s", '
@@ -111,20 +107,6 @@ _INTO_MEMORY = '\n%(variable)s = fc.Flow("%(flow)s", %(dataset)s, to=[MemoryDest
 _ROUTE = ('\norders_out = fc.Flow("%(flow)s", orders, to=[fc.Route(postgres.operation("%(operation)s", '
           'connection="%(connection)s", table="%(table)s", key="%(key)s"%(options)s), name="%(route)s"%(route_options)s)])\n')  # fmt: skip
 
-_DELIVERIES = """
-    SELECT delivery.id::text, delivery.state, (
-        SELECT string_agg(coalesce(attempt.error_message, ''), ' | ' ORDER BY attempt.number)
-        FROM fcon.delivery_attempt AS attempt
-        WHERE attempt.tenant_id = delivery.tenant_id AND attempt.delivery_id = delivery.id
-    ), (
-        SELECT count(*) FROM fcon.task AS task
-        WHERE task.tenant_id = delivery.tenant_id AND task.delivery_id = delivery.id AND task.state = 'failed'
-    )
-    FROM fcon.delivery AS delivery
-    JOIN fcon.catalog_entry AS route ON route.tenant_id = delivery.tenant_id AND route.id = delivery.route_id
-    WHERE route.name = %(name)s
-    ORDER BY delivery.created_at
-"""
 _APPLIED_ATTEMPT = """
     SELECT started_at, ended_at FROM fcon.delivery_attempt
     WHERE delivery_id = %(id)s AND state = 'succeeded' ORDER BY number DESC LIMIT 1
@@ -135,17 +117,6 @@ _DELETED = """
     WHERE dataset.name = %(name)s AND version.state = 'sealed'
 """
 _READ_COUNTS = "SELECT records_read FROM fcon.task WHERE run_id = %(id)s AND kind = 'read' ORDER BY created_at"
-
-
-class Delivery:
-    """A delivery of a route as the hub's ledger holds it: its id, its state, its attempts' messages, its failed tasks."""
-
-    def __init__(self, row):
-        self.id, self.state, messages, self.failed_tasks = row
-        self.messages = messages or ""
-
-    def __repr__(self):
-        return "delivery %s %s (%s; %d failed task(s))" % (self.id, self.state, self.messages, self.failed_tasks)
 
 
 def _code_options(**given):
@@ -159,20 +130,15 @@ def _code_options(**given):
     return "".join(shown)
 
 
-class PostgresProject(ConnectorProject):
+class PostgresProject(FlowRuns):
     """The scenario's shop database and its flow package: declared, recorded, its connection set, run and delivered."""
 
     def __init__(self, world, catalog, workers, connections):
         super().__init__(world, catalog, workers, connections)
         self.shop = db.ShopDatabase(world)
-        self.workers_catalog = catalog  # pages/catalog_commands.py: the operator's `fcon settings set`
         self.postgres_installed = False
-        self.flow = None  # the flow "the flow" means: the one declared last
-        self.route = None  # the route the scenario's deliveries go to
         self.tls_mode = NO_TLS  # what both sides are set to; None leaves it unset
         self.sides_set = False
-        self.runs_of_flow = []  # the ids of the runs of the scenario's flow, in order
-        self.stored_before = []  # the dataset's records stored before the latest run
         self.reversed = None  # the delivery the operator reversed
 
     def close(self):
@@ -220,29 +186,6 @@ class PostgresProject(ConnectorProject):
         """The dataset "orders" told of changes by events that only name an order, each fetched from the shop's table."""
         self.declare_orders(cursor=None, change=_NAMED_BY_EVENTS)
         self.read_into_memory()
-
-    def tell_of(self, order_id):
-        """The shop's event naming the order pushed (`fcon data push`), the flow switched on and a worker running."""
-        self.ensure_recorded()
-        if not self.workers.is_running():
-            switched = self.workers_catalog.set(self.full_name(self.flow), "switch", "on")
-            assert switched.ended_well(), "the flow was not switched on: %r" % switched
-            self.workers.folders[(PACKAGE, self.recorded[-1])] = self.folder
-            self.workers.start_versions((PACKAGE, self.recorded[-1]))
-        file = self.folder / "event.jsonl"
-        file.write_text('{"id": "%s", "key": "%d"}\n' % (uuid.uuid4().hex, order_id), encoding="utf-8")
-        pushed = self._fcon([DATA, "push", self.full_name(ORDERS), str(file)])
-        assert pushed.ended_well(), "the event was not taken: %r" % pushed
-
-    def comes_to(self, holds, what):
-        """Why `holds()` never came true in time, naming `what`, if it did not."""
-        deadline = time.monotonic() + STORED_WITHIN_S
-        while not holds():
-            if time.monotonic() > deadline:
-                return "the dataset did not come to %s within %d s: %r; the worker printed:\n%s" % (
-                    what, STORED_WITHIN_S, self.stored(ORDERS), self.workers.output())  # fmt: skip
-            time.sleep(POLL_S)
-        return None
 
     def comes_to_hold_total(self, order_id, total):
         """Why the dataset's newest version of the order never had that total, if it did not."""
@@ -330,65 +273,7 @@ class PostgresProject(ConnectorProject):
         self.ensure_recorded()
         return self.connections.test(CONNECTION, folder=self.folder)
 
-    # -- runs and deliveries ----------------------------------------------------------------
-
-    def _queue(self):
-        """A run of the scenario's flow at the recorded version, a worker for the flow package started unless one runs."""
-        self.ensure_recorded()
-        if self.workers.is_running():
-            return self.workers.queue_project_flow(self.folder, PACKAGE, self.flow, self.recorded[-1])
-        return self._run(self.flow)
-
-    def run(self):
-        """A run of the scenario's flow, to its successful end, and the deliveries it made, each applied."""
-        before = len(self.deliveries())
-        self.stored_before = self.stored(self.latest_dataset) if self.runs_of_flow else []
-        run_id = self._queue()
-        self.runs_of_flow.append(run_id)
-        why = self.workers.run_succeeded(run_id)
-        if why:
-            raise AssertionError(why)
-        if self.route is not None:
-            made = self.wait_for_deliveries(before)
-            not_applied = [delivery for delivery in made if delivery.state != APPLIED]
-            if not_applied:
-                raise AssertionError("the run's deliveries did not apply: %r\n%s" % (made, self.workers.output()))
-
-    def run_failing(self):
-        """A run of the scenario's flow, queued: its id. Its end is for the step that checks it."""
-        run_id = self._queue()
-        self.runs_of_flow.append(run_id)
-        return run_id
-
-    def deliveries(self):
-        """The deliveries of the scenario's route, in the order they were made."""
-        if self.route is None or not self.recorded:
-            return []
-        with psycopg.connect(self.world.scenario_database, autocommit=True) as connection:
-            rows = connection.execute(_DELIVERIES, {"name": self.full_name(self.route)}).fetchall()
-        return [Delivery(row) for row in rows]
-
-    def wait_for_deliveries(self, before):
-        """The route's deliveries made after the first `before`, once there is one and every one has ended."""
-        deadline = time.monotonic() + stack.COMMAND_TIMEOUT_S
-        while time.monotonic() < deadline:
-            made = self.deliveries()[before:]
-            if made and all(delivery.state in DELIVERY_ENDED_STATES for delivery in made):
-                return made
-            time.sleep(POLL_S)
-        raise AssertionError("the route %s's deliveries did not end: %r\n%s" % (self.route, self.deliveries(),
-                                                                              self.workers.output()))  # fmt: skip
-
-    def latest_delivery(self):
-        """The route's latest delivery."""
-        made = self.deliveries()
-        if not made:
-            raise AssertionError("the route %s has no delivery" % self.route)
-        return made[-1]
-
-    def delivery_failed_saying(self, *texts):
-        """Why no delivery of the route ended failed, saying every one of `texts`, if none did."""
-        return self.workers.route_delivery_failed_saying(self.full_name(self.route), *texts)
+    # -- deliveries and reverses ------------------------------------------------------------
 
     def delivered_between(self):
         """(when the latest delivery's applied attempt started, when it ended), as the hub recorded them."""
@@ -420,19 +305,7 @@ class PostgresProject(ConnectorProject):
             return None
         return "expected the reverse to fail, saying %r; %r" % (texts, now)
 
-    def _fcon(self, arguments):
-        """An `fcon` command on the scenario's database, as the operator runs it."""
-        settings = {"FCON_DATABASE_URL": self.world.scenario_database, "PYTHONIOENCODING": "utf-8"}
-        code, out, err, timed_out = stack.finish_fcon(stack.start_fcon(arguments, settings))
-        self.world.screen.command("fcon " + " ".join(arguments), out + err, code)
-        return Result(" ".join(arguments), code, out, err, timed_out)
-
     # -- what the reads stored ------------------------------------------------------------
-
-    def stored(self, dataset):
-        """The records the dataset's sealed versions hold, version by version."""
-        asked = {"package": PACKAGE, "dataset": dataset, "state": "sealed"}
-        return self.workers.engine_work("stored", asked)["records"]
 
     def order_ids_stored(self, dataset):
         """The order numbers the dataset's sealed versions hold, sorted."""
@@ -448,7 +321,3 @@ class PostgresProject(ConnectorProject):
         with psycopg.connect(self.world.scenario_database, autocommit=True) as connection:
             return [row[0] for run_id in self.runs_of_flow
                     for row in connection.execute(_READ_COUNTS, {"id": run_id}).fetchall()]  # fmt: skip
-
-    def read_failed_saying(self, text):
-        """Why the latest run of the flow did not fail, its read saying `text`, if it did not."""
-        return self.workers.run_failed_saying(self.runs_of_flow[-1], text)
