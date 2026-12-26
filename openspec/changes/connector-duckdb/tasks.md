@@ -16,7 +16,7 @@
 
 ## 3. What no scenario drives — each arrives with the inner test that needs it
 
-- [ ] 3.1 The library: a `Secret | None` field without a value is None, its schema says so, and the switch-on checks don't need it (design 5)
+- [x] 3.1 The library: a `Secret | None` field without a value is None, its schema says so, and the switch-on checks don't need it (design 5)
 - [ ] 3.2 The library: `fcon_sdk.kit.tables`, taken out of the Postgres connector, whose tests stay as they are (design 7)
 - [ ] 3.3 The workspace member `packages/connectors/fcon-connector-duckdb`: `pyproject.toml` (fcon-sdk and duckdb), the entry point, the package object "Connector for DuckDB and MotherDuck"; the root `pyproject.toml`, the image's Dockerfile and CI name it
 - [ ] 3.4 The connection: a file or MotherDuck, the wait for a busy file, a missing file, the file's permissions, DuckDB's limits; errors as `Retry`, `Fail` or a refused row, no value in a message (design 3, 4, 8)

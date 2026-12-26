@@ -32,8 +32,9 @@ class Needed:
 def _needed_of(connector: Mapping[str, Any], connection: str) -> list[Needed]:
     """The values one connector needs, named as the server names them (`<side>.<name>`).
 
-    Every secret (its field's default is only the secret's name, `fcon_sdk.settings`), and each
-    plain setting its schema requires with no default.
+    Every secret but one that may be left unset, its type allowing null (a secret field's default is
+    only the secret's name, `fcon_sdk.settings`), and each plain setting its schema requires with
+    no default.
     """
     schema = cast(Mapping[str, Any], connector.get("settings_schema") or {})
     properties = cast(Mapping[str, Mapping[str, Any]], schema.get("properties", {}))
@@ -43,7 +44,8 @@ def _needed_of(connector: Mapping[str, Any], connection: str) -> list[Needed]:
     for field, described in properties.items():
         secret = described.get("x-fcon-secret")
         if secret is not None:
-            needed.append(Needed(connection, side_name(side, str(secret)), is_secret=True))
+            if "null" not in described.get("type", ""):
+                needed.append(Needed(connection, side_name(side, str(secret)), is_secret=True))
         elif field in required and "default" not in described:
             needed.append(Needed(connection, side_name(side, str(field)), is_secret=False))
     return needed
