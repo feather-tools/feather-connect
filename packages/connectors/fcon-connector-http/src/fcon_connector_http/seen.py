@@ -43,7 +43,8 @@ class Seen:
             if is_older(moment, self.changed_at.get(key)):
                 continue
             was_given = key in self.changed_at and key not in self.deleted
-            self.changed_at[key] = moment
+            if moment is not None or key not in self.changed_at:  # a copy that says no time keeps the one known
+                self.changed_at[key] = moment
             if moment is not None and (self.latest is None or is_older(self.latest, moment)):
                 self.latest = moment
             if is_marked(self.mark, record):

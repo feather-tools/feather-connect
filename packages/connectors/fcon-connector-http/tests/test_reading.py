@@ -464,6 +464,17 @@ def test_an_older_copy_of_a_record_never_follows_a_newer_one(context: MakeContex
     assert ids_of(blocks_of(orders(changed=SINCE, pages=way), context(answer))) == [1, 2]
 
 
+def test_a_copy_that_says_no_time_lets_no_older_one_follow(context: MakeContext):
+    way, answer = pages([changed(1, "12:00"), changed(2, "10:00")], [changed(1, None)], [changed(1, "11:00")])
+
+    blocks = blocks_of(orders(changed=SINCE, pages=way), context(answer))
+
+    assert [record["updated_at"] for block in blocks for record in block.records if record["id"] == 1] == [
+        "2026-12-26T12:00:00Z",
+        None,
+    ]
+
+
 def test_a_list_not_asked_by_change_is_read_whole_with_no_position(context: MakeContext):
     [block] = blocks_of(orders(), context(lambda _: answer_of([changed(1001, "10:00")])))
 
