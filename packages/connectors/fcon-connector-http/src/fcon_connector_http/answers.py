@@ -29,7 +29,9 @@ _RANGE = re.compile(r"\w+ (?P<first>\d+)-(?P<last>\d+)/(?P<total>\d+|\*)")  # Co
 _MORE_FLAGS = ("has_more", "hasMore")  # of `_MORE_FIELDS`, those that are true or false, not a cursor
 _ABOUT_PAGES = ("links", "_links", "meta", "paging", "pagination")
 _LINK = re.compile(r"<([^<>]*)>([^<]*)")  # each address a `Link` header gives, and what it says of it
-_RELATION = re.compile(r'\brel\s*=\s*"?([^";,]*)', re.IGNORECASE)  # spaces may be around "=" (RFC 8288)
+# A link's relation: a parameter of its own, after a ";", so not the text of another, such as a title; spaces may
+# be around "=" (RFC 8288).
+_RELATION = re.compile(r';\s*rel\s*=\s*"?([^";,]*)', re.IGNORECASE)
 
 
 class _Missing:
