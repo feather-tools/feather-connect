@@ -131,11 +131,10 @@ def an_order_made_during_a_comparison(hub: Hub) -> None:
     hub.run_until_quiet(hub.worker())
 
 
-@pytest.mark.xfail(strict=True, reason="task 3.11: missing records are those settled before the list")
 def test_04_an_order_made_during_a_comparison_that_did_not_list_it_is_kept(hub: Hub):
     an_order_made_during_a_comparison(hub)
 
-    assert statuses(hub, MADE) == ["new"]
+    assert statuses(hub, MADE) == [None, "new"]  # none at 1001's first commit
 
 
 def test_04_an_order_made_during_a_comparison_that_did_not_list_it_is_not_asked_for(hub: Hub):
@@ -144,27 +143,26 @@ def test_04_an_order_made_during_a_comparison_that_did_not_list_it_is_not_asked_
     assert [keys for keys in hub.shop.asked("fetch") if keys and str(MADE) in keys] == [[str(MADE)]]  # its event's
 
 
-@pytest.mark.xfail(strict=True, reason="task 3.11: a complete read checks what its list lacked")
 def test_04_an_order_found_gone_by_a_check_then_made_again_unusable_is_not_deleted_by_the_older_answer(hub: Hub):
     hub.seal_order(MADE, "new")
     hub.shop.hold("fetch")
     reading = comparison_lists(hub, {str(ORDER): order(ORDER, "new")})  # it lacks 1002: the check asks for it
     hub.shop.let_go("list")
-    hub.shop.wait_asked("fetch", 2)  # the check's: "gone", held back; the first fetch was 1002's own seal
+    hub.shop.wait_asked("fetch", 3)  # the check's: "gone", held back; the first two were 1001's and 1002's own seals
     hub.shop.has({str(ORDER): order(ORDER, "new"), str(MADE): order(MADE, "skipped")})  # made again, not usable
     hub.push(MADE)
     sealing = hub.background(lambda: hub.run_next(hub.worker(), "event-seal"))
-    hub.shop.wait_asked("fetch", 3)
-    hub.shop.let_go("fetch", 3)
+    hub.shop.wait_asked("fetch", 4)
+    hub.shop.let_go("fetch", 4)
     sealing.join()
 
-    hub.shop.let_go("fetch", 2)
+    hub.shop.let_go("fetch", 3)
     reading.join()
     hub.run_next(hub.worker(), "seal")
     hub.shop.let_all_go()
     hub.run_until_quiet(hub.worker())
 
-    assert statuses(hub, MADE) == ["new"]
+    assert statuses(hub, MADE) == [None, "new"]  # none at 1001's first commit
 
 
 # 5. A block answered before the kept one was asked, but sealed after it, is dropped with no question.

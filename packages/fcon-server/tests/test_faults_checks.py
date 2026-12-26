@@ -18,7 +18,6 @@ from fcon_server.store.transaction import ConnectionSource, Store
 pytestmark = [pytest.mark.database, pytest.mark.usefixtures("empty_queue")]
 
 LISTED, LACKED, GONE = 1001, 1002, 1003
-CHECKS = "task 3.11: a complete read checks what its list lacked"
 
 
 @pytest.fixture
@@ -70,7 +69,6 @@ def test_12_an_incomplete_list_deletes_nothing(hub: Hub):
     assert hub.held(keys) == len(keys)
 
 
-@pytest.mark.xfail(strict=True, reason=CHECKS + ": the early stop, judged once 100 answers are stored")
 def test_12_an_incomplete_list_fails_the_read_saying_so(hub: Hub):
     an_incomplete_list(hub)
 
@@ -79,8 +77,8 @@ def test_12_an_incomplete_list_fails_the_read_saying_so(hub: Hub):
     assert [error for error in hub.errors("seal") + hub.errors("read") if "the source's list is incomplete" in error]
 
 
-@pytest.mark.xfail(strict=True, reason=CHECKS + ": what has no answer kept, the rest sealed")
 def test_12_an_order_the_shop_always_fails_on_is_kept_while_the_reads_other_changes_and_deletes_are_sealed(hub: Hub):
+    hub.set("orders", "fetch-batch-size", "1")  # a batch that fails fails for all its keys: one order a batch
     hub.shop.has({str(LISTED): order(LISTED, "paid"), str(LACKED): "refused"})  # 1003 is gone
 
     compared(hub)
@@ -125,7 +123,6 @@ def checked_window_by_window(hub: Hub, *, killed_after: int | None = None) -> No
 
 
 @pytest.mark.parametrize("killed_after", [None, 3], ids=["alive", "a-worker-killed"])
-@pytest.mark.xfail(strict=True, reason=CHECKS + ", window by window, taken over from what is stored")
 def test_13_a_mass_delete_checked_across_budget_windows_asks_for_no_answered_key_again(
     hub: Hub, killed_after: int | None
 ):
@@ -137,7 +134,6 @@ def test_13_a_mass_delete_checked_across_budget_windows_asks_for_no_answered_key
     assert sorted(asked, key=int) == [str(key) for key in STOCK[5:]]
 
 
-@pytest.mark.xfail(strict=True, reason=CHECKS + ": a seal infers no delete any more")
 def test_13_a_mass_delete_checked_across_budget_windows_is_sealed_in_one_version(hub: Hub):
     a_mass_delete(hub)
 
@@ -146,7 +142,6 @@ def test_13_a_mass_delete_checked_across_budget_windows_is_sealed_in_one_version
     assert hub.deleted_by_version("stock") == [len(STOCK) - 5]
 
 
-@pytest.mark.xfail(strict=True, reason=CHECKS + ": the sample counted from the stored answers")
 def test_13_an_incomplete_list_judged_after_a_crash_cut_its_sample_still_fails(hub: Hub):
     an_incomplete_list(hub)
     hub.start_comparison()

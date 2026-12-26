@@ -310,7 +310,7 @@ def _read_of(task: ReadTask, dataset: Dataset, ctx: HostContext, wire: Wire) -> 
     if task.events is not None:
         return read_events(dataset, task.events, ctx, wire)
     if task.fetch is not None:
-        return read_fetched(dataset, task.fetch, task.fetch_batch_size, ctx, wire)
+        return read_fetched(dataset, task.fetch, task.fetch_batch_size, ctx, wire, task.partition)
     return _read(task, dataset, ctx, wire)
 
 

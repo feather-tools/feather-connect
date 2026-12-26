@@ -71,6 +71,7 @@ from fcon_server.hosting.session import DatasetChecks, ReadEnding, ReadRequest
 from fcon_server.store.context import Context
 from fcon_server.store.errors import StoreError
 from fcon_server.store.transaction import Store, Transaction
+from fcon_server.worker.checks import Checked, Checks, can_fetch, check_missing, count_missing
 from fcon_server.worker.definitions import PartitionDefinition, change_kind, dataset_of, partition_of
 from fcon_server.worker.handing import connection_values
 from fcon_server.worker.hosts import Host, HostedCode
@@ -207,6 +208,7 @@ def end_read(  # noqa: PLR0913  # where it runs, the task, its read and ending, 
     *,
     started_at: JsonValue = None,
     resumable: bool = True,
+    got_on: bool = False,
 ) -> None:
     """Ends the task as its read ended: done with its counts; parked for its budget; else its read cleaned up, then as the ending says.
 
@@ -214,20 +216,64 @@ def end_read(  # noqa: PLR0913  # where it runs, the task, its read and ending, 
     `started_at` the slice's position as the attempt found it, which a seal partway moves. A host
     the supervisor stopped for a lost lease or a stopping worker ends nothing: the sweeper returns
     the task. A read waiting for its budget keeps its read for its next claim, when `resumable`:
-    a pushed dataset's comparison lists every record again whatever its cursor, so it is not.
+    a pushed dataset's comparison lists every record again whatever its cursor, so it is not,
+    until its list has ended. A complete read whose list ended keeps its read however the attempt
+    ends, and spends no try when its checks `got_on` (`_end_kept`).
     """
     if ending.outcome == "done":
         with store.transaction(context) as tx:
             finish_read(tx, task.claimed, read.counts())
         return
     if ending.waited is not None and not is_given_up(task, ending):
-        _park(store, context, task, read, ending.waited, keep=resumable)
+        _park(store, context, task, read, ending.waited, keep=resumable or read.list_asked is not None)
+        return
+    if read.list_asked is not None and not is_given_up(task, ending):
+        _end_kept(store, context, task, read, (ending, handed), got_on=got_on)
         return
     if is_given_up(task, ending) or not fenced_clean_up(store, context, task, read.read_id):
         log.warning("task %s: given up, nothing more written; the sweeper returns it", task.claimed.id)
         return
     with store.transaction(context) as tx:
         end_attempt(tx, task, ending, handed, got_on=_got_on(tx, task.claimed, read, started_at))
+
+
+@dataclass(frozen=True)
+class _TaskState:
+    """A task's state."""
+
+    state: str
+
+
+_TASK_STATE = "SELECT state FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
+
+
+def _end_kept(  # noqa: PLR0913  # where it runs, the task, its read, how it ended, whether its checks got on
+    store: Store,
+    context: Context,
+    task: RunningTask,
+    read: Read,
+    ended: tuple[ReadEnding, HandedToken | None],
+    *,
+    got_on: bool,
+) -> None:
+    """Ends the attempt of a read whose list ended, its read kept for the next attempt, which goes on from what is stored.
+
+    Spending no try when its checks `got_on`; cleaned up once the task has failed or was
+    cancelled, so nothing of it is kept (newest-version-wins, design decision 7). In one
+    transaction fenced by the task's claim: a lost claim writes nothing.
+    """
+    ending, handed = ended
+    if ending.outcome == "passing":
+        ending = replace(ending, spends_try=ending.spends_try and not got_on)
+    try:
+        with store.transaction(context) as tx:
+            park_read(tx, read.read_id)
+            end_attempt(tx, task, ending, handed, got_on=got_on)
+            found = tx.fetch_one(_TaskState, _TASK_STATE, {"id": task.claimed.id})
+            if found is None or found.state in ("failed", "cancelled"):
+                clean_up_in(tx, read.read_id)
+    except LeaseLostError:
+        log.warning("task %s: given up, its lease is lost; nothing more written", task.claimed.id)
 
 
 def _got_on(tx: Transaction, claimed: ClaimedTask, read: Read, started_at: JsonValue) -> bool:
@@ -521,6 +567,45 @@ def run_read(store: Store, context: Context, task: RunningTask, host: Host, code
     if read is None:
         return
     host.process.lines_logged = 0  # the host's output is capped per task, so a later task's crash is still logged
+    calls = calls_of(store, context, task.claimed)
+    ending = _listed(store, context, task, (host, code, partition), read, values, calls)
+    checks = Checks(store, context, task.claimed, task.settings, task.sign_in_kit, host, code, partition, calls)
+    checked = _checked(checks, read, ending) if complete and ending.outcome == "done" else Checked(ending)
+    if isinstance(checked.ending, ReadEnding):
+        handed = checked.handed or values.handed
+        end_read(
+            store,
+            context,
+            task,
+            read,
+            checked.ending,
+            handed,
+            started_at=partition.position,
+            resumable=not _lists_all(partition),
+            got_on=checked.got_on,
+        )
+        return
+    with store.transaction(context) as tx:  # a check's connection gave it no token: the read is kept for the next try
+        park_read(tx, read.read_id)
+        end_without_sign_in(tx, task, checked.ending)
+
+
+def _listed(  # noqa: PLR0913  # where it runs, the task, what reads it, its read, its connection's values, its calls
+    store: Store,
+    context: Context,
+    task: RunningTask,
+    hosted: tuple[Host, HostedCode, PartitionDefinition],
+    read: Read,
+    values: TaskValues,
+    calls: Calls | None,
+) -> ReadEnding:
+    """The read of the source through the host, from its start or its cursor; done at once for a list that had ended.
+
+    A complete read said done before its last block fails: a seal would take the unseen keys as gone.
+    """
+    host, code, partition = hosted
+    if read.list_asked is not None:
+        return ReadEnding("done", complete=True)
     try:
         ending = session.run_read(
             host.process,
@@ -531,7 +616,7 @@ def run_read(store: Store, context: Context, task: RunningTask, host: Host, code
             DatasetChecks(),
             PinnedLookups(store, context, partition.package, lookups.of_read(task.claimed.id)),
             TaskLogLines(store, context, task.claimed),
-            calls_of(store, context, task.claimed),
+            calls,
         )
     except BaseException:
         host.stop("protocol")  # it waits for an answer to a block that was not written
@@ -539,15 +624,21 @@ def run_read(store: Store, context: Context, task: RunningTask, host: Host, code
         raise
     if ending.crash is not None or host.process.stopped_for is not None:
         host.is_spent = True  # it ended, or the session stopped it
-    if ending.outcome == "done" and complete and not ending.complete:  # a seal would take the unseen keys as gone
+    if ending.outcome == "done" and _is_complete(partition) and not ending.complete:
         ending = replace(ending, outcome="lasting", reason=INCOMPLETE)
-    end_read(
-        store,
-        context,
-        task,
-        read,
-        ending,
-        values.handed,
-        started_at=partition.position,
-        resumable=not _lists_all(partition),
-    )
+    return ending
+
+
+def _checked(checks: Checks, read: Read, ending: ReadEnding) -> Checked:
+    """A complete read's checks of what its list lacked, once its list ended (newest-version-wins, design decision 7).
+
+    An empty list is refused by the seal before any check, unless the dataset allows one. A source
+    that can't fetch by key checks nothing: the missing records are counted and kept. A lease
+    lost while the checks write raises `LeaseLostError`, a store error: the supervisor gives the task up.
+    """
+    if read.list_asked is None and read.counts().records_read == 0 and not read.dataset.allows_empty:
+        return Checked(ending)
+    if not can_fetch(checks.partition):
+        count_missing(checks, read)
+        return Checked(ending)
+    return check_missing(checks, read)

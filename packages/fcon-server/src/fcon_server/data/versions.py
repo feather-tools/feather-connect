@@ -95,11 +95,13 @@ class VersionRow:
     row_version: int
     closed_through: datetime | None = None  # the latest time the read's blocks said its source closed through
     way: Way = "read"
+    list_asked: int | None = None  # a complete read's list's asked ticket, kept once its list ended (decision 7)
 
 
 VERSION_COLUMNS = """
     id, partition_id, read_id, kind, state, number, commit_number, records_read, added, changed, deleted,
-    unchanged, read_cursor, position, block_count, records_refused, read_started_at, row_version, closed_through, way
+    unchanged, read_cursor, position, block_count, records_refused, read_started_at, row_version, closed_through, way,
+    list_asked
 """
 
 

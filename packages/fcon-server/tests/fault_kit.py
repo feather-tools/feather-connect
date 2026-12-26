@@ -431,8 +431,10 @@ class Worker:
         self._connections.kill_after = transactions
 
     def host(self, version: str) -> Host:
-        """The worker's host of the package version, started again once spent."""
-        if version not in self._hosts or self._hosts[version].is_spent:
+        """The worker's host of the package version, started again once spent, the spent one closed."""
+        if version in self._hosts and self._hosts[version].is_spent:
+            self._hosts.pop(version).close()
+        if version not in self._hosts:
             self._hosts[version] = start_host(self.hub.codes[version])
         return self._hosts[version]
 

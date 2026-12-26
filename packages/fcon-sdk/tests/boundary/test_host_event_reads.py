@@ -64,6 +64,23 @@ def shouted(change, ctx):
     return fc.SourceChange(change.key, {**change.record, "status": change.record["status"].upper()})
 """
 
+TABLE = """
+import fcon_sdk as fc
+
+class Store(fc.Source):
+    def __init__(self, store):
+        self.store = store
+
+    def read(self, ctx, pos, partition=None):
+        yield fc.Block(last=True)
+
+    def fetch(self, ctx, keys):
+        yield fc.Block([{"sale_id": int(key), "store": self.store} for key in keys], last=True)
+
+table = fc.Slices("store", [fc.Slice("store-01", source=Store("one")), fc.Slice("store-02", source=Store("two"))])
+orders = fc.Dataset("orders", table, key="sale_id", change=fc.Full())
+"""
+
 ACK: dict[str, object] = {"type": "ack", "cancel": False}
 
 type WritePackage = Callable[[str], Path]
@@ -173,6 +190,15 @@ class TestAFetchRead:
         host(read_task(module, fetch=["1", "2", "3"], fetch_batch_size=2), ACK, ACK)
 
         assert module.with_suffix(".asked").read_text() == '[["1", "2"], ["3"]]'
+
+    def test_a_slice_of_a_table_fetches_through_its_rows_source(self, package: WritePackage) -> None:
+        """Newest-version-wins, design decision 7: a complete read of a table's slice checks what it lacked there."""
+        partition = {"values": {"store": "store-02"}, "starts_at": None, "ends_at": None}
+        task = read_task(package(TABLE), fetch=["7"], fetch_batch_size=10, partition=partition)
+
+        (block,) = blocks(host(task, ACK))
+
+        assert [each.record for each in decode_block(block.body)] == [{"sale_id": 7, "store": "store-02"}]
 
     def test_a_fetched_record_crosses_transformed(self, package: WritePackage) -> None:
         (block,) = blocks(host(read_task(package(PUSHED), fetch=["1"], fetch_batch_size=10), ACK))

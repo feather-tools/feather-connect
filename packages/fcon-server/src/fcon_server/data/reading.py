@@ -36,6 +36,7 @@ from fcon_sdk.core.partitions import Values, business_name, slice_values, values
 from fcon_sdk.values import JsonValue
 from fcon_server.data import lookups, sealing
 from fcon_server.data.blocks import BlockRecord, decode_fingerprints, encode_keys, encode_records
+from fcon_server.data.missing import missing_keys
 from fcon_server.data.partitions import Partition, ensure_partition
 from fcon_server.data.versions import (
     VERSION_COLUMNS,
@@ -210,6 +211,8 @@ class Read:
         self.closed_through: datetime | None = None
         # The ticket drawn before the read's last question to its source, kept on each block that answers it (ADR 0053).
         self.asked: int | None = None
+        # A complete read's list's asked ticket, once its list ended: its checks then go on from what is stored (decision 7).
+        self.list_asked: int | None = None
         self._store = store
         self._context = context
         self._dataset = dataset
@@ -310,14 +313,17 @@ class Read:
             self.results += self._seal(position, read_through=False)
         return refused
 
-    def add_deletes(self, keys: Sequence[str], fence: Callable[[Transaction], object] | None = None) -> None:
+    def add_deletes(
+        self, keys: Sequence[str], fence: Callable[[Transaction], object] | None = None, *, counted: bool = True
+    ) -> None:
         """Adds deletes of `keys` said by the source, in one short transaction, as a block of delete records.
 
         An event seal's read: a full event saying its record was deleted, or a key a fetch did not
         find (events-and-readiness, decision 4). Each delete goes into the version of the slice its
         record is in, as record state says; a key the dataset holds no present record of is
         nothing to delete, but for a pushed dataset, whose seal notes it as "not there" in the key's
-        slice (newest-version-wins, design decision 3). `fence` is as for `add_block`.
+        slice (newest-version-wins, design decision 3). `fence` is as for `add_block`. Deletes the
+        reader says itself, not the source (`delete_missing`), are not `counted` as records read.
         """
         if not keys:
             return
@@ -334,7 +340,7 @@ class Read:
                 slice_of = {key: slice_values(self._dataset.scheme, {}, key) for key in dict.fromkeys(keys)} | slice_of
             for key, values in slice_of.items():
                 part = self._version_for(tx, values, slices)
-                part.records_read += 1
+                part.records_read += int(counted)
                 part.candidates.append(BlockRecord({self._dataset.key_field: key}, is_deleted=True))
             answered = draw_ticket(tx)
             for part in slices.values():
@@ -342,7 +348,55 @@ class Read:
             write_blocks(tx, [block for part in slices.values() for block in part.blocks])
             self._renew(tx, slices.values(), None, None, None)
         self._candidates |= set(slice_of)
-        self._records_read += len(slice_of)
+        self._records_read += len(slice_of) if counted else 0
+
+    def delete_missing(self) -> None:
+        """Says a delete of each record the read's complete slices hold that it lacked: the read is of the whole source.
+
+        `fcon data read` in full reads a file that is the whole source, so a record it lacks is not
+        there (newest-version-wins, design decision 7). Not counted as records read, so an empty
+        read is still refused unless the dataset allows one.
+        """
+        with self._transaction() as tx:
+            missing = missing_keys(tx, self._dataset, self.read_id, draw_ticket(tx))
+        self.add_deletes(missing, counted=False)
+
+    def end_list(self, fence: Callable[[Transaction], object] | None = None) -> None:
+        """Keeps the list's asked ticket on the read's versions: its list has ended, and its checks start.
+
+        A version with one is not cleaned up when an attempt ends; the next attempt takes it over
+        and lists nothing again (newest-version-wins, design decision 7). `fence` is as for `add_block`.
+        """
+        with self._transaction() as tx:
+            if fence is not None:
+                fence(tx)
+            for version in self._still_held(tx):
+                tx.update(VERSION, {"id": version.id}, {"list_asked": self.asked}, version.row_version)
+        self.list_asked = self.asked
+
+    def note_unanswered(self, keys: Sequence[str], fence: Callable[[Transaction], object] | None = None) -> None:
+        """Notes keys a check asked about that the source gave no answer for, for good: listed with no tickets.
+
+        Each goes into the key list of the read's version of the slice its record is in, set aside
+        (no fingerprint), so it is not asked again, and its kept tickets stay (decision 7). `fence`
+        is as for `add_block`.
+        """
+        if not keys:
+            return
+        self._blocks += 1
+        with self._transaction() as tx:
+            if fence is not None:
+                fence(tx)
+            slices = {each.partition_id: _SliceOfBlock(each) for each in self._still_held(tx)}
+            for state in self._states_of(tx, keys):
+                if state.partition_id in slices:
+                    slices[state.partition_id].keys.append((state.key, _NO_FINGERPRINT))
+            for part in slices.values():
+                if part.keys:
+                    data = encode_keys(part.keys)
+                    part.blocks = [NewBlock(part.version.id, self._blocks, "keys", len(part.keys), data)]
+            write_blocks(tx, [block for part in slices.values() for block in part.blocks])
+            self._renew(tx, slices.values(), None, None, None)
 
     def _still_held(self, tx: Transaction) -> list[VersionRow]:
         """The read's open versions; raises `SliceTakenOverError` when one it opened was cleaned up by another read."""
@@ -477,6 +531,7 @@ class Read:
         for version in versions:
             tx.update(VERSION, {"id": version.id}, {"lease_expires_at": lease}, version.row_version)
         self.way = next((version.way for version in versions), self.way)
+        self.list_asked = next((version.list_asked for version in versions if version.list_asked is not None), None)
         self.asked = draw_ticket(tx)  # it asks its source again from its cursor, once the transaction is committed
         self._is_complete = any(version.kind == "complete" for version in versions)
         self.started_at = min((version.read_started_at for version in versions), default=self.started_at)
@@ -664,7 +719,7 @@ _PARKED = (
     "SELECT"
     + VERSION_COLUMNS
     + """FROM fcon.version WHERE tenant_id = %(tenant_id)s AND read_id = %(read_id)s AND state = 'open'
-    AND lease_expires_at IS NULL ORDER BY partition_id"""
+    AND (lease_expires_at IS NULL OR list_asked IS NOT NULL) ORDER BY partition_id"""
 )
 
 
@@ -677,6 +732,9 @@ def resume_parked(  # noqa: PLR0913  # where it runs, the read's dataset and id,
     settings: ReadSettings = ReadSettings(),  # frozen, so one shared default is safe
 ) -> Read | None:
     """The read `read_id` its task parked for a budget (`park_read`), resumed from its cursor; None when it parked none.
+
+    A complete read whose list had ended is taken over too, however its last attempt ended: its
+    checks go on from what is stored (newest-version-wins, design decision 7).
 
     In the caller's transaction, fenced by the task's claim; the versions' leases are renewed.
     """

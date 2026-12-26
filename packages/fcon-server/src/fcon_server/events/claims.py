@@ -471,9 +471,9 @@ def mark_sealed(tx: Transaction, sealed: Sealed, fetch_tries: int, retry_for: st
         },
     )
     for key in sorted({each.key for each in invalid}):
-        _set_aside(tx, sealed.dataset_id, key, (INVALID, sealed.invalid[key]))
+        set_aside(tx, sealed.dataset_id, key, (INVALID, sealed.invalid[key]))
     for key in sorted({each.key for each in moved if each.state == "set_aside"}):
-        _set_aside(tx, sealed.dataset_id, key, _reason_set_aside(sealed, key, fetch_tries, retry_for))
+        set_aside(tx, sealed.dataset_id, key, _reason_set_aside(sealed, key, fetch_tries, retry_for))
     return Marked(
         done=sum(not each.is_older for each in done),
         older=sum(each.is_older for each in done),
@@ -501,7 +501,7 @@ def _reason_set_aside(sealed: Sealed, key: str, fetch_tries: int, retry_for: str
     return INVALID, f"the seal failed for {retry_for}: {sealed.failure}"
 
 
-def _set_aside(tx: Transaction, dataset_id: UUID, key: str, why: tuple[str, str]) -> None:
+def set_aside(tx: Transaction, dataset_id: UUID, key: str, why: tuple[str, str]) -> None:
     """Sets the key's record aside for every route of the dataset, for `why`'s kind and reason; kept as it is when one is open."""
     tx.insert_if_absent(
         SET_ASIDE_RECORD,

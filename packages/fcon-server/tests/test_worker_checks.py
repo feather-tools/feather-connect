@@ -1,0 +1,211 @@
+"""A complete read's checks of the records its list lacked, in its read task (newest-version-wins, design decision 7).
+
+Each test records a package of its own whose source reads a file beside its code (`held.json`):
+its list leaves out a record marked unlisted, and, for a source that fetches, a fetch gives each
+record the file holds, or says it is gone. The dataset holds records 1 and 2 before the read;
+the read task runs in a real host; the tests look at what the read stored and how the task ended.
+The fault tests (`test_faults_checks`) cover the checks across tries, budgets and crashes.
+"""
+
+import json
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from uuid import UUID
+
+import pytest
+
+from fcon_server.data.blocks import decode_fingerprints
+from fcon_server.data.partitions import ensure_partition, parse_scheme
+from fcon_server.data.reading import start_read
+from fcon_server.data.versions import Dataset
+from fcon_server.engine.claims import ClaimedTask, claim
+from fcon_server.engine.runs import NewRun, add_run, start_run
+from fcon_server.engine.settings import default_settings
+from fcon_server.engine.tasks import NewTask, add_task
+from fcon_server.store.context import Context
+from fcon_server.store.transaction import Store
+from fcon_server.worker.hosts import Host, HostedCode, start_host
+from fcon_server.worker.reads import RunningTask, run_read
+
+pytestmark = [pytest.mark.database, pytest.mark.usefixtures("empty_queue")]
+
+DATASETS = """
+import json
+import pathlib
+
+import fcon_sdk as fc
+from fcon_sdk.testing import MemoryDestination
+
+HELD = pathlib.Path(__file__).parent / "held.json"
+
+
+def _held():
+    return json.loads(HELD.read_text(encoding="utf-8"))
+
+
+class Listing(fc.Source):
+    # Lists every record the file holds but those marked unlisted.
+
+    def read(self, ctx, pos, partition=None):
+        yield fc.Block([{"id": each["id"]} for each in _held().values() if not each.get("unlisted")], last=True)
+
+
+class Fetching(Listing):
+    # And fetches a record by its key: gone when the file holds none.
+
+    def fetch(self, ctx, keys):
+        held = _held()
+        found = [{"id": held[key]["id"]} for key in keys if key in held]
+        yield fc.Block(found, deletes=[fc.Deleted(key) for key in keys if key not in held], last=True)
+
+
+listed = fc.Dataset("listed", source=Listing(), key="id", change=fc.Full())
+listed_flow = fc.Flow("listed-copy", listed, to=[MemoryDestination("listed-out")])
+fetched = fc.Dataset("fetched", source=Fetching(), key="id", change=fc.Full())
+fetched_flow = fc.Flow("fetched-copy", fetched, to=[MemoryDestination("fetched-out")])
+"""
+
+
+@dataclass(frozen=True)
+class Id:
+    id: UUID
+
+
+@dataclass(frozen=True)
+class Text:
+    text: str
+
+
+@dataclass(frozen=True)
+class Data:
+    data: bytes
+
+
+_ENTRY = "SELECT id FROM fcon.catalog_entry WHERE tenant_id = %(tenant_id)s AND name = %(name)s"
+_LINES = "SELECT message AS text FROM fcon.task_log_line WHERE tenant_id = %(tenant_id)s AND task_id = %(id)s"
+_STATE = "SELECT state AS text FROM fcon.task WHERE tenant_id = %(tenant_id)s AND id = %(id)s"
+_OPEN_RECORDS = """
+    SELECT block.data FROM fcon.record_block AS block
+    JOIN fcon.version AS version ON version.tenant_id = block.tenant_id AND version.id = block.version_id
+    WHERE block.tenant_id = %(tenant_id)s AND version.tenant_id = %(tenant_id)s AND version.read_id = %(id)s
+        AND version.state = 'open' AND block.kind = 'records'
+"""
+
+
+@pytest.fixture
+def recorded(record_package: Callable[[str], HostedCode]) -> HostedCode:
+    """The package, recorded at version 1.0, its file holding records 1 and 2."""
+    code = record_package(DATASETS)
+    holds(code, {"1": {"id": 1}, "2": {"id": 2}})
+    return code
+
+
+@pytest.fixture
+def host(recorded: HostedCode) -> Iterator[Host]:
+    """A host of the recorded package's code, stopped after the test."""
+    started = start_host(recorded)
+    yield started
+    started.close()
+
+
+def holds(code: HostedCode, records: dict[str, dict[str, object]]) -> None:
+    """The source's file holds these records, by key, from now on."""
+    (Path(code.source) / code.module / "held.json").write_text(json.dumps(records), encoding="utf-8")
+
+
+def held_before(store: Store, tenant: Context, code: HostedCode, dataset: str) -> None:
+    """The dataset holds records 1 and 2, sealed by a read of its own."""
+    with store.transaction(tenant) as tx:
+        found = tx.fetch_one(Id, _ENTRY, {"name": f"{code.hosted.package}.{dataset}"})
+    assert found is not None
+    read = start_read(store, tenant, Dataset(found.id, "id", parse_scheme("")), [{}])
+    read.add([{"id": 1}, {"id": 2}])
+    read.seal()
+
+
+def claimed_read(store: Store, tenant: Context, code: HostedCode, dataset: str) -> ClaimedTask:
+    """A run of the dataset's flow with a read of the whole dataset, claimed."""
+    with store.transaction(tenant) as tx:
+        flow = tx.fetch_one(Id, _ENTRY, {"name": f"{code.hosted.package}.{dataset}-copy"})
+        entry = tx.fetch_one(Id, _ENTRY, {"name": f"{code.hosted.package}.{dataset}"})
+        assert flow is not None and entry is not None
+        partition = ensure_partition(tx, entry.id, parse_scheme(""), {})
+        run_id = add_run(tx, NewRun(flow_id=flow.id, started_by="backfill"))
+        assert run_id is not None
+        start_run(tx, run_id)
+        add_task(tx, NewTask("read", flow.id, "1.0", run_id=run_id, partition_id=partition.id))
+        claimed = claim(tx, default_settings(), kinds=["read"])
+    assert claimed is not None
+    return claimed
+
+
+def read_once(store: Store, tenant: Context, code: HostedCode, host: Host, dataset: str) -> ClaimedTask:
+    """The dataset held as records 1 and 2, then a read task of it run once."""
+    held_before(store, tenant, code, dataset)
+    claimed = claimed_read(store, tenant, code, dataset)
+    run_read(store, tenant, RunningTask(claimed, default_settings()), host, code)
+    return claimed
+
+
+def lines(store: Store, tenant: Context, claimed: ClaimedTask) -> list[str]:
+    """What the task logged."""
+    with store.transaction(tenant) as tx:
+        return [each.text for each in tx.fetch_all(Text, _LINES, {"id": claimed.id})]
+
+
+def state(store: Store, tenant: Context, claimed: ClaimedTask) -> str | None:
+    """The task's state."""
+    with store.transaction(tenant) as tx:
+        found = tx.fetch_one(Text, _STATE, {"id": claimed.id})
+    return None if found is None else found.text
+
+
+def deleted(store: Store, tenant: Context, claimed: ClaimedTask) -> list[str]:
+    """The keys the read stored deletes of, not yet sealed."""
+    with store.transaction(tenant) as tx:
+        blocks = tx.fetch_all(Data, _OPEN_RECORDS, {"id": claimed.id})
+    return sorted(str(key) for each in blocks for key, print_ in decode_fingerprints(each.data, "id") if print_ is None)
+
+
+def test_a_record_a_list_lacked_that_the_source_cannot_fetch_is_counted_and_kept(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host
+):
+    holds(recorded, {"1": {"id": 1}})
+
+    claimed = read_once(store, tenant, recorded, host, "listed")
+
+    assert (deleted(store, tenant, claimed), [each for each in lines(store, tenant, claimed) if "missing" in each]) == (
+        [],
+        ["1 record was missing from the list and not deleted, as the source can't fetch a record by its key: kept"],
+    )
+
+
+def test_a_record_a_list_lacked_that_the_source_says_is_gone_is_stored_as_a_delete(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host
+):
+    holds(recorded, {"1": {"id": 1}})
+
+    claimed = read_once(store, tenant, recorded, host, "fetched")
+
+    assert (state(store, tenant, claimed), deleted(store, tenant, claimed)) == ("done", ["2"])
+
+
+def test_a_record_a_list_lacked_that_the_source_still_has_is_not_deleted(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host
+):
+    holds(recorded, {"1": {"id": 1}, "2": {"id": 2, "unlisted": True}})
+
+    claimed = read_once(store, tenant, recorded, host, "fetched")
+
+    assert (state(store, tenant, claimed), deleted(store, tenant, claimed)) == ("done", [])
+
+
+def test_an_empty_list_checks_nothing_leaving_the_seal_to_refuse_it(
+    store: Store, tenant: Context, recorded: HostedCode, host: Host
+):
+    holds(recorded, {})
+
+    claimed = read_once(store, tenant, recorded, host, "fetched")
+
+    assert (state(store, tenant, claimed), deleted(store, tenant, claimed)) == ("done", [])

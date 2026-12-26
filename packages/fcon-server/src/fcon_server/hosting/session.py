@@ -166,6 +166,8 @@ class ReadRequest:
     fetch: tuple[str, ...] | None = None
     fetch_batch_size: int = 1
     list_all: bool = False  # a pushed dataset's scheduled comparison: every record listed (webhooks decision 8)
+    # A complete read's check of what its list lacked: each block it answers is kept across a wait (newest-version-wins, decision 7).
+    keeps_answers: bool = False
     sign_in: Mapping[str, object] | None = (
         None  # a connection that signs in: its scheme, base origin, plain http allowed
     )
@@ -445,6 +447,7 @@ class _Session:
         self.calls = calls
         # Whether a wait keeps the blocks written: a plain read's, yes; an event seal's or a listing's start over.
         self.resumes = request.events is None and request.fetch is None and not request.list_all
+        self.keeps_answers = request.keeps_answers
         self.position = request.position  # where a try after a wait would start: moved on by each block's cursor
         if calls is not None:
             self.outcomes |= _BUDGETED_ENDS
@@ -459,10 +462,14 @@ class _Session:
 
         A try after a wait starts from the last cursor, so a block with no cursor, or the same one,
         would be read again: it is no progress (adversarial round 3, convention 19); nor is one at a
-        cursor this read was at before, in this claim or an earlier one, a cursor cycling (R5-1).
+        cursor this read was at before, in this claim or an earlier one, a cursor cycling (R5-1). A
+        check's block is kept whatever it answers, an error included, so it is always progress
+        (newest-version-wins, decision 7).
         """
         if self.calls is not None:
             self.calls.count_reported(reported)
+            if self.keeps_answers:
+                self.calls.progressed()
             if self.resumes and cursor is not None and cursor != self.position:
                 self.calls.progressed(has_moved=self.calls.wrote_cursor(cursor))
         if cursor is not None:
@@ -496,8 +503,11 @@ class _Session:
         deleted, answered = _keys(frame, "deleted_keys"), _keys(frame, "answered")
         failed = _failed_fetch(frame, self.redactor)
         _check_asked(self.asked, deleted + answered + sorted(failed.keys if failed else ()))
+        skipped = _keys(frame, "skipped")  # by a transform
+        if self.asked is not None:  # a fetch's skipped key is one it asked about
+            _check_asked(self.asked, skipped)
         crossed = [each.source_key for each in records if each.source_key]  # those set aside included
-        read_keys = [key for key in crossed + _keys(frame, "skipped") if "\x00" not in key]  # skipped: by a transform
+        read_keys = [key for key in crossed + skipped if "\x00" not in key]
         refused = self.read.add_block(
             passing, cursor, cursor, fence, closed_through=_closed_through(frame), read_keys=read_keys
         )

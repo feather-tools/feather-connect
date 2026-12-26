@@ -52,7 +52,6 @@ from uuid import UUID
 from fcon_sdk.core.partitions import Values
 from fcon_server import budgets
 from fcon_server.budgets.windows import hold
-from fcon_server.catalog.known_settings import length_of
 from fcon_server.connections.for_tasks import TaskValues
 from fcon_server.connections.named import of_slice
 from fcon_server.connections.tokens import HandedToken, Rejection, SignInFailed, WaitForSignIn
@@ -86,7 +85,7 @@ from fcon_server.hosting import session
 from fcon_server.hosting.session import DatasetChecks, LogLine, ReadEnding, ReadRequest
 from fcon_server.store.context import Context
 from fcon_server.store.transaction import Store, Transaction
-from fcon_server.worker.dataset_settings import dataset_settings
+from fcon_server.worker.dataset_settings import FetchSettings, fetch_settings
 from fcon_server.worker.definitions import PartitionDefinition, dataset_of
 from fcon_server.worker.handing import connection_values
 from fcon_server.worker.hosts import Host, HostedCode, stopped_past
@@ -111,30 +110,6 @@ log = logging.getLogger("fcon.worker")
 
 CLAIM_MARGIN = timedelta(minutes=1)  # an event's claim outlives the seal's time limit by this much (decision 4)
 SIGNED_OUT_WAIT = timedelta(minutes=1)  # the next seal after a failed sign-in starts no sooner (Codex review)
-
-
-@dataclass(frozen=True)
-class FetchSettings:
-    """The dataset's fetch settings in force: keys per batch, tries of crashes, the time limit, how long to retry.
-
-    `retry_for` stays as the setting spells it, such as `7d`, for the reason of a record set aside.
-    """
-
-    batch_size: int
-    tries: int
-    time_limit: timedelta
-    retry_for: str
-
-
-def fetch_settings(tx: Transaction, dataset_id: UUID) -> FetchSettings:
-    """The dataset's fetch settings in force: the operator's, else the code's, else the product's defaults."""
-    value = dataset_settings(tx, dataset_id)
-    return FetchSettings(
-        int(value("fetch-batch-size")),
-        int(value("fetch-tries")),
-        length_of(value("fetch-time-limit")),
-        value("retry-for"),
-    )
 
 
 @dataclass(frozen=True)
