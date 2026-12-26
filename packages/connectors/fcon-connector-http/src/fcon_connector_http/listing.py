@@ -40,6 +40,7 @@ class RecordList:
         asked: set[str] = set()
         keys: set[str] = set()
         given: list[frozenset[str]] = []  # the keys of each page
+        earlier: set[frozenset[str]] = set()  # the keys of each page before the last, to find one given again
         before: Answer | None = None
         without_new = 0
         while request is not None:
@@ -53,8 +54,9 @@ class RecordList:
             elif following.address in asked:
                 raise Fail(f"{self.pages.again} came back a second time, reading {self.path}")
             else:
-                self._refuse_nothing_new(given, without_new)
+                self._refuse_nothing_new(given, earlier, without_new)
             keys |= given[-1]
+            earlier.add(given[-1])
             yield answer
             request, before = following, answer
 
@@ -123,9 +125,11 @@ class RecordList:
             raise Fail(f'no record on page {number} of {self.path} has the field "{self.key}": check key=')
         return keys
 
-    def _refuse_nothing_new(self, given: Sequence[frozenset[str]], without_new: int) -> None:
-        """Raises `Fail` for a page that gives the records of an earlier one again, or the last of too many with no new one."""
-        *earlier, last = given
+    def _refuse_nothing_new(
+        self, given: Sequence[frozenset[str]], earlier: set[frozenset[str]], without_new: int
+    ) -> None:
+        """Raises `Fail` for a page that gives the records of an `earlier` one again, or the last of too many with no new one."""
+        last = given[-1]
         if last and last in earlier:
             raise Fail(f"page {len(given)} of {self.path} gave the same records as an earlier one")
         if without_new >= PAGES_WITHOUT_NEW:
