@@ -3,7 +3,9 @@
 A document's header is a served kind, one data tab on the control page, held, versioned and read
 like a product (`sales-orders`, `material-documents`); its items are received kinds, one entry per
 item a program posted, numbered as they come (`sales-order-items`, `material-document-items`), so
-the page shows them among what ERP 1 was sent. Fields are named as the ERP's APIs name them.
+the page shows them among what ERP 1 was sent, and so are a sales order item's pricing conditions
+(`sales-order-item-prices`). A material document keeps the reference document it was posted with,
+if any (sap-s4-cpi-writes, design decision 9). Fields are named as the ERP's APIs name them.
 
 Numbers: a posted document gets the next number of its posting range (sales orders from
 1000000001, material documents from 4900000001); one made in automatic mode the next of its own
@@ -89,6 +91,7 @@ MATERIAL_DOCUMENTS = EntryKind(
         Field("MaterialDocumentYear", "Year"),
         Field("GoodsMovementCode", "Movement code"),
         Field("PostingDate", "Posting date", kind="date"),
+        Field("ReferenceDocument", "Reference document", optional=True),
     ),
     seeing_maker=make_material_document,
 )
@@ -103,6 +106,20 @@ SALES_ORDER_ITEMS = EntryKind(
         Field("Material", "Product"),
         Field("RequestedQuantity", "Quantity", kind="decimal", places=3),
         Field("RequestedQuantityUnit", "Unit"),
+    ),
+)
+SALES_ORDER_ITEM_PRICES = EntryKind(  # each item's pricing conditions, as the item was posted with them
+    name="sales-order-item-prices",
+    label="Sales order item prices",
+    key="number",
+    fields=(
+        Field("number", "No.", kind="integer"),
+        Field("SalesOrder", "Sales order"),
+        Field("SalesOrderItem", "Item"),
+        Field("PricingProcedureCounter", "Condition"),
+        Field("ConditionType", "Condition type"),
+        Field("ConditionRateValue", "Rate", kind="decimal"),
+        Field("ConditionCurrency", "Currency"),
     ),
 )
 MATERIAL_DOCUMENT_ITEMS = EntryKind(

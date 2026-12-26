@@ -14,7 +14,7 @@ for the integration layer, `sap` for the ERP (issue 124).
 
 import re
 import weakref
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC
 from typing import Literal
@@ -31,6 +31,7 @@ from fcon_simulator.erp.odata import (
     ENTITY_SETS,
     PRODUCT_SET,
     EntitySet,
+    Item,
     ODataError,
     compared_values,
     entity,
@@ -41,6 +42,7 @@ from fcon_simulator.erp.odata import (
     key_in_path,
     list_query,
     served_as_held,
+    with_prices,
 )
 from fcon_simulator.erp.postings import post
 from fcon_simulator.erp.sign_in import (
@@ -51,7 +53,7 @@ from fcon_simulator.erp.sign_in import (
     has_client_credentials,
 )
 from fcon_simulator.erp.writes import CSRF_FETCH_FAILED, CSRF_HEADER, Writer, wants_security_token, write
-from fcon_simulator.kit import Entry, Scenario, SystemState
+from fcon_simulator.kit import Scenario, SystemState
 
 ALLOW_LIST_REFUSED = Scenario(  # applied below
     "allow-list-refused", "iFlow allow-list refused", description="403 from the integration layer, every call"
@@ -228,11 +230,15 @@ def read(state: SystemState, target: Target, request: Request, base: str) -> JSO
 
 def _items(
     state: SystemState, entity_set: EntitySet, expand: frozenset[str]
-) -> dict[tuple[str, ...], list[Entry]] | None:
-    """A document's items by document, when the read expands them; else None."""
-    if entity_set.items is None or entity_set.items.navigation not in expand:
+) -> Mapping[tuple[str, ...], Sequence[Item]] | None:
+    """A document's items by document, when the read expands them, each with its prices when it expands those; else None."""
+    items = entity_set.items
+    if items is None or not ({items.navigation, items.prices_path} & expand):
         return None
-    return items_by_document(state, entity_set.items)
+    by_document = items_by_document(state, items)
+    if items.prices is not None and items.prices_path in expand:
+        return with_prices(state, items.prices, by_document)
+    return by_document
 
 
 def _read_list(state: SystemState, entity_set: EntitySet, options: dict[str, str], base: str) -> JSONResponse:
