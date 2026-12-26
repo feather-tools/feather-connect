@@ -164,12 +164,16 @@ class Destination(_Connector):
     what it does with a delete. Each is the class's value, unless an instance sets its own, as an
     operation does from the flow's choice (connector-postgres, design decision 2; http-connector,
     design decision 6); `key_memory`
-    how long it remembers an idempotency key.
+    how long it remembers an idempotency key. `records_per_block` is how many records a block holds unless
+    an operator sets the route's `batch-size`: a block's outcomes are kept only when it is done, so
+    one that makes a call for each record gives a small number, and what the other system took is
+    not sent again after a later call fails. None leaves the hub's own default.
     """
 
     repeat_safe: RepeatSafe | None = None
     deletes: Deletes = "apply"
     key_memory: ClassVar[timedelta | None] = None
+    records_per_block: ClassVar[int | None] = None
 
     def __init__(self, name: str) -> None:
         self.name = name

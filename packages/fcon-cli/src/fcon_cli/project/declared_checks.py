@@ -18,8 +18,6 @@ from fcon_sdk import (
     Destination,
     Flow,
     FlowCodeError,
-    Full,
-    Partition,
     Route,
     Secret,
     Source,
@@ -238,29 +236,8 @@ def _misses_deletes(dataset: Dataset, change: Cursor) -> Finding:
     )
 
 
-def _deletes_unasked(dataset: Dataset) -> list[Finding]:
-    """An error for a `Full()` read of a source whose `deletes_note` says missing is not deleted: it deletes unasked.
-
-    A delete is checked at the source first (AGENTS.md, convention 21).
-    """
-    table = dataset.table
-    slices = [None] if table is None else [Partition({table.field: row.name}) for row in table.rows]
-    if not isinstance(dataset.change, Full) or all(dataset.source_of(each).deletes_note is None for each in slices):
-        return []
-    return [
-        Finding(
-            Level.ERROR,
-            "full-deletes-unasked",
-            f"dataset {dataset.name}",
-            f"the dataset {dataset.name} is read with Full(), which deletes a record the read leaves out without "
-            "asking the source, and its source says that a missing record is not a deleted one",
-            "Leave change= out, so that the connector's own way is used, or give Cursor(...): a missing record is then kept.",
-        )
-    ]
-
-
 def dataset_findings(declared: Declarations) -> list[Finding]:
-    """For each dataset: its personal fields, two flows sending it, and a read that misses deletes or deletes unasked."""
+    """For each dataset: its personal fields, two flows sending it, and a read that misses deletes."""
     findings: list[Finding] = []
     for dataset in declared.datasets:
         findings += personal_findings(dataset)
@@ -277,7 +254,6 @@ def dataset_findings(declared: Declarations) -> list[Finding]:
             )
         if isinstance(dataset.change, Cursor):
             findings.append(_misses_deletes(dataset, dataset.change))
-        findings += _deletes_unasked(dataset)
     return findings
 
 
