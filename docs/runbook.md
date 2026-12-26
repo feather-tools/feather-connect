@@ -259,6 +259,37 @@ the sign-in".
 - **What to do:** turn TLS on at the database; for a certificate from a private authority, set
   `tls_mode` to `require` on both sides until the connector takes that authority's certificate;
   only for a database on the same private network, and with a reason, set `disable`.
+### A DuckDB read or delivery waits because the file is busy
+
+- **What it means:** "the file <path> is busy: <program> (process <number>) has it open". One program
+  at a time may write a DuckDB file, and none may write while another reads it. The connector waits
+  10 seconds for the file, then the task is tried again, 6 times over about half an hour.
+- **First checks:** the message names the program and its process number, or only the number when
+  another user started it: `ps -p <number>` says what it is. One in another container is "another
+  program".
+- **What to do:** close it there: often a DuckDB command line or a report tool left open. The next
+  try writes the block. When the tries ran out, retry the delivery. For a report tool that must stay
+  open, have it open the file for each query, or give it a copy.
+
+### A DuckDB read or delivery fails because of its file
+
+- **What it means:** "there is no file <path> on the machine <machine>": the path is wrong, the
+  folder is not mounted in the worker's container, or another worker ran the task. "The worker's user
+  may not open <path>": the package hosts' users have no right to the file or its folder. The
+  connector never makes a file.
+- **First checks:** `fcon connections show <name>` gives the path; look for it on the machine named,
+  inside the worker's container (`docker compose -f deploy/compose.yaml exec worker ls -l <path>`).
+- **What to do:** correct the path, the volume or the rights as `docs/deploy.md`, "A DuckDB file",
+  says; test the connection, then retry.
+
+### A DuckDB or MotherDuck delivery fails because the record of changes is missing
+
+- **What it means:** as for Postgres above: "the record of changes <table> is missing"
+  (`main.fcon_change` unless the connection's `change_table` names another), and nothing was written.
+- **What to do:** create it with the SQL in the package's README
+  (`fcon_connector_duckdb/change_table.sql`), in the same file or MotherDuck database, test the
+  connection again, then retry the delivery.
+
 ### An SAP read fails because SAP Integration Suite refused it
 
 - **What it means:** "SAP Integration Suite refused reading the products (or prices), because its

@@ -243,6 +243,38 @@ Postgres must listen on Docker's bridge, not only on `localhost`, and allow Dock
 
 Then reload Postgres.
 
+### A DuckDB file
+
+A flow can write to, and read from, a DuckDB file on the worker's machine
+(`packages/connectors/fcon-connector-duckdb`). Give the file a folder of its own, outside the setup,
+and hand that folder to the `worker` container in a file beside `deploy/compose.yaml`, such as
+`deploy/compose.duckdb.yaml`:
+
+```yaml
+services:
+  worker:
+    volumes:
+      - /srv/analytics:/data/analytics
+```
+
+Name both files in every command: `docker compose -f deploy/compose.yaml -f deploy/compose.duckdb.yaml ...`.
+Then, on the machine:
+
+1. Make the file with its tables and its record of changes (the package's README has the SQL), in
+   `/srv/analytics`. The connector never makes a file.
+2. Let the package hosts use it. Each runs as a user of its own, with no group in common, so the
+   file and its folder must be open to every user:
+   `chmod 777 /srv/analytics` and `chmod 666 /srv/analytics/shop.duckdb`. To keep the machine's own
+   users out, put the folder inside one only root may enter; Docker mounts it all the same.
+3. Set the connection's `database` to the path inside the container, `/data/analytics/shop.duckdb`.
+
+Every flow package on that worker can then open the file. For data another package must not see, use
+MotherDuck, where each connection has its own token, or Postgres.
+
+Use a local disk, not a network share, and run the flows that use the file on that one worker: with
+several workers, each would look for the file on its own machine. A report tool that keeps the file
+open stops deliveries until it closes it (`docs/runbook.md`).
+
 ## A cloud host that runs containers
 
 The same image runs twice per deploy: once for the upgrade, then as the product.
