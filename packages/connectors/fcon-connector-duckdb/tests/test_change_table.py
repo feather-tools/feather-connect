@@ -121,12 +121,14 @@ def test_a_column_added_since_keeps_its_value_and_one_dropped_is_left_out(shop: 
     assert shop.rows("SELECT total, note FROM order_copy") == [{"total": Decimal("50.10"), "note": "kept"}]
 
 
-def test_a_delivery_31_days_old_cannot_be_reversed(shop: Shop, context: MakeContext):
+@pytest.mark.parametrize("written_since", [True, False])  # a later write removes the record; without one it is there
+def test_a_delivery_31_days_old_cannot_be_reversed(shop: Shop, context: MakeContext, written_since: bool):
     _ready(shop, ORDER_1002)
     sent = block(upsert({"order_id": 1002, "total": 60}))
     WRITER.write(context(shop.settings()), sent)
     later = context(shop.settings(), ControlledClock(NOW + timedelta(days=31)))
-    WRITER.write(later, block(delivery="delivery-2"))
+    if written_since:
+        WRITER.write(later, block(delivery="delivery-2"))
 
     with pytest.raises(Fail, match="^the record of changes no longer holds delivery delivery-1$"):
         WRITER.reverse(later, sent)

@@ -162,11 +162,11 @@ def held(connection: Connection, settings: DuckDBSettings, change_refs: list[str
 def reverse(writing: Writing) -> None:
     """Undoes the block's recorded changes not yet reversed, and marks them reversed.
 
-    Raises `Fail`, changing nothing, when the block has changes and the record of changes no longer
-    holds the block: it was removed past `KEPT_FOR`.
+    Raises `Fail`, changing nothing, when the block has changes and was written more than `KEPT_FOR`
+    ago, whether or not a later write has removed its record yet.
     """
     block, connection = writing.block, writing.connection
-    if block.changes and not held(connection, writing.settings, [block.block_key]):
+    if block.changes and not _kept(writing):
         raise Fail(f"the record of changes no longer holds delivery {block.delivery_id}")
     statement = filled("SELECT DISTINCT target, key_column FROM {open}", open=_open(writing, "op <> 'written'"))
     for target, key in cast(list[tuple[str, str]], connection.execute(statement, writing.of_block).fetchall()):
@@ -179,6 +179,16 @@ def reverse(writing: Writing) -> None:
         changes=writing.change_table,
     )
     connection.execute(marked, [writing.at, *writing.of_block])
+
+
+def _kept(writing: Writing) -> bool:
+    """Whether the record of changes holds the block, written no more than `KEPT_FOR` ago."""
+    statement = filled(
+        "SELECT 1 FROM {changes} WHERE change_ref = ? AND written_at >= CAST(? AS TIMESTAMPTZ)",
+        changes=writing.change_table,
+    )
+    given = [writing.block.block_key, text_of(writing.now - KEPT_FOR)]
+    return writing.connection.execute(statement, given).fetchone() is not None
 
 
 def _open(writing: Writing, condition: str) -> Sql:

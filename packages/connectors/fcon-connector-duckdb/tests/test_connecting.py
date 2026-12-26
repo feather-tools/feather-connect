@@ -106,18 +106,25 @@ def test_a_call_told_to_stop_does_not_wait_for_a_busy_file(shop: Shop, context: 
 
 
 @pytest.mark.usefixtures("briefly")
-def test_a_busy_file_is_named_when_duckdb_does_not_say_who_holds_it(
-    shop: Shop, context: MakeContext, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("said", "named"),
+    [
+        ('Could not set lock on file "f": Conflicting lock is held in PID 4711. See also https://duckdb.org', "process 4711"),
+        ('Could not set lock on file "f": Conflicting lock is held in /usr/bin/duckdb (PID 0)', "another program"),
+        ('Cannot open file "f": The process cannot access the file because it is being used by another process.',
+         "another program"),
+    ],
+    ids=["another-users-program", "another-container", "windows"],
+)  # fmt: skip
+def test_as_much_of_who_holds_a_busy_file_is_named_as_duckdb_tells(
+    shop: Shop, context: MakeContext, monkeypatch: pytest.MonkeyPatch, said: str, named: str
 ):
     def in_use(*_: object, **__: object) -> None:
-        raise duckdb.IOException(
-            'IO Error: Cannot open file "shop.duckdb": The process cannot access the file because it is '
-            "being used by another process."
-        )
+        raise duckdb.IOException(f"IO Error: {said}")
 
     monkeypatch.setattr(duckdb, "connect", in_use)
 
-    with pytest.raises(Retry, match="is busy: another program has it open$"):
+    with pytest.raises(Retry, match=f"is busy: {named} has it open$"):
         _opens(context(shop.settings()), shop.settings())
 
 

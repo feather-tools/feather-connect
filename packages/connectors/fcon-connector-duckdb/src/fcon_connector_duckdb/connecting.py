@@ -38,7 +38,9 @@ MOST_THREADS = 4  # each takes address space of its own, and a package host's is
 MEMORY_SHARE = 4  # DuckDB may use a quarter of a host's address space: with half, sorting reached the limit
 _MB = 1024 * 1024
 _LOCKED = re.compile(r"Could not set lock on file|being used by another process")  # POSIX's words, then Windows's
-_HOLDER = re.compile(r"held in (?P<program>.+?) \(PID (?P<pid>\d+)\)")
+_HOLDER = re.compile(
+    r"held in (?:(?P<program>\S.*?) )?\(?PID (?P<pid>[1-9]\d*)"
+)  # the name only when DuckDB may see it
 _MOTHERDUCK_NAME = re.compile(re.escape(MOTHERDUCK) + r"[\w -]+")
 NOT_A_PATH = (
     "the database {database} is neither a file's full path, such as /data/analytics/shop.duckdb, nor a "
@@ -171,9 +173,12 @@ def _file(ctx: Context, path: Path, *, read_only: bool) -> Connection:
 
 
 def _holder(said: str) -> str:
-    """The program that holds the file, as DuckDB's message names it: "python3.14 (process 4711)"."""
+    """The program that holds the file, as DuckDB's message names it: "python3.14 (process 4711)", or as much as it tells."""
     found = _HOLDER.search(said)
-    return f"{Path(found['program']).name} (process {found['pid']})" if found else "another program"
+    if found is None:  # one in another container, or DuckDB for Windows, which names none
+        return "another program"
+    process = f"process {found['pid']}"
+    return f"{Path(found['program']).name} ({process})" if found["program"] else process
 
 
 @contextmanager

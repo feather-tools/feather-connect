@@ -144,6 +144,9 @@ testing the connection says so too.
 
 ## Limits
 
+- A read of a file first copies its rows into the package process's temporary folder, so that the file
+  is free again while Feather Connect stores them. In the production setup (`deploy/compose.yaml`)
+  that folder is in memory: read a large table by a `cursor`, or give the worker the memory.
 - While a delivery that replaces a slice runs, someone reading the table can see that slice part
   written: its first block removes the slice's rows, and each block commits on its own.
 - `upsert` and `replace_slice` need one row for each key: a delivery that finds several fails, saying
