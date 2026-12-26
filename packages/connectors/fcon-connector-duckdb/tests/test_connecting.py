@@ -114,7 +114,7 @@ def test_a_call_told_to_stop_does_not_wait_for_a_busy_file(shop: Shop, context: 
         ('Cannot open file "f": The process cannot access the file because it is being used by another process.',
          "another program"),
     ],
-    ids=["another-users-program", "another-container", "windows"],
+    ids=["a-program-without-a-name", "outside-the-container", "windows"],
 )  # fmt: skip
 def test_as_much_of_who_holds_a_busy_file_is_named_as_duckdb_tells(
     shop: Shop, context: MakeContext, monkeypatch: pytest.MonkeyPatch, said: str, named: str
@@ -205,6 +205,26 @@ def test_what_duckdb_makes_beside_the_file_is_as_open_as_the_file(shop: Shop, co
         os.umask(habit)
 
 
+def test_what_does_not_fit_in_memory_goes_to_a_folder_only_this_process_enters(
+    shop: Shop, context: MakeContext, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path / "own"))
+    (tmp_path / "own").mkdir()
+    shop.path.chmod(0o666)
+
+    with connected(context(shop.settings()), shop.settings(), Where(shop.settings(), "the database")) as connection:
+        [folder] = connection.execute("SELECT current_setting('temp_directory')").fetchone() or [""]
+
+    assert (Path(folder).parent, stat.S_IMODE(Path(folder).stat().st_mode)) == (tmp_path / "own", 0o700)
+
+
+def test_a_long_statement_shows_no_progress_bar_in_the_packages_output(shop: Shop, context: MakeContext):
+    settings = shop.settings()
+
+    with connected(context(settings), settings, Where(settings, "the database")) as connection:
+        assert connection.execute("SELECT current_setting('enable_progress_bar')").fetchone() == (False,)
+
+
 def test_sql_on_a_file_reaches_no_other_file_loads_no_extension_and_cannot_undo_it(shop: Shop, context: MakeContext):
     settings = shop.settings()
 
@@ -213,7 +233,7 @@ def test_sql_on_a_file_reaches_no_other_file_loads_no_extension_and_cannot_undo_
             connection.execute(statement)
 
 
-def test_duckdb_keeps_inside_a_quarter_of_the_hosts_address_space(
+def test_duckdb_keeps_inside_an_eighth_of_the_hosts_address_space(
     shop: Shop, context: MakeContext, monkeypatch: pytest.MonkeyPatch
 ):
     def limited(_: int) -> tuple[int, int]:
@@ -225,7 +245,7 @@ def test_duckdb_keeps_inside_a_quarter_of_the_hosts_address_space(
     with connected(context(settings), settings, Where(settings, "the database")) as connection:
         found = connection.execute("SELECT current_setting('memory_limit'), current_setting('threads')").fetchone()
 
-    assert found is not None and (found[0], found[1] <= connecting.MOST_THREADS) == ("976.5 MiB", True)
+    assert found is not None and (found[0], found[1] <= connecting.MOST_THREADS) == ("488.2 MiB", True)
 
 
 class _MotherDuck:
@@ -262,7 +282,7 @@ def test_motherduck_is_opened_for_its_one_database_the_token_apart_from_the_addr
 
     assert _opens(context(settings), settings) == ("UTC",)
     [(address, config)] = motherduck.asked
-    assert (address, config["motherduck_token"]) == ("md:shop?attach_mode=single", TOKEN)
+    assert (address, config["motherduck_token"]) == ("md:shop?attach_mode=single&dbinstance_inactivity_ttl=0s", TOKEN)
 
 
 def test_rows_of_motherduck_come_straight_from_it(shop: Shop, motherduck: _MotherDuck, context: MakeContext):

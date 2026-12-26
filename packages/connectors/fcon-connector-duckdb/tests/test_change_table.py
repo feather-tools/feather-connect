@@ -3,11 +3,14 @@
 Spec: duckdb-connector, "A delivery written to DuckDB can be reversed for 30 days".
 """
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
+import duckdb
 import pytest
 
+from fcon_connector_duckdb import change_table
 from fcon_connector_duckdb.writing import Appender, SliceReplacer, TableWriter
 from fcon_sdk.changes import Change, Fail, Outcome, Outcomes
 from fcon_sdk.connectors import Deletes
@@ -269,6 +272,34 @@ def test_a_reversed_append_removes_as_many_of_the_same_rows_as_it_added(shop: Sh
 
     left = shop.rows("SELECT order_id, total FROM order_log ORDER BY total")
     assert left == [{"order_id": 1002, "total": Decimal(50)}, {"order_id": 1002, "total": Decimal(60)}]
+
+
+def test_a_reversed_append_leaves_a_row_that_only_looks_like_the_one_it_added(shop: Shop, context: MakeContext):
+    _ready(shop, "CREATE TABLE order_log (order_id INTEGER, total DECIMAL(10, 2), note VARCHAR DEFAULT 'sent')")
+    shop.execute("INSERT INTO order_log VALUES (1002, 60, 'by hand')")
+    ctx = context(shop.settings())
+    sent = block(upsert({"order_id": 1002, "total": 60}))
+    LOG.write(ctx, sent)
+
+    LOG.reverse(ctx, sent)
+
+    assert shop.rows("SELECT note FROM order_log") == [{"note": "by hand"}]
+
+
+def test_two_writes_that_remove_the_same_old_blocks_at_once_both_go_on(shop: Shop):
+    # On MotherDuck two workers write at once; a file has one writer.
+    shop.create_change_table()
+    old = block(delivery="delivery-0")
+
+    with duckdb.connect(str(shop.path)) as one, one.cursor() as other:
+        writing = change_table.Writing(one, shop.settings(), old, NOW - timedelta(days=31))
+        change_table.record_block(writing, "order_copy")
+        one.begin()
+        change_table.prune(replace(writing, now=NOW))
+        change_table.prune(replace(writing, connection=other, now=NOW))
+        one.commit()
+
+    assert shop.rows("FROM fcon_change") == []
 
 
 def test_an_append_to_a_table_that_lost_a_column_since_is_not_reversed(shop: Shop, context: MakeContext):

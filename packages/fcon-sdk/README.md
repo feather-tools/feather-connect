@@ -41,7 +41,8 @@ flow = fc.Flow("orders-sync", orders, to=[Warehouse("dw"), Crm("crm")], schedule
   `fc.Destination` (`write` or `write_each`, `find` when it searches first).
 - **Settings** resolve from the environment, else the project, else the code:
   `CrmSettings.resolve(project=..., environment=..., secrets=...)` gives the values and the layer
-  that set each.
+  that set each. A secret declared `token: fc.Secret | None = fc.Secret("crm_token")` may be left
+  unset: it is then `None`.
 - **The catalog:** `fc.write_catalog(path, fc.import_declarations("shop_flows"), package="shop-flows",
   version="1.0")` writes the file `fcon catalog record` takes.
 - **The shared core**, `fcon_sdk.core`: fingerprints, the shape check, a record's partition, keys

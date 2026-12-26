@@ -3,7 +3,7 @@
 A passing problem (a write that met another, MotherDuck not reached, a disk that failed) is
 `Retry`; a lasting one (no such table, a file the worker's user may not open, no memory left) is
 `Fail`, naming what the call works on. A row refused for its data is that row's reason (`message`).
-Only the first line of DuckDB's message is passed on, each value it quotes masked as `…`: never a
+Only the first line of DuckDB's message is passed on, each value it repeats masked as `…`: never a
 row's value, never the token (Threats). Called by the other modules through `reported`; never
 connects itself.
 """
@@ -23,16 +23,22 @@ from fcon_sdk.connectors import Context
 
 # DuckDB's errors about a row's data: a constraint it breaks, a value that can't be read or doesn't fit.
 ROW_REFUSED = (duckdb.IntegrityError, duckdb.DataError)
-# The errors whose message quotes a value rather than a name.
-_QUOTES_A_VALUE = (*ROW_REFUSED, duckdb.InvalidInputException)
+# The errors whose message repeats a value, quoted or bare: a commit's too, when it meets a unique value.
+_REPEATS_A_VALUE = (*ROW_REFUSED, duckdb.TransactionException)
 # From the first quote to the last, since a value may hold quotes itself; the one in "can't" ends none.
 _QUOTED = re.compile(r"\".*\"|'.*'(?!\w)", re.DOTALL)
+# A bare number, which may be a value (`Overflow in multiplication of INT32 (98765 * 1000000)!`); not a type's digits.
+_NUMBER = re.compile(r"(?P<type>\w+\(\d+(, ?\d+)?\))|(?<![\w.])-?\d[\w.+-]*")
 _KIND = re.compile(r"^[A-Za-z ]+ Error: ")  # "Constraint Error: ", before DuckDB's own words
 _THE_SQL = "\n\nLINE "  # what follows it repeats the statement
 _NO_RIGHT = "Permission denied"
 CLOSED_OFF = (
     "the worker's user may not open {path}: let every user that runs packages read and write the file and "
     "its folder (docs/deploy.md, A DuckDB file)"
+)
+# DuckDB's words for this repeat the value anywhere in them, unquoted.
+INPUT_REFUSED = (
+    "a function in the SQL was given a value it can't take (DuckDB's own words are left out: they repeat it)"
 )
 NO_MEMORY = (
     "{subject}: DuckDB ran out of memory: give fewer rows per block, a query that needs less, or the worker's "
@@ -54,10 +60,12 @@ def about_table(settings: DuckDBSettings, table: str) -> Where:
 
 
 def message(err: duckdb.Error) -> str:
-    """DuckDB's own words, their first line, without the kind of error in front; each value they quote masked."""
+    """DuckDB's own words, their first line, without the kind of error in front; each value they repeat masked."""
+    if isinstance(err, duckdb.InvalidInputException):
+        return INPUT_REFUSED
     said = _KIND.sub("", str(err).rsplit(_THE_SQL, 1)[0])
-    if isinstance(err, _QUOTES_A_VALUE):
-        said = _QUOTED.sub("…", said)
+    if isinstance(err, _REPEATS_A_VALUE):
+        said = _NUMBER.sub(lambda found: found["type"] or "…", _QUOTED.sub("…", said))
     return said.strip().split("\n", 1)[0]
 
 
@@ -66,7 +74,7 @@ def mapped(err: duckdb.Error, where: Where) -> Retry | Fail:
     said = message(err)
     if isinstance(err, duckdb.OutOfMemoryException):
         return Fail(NO_MEMORY.format(subject=where.subject))
-    if _NO_RIGHT in said:
+    if _NO_RIGHT in said and not where.settings.is_motherduck and where.settings.database in said:
         return Fail(CLOSED_OFF.format(path=where.settings.database))
     if isinstance(err, duckdb.OperationalError):
         return Retry(reason=f"{where.subject}: {said}")

@@ -6,20 +6,23 @@ value, cast back when it is restored. A slice's rows removed by a delivery's fir
 recorded as `<block key>:removed:<row key>`, and each block itself by its block key (`written`), so
 a reverse knows whether the block's record is still kept. A reverse puts each row back as it was
 before the block's first change of it, and marks the changes reversed, so a reverse sent again does
-nothing twice. Blocks older than `KEPT_FOR` are removed whole as writes go on. The operator creates
+nothing twice. Blocks older than `KEPT_FOR` are removed whole, a few after each write. The operator creates
 the table from `change_table.sql`. Called by the writers (`fcon_connector_duckdb.writing`) on their
 connection; never connects itself.
 """
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal, cast
 
+import duckdb
+
 from fcon_connector_duckdb.connecting import Connection
 from fcon_connector_duckdb.settings import DuckDBSettings
 from fcon_connector_duckdb.statements import Sql, filled, listed, quoted, table_name
-from fcon_connector_duckdb.table import Rows, Table, table_of
+from fcon_connector_duckdb.table import Prepared, Rows, Table, table_of
 from fcon_connector_duckdb.values import text_of
 from fcon_sdk.changes import ChangeBlock, Fail
 from fcon_sdk.kit.tables import KEPT_FOR, removed_ref
@@ -38,12 +41,16 @@ _COLUMNS = "(change_ref, delivery_id, block_no, change_no, target, key_column, r
 
 @dataclass(frozen=True)
 class Writing:
-    """One block being written: its connection, the side's settings, the block and the time of the delivery."""
+    """One block being written: its connection, the side's settings, the block and the time of the delivery.
+
+    One only `tried`, to find the rows DuckDB refuses, is undone again, so nothing of it is recorded.
+    """
 
     connection: Connection
     settings: DuckDBSettings
     block: ChangeBlock
     now: datetime
+    tried: bool = False
 
     @property
     def change_table(self) -> Sql:
@@ -70,17 +77,24 @@ def require(connection: Connection, settings: DuckDBSettings) -> None:
 
 
 def prune(writing: Writing) -> None:
-    """Removes up to `PRUNED_PER_BLOCK` blocks written more than `KEPT_FOR` before the delivery, the oldest first, each whole."""
+    """Removes up to `PRUNED_PER_BLOCK` blocks written more than `KEPT_FOR` before the delivery, the oldest first, each whole.
+
+    Called once the block is committed. Of two MotherDuck deliveries that remove the same ones at
+    once, one is refused: the other has removed them.
+    """
     statement = filled(
         "DELETE FROM {changes} WHERE (delivery_id, block_no) IN (SELECT (delivery_id, block_no) FROM {changes}"
         " WHERE op = 'written' AND written_at < CAST(? AS TIMESTAMPTZ) ORDER BY written_at LIMIT ?)",
         changes=writing.change_table,
     )
-    writing.connection.execute(statement, [text_of(writing.now - KEPT_FOR), PRUNED_PER_BLOCK])
+    with suppress(duckdb.TransactionException):
+        writing.connection.execute(statement, [text_of(writing.now - KEPT_FOR), PRUNED_PER_BLOCK])
 
 
 def record_block(writing: Writing, target: str) -> None:
     """Records that the block was written, whatever its changes were: a reverse looks for it."""
+    if writing.tried:
+        return
     statement = filled(
         "INSERT INTO {changes} {columns} VALUES (?, ?, ?, 0, ?, '', '', 'written', NULL, NULL, CAST(? AS TIMESTAMPTZ))"
         " ON CONFLICT (change_ref) DO NOTHING",
@@ -97,6 +111,8 @@ def record_changes(writing: Writing, table: Table, rows: Rows, op: Op) -> None:
     a key with no row is recorded as `added`; a delete or mark of one is not recorded, as it does nothing.
     One recorded by an earlier attempt of the block keeps that record.
     """
+    if writing.tried:
+        return
     columns = list(table.types)
     statement = filled(
         "INSERT INTO {changes} {columns} SELECT s.change_ref, ?, ?, s.number, ?, ?, CAST(s.row_key AS VARCHAR),"
@@ -119,6 +135,8 @@ def record_changes(writing: Writing, table: Table, rows: Rows, op: Op) -> None:
 
 def record_removed(writing: Writing, table: Table, condition: Sql, params: list[object]) -> None:
     """Records the rows of a slice about to be removed, each as it is, unless an earlier attempt of the block wrote it."""
+    if writing.tried:
+        return
     columns = list(table.types)
     statement = filled(
         "INSERT INTO {changes} {columns} SELECT ? || CAST(t.{key} AS VARCHAR), ?, ?, 0, ?, ?, CAST(t.{key} AS VARCHAR),"
@@ -135,19 +153,31 @@ def record_removed(writing: Writing, table: Table, condition: Sql, params: list[
     writing.connection.execute(statement, [*given, *params, *writing.of_block])
 
 
-def record_appended(writing: Writing, table: Table, rows: Rows) -> None:
-    """Records rows about to be appended, each with the values it adds, as the table spells them."""
-    texts = listed(Sql(f"CAST(s.v{n} AS VARCHAR)") for n in range(len(rows.columns)))
+def record_appended(
+    writing: Writing, table: Table, appended: Sequence[Prepared], added: list[list[str | None]]
+) -> None:
+    """Records the rows an append added, each whole as the table has it now: every column's value as text, a default's too.
+
+    So a reverse removes these rows and never one that only looks like them.
+    """
+    if writing.tried:
+        return
     statement = filled(
-        "INSERT INTO {changes} {columns} SELECT s.change_ref, ?, ?, s.number, ?, ?, CAST(s.row_key AS VARCHAR),"
-        " 'appended', NULL, map(CAST(? AS VARCHAR[]), [{texts}]), CAST(? AS TIMESTAMPTZ) FROM ({rows}) AS s",
+        "INSERT INTO {changes} {columns} SELECT change_ref, ?, ?, number, ?, ?, row_key, 'appended', NULL,"
+        " map(CAST(? AS VARCHAR[]), texts), CAST(? AS TIMESTAMPTZ) FROM (SELECT unnest(CAST(? AS VARCHAR[])) AS"
+        " change_ref, unnest(CAST(? AS INTEGER[])) AS number, unnest(CAST(? AS VARCHAR[])) AS row_key,"
+        " unnest(CAST(? AS VARCHAR[][])) AS texts)",
         changes=writing.change_table,
         columns=Sql(_COLUMNS),
-        texts=texts,
-        rows=rows.sql,
     )
-    given = [*writing.of_block, table.name, table.key, list(rows.columns), writing.at]
-    writing.connection.execute(statement, [*given, *rows.params])
+    given = [*writing.of_block, table.name, table.key, list(table.types), writing.at]
+    lists = [
+        [each.change.idem_key for each in appended],
+        [each.number for each in appended],
+        [each.row_key for each in appended],
+        added,
+    ]
+    writing.connection.execute(statement, [*given, *lists])
 
 
 def held(connection: Connection, settings: DuckDBSettings, change_refs: list[str]) -> set[str]:
@@ -264,14 +294,19 @@ def _remove_appended(writing: Writing, table: Table) -> None:
 def merge(table: Table, columns: list[str] | tuple[str, ...], rows: Sql) -> Sql:
     """The statement that adds or changes the table's rows by key: `rows` gives `row_key` and a value `v<n>` per column."""
     names = [quoted(name) for name in columns]
-    sets = listed(filled("{name} = s.v{n}", name=name, n=Sql(str(n))) for n, name in enumerate(names))
+    # The key is left as it is: DuckDB refuses to set one that another table's foreign key names, even to itself.
+    sets = [
+        filled("{name} = s.v{n}", name=quoted(name), n=Sql(str(n)))
+        for n, name in enumerate(columns)
+        if name != table.key
+    ]
     return filled(
-        "MERGE INTO {table} AS t USING ({rows}) AS s ON t.{key} = s.row_key WHEN MATCHED THEN UPDATE SET {sets}"
+        "MERGE INTO {table} AS t USING ({rows}) AS s ON t.{key} = s.row_key WHEN MATCHED THEN {change}"
         " WHEN NOT MATCHED THEN INSERT ({names}) VALUES ({values})",
         table=table.sql,
         rows=rows,
         key=quoted(table.key),
-        sets=sets,
+        change=filled("UPDATE SET {sets}", sets=listed(sets)) if sets else Sql("DO NOTHING"),
         names=listed(names),
         values=listed(Sql(f"s.v{n}") for n in range(len(names))),
     )

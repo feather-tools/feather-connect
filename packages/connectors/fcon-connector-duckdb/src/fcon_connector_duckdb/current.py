@@ -11,7 +11,7 @@ from typing import cast
 
 from fcon_connector_duckdb.connecting import Connection
 from fcon_connector_duckdb.statements import Sql, filled, quoted, trusted
-from fcon_connector_duckdb.values import kept
+from fcon_connector_duckdb.values import fitting, kept
 from fcon_sdk.changes import Fail
 
 # The key types whose text, as a record's key spells it, casts back to the same value, by the word they
@@ -51,10 +51,10 @@ def rows_by_key(
         )
     statement = filled(
         "SELECT asked.key, r.* FROM (SELECT unnest(CAST(? AS VARCHAR[])) AS key) AS asked"
-        " JOIN {rows} AS r ON r.{column} = TRY_CAST(asked.key AS {type})",
+        " JOIN {rows} AS r ON r.{column} = {asked}",
         rows=rows,
         column=quoted(key),
-        type=trusted(key_type),
+        asked=fitting(Sql("asked.key"), trusted(key_type)),
     )
     found = connection.execute(statement, [list(keys)]).fetchall()
     return [(cast(str, asked), row_of(types, values)) for asked, *values in found]

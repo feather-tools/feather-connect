@@ -184,7 +184,7 @@ def test_rows_duckdb_refuses_are_set_aside_while_the_rest_are_written(shop: Shop
     outcomes = _writer().write(context(shop.settings()), block(*orders))
 
     assert {change_id for change_id, outcome in outcomes.items() if outcome.status == "refused"} == {"1002#0", "1007#0"}
-    assert outcomes["1002#0"].reason == "CHECK constraint failed on table … with expression CHECK((total > 0))"
+    assert outcomes["1002#0"].reason == "CHECK constraint failed on table … with expression CHECK((total > …))"
     assert [order for order, _ in _totals(shop)] == [1001, 1003, 1004, 1005, 1006, 1008, 1009]
 
 
@@ -210,6 +210,42 @@ def test_a_block_whose_every_row_is_refused_is_recorded_as_written(shop: Shop, c
 
     assert {outcome.status for outcome in outcomes.values()} == {"refused"}
     assert shop.rows("SELECT op FROM fcon_change") == [{"op": "written"}]
+
+
+def test_a_row_another_table_refers_to_is_changed(shop: Shop, context: MakeContext):
+    _ready(
+        shop,
+        "DROP TABLE order_copy",
+        "CREATE TABLE order_copy (order_id INTEGER PRIMARY KEY, total DECIMAL(10, 2))",
+        "CREATE TABLE lines (order_id INTEGER REFERENCES order_copy (order_id))",
+        "INSERT INTO order_copy VALUES (1002, 50)",
+        "INSERT INTO lines VALUES (1002)",
+    )
+    changed, named = upsert({"order_id": 1002, "total": 60}), upsert({"order_id": 1002}, block_no=1)
+
+    first = _writer().write(context(shop.settings()), block(changed))
+    second = _writer().write(context(shop.settings()), block(named, block_no=1))
+
+    assert (first, second) == (Outcomes({"1002#0": APPLIED}), Outcomes({"1002#0": APPLIED}))
+    assert _totals(shop) == [(1002, Decimal(60))]
+
+
+def test_a_fraction_is_refused_by_a_column_of_whole_numbers_not_rounded(shop: Shop, context: MakeContext):
+    _ready(shop, "ALTER TABLE order_copy ADD COLUMN pieces INTEGER")
+    sent = block(
+        upsert({"order_id": "1.2"}),
+        upsert({"order_id": 1002, "pieces": Decimal("20.7")}),
+        upsert({"order_id": 1003, "pieces": 20.0}),
+    )
+
+    outcomes = _writer().write(context(shop.settings()), sent)
+
+    assert outcomes == Outcomes({
+        "1.2#0": Outcome("refused", reason="order_id: the value doesn't fit the column's type INTEGER"),
+        "1002#0": Outcome("refused", reason="pieces: the value doesn't fit the column's type INTEGER"),
+        "1003#0": APPLIED,
+    })  # fmt: skip
+    assert shop.rows("SELECT order_id, pieces FROM order_copy") == [{"order_id": 1003, "pieces": 20}]
 
 
 def test_a_field_the_table_has_no_column_for_fails_the_block(shop: Shop, context: MakeContext):
@@ -438,15 +474,20 @@ def test_an_append_sent_again_appends_nothing_twice(shop: Shop, context: MakeCon
 def test_an_append_duckdb_refuses_is_set_aside(shop: Shop, context: MakeContext):
     _ready(shop, ORDER_LOG)
 
-    outcomes = LOG.write(context(shop.settings()), block(upsert({"order_id": 1002})))
+    outcomes = LOG.write(
+        context(shop.settings()), block(upsert({"order_id": 1001, "total": 10}), upsert({"order_id": 1002}))
+    )
 
-    assert outcomes["1002#0"] == Outcome("refused", reason="NOT NULL constraint failed: order_log.total")
+    why = "NOT NULL constraint failed: order_log.total"
+    assert outcomes == Outcomes({"1001#0": APPLIED, "1002#0": Outcome("refused", reason=why)})
+    assert _totals(shop, "order_log") == [(1001, Decimal(10))]
 
 
 def test_a_delete_sent_to_an_append_leaves_the_rows(shop: Shop, context: MakeContext):
     # An append skips deletes, so the hub sends it none (issue #146); it answers one all the same.
-    _ready(shop, ORDER_LOG, "INSERT INTO order_log VALUES (1002, 50, NULL)")
+    _ready(shop, ORDER_LOG, "INSERT INTO order_log VALUES (1002, 50, NULL), (1002, 60, NULL)")
 
     outcomes = LOG.write(context(shop.settings()), block(delete("1002")))
 
-    assert (outcomes, _totals(shop, "order_log")) == (Outcomes({"1002#0": ALREADY_CURRENT}), [(1002, Decimal(50))])
+    assert outcomes == Outcomes({"1002#0": ALREADY_CURRENT})
+    assert _totals(shop, "order_log") == [(1002, Decimal(50)), (1002, Decimal(60))]

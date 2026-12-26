@@ -21,14 +21,20 @@ WHERE = Where(DuckDBSettings.resolve(environment={"database": "/data/shop.duckdb
          "Duplicate key … violates unique constraint."),
         (duckdb.ConversionException("Conversion Error: Could not convert string 'a\n\nLINE 2' to INT32\n\nLINE 1: SELECT 'a'"),
          "Could not convert string … to INT32"),
-        (duckdb.InvalidInputException('Invalid Input Error: Could not parse string "a-secret" by its format'),
-         "Could not parse string … by its format"),
+        (duckdb.InvalidInputException("Invalid Input Error: missing ): DE89 3704 (\n"),
+         "a function in the SQL was given a value it can't take (DuckDB's own words are left out: they repeat it)"),
+        (duckdb.OutOfRangeException("Out of Range Error: Overflow in multiplication of INT32 (98765 * -1000)!"),
+         "Overflow in multiplication of INT32 (… * …)!"),
+        (duckdb.ConversionException("Conversion Error: Could not cast value 9999.5 to DECIMAL(5,2)"),
+         "Could not cast value … to DECIMAL(5,2)"),
+        (duckdb.TransactionException('TransactionContext Error: Failed to commit: duplicate key "ana@example.test"'),
+         "Failed to commit: duplicate key …"),
         (duckdb.ConversionException("Conversion Error: Type VARCHAR with value 'it's' can't be cast to the type INTEGER[]"),
          "Type VARCHAR with value … can't be cast to the type INTEGER[]"),
         (duckdb.CatalogException('Catalog Error: Table with name orders does not exist!\nDid you mean "order"?'),
          "Table with name orders does not exist!"),
     ],
-    ids=["constraint", "conversion", "invalid-input", "cast", "catalog"],
+    ids=["constraint", "conversion", "invalid-input", "overflow", "decimal", "commit", "cast", "catalog"],
 )  # fmt: skip
 def test_only_the_first_line_is_passed_on_and_no_value(error: duckdb.Error, said: str):
     assert message(error) == said
@@ -59,6 +65,14 @@ def test_no_memory_left_fails_saying_what_to_change():
     meant = mapped(duckdb.OutOfMemoryException("Out of Memory Error: failed to allocate data"), WHERE)
 
     assert isinstance(meant, Fail) and "FCON_HOST_MEMORY_MB" in meant.reason
+
+
+def test_another_file_that_may_not_be_opened_is_not_taken_for_the_database():
+    said = 'IO Error: Cannot open file "/hosts/1/fcon-duckdb-memory/duckdb_temp_0": Permission denied'
+
+    meant = mapped(duckdb.IOException(said), WHERE)
+
+    assert isinstance(meant, Retry) and "/hosts/1/fcon-duckdb-memory" in meant.reason
 
 
 def test_a_file_that_may_not_be_written_part_way_says_what_to_do():

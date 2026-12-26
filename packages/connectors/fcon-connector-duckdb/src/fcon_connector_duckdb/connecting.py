@@ -34,13 +34,13 @@ type Config = dict[str, str | bool | int | float | list[str]]  # as `duckdb.conn
 
 BUSY_WAIT_S = 10.0  # how long a busy file is tried: inside the 15 s a self-check's line has
 BUSY_POLL_S = 0.1
-MOST_THREADS = 4  # each takes address space of its own, and a package host's is limited
-MEMORY_SHARE = 4  # DuckDB may use a quarter of a host's address space: with half, sorting reached the limit
+# DuckDB's share of a host's limited address space. It takes much more than its memory limit says, and more
+# with each thread: sorting 6 million rows took 2.9 of 4 GB with a quarter and 4 threads, 2.0 GB with these, as fast.
+MOST_THREADS = 2
+MEMORY_SHARE = 8
 _MB = 1024 * 1024
 _LOCKED = re.compile(r"Could not set lock on file|being used by another process")  # POSIX's words, then Windows's
-_HOLDER = re.compile(
-    r"held in (?:(?P<program>\S.*?) )?\(?PID (?P<pid>[1-9]\d*)"
-)  # the name only when DuckDB may see it
+_HOLDER = re.compile(r"held in (?:(?P<program>\S.*?) )?\(?PID (?P<pid>[1-9]\d*)")  # 0: one this process can't see
 _MOTHERDUCK_NAME = re.compile(re.escape(MOTHERDUCK) + r"[\w -]+")
 NOT_A_PATH = (
     "the database {database} is neither a file's full path, such as /data/analytics/shop.duckdb, nor a "
@@ -87,7 +87,7 @@ def rows_of(
             taken, params = statement(connection)
             connection.execute(filled("CREATE TABLE fcon_rows.main.taken AS {rows}", rows=taken), params)
         with duckdb.connect(str(copy), config=_limits()) as rows:
-            rows.execute("SET TimeZone = 'UTC'")
+            _set_apart(rows)
             yield rows.execute("SELECT * FROM taken")
 
 
@@ -96,12 +96,18 @@ def _text(path: Path) -> Sql:
     return Sql("'" + str(path).replace("'", "''") + "'")
 
 
-def _held_back(connection: Connection, settings: DuckDBSettings) -> None:
-    """Sets the session to UTC and, for a file, lets its SQL reach nothing but the database; then nothing can be set again.
+def _set_apart(connection: Connection) -> None:
+    """Sets the session to UTC, wherever the worker is, and keeps DuckDB's progress bar out of the package's output.
 
-    A slice's time range, and a time written without its zone, then mean UTC wherever the worker is.
+    A slice's time range, and a time written without its zone, then mean UTC.
     """
     connection.execute("SET TimeZone = 'UTC'")
+    connection.execute("SET enable_progress_bar = false")
+
+
+def _held_back(connection: Connection, settings: DuckDBSettings) -> None:
+    """Sets the session up and, for a file, lets its SQL reach nothing but the database; then nothing can be set again."""
+    _set_apart(connection)
     if not settings.is_motherduck:
         connection.execute("SET enable_external_access = false")
     connection.execute("SET lock_configuration = true")
@@ -117,7 +123,8 @@ def _opened(ctx: Context, settings: DuckDBSettings, *, read_only: bool) -> Gener
     path = Path(settings.database)
     if not path.is_absolute():
         raise Fail(NOT_A_PATH.format(database=settings.database))
-    with _made_as_open_as(path), _file(ctx, path, read_only=read_only) as connection:
+    config: Config = {**_limits(), "autoinstall_known_extensions": False, "autoload_known_extensions": False}
+    with _made_as_open_as(path), _file(ctx, path, config, read_only=read_only) as connection:
         yield connection
 
 
@@ -128,12 +135,18 @@ def _motherduck(settings: DuckDBSettings) -> Connection:
     if settings.motherduck_token is None:
         raise Fail(NO_TOKEN)
     config: Config = {**_limits(), "motherduck_token": settings.motherduck_token.reveal()}
-    return duckdb.connect(f"{settings.database}?attach_mode=single", config=config)
+    # Without the last part DuckDB keeps the database's instance 15 minutes, in a host that lives longer
+    # than a call, and refuses the same address with the other side's token, or a new one, meanwhile.
+    return duckdb.connect(f"{settings.database}?attach_mode=single&dbinstance_inactivity_ttl=0s", config=config)
 
 
 def _limits() -> Config:
-    """DuckDB's memory, threads and folder for what doesn't fit in memory, inside this process's own limits."""
+    """DuckDB's memory, threads and folder for what doesn't fit in memory, inside this process's own limits.
+
+    Makes the folder, the process's own: DuckDB would make it as open as the file, which nobody could enter.
+    """
     folder = Path(tempfile.gettempdir()) / "fcon-duckdb-memory"
+    folder.mkdir(mode=0o700, exist_ok=True)
     limits: Config = {
         "threads": min(MOST_THREADS, os.cpu_count() or 1),
         "temp_directory": str(folder),
@@ -152,13 +165,12 @@ def _address_space() -> int | None:
     return None if soft == resource.RLIM_INFINITY else soft
 
 
-def _file(ctx: Context, path: Path, *, read_only: bool) -> Connection:
+def _file(ctx: Context, path: Path, config: Config, *, read_only: bool) -> Connection:
     """The file opened, once no other program holds it.
 
     Raises `Retry` naming the program that still does after `BUSY_WAIT_S`, or `Fail` when DuckDB
     can't open the file.
     """
-    config: Config = {**_limits(), "autoinstall_known_extensions": False, "autoload_known_extensions": False}
     give_up_at = time.monotonic() + BUSY_WAIT_S
     while True:
         try:
@@ -175,7 +187,7 @@ def _file(ctx: Context, path: Path, *, read_only: bool) -> Connection:
 def _holder(said: str) -> str:
     """The program that holds the file, as DuckDB's message names it: "python3.14 (process 4711)", or as much as it tells."""
     found = _HOLDER.search(said)
-    if found is None:  # one in another container, or DuckDB for Windows, which names none
+    if found is None:  # one outside this container, or DuckDB for Windows, which names none
         return "another program"
     process = f"process {found['pid']}"
     return f"{Path(found['program']).name} ({process})" if found["program"] else process

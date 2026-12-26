@@ -14,7 +14,7 @@ from typing import cast
 
 from fcon_connector_duckdb.connecting import Connection
 from fcon_connector_duckdb.statements import Sql, filled, listed, quoted, table_name, trusted
-from fcon_connector_duckdb.values import text_of
+from fcon_connector_duckdb.values import fitting, text_of
 from fcon_sdk.changes import Change, Fail
 
 _COLUMNS = (
@@ -163,7 +163,9 @@ class Rows:
             for n, name in enumerate(columns)
         )
         fits = listed(
-            filled("g{n} IS NULL OR TRY_CAST(g{n} AS {type}) IS NOT NULL", n=trusted(str(n)), type=table.types[name])
+            filled(
+                "g{n} IS NULL OR {value} IS NOT NULL", n=trusted(str(n)), value=fitting(Sql(f"g{n}"), table.types[name])
+            )
             for n, name in enumerate(columns)
         )
         sql = filled(
@@ -173,8 +175,8 @@ class Rows:
             inner=inner,
         )
         checked = filled(
-            "SELECT CAST(TRY_CAST(row_key AS {key_type}) AS VARCHAR){fits} FROM ({inner}) ORDER BY number",
-            key_type=table.key_type,
+            "SELECT CAST({row_key} AS VARCHAR){fits} FROM ({inner}) ORDER BY number",
+            row_key=fitting(Sql("row_key"), table.key_type),
             fits=_after(fits),
             inner=inner,
         )

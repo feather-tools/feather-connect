@@ -45,8 +45,8 @@ found.
 With `cursor`, a column that grows with each change (such as `updated_at`), each read starts where
 the last one stopped, less `overlap`, so a row written late is still read. Without it, each read
 reads every row, and a row no longer found becomes a delete (`delete_cap` holds too many). Text,
-numbers, decimals, booleans, dates, times and JSON are read as they are; any other type (a UUID, an
-interval, bytes) as its text. Both streams can also read rows by their keys (`fetch`), for a dataset
+numbers, decimals, booleans, dates, times with a date and JSON are read as they are; any other type (a
+UUID, a time of day, an interval, bytes) as its text. Both streams can also read rows by their keys (`fetch`), for a dataset
 told of changes by events that only name the record (`change=fc.Events()`).
 
 The options are the ones the Postgres connector takes, so a flow moves between the two by its
@@ -91,7 +91,8 @@ them, and a path with no file fails, naming the machine, instead of starting an 
 - **One writer at a time.** One program may have the file open for writing, or several for reading,
   never both. The connector opens it only while it writes a block or takes a read's rows out, and
   waits up to 10 seconds for another program to close it. Then the delivery or read is tried again
-  later, for about half an hour, and its page names the program that has the file. A report that
+  later, for about half an hour, and its page names the program that has the file, when the worker
+  can see it: one outside the worker's container is "another program". A report that
   keeps the file open holds deliveries up: have it open the file for each query, or read a copy.
 - **A worker's own disk.** Every worker that runs the flow must find the file at that path. Use a
   local disk, not a network share: DuckDB's lock can't be relied on there.
@@ -101,8 +102,8 @@ them, and a path with no file fails, naming the machine, instead of starting an 
   package.
 - **Its SQL stays in the file.** A query stream reaches no other file, no web address and no
   extension.
-- **Memory.** DuckDB uses at most a quarter of what a package's process may use
-  (`FCON_HOST_MEMORY_MB`), then the disk.
+- **Memory.** DuckDB is given an eighth of what a package's process may use (`FCON_HOST_MEMORY_MB`),
+  then the process's temporary folder, which is in memory too in the production setup (Limits).
 
 ### MotherDuck
 
@@ -110,7 +111,8 @@ Set `database` to `md:` and the database's name, and `motherduck_token` to an ac
 MotherDuck's settings: for the read side, one of an account that may only read, where you have one.
 The token is sent to DuckDB apart from the address and is never logged. On a package process's first
 use, DuckDB downloads its signed MotherDuck extension, so the worker must reach
-`extensions.duckdb.org` and MotherDuck over HTTPS.
+`extensions.duckdb.org` and MotherDuck over HTTPS. In the production setup one line must change
+first: `docs/deploy.md`, "MotherDuck".
 
 ## The record of changes
 
@@ -151,8 +153,13 @@ testing the connection says so too.
   written: its first block removes the slice's rows, and each block commits on its own.
 - `upsert` and `replace_slice` need one row for each key: a delivery that finds several fails, saying
   so. A primary key on the table keeps it so.
-- A block in which most rows are refused takes long, since DuckDB undoes the whole block at each
-  refused row: the connector finds them by halves.
+- A block in which many rows are refused takes long, since DuckDB undoes the whole block at each
+  refused row: the connector finds them by halves, for 2 minutes at most. Then the block fails, saying
+  why the first was refused.
+- A whole-number column refuses a value with a fraction, instead of rounding it as DuckDB would.
+- `fetch` needs a key column of numbers, text, a UUID, a date, a time or an enum: a key of another type,
+  such as a list, fails it.
+- A reverse puts a `VARIANT` column back from its text, so what it held may change type.
 - A JSON object or list in a record is given to DuckDB as JSON text: a list or struct column takes it
   where DuckDB can read it as one; a map column doesn't, and the row is set aside.
 - `infinity` as a date or time is read as the last day of the year 9999.

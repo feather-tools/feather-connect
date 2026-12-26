@@ -10,6 +10,7 @@ the hub sends them. Bound through the package's `upsert`, `replace_slice` and `a
 """
 
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from typing import ClassVar, cast
 
 from fcon_connector_duckdb import change_table
@@ -17,9 +18,9 @@ from fcon_connector_duckdb.change_table import Writing
 from fcon_connector_duckdb.connecting import connected
 from fcon_connector_duckdb.current import rows_by_key
 from fcon_connector_duckdb.errors import about_table
-from fcon_connector_duckdb.refusals import written_apart
+from fcon_connector_duckdb.refusals import committed, written_apart
 from fcon_connector_duckdb.settings import side_settings
-from fcon_connector_duckdb.statements import Sql, filled, quoted
+from fcon_connector_duckdb.statements import Sql, filled, listed, quoted
 from fcon_connector_duckdb.table import Prepared, Rows, Table, key_text, prepared, rows_by_columns, table_of, waves
 from fcon_connector_duckdb.values import text_of
 from fcon_sdk.changes import Change, ChangeBlock, Fail, Outcome, Outcomes, Record
@@ -58,8 +59,15 @@ class TableWriter(Destination):
             change_table.require(connection, settings)
             table = table_of(connection, self.table, self.key, self._needed())
             writing = Writing(connection, settings, block, ctx.clock())
+            tried = replace(writing, tried=True)
             ready, unfit = prepared(connection, table, block.changes)
-            written, refused = written_apart(connection, ready, lambda taken: self._write(writing, table, taken))
+            written, refused = written_apart(
+                connection,
+                ready,
+                write=lambda taken: self._write(writing, table, taken),
+                attempt=lambda taken: self._write(tried, table, taken),
+            )
+            change_table.prune(writing)
         why = unfit | refused
         return Outcomes(
             {
@@ -100,7 +108,7 @@ class TableWriter(Destination):
         with connected(ctx, settings, about_table(settings, self.table)) as connection:
             change_table.require(connection, settings)
             writing = Writing(connection, settings, block, ctx.clock())
-            written_apart(connection, [], lambda _: change_table.reverse(writing))
+            committed(connection, lambda: change_table.reverse(writing))
         return Outcomes.all_applied(block)
 
     def _needed(self) -> tuple[str, ...]:
@@ -115,15 +123,15 @@ class TableWriter(Destination):
 
     def _write(self, writing: Writing, table: Table, changes: Sequence[Prepared]) -> dict[str, Outcome]:
         """Writes the changes in the transaction open, and gives each one's outcome."""
-        change_table.prune(writing)
         self._before_rows(writing, table)
         change_table.record_block(writing, self.table)
         outcomes: dict[str, Outcome] = {}
         for wave in waves(changes):
             for rows, changed in rows_by_columns(table, [each for each in wave if each.change.op == "delete"]):
-                there = _rows_there(writing, table, rows)
-                self._delete(writing, table, rows)
-                outcomes |= {each.change.change_id: self._deleted(is_there=each.number in there) for each in changed}
+                gone = self._delete(writing, table, rows)
+                outcomes |= {
+                    each.change.change_id: APPLIED if each.number in gone else ALREADY_CURRENT for each in changed
+                }
             for rows, changed in rows_by_columns(table, [each for each in wave if each.change.op == "upsert"]):
                 outcomes |= self._upsert(writing, table, rows, changed)
         return outcomes
@@ -131,25 +139,22 @@ class TableWriter(Destination):
     def _before_rows(self, writing: Writing, table: Table) -> None:
         """What the block does before its rows: nothing for an upsert."""
 
-    def _deleted(self, *, is_there: bool) -> Outcome:
-        """A delete's outcome: applied, or already current when it had no row or the flow skips deletes."""
-        return APPLIED if is_there and self.deletes != "skip" else ALREADY_CURRENT
-
-    def _delete(self, writing: Writing, table: Table, rows: Rows) -> None:
-        """Writes deletes as the flow chose: removes the rows, marks them, or leaves them.
+    def _delete(self, writing: Writing, table: Table, rows: Rows) -> set[int]:
+        """Writes deletes as the flow chose, removing the rows or marking them: the numbers of those that had a row.
 
         The hub sends no deletes to a destination that skips them (#146); one that comes all the
         same writes nothing.
         """
         if self.deletes == "skip":
-            return
+            return set()
+        there = _rows_there(writing, table, rows)
         keys = filled("{key} IN (SELECT row_key FROM ({rows}))", key=quoted(table.key), rows=rows.sql)
         if self.deletes == "apply":
             change_table.record_changes(writing, table, rows, "deleted")
             writing.connection.execute(
                 filled("DELETE FROM {table} WHERE {keys}", table=table.sql, keys=keys), rows.params
             )
-            return
+            return there
         change_table.record_changes(writing, table, rows, "marked")
         mark = filled(
             "UPDATE {table} SET {column} = CAST(? AS {type}) WHERE {keys}",
@@ -159,6 +164,7 @@ class TableWriter(Destination):
             keys=keys,
         )
         writing.connection.execute(mark, [writing.at, *rows.params])
+        return there
 
     def _upsert(self, writing: Writing, table: Table, rows: Rows, changes: Sequence[Prepared]) -> dict[str, Outcome]:
         """Adds or changes the rows by key, recording each as it was before."""
@@ -285,15 +291,16 @@ class Appender(TableWriter):
         new = [each for each in changes if each.change.idem_key not in before]
         if new:
             adding = Rows.of(table, rows.columns, new)
-            change_table.record_appended(writing, table, adding)
             insert = filled(
-                "INSERT INTO {table} ({names}) SELECT {values} FROM ({rows}) AS s",
+                "INSERT INTO {table} ({names}) SELECT {values} FROM ({rows}) AS s RETURNING {texts}",
                 table=table.sql,
                 names=Sql(", ".join(quoted(name) for name in rows.columns)),
                 values=Sql(", ".join(f"s.v{n}" for n in range(len(rows.columns)))),
                 rows=adding.sql,
+                texts=listed(filled("CAST({name} AS VARCHAR)", name=quoted(name)) for name in table.types),
             )
-            writing.connection.execute(insert, adding.params)
+            added_rows = writing.connection.execute(insert, adding.params).fetchall()
+            change_table.record_appended(writing, table, new, [list(row) for row in added_rows])
         added = {each.change.change_id for each in new}
         return {
             each.change.change_id: APPLIED if each.change.change_id in added else ALREADY_CURRENT for each in changes

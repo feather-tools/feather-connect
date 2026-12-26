@@ -9,6 +9,7 @@ another type (a UUID, an interval, bytes) as DuckDB spells it. Pure rules: never
 from datetime import UTC, datetime
 from typing import cast
 
+from fcon_connector_duckdb.statements import Sql, filled
 from fcon_sdk.core.exact_json import exact_json, read_exact_json
 from fcon_sdk.kit import tables
 
@@ -30,6 +31,23 @@ def text_of(value: object) -> str | None:
             return exact_json(cast(object, value))
         case _:
             return str(value)
+
+
+_WHOLE_NUMBERS = frozenset({
+    "TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT", "UTINYINT", "USMALLINT", "UINTEGER", "UBIGINT", "UHUGEINT",
+})  # fmt: skip
+
+
+def fitting(text: Sql, column_type: Sql) -> Sql:
+    """SQL for a text as a value of the column's type, NULL when it doesn't fit it.
+
+    DuckDB rounds a text to a whole number (`1.4` to 1), which would make two keys one: a fraction doesn't fit.
+    """
+    cast_to = filled("TRY_CAST({text} AS {type})", text=text, type=column_type)
+    if column_type not in _WHOLE_NUMBERS:
+        return cast_to
+    whole = "CASE WHEN regexp_full_match({text}, '\\s*[+-]?[0-9]+(\\.0*)?\\s*') THEN {cast} END"
+    return filled(whole, text=text, cast=cast_to)
 
 
 def kept(value: object, column_type: str) -> object:
