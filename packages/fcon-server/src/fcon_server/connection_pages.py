@@ -113,10 +113,11 @@ def _refused_choice(
 ) -> Response:
     """The page with the side's form open again on what was typed, the refusal in it: 409 when it was changed since read, else 400."""
     is_changed = isinstance(refused, ChangedSinceReadError)
+    alert = f"{as_sentence(refused)} Nothing was saved."
     asked = side_views.SideAsked(
         side=chosen.side,
         typed=side_views.Typed(chosen.option, form),
-        alert=f"{as_sentence(refused)} Nothing was saved.",
+        alert=side_views.changed_meanwhile(chosen.side) if is_changed else alert,
         is_changed=is_changed,
     )
     return _connection_page(request, chosen.connection, views.Asked(sign_in=asked), None, 409 if is_changed else 400)

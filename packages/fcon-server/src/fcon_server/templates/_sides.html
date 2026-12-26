@@ -22,7 +22,7 @@
 {% endfor %}
 <fieldset class="kinds">
 <legend>Signs in with</legend>
-{% for kind in form.kinds %}<label><input type="radio" name="kind" value="{{ kind.option }}" data-way="{{ kind.slug }}"{% if kind.is_chosen %} checked{% endif %}><span>{{ kind.label }}</span><span class="detail">{{ kind.detail }}</span></label>
+{% for kind in form.kinds %}<label><input type="radio" name="kind" value="{{ kind.option }}" data-way="{{ kind.slug }}"{% if kind.is_chosen %} checked{% endif %}{% if kind.is_focused %} autofocus{% endif %}><span>{{ kind.label }}</span><span class="detail">{{ kind.detail }}</span></label>
 {% endfor %}
 </fieldset>
 <fieldset class="needs">

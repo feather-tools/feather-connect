@@ -16,11 +16,13 @@ from bs4 import BeautifulSoup, Tag
 from choice_kit import (
     ADDRESS,
     CLIENT_SECRET,
+    NEWER_CHOICE,
     OTHER_ADDRESS,
     SHOP_API,
     SHOP_KEY,
     SHOP_PASSWORD,
     TOKEN_ADDRESS,
+    NewerSettings,
     PagedSettings,
     shop_api,
 )
@@ -211,6 +213,18 @@ def test_an_oauth2_side_says_where_its_sign_in_stands(site: Site, olive: TestCli
     assert (lines["Client id"], lines["Refresh token"].startswith("Set ")) == ("feather", True)
 
 
+def test_a_scope_and_details_sent_another_way_than_usual_show_on_the_card(site: Site, olive: TestClient):
+    signs_in_by_refresh_token(site)
+    usual = card(page(olive), "read")
+
+    site.sets("read.scope", "orders")
+    site.sets("read.client_auth", "body")
+    lines = card(page(olive), "read")
+
+    assert [name for name in ("Scope", "Client details are sent") if name in usual] == []
+    assert (lines["Scope"], lines["Client details are sent"]) == ("orders", "In the form")
+
+
 def test_a_failed_sign_in_shows_on_its_card_with_when_and_why(site: Site, olive: TestClient):
     signs_in_by_refresh_token(site)
     with psycopg.connect(site.url) as connection:
@@ -243,6 +257,42 @@ def test_the_list_counts_only_what_the_chosen_kinds_need(site: Site, olive: Test
 
     # The read side needs its kind, address and header, and its key; the write side only the choice.
     assert cells[1:3] == ["3 of 4 set", "0 of 1 set"]
+
+
+def moves_past_the_edits(site: Site, base_url: str) -> None:
+    """The read side at another address, its key kept: no edit leaves it so, which each clear the key."""
+    with psycopg.connect(site.url) as connection:
+        connection.execute("UPDATE fcon.connection_setting SET value = %s WHERE setting = 'read.base_url'", (base_url,))
+
+
+def test_a_side_whose_key_was_set_for_another_address_is_not_ready(site: Site, olive: TestClient):
+    save(olive, BY_KEY)
+    moves_past_the_edits(site, OTHER_ADDRESS)
+
+    lines = card(page(olive), "read")
+
+    assert (lines["badge"], lines["API key"]) == (
+        "Not ready",
+        "Set for another address The address changed since, so it must be set again.",
+    )
+
+
+def test_a_key_set_for_another_address_cannot_be_kept(site: Site, olive: TestClient):
+    save(olive, BY_KEY)
+    moves_past_the_edits(site, OTHER_ADDRESS)
+
+    hint = text(page(olive, READ_FORM), "#api_key-api-key-hint")
+
+    assert hint == "It was set for another address: type it again."
+
+
+def test_a_kind_the_version_no_longer_offers_is_as_none_chosen(site: Site, olive: TestClient):
+    site.sets("read.sign_in", "password")
+    record(site.store, recorder(site.context), shop_api(NewerSettings, "2.0", NEWER_CHOICE))
+
+    counted = [text(cell) for cell in page(olive, "/connections").select("tbody td")][1]
+
+    assert (card(page(olive), "read")["badge"], counted) == ("Not chosen yet", "0 of 2 set")
 
 
 # -- the form --------------------------------------------------------------------------------------------
@@ -311,6 +361,18 @@ def test_the_form_opens_with_the_values_in_force_and_the_key_empty(olive: TestCl
     hint = text(shown, "#api_key-api-key-hint")
     assert hint.startswith("Set by olive, ") and hint.endswith("Leave empty to keep it; a new address needs it again.")
     assert [str(each["value"]) for each in shown.select("input[name=kind][checked]")] == ["api_key"]
+
+
+def focused(shown: BeautifulSoup) -> list[str]:
+    """The kinds the page puts the focus on as it opens."""
+    return [str(each.get("value")) for each in shown.select("[autofocus]")]
+
+
+def test_a_form_opens_with_the_focus_on_the_kind_chosen_or_the_first(olive: TestClient):
+    unchosen = focused(page(olive, READ_FORM))
+    save(olive, BY_KEY)
+
+    assert (unchosen, focused(page(olive, READ_FORM))) == (["none"], ["api_key"])
 
 
 def test_every_other_kind_says_what_saving_it_removes(olive: TestClient):
@@ -416,7 +478,10 @@ def test_a_side_changed_meanwhile_is_refused_and_shown_as_it_is_now(site: Site, 
     answer = olive.post(READ_POST, data={**hidden(form), **BY_KEY, "reason": "first setup"})
 
     said, shown = refused(answer, 409)
-    assert "changed by someone else" in said
+    assert said == (
+        "Someone else changed how the read side signs in since you opened it. "
+        "It is shown as it is now: check it, then save again."
+    )
     assert card(shown, "read")["Address"] == OTHER_ADDRESS
     [again] = shown.select("form.sign-in-form")
     assert olive.post(READ_POST, data={**hidden(again), **BY_KEY, "reason": "mine"}).status_code == 303
