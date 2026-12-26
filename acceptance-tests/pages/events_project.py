@@ -117,8 +117,8 @@ SHOP_UNREACHABLE = "the shop's system could not be reached"
 SHOP_REFUSES = "shop-refuses-"  # with an order's number: the shop's system refuses that order for good
 SHOP_REFUSAL = "the order is archived"
 PRODUCTS_DONE = "products-done"
-LIST_HELD = "list-held"  # the listing shop's list waits after its first block while this marker is down
-LIST_GIVEN = "list-given"  # put down by the listing shop once the hub stored its first block
+LIST_HELD = "list-held"  # the listing shop's list, once read, waits while this marker is down
+LIST_GIVEN = "list-given"  # put down by the listing shop once it has read its orders for the list
 FETCH_HELD = "fetch-held-"  # with an order's number: a fetch asking for it waits while this marker is down
 FETCH_WAITING = "fetch-waiting-"  # with an order's number: put down while a held fetch waits
 SHOP_FAILS = "shop-fails-"  # with an order's number: the shop's system fails for now when asked for it
@@ -200,20 +200,17 @@ class ListingShop(fc.Source):
 
 class ListingShopSystem(ShopSystem):
     """The shop's system, fetching orders as ShopSystem does; it can also list every order it holds, and its
-    list can be held part way by the marker %(list_held)s."""
+    answer can be held by the marker %(list_held)s, read but not yet handed to the hub."""
 
     def list_all(self, ctx):
-        """Every order the shop's system holds now; held, in a first block, the last one given once let go."""
+        """Every order the shop's system holds when asked; held, once read, until let go: the hub stores it after."""
         ctx.log.info("listing every order of the shop's system")
         records = list(_shop_records().values())
-        if not _marker("%(list_held)s").exists():
-            yield fc.Block(records, last=True)
-            return
-        yield fc.Block(records)
-        _marker("%(list_given)s").write_text("", encoding="utf-8")  # the hub stored the block: it answered
-        while _marker("%(list_held)s").exists():
-            time.sleep(0.2)
-        yield fc.Block(last=True)
+        if _marker("%(list_held)s").exists():
+            _marker("%(list_given)s").write_text("", encoding="utf-8")  # the shop has read its orders: it answered
+            while _marker("%(list_held)s").exists():
+                time.sleep(0.2)
+        yield fc.Block(records, last=True)
 
 
 def _left_out():
@@ -545,11 +542,11 @@ class EventsProject(dp.DeliveryProject):
         """From now on the listing shop's list waits after its first block, until let go."""
         self._take(LIST_GIVEN)
         self._put(LIST_HELD)
-        self.world.screen.note("the shop's list will be held after its first block")
+        self.world.screen.note("the shop's list will be held once read")
 
     def list_given_within(self, within_s):
-        """Why the held list's first block was not stored within_s, if it was not."""
-        return self._marker_within(LIST_GIVEN, within_s, "the comparison did not store the shop's first block")
+        """Why the shop had not read its orders for the held list within_s, if it had not."""
+        return self._marker_within(LIST_GIVEN, within_s, "the shop's system was not asked for its list")
 
     def let_list_go(self):
         self._take(LIST_HELD)

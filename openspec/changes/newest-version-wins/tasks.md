@@ -6,11 +6,11 @@
 
 ## 2. Step definitions — one task per group of pending steps; each = fails for the right reason → implement → passes → commit
 
-- [ ] 2.1 events-and-readiness: a comparison is running and has read order 1001; the event's order reaches the warehouse meanwhile; the comparison is still running
-- [ ] 2.2 events-and-readiness: the comparison ends; the warehouse still holds the newer copy, and was never sent the older one after it
-- [ ] 2.3 events-and-readiness: an order made, and an order removed, during the comparison
-- [ ] 2.4 events-and-readiness: the shop was asked twice, and no event waits
-- [ ] 2.5 events-and-readiness: a record that keeps changing is set aside, saying so
+- [x] 2.1 events-and-readiness: a comparison is running and has read order 1001; the event's order reaches the warehouse meanwhile; the comparison is still running
+- [x] 2.2 events-and-readiness: the comparison ends; the warehouse still holds the newer copy, and was never sent the older one after it
+- [x] 2.3 events-and-readiness: an order made, and an order removed, during the comparison
+- [x] 2.4 events-and-readiness: the shop was asked twice, and no event waits
+- [x] 2.5 events-and-readiness: a record that keeps changing is set aside, saying so
 - [ ] 2.6 events-and-readiness: the check refuses a shop that can only list its orders; a schedule set by the operator fails, and the events go on
 - [x] 2.7 events-and-readiness: the two existing comparison scenarios pass with the shop that also fetches
 - [ ] 2.8 running-work: a cancelled order is asked for and deleted; one the list left out is kept

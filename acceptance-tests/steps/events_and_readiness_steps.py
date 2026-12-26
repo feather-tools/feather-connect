@@ -6,7 +6,7 @@ pages/event_commands.py, pages/scenario_engine.py, pages/readiness.py). The
 reads of orders reuse the stored-data page object (pages/data_commands.py).
 
 The newest-version-wins change adds a comparison of the orders running beside
-their events (its list held part way and let go), the shop asked for an order
+their events (its list held once read and let go), the shop asked for an order
 again, a project checked for a comparison without a fetch, and events that say
 an order was deleted.
 
@@ -634,7 +634,7 @@ def step_close_audited(context, day, flow, shop):
 
 
 def _comparison_held(context):
-    """A comparison of the orders queued, its list held once it has stored every order the shop has."""
+    """A comparison of the orders queued, its list held once the shop has read every order it has, not yet stored."""
     _project(context).hold_list()
     context.comparison_run = _engine(context).queue_run(dp.ORDERS_FLOW)
     context.comparison_read = _engine(context).read_claimed(context.comparison_run)
