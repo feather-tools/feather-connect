@@ -2,8 +2,9 @@
 
 `problems_of` runs every check and names each one that fails, with what to do and where: the
 version installed and not withdrawn; not older than the version on, unless it has served here; a
-value for each setting and secret its connections need; and no switched-on flow left waiting for
-another package's flow that is off or gone (R2.20). `fcon_server.registry.switching` runs it on
+value for each setting and secret its connections need; no switched-on flow left waiting for
+another package's flow that is off or gone (R2.20); and no pushed dataset whose source could fetch
+by key left without `fetch` (`fcon_server.catalog.fetch_kept`), going back said apart. `fcon_server.registry.switching` runs it on
 locked rows; the confirmation of a switch (`fcon_server.registry.switch_preview`), on rows as
 they are.
 """
@@ -13,8 +14,10 @@ from datetime import datetime
 from typing import Any, LiteralString
 from uuid import UUID
 
+from fcon_server.catalog.fetch_kept import GO_BACK_FIX, KEEP_FETCH, fetch_taken_away, taken_away
 from fcon_server.catalog.waiting import flows_in_code, flows_of_version, unready
 from fcon_server.registry.switch_checks import missing_values, needed_values, never_served
+from fcon_server.registry.version_order import is_older
 from fcon_server.store.transaction import Transaction
 
 
@@ -133,6 +136,12 @@ def _waiting_problems(tx: Transaction, package: str, version_id: UUID) -> list[P
     ]
 
 
+def _fetch_problems(tx: Transaction, row: AskedVersion, live: str | None, version_id: UUID) -> list[Problem]:
+    """A problem for each pushed dataset whose source the version leaves without `fetch`; going back, its own fix."""
+    fix = GO_BACK_FIX if live is not None and is_older(row.version, live) else KEEP_FETCH
+    return [Problem(taken_away(dataset), fix) for dataset in fetch_taken_away(tx, version_id)]
+
+
 def problems_of(tx: Transaction, row: AskedVersion, live: str | None) -> list[Problem]:
     """Every switch-on check the version fails (design decision 5); none when it may be switched on.
 
@@ -158,4 +167,5 @@ def problems_of(tx: Transaction, row: AskedVersion, live: str | None) -> list[Pr
         )
     if kept is not None:
         problems += _value_problems(tx, kept.id) + _waiting_problems(tx, row.package, kept.id)
+        problems += _fetch_problems(tx, row, live, kept.id)
     return problems
