@@ -26,7 +26,7 @@
 - [ ] 3.3 The catalog: the choice checked when recorded, and compared between packages
 - [ ] 3.4 The connections service: the declaration in force, the one-transaction save, secrets removed with their kind, what a side lacks before any call (design 1, 3)
 - [ ] 3.5 The page and `fcon connections`; the checklist on #210
-- [ ] 3.6 The package: pages, records, changes, fetch, the mark, writes, its self-check, its contract tests
+- [x] 3.6 The package: pages, records, changes, fetch, the mark, writes, its self-check, its contract tests
 - [ ] 3.7 Local runs and the test kit sign in by each kind; `fcon check`'s warning
 - [ ] 3.8 If #206 is on `main` by then: a stream with `one=` read by full comparison, its scenario added to the specs first (design 4)
 - [ ] 3.9 Docs: the package's README with the flow above, architecture, runbook, requirements § 7 (R13.3), ADR 0057 accepted
