@@ -372,8 +372,9 @@ def test_a_conflict_on_the_first_try_is_the_records_own_refusal(context: MakeCon
         (upsert("1003", {**ORDER, "id": "1003-1"}, piece=1), "1003-1"),
         (upsert("1003", {**ORDER, "ref": 77}), 77),
         (upsert("1003#1", {"total": ORDER["total"]}), "1003#1"),
+        (upsert("1003", {**ORDER, "ref": ""}), "1003"),
     ],
-    ids=["its-key", "a-piece-by-its-own-key", "its-own", "a-key-like-a-piece"],
+    ids=["its-key", "a-piece-by-its-own-key", "its-own", "a-key-like-a-piece", "an-empty-one"],
 )
 def test_a_record_is_named_by_an_external_id(context: MakeContext, change: Change, external_id: object):
     ctx = context(lambda _: answer_of({}))

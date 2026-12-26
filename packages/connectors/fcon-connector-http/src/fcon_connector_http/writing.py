@@ -182,12 +182,12 @@ class RecordDestination(Destination):
         return held or self._key_of(change)
 
     def _with_external_id(self, change: Change, record: Record) -> Record:
-        """The record as it is sent: with our id for it, unless it holds one, when the API keeps one record for each.
+        """The record as it is sent: with our id for it, unless it holds one (not empty), when the API keeps one record for each.
 
         Our id is the key its paths are filled with, so a piece of a split record needs a key of its own.
         """
         repeat = self.calls.repeat
-        if not isinstance(repeat, ExternalId) or record.get(repeat.field) is not None:
+        if not isinstance(repeat, ExternalId) or text_of(record.get(repeat.field)) is not None:
             return record
         return {**record, repeat.field: self._key_of(change)}
 

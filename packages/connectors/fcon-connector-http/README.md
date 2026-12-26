@@ -183,7 +183,8 @@ records of which none has the key, or two that have it, sets the record aside an
 **A record the API has already is not a record written.** A 409 or a search may find an older version,
 sent by a try whose answer was lost. So the hub sends `update=`, or sets the record aside when the
 flow gives none, or when `update=` needs an `{id}` that was lost with the answer. Give `update=`
-beside every `create=`; with `ExternalId`, by `{key}` where the API takes our id in a path.
+beside every `create=`; with `ExternalId`, by `{key}` where the API takes our id in a path: `{key}`
+is then the id the record was sent with, its own value in that field when it holds one.
 
 **From the answer to the outcome.** A record the API refuses (a 4xx answer) is set aside with the
 API's own message, cut to 300 characters. No access (401, 403) or a wrong path or method fails the
@@ -250,7 +251,9 @@ token) of `fcon_sdk.boundary.signing_in`.
   twice. Where the API has idempotency keys or external ids, use those.
 - `IdempotencyKey` holds as long as the API remembers a key: check how long before a failed delivery
   is retried days later.
-- A route that splits a record gives each piece a key of its own, or `SetById`, `ExternalId` and `SearchFirst` set
-  the pieces after the first aside.
+- A route that splits a record gives each piece a key of its own, or `SetById`, `ExternalId` and
+  `SearchFirst` set the pieces after the first aside.
+- A delete carries no record, so with `ExternalId` its `{key}` is the record's key. A flow whose
+  records hold an external id of their own, other than their key, gives `delete=` by `{id}`.
 - Each key fetched for an event is a call of its own, and a deleted one up to two more, to show that
   the path is right.
