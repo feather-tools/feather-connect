@@ -255,9 +255,13 @@ def _decimal(name: str, value: object, places: int, refused: ODataError) -> Deci
     except InvalidOperation:
         raise refused from None
     exact = Decimal(1).scaleb(-places)
-    if not number.is_finite() or number != number.quantize(exact):
+    try:
+        quantized = number.quantize(exact)
+    except InvalidOperation:  # too many digits for the context: no quantity or price ERP 1 keeps
+        raise refused from None
+    if not number.is_finite() or number != quantized:
         raise refused
-    return number.quantize(exact)
+    return quantized
 
 
 def _day(posting: Posting, value: object) -> str:

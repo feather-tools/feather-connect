@@ -95,10 +95,11 @@ class Poster(Destination):
         them. Raises `Fail` when SAP holds two documents for the sale, naming both.
         """
         document = self.document
-        if change.op == "delete" or change.dest_ids.get(change.change_id):
-            return None
-        client = ODataClient(ctx, f"looking up the {document.plural}", "write")
         reference = reference_of(change.change_id)
+        unposted = change.op == "delete" or change.dest_ids.get(change.change_id)
+        if unposted or unpostable(document, change.record, change.change_id) is not None:
+            return None  # `write` refuses it, or never posts it, without calling SAP
+        client = ODataClient(ctx, f"looking up the {document.plural}", "write")
         query = {
             "$filter": f"{document.reference} eq '{reference.replace("'", "''")}'",
             "$top": "2",
@@ -121,7 +122,7 @@ class Poster(Destination):
         if change.op == "delete":
             return Outcome("already_current")  # SAP holds nothing to remove
         reference = reference_of(change.change_id)
-        problem = unpostable(document, change.record, reference)
+        problem = unpostable(document, change.record, change.change_id)
         if problem is not None:
             return Outcome("refused", reason=problem)
         record = cast(Mapping[str, object], change.record)
@@ -151,8 +152,18 @@ def reference_of(change_id: str) -> str:
     return key if index == "0" else change_id
 
 
-def unpostable(document: Document, record: object, reference: str) -> str | None:
-    """Why the connector can't post `record` as `document` with `reference`, or None when it can."""
+def unpostable(document: Document, record: object, change_id: str) -> str | None:
+    """Why the connector can't post `record` as `document` for the change `change_id`, or None when it can.
+
+    The reference must be found again exactly as it was sent: never blank or padded with spaces,
+    which SAP trims, and never from a key holding `#`, which could give two sales one reference
+    (`INV#1` unsplit, and the second piece of `INV`).
+    """
+    reference = reference_of(change_id)
+    if "#" in change_id.rpartition("#")[0]:
+        return f"the sale's id {reference!r} holds a #, which the connector keeps for the pieces of a split sale"
+    if not reference.strip() or reference != reference.strip():
+        return f"SAP's {document.reference_label} can't hold the sale's id {reference!r}: blank or padded with spaces"
     if len(reference) > document.reference_length:
         return (
             f"SAP's {document.reference_label} holds at most {document.reference_length} characters: "

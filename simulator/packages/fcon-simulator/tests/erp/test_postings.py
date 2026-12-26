@@ -289,7 +289,9 @@ def test_a_sales_order_it_cannot_take_is_refused_whole(program: Program, state: 
     assert_nothing_kept(state)
 
 
-@pytest.mark.parametrize("quantity", ["0", "-1", "1.0001", "lots", "NaN", "Infinity", "10000000000", True, None, [2]])
+@pytest.mark.parametrize(
+    "quantity", ["0", "-1", "1.0001", "lots", "NaN", "Infinity", "10000000000", "1e30", True, None, [2]]
+)
 def test_a_quantity_that_is_not_above_0_with_at_most_3_places_is_refused(
     program: Program, state: SystemState, quantity: object
 ):

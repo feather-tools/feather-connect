@@ -183,6 +183,22 @@ def test_a_sale_numbered_beyond_the_reference_is_refused_saying_so(ctx: FakeCont
     assert ctx.http.calls == []
 
 
+@pytest.mark.parametrize(
+    ("sale", "reason"),
+    [
+        (" INV-000001", "SAP's customer reference can't hold the sale's id ' INV-000001': blank or padded with spaces"),
+        ("INV-000001 ", "SAP's customer reference can't hold the sale's id 'INV-000001 ': blank or padded with spaces"),
+        ("INV#1", "the sale's id 'INV#1' holds a #, which the connector keeps for the pieces of a split sale"),
+    ],
+    ids=["leading-space", "trailing-space", "a-hash"],
+)
+def test_a_sale_whose_reference_could_not_be_found_again_is_refused(ctx: FakeContext, sale: str, reason: str):
+    outcomes = orders().write(ctx, block(upsert(ORDER, sale)))
+
+    assert outcomes[change_id(sale, 0)] == Outcome("refused", reason=reason)
+    assert ctx.http.calls == []
+
+
 def test_a_sale_of_35_characters_fits_the_customer_reference(ctx: FakeContext):
     assert orders().write(ctx, block(upsert(ORDER, "S" * 35)))[f"{'S' * 35}#0"].status == "applied"
 
@@ -341,8 +357,12 @@ def test_two_documents_found_for_one_sale_fail_the_block_naming_both(ctx: FakeCo
 
 @pytest.mark.parametrize(
     "change",
-    [delete(maybe_sent=True), upsert(ORDER, maybe_sent=True, dest_ids={f"{SALE}#0": "1000000001"})],
-    ids=["a-delete", "a-sale-posted-before"],
+    [
+        delete(maybe_sent=True),
+        upsert(ORDER, maybe_sent=True, dest_ids={f"{SALE}#0": "1000000001"}),
+        upsert({"SalesOrderType": "OR"}, maybe_sent=True),
+    ],
+    ids=["a-delete", "a-sale-posted-before", "a-sale-it-cannot-post"],
 )
 def test_a_change_the_write_refuses_or_skips_is_not_searched(ctx: FakeContext, change: Change):
     assert orders().find(ctx, change) is None
