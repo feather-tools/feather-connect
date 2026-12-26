@@ -253,7 +253,8 @@ token) of `fcon_sdk.boundary.signing_in`.
   is retried days later.
 - A route that splits a record gives each piece a key of its own, or `SetById`, `ExternalId` and
   `SearchFirst` set the pieces after the first aside.
-- A delete carries no record, so with `ExternalId` its `{key}` is the record's key. A flow whose
-  records hold an external id of their own, other than their key, gives `delete=` by `{id}`.
+- A delete carries no record, so its `{key}` is the hub's key of the record, the one it was read
+  by; only `set=` keeps the key it wrote. A route that gives a record another key, or records that
+  hold an external id of their own, give `delete=` by `{id}`, or write with `set=`.
 - Each key fetched for an event is a call of its own, and a deleted one up to two more, to show that
   the path is right.

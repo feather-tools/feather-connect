@@ -7,13 +7,14 @@ asked for. `listing` makes the calls, and stops one that has been made before: `
 came back.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import KW_ONLY, dataclass
 from typing import ClassVar, Protocol, cast
 from urllib.parse import urljoin
 
 from fcon_connector_http.answers import MISSING, Answer, next_link, value_at
 from fcon_connector_http.calls import Request
+from fcon_sdk.changes import Fail
 from fcon_sdk.errors import FlowCodeError
 from fcon_sdk.values import is_count
 
@@ -151,8 +152,16 @@ class NextLink(_Way):
     again: ClassVar[str] = "the link"
 
     def next(self, request: Request, answer: Answer) -> Request | None:
-        """The page the answer links to, a link without an address taken from where the answer came."""
+        """The page the answer links to, a link without an address taken from where the answer came.
+
+        Raises `Fail` for an object or a list at the flow's place: the address is inside it, and
+        reading it as no link would end the list early.
+        """
         link = next_link(answer.headers) if self.at is None else value_at(answer.body, self.at)
+        if isinstance(link, Mapping | list):
+            raise Fail(
+                f'the link at "{self.at}" is no address: name the place of the address itself, such as "{self.at}.href"'
+            )
         came_from = answer.redirected_to or request.address
         return Request(urljoin(came_from, link)) if isinstance(link, str) and link else None
 

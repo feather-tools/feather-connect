@@ -74,8 +74,10 @@ def test_a_long_message_is_cut():
         ({"links": {"next": "/orders?page=2"}}, {}),
         ({"next_cursor": 0}, {}),
         ({"hasMore": 1}, {}),
+        ({"next_cursor": 0.0}, {}),
+        ({"_links": {"next": {"href": "/orders?page=2"}}}, {}),
     ],
-    ids=["link-header", "cursor", "has-more", "links", "a-cursor-of-zero", "has-more-as-1"],
+    ids=["link-header", "cursor", "has-more", "links", "a-cursor-of-zero", "has-more-as-1", "a-decimal", "an-object"],
 )
 def test_an_answer_may_say_itself_that_there_is_more(body: object, headers: dict[str, str]):
     assert says_more(answer_in(answer_of(body, headers=headers), "/orders"))

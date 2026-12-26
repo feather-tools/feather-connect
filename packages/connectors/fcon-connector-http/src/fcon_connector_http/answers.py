@@ -9,7 +9,7 @@ of an answer that reaches a reason. Pure rules: nothing here calls the API.
 
 import json
 import re
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sized
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, cast
@@ -148,7 +148,9 @@ def _is_more(name: str, value: object) -> bool:
         return value is not MISSING and bool(value)
     if isinstance(value, bool):
         return value
-    return isinstance(value, int | float) or (isinstance(value, str) and value != "")
+    if isinstance(value, Mapping | list):  # a link given as an object, such as {"href": ...}
+        return bool(cast(Sized, value))
+    return isinstance(value, int | float | Decimal) or (isinstance(value, str) and value != "")
 
 
 def api_message(answer: WebAnswer) -> str | None:

@@ -12,6 +12,7 @@ import pytest
 from fcon_connector_http.answers import Answer
 from fcon_connector_http.calls import Request
 from fcon_connector_http.pages import CursorIn, NextLink, Offset, PageNumber, checked_pages
+from fcon_sdk.changes import Fail
 
 from .conftest import refused_as
 
@@ -75,6 +76,11 @@ def test_the_link_headers_next_link_is_followed():
     assert NextLink().next(ORDERS, page(1, headers={"link": header})) == Request(
         "https://shop.example.test/orders?page=3", {}
     )
+
+
+def test_a_link_that_is_no_address_fails_naming_where_it_looked():
+    with pytest.raises(Fail, match=r'^the link at "_links.next" is no address: name the place of the address itself'):
+        NextLink("_links.next").next(ORDERS, page(1, {"_links": {"next": {"href": "/orders?page=2"}}}))
 
 
 @pytest.mark.parametrize("relation", ['rel = "next"', "REL=next", 'rel="next prev"'])
