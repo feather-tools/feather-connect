@@ -6,7 +6,7 @@ a scenario can have the shop's file busy or missing while the orders are still r
 are the Postgres-connector scenarios' (pages/shop_database.py), in DuckDB's types:
 
 - the till's file: `orders`, with their store, status, total and change time (`updated_at`);
-- the shop's file: `order_copy`, where a route writes the orders by key; `order_log`, where a route
+- the shop's file: `order_copy`, without an index on its key, where a route writes the orders by key; `order_log`, where a route
   appends them; and `fcon_change`, the record of changes, made from the SQL the package ships
   (`fcon_connector_duckdb/change_table.sql`) as an operator makes it, unless a scenario says it has
   not been created.
@@ -36,7 +36,7 @@ BUSY = "Could not set lock on file"  # DuckDB's words for a file another program
 _COLUMNS = "order_id INTEGER%s, store VARCHAR, status VARCHAR, total DECIMAL(10, 2), updated_at TIMESTAMPTZ"
 _TILL_TABLES = "CREATE TABLE %s (%s)" % (ORDERS, _COLUMNS % " PRIMARY KEY")
 _SHOP_TABLES = "CREATE TABLE %s (%s, deleted_at TIMESTAMPTZ); CREATE TABLE %s (%s)" % (
-    ORDER_COPY, _COLUMNS % " PRIMARY KEY", ORDER_LOG, _COLUMNS % "")  # fmt: skip
+    ORDER_COPY, _COLUMNS % "", ORDER_LOG, _COLUMNS % "")  # fmt: skip
 # The report program: it opens the file for reading, says so, and keeps it open until its input closes.
 _REPORT = "import duckdb, sys; held = duckdb.connect(sys.argv[1], read_only=True); print('open', flush=True); sys.stdin.read()"
 
@@ -109,9 +109,10 @@ class ShopFile(ShopTables):
         return self.till if table == ORDERS else self.path
 
     def _put(self, table, row, replacing=True):
-        """A row added to the table, in place of the row of its key when `replacing`."""
-        statement = "INSERT %s INTO %s (%s) VALUES (%s)" % (
-            "OR REPLACE" if replacing else "", table, ", ".join(row), ", ".join("?" * len(row)))  # fmt: skip
+        """A row added to the table, in place of the rows of its key when `replacing`."""
+        if replacing:
+            self._run(self._file_of(table), "DELETE FROM %s WHERE %s = ?" % (table, ORDER_KEY), [row[ORDER_KEY]])
+        statement = "INSERT INTO %s (%s) VALUES (%s)" % (table, ", ".join(row), ", ".join("?" * len(row)))
         self._run(self._file_of(table), statement, list(row.values()))
 
     # -- the report program ------------------------------------------------------------------

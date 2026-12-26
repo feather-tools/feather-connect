@@ -56,7 +56,9 @@ class DuckDBProject(PostgresProject):
     connector = Connector(DUCKDB_PACKAGE, "duckdb")
     connection = CONNECTION
     source_connection = TILL_CONNECTION
-    into_memory_of = {REPORTED_ORDERS: ("reported-orders-in", "reported_orders", "reported-copies"),
+    missing = MISSING
+    into_memory_of = {pg.ORDERS: (pg.ORDERS_IN, "orders", "order-copies"),
+                      REPORTED_ORDERS: ("reported-orders-in", "reported_orders", "reported-copies"),
                       STORE_TOTALS: ("store-totals-in", "store_totals", "totals-copies")}  # fmt: skip
 
     def __init__(self, world, catalog, workers, connections):
@@ -99,13 +101,13 @@ class DuckDBProject(PostgresProject):
     # -- the connections' sides ------------------------------------------------------------
 
     def set_sides(self):
-        """As setup: "shop-file" set to the shop's file or the MotherDuck database, and "till-file" to the till's file
-        when the dataset "orders" is read from it."""
-        databases = {CONNECTION: str(self.shop.path) if self.motherduck is None else MOTHERDUCK_DATABASE % self.motherduck}
-        if pg.ORDERS in self.declared:
-            databases[TILL_CONNECTION] = str(self.shop.till)
+        """As setup: each connection the flow's code names set: "shop-file" to the shop's file or the MotherDuck
+        database, "till-file" to the till's file."""
+        shop = str(self.shop.path) if self.motherduck is None else MOTHERDUCK_DATABASE % self.motherduck
+        code = "".join(self.declared.values())
+        databases = {CONNECTION: shop, TILL_CONNECTION: str(self.shop.till)}
         for connection, database in databases.items():
-            for side in SIDES:
+            for side in SIDES if '"%s"' % connection in code else ():
                 self.connections.has_set_side_setting(connection, side, DATABASE, database)
         self.sides_set = True
 

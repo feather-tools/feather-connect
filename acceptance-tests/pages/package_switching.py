@@ -55,17 +55,17 @@ SECRET_WITHOUT_VALUE = "the connection %s has no value for its secret %s"
 NEEDS_A_REASON = "%s needs a reason for every change"
 QUEUED_ON_SWITCHED_ON = "queued to run again, on the switched-on version"
 
-# A destination whose connection needs a secret, named by the scenario.
+# A destination whose connection has a secret, needed or not, named by the scenario.
 _SECRET_DESTINATION = '''
 
 class ShopApiSettings(fc.Settings):
     """The destination's settings: a secret, by its name."""
 
-    key: fc.Secret = fc.Secret(%(secret)r)
+    key: %(kind)s = fc.Secret(%(secret)r)
 
 
 class ShopApi(MemoryDestination):
-    """A destination of the connection %(connection)s, which needs its secret."""
+    """A destination of the connection %(connection)s, which has a secret."""
 
     connection = %(connection)r
     settings = ShopApiSettings
@@ -184,13 +184,14 @@ class PackageSwitching:
         assert 'fc.Flow("%s"' % old in text, text
         module.write_text(text.replace('fc.Flow("%s"' % old, 'fc.Flow("%s"' % new), encoding="utf-8")
 
-    def with_secret(self, package_version, connection, secret):
-        """The project's destination is of the connection `connection`, which needs the secret `secret`."""
+    def with_secret(self, package_version, connection, secret, needed=True):
+        """The project's destination is of the connection `connection`, which needs the secret `secret`, or can do without."""
         package, _ = pp.split(package_version)
         project = self._project(package, self._first_flow(package))
         module = project.folder / pc.FLOW_MODULE
         text = module.read_text(encoding="utf-8")
-        code = _SECRET_DESTINATION % {"connection": connection, "secret": secret}
+        code = _SECRET_DESTINATION % {"connection": connection, "secret": secret,
+                                      "kind": "fc.Secret" if needed else "fc.Secret | None"}  # fmt: skip
         text = text.replace("\nSAMPLE", code + "\n\nSAMPLE", 1).replace(_DESTINATION, 'ShopApi("orders-sync-destination")')
         module.write_text(text, encoding="utf-8")
 

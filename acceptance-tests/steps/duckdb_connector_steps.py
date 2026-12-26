@@ -2,7 +2,7 @@
 "shop-flows" through the connector package for DuckDB and MotherDuck, by key, by slice or appended, its
 deliveries reversed, read back, and its connection "shop-file" tested (pages/duckdb_project.py).
 Testing a connection is a step shared with the connections scenarios (connections_steps.py), and
-what a dataset of orders holds, and a record of changes that was not created, are shared with the
+what a dataset of orders holds, an event that names one, and a record of changes that was not created, are shared with the
 postgres-connector's.
 
 Every quoted value is a FileText: text with no quote in it. A clock time ("09:55") is a FileClock; how the
@@ -315,6 +315,33 @@ def step_dataset_holds_totals(context, dataset, first, first_total, second, seco
     assert held == {first: first_total, second: second_total}, "the dataset %s holds %r" % (dataset, held)
 
 
+# -- one row, by its key --------------------------------------------------------------------
+
+
+@given('the dataset "{dataset:FileText}" is told of changes by events that only name the order, and reads each from the '
+       'table "{table:FileText}" of the till\'s file')  # fmt: skip
+def step_told_by_events(context, dataset, table):
+    _is((dataset, table), (pg.ORDERS, db.ORDERS), "dataset")
+    context.duckdb_project.shop.make()
+    context.duckdb_project.declare_orders_named_by_events()
+
+
+@given('the table "{table:FileText}" of the till\'s file holds order {order:d} with the total {total:d}')
+def step_till_holds_total(context, table, order, total):
+    _is(table, db.ORDERS, "table")
+    context.duckdb_project.shop.holds_orders(Order(order, total=total))
+
+
+@given('the dataset "{dataset:FileText}" holds order {order:d}, which was then removed from the till\'s file')
+def step_held_then_removed(context, dataset, order):
+    project = context.duckdb_project
+    _is(dataset, pg.ORDERS, "dataset")
+    project.shop.holds_orders(Order(order, total=60))
+    project.tell_of(order)
+    _ok(project.comes_to_hold_total(order, 60))
+    project.shop.delete_order(order)
+
+
 # -- a file that is busy, or not there -----------------------------------------------------
 
 
@@ -406,6 +433,15 @@ def step_both_sides_set(context, connection):
     _is(connection, dk.CONNECTION, "connection")
     project = context.duckdb_project
     project.shop.make()
+    project.send_to_copy()
+    project.ensure_recorded()
+
+
+@given('both sides of "{connection:FileText}" are set to the shop\'s file, and its record of changes has not been created')
+def step_both_sides_without_change_table(context, connection):
+    _is(connection, dk.CONNECTION, "connection")
+    project = context.duckdb_project
+    project.shop.make(with_change_table=False)
     project.send_to_copy()
     project.ensure_recorded()
 

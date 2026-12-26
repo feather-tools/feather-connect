@@ -3,7 +3,8 @@ the flow package "shop-flows" through the Postgres connector package and written
 by slice or appended, its deliveries reversed, and its connection "shop-db" tested
 (pages/postgres_project.py). Testing a connection is a step shared with the connections
 scenarios (connections_steps.py), which hands "shop-db" to the same page object. The steps that say what
-a dataset holds, and that a record of changes was not created, serve the duckdb-connector scenarios too.
+a dataset holds, that an event names an order, and that a record of changes was not created serve the
+duckdb-connector scenarios too.
 
 Every quoted value is a DbText: text with no quote in it. A clock time ("09:55") is a DbClock; how
 the flow chose to write a delete, a DbDeletes; a connection's TLS mode as the words give it, a
@@ -209,19 +210,19 @@ def step_held_then_removed(context, dataset, order):
 
 @when("an event names order {order:d}")
 def step_event_names(context, order):
-    context.postgres_project.tell_of(order)
+    _reader(context).tell_of(order)
 
 
 @then('the dataset "{dataset:DbText}" comes to hold order {order:d} with the total {total:d}')
 def step_comes_to_hold_total(context, dataset, order, total):
     _is(dataset, pg.ORDERS, "dataset")
-    _ok(context.postgres_project.comes_to_hold_total(order, total))
+    _ok(_reader(context).comes_to_hold_total(order, total))
 
 
 @then('order {order:d} comes to be deleted from the dataset "{dataset:DbText}"')
 def step_comes_to_be_deleted(context, order, dataset):
     _is(dataset, pg.ORDERS, "dataset")
-    _ok(context.postgres_project.comes_to_delete_one())  # the dataset only ever held this one
+    _ok(_reader(context).comes_to_delete_one())  # the dataset only ever held this one
 
 
 # -- writing by key, deletes, slices, appends ----------------------------------------------
@@ -469,7 +470,7 @@ def step_change_table_empty(context):
       "how to create it")  # fmt: skip
 def step_operation_line_missing(context, operation):
     commands = context.connections
-    _ok(commands.line_says(commands.operation_part(operation), cc.FAILED, "%s: %s" % pg.MISSING))
+    _ok(commands.line_says(commands.operation_part(operation), cc.FAILED, "%s: %s" % _reader(context).missing))
 
 
 # -- TLS, and a right the read side lacks --------------------------------------------------

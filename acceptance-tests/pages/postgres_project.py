@@ -178,6 +178,7 @@ class PostgresProject(ConnectorProject):
     connection = CONNECTION  # the connection the routes write through
     source_connection = CONNECTION  # the connection the dataset "orders" is read through
     into_memory_of = _INTO_MEMORY_OF
+    missing = MISSING  # what the package says of a record of changes that isn't there
 
     def __init__(self, world, catalog, workers, connections):
         super().__init__(world, catalog, workers, connections)
