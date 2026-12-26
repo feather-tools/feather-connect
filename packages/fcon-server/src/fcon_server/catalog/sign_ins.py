@@ -1,12 +1,12 @@
-"""Checking how a package version's connectors sign in, when it is recorded (oauth2-tokens design decision 1; issue 88, A5).
+"""Checking how a package version's connectors sign in, when it is recorded (oauth2-tokens design decision 1; issue 88, A5; ADR 0057).
 
-A connector bound from a connector package whose connection signs in with OAuth2 carries the
-declaration as names (`sign_in`), and its settings schema marks each field it names
-`x-fcon-sign-in`. The definitions file was written by code that is not trusted, so each
-declaration is checked again by the kit's rules (`fcon_sdk.kit.sign_in`), and its marks against
-its names: a sign-in field left unmarked would be handed to the package's host.
+A connector bound from a connector package whose connection signs in with OAuth2, or offers an
+operator a choice of sign-in, carries the declaration as names (`sign_in`), and its settings
+schema marks each field it names `x-fcon-sign-in`. The definitions file was written by code that
+is not trusted, so each declaration is checked again by the kit's rules (`fcon_sdk.kit.sign_in`,
+`sign_in_choice`), and its marks against its names: a sign-in field left unmarked would be handed to the package's host.
 
-One connection signs in one way: two connectors of the version on one connection, or a connector
+One connection signs in one way, or offers one choice: two connectors of the version on one connection, or a connector
 of another package in the code on it, that sign in differently, or one of them not at all, are
 refused, comparing the declarations' canonical JSON. A version naming a connection takes the
 tenant's sign-in lock till its transaction ends, so two packages naming one connection record one
@@ -19,7 +19,8 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from fcon_sdk.errors import FlowCodeError
-from fcon_sdk.kit.sign_in import SIGN_IN_MARK, OAuth2
+from fcon_sdk.kit.sign_in import SIGN_IN_MARK
+from fcon_sdk.kit.sign_in_choice import sign_in_from_json
 from fcon_server.catalog.definitions import PackageDefinitions
 from fcon_server.store.transaction import Transaction
 
@@ -103,7 +104,7 @@ def _checked(name: str, connector: Json) -> str | None:
         return None
     schema = cast(Json, connector.get("settings_schema") or {})
     try:
-        sign_in = OAuth2.from_json(spelled, name)
+        sign_in = sign_in_from_json(spelled, name)
         sign_in.check_fields(schema, name)
     except FlowCodeError as err:
         raise SignInDeclarationError(name, err) from None
@@ -113,8 +114,8 @@ def _checked(name: str, connector: Json) -> str | None:
         for field, described in properties.items()
         if isinstance(described, Mapping) and cast(Json, described).get(SIGN_IN_MARK) is True
     }
-    if marked != set(sign_in.fields().values()):
-        named = ", ".join(sorted(marked ^ set(sign_in.fields().values())))
+    if marked != sign_in.named_fields():
+        named = ", ".join(sorted(marked ^ sign_in.named_fields()))
         refused = FlowCodeError(
             "sign-in-field-not-marked",
             name,
