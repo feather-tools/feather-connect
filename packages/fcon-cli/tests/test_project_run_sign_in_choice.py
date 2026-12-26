@@ -137,6 +137,15 @@ def test_a_deliverys_sender_masks_the_password_as_it_is_sent(project: Path, note
     assert BASIC.rstrip("=") not in sender.mask.text(f"the shop refused Basic {BASIC}")
 
 
+def test_a_deliverys_sender_masks_a_key_without_the_word_typed_before_it(project: Path, notes: Path, api: WebApi):
+    side = {"sign_in": "api_key", "base_url": api.url, "header": "Authorization"}
+    chooses(project, side, api_key=f"Bearer {SHOP_KEY}")
+
+    sender = delivering.load_sender(project, "shop-flows.prices", ALLOW_HTTP)
+
+    assert SHOP_KEY not in sender.mask.text(f"the shop does not know the key {SHOP_KEY}")
+
+
 def test_a_delivery_whose_side_lacks_a_value_is_a_problem(project: Path, notes: Path, api: WebApi):
     chooses(project, {"sign_in": "api_key", "base_url": api.url})
 

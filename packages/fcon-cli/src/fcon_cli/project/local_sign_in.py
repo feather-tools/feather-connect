@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from typing import cast
 
 from fcon_sdk import Destination, FlowCodeError, Source
-from fcon_sdk.boundary.signing_in import KeySignIn, OpenSide, PasswordSignIn, SignIn, TaskSignIn
+from fcon_sdk.boundary.signing_in import KeySignIn, OpenSide, PasswordSignIn, SignIn, TaskSignIn, other_forms
 from fcon_sdk.boundary.web import origin_of
 from fcon_sdk.kit import ApiKey, OAuth2, SignInChoice, UserPassword
 from fcon_sdk.settings import Secret, Settings
@@ -125,10 +125,8 @@ def sign_in(
 
 
 def hidden_texts(signed: TaskSignIn | None) -> tuple[str, ...]:
-    """What a sign-in sends, to mask in all a run prints: its access token, or its password as it is sent.
+    """What a sign-in sends, to mask in all a run prints: its access token, or its secret's other forms.
 
     A key and a password as typed are among the run's secrets, which are masked already.
     """
-    if isinstance(signed, SignIn):
-        return (signed.access_token,)
-    return (signed.basic().rstrip("="),) if isinstance(signed, PasswordSignIn) else ()
+    return (signed.access_token,) if isinstance(signed, SignIn) else tuple(other_forms(signed))

@@ -290,3 +290,24 @@ def test_the_password_is_hidden_as_typed_and_as_sent():
 
 def test_a_task_with_no_password_hides_its_secrets_as_they_are():
     assert hidden_values({"kind": "none", "origin": "https://a.test"}, {"other": "0ther"}) == ["0ther"]
+
+
+@pytest.mark.parametrize(
+    ("typed", "hidden"),
+    [
+        ("Bearer sh0p-t0k3n", ["Bearer sh0p-t0k3n", "sh0p-t0k3n"]),
+        ("ApiKey  id=7 sh0p-t0k3n", ["ApiKey  id=7 sh0p-t0k3n", "id=7 sh0p-t0k3n"]),
+        ("k3y-0f-the-sh0p", ["k3y-0f-the-sh0p"]),
+    ],
+    ids=["a-word-before-it", "two-spaces", "the-key-alone"],
+)
+def test_a_key_typed_after_a_word_is_hidden_without_the_word_too(typed: str, hidden: list[str]):
+    spelled = {
+        "kind": "api_key",
+        "header": "Authorization",
+        "side": "read",
+        "connection": "c",
+        "origin": "https://a.test",
+    }
+
+    assert hidden_values(spelled, {"sign_in_secret": typed}) == hidden

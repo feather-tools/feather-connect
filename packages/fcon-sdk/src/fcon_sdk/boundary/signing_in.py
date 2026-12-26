@@ -12,7 +12,8 @@ Each has `origin`, the side's base address's, the only one its calls may go to, 
 the development setting; a key and a password also have the `side` and the `connection`, for what
 a failed call says. `ctx.http.signed_in` (`web`) keeps the rules of the origin and https, and asks
 the sign-in here for its headers and for what a 401 means. `hidden_values` are the texts a wire
-must mask: the secrets as typed, and the password as it is sent.
+must mask: the secrets as typed, and the forms of them another system could repeat
+(`other_forms`): the password as it is sent, and a key without the word typed before it.
 """
 
 import re
@@ -164,11 +165,19 @@ def sign_in_of_task(spelled: object, secrets: Mapping[str, str]) -> TaskSignIn |
     return PasswordSignIn(secret=secret, user=str(given["user"]), origin=origin, allow_http=allow_http, **whose)
 
 
-def hidden_values(spelled: object, secrets: Mapping[str, str]) -> list[str]:
-    """Every text to mask in what a task leaves behind: its secrets, and its password in the form it is sent.
+def other_forms(sign_in: TaskSignIn | None) -> list[str]:
+    """The texts that give a secret away though they are not the secret as typed, to mask beside it.
 
-    The form's `=` signs at the end say nothing, and are left off so it is found without them too.
+    A password as the Basic form sends it: its `=` signs at the end say nothing, and are left off
+    so it is found without them too. A key's part after its first space: in "Bearer k3y" the key is
+    "k3y", which the other system may repeat alone.
     """
-    sign_in = sign_in_of_task(spelled, secrets)
-    sent = [sign_in.basic().rstrip("=")] if isinstance(sign_in, PasswordSignIn) else []
-    return [*secrets.values(), *sent]
+    if isinstance(sign_in, PasswordSignIn):
+        return [sign_in.basic().rstrip("=")]
+    after_the_word = sign_in.secret.partition(" ")[2].strip() if isinstance(sign_in, KeySignIn) else ""
+    return [after_the_word] if after_the_word else []
+
+
+def hidden_values(spelled: object, secrets: Mapping[str, str]) -> list[str]:
+    """Every text to mask in what a task leaves behind: its secrets, and their `other_forms`."""
+    return [*secrets.values(), *other_forms(sign_in_of_task(spelled, secrets))]
