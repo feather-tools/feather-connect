@@ -28,6 +28,12 @@ def test_a_sources_methods_it_does_not_have_are_not_implemented(
         next(iter(getattr(fc.Source(), method)(ctx, *arguments)))
 
 
+def test_a_source_that_cannot_check_its_reads_has_no_check_read(ctx: fc.Context):
+    assert not fc.implements(fc.Source(), "check_read")
+    with pytest.raises(NotImplementedError):
+        fc.Source().check_read(ctx)
+
+
 @pytest.mark.parametrize("method", ["write_each", "find"])
 def test_a_destinations_methods_it_does_not_have_are_not_implemented(method: str, ctx: fc.Context):
     change = fc.Change("1001#0", "upsert", "1001", {}, "idem")

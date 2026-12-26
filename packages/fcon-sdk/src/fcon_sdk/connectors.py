@@ -128,6 +128,8 @@ class CheckNote:
 class Source(_Connector):
     """A source: `read` is required; `partitions`, `fetch` and `list_all` only where a dataset needs them.
 
+    `check_read`, where a source has it, is how the connection's self-check tries a flow's
+    dataset with the read side, as `check_write` tries an operation (http-connector).
     `deletes_note`, which a class or an instance may set, is what `fcon check` prints of a read by
     change stamp instead of its own warning that such a read misses deletes (http-connector,
     design decision 4). It says that a record missing from a read is not a deleted one, so the
@@ -154,6 +156,14 @@ class Source(_Connector):
 
     def list_all(self, ctx: Context) -> Iterator[Block]:
         """Every record, for a pushed dataset's scheduled full comparison."""
+        raise NotImplementedError
+
+    def check_read(self, ctx: Context) -> str | None:
+        """Tries the dataset's own reads with the read side, changing nothing, for the connection's self-check (optional).
+
+        Raises `Fail` with why when they don't work; returns a warning when nothing can show
+        they do, such as an empty list; None when they work.
+        """
         raise NotImplementedError
 
 
