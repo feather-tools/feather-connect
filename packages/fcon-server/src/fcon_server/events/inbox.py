@@ -200,7 +200,8 @@ def _trigger_key(dataset: PushedDataset, event: Event) -> str:
     Whatever else came, a record or a delete, is dropped: the source is asked for the record as it
     is now (the owner, 26-Dec-2026).
     """
-    from_record = None if event.record is None else _key_of(dataset, event.record)
+    record = event.record or {}
+    from_record = None if record.get(dataset.key_field) is None else _key_of(dataset, record)
     if event.key is not None and from_record is not None and event.key != from_record:
         raise ValueError(f"the event's key is not its record's {dataset.key_field}: give one, or the same in both")
     key = event.key if event.key is not None else from_record

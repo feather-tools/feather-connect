@@ -152,8 +152,9 @@ def test_a_trigger_event_names_its_key_with_no_payload(store: Store, tenant: Con
         Event("evt-1", record={"order_id": 1001}, is_deleted=True),
         Event("evt-1", key="1001", is_deleted=True),
         Event("evt-1", record={"order_id": 1001}, key="1001"),
+        Event("evt-1", record={"status": "paid"}, key="1001"),
     ],
-    ids=["a record", "a record deleted", "a key deleted", "a record and its key"],
+    ids=["a record", "a record deleted", "a key deleted", "a record and its key", "a key and part of a record"],
 )
 def test_an_event_to_a_dataset_that_fetches_is_kept_by_its_key_alone(store: Store, tenant: Context, event: Event):
     """The source is asked for the record as it is now: the rest of what came is dropped, a delete too."""
