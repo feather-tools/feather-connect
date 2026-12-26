@@ -5,7 +5,9 @@ to a count the host reports with the next block (`CallMeter`), whether or not it
 the other system counted it too. An answer that may change on its own is a passing error,
 raised as `Retry` (#42 point 4): a timeout, a refused connection, 408, 425, 429 and 5xx, with the
 wait the other system asked for in `Retry-After`. Every other answer, 4xx included, is returned
-for the connector to judge. Only http and https addresses are called.
+for the connector to judge. Only http and https addresses are called. A read follows a redirect,
+and its answer says so (`WebAnswer.is_redirected`); a write never does, since the client would
+have to read the new address instead, and the write would look done.
 
 A connection that signs in hands its task a sign-in (`signing_in`): an OAuth2 access token the
 hub's worker got, never the secrets it got it with (oauth2-tokens, design decision 7), or the key,
@@ -44,6 +46,7 @@ from fcon_sdk.errors import FlowCodeError
 from fcon_sdk.values import is_count
 
 _PASSING = frozenset({408, 425, 429})
+_READS = frozenset({"GET", "HEAD"})  # the methods that may follow a redirect
 _REJECTED = 401  # the system turned the sign-in down
 TIMEOUT_S = 30.0
 LONGEST_ANSWER = 64 * 1024 * 1024  # bytes of an answer's body, twice a block's cap: more would fill the host's memory
@@ -54,11 +57,28 @@ UNUSABLE_GRANTS = 3  # grants ending before they can be used that a call waits o
 
 @dataclass(frozen=True)
 class WebAnswer:
-    """What the other system answered: its status, its headers (names in lower case) and its body."""
+    """What the other system answered: its status, its headers (names in lower case) and its body.
+
+    `is_redirected` is true for the answer of another address than the one called, which says
+    nothing of what the called address names: a "not found" there is no "not found" here.
+    """
 
     status: int
     headers: Mapping[str, str]
     body: bytes = field(repr=False)
+    is_redirected: bool = False
+
+
+class PassingAnswer(Retry):
+    """An answer that may change on its own, by its `status`: the other system was reached, and is busy or failing."""
+
+    def __init__(self, status: int, after: timedelta | None, reason: str) -> None:
+        super().__init__(after, reason)
+        self.status = status
+
+
+class RedirectedElsewhere(Fail):
+    """A signed-in call's address answered with a redirect outside the side's base address: nothing was sent there."""
 
 
 class BudgetStop(BaseException):
@@ -140,19 +160,32 @@ def _body(what: str, answer: Any) -> bytes:  # Any: an answer http.client gives,
 def _answer_or_retry(method: str, url: str, err: urllib.error.HTTPError) -> WebAnswer:
     """An error status as an answer, or `Retry` for one that may change on its own."""
     if err.code in _PASSING or err.code >= 500:
-        raise Retry(_retry_after(err.headers), f"{method} {urlsplit(url).hostname} answered {err.code}") from None
+        said = f"{method} {urlsplit(url).hostname} answered {err.code}"
+        raise PassingAnswer(err.code, _retry_after(err.headers), said) from None
     return WebAnswer(
-        err.code, {k.lower(): v for k, v in err.headers.items()}, _body(f"{method} {urlsplit(url).hostname}", err.fp)
+        err.code,
+        {k.lower(): v for k, v in err.headers.items()},
+        _body(f"{method} {urlsplit(url).hostname}", err.fp),
+        is_redirected=err.url != url,
     )
 
 
-def _elsewhere(url: str) -> Fail:
+def _elsewhere(url: str) -> str:
     """The refusal of a signed-in call, or a redirect, to an address outside the side's base address."""
-    return Fail(f"a signed-in call may go only to the side's base address, not {origin_of(url)}")
+    return f"a signed-in call may go only to the side's base address, not {origin_of(url)}"
+
+
+def _redirected_write(call: urllib.request.Request, status: int, url: str) -> Fail:
+    """The failure of a write its address redirects to `url`, named without its query, which may hold a key."""
+    return Fail(
+        f"{call.get_method()} {urlsplit(call.full_url).hostname} answered {status}: the address redirects writes to "
+        f"{origin_of(url)}{urlsplit(url).path}, and a redirected write is not sent again: "
+        "set the address it redirects to"
+    )
 
 
 class _CountedRedirects(urllib.request.HTTPRedirectHandler):
-    """Pays for each redirect followed as another call (`pay`); for a signed-in call, only within its `origin`.
+    """Pays for each redirect a read follows as another call (`pay`); for a signed-in call, only within its `origin`.
 
     The system answers each request a redirect makes, so each counts against the budget
     (adversarial round 3: else one call paid for could reach the system twice, past the limit).
@@ -166,10 +199,16 @@ class _CountedRedirects(urllib.request.HTTPRedirectHandler):
     def redirect_request(  # noqa: PLR0913  # the base class's arguments
         self, req: urllib.request.Request, fp: Any, code: int, msg: str, headers: Any, newurl: str
     ) -> urllib.request.Request | None:  # Any: the base class's file and headers, passed on unread
-        """The request to follow the redirect with, paid for; raises `Fail` when it leaves the origin, `BudgetStop` when unpaid."""
+        """The request to follow the redirect with, paid for.
+
+        Raises `Fail` for a write, or when it leaves the origin, and `BudgetStop` when unpaid.
+        """
         if self._origin is not None and origin_of(newurl) != self._origin:
             fp.close()  # its connection: the redirect is left there
-            raise _elsewhere(newurl)
+            raise RedirectedElsewhere(_elsewhere(newurl))
+        if req.get_method() not in _READS:
+            fp.close()
+            raise _redirected_write(req, code, newurl)
         followed = super().redirect_request(req, fp, code, msg, headers, newurl)  # a redirect not followed raises
         _body(
             f"{req.get_method()} {urlsplit(req.full_url).hostname}", fp
@@ -305,8 +344,8 @@ class WebClient:
     ) -> WebAnswer:
         """Calls `url` and gives the answer; `cost` is what the call counts against the budget (R13.2).
 
-        Raises `Retry` for a timeout, a refused connection, 408, 425, 429 and 5xx, and
-        `ValueError` for an address that is not http or https, or a cost below 0; for a task with
+        Raises `Retry` for a timeout, a refused connection, 408, 425, 429 and 5xx, `Fail` for a
+        write that its address redirects, and `ValueError` for an address that is not http or https, or a cost below 0; for a task with
         a budget, `BudgetWait` or `BudgetNeverFits` before a call the budget cannot pay for.
         """
         call = self._counted(method, url, headers, body, cost)
@@ -340,7 +379,7 @@ class WebClient:
                 "Call ctx.http.request, or declare the package's sign_in=OAuth2(...) or SignInChoice(...).",
             )
         if origin_of(url) != sign_in.origin:
-            raise _elsewhere(url)
+            raise Fail(_elsewhere(url))
         if urlsplit(url).scheme.lower() != "https" and not sign_in.allow_http:
             raise Fail("a signed-in call must use https")
         signed = {**(headers or {}), **sign_in.headers()}
@@ -379,6 +418,7 @@ class WebClient:
                     answer.status,
                     {k.lower(): v for k, v in answer.headers.items()},
                     _body(f"{method} {urlsplit(url).hostname}", answer),
+                    is_redirected=answer.url != url,
                 )
         except urllib.error.HTTPError as err:
             with err:  # its body is read here or never

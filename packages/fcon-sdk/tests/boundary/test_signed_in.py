@@ -15,7 +15,7 @@ from typing import cast
 import pytest
 
 from fcon_sdk.boundary.signing_in import SignIn, TokenRejected, sign_in_of_task
-from fcon_sdk.boundary.web import CallMeter, WebClient, origin_of
+from fcon_sdk.boundary.web import CallMeter, PassingAnswer, RedirectedElsewhere, WebClient, origin_of
 from fcon_sdk.changes import Fail, Retry
 from fcon_sdk.errors import FlowCodeError
 
@@ -30,14 +30,19 @@ class _Api(ThreadingHTTPServer):
 
 
 class _Answers(BaseHTTPRequestHandler):
-    """`/ok` answers 200, `/status/<n>` that status, `/here` redirects to `/ok`, `/away` to the other API."""
+    """`/ok` answers 200, `/status/<n>` that status, `/away` redirects to the other API, `/here` to `/ok`.
+
+    `/here/<n>` redirects to `/ok` with that status, and `/moved/<n>` to `/status/<n>`.
+    """
 
     def _answer(self) -> None:
         server = cast(_Api, self.server)
         server.asked.append((self.path, self.headers.get("Authorization")))
-        if self.path in ("/here", "/away"):
-            self.send_response(302)
-            self.send_header("Location", "/ok" if self.path == "/here" else f"{server.elsewhere}/ok")
+        place, _, number = self.path.removeprefix("/").partition("/")
+        if place in ("here", "away", "moved"):
+            to = {"here": "/ok?key=k3y", "away": f"{server.elsewhere}/ok", "moved": f"/status/{number}"}
+            self.send_response(int(number) if place == "here" and number else 302)
+            self.send_header("Location", to[place])
             self.end_headers()
             return
         status = int(self.path.rsplit("/", 1)[1]) if self.path.startswith("/status/") else 200
@@ -49,6 +54,9 @@ class _Answers(BaseHTTPRequestHandler):
         self._answer()
 
     def do_PUT(self) -> None:  # noqa: V105  # http.server calls it
+        self._answer()
+
+    def do_POST(self) -> None:  # noqa: V105  # http.server calls it
         self._answer()
 
     def log_message(self, format: str, *args: object) -> None:  # the base class's name
@@ -172,7 +180,48 @@ def test_a_redirect_within_the_base_address_is_followed(apis: tuple[Api, Api]):
 
     answer = client(side).signed_in("GET", f"{side.address}/here")
 
-    assert (answer.status, [path for path, _ in side.asked]) == (200, ["/here", "/ok"])
+    assert (answer.status, [path for path, _ in side.asked]) == (200, ["/here", "/ok?key=k3y"])
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+@pytest.mark.parametrize("method", ["POST", "PUT"])
+def test_a_write_redirected_fails_and_is_never_turned_into_a_read(apis: tuple[Api, Api], method: str, status: int):
+    side, _ = apis
+
+    with pytest.raises(Fail) as failed:
+        client(side).signed_in(method, f"{side.address}/here/{status}", body=b"{}")
+
+    assert failed.value.reason == (
+        f"{method} 127.0.0.1 answered {status}: the address redirects writes to {side.address}/ok, "
+        "and a redirected write is not sent again: set the address it redirects to"
+    )
+    assert [path for path, _ in side.asked] == [f"/here/{status}"]
+
+
+def test_a_redirect_to_another_address_says_that_the_side_answered(apis: tuple[Api, Api]):
+    side, _ = apis
+
+    with pytest.raises(RedirectedElsewhere):
+        client(side).signed_in("GET", f"{side.address}/away")
+
+
+@pytest.mark.parametrize(
+    ("path", "is_redirected"),
+    [("/ok", False), ("/here", True), ("/status/404", False), ("/moved/404", True)],
+)
+def test_an_answer_says_whether_it_came_after_a_redirect(apis: tuple[Api, Api], path: str, is_redirected: bool):
+    side, _ = apis
+
+    assert client(side).signed_in("GET", f"{side.address}{path}").is_redirected is is_redirected
+
+
+def test_an_answer_that_may_pass_gives_its_status(apis: tuple[Api, Api]):
+    side, _ = apis
+
+    with pytest.raises(PassingAnswer) as raised:
+        client(side).signed_in("GET", f"{side.address}/status/503")
+
+    assert (raised.value.status, raised.value.reason) == (503, "GET 127.0.0.1 answered 503")
 
 
 def test_a_redirect_followed_is_counted_as_another_call(apis: tuple[Api, Api]):
