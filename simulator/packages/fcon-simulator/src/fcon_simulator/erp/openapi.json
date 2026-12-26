@@ -3,7 +3,7 @@
   "info": {
     "title": "ERP 1",
     "version": "1",
-    "description": "A simulated ERP behind an integration layer: a sign-in, a read and a write integration flow (iFlow) before its products, prices, sales orders and material documents, answered in OData V2 JSON. Products and prices are read and changed; sales orders and material documents are read and posted with their items. A list takes $filter (comparisons eq, gt, ge, lt and le joined by and) and $orderby; a product's details (description, sales areas, tax, barcode) and a price's condition record come with $expand; a price's condition record is also read on its own, with its creation day and its validity. Every call but the sign-in carries the bearer token. A GET through either iFlow with X-CSRF-Token: Fetch also answers the security token a change or a post needs. Each iFlow describes itself at _info: its version and its allow-list. A call the iFlow's allow-list does not pass is refused 403 in plain text. Each answer's X-Fcon-Source header says who gave it: cpi for the integration layer, sap for the ERP."
+    "description": "A simulated ERP behind an integration layer: a sign-in, a read and a write integration flow (iFlow) before its products, prices, sales orders and material documents, answered in OData V2 JSON. Products and prices are read and changed; sales orders and material documents are read and posted with their items. A list takes $filter (comparisons eq, gt, ge, lt and le joined by and) and $orderby; a product's details (description, sales areas, tax, barcode) and a price's condition record come with $expand; a price's condition record is also read on its own, with its creation day and its validity. Every call but the sign-in carries the bearer token. A GET through either iFlow with X-CSRF-Token: Fetch also answers the security token a change or a post needs, with a session cookie the ERP does not check. A sales order's items may carry their pricing conditions (to_PricingElement), read back with $expand=to_Item/to_PricingElement; a goods movement may carry a reference document, and both are found by their reference with $filter. Each iFlow describes itself at _info: its version and its allow-list. A call the iFlow's allow-list does not pass is refused 403 in plain text. Each answer's X-Fcon-Source header says who gave it: cpi for the integration layer, sap for the ERP."
   },
   "servers": [
     {
@@ -139,6 +139,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             }
           },
@@ -196,6 +202,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             },
             "content": {
@@ -293,6 +305,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             }
           },
@@ -350,6 +368,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             },
             "content": {
@@ -507,6 +531,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             }
           },
@@ -564,6 +594,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             },
             "content": {
@@ -661,6 +697,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             }
           },
@@ -718,6 +760,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             },
             "content": {
@@ -875,6 +923,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             }
           },
@@ -932,6 +986,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             },
             "content": {
@@ -1029,6 +1089,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             }
           },
@@ -1086,6 +1152,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             },
             "content": {
@@ -1180,6 +1252,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             }
           },
@@ -1249,6 +1327,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             }
           },
@@ -1331,6 +1415,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             }
           },
@@ -1408,6 +1498,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             }
           },
@@ -1490,6 +1586,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             }
           },
@@ -1561,6 +1663,9 @@
           },
           "403": {
             "description": "No or a wrong security token (X-CSRF-Token: Required), or refused by the integration layer"
+          },
+          "504": {
+            "description": "The integration layer gave up waiting for the ERP, in plain text: the document may have been made all the same"
           }
         }
       }
@@ -1616,6 +1721,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             }
           },
@@ -1698,6 +1809,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             }
           },
@@ -1769,6 +1886,9 @@
           },
           "403": {
             "description": "No or a wrong security token (X-CSRF-Token: Required), or refused by the integration layer"
+          },
+          "504": {
+            "description": "The integration layer gave up waiting for the ERP, in plain text: the document may have been made all the same"
           }
         }
       }
@@ -1832,6 +1952,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             }
           },
@@ -1918,6 +2044,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             },
             "content": {
@@ -1957,6 +2089,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             },
             "content": {
@@ -1996,6 +2134,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             },
             "content": {
@@ -2035,6 +2179,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With X-CSRF-Token: Fetch, the session to send back with the post"
               }
             },
             "content": {
@@ -2213,7 +2363,7 @@
           "type": "string"
         },
         "example": "to_Item",
-        "description": "The document's items: to_Item for a sales order, to_MaterialDocumentItem for a material document"
+        "description": "The document's items: to_Item for a sales order, with to_Item/to_PricingElement each item's prices too; to_MaterialDocumentItem for a material document"
       },
       "orderby": {
         "name": "$orderby",
@@ -2479,6 +2629,13 @@
           "RequestedQuantityUnit": {
             "type": "string",
             "maxLength": 3
+          },
+          "to_PricingElement": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PricingElement"
+            },
+            "description": "The item's pricing conditions, such as the price charged; served with $expand=to_Item/to_PricingElement"
           }
         }
       },
@@ -2629,6 +2786,12 @@
           "PostingDate": {
             "type": "string",
             "description": "/Date(ms)/ or a day; today when left out"
+          },
+          "ReferenceDocument": {
+            "type": "string",
+            "maxLength": 16,
+            "example": "INV-000001",
+            "description": "The document the goods movement comes from, such as a bill"
           },
           "to_MaterialDocumentItem": {
             "oneOf": [
@@ -2822,7 +2985,7 @@
         "properties": {
           "version": {
             "type": "string",
-            "example": "1.0.0"
+            "example": "1.1.0"
           },
           "entry_point": {
             "enum": [
@@ -2923,6 +3086,36 @@
                 }
               }
             }
+          }
+        }
+      },
+      "PricingElement": {
+        "type": "object",
+        "required": [
+          "ConditionType",
+          "ConditionRateValue",
+          "ConditionCurrency"
+        ],
+        "properties": {
+          "PricingProcedureCounter": {
+            "type": "string",
+            "readOnly": true,
+            "example": "1"
+          },
+          "ConditionType": {
+            "type": "string",
+            "maxLength": 4,
+            "example": "PPR0"
+          },
+          "ConditionRateValue": {
+            "type": "string",
+            "pattern": "^-?[0-9]+(\\.[0-9]{1,2})?$",
+            "example": "340.00"
+          },
+          "ConditionCurrency": {
+            "type": "string",
+            "pattern": "^[A-Z]{3}$",
+            "example": "INR"
           }
         }
       }

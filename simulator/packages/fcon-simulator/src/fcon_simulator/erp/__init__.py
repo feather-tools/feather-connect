@@ -22,12 +22,12 @@ from fcon_simulator.erp.documents import (
     SALES_ORDER_ITEMS,
     SALES_ORDERS,
 )
-from fcon_simulator.erp.iflows import ALLOW_LIST_REFUSED, ANSWERED_BY, ERP, ERP_REFUSES_PRODUCTS, routes
+from fcon_simulator.erp.iflows import ALLOW_LIST_REFUSED, ANSWER_LOST, ANSWERED_BY, ERP, ERP_REFUSES_PRODUCTS, routes
 from fcon_simulator.erp.info import OLD_IFLOW
 from fcon_simulator.erp.kinds import PRICES, PRODUCTS
 from fcon_simulator.erp.odata import error_answer
 from fcon_simulator.erp.webhook import Send, Webhook, hub_address, post_json, webhook_secret
-from fcon_simulator.erp.writes import CSRF_FETCH_FAILED, CSRF_TOKEN_EXPIRED, STALE_ETAG
+from fcon_simulator.erp.writes import CSRF_FETCH_FAILED, CSRF_TOKEN_EXPIRED, CSRF_TOKEN_EXPIRED_ONCE, STALE_ETAG
 from fcon_simulator.kit import Answer, SimulatedSystem, SystemState
 
 NAME = "erp-1"
@@ -78,6 +78,8 @@ def erp_system(environ: Mapping[str, str], send: Send = post_json) -> SimulatedS
             STALE_ETAG,
             CSRF_FETCH_FAILED,
             CSRF_TOKEN_EXPIRED,
+            CSRF_TOKEN_EXPIRED_ONCE,
+            ANSWER_LOST,
             OLD_IFLOW,
             ERP_REFUSES_PRODUCTS,
         ),

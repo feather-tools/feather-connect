@@ -8,11 +8,14 @@ allow-list before anything else: a path or method it does not pass, or every cal
 the iFlow's own description (`_info`, info.py), or the ERP's own answer: a read (with the sign-in's
 security token when a GET asks for it, and a document's items or a product's related records with
 `$expand`), a service's `$metadata` (metadata.py), a change of a product or a price (writes.py), or
-a document posted (postings.py, decision 10). Each answer says who gave it in `X-Fcon-Source`: `cpi`
+a document posted (postings.py, decision 10). While `answer-lost` is on, the next document made is
+answered 504 by the integration layer, as on its timeout, and the scenario switches itself off
+(sap-s4-cpi-writes, design decision 9). Each answer says who gave it in `X-Fcon-Source`: `cpi`
 for the integration layer, `sap` for the ERP (issue 124).
 """
 
 import re
+import secrets
 import weakref
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -52,7 +55,15 @@ from fcon_simulator.erp.sign_in import (
     bearer_token,
     has_client_credentials,
 )
-from fcon_simulator.erp.writes import CSRF_FETCH_FAILED, CSRF_HEADER, Writer, wants_security_token, write
+from fcon_simulator.erp.writes import (
+    CSRF_FETCH_FAILED,
+    CSRF_HEADER,
+    SESSION_COOKIE,
+    Writer,
+    hits_then_off,
+    wants_security_token,
+    write,
+)
 from fcon_simulator.kit import Scenario, SystemState
 
 ALLOW_LIST_REFUSED = Scenario(  # applied below
@@ -65,6 +76,13 @@ ANY_METHOD = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]  # all
 TARGET = re.compile(r"(?P<path>[^()]+)(?:\((?P<key>.*)\))?")  # an entity set, and a key in parentheses
 SIGN_INS: weakref.WeakKeyDictionary[SystemState, SignIns] = weakref.WeakKeyDictionary()  # each state's, made once
 NOT_SIGNED_IN = ODataError(401, "Sign in first: send a bearer token from /oauth/token.", {"WWW-Authenticate": "Bearer"})
+ANSWER_LOST = Scenario(  # applied below (sap-s4-cpi-writes, design decision 9)
+    "answer-lost",
+    "Answer lost after posting",
+    description="the next document is made, then 504 from the integration layer",
+)
+LAYER_TIMEOUT = "Gateway Timeout: the ERP did not answer in time."  # the integration layer's words, naming no data
+POSTED = 201  # a document made
 ERP_REFUSES_PRODUCTS = Scenario(  # applied below
     "erp-refuses-products", "ERP refusing the products", description="403 from the ERP on every read of the products"
 )
@@ -130,6 +148,8 @@ def routes(state: SystemState) -> APIRouter:
             answer = await erp_answer(state, Writer(sign_ins, signed_in), call, request, iflow_address(request, iflow))
         except ODataError as refusal:
             answer = refusal.answer()
+        if answer.status_code == POSTED and hits_then_off(state, ANSWER_LOST):
+            return answered_by(LAYER, PlainTextResponse(LAYER_TIMEOUT, status_code=504))
         return answered_by(ERP, answer)
 
     return router
@@ -197,13 +217,14 @@ def allowed_call(iflow: str, method: str, erp_path: str) -> Call | None:
 def with_security_token(
     state: SystemState, signed_in: SignIn, request: Request, read: Callable[[], Response]
 ) -> Response:
-    """The ERP's answer to a GET, `read()`, with the sign-in's security token when it asks for it (Fetch)."""
+    """The ERP's answer to a GET, `read()`, with the sign-in's security token and a new session when it asks for it (Fetch)."""
     if not wants_security_token(request):
         return read()
     if state.hits(CSRF_FETCH_FAILED.name):
         raise ODataError(500, "The security token could not be fetched.")
     answer = read()
     answer.headers[CSRF_HEADER] = signed_in.security_token
+    answer.set_cookie(SESSION_COOKIE, secrets.token_urlsafe(16), path="/", httponly=True, samesite=None)
     return answer
 
 

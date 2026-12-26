@@ -1,7 +1,8 @@
 """Changes through the write iFlow: the security token, the version, the body (design decisions 4 and 5, A5).
 
 A PATCH of one entity must send its sign-in's security token (the ERP's CSRF token), else 403 with
-`X-CSRF-Token: Required`, and the version it read in `If-Match`, else 428, or 412 when the entity
+`X-CSRF-Token: Required` (always while `csrf-token-expired` is on, once after `csrf-token-expired-once`
+is switched on, which then switches itself off), and the version it read in `If-Match`, else 428, or 412 when the entity
 has changed since. Its body names non-key fields only, each checked (an amount, a three-letter
 currency, a date as `/Date(ms)/` or ISO 8601), and a price may not end before it starts once the
 change is made; a value it cannot take is 400. The change answers
@@ -10,7 +11,7 @@ change is made; a value it cannot take is 400. The change answers
 
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from typing import Any, cast
 
@@ -28,6 +29,10 @@ CSRF_REFUSED = "CSRF token validation failed"  # the ERP's own words
 STALE_ETAG = Scenario("stale-etag", "Stale ETag", description="412 on a change, as if changed meanwhile")
 CSRF_FETCH_FAILED = Scenario("csrf-fetch-failed", "CSRF token fetch failed", description="500, and no token")
 CSRF_TOKEN_EXPIRED = Scenario("csrf-token-expired", "CSRF token expired", description="403 on a change")
+CSRF_TOKEN_EXPIRED_ONCE = Scenario(  # sap-s4-cpi-writes, design decision 9
+    "csrf-token-expired-once", "CSRF token expired once", description="403 on the next change, then off"
+)
+SESSION_COOKIE = "SAP_SESSIONID_ERP1_100"  # the session a token fetch sets, as the ERP's is named; never checked
 CURRENCY = re.compile(r"[A-Z]{3}")
 CURRENCY_FIELDS = frozenset({"ConditionCurrency"})
 VALIDITY = ("ConditionValidityStartDate", "ConditionValidityEndDate")  # a price's first and last day
@@ -73,10 +78,19 @@ async def write(state: SystemState, writer: Writer, kind: EntryKind, key: str, r
 
 def has_security_token(state: SystemState, writer: Writer, request: Request) -> bool:
     """Whether the write sends its sign-in's security token; while it has expired, never, and it is renewed."""
-    if state.hits(CSRF_TOKEN_EXPIRED.name):
+    if state.hits(CSRF_TOKEN_EXPIRED.name) or hits_then_off(state, CSRF_TOKEN_EXPIRED_ONCE):
         writer.sign_ins.renew_security_token(writer.signed_in)
         return False
     return request.headers.get(CSRF_HEADER) == writer.signed_in.security_token
+
+
+def hits_then_off(state: SystemState, scenario: Scenario) -> bool:
+    """Whether `scenario` applies to this call; when it does, it is switched off, so it acts once per switch-on."""
+    with state.lock:
+        if not state.hits(scenario.name):
+            return False
+        state.set_scenario(scenario.name, replace(state.setting(scenario.name), on=False))
+        return True
 
 
 def _check_validity(changed: Mapping[str, object]) -> None:
