@@ -176,8 +176,11 @@ class RecordDestination(Destination):
         return key
 
     def _our_id(self, change: Change) -> str:
-        """The key a change's record is named by in a path: the external id it holds, when that is how repeats do no harm."""
-        repeat, record = self.calls.repeat, change.record
+        """The key a change's record is named by in a path: the external id it holds, when that is how repeats do no harm.
+
+        A delete goes to the key `set=` wrote first, whatever the version it carries holds.
+        """
+        repeat, record = self.calls.repeat, None if change.op == "delete" else change.record
         held = text_of(record.get(repeat.field)) if isinstance(repeat, ExternalId) and record is not None else None
         return held or self._key_of(change)
 

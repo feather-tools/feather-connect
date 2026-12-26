@@ -99,6 +99,15 @@ def test_a_record_set_by_the_external_id_it_holds_is_remembered_by_it(context: M
     assert (sent(ctx), outcome.dest_id) == ([("PUT", "/orders/ABC")], "ABC")
 
 
+def test_a_delete_goes_to_the_id_it_was_set_by_whatever_the_record_it_carries_holds(context: MakeContext):
+    ctx = context(lambda _: answer_of({}))
+    gone = delete("1003", record={**ORDER, "ref": "OTHER"}, dest_ids={"1003#0": "ABC"})
+
+    setting(repeat=ExternalId("ref"), delete=Sent("DELETE", "/orders/{key}")).write_each(ctx.ctx, gone)
+
+    assert sent(ctx) == [("DELETE", "/orders/ABC")]
+
+
 def test_a_record_without_the_key_field_is_written_under_the_hubs_key(context: MakeContext):
     ctx = context(lambda _: answer_of({}))
 
