@@ -2,16 +2,14 @@
 
 ## ADDED Requirements
 
-### Requirement: A read overtaken by another is refused
-The system SHALL refuse a developer's changes-only read when another read of the same dataset was kept since it began, and say to read again.
+### Requirement: A hand-run read is refused for data a flow reads
+The system SHALL refuse a developer's read of a file into a dataset that any flow reads, and say to run the flow instead.
 
-#### Scenario: The orders were read again meanwhile
+#### Scenario: The orders are read by a flow
 
 ```gherkin
-Given a dataset of orders, split by shop and by day
-And the user has started reading the changes of the orders, and the read has not ended
-And another read of the orders was kept since
-When the user's read ends
-Then the read is refused, and the user is told to read the orders again
+Given a dataset of orders, read by the flow "orders-sync"
+When the user reads a file of orders into it
+Then the read is refused, and the user is told the flow "orders-sync" reads the orders and to run it instead
 And nothing of it is kept
 ```

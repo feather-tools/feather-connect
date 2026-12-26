@@ -37,11 +37,10 @@ approver is never shown a false mass delete.
   source can also fetch one record by its key. `fcon check` refuses any other, saying what to add.
   A package published before this keeps taking its events; its scheduled comparison fails, saying why.
 - **BREAKING for a package switch**: a switch to a version that takes `fetch` away from a pushed dataset is refused,
-  saying to keep `fetch` or to put that data in a new dataset.
+  a switch back included, saying what to do.
 - **A killed command no longer holds a slice for good** (202, item 2): the next read frees it once the
   command has been silent for five minutes.
-- **A developer's changes-only read from the command line is refused** when another read of the
-  dataset was kept since it began: "read again".
+- **A developer's read of a file is refused for data a flow reads**: "run the flow instead".
 - Three ADRs: 0053 (tickets), 0054 (reads of one slice side by side, superseding 0024) and 0055 (only the
   source's answer deletes).
 
@@ -59,10 +58,10 @@ None.
 - `events-and-readiness`: an event is delivered while its own dataset is compared; the newest copy
   of a record wins; a record the hub isn't sure of is asked for again; a scheduled comparison needs a
   source that can fetch one record.
-- `stored-data`: a command-line read overtaken by another is refused.
+- `stored-data`: a developer's read of a file is refused for data a flow reads.
 - `running-work`: a full read run by a worker asks the source for each record it lacked before deleting it.
 - `project-commands`: the check warns of a full read whose source can't fetch one record.
-- `package-switch`: a switch that takes `fetch` away from a pushed dataset is refused.
+- `package-switch`: a switch or a switch back that takes `fetch` away from a pushed dataset is refused.
 
 ## How we will know it is broken
 

@@ -86,13 +86,14 @@ And the read's log says 1 record was missing and not deleted, as the source can'
 ```
 
 ### Requirement: A killed read doesn't hold its slice for good
-The system SHALL let the next read of a slice go on once a developer's read that was killed has been silent for five minutes.
+The system SHALL let a developer's next read of a slice go on once one that was killed has been silent for five minutes.
 
 #### Scenario: The orders are read after a killed command
 
 ```gherkin
-Given a developer's read of the orders was killed part way, more than five minutes ago
-When a run of the orders starts
-Then the run succeeds
+Given a dataset of orders that no flow reads
+And a developer's read of a file into the orders was killed part way, more than five minutes ago
+When the developer reads the file into the orders again
+Then the read succeeds
 And nothing of the killed read is kept
 ```
