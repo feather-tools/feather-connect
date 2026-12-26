@@ -27,7 +27,7 @@ approver is never shown a false mass delete.
   The same holds for a record one read found gone.
 - **A full read deletes nothing by itself**: the hub asks the source for each record the read lacked, by
   its key. Only "not there" deletes. The checks stay within the call budget and go on where they stopped.
-- **An incomplete list is found out**: when more than 50 of the first 100 records checked are still there, the read fails, saying so, and nothing of it is kept.
+- **An incomplete list is found out**: when more than 50 of the first 100 answers say a record is still there, the read fails, saying so, and nothing of it is kept.
 - **BREAKING for a connector that can't fetch by key**: its full reads no longer delete. They count and
   log the records they lacked, and `fcon check` warns, saying how to add `fetch`.
 - **Events no longer wait for a comparison**: a slice can be compared and take events at once.
@@ -36,6 +36,8 @@ approver is never shown a false mass delete.
 - **BREAKING for one kind of dataset**: a pushed dataset can be compared on a schedule only when its
   source can also fetch one record by its key. `fcon check` refuses any other, saying what to add.
   A package published before this keeps taking its events; its scheduled comparison fails, saying why.
+- **BREAKING for a package switch**: a switch to a version that takes `fetch` away from a pushed dataset is refused,
+  saying to keep `fetch` or to put that data in a new dataset.
 - **A killed command no longer holds a slice for good** (202, item 2): the next read frees it once the
   command has been silent for five minutes.
 - **A developer's changes-only read from the command line is refused** when another read of the
@@ -60,6 +62,7 @@ None.
 - `stored-data`: a command-line read overtaken by another is refused.
 - `running-work`: a full read run by a worker asks the source for each record it lacked before deleting it.
 - `project-commands`: the check warns of a full read whose source can't fetch one record.
+- `package-switch`: a switch that takes `fetch` away from a pushed dataset is refused.
 
 ## How we will know it is broken
 
@@ -75,6 +78,7 @@ None.
 - `fcon-sdk`: checks on a flow; the host fetches for one slice of a table; the in-memory engine and
   `MemorySource` check deletes the same way. No new public name.
 - `fcon-server`: `data` (reading, sealing), `events` (claims, inbox), `worker` (plans, reads, seals,
-  event seals), `engine` (the open seal task of a slice), the upgrade's grants.
+  event seals), `engine` (the open seal task of a slice), `registry` (one switch-on check) and `catalog` (recording
+  refuses the same), the upgrade's grants.
 - One migration that only adds columns and a sequence, and replaces two unique indexes by wider ones.
 - Size: about 5,000 lines, two thirds of them tests.

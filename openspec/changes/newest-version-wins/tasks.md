@@ -20,29 +20,32 @@
 - [ ] 2.13 events-and-readiness: an event that says an order was deleted, trusted without `fetch` and checked with it
 - [ ] 2.14 stored-data: a read overtaken by another is refused
 - [ ] 2.15 running-work: an order the source always fails on is kept, and the rest delivered
+- [ ] 2.16 package-switch: a switch that takes `fetch` away from the pushed orders is refused
 
-## 3. What no scenario drives — each arrives with the inner test that needs it
+## 3. What no scenario drives — the fault tests first, then each piece of code with the inner test that needs it
 
-- [ ] 3.1 The migration (adds only) and the app user's grant on the sequence; the previous version's statements run on the upgraded database
-- [ ] 3.2 The rule that orders two copies, as plain values: newer, older, not sure; no database, no clock
-- [ ] 3.3 An asked ticket committed before each question, an answered one with each block
-- [ ] 3.4 One open read per slice and way, and one of any way without `fetch`; a task's read takes its lock at its start; clean-ups touch only the ways that hold their read back; leases written from the database's clock; a killed command's slice is freed once its lease has run out, and a command that lost its slice stops
-- [ ] 3.5 The seal: each copy and each "gone" compared by the rule; a record found unchanged that changed since; a record set aside is never taken as different; no delete inferred
-- [ ] 3.6 Tickets noted for every answer (unchanged, unusable, never held) of a pushed dataset, scheduled or not, and for no other; pages show no record that was never held
-- [ ] 3.7 Asking again: the trigger event stored in the seal, once per waiting key, its seal task added after; an event seal's own "not sure" waits as a try, then is set aside with its reason; no new question for an event seal's own; the hub's own questions left out of readiness
-- [ ] 3.8 One open seal task of each kind per slice, every look-up of the next seal naming its kind; events fetched by the definition in force; an event's own copy of the record dropped once a version with `fetch` is in force, waiting or claimed; one that only names its record set aside once `fetch` is gone; the plan's coming back and the handing on of events taken out
-- [ ] 3.9 The missing records and their fetches in a complete read; taken over by the next attempt from what is stored, a try spared only when more answers are stored than at its start, and a budget wait then counted as progress, as the list's end is; a batch one budget window can't finish halved until it fits, the size kept; what has no answer after the last try kept, the rest sealed; a check failed for now noted as tried, untried keys first; a fresh sign-in for each fetch; the early stop; no answer set aside
-- [ ] 3.10 The host fetches for one slice of a table; the catalog says so; a package built earlier counts as having no fetch
-- [ ] 3.11 The in-memory engine, `MemorySource` and `fcon data read` in full delete by the same rule
-- [ ] 3.12 A comparison of a million unchanged records sealed: its time measured, noted in this file
-- [ ] 3.13 `comparison-without-fetch` and `full-read-without-fetch` in the flow library, and the plan's lasting failure in the same words; a read outside a task refused when the dataset changed since
-- [ ] 3.14 The fault tests of `design.md`, 1 to 20, in one harness parts 207 and 208 add to
+- [ ] 3.1 The fault-test harness, against a real Postgres, with a source whose answers the test holds back and lets go one at a time, so reads are forced to overlap; fault tests 1 to 20 of `design.md` written in it first, each marked expected to fail and naming the task that turns it green. Parts 207 and 208 add to it
+- [ ] 3.2 The migration (adds only) and the app user's grant on the sequence; the previous version's statements run on the upgraded database
+- [ ] 3.3 The rule that orders two copies, as plain values: newer, older, not sure; no database, no clock
+- [ ] 3.4 An asked ticket committed before each question, an answered one with each block
+- [ ] 3.5 One open read per slice and way; a task's read takes its lock at its start; clean-ups touch only their own way; leases written from the database's clock; a killed command's slice is freed once its lease has run out, and a command that lost its slice stops
+- [ ] 3.6 The seal: each copy and each "gone" compared by the rule; a record found unchanged that changed since; a record set aside is never taken as different; no delete inferred
+- [ ] 3.7 Tickets noted for every answer (unchanged, unusable, never held) of a pushed dataset, scheduled or not, and for no other; pages show no record that was never held
+- [ ] 3.8 Asking again: the trigger event stored in the seal, once per waiting key, its seal task added after; an event seal's own "not sure" waits as a try, then is set aside with its reason; no new question for an event seal's own; the hub's own questions left out of readiness
+- [ ] 3.9 One open seal task of each kind per slice, every look-up of the next seal naming its kind; events fetched by the definition in force; the plan's coming back and the handing on of events taken out
+- [ ] 3.10 A switch that takes `fetch` away from a pushed dataset refused, at the switch-on check and at recording, against the dataset's last definition
+- [ ] 3.11 The missing records and their fetches in a complete read; taken over by the next attempt from what is stored, a try spared only when more answers are stored than at its start, and a budget wait then counted as progress, as the list's end is; a batch one budget window can't finish halved until it fits, the size kept; what has no answer after the last try kept, the rest sealed; a check failed for now noted as tried, untried keys first; a fresh sign-in for each fetch; the early stop; no answer set aside
+- [ ] 3.12 The host fetches for one slice of a table; the catalog says so; a package built earlier counts as having no fetch
+- [ ] 3.13 The in-memory engine, `MemorySource` and `fcon data read` in full delete by the same rule
+- [ ] 3.14 A comparison of a million unchanged records sealed: its time measured, noted in this file
+- [ ] 3.15 `comparison-without-fetch` and `full-read-without-fetch` in the flow library, and the plan's lasting failure in the same words; a read outside a task refused when the dataset changed since
+- [ ] 3.16 Every fault test of 3.1 passes, none still marked expected to fail
 
 ## 4. Completion
 
 - [ ] 4.1 The end-of-change checks (outside-in-tdd § Reconcile): ruff, pyright strict, vulture, deptry per package, the tests of the files touched
-- [ ] 4.2 Docs: `docs/architecture.md`, `docs/runbook.md` (a record that kept changing, one the source can no longer fetch, records a read could not check, a comparison refused, an incomplete list), `docs/deploy.md` (stop the workers for this upgrade), the connector guide on `fetch`, `docs/requirements.md` § 7 (R3.2, R3.34, Q-19), and issue 202's item 2 marked done there
-- [ ] 4.3 The security checklist and the code review (AGENTS.md § Review guidelines), its findings triaged
+- [ ] 4.2 Docs: `docs/architecture.md`, `docs/runbook.md` (a record that kept changing, a switch refused for taking `fetch` away, records a read could not check, a comparison refused, an incomplete list), `docs/deploy.md` (stop the workers for this upgrade), the connector guide on `fetch`, `docs/requirements.md` § 7 (R3.2, R3.34, Q-19), and issue 202's item 2 marked done there
+- [ ] 4.3 The security checklist and an adversarial review of the code (the owner, 26-Dec-2026): Codex if it is available, else a different Claude model; up to 5 rounds, another while the last found anything at level 1 or 2; each finding checked against the code and triaged (AGENTS.md § Review guidelines)
 - [ ] 4.4 The new and changed scenarios pass, zero pending or undefined steps; the merge queue runs the full suite
 - [ ] 4.5 The review videos recorded and copied to the demos folder for the owner
 - [ ] 4.6 Archive the change as the branch's last commit, after the owner has watched the videos

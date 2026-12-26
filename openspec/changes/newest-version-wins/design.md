@@ -109,8 +109,7 @@ added in the next transaction, and by the sweeper if the worker dies in between.
 
 A copy the hub isn't sure of is never written. Only a pushed dataset whose definition in force has `fetch` can be asked
 again; for any other the copy is left out and counted. That is only a new key that two rows of a table list at once,
-which stays the first one's, or a `fetch` taken away while a comparison was open. Else, without `fetch`, no two reads
-overlap (decision 5).
+which stays the first one's. Else, without `fetch`, no two reads overlap (decision 5).
 
 With `fetch`, a waiting event or question holds back no other of its record: tickets order the answers. Today an event that waits for its next try holds back the later ones of its record; that stays where events carry the record.
 
@@ -122,19 +121,18 @@ period, hold none open and restart no quiet time. An event that isn't settled is
 ### 5. One open read per slice and way (ADR 0054)
 
 `fcon.version` gains `way`: `read`, `comparison` or `fetch`; the unique index on a slice's open version takes
-it in. Where the definition in force has no `fetch`, every read, an event seal's too, is of the way `read`, and opens only
-when the slice has no open read of any way: they wait for each other, as today. The unique index on a slice's open
+it in. Where the definition in force has no `fetch`, every read, an event seal's too, is of the way `read`, so they wait for each other, as today. The unique index on a slice's open
 seal task takes in whether the task is hosted (an event seal's); every look-up of a slice's next seal
 (to hand on events, a wait or a retry, to cancel one for the other, in the sweeper and an operator's retry) names the
 kind it means, so an event seal never leaves its events to a comparison's. Two parts of the webhooks change go: the plan that came back for buckets whose events were being sealed, and the comparison's seal
 that handed waiting events on. A task's read opens its slice's version before it asks, and holds the slice until its
 last seal: one sealed in parts opens the next version in the same transaction. Today a poll opens it with its first
-record, so two polls of two flows can overlap. Clean-ups, orphans and waits look only at the ways that hold their read back: their own, or every way without `fetch`.
+record, so two polls of two flows can overlap. Clean-ups, orphans and waits look only at their own way.
 
 **A slice held by a killed read (202, 2).** A version belongs to a task, or to a command (`fcon data read`). A task's is
 freed by what happens to the task. A command's has only its lease, five minutes renewed with each block, and nothing
-looks at it today, so a killed command holds its slice for good. Now a read held back by a version of no
-task, its lease run out, cleans that up and goes on, whichever way that version is. A read still checking deletes is a task's,
+looks at it today, so a killed command holds its slice for good. Now a read that finds its way taken by a version of no
+task, its lease run out, cleans that up and goes on. A read still checking deletes is a task's,
 so it is never touched. `resume_read`, which takes over any read by its lease alone and which nothing but tests calls,
 is removed. Leases are written from the database's
 clock as well as judged by it; today they are written from the worker's. A command that was only slow finds its version gone at its next block or its seal, and stops:
@@ -148,14 +146,16 @@ lists but can't fetch (`comparison-without-fetch`). A plan of a package publishe
 schedule by an operator, fails for good with the same words, and its events go on (the owner, 25-Dec-2026).
 
 Whether an event is fetched is decided when it is sealed, by the dataset's definition in force, not by how the event
-was stored. With `fetch`, every event only names its record. It is stored so already today. One
-that arrived with the record in it, under an earlier version without `fetch`, loses that copy once a version with `fetch`
-is in force: the waiting ones in the transaction that puts that version in force, set-based as inbox writes are, and one
-claimed then as it goes back to waiting. So no old copy is sealed later, even after `fetch` is taken away again. An event seal still pinned to an earlier version without `fetch`, when the one in force has it, takes
-no event: it ends, and the slice's next seal, of the version in force, takes them.
+was stored. With `fetch`, every event only names its record, as it is stored already today; one stored with its record
+under an earlier version without `fetch` is fetched all the same, and its copy is never used. An event seal still pinned
+to an earlier version without `fetch`, when the one in force has it, takes no event: it ends, and the slice's next seal,
+of the version in force, takes them.
 
-When a later version takes `fetch` away, an event or question that only names its record can't be answered any more. It
-is set aside, "the source can no longer fetch it: send it again", and never read as a delete.
+**`fetch` is never taken away from a pushed dataset** (the owner, 26-Dec-2026). A switch to a version whose source for a
+pushed dataset can't fetch by key, when the dataset's last definition could, is refused: "keep `fetch` in the source,
+or put that data in a new dataset". It is a switch-on check, so a switch, a restart and a switch back meet it, and a
+connector's new version comes only inside a flow package's; recording refuses it too, for `fcon catalog record` and
+going live. Going back: the open question below.
 
 A changes-only read outside a task (`fcon data read`, a developer's command) doesn't know its slices, so it
 takes no lock at its start. If another read of the dataset was sealed since it began, its seal is refused:
@@ -280,14 +280,10 @@ Against a real Postgres, with a source whose answers the test holds back and let
 15. A route holds commit 6 of a record; a delivery of commit 5, retried or released later, leaves that record out.
 16. A poll sealed in parts, with another read of its slice waiting for the lock: it gets in only after the last part.
 17. An event stored with its record under a version without `fetch`, sealed after a switch to one with it: it is fetched.
-    One still waiting, or claimed, through a switch to `fetch` and back: its old copy is never sealed.
     A schedule cleared while its comparison is open: the older copy still doesn't win.
 18. Without `fetch`: a command's full read and an event seal of one slice at once, both ways round: one waits for the other.
-    A version that takes `fetch` away while a comparison is open: its older copy isn't written. Events and questions that wait at that moment delete nothing and bring back no older
-    record: each is fetched, or set aside.
 19. The hub's own question makes no readiness period, and fires none.
-20. A command killed mid-read: the next read waits out its lease, then goes on, also when, without `fetch`, the two are
-    of different ways. A slow command that lost its slice writes
+20. A command killed mid-read: the next read waits out its lease, then goes on. A slow command that lost its slice writes
     nothing more. A read checking deletes, its worker dead, is not taken for one.
 
 Parts 207 and 208 add polls, syncs by id and force pushes to the same harness.
@@ -348,6 +344,17 @@ first 100; a record the source keeps failing on is kept and counted; workers sto
 the extra writing per full comparison of a pushed dataset; and, without `fetch`, a copy the hub isn't sure
 of is never written. ADRs 0053, 0054 and 0055 are accepted. One more round by Codex, the sixth and last,
 reviews round 5's fixes and how the rules work together.
+
+## The owner's open question: going back to a version without `fetch`
+
+Going back to the version before is how an operator undoes a bad release (package-switch). If that release is the one
+that gave a pushed dataset `fetch`, the refusal above leaves the operator on it until a developer publishes a fix that
+keeps `fetch`. The choices:
+
+1. **Refuse going back too.** Nothing more to build. The operator switches the flow off and waits for the fix.
+2. **Allow it, and set aside every event of that dataset not yet sealed** when the older version goes live: "the
+   version on can't fetch it: send it again". One rule, but the sender has to send those events again, and the open
+   comparison is cancelled.
 
 ## The adversarial review (6 rounds)
 
