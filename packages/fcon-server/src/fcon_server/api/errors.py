@@ -119,13 +119,18 @@ def _store_error(err: StoreError) -> ApiError:
     return ApiError(503, "database-unavailable", "the server cannot reach its database", "Try again later.")
 
 
-# A refused publish's status by its check (package-registry, design decision 3); any other check is 422.
+# A refused publish's status by its check (package-registry, design decision 3).
 _PUBLISH_STATUS = {"size": 413, "quota": 413, "rate": 429, "version": 409, "index": 502}
+
+
+def publish_status(err: PublishRefusedError) -> int:
+    """The status of a refused publish, by its check: the API's, and the Packages page's."""
+    return _PUBLISH_STATUS.get(err.check, 422)
 
 
 def _publish_refused(err: PublishRefusedError) -> ApiError:
     """The API's refusal of a publish: the status its check takes, the code `publish-<check>`, the problem and fix."""
-    return ApiError(_PUBLISH_STATUS.get(err.check, 422), f"publish-{err.check}", err.problem, err.fix)
+    return ApiError(publish_status(err), f"publish-{err.check}", err.problem, err.fix)
 
 
 def _version_refused(err: VersionActionRefusedError) -> ApiError:

@@ -515,6 +515,11 @@ def no_such_user(name: str) -> Problem:
     return Problem(Level.ERROR, f"no user is named {name}.", ("See who there is: fcon users list",))
 
 
+def role_retired(reason: str) -> Problem:
+    """The problem when the role given is retired; `reason` says so and which to give instead."""
+    return Problem(Level.ERROR, f"{reason}.")
+
+
 def only_administrator(reason: str) -> Problem:
     """The problem when a change would leave no administrator; `reason` says who the only one is."""
     return Problem(
@@ -892,7 +897,7 @@ def token_user_disabled(name: str) -> Problem:
 
 def publishing_needs_an_operator(reason: str) -> Problem:
     """The problem when a token that may only publish would be below an operator; `reason` says whose role is."""
-    fix = "Give the token --role operator or developer, for a user who is an operator or above"
+    fix = "Give the token --role operator, for a user who is an operator or above"
     return Problem(Level.ERROR, f"{reason}.", (f"{fix} (fcon users set-role <name> operator).",))
 
 

@@ -13,7 +13,7 @@ uninstalling: OpenSpec change `package-install` (issue #67); switching versions:
 | `fcon status --env <name>` | The environment's name, whether it is protected, its live workers, and each flow in the code with its last run | viewer |
 | `fcon runs --env <name> [--flow <name>] [--limit N]` | The latest runs, newest first (20 unless told, 1 to 100), each with its failed tasks | viewer |
 | `fcon retry <task id> --env <name> [--reason <text>] [--on-switched-on-version]` | Queues a failed task to run again, at the row version just read; on the switched-on version when its own is no longer installed and the flag is given | operator |
-| `fcon check --env <name>` | The offline check (`docs/project-commands.md`), then what only the environment knows | developer |
+| `fcon check --env <name>` | The offline check (`docs/project-commands.md`), then what only the environment knows | operator |
 | `fcon publish <file> --env <name> [--install]` | Sends a package file (`fcon build`'s `dist/<package>-<version>.fcon`) to the environment's registry, which keeps it with every library its lock pins ([Publishing](#publishing-a-package-version)); with `--install`, installs it next | operator, or a publishing token |
 | `fcon install <package> [<version>] [--trial] --env <name>` | Installs a published version, the newest not withdrawn when none is named ([Installing](#installing-withdrawing-and-uninstalling)) | operator |
 | `fcon withdraw <package> <version> --env <name> [--reason <text>]` | Withdraws a version, so no install chooses or installs it | operator |
@@ -29,7 +29,7 @@ An administrator makes tokens on the server's machine, as `fcon users` is run th
 database the server's settings name.
 
 ```
-fcon tokens add ci --user build-bot --role developer [--personal-data] [--publish] [--expires-in-days 90]
+fcon tokens add ci --user build-bot --role operator [--personal-data] [--publish] [--expires-in-days 90]
 fcon tokens list
 fcon tokens revoke ci
 ```
@@ -38,9 +38,9 @@ fcon tokens revoke ci
 - A token is `fcon_` and 43 URL-safe characters. `add` prints it once; the server keeps only its
   SHA-256, and `list` never shows it.
 - A token belongs to a user (`--user`), and never acts above them. Give CI and agents users of
-  their own (`fcon users add build-bot --role developer`). An unknown or disabled user is refused;
+  their own (`fcon users add build-bot --role operator`). An unknown or disabled user is refused;
   `list` shows each token's user, and when it was last used, to the hour.
-- Its role is viewer, operator or developer. No token is an administrator's: administration is done
+- Its role is viewer or operator. No token is an administrator's: administration is done
   on the server's machine or on the dashboard, never with a token. At each request the token acts
   with the lower of its own role and its user's role now: make the user a viewer (`fcon users
   set-role build-bot viewer`) and their operator's token can no longer retry.
@@ -63,11 +63,17 @@ fcon tokens revoke ci
   in the audit log; the token's actions are recorded as `token:<id>`.
 - `--publish` makes a token that may only publish package versions, for CI: every other route
   refuses it, saying the token may only publish, so a leaked one can't change what runs or read
-  any data. It is an operator's or a developer's, for a user who is an operator or above; below
-  that it is refused, saying a token that may only publish needs an operator. `list` shows each
+  any data. It is an operator's, for a user who is an operator or above; below that it is refused, saying a token that may only publish needs an operator. `list` shows each
   token's scope: `all` or `publish only`.
 - A token lives in one server's database, so it works only in that environment. Its name is 1 to
   64 of `a-z`, `0-9`, `.`, `_` and `-`, unique in the tenant, revoked or not.
+
+- There is no developer role (ADR 0052): `--role developer` is refused, saying to give the operator
+  role. A developer who needs a team's **test** server gets the operator role there, which lets them
+  publish, install, switch, set connections, run flows and check a project against it. A
+  **production** server gives a developer nothing: they hand the built file to its administrator.
+  Users and tokens that had the developer role became operators' at the upgrade; the audit log
+  lists each one, changed by `system:migration`.
 
 ## Naming an environment
 
@@ -139,6 +145,10 @@ fcon publish dist/shop-flows-1.3.fcon --env staging
   (`not-allowed`, publishing needs an operator), the file cap (`publish-size`), the registry's
   quota (`publish-quota`), the token's or user's publishes an hour (`publish-rate`), an index out
   of reach (`publish-index`), or a check of the file.
+- An operator or an administrator can publish the same file on the dashboard instead: **Packages**,
+  **Publish a package**, with **Install it now** for `--install`. The checks, the limits and the
+  audit record are the same (the owner, 25-Dec-2026, #189). A server receives two such files at a
+  time, and ends one that sends nothing for a minute or takes over an hour.
 - Publishing needs no reason in a protected environment: a published version changes nothing
   that runs. Every publish and refusal is in the audit log, with the token or user that sent it.
 

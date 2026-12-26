@@ -17,7 +17,8 @@ protected environment refuses is a `refused` record of that table whose
 `row_key` is the entry's name and the setting, and whose reason is the refusal.
 
 A token revoked is an `update` of `fcon.api_token` by `system:fcon-tokens`,
-its `after` holding the token's name and the time it was revoked. A server
+its `after` holding the token's name and the time it was revoked. The upgrade that retired the developer role is an `update` of `fcon.user` and of `fcon.api_token` by
+`system:migration`, `before` holding the role `developer` and `after` the role `operator`. A server
 command's caller is its token, `token:<id>`: a command refused for its role is
 a `refused` record against the tenant (`fcon.tenant`) whose reason names the
 action; a retry is an `update` of `fcon.task`, its `row_key` the task's id,
@@ -54,6 +55,7 @@ BY_THE_COMMAND_LINE = "system:cli"
 TOKEN_TABLE = "fcon.api_token"
 UPDATE = "update"
 BY_THE_TOKENS_COMMAND = "system:fcon-tokens"
+BY_THE_UPGRADE = "system:migration"
 WAITING_TABLE = "fcon.waiting_record"
 HOLD_TABLE = "fcon.hold"
 RELEASED = "released"  # a waiting record approved: a delivery of its own sends it
@@ -208,6 +210,20 @@ class AuditLog:
             and r["after"].get("name") == name and r["after"].get("revoked_at")
         ]  # fmt: skip
         return None if revoked else "no revocation of the token %s; %s" % (name, self._show(records))
+
+    def role_upgrade_problems(self, table, name, before, after):
+        """Why the log does not hold, once, the upgrade changing the role of the user or token (`table`) called
+        `name` from `before` to `after`, if it does not."""
+        records = self.records()
+        changed = [
+            r for r in records
+            if r.get("table_name") == table and r.get("action") == UPDATE and r.get("created_by") == BY_THE_UPGRADE
+            and isinstance(r.get("before"), dict) and isinstance(r.get("after"), dict)
+            and r["after"].get("name") == name
+            and (r["before"].get("role"), r["after"].get("role")) == (before, after)
+        ]  # fmt: skip
+        return None if len(changed) == 1 else "%d changes of %s %s from %s to %s by %s, not 1; %s" % (
+            len(changed), table, name, before, after, BY_THE_UPGRADE, self._show(records))  # fmt: skip
 
     def retry_refusal_problems(self):
         """Why the log does not hold a token's retry refused for its role, if it does not."""

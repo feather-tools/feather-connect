@@ -77,6 +77,11 @@ from fcon_server.worker.seal_orphans import clean_up_seal_orphans
 log = logging.getLogger("fcon.worker")
 
 OVER_TIME = "over its time limit"
+READ_OVER_TIME = (
+    "over its time limit, and what it read is not kept, so each try starts over: raise FCON_WORKER_READ_TIME_LIMIT "
+    "on the workers, or read less at a time (smaller slices); a read that hangs needs its source or its package fixed"
+)
+READ_GOES_ON = "over its time limit, part of what it read stored: its next try goes on from there"
 CRASHED = "its package crashed"
 INCOMPLETE = "its package said a complete read was done before its last block"
 WAITING_FOR_SIGN_IN = "waiting for the connection's sign-in"
@@ -196,11 +201,13 @@ def end_read(  # noqa: PLR0913  # where it runs, the task, its read and ending, 
     ending: ReadEnding,
     handed: HandedToken | None,
     *,
+    started_at: JsonValue = None,
     resumable: bool = True,
 ) -> None:
     """Ends the task as its read ended: done with its counts; parked for its budget; else its read cleaned up, then as the ending says.
 
-    `handed` is the token its host was handed, None when its connection signs in no way. A host
+    `handed` is the token its host was handed, None when its connection signs in no way;
+    `started_at` the slice's position as the attempt found it, which a seal partway moves. A host
     the supervisor stopped for a lost lease or a stopping worker ends nothing: the sweeper returns
     the task. A read waiting for its budget keeps its read for its next claim, when `resumable`:
     a pushed dataset's comparison lists every record again whatever its cursor, so it is not.
@@ -216,7 +223,16 @@ def end_read(  # noqa: PLR0913  # where it runs, the task, its read and ending, 
         log.warning("task %s: given up, nothing more written; the sweeper returns it", task.claimed.id)
         return
     with store.transaction(context) as tx:
-        end_attempt(tx, task, ending, handed)
+        end_attempt(tx, task, ending, handed, got_on=_got_on(tx, task.claimed, read, started_at))
+
+
+def _got_on(tx: Transaction, claimed: ClaimedTask, read: Read, started_at: JsonValue) -> bool:
+    """Whether the read's own seals moved its slice's position off `started_at`, so its next try starts further on.
+
+    Another read of the slice may have moved it meanwhile: that is no progress of this one.
+    """
+    has_sealed = any(sealed.partition_id == claimed.partition_id for sealed in read.results)
+    return has_sealed and partition_of(tx, claimed).position != started_at
 
 
 def _park(  # noqa: PLR0913  # where it runs, the task, its read, the wait, and whether the read is kept
@@ -288,16 +304,24 @@ def end_rejected(tx: Transaction, task: RunningTask, rejection: Rejection, reaso
         fail(tx, task.claimed, LastingError(PAUSED))
 
 
-def end_attempt(tx: Transaction, task: RunningTask, ending: ReadEnding, handed: HandedToken | None) -> None:
+def end_attempt(
+    tx: Transaction, task: RunningTask, ending: ReadEnding, handed: HandedToken | None, *, got_on: bool = False
+) -> None:
     """Ends the attempt of a read that did not end done, as its ending says: tried again, its crash counted, cancelled or failed.
 
     A token turned down is the task's to run again, or its failure (`end_rejected`); `handed` is
-    the token its host was handed. In the caller's transaction, fenced by the task's token
+    the token its host was handed. One stopped over its time limit spends its try, though it wrote
+    blocks, since they are thrown away and its next try starts over: only a read that `got_on`,
+    having sealed part of the way and moved its slice's position, starts further on and spends none
+    (issue 179, convention 19). In the caller's transaction, fenced by the task's token
     (`LeaseLostError` once lost).
     """
     crash = ending.crash
     if crash is not None and crash.kind == "time_limit":
-        retry(tx, task.claimed, task.settings, PassingError(OVER_TIME, spends_try=ending.blocks == 0))
+        message = OVER_TIME  # an event seal's, which has no setting of its own
+        if task.claimed.kind == "read":
+            message = READ_GOES_ON if got_on else READ_OVER_TIME
+        retry(tx, task.claimed, task.settings, PassingError(message, spends_try=not got_on))
     elif crash is not None:
         end_crashed(tx, task.claimed, task.settings)
     elif ending.outcome == "cancelled":
@@ -441,8 +465,8 @@ def run_read(store: Store, context: Context, task: RunningTask, host: Host, code
     A connection that gives the read no token fails it, or puts it off (`end_without_sign_in`).
     A slice with a read open already is tried again later, as a passing error. A host that ends
     before saying how the read ended has crashed: the read is cleaned up and the crash counted on
-    the task (`end_crashed`), a third failing it. A host stopped over the time limit is tried
-    again; a read that had written a block spends no try. A cancel asked for ends the read at the
+    the task (`end_crashed`), a third failing it. A read stopped over the time limit is tried
+    again, spending its try unless it sealed part of the way (`end_attempt`). A cancel asked for ends the read at the
     next block. A read whose dataset names a budget asks for its calls (`calls_of`) and may end
     waiting for it (`end_read`). What else writing a block raises is raised; the host is then spent.
     """
@@ -485,4 +509,13 @@ def run_read(store: Store, context: Context, task: RunningTask, host: Host, code
         host.is_spent = True  # it ended, or the session stopped it
     if ending.outcome == "done" and complete and not ending.complete:  # a seal would take the unseen keys as gone
         ending = replace(ending, outcome="lasting", reason=INCOMPLETE)
-    end_read(store, context, task, read, ending, values.handed, resumable=not _lists_all(partition))
+    end_read(
+        store,
+        context,
+        task,
+        read,
+        ending,
+        values.handed,
+        started_at=partition.position,
+        resumable=not _lists_all(partition),
+    )

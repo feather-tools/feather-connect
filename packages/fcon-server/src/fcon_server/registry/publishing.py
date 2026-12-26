@@ -22,7 +22,7 @@ import zipfile
 import zlib
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import BinaryIO, Literal
 from uuid import UUID
 
 from fcon_sdk.package_file import (
@@ -49,14 +49,10 @@ from fcon_server.registry.indexes import (
 )
 from fcon_server.registry.limits import (
     Limits,
-    check_file_size,
+    admit,
     check_quota,
-    check_rate,
     kept_under,
     lock_and_measure,
-    lock_limits,
-    note_attempt,
-    publishes_in_the_last_hour,
 )
 from fcon_server.registry.refusals import PublishRefusedError
 from fcon_server.registry.storage import (
@@ -224,9 +220,9 @@ class _Attempt:
         self._store_body()
         self._check_quota()
         with self._opened() as archive:
-            manifest = _read(archive, read_manifest)
+            manifest = read_from(archive, read_manifest)
             check_described(manifest, upload.package, upload.version, self._registry.environment)
-            libraries = _read(archive, read_lock)
+            libraries = read_from(archive, read_lock)
             kept = tuple(
                 self._keep(archive, library, wheel, limits) for library in libraries for wheel in library.wheels
             )
@@ -249,11 +245,7 @@ class _Attempt:
         count and the note are made under the tenant's limits lock, so parallel publishes take turns.
         """
         with self._store.transaction(self._context) as tx:
-            limits = lock_limits(tx)
-            check_file_size(self._upload.length, limits)
-            check_rate(publishes_in_the_last_hour(tx, self._context.actor), limits, self._context.actor)
-            note_attempt(tx)
-        return limits
+            return admit(tx, self._upload.length, self._context.actor)
 
     def _start(self) -> _Row | None:
         """The incomplete version row this publish writes, made or taken over; None when it is published already.
@@ -435,8 +427,8 @@ class _Attempt:
         self._storage.remove(upload.checksum)
 
 
-def open_package_file(file: io.RawIOBase | io.BufferedIOBase) -> zipfile.ZipFile:
-    """The stored `file` opened as a zip, once its end record shows a directory small enough to read whole.
+def open_package_file(file: io.RawIOBase | io.BufferedIOBase | BinaryIO) -> zipfile.ZipFile:
+    """The `file` opened as a zip, once its end record shows a directory small enough to read whole.
 
     Raises `PublishRefusedError` ("file") for a directory over its caps, and for any file
     `zipfile` can't open: never an error the API would answer as the server's own.
@@ -450,7 +442,7 @@ def open_package_file(file: io.RawIOBase | io.BufferedIOBase) -> zipfile.ZipFile
         raise PublishRefusedError("file", "the file is not a package file: it is not a zip archive", _REBUILD) from None
 
 
-def _read[T](archive: zipfile.ZipFile, reader: Callable[[zipfile.ZipFile], T]) -> T:
+def read_from[T](archive: zipfile.ZipFile, reader: Callable[[zipfile.ZipFile], T]) -> T:
     """What `reader` reads from the package file: its manifest or its lock; refuses what it refuses, naming its check."""
     try:
         return reader(archive)

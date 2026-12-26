@@ -3,7 +3,7 @@
 The command line sends the project's catalog, as `fcon build` writes it, and the names of the
 settings the project gives values; the server answers findings in the project commands' form:
 `setting-without-value` for a declared setting with no default, no project value and no operator
-value there. For a developer.
+value there. For an operator or above.
 """
 
 import secrets
@@ -75,18 +75,18 @@ def check(api: TestClient, token: str, body: dict[str, object]) -> list[dict[str
 
 
 def test_a_project_with_nothing_wrong_has_no_finding(api: TestClient, make_token: MakeToken):
-    assert check(api, make_token(Role.DEVELOPER), {"catalog": catalog(a_package()), "settings": {}}) == []
+    assert check(api, make_token(Role.OPERATOR), {"catalog": catalog(a_package()), "settings": {}}) == []
 
 
 def test_the_projects_own_names_on_the_environment_are_no_finding(api: TestClient, make_token: MakeToken, store: Store):
     package = a_package()
     declared(store, package, f"{package}.orders")
 
-    assert check(api, make_token(Role.DEVELOPER), {"catalog": catalog(package)}) == []
+    assert check(api, make_token(Role.OPERATOR), {"catalog": catalog(package)}) == []
 
 
 def test_a_setting_with_no_value_anywhere_is_found(api: TestClient, make_token: MakeToken):
-    findings = check(api, make_token(Role.DEVELOPER), {"catalog": catalog(a_package(), region())})
+    findings = check(api, make_token(Role.OPERATOR), {"catalog": catalog(a_package(), region())})
 
     assert findings == [
         {
@@ -103,11 +103,11 @@ def test_a_setting_the_project_gives_a_value_is_not_found(api: TestClient, make_
     package = a_package()
     body: dict[str, object] = {"catalog": catalog(package, region()), "settings": {f"{package}.orders": ["region"]}}
 
-    assert check(api, make_token(Role.DEVELOPER), body) == []
+    assert check(api, make_token(Role.OPERATOR), body) == []
 
 
 def test_a_setting_with_a_default_is_not_found(api: TestClient, make_token: MakeToken):
-    assert check(api, make_token(Role.DEVELOPER), {"catalog": catalog(a_package(), region(required=False))}) == []
+    assert check(api, make_token(Role.OPERATOR), {"catalog": catalog(a_package(), region(required=False))}) == []
 
 
 def test_a_setting_an_operator_set_there_is_not_found(api: TestClient, make_token: MakeToken, store: Store):
@@ -116,7 +116,7 @@ def test_a_setting_an_operator_set_there_is_not_found(api: TestClient, make_toke
     with store.transaction(DEFAULT) as tx:
         tx.insert(OPERATOR_SETTING, {"entry_id": entry, "setting": "region", "value": "eu"})
 
-    assert check(api, make_token(Role.DEVELOPER), {"catalog": catalog(package, region())}) == []
+    assert check(api, make_token(Role.OPERATOR), {"catalog": catalog(package, region())}) == []
 
 
 def test_a_setting_an_operator_cleared_is_found(api: TestClient, make_token: MakeToken, store: Store):
@@ -125,7 +125,7 @@ def test_a_setting_an_operator_cleared_is_found(api: TestClient, make_token: Mak
     with store.transaction(DEFAULT) as tx:
         tx.insert(OPERATOR_SETTING, {"entry_id": entry, "setting": "region", "value": None})
 
-    findings = check(api, make_token(Role.DEVELOPER), {"catalog": catalog(package, region())})
+    findings = check(api, make_token(Role.OPERATOR), {"catalog": catalog(package, region())})
 
     assert [each["code"] for each in findings] == ["setting-without-value"]
 
@@ -143,15 +143,16 @@ def test_a_routes_destination_settings_are_checked_too(api: TestClient, make_tok
         ]
     }
 
-    findings = check(api, make_token(Role.DEVELOPER), {"catalog": body})
+    findings = check(api, make_token(Role.OPERATOR), {"catalog": body})
 
     assert [each["where"] for each in findings] == ["ShopSettings.region"]
 
 
-@pytest.mark.parametrize("role", [Role.VIEWER, Role.OPERATOR])
-def test_only_a_developer_checks_a_project(api: TestClient, make_token: MakeToken, role: Role):
+def test_a_viewer_cannot_check_a_project(api: TestClient, make_token: MakeToken):
+    token = make_token(Role.VIEWER)
+
     answer = api.post(
-        "/api/v1/check", json={"catalog": catalog(a_package())}, headers={"Authorization": f"Bearer {make_token(role)}"}
+        "/api/v1/check", json={"catalog": catalog(a_package())}, headers={"Authorization": f"Bearer {token}"}
     )
 
     assert (answer.status_code, answer.json()["error"]["code"]) == (403, "not-allowed")
@@ -165,7 +166,7 @@ def test_only_a_developer_checks_a_project(api: TestClient, make_token: MakeToke
 def test_a_check_takes_a_catalog_and_the_projects_settings(
     api: TestClient, make_token: MakeToken, body: dict[str, object]
 ):
-    answer = api.post("/api/v1/check", json=body, headers={"Authorization": f"Bearer {make_token(Role.DEVELOPER)}"})
+    answer = api.post("/api/v1/check", json=body, headers={"Authorization": f"Bearer {make_token(Role.OPERATOR)}"})
 
     assert (answer.status_code, answer.json()["error"]["code"]) == (422, "bad-request")
 

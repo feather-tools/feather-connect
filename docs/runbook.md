@@ -288,9 +288,30 @@ the sign-in".
 - **What to do:** build the archive with the installed package version and import it into CPI,
   then test again.
 
+### The dashboard says other files are being uploaded
+
+- **What it means:** the server is receiving two package files on the Packages page already, the
+  most it takes at a time, and refused a third before reading it; or a publish waited 15 minutes
+  for the one before it. Nothing was kept.
+- **First checks:** the `fcon.registry` log lines name each publish that ends, and each upload that
+  was cut off or stopped arriving. An upload that sends nothing for a minute, or
+  takes over an hour, is ended.
+- **What to do:** press Publish again in a few minutes, or use `fcon publish`, which has no such
+  limit. If a file often stops arriving, check the network and any proxy's limit on a request's size
+  or time in front of the server.
+
+### The dashboard says the server has no room to receive a file
+
+- **What it means:** the disk where a package file waits while it arrives is full, or can't be
+  written. Nothing was kept. The `fcon.registry` log line has the system's error.
+- **First checks:** the free space of the folder `TMPDIR` names (the volume `server_uploads` in the
+  standard setup): it needs twice the largest file (`docs/deploy.md`).
+- **What to do:** free space there, then publish again; `fcon publish` needs no such space.
+
 ### A publish fails because a package index can't be reached
 
-- **What it means:** `fcon publish` was refused with `publish-index`: the server could not reach
+- **What it means:** `fcon publish` was refused with `publish-index`, or the Packages page with the
+  same words: the server could not reach
   one of the environment's package indexes to fetch a library the package's lock pins. Nothing
   of the version was kept; the same command can be run again.
 - **First checks:** `fcon registry indexes list` on the server's machine shows the indexes, in
@@ -569,6 +590,41 @@ When the clocks go back, a local time that happens twice starts once, at its fir
 The scheduler's lock needs a session of its own: behind a connection pooler in transaction mode
 several servers each think they hold it, and their ticks keep failing on a passed term ("term N
 lost"). Point the servers at Postgres directly, or at a pooler in session mode.
+
+### A read fails "over its time limit"
+
+A read may run for an hour (`FCON_WORKER_READ_TIME_LIMIT`, in seconds, on the workers). Past it the
+worker stops the read, throws away what it had read and tries again later, from where it started:
+six tries in all, then the read and its run fail. The last attempt says "over its time limit, and
+what it read is not kept, so each try starts over".
+
+A read of changes that is only long doesn't fail this way: it stores what it has read every 200,000
+changed records, so its next try starts further on and uses up no try.
+
+- **First checks:** the run's page shows each attempt and the read's log. Several attempts that each
+  ran the whole time limit, with records coming in, mean a slow or large read; a log that stops at
+  the same place each time means a source, or its package, that hangs there.
+- **What to do:** for a large read, raise `FCON_WORKER_READ_TIME_LIMIT` on every worker and restart
+  them, or have the developer split the dataset into smaller slices. For one that hangs, fix the
+  source or the package. Then start the flow again: a failed run is final, and the next run reads
+  from where the last sealed one stopped.
+- **When to escalate:** a read that hangs with a source that answers other clients goes to the
+  package's developer, with the attempts' log.
+
+### Deliveries were skipped: "its route is no longer in the code"
+
+A new version of a package was switched on that no longer has the route, so nothing can send what
+still waited for it. Each such delivery is skipped with that reason, instead of waiting for good;
+an undo not finished is given up ("its undo did not finish"). Deliveries whose flow left but whose
+route is still there need nothing: the new version sends them, in order.
+
+- **First checks:** `fcon data deliveries <route>` lists them, by the route's old name. The worker
+  that took the switch live logged how many went on and how many ended: "of the flows shop-flows 1.3
+  no longer has, 2 deliveries go on with it, 1 ended with their route".
+- **What to do:** nothing, if the route was dropped on purpose. If not, switch to a version that has
+  the route (`fcon switch <package> <version>`): it starts from the dataset's current state, so every
+  record is sent again. Records deleted at the source meanwhile are not in that state: remove them at
+  the destination by hand. An undo given up is finished by hand at the destination.
 
 ### A deliver task failed
 

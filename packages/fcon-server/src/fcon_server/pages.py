@@ -274,6 +274,17 @@ def form_expired_view() -> MessageView:
     )
 
 
+def form_too_large_view() -> MessageView:
+    """The page for a form over the size limit, saying that nothing was changed."""
+    return MessageView(
+        title=page_title("Form too large"),
+        heading="This form is too large",
+        text="Nothing was changed. A form may have at most 1 MB: go back, shorten what you typed and try again.",
+        link_text="Go to the overview",
+        link_href=OVERVIEW_PATH,
+    )
+
+
 def not_allowed_view() -> MessageView:
     """The page for a page or a change the signed-in user's role does not allow; it names nothing behind it."""
     return MessageView(
@@ -308,6 +319,11 @@ def error_page() -> HTMLResponse:
 def form_expired_page() -> HTMLResponse:
     """The form-expired page, answered with status 403."""
     return render("message.html", form_expired_view(), status_code=403)
+
+
+def form_too_large_page() -> HTMLResponse:
+    """The form-too-large page, answered with status 413."""
+    return render("message.html", form_too_large_view(), status_code=413)
 
 
 def not_allowed_page() -> HTMLResponse:

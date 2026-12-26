@@ -42,3 +42,11 @@ def test_a_disabled_user_is_refused(store: Store, tenant: Context):
 
     with pytest.raises(UserDisabledError):
         named_caller(store, tenant, "ben")
+
+
+def test_a_developer_still_kept_is_an_operator(store: Store, tenant: Context):
+    add(store, tenant, "dee", Role.OPERATOR)
+    with store.transaction(tenant) as tx:
+        tx.execute("UPDATE fcon.user SET role = 'developer' WHERE tenant_id = %(tenant_id)s AND name = 'dee'")
+
+    assert named_caller(store, tenant, "dee").role is Role.OPERATOR

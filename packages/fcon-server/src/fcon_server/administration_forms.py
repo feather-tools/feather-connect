@@ -20,7 +20,7 @@ from fcon_server.setting_forms import Refused, shown
 from fcon_server.store.clock import Clock
 from fcon_server.store.errors import ChangedBySomeoneElseError, NotFoundError
 from fcon_server.users.managing import NoSuchUserError
-from fcon_server.users.rights import Role
+from fcon_server.users.rights import RetiredRoleError, Role, role_given
 from fcon_server.users.tokens import NoSuchTokenError
 
 ADD_FIELD, YES = "add", "yes"  # `?add=yes` opens a page's form to add
@@ -59,18 +59,17 @@ NameInAddress = Annotated[str, Depends(_name_in)]
 
 
 class RoleRefusedError(Exception):
-    """The role a form gives is not one."""
-
-    def __init__(self) -> None:
-        super().__init__("choose one of the roles in the list")
+    """The role a form gives is not one, or is retired."""
 
 
 def role_in(typed: str) -> Role:
-    """The role a form gives; raises `RoleRefusedError` for one that is none, which its own list can't send."""
+    """The role a form gives; raises `RoleRefusedError` for one retired or that is none, which its own list can't send."""
     try:
-        return Role(typed)
+        return role_given(typed)
+    except RetiredRoleError as retired:
+        raise RoleRefusedError(str(retired)) from None
     except ValueError:
-        raise RoleRefusedError from None
+        raise RoleRefusedError("choose one of the roles in the list") from None
 
 
 def page_of(work: Callable[[], Response]) -> Response:

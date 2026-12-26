@@ -28,8 +28,8 @@ class PassingError:
     """An error the other system may not give again (a timeout, too many requests, a 5xx), as the connector classed it.
 
     `retry_after` is how long the other system asked to be left alone, when it said (#42 point 4).
-    `spends_try` is false for a read stopped over its time limit while still moving its cursor
-    (engine-workers, design decision 3): it waits as a retry does, but its try is not spent.
+    `spends_try` is false for a wait that is no failure, and for a read stopped over its time limit
+    whose next try starts further on (issue 179): it waits as a retry does, but its try is not spent.
     """
 
     message: str

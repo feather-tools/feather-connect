@@ -92,7 +92,7 @@ def as_json(output: str) -> dict[str, Any]:
 
 
 def test_the_status_names_the_environment(fcon: Fcon, staging: Callable[[Role], None]):
-    staging(Role.DEVELOPER)
+    staging(Role.OPERATOR)
 
     code, output = fcon("status", "--env", "staging", "--json")
 

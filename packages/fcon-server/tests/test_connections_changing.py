@@ -22,8 +22,8 @@ from connections_kit import (
     OTHER_KEY_TEXT,
     SECRET_VALUE,
     WRITE_KEY,
-    developer,
     operator,
+    recorder,
     shop,
     viewer,
 )
@@ -85,7 +85,7 @@ def clocked(store_source: ConnectionSource) -> Store:
 @pytest.fixture
 def recorded(clocked: Store, tenant: Context) -> Context:
     """A tenant where shop-flows 1.0 has been recorded."""
-    record(clocked, developer(tenant), shop())
+    record(clocked, recorder(tenant), shop())
     return tenant
 
 
@@ -170,14 +170,14 @@ def test_clearing_a_setting_without_an_operators_value_writes_nothing(
 
 def test_a_value_of_a_connection_no_longer_in_the_code_can_be_cleared(clocked: Store, recorded: Context):
     set_setting(clocked, operator(recorded), Target(ERP, "client_id"), "trial-client")
-    record(clocked, developer(recorded), shop("1.1", source=None))
+    record(clocked, recorder(recorded), shop("1.1", source=None))
 
     assert clear_setting(clocked, operator(recorded), Target(ERP, "client_id")).version == 2
 
 
 def test_a_value_of_a_connection_no_longer_in_the_code_cannot_be_set(clocked: Store, recorded: Context):
     set_setting(clocked, operator(recorded), Target(ERP, "client_id"), "trial-client")
-    record(clocked, developer(recorded), shop("1.1", source=None))
+    record(clocked, recorder(recorded), shop("1.1", source=None))
 
     with pytest.raises(NoSuchConnectionError):
         set_setting(clocked, operator(recorded), Target(ERP, "client_id"), "other-client")

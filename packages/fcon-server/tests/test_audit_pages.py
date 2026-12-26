@@ -130,7 +130,7 @@ def test_a_refusal_shows_its_reason_as_text(site: Site, client: TestClient):
     assert "Nothing was changed: the change was refused." in words(page(client, str(link["href"])), "main p")
 
 
-@pytest.mark.parametrize("role", [Role.OPERATOR, Role.DEVELOPER])
+@pytest.mark.parametrize("role", [Role.VIEWER, Role.OPERATOR])
 def test_the_log_is_an_administrator_s(site: Site, client: TestClient, role: Role):
     [link] = page(client, "/audit?kind=user").select("tbody a")
     set_role(site.store, site.as_role(Role.ADMINISTRATOR), "olive", role)
