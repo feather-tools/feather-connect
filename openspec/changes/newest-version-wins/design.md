@@ -324,8 +324,7 @@ never a key.
 ## Migration Plan
 
 One migration, adding only: the sequence `fcon.read_ticket`; `asked` and `answered`, optional, on `fcon.record_block` and
-`fcon.record_state`; `way`, with a default, and `list_asked`, optional, on `fcon.version`; `sealed_ticket`, optional, on
-`fcon.dataset_progress`. Two unique indexes are replaced by wider ones, as earlier migrations did: the previous
+`fcon.record_state`; `way`, with a default, and `list_asked`, optional, on `fcon.version`. Two unique indexes are replaced by wider ones, as earlier migrations did: the previous
 version's server goes on beside it; its workers are stopped (Risks). The upgrade grants the app user the sequence.
 
 **Undoing it:** stop the workers, cancel the runs that still have an open read, and put the previous version back. It
