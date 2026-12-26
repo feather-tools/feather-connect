@@ -212,6 +212,20 @@ def rule_findings(declared: Declarations) -> list[Finding]:
     return [finding for flow in declared.flows for route in flow.routes for finding in _rule_findings_of(flow, route)]
 
 
+def _misses_deletes(dataset: Dataset, change: Cursor) -> Finding:
+    """What a read by change stamp warns of: what its source says of deletes itself, else that it cannot see one."""
+    note = dataset.first_source.deletes_note
+    if note is not None:
+        return Finding(Level.WARNING, note.code, f"dataset {dataset.name}", note.message, note.fix)
+    return Finding(
+        Level.WARNING,
+        "cursor-misses-deletes",
+        f"dataset {dataset.name}",
+        f"a read by {change.field} cannot see a record deleted at the source",
+        "If records are deleted at the source, have the source report them as Deleted(key), or read complete with Full().",
+    )
+
+
 def dataset_findings(declared: Declarations) -> list[Finding]:
     """For each dataset: its personal fields, two flows sending it, and a change-stamp read that misses deletes."""
     findings: list[Finding] = []
@@ -229,16 +243,7 @@ def dataset_findings(declared: Declarations) -> list[Finding]:
                 )
             )
         if isinstance(dataset.change, Cursor):
-            findings.append(
-                Finding(
-                    Level.WARNING,
-                    "cursor-misses-deletes",
-                    f"dataset {dataset.name}",
-                    f"a read by {dataset.change.field} cannot see a record deleted at the source",
-                    "If records are deleted at the source, have the source report them as Deleted(key), "
-                    "or read complete with Full().",
-                )
-            )
+            findings.append(_misses_deletes(dataset, dataset.change))
     return findings
 
 

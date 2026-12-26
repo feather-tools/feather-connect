@@ -234,6 +234,18 @@ def test_personal_fields_must_be_in_the_shape_and_name_a_person(project: Path, f
     assert ("warning", "personal-without-person-key") in _codes(fcon)
 
 
+def test_a_source_that_says_what_it_does_with_deletes_is_warned_of_in_its_own_words(project: Path, fcon: Fcon) -> None:
+    text = (project / FLOW_MODULE).read_text(encoding="utf-8").replace("fc.Full()", 'fc.Cursor("updated_at")')
+    note = 'fc.CheckNote("missing-records-kept", "records missing from the list are never deleted", "Give one=.")'
+    text += f"records.first_source.deletes_note = {note}\n"
+    (project / FLOW_MODULE).write_text(text, encoding="utf-8")
+
+    _, output = fcon("check")
+
+    assert "records missing from the list are never deleted" in output
+    assert _codes(fcon) == [("warning", "missing-records-kept")]
+
+
 def test_two_flows_sending_one_dataset_and_change_stamps_are_warnings(project: Path, fcon: Fcon) -> None:
     text = (project / FLOW_MODULE).read_text(encoding="utf-8").replace("fc.Full()", 'fc.Cursor("updated_at")')
     text += 'again = fc.Flow("orders-again", records, to=[MemoryDestination("again")])\n'
