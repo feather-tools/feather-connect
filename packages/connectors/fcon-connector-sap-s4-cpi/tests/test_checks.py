@@ -1,6 +1,8 @@
 """Testing an SAP connection: the iFlow's version and allow-list against the package's, then each API's metadata.
 
-Spec: sap-s4-cpi-connector, "Testing the connection checks the iFlow"; design decision 8. The
+On the write side, SAP's security token is fetched instead, on each operation's documents, which
+changes nothing. Spec: sap-s4-cpi-connector, "Testing the connection checks the iFlow"; design
+decision 8, and sap-s4-cpi-writes' design decision 8. The
 package host runs the check once per set side, its logger named `fcon.flow.<side>-side`.
 """
 
@@ -146,12 +148,55 @@ def test_saps_refusal_of_an_apis_metadata_gives_saps_message(context: MakeContex
     )
 
 
-def test_the_write_side_reads_the_write_entry_points_account_only(context: MakeContext):
-    ctx = context(_iflow(info(allow_list=list(ALLOW_LIST.write), entry_point="write")), name="write-side")
+def _write_side(fetch: WebAnswer):
+    """The write entry point: its account of itself, then `fetch` to every token fetch."""
+
+    def answer(call: Call) -> WebAnswer:
+        if call.url.endswith("/_info"):
+            return info(allow_list=list(ALLOW_LIST.write), entry_point="write")
+        return fetch
+
+    return answer
+
+
+TOKEN_FETCHED = answer_of(200, {"d": {"results": []}}, {"X-Fcon-Source": "sap", "X-CSRF-Token": "t0k3n"})
+
+
+def test_the_write_side_reads_its_account_then_fetches_a_token_on_each_operations_documents(context: MakeContext):
+    ctx = context(_write_side(TOKEN_FETCHED), name="write-side")
 
     _check(ctx)
 
-    assert [call.url for call in ctx.http.calls] == [f"{BASE_URL}/http/fcon/write/_info"]
+    assert [(call.method, call.url.split("?")[0], call.headers.get("X-CSRF-Token")) for call in ctx.http.calls] == [
+        ("GET", f"{BASE_URL}/http/fcon/write/_info", None),
+        ("GET", f"{BASE_URL}/http/fcon/write/sap/opu/odata/sap/API_SALES_ORDER_SRV/A_SalesOrder", "Fetch"),
+        (
+            "GET",
+            f"{BASE_URL}/http/fcon/write/sap/opu/odata/sap/API_MATERIAL_DOCUMENT_SRV/A_MaterialDocumentHeader",
+            "Fetch",
+        ),
+    ]
+    assert {call.query.get("$top") for call in ctx.http.calls[1:]} == {"0"}
+
+
+def test_the_write_sides_token_fetch_refused_fails_naming_it(context: MakeContext):
+    ctx = context(
+        _write_side(refusal(403, odata_error("No authorization for API_SALES_ORDER_SRV"), "sap")), name="write-side"
+    )
+
+    with pytest.raises(Fail) as failed:
+        _check(ctx)
+
+    assert failed.value.reason == (
+        "SAP refused fetching the security token for the sales orders: No authorization for API_SALES_ORDER_SRV"
+    )
+
+
+def test_the_write_sides_token_fetch_answering_no_token_fails_naming_it(context: MakeContext):
+    ctx = context(_write_side(answer_of(200, {"d": {"results": []}}, {"X-Fcon-Source": "sap"})), name="write-side")
+
+    with pytest.raises(Fail, match="SAP gave no security token for fetching the security token for the sales orders"):
+        _check(ctx)
 
 
 def _with_metadata(product: str, prices: str):

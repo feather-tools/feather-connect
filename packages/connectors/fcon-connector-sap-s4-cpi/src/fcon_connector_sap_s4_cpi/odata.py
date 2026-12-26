@@ -127,15 +127,16 @@ class ODataClient:
             raise Fail(f"SAP refused the security token for {self.what}, after fetching it again")
         return answer
 
-    def fetch_token(self, path: str) -> SecurityToken:
+    def fetch_token(self, path: str, *, what: str | None = None) -> SecurityToken:
         """SAP's security token and session, fetched by a GET of the entity set at `path` that reads nothing.
 
-        Raises `Fail` when CPI or SAP refused the fetch, or SAP gave no token.
+        Raises `Fail` when CPI or SAP refused the fetch, or SAP gave no token, naming `what` (else
+        the client's what).
         """
-        answer = self._checked(self._sent("GET", path, _encoded({"$top": "0"}), {CSRF: "Fetch"}))
+        answer = self._checked(self._sent("GET", path, _encoded({"$top": "0"}), {CSRF: "Fetch"}), what)
         token = answer.headers.get(CSRF.lower(), "")
         if not token:
-            raise Fail(f"SAP gave no security token for {self.what}")
+            raise Fail(f"SAP gave no security token for {what or self.what}")
         cookies = [line.split(";", 1)[0].strip() for line in answer.headers.get("set-cookie", "").splitlines()]
         return SecurityToken(token, "; ".join(cookie for cookie in cookies if cookie))
 
