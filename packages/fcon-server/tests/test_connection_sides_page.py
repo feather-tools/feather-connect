@@ -167,7 +167,7 @@ def test_a_save_shows_the_side_ready_with_its_key_only_as_set(olive: TestClient)
         ADDRESS,
         "X-Api-Key",
     )
-    assert re.fullmatch(r"Set user:\S+, \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC", lines["API key"])
+    assert re.fullmatch(r"Set olive, \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC", lines["API key"])
     assert (card(shown, "write")["badge"], SHOP_KEY in str(shown)) == ("Not chosen yet", False)
 
 
@@ -309,7 +309,7 @@ def test_the_form_opens_with_the_values_in_force_and_the_key_empty(olive: TestCl
 
     assert (header["value"], key.get("value"), key["type"]) == ("X-Key", None, "password")
     hint = text(shown, "#api_key-api-key-hint")
-    assert hint.startswith("Set by user:") and hint.endswith("Leave empty to keep it; a new address needs it again.")
+    assert hint.startswith("Set by olive, ") and hint.endswith("Leave empty to keep it; a new address needs it again.")
     assert [str(each["value"]) for each in shown.select("input[name=kind][checked]")] == ["api_key"]
 
 

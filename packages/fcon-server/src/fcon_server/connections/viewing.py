@@ -13,6 +13,7 @@ For `fcon connections list|show` now, and the pages (#87) later; seeing needs `S
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from functools import partial
 
 from fcon_sdk.boundary.self_check import CheckLine
 from fcon_sdk.kit.sign_in import SIGN_IN_MARK
@@ -28,10 +29,11 @@ from fcon_server.connections.named import (
 from fcon_server.connections.refusals import NoSuchConnectionError
 from fcon_server.connections.self_check import from_json
 from fcon_server.connections.shown_values import ShownSecret, ShownSetting, Source
-from fcon_server.connections.sides_shown import ShownSide, shown_sides
+from fcon_server.connections.sides_shown import ShownSide, set_by_name, shown_sides
 from fcon_server.connections.sign_in_shown import ShownSignIn, side_sign_ins
 from fcon_server.connections.test_requests import is_testing
 from fcon_server.store.transaction import Store, Transaction
+from fcon_server.users.names import names_of
 from fcon_server.users.rights import Action, Caller, require
 
 NO_LONGER_IN_THE_CODE = "no longer in the code"
@@ -269,8 +271,10 @@ def show_connection(store: Store, caller: Caller, name: str) -> ShownConnection:
         signs_in = named is not None and _signs_in(named)
         sign_ins = side_sign_ins(tx, name, stored.sides_set()) if signs_in else ()
         tokens = {each.side: each for each in side_sign_ins(tx, name, SIDES)}
-    if named is None and not stored.has_values:
-        raise NoSuchConnectionError(name)
-    shown = _shown(name, named, stored, is_in_code)
-    sides = tuple(replace(each, token=tokens[each.side]) for each in shown.sides)
+        if named is None and not stored.has_values:
+            raise NoSuchConnectionError(name)
+        shown = _shown(name, named, stored, is_in_code)
+        sides = tuple(
+            replace(set_by_name(each, partial(names_of, tx)), token=tokens[each.side]) for each in shown.sides
+        )
     return replace(shown, is_testing=testing, sign_ins=sign_ins, sides=sides)

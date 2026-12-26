@@ -7,8 +7,8 @@ signs in with OAuth2, where its sign-in stands. `side_words` says it in one line
 `viewing` read; reads nothing itself, and never holds a secret's value.
 """
 
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 
 from fcon_sdk.kit.sign_in import OAuth2
@@ -92,6 +92,16 @@ def shown_sides(
         values = {name: each.value if each.changed_at else offered.default(name) for name, each in plain.items()}
         found.append(ShownSide(offered, named.side_users.get(side, ()), values, plain, kept))
     return tuple(found)
+
+
+def set_by_name(shown: ShownSide, names_of: Callable[[Collection[str]], Mapping[str, str]]) -> ShownSide:
+    """The side with who set each secret last as a person reads it, by the names `names_of` gives actors."""
+    names = names_of({each.changed_by for each in shown.secrets.values() if each.changed_by is not None})
+    secrets = {
+        name: each if each.changed_by is None else replace(each, changed_by=names[each.changed_by])
+        for name, each in shown.secrets.items()
+    }
+    return replace(shown, secrets=secrets)
 
 
 def side_words(shown: ShownSide, at: Callable[[datetime], str]) -> str:
