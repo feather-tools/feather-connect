@@ -49,6 +49,14 @@ the end. A block with no refused row costs one try. Rejected: failing the whole 
 "a refused record is set aside while the rest go on"; committing the halves apart, which breaks
 one transaction per block.
 
+A try writes the rows without recording them, since it is undone. The tries end after 2 minutes, and the
+block then fails with the first row's reason: the file stays locked while they last, and the hub stops a
+block after 15. Blocks past 30 days are removed from the record after the block is committed, on
+their own, so that two MotherDuck deliveries that remove the same ones don't refuse each other's rows.
+
+A whole-number column refuses a text with a fraction, which DuckDB would round: two keys, `1.2` and `1.4`,
+would become one row.
+
 ### 3. A file is opened per block, waited for, never made, and left open to every host user
 
 - **Opening.** A write opens the file, writes one transaction and closes it. A read opens it
@@ -88,8 +96,9 @@ Rejected: a made-up token for a file connection; the token as a plain setting, w
 ADR 0042's table, with a row's image as a map from column to text, each value DuckDB's own text for
 it, cast back on a reverse: exact for decimals, times and nested values, where DuckDB's JSON turns a
 decimal into a floating number. A reverse restores, for each key, the image from before the block's first
-change of it, so it needs no order of undoing. An appended row is found by the values it was added
-with, one copy per change. Rejected: JSON images; reversing through a copy of the whole file.
+change of it, so it needs no order of undoing. An appended row is found by every value it had once
+added, a default's too, one copy per change, so a row that only looks like it stays. The key is never set when a row
+is changed: DuckDB refuses that for a row another table refers to. Rejected: JSON images; reversing through a copy of the whole file.
 
 ### 7. What the library takes: `fcon_sdk.kit.tables`
 
@@ -102,10 +111,14 @@ or base classes, which would have one user per branch.
 ### 8. DuckDB held to what the connector needs
 
 For a file: no access to other files or addresses from SQL (`enable_external_access` off), no extension
-downloaded or loaded, the configuration locked. Its memory is a quarter of the host's address-space limit and
-its threads at most 4: with DuckDB's own defaults (80% of the machine's memory) a host is killed
-by its limit. MotherDuck needs its extension, which DuckDB downloads, signed, on a host's first use,
-and the network; `saas_mode` is left off because it also forbids setting the session's time zone to UTC.
+downloaded or loaded, the configuration locked. Its memory is an eighth of the host's address-space limit and
+its threads at most 2: with DuckDB's own defaults (80% of the machine's memory) a host is killed
+by its limit, and it takes well over what it is given (measured: sorting 6 million rows took 2.9 of 4 GB
+with a quarter and 4 threads, 2.0 GB with these, as fast). MotherDuck needs its extension, which DuckDB downloads, signed, on a host's first use,
+and the network; the folder it is kept in must let programs run from it, which the production
+setup's folders don't until the operator changes one line (`docs/deploy.md`). The database's instance is let
+go with its last connection (`dbinstance_inactivity_ttl=0s`): MotherDuck's documents say it is kept 15
+minutes otherwise, and refuses the other side's token meanwhile. `saas_mode` is left off because it also forbids setting the session's time zone to UTC.
 
 ## Threats (security-baseline)
 
@@ -113,7 +126,8 @@ and the network; `saas_mode` is left off because it also forbids setting the ses
   query stream's SQL is the flow's code, trusted like the rest of it, and runs on a file opened
   read-only that can reach nothing else.
 - **The token.** A `Secret`, sealed per side, handed to DuckDB's configuration only; never in the
-  address, a log or a reason. DuckDB's message is cut to its first line, quoted values masked.
+  address, a log or a reason. DuckDB's message is cut to its first line, each value it repeats masked, quoted or bare; a
+  message that can repeat one anywhere (a function's refusal of its input) is replaced by our own words.
 - **Reads changing data.** A file's read side opens it read-only, whatever the settings. MotherDuck
   has no read-only opening here: the README tells the operator what a token of its own gives.
 - **Another package reading the file.** Any package's host on the worker can open a file whose folder
@@ -128,7 +142,9 @@ and the network; `saas_mode` is left off because it also forbids setting the ses
 - MotherDuck is untested until the owner tries it by hand: what depends on it is kept to what its
   documents say (the `md:` address, the token, `MERGE`, transactions in one database).
 - A reader can see a slice part replaced between two blocks, as with Postgres.
-- A block whose every row breaks a constraint costs about two tries a row.
+- A block whose every row breaks a constraint costs about two tries a row, for 2 minutes at most.
+- MotherDuck in the production setup needs that one line changed; whether to change it for everyone is the
+  owner's to say (it touches ADR 0046's folders).
 
 ## Undoing it
 

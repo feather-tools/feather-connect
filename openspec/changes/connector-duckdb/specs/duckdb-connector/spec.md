@@ -10,7 +10,7 @@ the same database that holds each change and the row as it was before, so a deli
 reversed for 30 days. Only one program at a time can write a DuckDB file, so the file is open only
 while a block of rows is written or a read takes its rows out, and a busy file is waited for. The
 operator creates the file, its tables and its record of changes. The examples use a shop's file with
-an orders table, keyed by the order's number. Covers R13.3 (an embedded analytics database) and
+an orders table, keyed by the order's number, and the till's file, where the orders are read from. Covers R13.3 (an embedded analytics database) and
 R13.14 for this package.
 
 ## ADDED Requirements
@@ -115,8 +115,29 @@ When the developer declares the dataset "store-totals" reading the query of the 
 Then the dataset "store-totals" holds "north" with 30 and "south" with 30
 ```
 
+### Requirement: A row of a DuckDB table is read again by its key
+The system SHALL read the current row of a record from its DuckDB table when an event only names the record, and delete the record when the table no longer has that row.
+
+#### Scenario: Order 1002 is read from the file as it is now
+
+```gherkin
+Given the dataset "orders" is told of changes by events that only name the order, and reads each from the table "orders" of the till's file
+And the table "orders" of the till's file holds order 1002 with the total 60
+When an event names order 1002
+Then the dataset "orders" comes to hold order 1002 with the total 60
+```
+
+#### Scenario: Order 1002 is no longer in the file
+
+```gherkin
+Given the dataset "orders" is told of changes by events that only name the order, and reads each from the table "orders" of the till's file
+And the dataset "orders" holds order 1002, which was then removed from the till's file
+When an event names order 1002
+Then order 1002 comes to be deleted from the dataset "orders"
+```
+
 ### Requirement: A busy file is waited for, and named
-The system SHALL, when another program has the DuckDB file open, write nothing, say that the file is busy and which program holds it, and try the delivery again.
+The system SHALL, when another program has the DuckDB file open, write nothing, say that the file is busy and, when the worker can see it, which program holds it, and try the delivery again.
 
 #### Scenario: A delivery waits until the report program closes the file
 
@@ -161,6 +182,14 @@ Given both sides of "shop-file" are set to the shop's file, and its record of ch
 When the operator tests the connection "shop-file"
 Then the test of the file says OK, with the operations "upsert", "replace_slice" and "append" checked without writing
 And the record of changes in the shop's file is empty
+```
+
+#### Scenario: A missing record of changes is named in the test of the file
+
+```gherkin
+Given both sides of "shop-file" are set to the shop's file, and its record of changes has not been created
+When the operator tests the connection "shop-file"
+Then the line for the operation "upsert" says it failed, because the record of changes is missing, and how to create it
 ```
 
 ### Requirement: The connection's settings choose a file or MotherDuck

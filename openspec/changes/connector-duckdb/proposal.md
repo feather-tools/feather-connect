@@ -12,7 +12,7 @@ removed, kept or marked, the same choices as for Postgres. A delivery can be rev
 days. A developer also reads a table, or the rows a query gives, back out of DuckDB. An operator
 chooses where the data lives in the connection's settings alone: a file on the worker's machine,
 or a MotherDuck database with its access token kept as a secret. When another program has the file
-open, the delivery waits and tries again, and says which program holds the file.
+open, the delivery waits and tries again, and says which program holds the file, when it can be seen.
 
 ## What Changes
 

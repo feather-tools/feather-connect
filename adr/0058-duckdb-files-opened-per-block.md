@@ -46,6 +46,9 @@ MotherDuck refuses clients newer than it supports (up to 2.0.1 when this was wri
 - Bad, because a program that keeps the file open for longer than the hub's retries (about half an
   hour) makes deliveries fail, until an operator closes it and retries them.
 - Bad, because opening and closing a file for every block costs a little time per block.
+- Bad, because MotherDuck needs an extension that DuckDB downloads when the worker runs, from
+  `extensions.duckdb.org`: compiled code outside `uv.lock` and the audits of our dependencies. DuckDB
+  loads only one its makers signed. A file connection loads none.
 
 ## More Information
 
