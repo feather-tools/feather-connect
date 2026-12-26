@@ -529,8 +529,15 @@ def test_a_conflict_after_a_search_is_the_records_own_refusal(context: MakeConte
                 "give one that finds one record"
             ),
         ),
+        (
+            {"orders": [{"id": 1, "reference": 1003}], "has_more": True},
+            (
+                "the search GET /orders?reference={key} gave one page and says there are more: "
+                "give one that finds one record"
+            ),
+        ),
     ],
-    ids=["no-such-place", "only-others", "two", "more-pages"],
+    ids=["no-such-place", "only-others", "two", "more-pages", "one-of-more-pages"],
 )
 def test_a_search_that_does_not_say_sets_the_record_aside_and_creates_none(
     context: MakeContext, answer: object, reason: str

@@ -28,11 +28,13 @@ def found_first(search: SearchFirst, api: Api, key: str, key_field: str) -> Reco
         raise refused_write(answer, what, names_the_record=True)
     read = answer_in(answer, search.find)
     given = read.body if search.records is None else value_at(read.body, search.records)
-    if given is None or given == []:
-        if says_more(read):
-            raise SetAside(
-                f"the search {what} gave an empty page and says there are more: give one that finds one record"
-            )
+    is_empty = given is None or given == []
+    if says_more(read):  # what another page holds is not known: another with the key, or the only one
+        raise SetAside(
+            f"the search {what} gave {'an empty' if is_empty else 'one'} page and says there are more: "
+            "give one that finds one record"
+        )
+    if is_empty:
         return None
     if given is MISSING:
         raise SetAside(f'the answer of the search {what} has no records at "{search.records}": check records=')
