@@ -54,7 +54,7 @@ def test_a_missing_record_of_changes_is_named_in_the_test(shop: Shop):
 def test_motherduck_without_its_token_fails_both_sides():
     [read, write, *_] = _lines("md:shop")
 
-    said = "MotherDuck needs an access token: set the side's secret motherduck_token"
+    said = "MotherDuck needs an access token: set the side's secret motherduck-token"
     assert [(read.outcome, read.reason), (write.outcome, write.reason)] == [("failed", said), ("failed", said)]
 
 

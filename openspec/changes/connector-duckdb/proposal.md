@@ -20,7 +20,7 @@ open, the delivery waits and tries again, and says which program holds the file,
   as "Connector for DuckDB and MotherDuck", registered through the `fcon.connectors` entry point
   (ADR 0041). It depends on the connector kit and DuckDB's own Python package only (ADR 0058).
 - **The connection**: `database` (a file's full path, or `md:<name>` for a MotherDuck database), the
-  secret `motherduck_token`, needed only for MotherDuck, and `change_table`; set apart for the
+  secret `motherduck-token`, needed only for MotherDuck, and `change_table`; set apart for the
   read side and the write side (R13.20).
 - **Three operations**, `upsert`, `replace_slice` and `append`, and the flow's choice of delete,
   with the options the Postgres connector takes, so a route moves from one to the other by

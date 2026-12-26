@@ -1,7 +1,7 @@
 """What an operator sets for a DuckDB connection, once for each side (connector-duckdb, design decision 4; R13.20).
 
 `database` says which: a DuckDB file's full path, or `md:<name>` for a MotherDuck database, DuckDB's
-own way to name one. `motherduck_token`, that account's access token, is needed only there.
+own way to name one. `motherduck-token`, that account's access token, is needed only there.
 `change_table` is the table of the same database where the write side keeps its record of changes
 (ADR 0042).
 """
@@ -18,7 +18,7 @@ class DuckDBSettings(fc.Settings):
     """The DuckDB file or MotherDuck database a side uses, its access token for MotherDuck, and its record of changes."""
 
     database: str
-    motherduck_token: fc.Secret | None = fc.Secret("motherduck_token")
+    motherduck_token: fc.Secret | None = fc.Secret("motherduck-token")
     change_table: str = "main.fcon_change"
 
     @property

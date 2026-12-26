@@ -87,7 +87,7 @@ a `kind` setting beside the path.
 
 ### 5. A secret that may be left unset (the library)
 
-A field declared `fc.Secret | None = fc.Secret("motherduck_token")` is None when it has no value, and the
+A field declared `fc.Secret | None = fc.Secret("motherduck-token")` is None when it has no value, and the
 switch-on checks don't ask for it. A plain `fc.Secret` is refused without a value, as before.
 Rejected: a made-up token for a file connection; the token as a plain setting, which would show it.
 

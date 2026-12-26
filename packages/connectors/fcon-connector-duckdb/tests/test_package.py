@@ -32,7 +32,7 @@ def test_a_side_given_its_file_alone_needs_no_token_and_keeps_its_changes_in_fco
 
 
 def test_a_side_named_md_is_motherducks_with_its_token():
-    side = DuckDBSettings.resolve(environment={"database": "md:shop"}, secrets={"motherduck_token": "a-token"}).values
+    side = DuckDBSettings.resolve(environment={"database": "md:shop"}, secrets={"motherduck-token": "a-token"}).values
 
     assert side.is_motherduck
     assert isinstance(side.motherduck_token, fc.Secret) and side.motherduck_token.reveal() == "a-token"

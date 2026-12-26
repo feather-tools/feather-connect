@@ -46,7 +46,7 @@ NOT_A_PATH = (
     "the database {database} is neither a file's full path, such as /data/analytics/shop.duckdb, nor a "
     "MotherDuck database, such as md:shop"
 )
-NO_TOKEN = "MotherDuck needs an access token: set the side's secret motherduck_token"  # noqa: S105  # says one is missing
+NO_TOKEN = "MotherDuck needs an access token: set the side's secret motherduck-token"  # noqa: S105  # says one is missing
 MISSING = (
     "there is no file {path} on the machine {machine}: create it with its tables, where every worker that runs "
     "this flow finds it, or use a MotherDuck database"

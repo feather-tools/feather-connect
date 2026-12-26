@@ -151,7 +151,7 @@ def test_a_folder_is_no_file(tmp_path: Path, context: MakeContext):
     "database", ["shop.duckdb", ":memory:", "", "sqlite:/data/shop.db", "md:", "md:a?b=c", "md:a/b"]
 )
 def test_a_database_that_is_neither_a_full_path_nor_motherducks_is_refused(context: MakeContext, database: str):
-    settings = DuckDBSettings.resolve(environment={"database": database}, secrets={"motherduck_token": TOKEN}).values
+    settings = DuckDBSettings.resolve(environment={"database": database}, secrets={"motherduck-token": TOKEN}).values
 
     with pytest.raises(Fail, match=r"is neither a file's full path, such as /data/analytics/shop\.duckdb, nor a "):
         _opens(context(settings), settings)
@@ -272,7 +272,7 @@ def motherduck(shop: Shop, monkeypatch: pytest.MonkeyPatch) -> _MotherDuck:
 
 def _of_motherduck() -> DuckDBSettings:
     """A side's settings for the MotherDuck database "shop", with its token."""
-    return DuckDBSettings.resolve(environment={"database": "md:shop"}, secrets={"motherduck_token": TOKEN}).values
+    return DuckDBSettings.resolve(environment={"database": "md:shop"}, secrets={"motherduck-token": TOKEN}).values
 
 
 def test_motherduck_is_opened_for_its_one_database_the_token_apart_from_the_address(
@@ -313,7 +313,7 @@ def test_motherduck_without_its_token_is_refused_before_anything_is_opened(
 ):
     settings = DuckDBSettings.resolve(environment={"database": "md:shop"}).values
 
-    with pytest.raises(Fail, match="^MotherDuck needs an access token: set the side's secret motherduck_token$"):
+    with pytest.raises(Fail, match="^MotherDuck needs an access token: set the side's secret motherduck-token$"):
         _opens(context(settings), settings)
 
     assert motherduck.asked == []

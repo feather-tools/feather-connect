@@ -77,7 +77,7 @@ Each side, read and write, is set apart:
 | Setting | Holds |
 |---|---|
 | `database` | a file's full path on the worker's machine (`/data/analytics/shop.duckdb`), or a MotherDuck database (`md:shop`) |
-| `motherduck_token` | a secret: the MotherDuck account's access token; left unset for a file |
+| `motherduck-token` | a secret: the MotherDuck account's access token; left unset for a file |
 | `change_table` | the record of changes the write side keeps, `main.fcon_change` unless set |
 
 Testing the connection opens each side's database and has each operation write a row to the record
@@ -107,7 +107,7 @@ them, and a path with no file fails, naming the machine, instead of starting an 
 
 ### MotherDuck
 
-Set `database` to `md:` and the database's name, and `motherduck_token` to an access token made in
+Set `database` to `md:` and the database's name, and `motherduck-token` to an access token made in
 MotherDuck's settings: for the read side, one of an account that may only read, where you have one.
 The token is sent to DuckDB apart from the address and is never logged. On a package process's first
 use, DuckDB downloads its signed MotherDuck extension, so the worker must reach
