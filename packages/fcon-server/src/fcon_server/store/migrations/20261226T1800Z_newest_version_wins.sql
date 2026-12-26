@@ -20,9 +20,6 @@ ALTER TABLE fcon.version
         CONSTRAINT version_way CHECK (way IN ('read', 'comparison', 'fetch')),
     ADD COLUMN list_asked bigint;
 
--- A ticket of the dataset's seals (design § Migration Plan): optional, none before the upgrade.
-ALTER TABLE fcon.dataset_progress ADD COLUMN sealed_ticket bigint;
-
 -- One open read per slice and way, in place of one per slice. The previous release's reads are all
 -- of the way read, so they still exclude each other.
 CREATE UNIQUE INDEX version_one_open_per_way ON fcon.version (tenant_id, partition_id, way) WHERE state = 'open';
