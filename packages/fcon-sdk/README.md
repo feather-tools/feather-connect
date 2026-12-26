@@ -127,6 +127,7 @@ def test_clearance_items_wait(fcon_engine):
   (`1001#0`, `1001#1`): a destination's `find()` must search by `change_id`, never by the key,
   or the check fails. `check_current` is for a destination with `current`, which says what it has
   now: asking changes nothing, a record not there or deleted is None, and one written is given
-  back with each field under the name it was sent with.
+  back with each field under the name it was sent with. `check_fetch` is for a source with `fetch`:
+  each record comes as its read gives it, and a key it has no record of is `Deleted`.
 - **The contract scenarios** (`fcon_sdk.testing.contract.CONTRACT_SCENARIOS`): what every engine
   must do; the in-memory engine passes them, and the Postgres engine will (issue 54).

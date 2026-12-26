@@ -222,6 +222,28 @@ def test_a_plan_of_a_scheduled_pushed_dataset_whose_source_lists_all_reads_and_s
     )
 
 
+def test_a_comparisons_reads_and_seals_run_last_in_their_flow(store: Store, tenant: Context, package: str):
+    compared, polled = claimed_plan(store, tenant, package, "listed"), claimed_plan(store, tenant, package)
+
+    planned(store, tenant, compared)
+    planned(store, tenant, polled)
+
+    assert triggers_of(store, tenant, compared) == {"poll", "comparison"}  # its plan is a poll's: it reads nothing
+    assert triggers_of(store, tenant, polled) == {"poll"}
+
+
+@dataclass(frozen=True)
+class StartedBy:
+    trigger: str
+
+
+def triggers_of(store: Store, tenant: Context, claimed: ClaimedTask) -> set[str]:
+    """What started the tasks of the plan's run."""
+    query = "SELECT trigger FROM fcon.task WHERE tenant_id = %(tenant_id)s AND run_id = %(run_id)s"
+    with store.transaction(tenant) as tx:
+        return {each.trigger for each in tx.fetch_all(StartedBy, query, {"run_id": claimed.run_id})}
+
+
 def events_waiting(store: Store, tenant: Context, package: str, *order_ids: int) -> None:
     """Events of the listed orders kept in the inbox, each waiting for its bucket's hosted seal: 1001 in bucket 1, 1003 in 0.
 

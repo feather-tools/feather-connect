@@ -74,7 +74,9 @@ class TaskBudgets:
     def take(self, want: int, cost: int) -> Granted | MustWait | NeverFits:
         """Takes a block of `want` calls for a call counting `cost`, at the task's priority."""
         found = self.task_budget
-        return budgets.take(self.store, self.tenant_id, found.name, found.priority, want, cost)
+        return budgets.take(
+            self.store, self.tenant_id, found.name, found.priority, want, cost, is_urgent=found.is_urgent
+        )
 
     def give_back(self, block: Block, unused: int) -> None:
         """Gives back the block's `unused` calls."""

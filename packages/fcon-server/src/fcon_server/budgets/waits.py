@@ -19,6 +19,7 @@ from fcon_server.budgets.windows import full_until
 from fcon_server.engine.attempts import finish_cancelled
 from fcon_server.engine.claims import ClaimedTask
 from fcon_server.engine.leases import is_cancel_requested
+from fcon_server.engine.triggers import URGENT
 from fcon_server.engine.waits import hand_budget_wait, wait_for_budget, wake_budget_waiters
 from fcon_server.store.context import Context
 from fcon_server.store.errors import StoreError
@@ -68,7 +69,7 @@ def park(  # noqa: PLR0913  # the task, the wait the take answered, and the bloc
     progress unless the task `progressed` since it was claimed (convention 19). Raises `LeaseLostError` when the
     claim is no longer the task's.
     """
-    full_ends = full_until(tx, budget, priority, calls)
+    full_ends = full_until(tx, budget, priority, calls, is_urgent=claimed.trigger in URGENT)
     room = full_ends is None
     until = until if full_ends is None else min(until, full_ends)  # a limit changed since the take: the window full now
     if claimed.kind != "deliver" and is_cancel_requested(tx, claimed):
@@ -112,7 +113,7 @@ def hand_on(tx: Transaction, claimed: ClaimedTask, next_id: UUID, waited: MustWa
     open seal); without its wait, the next one would run into the full budget at once, unseen, again
     and again (convention 19).
     """
-    full_ends = full_until(tx, waited.budget, waited.priority, waited.calls)
+    full_ends = full_until(tx, waited.budget, waited.priority, waited.calls, is_urgent=claimed.trigger in URGENT)
     until = waited.until if full_ends is None else min(waited.until, full_ends)
     hand_budget_wait(tx, claimed.id, next_id, waited.budget, until, progressed=waited.progressed)
     logger.info(
@@ -128,9 +129,12 @@ def hand_on(tx: Transaction, claimed: ClaimedTask, next_id: UUID, waited: MustWa
         wake_budget_waiters(tx, waited.budget, only=next_id)
 
 
-def wake(tx: Transaction, budget: str) -> int:
-    """Queues every task of the transaction's tenant waiting for `budget`, in one statement; gives how many."""
-    woken = wake_budget_waiters(tx, budget)
+def wake(tx: Transaction, budget: str, *, is_urgent: bool | None = None) -> int:
+    """Queues every task of the transaction's tenant waiting for `budget`, in one statement; gives how many.
+
+    With `is_urgent`, only those a person or an event started, or only the others (ADR 0056).
+    """
+    woken = wake_budget_waiters(tx, budget, is_urgent=is_urgent)
     if woken:
         logger.info("tenant %s: budget %s: %d waiting tasks woken", tx.tenant_id, budget, woken)
     return woken

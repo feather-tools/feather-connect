@@ -304,7 +304,7 @@ The same image runs twice per deploy: once for the upgrade, then as the product.
 | `FCON_ENVIRONMENT` | Either | The install's name, shown on every page, such as `production` or `staging`. Default `development`. |
 | `FCON_DATABASE_POOL_SIZE` | Either | The product's connections to the database. Default 5. |
 | `FCON_DATABASE_PREPARE` | Either | `off` behind a connection pooler that cannot keep prepared statements. Default `on`. |
-| `FCON_WORKER_TASKS` | Worker | Tasks a worker runs at once. Default 4; with a pool of host users, at most its size (8), or the worker refuses to start. |
+| `FCON_WORKER_TASKS` | Worker | Tasks a worker runs at once. Default 4. From 2 up, the last one is kept for urgent work (events, syncs by hand), so 4 run at most 3 scheduled reads and their deliveries; with a pool of host users, at most its size (8), or the worker refuses to start. |
 | `FCON_HOST_USERS` | Worker, set by the image | The number of host users the image makes. Set: hosts run each as a pool user, or the worker refuses to start; unset (a developer's machine): hosts run as the worker's own user. Leave it as the image sets it. |
 | `FCON_HOSTS_UNISOLATED` | Worker | `on` runs hosts as the worker's own user on purpose, where the machine can't keep them apart: package code can then read the worker's database password; shown in `fcon workers` and on every dashboard page, and audited. Default `off`. |
 | `FCON_HOST_MEMORY_MB` | Worker | The address space one host may use, in MB. Default 4096. A host past it ends as out of memory; its task is tried again. |

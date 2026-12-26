@@ -24,6 +24,13 @@ many). A read runs in a read-only, repeatable-read transaction through a server-
 `block_size` rows a block (500 unless set). Text, numbers, decimals, booleans, dates, times and
 JSON are read as they are; any other type (a UUID, an interval, bytes) as its text.
 
+Both streams can also read rows by their keys (`fetch`), for a dataset told of changes by events that
+only name the record (`change=fc.Events()`): each row comes as it is now, and a key with no row is a
+delete. An error is never taken for a missing row. An index on the key column keeps it fast. The key
+column holds numbers, text, a uuid, a date, a time or an enum, or a domain over one of those; a key
+of another type, such as `jsonb` or an array, fails the fetch, since its text may not cast back to the
+same value. A write's approval check reads a key of any type.
+
 Operations (the write side), each general: the flow names the table and its key.
 
 | Operation | Writes | Deletes | Options |

@@ -9,6 +9,7 @@ import pytest
 from fcon_server.budgets.rules import (
     PARKED_LENGTHS,
     Limits,
+    Used,
     block_lasts_s,
     block_size,
     calls_per,
@@ -17,6 +18,7 @@ from fcon_server.budgets.rules import (
     leaves_nothing_for_normal,
     longest_allowance,
     never_fits,
+    room_left,
     smallest_allowance,
 )
 
@@ -67,23 +69,59 @@ def test_a_block_is_what_was_wanted_within_its_bounds(want: int, cost: int, limi
 def test_a_window_without_room_for_the_block_is_full():
     limits = Limits(per_second=3, per_day=5)
 
-    assert full_windows(limits, "high", {"second": 0, "day": 5}, calls=1) == ("day",)
+    assert full_windows(limits, "high", {"second": Used(0, 0), "day": Used(5, 5)}, calls=1) == ("day",)
 
 
 def test_a_window_with_room_for_the_whole_block_is_not_full():
     limits = Limits(per_second=3, per_day=5)
 
-    assert full_windows(limits, "high", {"second": 2, "day": 4}, calls=1) == ()
+    assert full_windows(limits, "high", {"second": Used(2, 2), "day": Used(4, 4)}, calls=1) == ()
 
 
 def test_normal_priority_finds_a_window_full_at_its_share():
     limits = Limits(per_day=10, reserved_percent=30)
 
-    assert full_windows(limits, "normal", {"day": 7}, calls=1) == ("day",)
+    assert full_windows(limits, "normal", {"day": Used(7, 7)}, calls=1) == ("day",)
+
+
+@pytest.mark.parametrize(
+    ("used", "left"),
+    [
+        (Used(), 90),
+        (Used(in_all=90, by_its_sort=90), 0),  # its own part is used up: the last tenth is the other sort's
+        (Used(in_all=90, by_its_sort=0), 10),  # the other sort used all it may: the last tenth is this one's
+        (Used(in_all=100, by_its_sort=40), 0),
+    ],
+    ids=["nothing-used", "its-own-part-used", "the-others-part-used", "all-used"],
+)
+def test_urgent_and_scheduled_work_each_leave_the_other_a_tenth(used: Used, left: int):
+    assert room_left(Limits(per_day=100, kept_percent=10), "high", {"day": used}) == left
+
+
+def test_the_kept_share_comes_after_the_reserve():
+    limits = Limits(per_day=100, reserved_percent=30, kept_percent=10)
+
+    assert (limits.allowed("day", "normal"), limits.allowed("day", "high")) == (60, 90)
+
+
+@pytest.mark.parametrize(
+    "limits", [Limits(per_day=9, kept_percent=10), Limits(per_day=10, reserved_percent=90, kept_percent=10)]
+)
+def test_a_kept_share_never_takes_a_windows_last_call(limits: Limits):
+    assert limits.allowed("day", "normal") == limits.allowed_in_all("day", "normal")
+
+
+def test_a_call_over_its_sorts_part_never_fits_and_says_why():
+    reason = never_fits(Limits(per_day=100, kept_percent=10), "shop-api", "high", cost=95)
+
+    assert reason == (
+        "one call counts as 95 and shop-api allows 90 a day, "
+        "the rest kept so urgent and scheduled work can't stop each other"
+    )
 
 
 def test_a_window_without_a_limit_is_never_full():
-    assert full_windows(Limits(), "normal", {"day": 1_000_000}, calls=50) == ()
+    assert full_windows(Limits(), "normal", {"day": Used(1_000_000, 1_000_000)}, calls=50) == ()
 
 
 def test_a_block_lasts_at_most_10_seconds_at_any_priority():

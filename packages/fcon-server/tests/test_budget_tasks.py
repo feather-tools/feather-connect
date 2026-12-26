@@ -7,7 +7,7 @@ A task whose work names no budget has none. Each test has a tenant and a package
 """
 
 import secrets
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -16,6 +16,7 @@ import pytest
 from psycopg.types.json import Jsonb
 
 from fcon_server.budgets.tasks import BatchLimit, TaskBudget, batch_limit, task_budget
+from fcon_server.budgets.windows import read_limits
 from fcon_server.engine.runs import NewRun, add_run
 from fcon_server.engine.tasks import NewTask, add_task
 from fcon_server.store.context import Context
@@ -178,6 +179,39 @@ def test_a_plan_task_has_no_budget(store: Store, tenant: Context):
     shop = Shop(store, tenant, dataset={"budget": "shop-api"})
 
     assert shop.budget_of(shop.task("plan")) is None
+
+
+@pytest.mark.parametrize(
+    ("trigger", "is_urgent"), [("manual", True), ("event", True), ("poll", False), ("comparison", False)]
+)
+def test_calls_of_work_a_person_or_an_event_started_are_urgent(
+    store: Store, tenant: Context, force_task: Callable[..., None], trigger: str, is_urgent: bool
+):
+    shop = Shop(store, tenant, dataset={"budget": "shop-api"})
+    task_id = shop.task("read")
+    force_task(tenant, task_id, trigger=trigger)
+
+    assert shop.budget_of(task_id) == TaskBudget("shop-api", "normal", is_urgent)
+
+
+@pytest.mark.parametrize(
+    ("dataset", "kept"),
+    [
+        ({"budget": "shop-api", "source": {"implements": ["fetch"]}}, 10),
+        ({"budget": "shop-api", "source": {"implements": ["list_all"]}}, 0),
+        ({"budget": "shop-api", "source": None}, 0),  # a table of slices
+        ({"budget": "stock-api", "source": {"implements": ["fetch"]}}, 0),
+    ],
+    ids=["fetches-by-key", "cannot-fetch", "no-source-of-its-own", "another-budget"],
+)
+def test_a_share_is_kept_only_in_a_budget_whose_source_fetches_by_key(
+    store: Store, tenant: Context, dataset: Mapping[str, Any], kept: int
+):
+    Shop(store, tenant, dataset=dataset)
+    with store.transaction(tenant) as tx:
+        tx.insert(BUDGET, {"name": "shop-api", "per_day": 100})
+
+        assert read_limits(tx, "shop-api").kept_percent == kept
 
 
 # -- the priority -----------------------------------------------------------------

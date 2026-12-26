@@ -31,7 +31,9 @@ after a newer token, it fails the delivery and the task, and the side pauses (de
 C5). A route that names a budget asks for its calls through the session: a block that reaches a
 limit ends the attempt kept but spending no try, moves the delivery from applying back to waiting
 and parks the task waiting for the budget, in one transaction; its next start sends the block
-again, its changes' idempotency keys making that harmless (call-budgets, design decision 6). One line is logged per ending, naming
+again, its changes' idempotency keys making that harmless (call-budgets, design decision 6); a scheduled
+task with an event's delivery behind it takes that urgency and is queued at once, to try the urgent
+share (ADR 0056). One line is logged per ending, naming
 the tenant, task, delivery and route, never the claim's token or a record.
 """
 
@@ -52,6 +54,7 @@ from fcon_server.data import lookups
 from fcon_server.data.lookups import PinnedLookups
 from fcon_server.data.snapshot import SnapshotError
 from fcon_server.delivery import gate, ledger, operating, order, outgoing, parents, recording, sending
+from fcon_server.delivery.deliver_tasks import borrow_urgency
 from fcon_server.delivery.gate import CannotKeepError, ShapedOtherwiseError
 from fcon_server.delivery.gate_host import CannotReadError
 from fcon_server.delivery.ledger import StateMoveError
@@ -73,6 +76,8 @@ from fcon_server.engine.attempts import (
 )
 from fcon_server.engine.claims import ClaimedTask
 from fcon_server.engine.errors import LeaseLostError
+from fcon_server.engine.triggers import URGENT
+from fcon_server.engine.waits import wake_budget_waiters
 from fcon_server.hosting import session
 from fcon_server.hosting.calls import Calls
 from fcon_server.hosting.session import DeliverEnding, DeliverRequest, PackageLog
@@ -643,7 +648,7 @@ def _waiting(tx: Transaction, sending_: _Sending, waited: budgets.MustWait, reas
     delivery = ledger.read(tx, sending_.attempt.delivery_id, held=True)
     if delivery.state == "applying":  # a reverse stays reversing: its next attempt reverses it again
         ledger.wait_for_budget(tx, delivery)
-    return budgets.park(  # "queued" when calls were given back since the take: its delivery waits all the same
+    parked = budgets.park(  # "queued" when calls were given back since the take: its delivery waits all the same
         tx,
         sending_.claimed,
         waited.budget,
@@ -653,6 +658,11 @@ def _waiting(tx: Transaction, sending_: _Sending, waited: budgets.MustWait, reas
         priority=waited.priority,
         progressed=waited.progressed,
     )
+    claimed = sending_.claimed
+    if claimed.trigger not in URGENT and borrow_urgency(tx, claimed.id, delivery.id):
+        wake_budget_waiters(tx, waited.budget, only=claimed.id)  # an event's delivery waits behind: try its share
+        return "queued"
+    return parked
 
 
 def _crashed(tx: Transaction, sending_: _Sending) -> str:

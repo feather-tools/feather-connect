@@ -41,6 +41,7 @@ import psycopg
 
 from pages import workers as wk
 from pages.scheduling import ENVIRONMENT
+from support import stack
 from support.shop_api import ShopApi
 
 PACKAGE = "shop-flows"
@@ -48,6 +49,7 @@ MODULE = "shop_flows"
 VERSION = "1.0"
 BUDGET = "shop-api"
 ORDERS, RETURNS = "orders", "returns"
+ARRIVALS, ARRIVALS_FLOW = "arrivals", "arrivals-copy"  # told of changes by events, when the words say so
 READ_DATASETS = (ORDERS, RETURNS)
 FLOWS = {ORDERS: "orders-copy", RETURNS: "returns-copy"}
 STOCK_FLOW, STOCK_ROUTE = "stock-sync", "stock"
@@ -205,6 +207,23 @@ stock_changes = fc.Dataset(
 stock_flow = fc.Flow("stock-sync", stock_changes, to=[fc.Route(ShopStock("stock"), name="stock", budget=BUDGET)])
 '''
 
+# On demand: a dataset told of changes by events that only name an order, each fetched by one call through the budget.
+_ARRIVALS = '''
+
+class ShopArrivals(fc.Source):
+    """The shop's arrivals: each order asked for by its number."""
+
+    def fetch(self, ctx, keys):
+        """Each order, by one call."""
+        for key in keys:
+            _call(ctx, "/arrivals/" + key)
+        yield fc.Block([{"id": key} for key in keys], last=True)
+
+
+arrivals = fc.Dataset("arrivals", source=ShopArrivals(), key="id", change=fc.Events(), budget=BUDGET)
+arrivals_flow = fc.Flow("arrivals-copy", arrivals, to=[MemoryDestination("arrivals-destination")])
+'''
+
 
 def full_name(local):
     """An entry's name in the catalog: "orders-copy" -> "shop-flows.orders-copy"."""
@@ -252,6 +271,7 @@ class BudgetProject:
         self.shop = ShopApi()
         self.plans = {dataset: {"calls": RECORDS_CALLS} for dataset in READ_DATASETS}
         self.stock_changes = STOCK_CHANGES
+        self.has_arrivals = False  # whether the package also reads arrivals, named by events
         self.high_priority = set()  # the flows made high priority, by local name
         self.worker_count = 1
         self.recorded = False
@@ -305,7 +325,7 @@ class BudgetProject:
         (folder / "pyproject.toml").write_text(_PYPROJECT % names, encoding="utf-8")
         (folder / "fcon.toml").write_text(_FCON_TOML, encoding="utf-8")
         (code / "__init__.py").write_text(_INIT % names, encoding="utf-8")
-        (code / "budgets.py").write_text(_MODULE % names, encoding="utf-8")
+        (code / "budgets.py").write_text(_MODULE % names + (_ARRIVALS if self.has_arrivals else ""), encoding="utf-8")
         self.world.screen.note("the package %s %s written: %r" % (PACKAGE, VERSION, self.plans))
         return folder
 
@@ -410,6 +430,35 @@ class BudgetProject:
         self._until(lambda: (self.workers.run_state(self.stock_run) in wk.RUN_ENDED_STATES,
                              self.workers.run_state(self.stock_run)), "the run of %s" % STOCK_FLOW)  # fmt: skip
         self._until(self._delivery_settled, "the delivery to %s" % STOCK_ROUTE)
+
+    # -- arrivals, named by events ---------------------------------------------------------------
+
+    def read_arrivals(self):
+        """The package also reads the dataset "arrivals", told of changes by events that only name the order."""
+        self._not_written_yet("the arrivals")
+        self.has_arrivals = True
+
+    def tell_of_arrival(self, order_id):
+        """The event naming the order pushed with `fcon data push`, its flow switched on."""
+        result = self.catalog.set(full_name(ARRIVALS_FLOW), "switch", "on")
+        assert result.ended_well(), "the flow %s was not switched on: %r" % (ARRIVALS_FLOW, result)
+        file = self._scenario_folder() / "event.jsonl"
+        file.write_text(json.dumps({"id": "evt-%d" % order_id, "key": str(order_id)}) + "\n", encoding="utf-8")
+        arguments = ["data", "push", full_name(ARRIVALS), str(file)]
+        settings = {"FCON_DATABASE_URL": self.world.scenario_database, "PYTHONIOENCODING": "utf-8"}
+        code, out, err, timed_out = stack.finish_fcon(stack.start_fcon(arguments, settings))
+        self.world.screen.command("fcon " + " ".join(arguments), out + err, code)
+        assert code == 0 and not timed_out, "the event was not taken: %s%s" % (out, err)
+
+    def holds_arrival(self, order_id):
+        """Waits until the dataset "arrivals" holds the order; fails when it never does in time."""
+        asked = {"package": PACKAGE, "dataset": ARRIVALS, "state": "sealed"}
+
+        def held():
+            records = self.workers.engine_work("stored", asked)["records"]
+            return str(order_id) in [record["id"] for record in records], repr(records)
+
+        self._until(held, "the arrivals")
 
     # -- what the work came to ------------------------------------------------------------------
 
