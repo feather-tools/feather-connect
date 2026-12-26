@@ -216,6 +216,9 @@ def test_a_secret_set_before_any_address_goes_to_none():
         ({"sign_in": "none", "base_url": "https://[oops"}, GIVE_THE_ADDRESS),
         ({"sign_in": "none", "base_url": "https://api.shop.example/a b"}, GIVE_THE_ADDRESS),
         ({"sign_in": "none", "base_url": "https://api.shop.example/\r\nx"}, GIVE_THE_ADDRESS),
+        ({"sign_in": "none", "base_url": "https://api.shop.example:port"}, GIVE_THE_ADDRESS),
+        ({"sign_in": "none", "base_url": "https://api.shop.example/v2?k=1"}, GIVE_THE_ADDRESS),
+        ({"sign_in": "none", "base_url": "https://api.shop.example/v2#top"}, GIVE_THE_ADDRESS),
         ({"sign_in": "api_key", "base_url": "HTTPS://api.shop.example"}, None),
         (
             {"sign_in": "client_details", "base_url": ADDRESS, "token_url": "http://login.shop.example"},

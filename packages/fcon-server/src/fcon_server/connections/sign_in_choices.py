@@ -234,21 +234,27 @@ def unmet_words(found: Collection[Unmet], whose: str = "") -> str:
     return f"the {listed([each.words for each in found])}{whose} must be set again: its address changed"
 
 
-def _web_scheme(url: str) -> str | None:
-    """Whether `url` is an http or an https address; None when it is neither, names no host, or holds a space or a line break."""
+def _web_scheme(url: str, *, takes_query: bool) -> str | None:
+    """Whether `url` is an http or an https address; None when it is neither, names no host, or holds a space or a line break.
+
+    None too for a port that is no number, a part after "#", and, unless `takes_query`, a part after
+    "?": a base address has each call's path put after it.
+    """
     try:
         parts = urlsplit(url)
+        _ = parts.port  # a port that is no number raises here
         is_web = parts.scheme in ("http", "https") and bool(parts.hostname) and url.isprintable() and " " not in url
-    except ValueError:  # brackets that hold no address
+    except ValueError:  # brackets that hold no address, or a port that is none
         return None
-    return parts.scheme if is_web else None
+    has_extra = "#" in url or (not takes_query and "?" in url)
+    return parts.scheme if is_web and not has_extra else None
 
 
 def _address_problem(url: str | None, words: str, *, signs_in: bool, allow_http: bool) -> str | None:
     """What is wrong with an address (`words`: "address", "token address"), if anything; one not set is not wrong yet."""
     if not url:
         return None
-    scheme = _web_scheme(url)
+    scheme = _web_scheme(url, takes_query=words != "address")
     if scheme is None:
         return GIVE_THE_ADDRESS if words == "address" else f"give the {words}, such as https://login.shop.example/token"
     return NEEDS_HTTPS.format(words) if signs_in and not allow_http and scheme != "https" else None
