@@ -29,8 +29,8 @@
 
 ## 4. Completion
 
-- [ ] 4.1 Run the change's scenarios by name: every one passes, zero pending/undefined steps, HTML report generated; CI runs the full suite
-- [ ] 4.2 Every end-of-change check of the Python column passes for the files the change touches (ruff, format, pyright strict, vulture, deptry per touched package, the touched tests with 100% coverage of the changed code)
-- [ ] 4.3 The review, at most three rounds, its findings triaged; the PR body lists what was deliberately not handled
+- [x] 4.1 Run the change's scenarios by name: every one passes, zero pending/undefined steps, HTML report generated; CI runs the full suite
+- [x] 4.2 Every end-of-change check of the Python column passes for the files the change touches (ruff, format, pyright strict, vulture, deptry per touched package, the touched tests with 100% coverage of the changed code)
+- [x] 4.3 The review, at most three rounds, its findings triaged; the PR body lists what was deliberately not handled
 - [ ] 4.4 MotherDuck tried once by hand with the owner's account
 - [ ] 4.5 The owner watches the review videos; then sync the specs and archive the change as the branch's last commit
