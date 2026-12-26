@@ -21,6 +21,7 @@ from fcon_server.budgets.rules import (
     Length,
     Limits,
     Priority,
+    Used,
     block_lasts_s,
     block_size,
     calls_per,
@@ -43,7 +44,7 @@ logger = logging.getLogger("fcon.budgets")
 class Block:
     """Calls granted to one task at a time: how many, each window's start they were counted in, and their lifetime.
 
-    `ends_at` is by the database's clock; `lasts_s` is how long from the take, for a host that
+    `is_urgent` says whose calls they were counted as (ADR 0055). `ends_at` is by the database's clock; `lasts_s` is how long from the take, for a host that
     counts on its own steady clock.
     """
 
@@ -52,6 +53,7 @@ class Block:
     windows: tuple[tuple[Length, datetime], ...]
     ends_at: datetime
     lasts_s: float
+    is_urgent: bool = False
 
 
 @dataclass(frozen=True)
@@ -118,6 +120,8 @@ class NeverFits:
 _COUNT = """
     UPDATE fcon.budget_window AS window_
     SET used = CASE WHEN window_.window_start < counted.start THEN 0 ELSE window_.used END + %(calls)s,
+        used_urgent = CASE WHEN window_.window_start < counted.start THEN 0 ELSE window_.used_urgent END
+            + %(urgent_calls)s,
         window_start = greatest(window_.window_start, counted.start),
         updated_at = %(now)s, updated_by = %(by)s, row_version = window_.row_version + 1
     FROM unnest(%(lengths)s::text[], %(starts)s::timestamptz[]) AS counted (length, start)
@@ -128,6 +132,7 @@ _COUNT = """
 _GIVE_BACK = """
     UPDATE fcon.budget_window AS window_
     SET used = greatest(window_.used - %(unused)s, 0),
+        used_urgent = greatest(window_.used_urgent - %(unused_urgent)s, 0),
         updated_at = %(now)s, updated_by = %(by)s, row_version = window_.row_version + 1
     FROM unnest(%(lengths)s::text[], %(starts)s::timestamptz[]) AS counted (length, start)
     WHERE window_.tenant_id = %(tenant_id)s AND window_.budget = %(budget)s AND window_.length = counted.length
@@ -168,13 +173,14 @@ def _must_wait(  # noqa: PLR0913  # the budget, its limits and windows, which ar
     )
 
 
-def _count(tx: Transaction, budget: str, windows: list[Window], *, calls: int, priority: Priority) -> Block:
-    """Counts `calls` in each window and gives the block, lasting until the shortest window ends (normal: 10 s at most)."""
+def _count(tx: Transaction, budget: str, windows: list[Window], *, calls: int, is_urgent: bool) -> Block:
+    """Counts `calls` in each window, as urgent work's or not, and gives the block, lasting until the shortest window ends (normal: 10 s at most)."""
     tx.execute(
         _COUNT,
         {
             "budget": budget,
             "calls": calls,
+            "urgent_calls": calls if is_urgent else 0,
             "lengths": [window.length for window in windows],
             "starts": [window.start for window in windows],
             "now": tx.now(),
@@ -185,14 +191,22 @@ def _count(tx: Transaction, budget: str, windows: list[Window], *, calls: int, p
     to_shortest_end_s = (min(window.ends_at for window in windows) - now).total_seconds()
     lasts_s = block_lasts_s(to_shortest_end_s=to_shortest_end_s)
     started: tuple[tuple[Length, datetime], ...] = tuple((window.length, window.start) for window in windows)
-    return Block(budget, calls, started, now + timedelta(seconds=lasts_s), lasts_s)
+    return Block(budget, calls, started, now + timedelta(seconds=lasts_s), lasts_s, is_urgent)
 
 
-def take(  # noqa: PLR0913  # the store, whose budget, its priority, and the two numbers the host asked with
-    store: Store, tenant_id: str, budget: str, priority: Priority, want: int, cost: int
+def take(  # noqa: PLR0913  # the store, whose budget, its priority and sort, and the two numbers the host asked with
+    store: Store,
+    tenant_id: str,
+    budget: str,
+    priority: Priority,
+    want: int,
+    cost: int,
+    *,
+    is_urgent: bool = False,
 ) -> Granted | MustWait | NeverFits:
     """Takes a block of calls of the tenant's `budget` for work of `priority`, in one short transaction.
 
+    `is_urgent` when a person or an event started the work, whose calls are counted apart (ADR 0055).
     `want` is the calls the host asked for, `cost` what its next call counts as. Gives the whole
     block, counted in every window, or only what is left when that still pays for the call (so a
     batch that fits its window can finish); or, when a window has no room for it, the wait until the
@@ -211,7 +225,7 @@ def take(  # noqa: PLR0913  # the store, whose budget, its priority, and the two
         counted = counted_lengths(limits)
         windows = [window for window in held if window.length in counted]
         calls = block_size(limits, want=want, cost=cost)
-        used: dict[Length, int] = {window.length: window.used_now for window in windows}
+        used: dict[Length, Used] = {window.length: window.used_now(is_urgent=is_urgent) for window in windows}
         full = full_windows(limits, priority, used, calls=calls)
         room = room_left(limits, priority, used)
         if full and room is not None and cost <= room < calls:  # the call fits: what is left, not a whole block
@@ -219,14 +233,14 @@ def take(  # noqa: PLR0913  # the store, whose budget, its priority, and the two
         if full:  # no room even for the call: wait for room for it, as a take then grants what is left
             full = full_windows(limits, priority, used, calls=cost)
             return _must_wait(budget, limits, windows, full, calls=cost, priority=priority)
-        return Granted(_count(tx, budget, windows, calls=calls, priority=priority))
+        return Granted(_count(tx, budget, windows, calls=calls, is_urgent=is_urgent))
 
 
 def give_back(store: Store, tenant_id: str, block: Block, unused: int) -> None:
     """Gives the `unused` calls of `block` back, in one short transaction, to each window still the one it was counted in.
 
     The budget's waiters are woken in the same transaction when every limited window then has room
-    for a call at normal priority; calls given back into the reserve alone wake nobody, and its
+    for a call at normal priority, the urgent and the scheduled each when there is room for theirs; calls given back into the reserve alone wake nobody, and its
     high-priority waiters wake when their window ends. `unused` is kept between none and the
     block's calls: a host that reported more calls than it was granted gives nothing back, and
     never more than the block held.
@@ -237,8 +251,10 @@ def give_back(store: Store, tenant_id: str, block: Block, unused: int) -> None:
     lengths = [length for length, _ in block.windows]
     starts = [start for _, start in block.windows]
     params = {"budget": block.budget, "lengths": lengths, "starts": starts, "unused": unused}
+    params["unused_urgent"] = unused if block.is_urgent else 0
     with store.transaction(_context(tenant_id)) as tx:
         hold(tx, block.budget)  # every row of the budget, so the check below keeps the lock order
         tx.execute(_GIVE_BACK, params | {"now": tx.now(), "by": BUDGETS})
-        if has_room(tx, block.budget, "normal", 1):
-            wake(tx, block.budget)
+        for is_urgent in (True, False):
+            if has_room(tx, block.budget, "normal", 1, is_urgent=is_urgent):
+                wake(tx, block.budget, is_urgent=is_urgent)

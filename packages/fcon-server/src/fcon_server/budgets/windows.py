@@ -11,7 +11,7 @@ take has moved on further keeps its own start.
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from fcon_server.budgets.rules import LENGTHS, SECONDS, Length, Limits, Priority, full_windows
+from fcon_server.budgets.rules import KEPT_PERCENT, LENGTHS, SECONDS, Length, Limits, Priority, Used, full_windows
 from fcon_server.store.ids import new_id
 from fcon_server.store.transaction import Transaction
 
@@ -28,6 +28,7 @@ class _Limits:
     per_hour: int | None
     per_day: int | None
     reserved_percent: int
+    is_share_kept: bool
 
 
 @dataclass(frozen=True)
@@ -36,14 +37,20 @@ class Window:
 
     length: Length
     used: int
+    used_urgent: int
     window_start: datetime
     current_start: datetime
     now: datetime
 
-    @property
-    def used_now(self) -> int:
-        """The calls used in the current window: none when the row is of a window that has passed."""
-        return 0 if self.window_start < self.current_start else self.used
+    def used_now(self, *, is_urgent: bool) -> Used:
+        """The calls used in the current window, in all and by urgent work, or by scheduled: none when the row's has passed.
+
+        An older release resets a row without its urgent calls, so they never count as more than all.
+        """
+        if self.window_start < self.current_start:
+            return Used()
+        urgent = min(self.used_urgent, self.used)
+        return Used(self.used, urgent if is_urgent else self.used - urgent)
 
     @property
     def start(self) -> datetime:
@@ -56,9 +63,20 @@ class Window:
         return self.start + timedelta(seconds=SECONDS[self.length])
 
 
+# With whether a share is kept: a dataset in the code reads through the budget from a source that can
+# fetch by key, which urgent work needs (ADR 0055).
 _LIMITS = """
-    SELECT per_second, per_minute, per_hour, per_day, reserved_percent FROM fcon.budget
-    WHERE tenant_id = %(tenant_id)s AND name = %(budget)s
+    SELECT per_second, per_minute, per_hour, per_day, reserved_percent,
+        EXISTS (
+            SELECT FROM fcon.catalog_entry AS dataset
+            JOIN fcon.catalog_definition AS code
+                ON code.tenant_id = dataset.tenant_id AND code.package_version_id = dataset.package_version_id
+                    AND code.entry_id = dataset.id
+            WHERE dataset.tenant_id = %(tenant_id)s AND code.tenant_id = %(tenant_id)s AND dataset.kind = 'dataset' AND dataset.is_in_code
+                AND code.definition ->> 'budget' = budget.name AND code.definition -> 'source' -> 'implements' ? 'fetch'
+        ) AS is_share_kept
+    FROM fcon.budget AS budget
+    WHERE budget.tenant_id = %(tenant_id)s AND budget.name = %(budget)s
 """
 
 # The rows, locked shortest first (ADR 0048's lock order). The time is read in the next statement.
@@ -71,7 +89,7 @@ _LOCK = """
 
 # The rows held, with the current window's start and the time now, by the database's clock (ADR 0029).
 _HELD = """
-    SELECT length, used, window_start,
+    SELECT length, used, used_urgent, window_start,
         date_bin(
             CASE length WHEN 'second' THEN interval '1 second' WHEN 'minute' THEN interval '1 minute'
                 WHEN 'hour' THEN interval '1 hour' ELSE interval '1 day' END,
@@ -89,7 +107,8 @@ def read_limits(tx: Transaction, budget: str) -> Limits:
     found = tx.fetch_one(_Limits, _LIMITS, {"budget": budget})
     if found is None:
         return Limits()
-    return Limits(found.per_second, found.per_minute, found.per_hour, found.per_day, found.reserved_percent)
+    kept = KEPT_PERCENT if found.is_share_kept else 0
+    return Limits(found.per_second, found.per_minute, found.per_hour, found.per_day, found.reserved_percent, kept)
 
 
 def hold(tx: Transaction, budget: str, lengths: tuple[Length, ...] = LENGTHS) -> list[Window]:
@@ -99,20 +118,22 @@ def hold(tx: Transaction, budget: str, lengths: tuple[Length, ...] = LENGTHS) ->
     return tx.fetch_all(Window, _HELD, params)
 
 
-def full_until(tx: Transaction, budget: str, priority: Priority, calls: int) -> datetime | None:
-    """When the first window of the budget with no room for `calls` more at `priority` ends; None when every one has room.
+def full_until(
+    tx: Transaction, budget: str, priority: Priority, calls: int, *, is_urgent: bool = False
+) -> datetime | None:
+    """When the first window with no room for `calls` more at `priority`, of urgent or scheduled work, ends; None when all have room.
 
     Locks all its rows first.
     """
     windows = hold(tx, budget)
-    used: dict[Length, int] = {window.length: window.used_now for window in windows}
+    used: dict[Length, Used] = {window.length: window.used_now(is_urgent=is_urgent) for window in windows}
     full = full_windows(read_limits(tx, budget), priority, used, calls=calls)
     return min((window.ends_at for window in windows if window.length in full), default=None)
 
 
-def has_room(tx: Transaction, budget: str, priority: Priority, calls: int) -> bool:
-    """Whether every limited window of the budget has room for `calls` more at `priority`; locks all its rows first."""
-    return full_until(tx, budget, priority, calls) is None
+def has_room(tx: Transaction, budget: str, priority: Priority, calls: int, *, is_urgent: bool = False) -> bool:
+    """Whether every limited window has room for `calls` more at `priority`, of urgent or scheduled work; locks all its rows first."""
+    return full_until(tx, budget, priority, calls, is_urgent=is_urgent) is None
 
 
 # Each counted window gets its row the first time, its start by the database's clock (date_bin, aligned

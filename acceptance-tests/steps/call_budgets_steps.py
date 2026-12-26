@@ -202,6 +202,37 @@ def step_delivery_then_read(context, route, dataset):
     _start_reads(context, dataset)
 
 
+@given('the dataset "{dataset:BText}" is told of changes by events that only name the order, and reads each through '
+       '"{budget:BText}"')  # fmt: skip
+def step_arrivals_told_by_events(context, dataset, budget):
+    _is(dataset, bp.ARRIVALS, "dataset")
+    _budget(budget)
+    context.budget_project.read_arrivals()
+
+
+@given('the read of "{dataset:BText}" needs {calls:d} calls through "{budget:BText}", and is waiting for it after '
+       "{made:d} calls")  # fmt: skip
+def step_read_waits_after(context, dataset, calls, budget, made):
+    _budget(budget)
+    context.budget_project.plan(dataset, calls=calls)
+    _start_reads(context, dataset)
+    _ok(context.budget_project.waits_until_midnight(context.budget_project.last_read(dataset), budget))
+    calls_made = context.budget_project.calls_of(dataset)
+    assert len(calls_made) == made, "the read made %d calls, not %d" % (len(calls_made), made)
+
+
+@when('an event names order {order:d} of "{dataset:BText}"')
+def step_event_names_arrival(context, order, dataset):
+    _is(dataset, bp.ARRIVALS, "dataset")
+    context.budget_project.tell_of_arrival(order)
+
+
+@then('the dataset "{dataset:BText}" comes to hold order {order:d}')
+def step_arrival_held(context, dataset, order):
+    _is(dataset, bp.ARRIVALS, "dataset")
+    context.budget_project.holds_arrival(order)
+
+
 # -- what the work came to ----------------------------------------------------------------------
 
 
@@ -291,6 +322,7 @@ def _calls_in_all(context, calls, most=None):
         assert busiest <= most, "the shop got %d calls in one second, more than %d: %r" % (busiest, most, got)
 
 
+@then("the shop has answered {calls:d} calls today")
 @then("the shop has answered {calls:d} calls today, not one more")
 def step_shop_answered(context, calls):
     _calls_in_all(context, calls)

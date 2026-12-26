@@ -1,0 +1,114 @@
+"""What started a delivery's task: the read that made its version (urgent-work-first; ADR 0055).
+
+An event's change goes to the destinations as urgently as it was read. A route's deliveries of a slice
+go in order, so an urgent one lends its trigger to those waiting in front of it, or it would wait for
+work the flow runs last.
+"""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from uuid import UUID
+
+import pytest
+from server_kit import Ledger, an_order
+
+from fcon_server.data.reading import start_read
+from fcon_server.engine.runs import NewRun, add_run, start_run
+from fcon_server.engine.tasks import NewTask, add_task
+from fcon_server.engine.triggers import Trigger
+from fcon_server.store.transaction import Transaction
+
+pytestmark = pytest.mark.database
+
+
+@dataclass(frozen=True)
+class _Id:
+    id: UUID
+
+
+@dataclass(frozen=True)
+class _Started:
+    trigger: Trigger
+
+
+_FLOW = """
+    SELECT flow.id FROM fcon.catalog_entry AS flow
+    JOIN fcon.catalog_entry AS route ON route.tenant_id = flow.tenant_id AND route.package = flow.package
+    WHERE flow.tenant_id = %(tenant_id)s AND route.tenant_id = %(tenant_id)s AND route.id = %(route_id)s
+        AND flow.kind = 'flow'
+"""
+_NEWEST = """
+    SELECT trigger FROM fcon.task WHERE tenant_id = %(tenant_id)s AND delivery_id = %(delivery_id)s
+    ORDER BY created_at DESC, id DESC LIMIT 1
+"""
+
+
+def sealed(ledger: Ledger, trigger: Trigger, *orders: dict[str, object]) -> UUID:
+    """Reads and seals the orders as a read task of `trigger` does; gives the route's newest delivery."""
+
+    def read_task(tx: Transaction) -> UUID:
+        flow = tx.fetch_one(_Id, _FLOW, {"route_id": ledger.route_id})
+        assert flow is not None
+        run_id = add_run(tx, NewRun(flow.id, "backfill"))
+        assert run_id is not None
+        start_run(tx, run_id)
+        task_id = add_task(tx, NewTask("read", flow.id, "1.0", run_id=run_id, trigger=trigger))
+        assert task_id is not None
+        return task_id
+
+    read = start_read(ledger.store, ledger.tenant, ledger.dataset, read_id=ledger.run(read_task))
+    read.add(list(orders))
+    read.seal()
+    return ledger.deliveries()[-1]
+
+
+def started_by(ledger: Ledger, delivery_id: UUID) -> Trigger:
+    """The trigger of the delivery's newest deliver task."""
+    found = ledger.run(lambda tx: tx.fetch_one(_Started, _NEWEST, {"delivery_id": delivery_id}))
+    assert found is not None
+    return found.trigger
+
+
+@pytest.mark.parametrize("trigger", ["manual", "event", "poll", "comparison"])
+def test_a_delivery_is_started_by_what_started_its_read(warehouse: Ledger, trigger: Trigger):
+    assert started_by(warehouse, sealed(warehouse, trigger, an_order(1))) == trigger
+
+
+def test_a_delivery_of_a_read_by_no_task_counts_as_a_polls(warehouse: Ledger):
+    assert started_by(warehouse, warehouse.seal(an_order(1))) == "poll"
+
+
+def test_a_delivery_tried_again_keeps_what_started_it(warehouse: Ledger, force_task: Callable[..., None]):
+    delivery_id = sealed(warehouse, "event", an_order(1))
+    warehouse.move(delivery_id, "applying", "failed")
+    tasks = "SELECT id FROM fcon.task WHERE tenant_id = %(tenant_id)s AND delivery_id = %(id)s"
+    for task in warehouse.run(lambda tx: tx.fetch_all(_Id, tasks, {"id": delivery_id})):
+        force_task(warehouse.tenant, task.id, state="failed")
+
+    warehouse.move(delivery_id, "waiting")
+
+    assert started_by(warehouse, delivery_id) == "event"
+
+
+def test_an_events_delivery_lends_its_urgency_to_those_in_front_of_it(warehouse: Ledger):
+    in_front = sealed(warehouse, "comparison", an_order(1))
+
+    sealed(warehouse, "event", an_order(1, amount="99.00"))
+
+    assert started_by(warehouse, in_front) == "event"
+
+
+def test_a_scheduled_delivery_lends_nothing(warehouse: Ledger):
+    in_front = sealed(warehouse, "comparison", an_order(1))
+
+    sealed(warehouse, "poll", an_order(1, amount="99.00"))
+
+    assert started_by(warehouse, in_front) == "comparison"
+
+
+def test_a_delivery_of_another_slice_is_lent_nothing(warehouse: Ledger):
+    elsewhere = sealed(warehouse, "comparison", an_order(1, day="2026-10-17"))
+
+    sealed(warehouse, "event", an_order(2))
+
+    assert started_by(warehouse, elsewhere) == "comparison"

@@ -494,6 +494,7 @@ def ensure_seal_tasks(
             partition_id=partition_id,
             is_hosted=True,
             delay=delay,
+            trigger="event",
         )
         task_id = add_seal_task(tx, task)
         params = {"id": task_id, "partition_id": partition_id, "seal_at": SEAL_AT, "now": tx.now(), "engine": ENGINE}

@@ -4,7 +4,8 @@ A read task and an event seal (a seal run in its package's host) count against t
 flow's dataset names; a deliver task against the one its route names; a plan or batch seal makes
 no call. A read or seal takes its flow's `call-priority` in force; a deliver task its route's, else its
 flow's. In force is the operator's value, else the code's, else the default, normal. Read from
-each entry's current definition, as the claimed task's connection is.
+each entry's current definition, as the claimed task's connection is. The task's trigger says whether
+its calls are urgent work's (ADR 0055).
 """
 
 from dataclasses import dataclass, field
@@ -13,6 +14,7 @@ from uuid import UUID
 
 from fcon_server.budgets.rules import Length, Priority, calls_per, smallest_allowance
 from fcon_server.budgets.windows import read_limits
+from fcon_server.engine.triggers import URGENT, Trigger
 from fcon_server.store.transaction import Transaction
 
 LOGGER = "fcon.budgets"  # the budget service's logger, which its lines in a task's log name too
@@ -20,10 +22,11 @@ LOGGER = "fcon.budgets"  # the budget service's logger, which its lines in a tas
 
 @dataclass(frozen=True)
 class TaskBudget:
-    """The budget a task's calls count against, by name, and the priority it takes them at."""
+    """The budget a task's calls count against, by name, the priority it takes them at, and whether as urgent work."""
 
     name: str
     priority: Priority
+    is_urgent: bool = False
 
 
 @dataclass(frozen=True)
@@ -32,6 +35,7 @@ class _Found:
 
     name: str | None
     priority: Priority
+    trigger: Trigger
 
 
 # The definitions at the task's own version, which its code runs, not the live one (adversarial round 2); the
@@ -46,7 +50,8 @@ _TASK_BUDGET = """
             CASE WHEN task.kind = 'deliver'
                 THEN coalesce(route_operator.value, route_code.definition -> 'settings' ->> 'call-priority') END,
             flow_operator.value, flow_code.definition -> 'settings' ->> 'call-priority', 'normal'
-        ) AS priority
+        ) AS priority,
+        task.trigger
     FROM fcon.task AS task
     JOIN fcon.catalog_entry AS flow ON flow.tenant_id = %(tenant_id)s AND flow.id = task.flow_id
     JOIN fcon.package_version AS version
@@ -80,7 +85,7 @@ def task_budget(tx: Transaction, task_id: UUID) -> TaskBudget | None:
     found = tx.fetch_one(_Found, _TASK_BUDGET, {"id": task_id})
     if found is None or found.name is None:
         return None
-    return TaskBudget(found.name, found.priority)
+    return TaskBudget(found.name, found.priority, found.trigger in URGENT)
 
 
 @dataclass(frozen=True)

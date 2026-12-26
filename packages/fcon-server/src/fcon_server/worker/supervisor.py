@@ -21,7 +21,7 @@ stops its hosts, and marks its row stopped.
 import logging
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
 from importlib.metadata import version
@@ -32,6 +32,7 @@ from fcon_sdk.boundary.lockdown import HostLimits
 from fcon_server.connections.sealing import EncryptionKey
 from fcon_server.engine.claims import ClaimedTask, claim
 from fcon_server.engine.settings import Settings, default_settings
+from fcon_server.engine.triggers import URGENT
 from fcon_server.hosting.process import AS_THE_WORKER, HostSetup
 from fcon_server.store.context import Context, bind
 from fcon_server.store.errors import StoreError
@@ -230,46 +231,80 @@ def _run_hosted(
 
 
 def _claimed(
-    store: Store, context: Context, code_of: Mapping[Hosted, HostedCode], settings: Settings
+    store: Store, context: Context, code_of: Mapping[Hosted, HostedCode], settings: Settings, *, only_urgent: bool
 ) -> ClaimedTask | None:
     """The next task the worker runs, claimed; None when there is none, or the database is out of reach.
 
     Plan and seal tasks whatever the worker hosts, read and deliver tasks only of the versions it hosts,
     of its own tenant: a worker hosting no package still plans and seals (engine-tasks, decision 1).
+    With `only_urgent`, only work started by hand or by an event (ADR 0055).
     """
     hosted = [(each.package, each.version) for each in code_of]
     try:
         with store.transaction(context) as tx:
-            return claim(tx, settings, hosted=hosted, kinds=CLAIMED_KINDS, hosted_tenant=context.tenant_id)
+            return claim(
+                tx,
+                settings,
+                hosted=hosted,
+                kinds=CLAIMED_KINDS,
+                hosted_tenant=context.tenant_id,
+                only_urgent=only_urgent,
+            )
     except StoreError as err:
         log.warning("a claim failed, tried again in %.1f s: %s", STOP_CHECK_S, err)
         return None
 
 
-def _next_work(store: Store, context: Context, hosts: HostPool, settings: WorkerSettings) -> threading.Thread | None:
-    """The thread of the worker's next work, not started: an install, a connection's test, else a task; None when none."""
+@dataclass(frozen=True)
+class _Work:
+    """Work a worker runs on a thread of its own, and whether a person or an event started it (ADR 0055)."""
+
+    thread: threading.Thread
+    is_urgent: bool = False
+
+
+def _is_last_place_kept(running: Sequence[_Work], tasks_at_once: int) -> bool:
+    """Whether the worker's one free place is kept for urgent work: every other runs something else.
+
+    So a long comparison never fills a worker (ADR 0055). A worker of one task at a time keeps none.
+    """
+    return tasks_at_once > 1 and len(running) == tasks_at_once - 1 and not any(each.is_urgent for each in running)
+
+
+def _next_work(
+    store: Store, context: Context, hosts: HostPool, settings: WorkerSettings, *, only_urgent: bool
+) -> _Work | None:
+    """The worker's next work, not started: an install, a connection's test, else a task; None when none.
+
+    With `only_urgent`, a task only when a person or an event started it.
+    """
     code_of = hosts.code_of  # the versions hosted now, as one claim reads them
     install = claim_install(store, context)
     if install is not None:
-        return threading.Thread(
-            target=run_install,
-            args=(store, context, install, installer_of(settings)),
-            name=f"fcon-install-{install.id}",
+        return _Work(
+            threading.Thread(
+                target=run_install,
+                args=(store, context, install, installer_of(settings)),
+                name=f"fcon-install-{install.id}",
+            )
         )
     test = claim_test(store, context, tuple(code_of))
     if test is not None:
-        return threading.Thread(
-            target=run_test_request,
-            args=(store, context, test, code_of[test.hosted], settings.encryption_key, settings.hosts),
-            kwargs={"allow_http": settings.sign_in_allow_http},
-            name=f"fcon-test-{test.id}",
+        return _Work(
+            threading.Thread(
+                target=run_test_request,
+                args=(store, context, test, code_of[test.hosted], settings.encryption_key, settings.hosts),
+                kwargs={"allow_http": settings.sign_in_allow_http},
+                name=f"fcon-test-{test.id}",
+            )
         )
-    claimed = _claimed(store, context, code_of, settings.engine)
+    claimed = _claimed(store, context, code_of, settings.engine, only_urgent=only_urgent)
     if claimed is None:
         return None
-    return threading.Thread(
+    thread = threading.Thread(
         target=_run_task, args=(store, context, claimed, hosts, settings), name=f"fcon-task-{claimed.id}"
     )
+    return _Work(thread, claimed.trigger in URGENT)
 
 
 def _host_versions_until(hosting: RegistryHosting, stop: threading.Event, refresh_every_s: float) -> None:
@@ -331,22 +366,23 @@ def run_worker(
         target=_host_versions_until, args=(hosting, stop, settings.refresh_every_s), name="fcon-versions"
     )
     versions.start()
-    running: list[threading.Thread] = []
+    running: list[_Work] = []
     cleaned_at: float | None = None
     while not stop.is_set():
         if cleaned_at is None or time.monotonic() - cleaned_at >= CLEAN_EVERY_S:
             _clean_cache(store, context, settings.cache)
             cleaned_at = time.monotonic()
-        running = [each for each in running if each.is_alive()]
+        running = [each for each in running if each.thread.is_alive()]
         is_full = len(running) >= settings.tasks_at_once
-        work = None if is_full else _next_work(store, context, hosts, settings)
+        only_urgent = _is_last_place_kept(running, settings.tasks_at_once)
+        work = None if is_full else _next_work(store, context, hosts, settings, only_urgent=only_urgent)
         if work is None:
             stop.wait(STOP_CHECK_S)
             continue
-        work.start()
+        work.thread.start()
         running.append(work)
     for each in running:
-        each.join()
+        each.thread.join()
     versions.join()
     beating.set()
     hosts.stop_all()

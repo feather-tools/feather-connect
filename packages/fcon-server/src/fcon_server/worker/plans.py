@@ -18,7 +18,7 @@ would otherwise be left with no seal of its own. The plan's end is fenced by its
 lease writes nothing.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import product
 from typing import Any, cast
 from uuid import UUID
@@ -30,6 +30,7 @@ from fcon_server.engine.errors import LeaseLostError, StateMoveError
 from fcon_server.engine.runs import start_run
 from fcon_server.engine.settings import Settings
 from fcon_server.engine.tasks import NewTask, add_seal_task, add_task
+from fcon_server.engine.triggers import Trigger
 from fcon_server.store.context import Context
 from fcon_server.store.errors import StoreError
 from fcon_server.store.transaction import Store, Transaction
@@ -149,7 +150,7 @@ def _plan(tx: Transaction, claimed: ClaimedTask, settings: Settings) -> str:
     if change_kind(found.definition) == "events":
         return _compare(tx, claimed, settings, partition_ids)
     for partition_id in partition_ids:
-        _read_and_seal(tx, claimed, partition_id)
+        _read_and_seal(tx, claimed, partition_id, "poll")
     finish(tx, claimed)
     return "done"
 
@@ -164,7 +165,7 @@ def _compare(tx: Transaction, claimed: ClaimedTask, settings: Settings, partitio
     waiting = [each for each in to_plan if _sealing_events(tx, claimed, each)]
     for partition_id in to_plan:
         if partition_id not in waiting:
-            _read_and_seal(tx, claimed, partition_id)
+            _read_and_seal(tx, claimed, partition_id, "comparison")
     if waiting:
         return retry(tx, claimed, settings, PassingError(ANOTHER_RUNS_SEAL, spends_try=False))
     finish(tx, claimed)
@@ -215,11 +216,12 @@ def _slices(tx: Transaction, claimed: ClaimedTask, definition: dict[str, object]
     return [{field: str(row["name"])} for row in cast(list[dict[str, Any]], table["rows"])]
 
 
-def _read_and_seal(tx: Transaction, claimed: ClaimedTask, partition_id: UUID) -> None:
-    """Adds the run's read and seal tasks of the slice; raises `_SealOfAnotherRun` when its open seal is another run's."""
+def _read_and_seal(tx: Transaction, claimed: ClaimedTask, partition_id: UUID, trigger: Trigger) -> None:
+    """Adds the run's read and seal tasks of the slice, started by `trigger` (ADR 0055); raises `_SealOfAnotherRun` when its open seal is another run's."""
     run_id = _run_of(claimed)
-    add_task(tx, NewTask("read", claimed.flow_id, claimed.package_version, run_id, partition_id))
-    seal_id = add_seal_task(tx, NewTask("seal", claimed.flow_id, claimed.package_version, run_id, partition_id))
+    read = NewTask("read", claimed.flow_id, claimed.package_version, run_id, partition_id, trigger=trigger)
+    add_task(tx, read)
+    seal_id = add_seal_task(tx, replace(read, kind="seal"))
     seal = tx.fetch_one(_RunOf, _TASK_RUN, {"id": seal_id})
     if seal is None or seal.run_id != run_id:
         raise _SealOfAnotherRun

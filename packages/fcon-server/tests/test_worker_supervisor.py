@@ -476,6 +476,26 @@ def test_a_worker_running_its_tasks_at_once_claims_no_more(
         assert wait_for(lambda: states() == ["done", "done"])
 
 
+def test_scheduled_reads_leave_a_workers_last_place_to_an_events_work(
+    store: Store, tenant: Context, record_package: Callable[[str], HostedCode], force_task: Callable[..., None]
+):
+    """The reads hang, as an hour of comparison would, so the last place is all there is for the event's."""
+    code = record_package(DATASETS)
+    hung = queue_read(store, tenant, code.hosted.package, "hung")
+    scheduled = queue_read(store, tenant, code.hosted.package)
+    settings = replace(QUICK, tasks_at_once=2, read_time_limit_s=3.0)
+
+    with worker_running(store, tenant, code, settings=settings):
+        assert wait_for(lambda: task_state(store, tenant, hung) == "claimed")
+        time.sleep(0.3)  # a few claim rounds
+        assert task_state(store, tenant, scheduled) == "queued"
+
+        force_task(tenant, scheduled, trigger="event")
+
+        assert wait_for(lambda: task_state(store, tenant, scheduled) == "done")
+        assert task_state(store, tenant, hung) == "claimed"
+
+
 def test_a_claim_that_fails_is_tried_again(
     store_source: ConnectionSource, tenant: Context, caplog: pytest.LogCaptureFixture
 ):

@@ -107,6 +107,14 @@ seal task, its row locked first. The sweeper reclaims expired leases (failing a 
 claims with no recorded end), catches missed wakes and closes ended days; the scheduler's leader
 runs it every 30 seconds.
 
+Of one flow's waiting work, the claim takes what started it in this order (`fcon.task.trigger`, ADR
+0055): `manual` (a sync by id or a force push, once issue 208 builds them), `event`, `poll`,
+`comparison`. The first two are urgent: scheduled work takes at most all but one of a flow's places,
+and all but one of a worker's. Once a minute, for each trigger, a task that has waited that long
+goes ahead of the order if none of its trigger was claimed meanwhile, so nothing is shut out.
+A deliver task has the trigger of the read behind it, and lends an urgent one to the deliveries in
+front of it.
+
 **The scheduler** (#44, ADR 0035) runs in every `fcon server`; one leads at a time. Each tries a
 Postgres session lock on a connection of its own every 5 seconds; the holder raises the term in
 `fcon.scheduler_leader` and every decision's transaction checks that term first, so a frozen old
@@ -241,7 +249,9 @@ service** (`fcon_server.budgets`) counts each budget's windows in `fcon.budget_w
 per budget and window length, fixed windows in UTC by the database's clock, written by the
 service alone without an audit record (ADR 0048). A task's budget and priority come from the
 catalog when it is claimed (its dataset or route, its flow's or route's `call-priority` setting),
-never from its host.
+never from its host. When a dataset in the code reads through the budget from a source that can fetch
+by key, urgent work (a sync by hand, an event) and scheduled work each leave the other a tenth of every
+limit: the window's urgent calls are counted apart (`used_urgent`, ADR 0055).
 
 ```mermaid
 sequenceDiagram
@@ -274,7 +284,7 @@ that could never finish fails at once: one call whose cost is over the shortest 
 allowance (R6.12; the owner, 23-Dec-2026). Work that needs more calls than a window allows waits
 and carries on. The budget's
 waiters are woken together, in one statement: when calls given back leave room for a call at
-normal priority, when an operator changes the limits, and by the scheduler leader's tick when
+normal priority (the urgent and the scheduled each when there is room for theirs), when an operator changes the limits, and by the scheduler leader's tick when
 their window has ended. A
 host that went without saying gives nothing back: its unspent calls are lost until the window ends,
 slight under-use, never over-use.

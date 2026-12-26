@@ -44,7 +44,14 @@ type AcrossTenants = Literal[
 # the flow: their rank, by priority then age, after the flow's claimed tasks. Places past the cap
 # are left out, and the rest are taken by priority, then place, then age, so every flow's oldest
 # task comes before any flow's second. The first free one is locked with SKIP LOCKED, so two
-# claims never take the same one; it is rechecked as still queued once locked. It is set claimed
+# claims never take the same one; it is rechecked as still queued once locked.
+# Of one flow's tasks of a priority, those started by hand go first, then an event's, the poll's and
+# the comparison's (ADR 0055). Two rules keep each from shutting the others out. A turn: the task of a
+# trigger that has waited longest, when that is `turn_after` or more and none of its trigger was claimed
+# since then, goes before the order. A kept place: the tasks not `urgent` (by hand or an event's) are
+# ranked among themselves, after those claimed, and take at most all but one of the flow's places (all of
+# one); the others are left out before the places are given, so they never hide an urgent task. With
+# `only_urgent`, they are left out altogether. It is set claimed
 # with the caller's new token and a lease by the database's clock (ADR 0029).
 # A worker's claim takes read and deliver tasks only of the package versions it hosts, given as
 # two lists of equal length, `packages` and `versions`, the package being the task's flow's
@@ -54,23 +61,21 @@ type AcrossTenants = Literal[
 # (events-and-readiness, decision 3). It takes only the `kinds` it runs, null for every kind. With
 # `hosted_tenant`, its hosted versions are of that tenant only: two tenants may hold the same package
 # and number with other code (package-switch, decision 2).
-# Params: claim_token, lease, cap_per_flow, now, engine, packages, versions, hosted_tenant, kinds.
+# Params: claim_token, lease, cap_per_flow, now, engine, packages, versions, hosted_tenant, kinds, urgent,
+# only_urgent, turn_after.
 _CLAIM = """
     WITH claimed_per_flow AS (
-        SELECT tenant_id, flow_id, count(*) AS claimed
+        SELECT tenant_id, flow_id, count(*) AS claimed,
+            count(*) FILTER (WHERE trigger <> ALL(%(urgent)s::text[])) AS claimed_scheduled
         FROM fcon.task WHERE state = 'claimed'
         GROUP BY tenant_id, flow_id
     ),
     claimable AS (
-        SELECT task.tenant_id, task.id, task.created_at,
+        SELECT task.tenant_id, task.id, task.flow_id, task.created_at, task.not_before, task.trigger,
             CASE task.priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END AS priority_rank,
-            coalesce(busy.claimed, 0) + row_number() OVER (
-                PARTITION BY task.tenant_id, task.flow_id
-                ORDER BY CASE task.priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END,
-                    task.created_at, task.id
-            ) AS place_in_flow
+            CASE task.trigger WHEN 'manual' THEN 0 WHEN 'event' THEN 1 WHEN 'poll' THEN 2 ELSE 3 END AS trigger_rank,
+            task.trigger = ANY(%(urgent)s::text[]) AS is_urgent
         FROM fcon.task AS task
-        LEFT JOIN claimed_per_flow AS busy ON busy.tenant_id = task.tenant_id AND busy.flow_id = task.flow_id
         WHERE task.state = 'queued' AND task.not_before <= statement_timestamp()
             AND (
                 task.waits_for_task_id IS NULL
@@ -80,6 +85,7 @@ _CLAIM = """
                         AND predecessor.state = 'done'
                 )
             )
+            AND (NOT %(only_urgent)s OR task.trigger = ANY(%(urgent)s::text[]))
             AND (%(kinds)s::text[] IS NULL OR task.kind = ANY(%(kinds)s::text[]))
             AND (
                 %(packages)s::text[] IS NULL
@@ -105,24 +111,60 @@ _CLAIM = """
                 )
             )
     ),
+    waited AS (
+        SELECT claimable.*, row_number() OVER (
+            PARTITION BY tenant_id, flow_id, trigger ORDER BY priority_rank, not_before, created_at, id
+        ) AS place_in_trigger
+        FROM claimable
+    ),
+    in_turn AS (
+        SELECT waited.*, CASE
+            WHEN place_in_trigger > 1 OR trigger_rank = 0 OR not_before > statement_timestamp() - %(turn_after)s THEN 1
+            WHEN EXISTS (
+                SELECT FROM fcon.task AS sooner
+                WHERE sooner.tenant_id = waited.tenant_id AND sooner.flow_id = waited.flow_id
+                    AND sooner.trigger = waited.trigger
+                    AND sooner.last_claimed_at > statement_timestamp() - %(turn_after)s
+            ) THEN 1
+            ELSE 0
+        END AS turn_rank
+        FROM waited
+    ),
+    of_its_sort AS (
+        SELECT in_turn.*, coalesce(busy.claimed, 0) AS claimed,
+            coalesce(busy.claimed_scheduled, 0) + row_number() OVER (
+                PARTITION BY in_turn.tenant_id, in_turn.flow_id, in_turn.is_urgent
+                ORDER BY priority_rank, turn_rank, trigger_rank, created_at, id
+            ) AS place_if_scheduled
+        FROM in_turn
+        LEFT JOIN claimed_per_flow AS busy ON busy.tenant_id = in_turn.tenant_id AND busy.flow_id = in_turn.flow_id
+    ),
+    placed AS (
+        SELECT tenant_id, id, created_at, priority_rank, claimed + row_number() OVER (
+            PARTITION BY tenant_id, flow_id ORDER BY priority_rank, turn_rank, trigger_rank, created_at, id
+        ) AS place_in_flow
+        FROM of_its_sort
+        WHERE is_urgent OR place_if_scheduled <= greatest(%(cap_per_flow)s - 1, 1)
+    ),
     chosen AS (
         SELECT task.tenant_id, task.id
         FROM fcon.task AS task
-        JOIN claimable ON claimable.tenant_id = task.tenant_id AND claimable.id = task.id
-        WHERE task.state = 'queued' AND claimable.place_in_flow <= %(cap_per_flow)s
-        ORDER BY claimable.priority_rank, claimable.place_in_flow, claimable.created_at, claimable.id
+        JOIN placed ON placed.tenant_id = task.tenant_id AND placed.id = task.id
+        WHERE task.state = 'queued' AND placed.place_in_flow <= %(cap_per_flow)s
+        ORDER BY placed.priority_rank, placed.place_in_flow, placed.created_at, placed.id
         LIMIT 1
         FOR UPDATE OF task SKIP LOCKED
     )
     UPDATE fcon.task AS task
     SET state = 'claimed', claim_token = %(claim_token)s, claim_count = task.claim_count + 1,
-        lease_ends_at = statement_timestamp() + %(lease)s,
+        lease_ends_at = statement_timestamp() + %(lease)s, last_claimed_at = statement_timestamp(),
         updated_at = %(now)s, updated_by = %(engine)s, row_version = task.row_version + 1
     FROM chosen
     WHERE task.tenant_id = chosen.tenant_id AND task.id = chosen.id
     RETURNING task.tenant_id, task.id, task.kind, task.run_id, task.flow_id, task.package_version,
         task.partition_id, task.delivery_id, task.interval_at, task.claim_token, task.claim_count,
-        task.tries_spent, task.lease_ends_at, statement_timestamp() AS claimed_at, task.is_hosted
+        task.tries_spent, task.lease_ends_at, statement_timestamp() AS claimed_at, task.is_hosted,
+        task.trigger
 """
 
 # The sweeper's scan for claimed tasks whose lease ended by the database's clock (ADR 0029):

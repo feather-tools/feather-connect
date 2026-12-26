@@ -5,12 +5,17 @@ in their transaction: the engine's own work (#42 round 1 fix 2, no work without 
 names the delivery, its route's flow and the route's package version, whose code delivers it.
 The engine's unique rule (one open task per delivery) makes a second add a no-op, so a delivery
 back to waiting while its task is still queued keeps that task.
+It has the trigger of the read that made its version, so an event's change goes to the
+destinations as urgently as it was read; and since a route's deliveries of a slice go in order, it
+lends that trigger to the ones waiting in front of it (ADR 0055).
 """
 
 from dataclasses import dataclass
 from uuid import UUID
 
+from fcon_server.engine import ENGINE
 from fcon_server.engine.tasks import NewTask, add_task
+from fcon_server.engine.triggers import URGENT, Trigger
 from fcon_server.store.transaction import Transaction
 
 
@@ -34,6 +39,51 @@ _ROUTE_FLOW = """
         ON flow.tenant_id = route.tenant_id AND flow.kind = 'flow' AND flow.name = definition.definition ->> 'flow'
     WHERE route.tenant_id = %(tenant_id)s AND version.tenant_id = %(tenant_id)s
         AND definition.tenant_id = %(tenant_id)s AND flow.tenant_id = %(tenant_id)s AND route.id = %(route_id)s
+"""
+
+
+@dataclass(frozen=True)
+class _Started:
+    """What started the read behind a delivery."""
+
+    trigger: Trigger
+
+
+# The task that read the delivery's version (a version keeps its read task's id): for a slice a record
+# moved out of, the version of the same commit. A delivery made from no one read (a route's first state,
+# or one of a read made by a command) has none.
+_STARTED_BY = """
+    SELECT task.trigger
+    FROM fcon.delivery AS delivery
+    JOIN fcon.version AS version
+        ON version.tenant_id = delivery.tenant_id AND version.dataset_id = delivery.dataset_id
+            AND version.commit_number = delivery.commit_number
+            AND (version.id = delivery.version_id OR (delivery.version_id IS NULL AND delivery.kind = 'moved_out'))
+    JOIN fcon.task AS task ON task.tenant_id = version.tenant_id AND task.id = version.read_id
+    WHERE delivery.tenant_id = %(tenant_id)s AND version.tenant_id = %(tenant_id)s
+        AND task.tenant_id = %(tenant_id)s AND delivery.id = %(delivery_id)s
+    LIMIT 1
+"""
+
+# The scheduled deliver tasks not yet claimed of the same route and slice, their delivery before this
+# one. One held by a claim right now is left out, not waited for: it is about to run.
+_LEND = """
+    UPDATE fcon.task AS task
+    SET trigger = %(trigger)s, updated_at = %(now)s, updated_by = %(engine)s, row_version = task.row_version + 1
+    FROM (
+        SELECT ahead_task.id
+        FROM fcon.delivery AS urgent
+        JOIN fcon.delivery AS ahead
+            ON ahead.tenant_id = urgent.tenant_id AND ahead.route_id = urgent.route_id
+                AND ahead.partition_id = urgent.partition_id
+                AND (ahead.commit_number, ahead.id) < (urgent.commit_number, urgent.id)
+        JOIN fcon.task AS ahead_task ON ahead_task.tenant_id = ahead.tenant_id AND ahead_task.delivery_id = ahead.id
+        WHERE urgent.tenant_id = %(tenant_id)s AND ahead.tenant_id = %(tenant_id)s
+            AND ahead_task.tenant_id = %(tenant_id)s AND urgent.id = %(delivery_id)s
+            AND ahead_task.state IN ('queued', 'waiting') AND ahead_task.trigger <> ALL(%(urgent)s::text[])
+        FOR UPDATE OF ahead_task SKIP LOCKED
+    ) AS lent
+    WHERE task.tenant_id = %(tenant_id)s AND task.id = lent.id
 """
 
 
@@ -61,4 +111,14 @@ def add_deliver_task(tx: Transaction, route_id: UUID, delivery_id: UUID) -> None
     if found is None:
         route = tx.fetch_one(_Name, _ROUTE_NAME, {"route_id": route_id})
         raise RouteWithoutFlowError(f"the route {route.name if route else route_id} names no flow in the catalog")
-    add_task(tx, NewTask("deliver", found.flow_id, found.package_version, delivery_id=delivery_id))
+    trigger = _started_by(tx, delivery_id)
+    add_task(tx, NewTask("deliver", found.flow_id, found.package_version, delivery_id=delivery_id, trigger=trigger))
+    if trigger in URGENT:
+        params = {"trigger": trigger, "delivery_id": delivery_id, "urgent": list(URGENT)}
+        tx.execute(_LEND, params | {"now": tx.now(), "engine": ENGINE})
+
+
+def _started_by(tx: Transaction, delivery_id: UUID) -> Trigger:
+    """What started the read that made the delivery's version; a scheduled poll when no one read did."""
+    found = tx.fetch_one(_Started, _STARTED_BY, {"delivery_id": delivery_id})
+    return "poll" if found is None else found.trigger

@@ -34,11 +34,28 @@ SHORT_INTERVAL = "1s"
 CLAIMED = "claimed"
 ENDED_STATES = ("done", "failed", "cancelled")
 POLL_S = 1.0
+EVENTS_DUE_WITHIN_S = 30  # pushed events are sealed together a few seconds after the first
 CLAIMED_WITHIN_S = 120  # a worker's first start syncs uv's environment
 
 _READ_TASK = """
     SELECT task.id, task.state FROM fcon.task AS task
     WHERE task.run_id = %(run_id)s AND task.kind = 'read'
+"""
+
+# Whether every seal of pushed events may be claimed by now: one is due a few seconds after its first event.
+_SEALS_DUE = """
+    SELECT count(*) > 0 AND bool_and(not_before <= statement_timestamp())
+    FROM fcon.task WHERE kind = 'seal' AND is_hosted AND state = 'queued'
+"""
+# When the route's first delivery was applied, and when the run's first read started.
+_DELIVERED_AND_READ = """
+    SELECT
+        (SELECT min(delivery.applied_at) FROM fcon.delivery AS delivery
+         JOIN fcon.catalog_entry AS route ON route.tenant_id = delivery.tenant_id AND route.id = delivery.route_id
+         WHERE route.name = %(route)s),
+        (SELECT min(attempt.started_at) FROM fcon.task_attempt AS attempt
+         JOIN fcon.task AS task ON task.tenant_id = attempt.tenant_id AND task.id = attempt.task_id
+         WHERE task.run_id = %(run_id)s AND task.kind = 'read')
 """
 
 _TASK_STATE = "SELECT state FROM fcon.task WHERE id = %(id)s"
@@ -118,6 +135,29 @@ class ScenarioEngine:
         self.workers.runs.append((flow, run_id))
         self.world.screen.note("a run of %s queued (run %s)" % (flow, run_id))
         return run_id
+
+    def queue_before_the_worker(self, flow):
+        """A run of the flow queued while no worker runs: its id."""
+        asked = {"package": dp.PACKAGE, "flow": flow, "version": self.project.version_text()}
+        run_id = self.workers.engine_work("queue-run", asked)["run_id"]
+        self.workers.runs.append((flow, run_id))
+        self.world.screen.note("a run of %s queued, with no worker running (run %s)" % (flow, run_id))
+        return run_id
+
+    def pushed_events_are_due(self):
+        """Waits until the pushed events may be taken: from then on nothing but the order holds them back."""
+        deadline = time.monotonic() + EVENTS_DUE_WITHIN_S
+        while not self._rows(_SEALS_DUE)[0][0]:
+            if time.monotonic() > deadline:
+                raise AssertionError("the pushed events were not due within %d s" % EVENTS_DUE_WITHIN_S)
+            time.sleep(POLL_S)
+
+    def delivered_before_read(self, route, run_id):
+        """Why the route's first delivery was not applied before the run's first read started, if it was not."""
+        delivered, read = self._rows(_DELIVERED_AND_READ, route=route, run_id=run_id)[0]
+        if delivered is not None and (read is None or delivered < read):
+            return None
+        return "the first delivery was applied at %s, and the run's first read started at %s" % (delivered, read)
 
     def _rows(self, query, **params):
         with psycopg.connect(self.world.scenario_database, autocommit=True) as connection:
