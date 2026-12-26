@@ -151,7 +151,7 @@ class Shop(fc.Source):
     def list_all(self, ctx):
         number, has = ask("list")
         listed = [_answer(key, held, number) for key, held in sorted(has.items())
-                  if isinstance(held, dict) and not held.get("unlisted")]
+                  if held == "changing" or (isinstance(held, dict) and not held.get("unlisted"))]
         yield fc.Block(listed, last=True)
 
     def fetch(self, ctx, keys):
@@ -238,7 +238,7 @@ class Shop:
         """The shop holds these records, by key, from now on: a record, or a word for what it says of it.
 
         The words: "busy" (an error for now), "refused" (an error for good), "silent" (no word about
-        it), "slow" (past a fetch's time limit), "changing" (different at every question). A record
+        it), "slow" (past a fetch's time limit), "changing" (different at every question, and listed). A record
         with `"unlisted": True` is left out of the list, and fetched.
         """
         (self.folder / "shop.json").write_text(json.dumps(records), encoding="utf-8")
@@ -588,8 +588,12 @@ class Hub:
     def run_next(self, worker: Worker, kind: str) -> ClaimedTask:
         """Claims the next task of `kind` and runs it with `worker`: "plan", "read", "seal", or "event-seal".
 
-        A "seal" is a run's, never an event seal queued beside it (newest-version-wins, decision 5).
+        A "seal" is a run's, never an event seal queued beside it (newest-version-wins, decision 5);
+        an "event-seal", and its events, are made ready at once (`ready_now`), so it goes before a run's seal, as
+        an event's work does (ADR 0056).
         """
+        if kind == "event-seal":
+            self.ready_now()
         claimed = self.claimed(["seal"] if kind == "event-seal" else [kind], hosting=kind != "seal")
         assert claimed is not None, f"no {kind} task to run"
         assert claimed.is_hosted == (kind == "event-seal"), f"the next {claimed.kind} task is not an {kind}"

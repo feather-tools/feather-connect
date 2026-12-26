@@ -153,7 +153,6 @@ def test_09_events_sealed_by_workers_whose_clocks_disagree_keep_the_shops_order(
 
 
 @pytest.mark.parametrize("clock", list(CLOCKS.values()), ids=list(CLOCKS))
-@pytest.mark.xfail(strict=True, reason="task 3.6: the seal compares each copy by its tickets")
 def test_09_a_comparison_overlapped_by_an_event_gives_the_same_result_whatever_the_workers_clocks(
     hub: Hub, clock: Callable[[], Clock]
 ):

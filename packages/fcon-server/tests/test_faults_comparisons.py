@@ -65,7 +65,6 @@ def statuses(hub: Hub, key: int = ORDER) -> list[object]:
 # 1. A comparison lists "paid", the event's fetch seals "shipped", the comparison seals.
 
 
-@pytest.mark.xfail(strict=True, reason="task 3.6: the seal compares each copy by its tickets")
 def test_01_a_comparisons_copy_overlapped_by_a_sealed_event_is_in_no_version(hub: Hub):
     reading = comparison_lists(hub, {str(ORDER): order(ORDER, "paid")})
     event_seals(hub, {str(ORDER): order(ORDER, "shipped")})
@@ -75,7 +74,6 @@ def test_01_a_comparisons_copy_overlapped_by_a_sealed_event_is_in_no_version(hub
     assert statuses(hub) == ["new", "shipped"]
 
 
-@pytest.mark.xfail(strict=True, reason="task 3.8: a seal not sure of a record asks for it again")
 def test_01_a_comparisons_copy_overlapped_by_a_sealed_event_is_asked_for_once_more(hub: Hub):
     reading = comparison_lists(hub, {str(ORDER): order(ORDER, "paid")})
     event_seals(hub, {str(ORDER): order(ORDER, "shipped")})
@@ -88,7 +86,6 @@ def test_01_a_comparisons_copy_overlapped_by_a_sealed_event_is_asked_for_once_mo
 # 2. The price that went 10, 12, 10: the comparison's 12 is never sealed over the 10.
 
 
-@pytest.mark.xfail(strict=True, reason="task 3.7: tickets noted for an unchanged answer")
 def test_02_a_comparisons_copy_never_wins_over_an_unchanged_answer_given_after_it(hub: Hub):
     hub.seal_order(ORDER, "new", amount=10)
     reading = comparison_lists(hub, {str(ORDER): order(ORDER, "new", amount=12)})
@@ -103,7 +100,6 @@ def test_02_a_comparisons_copy_never_wins_over_an_unchanged_answer_given_after_i
 # 3. A comparison lists an order; a fetch finds it gone; it isn't added back, held before or not.
 
 
-@pytest.mark.xfail(strict=True, reason="task 3.6: an unchanged record that changed since")
 def test_03_an_order_a_fetch_found_gone_is_not_added_back_by_the_comparison_that_listed_it(hub: Hub):
     reading = comparison_lists(hub, {str(ORDER): order(ORDER, "new")})
     event_seals(hub, {})
@@ -114,7 +110,6 @@ def test_03_an_order_a_fetch_found_gone_is_not_added_back_by_the_comparison_that
     assert statuses(hub) == ["new", None]
 
 
-@pytest.mark.xfail(strict=True, reason="task 3.7: a never-held record a fetch found gone noted")
 def test_03_an_order_never_held_that_a_fetch_found_gone_is_not_added_by_the_comparison_that_listed_it(hub: Hub):
     reading = comparison_lists(hub, {str(ORDER): order(ORDER, "new"), str(MADE): order(MADE, "new")})
     event_seals(hub, {str(ORDER): order(ORDER, "new")}, key=MADE)
@@ -175,7 +170,6 @@ def test_04_an_order_found_gone_by_a_check_then_made_again_unusable_is_not_delet
 # 5. A block answered before the kept one was asked, but sealed after it, is dropped with no question.
 
 
-@pytest.mark.xfail(strict=True, reason="task 3.6: an older copy is left out")
 def test_05_a_copy_answered_before_the_kept_one_was_asked_is_dropped_with_no_question(hub: Hub):
     reading = comparison_lists(hub, {str(ORDER): order(ORDER, "paid")})
     hub.shop.let_go("list")
@@ -190,7 +184,6 @@ def test_05_a_copy_answered_before_the_kept_one_was_asked_is_dropped_with_no_que
 # 6. The kept record changes after a read found it unchanged, and before that read is sealed.
 
 
-@pytest.mark.xfail(strict=True, reason="task 3.6: an unchanged record that changed since")
 def test_06_a_record_a_comparison_found_unchanged_keeps_the_change_sealed_since(hub: Hub):
     reading = comparison_lists(hub, {str(ORDER): order(ORDER, "new")})  # unchanged: the read keeps its key alone
     event_seals(hub, {str(ORDER): order(ORDER, "shipped")})
@@ -201,7 +194,6 @@ def test_06_a_record_a_comparison_found_unchanged_keeps_the_change_sealed_since(
     assert statuses(hub) == ["new", "shipped"]
 
 
-@pytest.mark.xfail(strict=True, reason="task 3.8: a seal not sure of a record asks for it again")
 def test_06_a_record_found_unchanged_by_an_overlapped_read_and_changed_since_is_asked_for_again(hub: Hub):
     reading = comparison_lists(hub, {str(ORDER): order(ORDER, "new")})
     event_seals(hub, {str(ORDER): order(ORDER, "shipped")})
@@ -216,11 +208,11 @@ def test_06_a_record_found_unchanged_by_an_overlapped_read_and_changed_since_is_
 WAITS_S = [30, 120, 600, 3600]  # design decision 4: 30 seconds, then 2 minutes, 10 minutes and 1 hour
 
 
-def overtaken_fetch(hub: Hub) -> float:
-    """Order 1001's event seal fetches it, held back, while a whole comparison is sealed; gives the event's wait after.
+def overtaken(hub: Hub) -> None:
+    """Order 1001's event seal fetches it, held back, while a whole comparison is sealed.
 
     The shop's order is different at every question, so the fetch, overlapped by the comparison's
-    seal, is not sure: its event waits for its next try.
+    seal, is not sure: its event is tried again.
     """
     fetch = len(hub.shop.asked("fetch")) + 1
     hub.shop.hold("fetch")
@@ -231,10 +223,14 @@ def overtaken_fetch(hub: Hub) -> float:
         hub.run_next(hub.worker(), kind)
     hub.shop.let_go("fetch", fetch)
     sealing.join()
+
+
+def overtaken_fetch(hub: Hub) -> float:
+    """An overtaken fetch of order 1001 (`overtaken`); gives its event's wait for its next try."""
+    overtaken(hub)
     return hub.event_wait_s(ORDER)
 
 
-@pytest.mark.xfail(strict=True, reason="task 3.8: an event seal's own 'not sure' waits as a try")
 def test_07_a_record_that_changes_at_every_fetch_waits_longer_each_time(hub: Hub):
     hub.shop.has({str(ORDER): "changing"})
     hub.push(ORDER)
@@ -244,13 +240,12 @@ def test_07_a_record_that_changes_at_every_fetch_waits_longer_each_time(hub: Hub
     assert [round(each) for each in waits] == WAITS_S
 
 
-@pytest.mark.xfail(strict=True, reason="task 3.8: an event seal's own 'not sure' is set aside after retry-for")
 def test_07_a_record_that_changes_at_every_fetch_ends_set_aside_once_its_retry_for_has_passed(hub: Hub):
     hub.shop.has({str(ORDER): "changing"})
     hub.push(ORDER)
     overtaken_fetch(hub)
     hub.set("orders", "retry-for", "0s")
 
-    overtaken_fetch(hub)
+    overtaken(hub)
 
     assert [reason for reason in hub.set_aside(ORDER) if "it kept changing while it was read" in reason] != []

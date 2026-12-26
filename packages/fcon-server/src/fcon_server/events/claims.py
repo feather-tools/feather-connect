@@ -40,6 +40,7 @@ from fcon_server.store.transaction import Transaction
 RETRY_WAITS = (timedelta(seconds=30), timedelta(minutes=2), timedelta(minutes=10), timedelta(hours=1))
 FETCH_FAILED = "fetch_failed"  # the set-aside record's reason kind for a fetch failed
 INVALID = "invalid"  # and for a record the transforms or the shape check set aside
+KEPT_CHANGING = "it kept changing while it was read: send its event again"  # a record no seal was sure of
 
 
 @dataclass(frozen=True)
@@ -71,8 +72,9 @@ class ClaimedEvent:
 # earliest stored first, locked row by row so two seals never take the same event. A claim cut short
 # (by a budget's window) so takes no key before one stored earlier, which by key first could wait
 # for ever (adversarial round 6), and leaves of each key only later-stored events (review F3);
-# and none is taken while an earlier-stored one of its key waits a try, which would else be sealed
-# over it when its wait ends (adversarial H1).
+# and none is taken while an earlier-stored one of its key that carries the record waits a try, which
+# would else be sealed over it when its wait ends (adversarial H1). One that only names its record,
+# to be fetched, holds back none: tickets order the answers (newest-version-wins, decision 4).
 _CLAIM = """
     WITH chosen AS (
         SELECT tenant_id, id, created_at FROM fcon.inbox_event AS event
@@ -82,7 +84,7 @@ _CLAIM = """
             AND NOT EXISTS (
                 SELECT FROM fcon.inbox_event AS earlier
                 WHERE earlier.tenant_id = %(tenant_id)s AND earlier.partition_id = %(partition_id)s
-                    AND earlier.state = 'waiting' AND earlier.key = event.key
+                    AND earlier.state = 'waiting' AND earlier.key = event.key AND earlier.kind = 'full'
                     AND earlier.not_before > statement_timestamp()
                     AND (earlier.created_at, earlier.id) < (event.created_at, event.id)
             )
@@ -410,7 +412,8 @@ class Sealed:
     `failed_for_good` are the unanswered keys whose fetch batch failed for good, each with its
     reason, set aside at once too; `failed_for_now` those whose batch failed for now, with its
     reason; `fetch_waits` those whose batch asked for a wait, which they wait when longer than the
-    schedule's.
+    schedule's. `changing` are the unanswered keys whose answer the seal was not sure of: another
+    read sealed other content meanwhile (newest-version-wins, decision 4).
     """
 
     dataset_id: UUID
@@ -428,6 +431,7 @@ class Sealed:
     failed_for_good: Mapping[str, str] = field(default_factory=dict[str, str])
     failed_for_now: Mapping[str, str] = field(default_factory=dict[str, str])
     fetch_waits: Mapping[str, timedelta] = field(default_factory=dict[str, timedelta])
+    changing: frozenset[str] = field(default_factory=frozenset[str])
 
 
 def mark_sealed(tx: Transaction, sealed: Sealed, fetch_tries: int, retry_for: str) -> Marked:
@@ -483,6 +487,8 @@ def _reason_set_aside(sealed: Sealed, key: str, fetch_tries: int, retry_for: str
 
     The reason is the last failure's: its fetch batch's, or the seal's.
     """
+    if key in sealed.changing:
+        return FETCH_FAILED, KEPT_CHANGING
     if key in sealed.failed_for_good:
         return FETCH_FAILED, f"the record could not be fetched, it failed for good: {sealed.failed_for_good[key]}"
     if sealed.failure is None:
@@ -553,8 +559,8 @@ class _Wait:
     wait: timedelta | None
 
 
-# The time each waiting event may be claimed again: its live claim's expiry, and the latest "not
-# before" of its key's events stored up to it, its own included, as the claim waits for those (H1).
+# The time each waiting event may be claimed again: its live claim's expiry, its own "not before",
+# and the latest of its key's events stored before it that carry the record, as the claim waits for those (H1).
 _NEXT_WAIT = """
     SELECT greatest(min(greatest(
             coalesce(key_not_before, '-infinity'::timestamptz),
@@ -562,7 +568,8 @@ _NEXT_WAIT = """
         )) - statement_timestamp(), interval '0') AS wait
     FROM (
         SELECT event_claim_token, claim_expires_at,
-            max(not_before) OVER (PARTITION BY key ORDER BY created_at, id) AS key_not_before
+            greatest(not_before, max(CASE WHEN kind = 'full' THEN not_before END)
+                OVER (PARTITION BY key ORDER BY created_at, id)) AS key_not_before
         FROM fcon.inbox_event
         WHERE tenant_id = %(tenant_id)s AND partition_id = %(partition_id)s AND state = 'waiting'
     ) AS waiting

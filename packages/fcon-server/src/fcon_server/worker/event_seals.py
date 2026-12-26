@@ -20,7 +20,9 @@ the version in force, takes them):
    decision 6); its blocks are written fenced by the task's token, as any read's
    (`hosting.session.run_read`);
 4. one transaction, held to the seal's time limit: the run locked, the claim checked (a lost claim
-   rolls it all back), the read sealed (`seal_in`, which makes the deliveries), the events marked,
+   rolls it all back), the read sealed (`seal_in`, which makes the deliveries), the events marked
+   (those of a record the seal was not sure of tried again, as a failed fetch's, and set aside once
+   the dataset's `retry-for` has passed: newest-version-wins, decision 4),
    each sealed key's mark moved, the task ended done, and the slice's next seal task added while
    events of it wait.
 
@@ -577,21 +579,23 @@ def _seal(
             raise LeaseLostError
         results = seal_in(tx, read.dataset, read.read_id)
         version_id = next((each.version_id for each in results if each.version_id is not None), None)
+        changing = frozenset(key for each in results for key in each.unsure)  # its own event's try, no new question
         sealed = Sealed(
             partition.dataset_id,
             partition_id,
             claimed.claim_token,
             version_id,
-            unanswered,
+            unanswered | changing,
             claim.chosen.older,
             invalid,
             claim.chosen.superseded,
             failed_for_good={key: each.reason or "" for key, each in failed if each.is_permanent},
             failed_for_now={key: each.reason or "" for key, each in failed if not each.is_permanent},
             fetch_waits={key: each.retry_after for key, each in failed if each.retry_after is not None},
+            changing=changing,
         )
         marked = mark_sealed(tx, sealed, claim.settings.tries, claim.settings.retry_for)
-        kept = [each for each in claim.chosen.sent if each.key not in unanswered and each.key not in invalid]
+        kept = [each for each in claim.chosen.sent if each.key not in sealed.unanswered and each.key not in invalid]
         keep_newest(tx, partition.dataset_id, kept)
         finish(tx, claimed)
         _next_task(tx, partition.dataset_name, partition_id)

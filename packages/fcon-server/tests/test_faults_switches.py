@@ -50,7 +50,6 @@ def test_17_an_event_stored_with_its_record_before_fetch_came_in_is_fetched(
         assert (hub.kept(ORDER) or {}).get("status") == "as-fetched"
 
 
-@pytest.mark.xfail(strict=True, reason="task 3.7: tickets noted for every answer of a pushed dataset, scheduled or not")
 def test_17_a_schedule_cleared_while_its_comparison_is_open_still_lets_no_older_copy_win(hub: Hub):
     hub.seal_order(ORDER, "new", amount=10)
     hub.shop.has({str(ORDER): order(ORDER, "new", amount=12)})

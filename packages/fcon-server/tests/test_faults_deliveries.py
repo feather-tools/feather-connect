@@ -91,10 +91,7 @@ BRINGERS: dict[str, Callable[[Hub], None]] = {
     "question": by_a_question,
     "checked-delete": by_a_checked_delete,
 }
-QUESTION_XFAIL = pytest.mark.xfail(strict=True, reason="task 3.8: a seal not sure of a record asks for it again")
-BROUGHT = [
-    pytest.param(BRINGERS[name], id=name, marks=[QUESTION_XFAIL] if name == "question" else []) for name in BRINGERS
-]
+BROUGHT = [pytest.param(BRINGERS[name], id=name) for name in BRINGERS]
 
 
 @pytest.mark.parametrize("bring", BROUGHT)

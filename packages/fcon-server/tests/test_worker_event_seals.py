@@ -1359,8 +1359,8 @@ def a_keys_event_delayed_by_a_failing_fetch(shop: Shop) -> None:
     shop.push_and_seal("fetched", Event("evt-1", key="1001"))
 
 
-def test_a_keys_newer_event_waits_while_an_earlier_one_of_its_key_waits_a_try(shop: Shop):
-    """Adversarial H1: sealed now, the earlier event's retry would seal its older record over it."""
+def test_a_keys_newer_event_to_fetch_is_sealed_while_an_earlier_one_of_its_key_waits_a_try(shop: Shop):
+    """Newest-version-wins, decision 4: an event that only names its record holds back none; tickets order the answers."""
     a_keys_event_delayed_by_a_failing_fetch(shop)
     shop.holds({"1001": {"order_id": 1001, "status": "paid"}})
     shop.push_only("fetched", Event("evt-2", key="1001"))
@@ -1369,25 +1369,23 @@ def test_a_keys_newer_event_waits_while_an_earlier_one_of_its_key_waits_a_try(sh
 
     assert [(row.event_id, row.state, row.tries) for row in events(shop, "fetched")] == [
         ("evt-1", "waiting", 1),
-        ("evt-2", "waiting", 0),
+        ("evt-2", "done", 0),
     ]
 
 
-def test_a_keys_newer_event_leaves_the_slices_next_seal_waiting_out_the_earlier_ones_try(shop: Shop):
-    """Adversarial H1: the slice is not sealed every few seconds while its events cannot be taken."""
+def test_a_keys_newer_event_to_fetch_has_the_slices_next_seal_wait_for_no_earlier_try(shop: Shop):
+    """Newest-version-wins, decision 4: the slice's seal starts as soon as the newer event may be claimed."""
     a_keys_event_delayed_by_a_failing_fetch(shop)
-    shop.push_only("fetched", Event("evt-2", key="1001"))
-
-    shop.sealed()
 
     with shop.store.transaction(shop.tenant) as tx:
+        store_events(tx, pushed_dataset(tx, f"{shop.package}.fetched"), [Event("evt-2", key="1001")])
         found = tx.fetch_one(
             Wait,
             "SELECT not_before - statement_timestamp() AS wait FROM fcon.task"
             " WHERE tenant_id = %(tenant_id)s AND kind = 'seal' AND state = 'queued'",
         )
     assert found is not None
-    assert found.wait > timedelta(seconds=20)
+    assert found.wait < timedelta(seconds=20)
 
 
 @dataclass(frozen=True)

@@ -55,6 +55,17 @@ class Listing(MemorySource):  # pushed records whose source can also list them a
 
 listed = fc.Dataset("listed", source=Listing([], key="id"), key="id", change=fc.Events(), partition=fc.ByKeyHash(1))
 listed_flow = fc.Flow("listed-copy", listed, to=[MemoryDestination("listed-copy-destination")], schedule="0 2 * * *")
+
+
+class Fetching(Listing):  # and fetches a record by its key
+    def fetch(self, ctx, keys):
+        yield fc.Block([self.records[key] for key in keys if key in self.records], last=True)
+
+
+fetching = fc.Dataset("fetching", source=Fetching([], key="id"), key="id", change=fc.Events(), partition=fc.ByKeyHash(1))
+fetching_flow = fc.Flow(
+    "fetching-copy", fetching, to=[MemoryDestination("fetching-copy-destination")], schedule="0 2 * * *"
+)
 """
 
 TIME_LIMIT_S = 600.0
@@ -286,3 +297,61 @@ def test_an_event_that_comes_while_a_comparisons_seal_waits_gets_a_seal_of_its_o
         store_events(tx, pushed_dataset(tx, f"{package}.listed"), [Event("evt-2", record={"id": 2})])
 
     assert state(store, tenant, _HOSTED_SEALS, partition.id) == ["queued"]
+
+
+_QUESTIONS = """
+    SELECT state FROM fcon.inbox_event WHERE tenant_id = %(tenant_id)s AND partition_id = %(id)s AND kind = 'trigger'
+"""
+
+
+def overtaken_comparison(store: Store, tenant: Context, package: str, name: str) -> Sealing:
+    """A comparison of dataset `name` whose read of record 1 was overtaken by a fetch sealed meanwhile; its seal claimed."""
+    with store.transaction(tenant) as tx:
+        flow = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.{name}-copy"})
+        dataset = tx.fetch_one(Id, _ENTRY, {"name": f"{package}.{name}"})
+        assert flow is not None and dataset is not None
+        tx.insert(OPERATOR_SETTING, {"entry_id": flow.id, "setting": "on", "value": "on"})
+        partition = ensure_partition(tx, dataset.id, parse_scheme("bucket:1"), {"bucket": 0})
+        run_id = add_run(tx, NewRun(flow_id=flow.id, started_by="backfill"))
+        assert run_id is not None
+        start_run(tx, run_id)
+        add_task(tx, NewTask("read", flow.id, "1.0", run_id=run_id, partition_id=partition.id))
+        add_task(tx, NewTask("seal", flow.id, "1.0", run_id=run_id, partition_id=partition.id))
+        read = claim(tx, default_settings())
+        assert read is not None
+        found = partition_of(tx, read)
+    data = dataset_of(found.dataset_id, found.definition, found.package_version_id)
+    comparison = start_read(store, tenant, data, [{"bucket": 0}], read_id=read.id, way="comparison")
+    fetch = start_read(store, tenant, data, way="fetch")
+    fetch.add([{"id": 1, "status": "shipped"}])
+    fetch.seal()
+    comparison.add([{"id": 1, "status": "paid"}])
+    with store.transaction(tenant) as tx:
+        finish(tx, read)
+        seal = claim(tx, default_settings())
+    assert seal is not None
+    return Sealing(seal, read.id, partition.id)
+
+
+def test_a_comparisons_seal_asks_again_for_a_record_it_was_not_sure_of(store: Store, tenant: Context, package: str):
+    work = overtaken_comparison(store, tenant, package, "fetching")
+
+    sealed(store, tenant, work.seal)
+
+    assert state(store, tenant, _QUESTIONS, work.partition_id) == ["waiting"]
+
+
+def test_a_comparisons_seal_that_asks_again_adds_the_slices_event_seal(store: Store, tenant: Context, package: str):
+    work = overtaken_comparison(store, tenant, package, "fetching")
+
+    sealed(store, tenant, work.seal)
+
+    assert state(store, tenant, _HOSTED_SEALS, work.partition_id) == ["queued"]
+
+
+def test_a_seal_of_a_dataset_that_cannot_fetch_asks_nothing_again(store: Store, tenant: Context, package: str):
+    work = overtaken_comparison(store, tenant, package, "listed")
+
+    sealed(store, tenant, work.seal)
+
+    assert state(store, tenant, _QUESTIONS, work.partition_id) == []
