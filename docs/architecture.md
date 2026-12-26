@@ -134,7 +134,10 @@ the other rows'.
 transaction: each event's id is taken once in `fcon.inbox_event_id` (a repeat is counted, not
 stored), the event lands in `fcon.inbox_event`, split by day, in the slice its key's hash names,
 and that slice gets its seal task in the flow's day's run, due a few seconds later or at once
-when many wait. That seal task is *hosted* (`task.is_hosted`): a worker hosting the package
+when many wait. When the dataset's source can fetch, every event is kept by its key alone: one
+that sends the whole record, or says it was deleted, has the rest dropped at the edge, and the
+source is asked for the record as it is now; only an event with no key to be found, or whose two
+keys differ, is refused. That seal task is *hosted* (`task.is_hosted`): a worker hosting the package
 claims the slice's events row by row, sends their records (or, for events that only name a
 record, the keys to `fetch`, once per key) to the host, which runs the dataset's transforms and
 shape check as on any read, and seals what comes back in one transaction that marks the events

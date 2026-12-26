@@ -144,6 +144,26 @@ def test_a_key_of_any_type_finds_its_row(shop: Shop, context: MakeContext, colum
     assert (now[f"{key}#0"] or {})["amount"] == Decimal(100)
 
 
+@pytest.mark.parametrize(
+    ("made", "column"),
+    [
+        ("CREATE TYPE size AS ENUM ('small', 'large')", "size"),
+        ("CREATE DOMAIN document AS jsonb", "document"),
+    ],
+    ids=["enum", "domain over jsonb"],
+)
+def test_a_key_of_a_type_made_in_the_database_finds_its_row(shop: Shop, context: MakeContext, made: str, column: str):
+    """The approval gate asks Postgres to cast each key, whatever the column's type: only a fetch is pickier."""
+    shop.execute(made)
+    shop.execute(f"CREATE TABLE price (item {column} PRIMARY KEY, amount numeric)")
+    key = "large" if column == "size" else "7"
+    shop.execute("INSERT INTO price VALUES (%s, 100)", (key,))
+
+    now = _writer(shop).current(context(shop.settings()), [_price(key)])
+
+    assert (now[f"{key}#0"] or {})["amount"] == Decimal(100)
+
+
 def test_a_key_longer_than_its_column_is_not_taken_for_a_shorter_one(shop: Shop, context: MakeContext):
     shop.execute("CREATE TABLE price (item varchar(4) PRIMARY KEY, amount numeric)")
     shop.execute("INSERT INTO price VALUES ('AB-1', 100)")

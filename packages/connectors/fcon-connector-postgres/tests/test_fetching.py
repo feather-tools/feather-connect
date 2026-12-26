@@ -123,6 +123,37 @@ def test_a_key_of_a_type_whose_text_is_not_its_value_fails_the_fetch(
     assert f"a key of type {column}" in refused.value.reason
 
 
+@pytest.mark.parametrize(
+    ("made", "column", "key"),
+    [
+        ("CREATE TYPE size AS ENUM ('small', 'large')", "size", "large"),
+        ("CREATE DOMAIN code AS text CHECK (VALUE <> '')", "code", "AB-1"),
+    ],
+    ids=["enum", "domain over text"],
+)
+def test_a_key_of_an_enum_or_a_domain_over_an_accepted_type_is_fetched(
+    shop: Shop, context: MakeContext, made: str, column: str, key: str
+):
+    """An enum's label, and a domain's value of an accepted type, cast back to themselves."""
+    shop.execute(made)
+    shop.execute(f"CREATE TABLE orders (order_id {column}); INSERT INTO orders VALUES ('{key}')")  # noqa: S608  # the test's own
+    source = TableSource(table=shop.table("orders"), key="order_id")
+
+    blocks = _fetch(source, shop, context, key, "small" if column == "size" else "ZZ-9")
+
+    assert (_found(blocks), len(_gone(blocks))) == ([key], 1)
+
+
+def test_a_key_of_a_domain_over_another_type_fails_the_fetch(shop: Shop, context: MakeContext):
+    shop.execute("CREATE DOMAIN document AS jsonb; CREATE TABLE orders (order_id document)")
+    source = TableSource(table=shop.table("orders"), key="order_id")
+
+    with pytest.raises(Fail) as refused:
+        _fetch(source, shop, context, "1001")
+
+    assert "document can't be looked up" in refused.value.reason
+
+
 def test_a_value_the_querys_own_code_refuses_fails_the_fetch(shop: Shop, context: MakeContext):
     """The error is of the same kind as a key its column can't hold, but the row is there."""
     shop.execute(ORDERS)

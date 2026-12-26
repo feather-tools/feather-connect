@@ -21,14 +21,18 @@ from fcon_connector_postgres.values import kept
 from fcon_sdk.changes import Fail
 
 # The key column's type by its name, for a cast that never cuts a key short: without a length, and
-# with -1 for "none given", or `char` would be named as `character`, which a cast reads as one letter.
-_KEY_TYPE = "SELECT format_type(pg_typeof((SELECT r.{key} FROM {rows} AS r LIMIT 0))::oid, -1)"
+# with -1 for "none given", or `char` would be named as `character`, which a cast reads as one letter;
+# and whether its text is its value: an enum, or a type (or a domain over one) of those given.
+_KEY_TYPE = """
+    SELECT format_type(t.oid, -1), t.typtype = 'e' OR format_type(coalesce(nullif(t.typbasetype, 0), t.oid), -1) = ANY(%s)
+    FROM pg_type AS t WHERE t.oid = pg_typeof((SELECT r.{key} FROM {rows} AS r LIMIT 0))
+"""
 # The keys are cast, not the column, so the key's index is used.
 _ROWS = "SELECT asked.key, r.* FROM unnest(%s::text[]) AS asked (key) JOIN {rows} AS r ON r.{key} = asked.key::{type}"
 _HELD = "SELECT %s::text::{type}"
-# The key types whose text, as a record's key spells it, casts back to the same value: a key of one that
-# won't cast, or finds no row, is not there. Any other type's key may be spelled otherwise (a `jsonb`
-# "1001" as 1001, which casts back to a number; an array as [1, 2]), so it is never looked up.
+# The key types whose text, as a record's key spells it, casts back to the same value: a fetched key of
+# one that won't cast, or finds no row, is not there. Any other type's key may be spelled otherwise (a
+# `jsonb` "1001" as 1001, which casts back to a number; an array as [1, 2]), so a fetch never looks it up.
 _TEXT_IS_VALUE = frozenset({
     "smallint", "integer", "bigint", "numeric", "real", "double precision", "boolean", "uuid", "text",
     "character varying", "bpchar", "citext", "date", "time without time zone",
@@ -52,22 +56,26 @@ def rows_now(connection: Connection, table: str, key: str, keys: Sequence[str]) 
     return dict(rows_by_key(connection, identifier(table), key, list(dict.fromkeys(keys))))
 
 
-def rows_by_key(connection: Connection, rows: sql.Composable, key: str, keys: Sequence[str]) -> list[KeyedRow]:
+def rows_by_key(
+    connection: Connection, rows: sql.Composable, key: str, keys: Sequence[str], *, fetching: bool = False
+) -> list[KeyedRow]:
     """Every row of `rows` (a table, or a query as a subquery) whose `key` column is one of `keys`, each after the key asked for.
 
-    A key its column can't hold has no row. A key column of a type whose text is not its value
-    (`_TEXT_IS_VALUE`) raises `Fail`, before anything is looked up. Any other error is raised, a
-    value refused by the query's own code included, so a caller never takes an error for "not there".
+    A key its column can't hold has no row. When `fetching`, where a key with no row is a delete, a
+    key column whose text is not its value (not an enum, nor of `_TEXT_IS_VALUE`) raises `Fail`
+    before anything is looked up. Any other error is raised, a value refused by the query's own code
+    included, so a caller never takes an error for "not there".
     """
     names = {"rows": rows, "key": sql.Identifier(key)}
-    # The empty parameters are given so a `%%` in a query is read as `%`, here as in the statement below.
-    found = cast(tuple[str], connection.execute(sql.SQL(_KEY_TYPE).format(**names), ()).fetchone())
+    # Given parameters, a `%%` in a query is read as `%`, here as in the statement below.
+    asked = connection.execute(sql.SQL(_KEY_TYPE).format(**names), (list(_TEXT_IS_VALUE),))
+    found = cast(tuple[str, bool], asked.fetchone())
     key_type = sql.SQL(cast(LiteralString, found[0]))  # Postgres's own spelling of a type, quoted where it needs to be
     statement = sql.SQL(_ROWS).format(**names, type=key_type)
-    if found[0] not in _TEXT_IS_VALUE:
+    if fetching and not found[1]:
         raise Fail(
             f"a key of type {found[0]} can't be looked up by the text a record's key is kept as: "
-            "key the stream by a column of numbers, text, a uuid, a date or a time"
+            "key the stream by a column of numbers, text, a uuid, a date, a time or an enum"
         )
     return _rows(connection, statement, sql.SQL(_HELD).format(type=key_type), list(keys))
 

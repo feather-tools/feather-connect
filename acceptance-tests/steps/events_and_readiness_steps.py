@@ -240,6 +240,11 @@ def step_sends_ten_triggers(context, order_id):
     _push(context, *(ec.trigger_event(order_id) for _ in range(10)))
 
 
+@when('the shop sends order {order_id:d} whole, status "{status:Name}"')
+def step_sends_whole_to_a_fetching_dataset(context, order_id, status):
+    _push(context, ec.full_event(order_id, status))
+
+
 @when("the shop sends an event naming order {order_id:d}")
 def step_sends_trigger(context, order_id):
     _push(context, ec.trigger_event(order_id))

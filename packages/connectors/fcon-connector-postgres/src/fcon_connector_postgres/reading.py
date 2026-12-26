@@ -90,7 +90,7 @@ class _RowSource(Source, ABC):
         batches = list(batched(dict.fromkeys(keys), self.block_size, strict=False)) or [()]
         with connected(ctx, self._where(ctx)) as connection:
             for number, batch in enumerate(batches, start=1):
-                found = rows_by_key(connection, self._rows(), self.key, batch) if batch else []
+                found = rows_by_key(connection, self._rows(), self.key, batch, fetching=True) if batch else []
                 there = {asked for asked, _ in found}
                 gone = [Deleted(key) for key in batch if key not in there]
                 yield Block([record for _, record in found], deletes=gone, last=number == len(batches))

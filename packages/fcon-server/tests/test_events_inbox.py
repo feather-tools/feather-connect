@@ -145,6 +145,26 @@ def test_a_trigger_event_names_its_key_with_no_payload(store: Store, tenant: Con
     assert (row.kind, row.key, row.payload) == ("trigger", "1001", None)
 
 
+@pytest.mark.parametrize(
+    "event",
+    [
+        Event("evt-1", record={"order_id": 1001, "amount": "10.00"}),
+        Event("evt-1", record={"order_id": 1001}, is_deleted=True),
+        Event("evt-1", key="1001", is_deleted=True),
+        Event("evt-1", record={"order_id": 1001}, key="1001"),
+    ],
+    ids=["a record", "a record deleted", "a key deleted", "a record and its key"],
+)
+def test_an_event_to_a_dataset_that_fetches_is_kept_by_its_key_alone(store: Store, tenant: Context, event: Event):
+    """The source is asked for the record as it is now: the rest of what came is dropped, a delete too."""
+    triggers = a_pushed_catalog(store, tenant, event_kind="trigger")
+
+    store_in(store, tenant, triggers, event)
+
+    [row] = inbox(store, tenant, triggers)
+    assert (row.kind, row.key, row.payload, row.is_deleted) == ("trigger", "1001", None, False)
+
+
 def test_an_event_keeps_the_sources_sequence_and_envelope(store: Store, tenant: Context, pushed: PushedCatalog):
     event = Event("evt-1", record={"order_id": 1001}, sequence=7, source="shop", is_deleted=True)
 
@@ -337,11 +357,14 @@ def test_a_full_event_that_breaks_a_rule_is_refused(store: Store, tenant: Contex
         Event("evt-1", key="k" * 201),
         Event("evt-1", key=""),
         Event("evt-1"),
-        Event("evt-1", record={"order_id": 1001}),
-        Event("evt-1", key="1001", is_deleted=True),
+        Event("evt-1", is_deleted=True),
+        Event("evt-1", record={"amount": "10.00"}),
+        Event("evt-1", record={"order_id": 10.5}),
+        Event("evt-1", record={"order_id": 1001}, key="1002"),
     ],
-    ids=["key too long", "empty key", "no key", "a record", "deleted"],
-)
+    ids=["key too long", "empty key", "no key", "deleted with no key", "a record with no key", "a key not whole",
+         "two keys"],
+)  # fmt: skip
 def test_a_trigger_event_that_breaks_a_rule_is_refused(store: Store, tenant: Context, event: Event):
     triggers = a_pushed_catalog(store, tenant, event_kind="trigger")
 

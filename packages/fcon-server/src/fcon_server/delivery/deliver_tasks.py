@@ -83,6 +83,11 @@ _BORROWED = """
     LIMIT 1
 """
 
+_SET_TRIGGER = """
+    UPDATE fcon.task SET trigger = %(trigger)s, updated_at = %(now)s, updated_by = %(engine)s, row_version = row_version + 1
+    WHERE tenant_id = %(tenant_id)s AND id = %(id)s
+"""
+
 # The scheduled deliver tasks not yet claimed of the same route and slice, their delivery before this
 # one. One held by a claim right now is left out, not waited for: it is about to run. One parked on its
 # budget's scheduled share is queued, so its next claim tries the urgent share.
@@ -145,6 +150,19 @@ def add_deliver_task(tx: Transaction, route_id: UUID, delivery_id: UUID) -> None
     if trigger in URGENT:
         params = {"trigger": trigger, "delivery_id": delivery_id, "urgent": list(URGENT)}
         tx.execute(_LEND, params | {"now": tx.now(), "engine": ENGINE})
+
+
+def borrow_urgency(tx: Transaction, task_id: UUID, delivery_id: UUID) -> bool:
+    """Gives the delivery's task the urgency of an open delivery behind it, when one has it; whether it did.
+
+    For a claimed task, which none lent it to: it parks on its budget, and its next claim may try
+    the urgent share (ADR 0056; #214).
+    """
+    borrowed = tx.fetch_one(_Started, _BORROWED, {"delivery_id": delivery_id, "urgent": list(URGENT)})
+    if borrowed is None:
+        return False
+    tx.execute(_SET_TRIGGER, {"id": task_id, "trigger": borrowed.trigger, "now": tx.now(), "engine": ENGINE})
+    return True
 
 
 def _started_by(tx: Transaction, delivery_id: UUID) -> Trigger:
