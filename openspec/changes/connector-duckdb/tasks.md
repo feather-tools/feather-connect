@@ -1,18 +1,18 @@
 ## 1. First-time setup — `acceptance-tests/` exists; only what this change adds
 
-- [ ] 1.1 The shop's file for the scenarios (a page object): a DuckDB file of its own, its tables, the record of changes created or not, a report program that holds it open, and questions about what its tables hold (pages/shop_file.py)
-- [ ] 1.2 A scenario project that installs `fcon-connector-duckdb` into the flow package "shop-flows", binds its operations and streams through the connection "shop-file", records it, sets both sides, delivers, reverses and reads back (pages/duckdb_project.py)
+- [x] 1.1 The shop's file for the scenarios (a page object): a DuckDB file of its own, its tables, the record of changes created or not, a report program that holds it open, and questions about what its tables hold (pages/shop_file.py)
+- [x] 1.2 A scenario project that installs `fcon-connector-duckdb` into the flow package "shop-flows", binds its operations and streams through the connection "shop-file", records it, sets both sides, delivers, reverses and reads back (pages/duckdb_project.py)
 
 ## 2. Step definitions — one task per group of pending steps; each = fails for the right reason → implement → passes → commit
 
-- [ ] 2.1 duckdb-connector: rows written by key
-- [ ] 2.2 duckdb-connector: deletes removed, kept or marked, as the flow chose
-- [ ] 2.3 duckdb-connector: a slice replaced; rows appended
-- [ ] 2.4 duckdb-connector: a delivery reversed; one 31 days old refused
-- [ ] 2.5 duckdb-connector: a table one flow wrote read back by another; order 1003, written late; the rows a query gives
-- [ ] 2.6 duckdb-connector: a busy file waited for and named; a missing file never made
-- [ ] 2.7 duckdb-connector: a missing record of changes stops a delivery; every operation checked without writing; MotherDuck without its token refused
-- [ ] 2.8 flow-library: settings read without an optional secret
+- [x] 2.1 duckdb-connector: rows written by key
+- [x] 2.2 duckdb-connector: deletes removed, kept or marked, as the flow chose
+- [x] 2.3 duckdb-connector: a slice replaced; rows appended
+- [x] 2.4 duckdb-connector: a delivery reversed; one 31 days old refused
+- [x] 2.5 duckdb-connector: a table one flow wrote read back by another; order 1003, written late; the rows a query gives
+- [x] 2.6 duckdb-connector: a busy file waited for and named; a missing file never made
+- [x] 2.7 duckdb-connector: a missing record of changes stops a delivery; every operation checked without writing; MotherDuck without its token refused
+- [x] 2.8 flow-library: settings read without an optional secret
 
 ## 3. What no scenario drives — each arrives with the inner test that needs it
 
@@ -25,7 +25,7 @@
 - [x] 3.7 What the table has now (`current`), with the kit's check
 - [x] 3.8 The sources: `table` and `query`, by a change column or whole, from a copy; `fetch`; the kit's resume and fetch checks (design 3)
 - [x] 3.9 The self-check: each side opens the database; each operation tries the record of changes
-- [ ] 3.10 Docs: the package's README (what it supports, its limits, the record's SQL, trying MotherDuck by hand, trademarks), `docs/architecture.md`, `docs/deploy.md` (the file's folder on the worker), `docs/runbook.md` (a busy, missing or closed-off file), `docs/requirements.md` § 7 (R13.3, R13.14, R3.34)
+- [x] 3.10 Docs: the package's README (what it supports, its limits, the record's SQL, trying MotherDuck by hand, trademarks), `docs/architecture.md`, `docs/deploy.md` (the file's folder on the worker), `docs/runbook.md` (a busy, missing or closed-off file), `docs/requirements.md` § 7 (R13.3, R13.14, R3.34)
 
 ## 4. Completion
 
