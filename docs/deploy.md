@@ -271,9 +271,24 @@ Then, on the machine:
 Every flow package on that worker can then open the file. For data another package must not see, use
 MotherDuck, where each connection has its own token, or Postgres.
 
-Use a local disk, not a network share, and run the flows that use the file on that one worker: with
-several workers, each would look for the file on its own machine. A report tool that keeps the file
+Use a local disk, not a network share. Any worker may run any flow, so every worker must find the folder
+at the same path: run them all on this machine, each with the volume. With workers on several machines,
+use MotherDuck. A report tool that keeps the file
 open stops deliveries until it closes it (`docs/runbook.md`).
+
+### MotherDuck
+
+For a MotherDuck database, DuckDB downloads its MotherDuck extension, a signed program library, into the
+package host's own folder on first use. Docker lets no program run from that folder, so change its
+line under `tmpfs:` of the `worker` in `deploy/compose.yaml`:
+
+```yaml
+      - /var/lib/fcon/hosts:mode=0755,exec
+```
+
+A package's code can then also run other programs it writes there; it stays its own user, with no
+right and no other package's files. The worker must reach `extensions.duckdb.org` and MotherDuck over
+https. This has not been tried in the production setup yet.
 
 ## A cloud host that runs containers
 

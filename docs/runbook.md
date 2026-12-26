@@ -259,14 +259,16 @@ the sign-in".
 - **What to do:** turn TLS on at the database; for a certificate from a private authority, set
   `tls_mode` to `require` on both sides until the connector takes that authority's certificate;
   only for a database on the same private network, and with a reason, set `disable`.
+
 ### A DuckDB read or delivery waits because the file is busy
 
 - **What it means:** "the file <path> is busy: <program> (process <number>) has it open". One program
   at a time may write a DuckDB file, and none may write while another reads it. The connector waits
   10 seconds for the file, then the task is tried again, 6 times over about half an hour.
-- **First checks:** the message names the program and its process number, or only the number when
-  another user started it: `ps -p <number>` says what it is. One in another container is "another
-  program".
+- **First checks:** a program inside the worker's container is named with its process number there:
+  `docker compose -f deploy/compose.yaml exec worker cat /proc/<number>/cmdline` shows it. "Another
+  program" is one outside it, on the machine itself or in another container: on the machine,
+  `sudo fuser -v <the file's path there>` lists who has the file open.
 - **What to do:** close it there: often a DuckDB command line or a report tool left open. The next
   try writes the block. When the tries ran out, retry the delivery. For a report tool that must stay
   open, have it open the file for each query, or give it a copy.
@@ -277,8 +279,8 @@ the sign-in".
   folder is not mounted in the worker's container, or another worker ran the task. "The worker's user
   may not open <path>": the package hosts' users have no right to the file or its folder. The
   connector never makes a file.
-- **First checks:** `fcon connections show <name>` gives the path; look for it on the machine named,
-  inside the worker's container (`docker compose -f deploy/compose.yaml exec worker ls -l <path>`).
+- **First checks:** `fcon connections show <name>` gives the path; look for it on the machine named
+  (under Docker Compose that name is the worker's container id), inside the worker's container (`docker compose -f deploy/compose.yaml exec worker ls -l <path>`).
 - **What to do:** correct the path, the volume or the rights as `docs/deploy.md`, "A DuckDB file",
   says; test the connection, then retry.
 
