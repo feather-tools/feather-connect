@@ -1,23 +1,23 @@
 ## 1. First-time setup — `acceptance-tests/` exists; only what this change adds
 
 - [x] 1.1 ERP 1's new questions for a program and a test (page objects): fetch a token and see its session, post a sales order with item prices, post a goods issue with a reference document, read documents by their reference through the write iFlow, read what ERP 1 holds of sales orders, material documents and item prices, switch on `answer-lost` and `csrf-token-expired-once` (pages/erp_program.py, pages/erp_control_api.py)
-- [ ] 1.2 The scenario project grows a flow that posts the sales of "shop-erp": a dataset "sales" a scenario fills (the sale INV-000001 and the others it names, and a later version of one), a route transform mapping a sale to a sales order (with its PPR0 price) and to a goods movement (plant 1010, storage location 101A, movement type 251), routed to the operations "sales_orders" and "goods_movements"; the write side set as an operator sets it; what each delivery says of each change read with the delivery commands (pages/sap_project.py)
+- [x] 1.2 The scenario project grows a flow that posts the sales of "shop-erp": a dataset "sales" a scenario fills (the sale INV-000001 and the others it names, and a later version of one), a route transform mapping a sale to a sales order (with its PPR0 price) and to a goods movement (plant 1010, storage location 101A, movement type 251), routed to the operations "sales_orders" and "goods_movements"; the write side set as an operator sets it; what each delivery says of each change read with the delivery commands (pages/sap_project.py)
 
 ## 2. Step definitions — one task per group of pending steps; each = fails for the right reason → implement → passes → commit
 
-- [ ] 2.1 sap-s4-cpi-connector: a sale posted as sales order 1000000001, its number kept by the delivery
-- [ ] 2.2 sap-s4-cpi-connector: the sales order keeps the price charged at the till
-- [ ] 2.3 sap-s4-cpi-connector: the sale's goods movement, material document 4900000001
-- [ ] 2.4 sap-s4-cpi-connector: a lost answer leaves one sales order and one material document
-- [ ] 2.5 sap-s4-cpi-connector: two documents found for one sale fail the posting, naming both
-- [ ] 2.6 sap-s4-cpi-connector: a sale numbered beyond 16 characters refused for the goods movement
-- [ ] 2.7 sap-s4-cpi-connector: a sale of FG-9999 refused with SAP's message, INV-000001 posted
-- [ ] 2.8 sap-s4-cpi-connector: a posted sale changed later refused, naming sales order 1000000001
-- [ ] 2.9 sap-s4-cpi-connector: a token expired once is fetched again; refused twice, the posting fails
-- [ ] 2.10 sap-s4-cpi-connector: CPI's allow-list refusing the posting is named
-- [ ] 2.11 sap-s4-cpi-connector: ERP 1's call log shows each operation's token fetch then its post, through the write iFlow
+- [x] 2.1 sap-s4-cpi-connector: a sale posted as sales order 1000000001, its number kept by the delivery
+- [x] 2.2 sap-s4-cpi-connector: the sales order keeps the price charged at the till
+- [x] 2.3 sap-s4-cpi-connector: the sale's goods movement, material document 4900000001
+- [x] 2.4 sap-s4-cpi-connector: a lost answer leaves one sales order and one material document
+- [x] 2.5 sap-s4-cpi-connector: two documents found for one sale fail the posting, naming both
+- [x] 2.6 sap-s4-cpi-connector: a sale numbered beyond 16 characters refused for the goods movement
+- [x] 2.7 sap-s4-cpi-connector: a sale of FG-9999 refused with SAP's message, INV-000001 posted
+- [x] 2.8 sap-s4-cpi-connector: a posted sale changed later refused, naming sales order 1000000001
+- [x] 2.9 sap-s4-cpi-connector: a token expired once is fetched again; refused twice, the posting fails
+- [x] 2.10 sap-s4-cpi-connector: CPI's allow-list refusing the posting is named
+- [x] 2.11 sap-s4-cpi-connector: ERP 1's call log shows each operation's token fetch then its post, through the write iFlow
 - [ ] 2.12 sap-s4-cpi-connector: the connection's test on the write side; the older iFlow named against 1.1.0
-- [ ] 2.13 sap-s4-cpi-connector: the archive's write allow-list and its write user
+- [x] 2.13 sap-s4-cpi-connector: the archive's write allow-list and its write user
 - [x] 2.14 erp-simulator: documents found by reference; item prices kept; token with a session; answer lost; token expiring once; iFlows say 1.1.0; postings meet the failure scenarios (the modified one)
 
 ## 3. What no scenario drives — each arrives with the inner test that needs it
