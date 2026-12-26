@@ -30,12 +30,12 @@
 - [x] 3.6 The self-check's write side: `_info`, then a token fetch on each operation's entity set (design 8)
 - [x] 3.7 The iFlow source: the write entry point's sender and receiver headers, the parameter `S4_WRITE_CREDENTIAL` (`FCON_S4_WRITE`) on its receiver, and the build's defaults (design 7)
 - [x] 3.8 Logs: a block's start with its correlation id; no token, cookie, secret or record value in a log line or a reason
-- [ ] 3.9 Docs: the package's README (the two operations and their records, repeat safety, what is refused, the CPI setup of role `fcon.write` and the write SAP user's rights), `docs/runbook.md` (a refused security token, a sale refused by SAP, a posted sale that changed, two documents for one sale), `docs/requirements.md` § 7 (R13.8, R13.20, R13.21)
-- [ ] 3.10 At sync, the main sap-s4-cpi-connector spec's Purpose: the connector posts sales; the write entry point lets the postings through
+- [x] 3.9 Docs: the package's README (the two operations and their records, repeat safety, what is refused, the CPI setup of role `fcon.write` and the write SAP user's rights), `docs/runbook.md` (a refused security token, a sale refused by SAP, a posted sale that changed, two documents for one sale), `docs/requirements.md` § 7 (R13.8, R13.20, R13.21)
+- [x] 3.10 At sync, the main sap-s4-cpi-connector spec's Purpose: the connector posts sales; the write entry point lets the postings through
 
 ## 4. Completion
 
-- [ ] 4.1 Run the change's scenarios by name: every one passes, zero pending/undefined steps, HTML report generated; CI runs the full suite
-- [ ] 4.2 Every end-of-change check of the Python column passes for the files the change touches (ruff, format, pyright strict, vulture, deptry per touched package, the touched tests with 100% coverage of the changed code), and the simulator's own checks
-- [ ] 4.3 The review, at most three rounds, its findings triaged; the PR body lists what was deliberately not handled
-- [ ] 4.4 The owner watches the review videos; then sync the specs and archive the change as the branch's last commit
+- [x] 4.1 Run the change's scenarios by name: every one passes, zero pending/undefined steps, HTML report generated; CI runs the full suite
+- [x] 4.2 Every end-of-change check of the Python column passes for the files the change touches (ruff, format, pyright strict, vulture, deptry per touched package, the touched tests with 100% coverage of the changed code), and the simulator's own checks
+- [x] 4.3 The review, at most three rounds (five, the fourth and fifth at the owner's request), its findings triaged; the PR body lists what was deliberately not handled
+- [x] 4.4 The owner watches the review videos; then sync the specs and archive the change as the branch's last commit
