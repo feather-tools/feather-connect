@@ -91,6 +91,14 @@ def test_a_piece_of_a_split_record_is_written_under_its_own_key(context: MakeCon
     assert sent(ctx) == [("PUT", "/orders/1003-1")]
 
 
+def test_a_record_set_by_the_external_id_it_holds_is_remembered_by_it(context: MakeContext):
+    ctx = context(lambda _: answer_of({}))
+
+    outcome = setting(repeat=ExternalId("ref")).write_each(ctx.ctx, upsert("1003", {**ORDER, "ref": "ABC"}))
+
+    assert (sent(ctx), outcome.dest_id) == ([("PUT", "/orders/ABC")], "ABC")
+
+
 def test_a_record_without_the_key_field_is_written_under_the_hubs_key(context: MakeContext):
     ctx = context(lambda _: answer_of({}))
 

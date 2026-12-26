@@ -81,7 +81,7 @@ class RecordDestination(Destination):
         calls = self.calls
         if calls.set is not None:
             self._taken(self._send(api, calls.set, change), calls.set, change)
-            return Outcome("applied", dest_id=self._key_of(change))
+            return Outcome("applied", dest_id=self._our_id(change))  # the key its path was filled with
         is_known = change.change_id in change.dest_ids
         if is_known and (calls.update is not None or not isinstance(calls.repeat, ExternalId)):
             return self._updated(api, change, change.dest_ids[change.change_id])
