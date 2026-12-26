@@ -1,7 +1,7 @@
 ## Context
 
 The owner agreed the order on 25-Dec-2026 (issue 164, point 5), and that the Postgres connector gains a
-fetch by key. ADR 0055 holds the order's rules; here is what else could have been built another way.
+fetch by key. ADR 0056 holds the order's rules; here is what else could have been built another way.
 
 ```mermaid
 flowchart LR

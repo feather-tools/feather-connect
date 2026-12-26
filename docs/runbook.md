@@ -470,7 +470,7 @@ is shown, not failed: the run's page and `fcon runs` say "waiting for budget sho
   normal work then stops short of the reserved share.
 - **It waits though calls are left:** when the budget's source can fetch a record by its key, scheduled
   work (polls, comparisons) stops at nine tenths of each limit, and so does urgent work (events, syncs by
-  hand); the last tenth is kept for the other (ADR 0055). Limits under 10 keep none.
+  hand); the last tenth is kept for the other (ADR 0056). Limits under 10 keep none.
 
 ### Work fails as never fitting its budget
 
@@ -507,7 +507,7 @@ it waits for the next window and carries on.
 ### A webhook's change is late
 
 A flow runs an event's work before its scheduled reads, and those before its full comparison (ADR
-0055). When an event's change still comes late:
+0056). When an event's change still comes late:
 
 - **See what waits, by what started it.** `last_claimed_at` says when work of that sort last started:
 

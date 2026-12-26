@@ -237,7 +237,7 @@ def _claimed(
 
     Plan and seal tasks whatever the worker hosts, read and deliver tasks only of the versions it hosts,
     of its own tenant: a worker hosting no package still plans and seals (engine-tasks, decision 1).
-    With `only_urgent`, only work started by hand or by an event (ADR 0055).
+    With `only_urgent`, only work started by hand or by an event (ADR 0056).
     """
     hosted = [(each.package, each.version) for each in code_of]
     try:
@@ -257,7 +257,7 @@ def _claimed(
 
 @dataclass(frozen=True)
 class _Work:
-    """Work a worker runs on a thread of its own, and whether a person or an event started it (ADR 0055)."""
+    """Work a worker runs on a thread of its own, and whether a person or an event started it (ADR 0056)."""
 
     thread: threading.Thread
     is_urgent: bool = False
@@ -266,7 +266,7 @@ class _Work:
 def _is_last_place_kept(running: Sequence[_Work], tasks_at_once: int) -> bool:
     """Whether the worker's one free place is kept for urgent work: every other runs something else.
 
-    So a long comparison never fills a worker (ADR 0055). A worker of one task at a time keeps none.
+    So a long comparison never fills a worker (ADR 0056). A worker of one task at a time keeps none.
     """
     return tasks_at_once > 1 and len(running) == tasks_at_once - 1 and not any(each.is_urgent for each in running)
 

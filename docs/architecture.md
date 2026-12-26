@@ -108,7 +108,7 @@ claims with no recorded end), catches missed wakes and closes ended days; the sc
 runs it every 30 seconds.
 
 Of one flow's waiting work, the claim takes what started it in this order (`fcon.task.trigger`, ADR
-0055): `manual` (a sync by id or a force push, once issue 208 builds them), `event`, `poll`,
+0056): `manual` (a sync by id or a force push, once issue 208 builds them), `event`, `poll`,
 `comparison`. The first two are urgent: scheduled work takes at most all but one of a flow's places,
 and all but one of a worker's. Once a minute, for each trigger, a task that has waited that long
 goes ahead of the order if none of its trigger was claimed meanwhile, so nothing is shut out.
@@ -251,7 +251,7 @@ service alone without an audit record (ADR 0048). A task's budget and priority c
 catalog when it is claimed (its dataset or route, its flow's or route's `call-priority` setting),
 never from its host. When a dataset in the code reads through the budget from a source that can fetch
 by key, urgent work (a sync by hand, an event) and scheduled work each leave the other a tenth of every
-limit: the window's urgent calls are counted apart (`used_urgent`, ADR 0055).
+limit: the window's urgent calls are counted apart (`used_urgent`, ADR 0056).
 
 ```mermaid
 sequenceDiagram

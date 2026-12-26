@@ -217,7 +217,7 @@ def _slices(tx: Transaction, claimed: ClaimedTask, definition: dict[str, object]
 
 
 def _read_and_seal(tx: Transaction, claimed: ClaimedTask, partition_id: UUID, trigger: Trigger) -> None:
-    """Adds the run's read and seal tasks of the slice, started by `trigger` (ADR 0055); raises `_SealOfAnotherRun` when its open seal is another run's."""
+    """Adds the run's read and seal tasks of the slice, started by `trigger` (ADR 0056); raises `_SealOfAnotherRun` when its open seal is another run's."""
     run_id = _run_of(claimed)
     read = NewTask("read", claimed.flow_id, claimed.package_version, run_id, partition_id, trigger=trigger)
     add_task(tx, read)

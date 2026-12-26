@@ -1,4 +1,4 @@
-"""What started a delivery's task: the read that made its version (urgent-work-first; ADR 0055).
+"""What started a delivery's task: the read that made its version (urgent-work-first; ADR 0056).
 
 An event's change goes to the destinations as urgently as it was read. A route's deliveries of a slice
 go in order, so an urgent one lends its trigger to those waiting in front of it, or it would wait for

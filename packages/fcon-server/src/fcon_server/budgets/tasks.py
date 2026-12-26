@@ -5,7 +5,7 @@ flow's dataset names; a deliver task against the one its route names; a plan or 
 no call. A read or seal takes its flow's `call-priority` in force; a deliver task its route's, else its
 flow's. In force is the operator's value, else the code's, else the default, normal. Read from
 each entry's current definition, as the claimed task's connection is. The task's trigger says whether
-its calls are urgent work's (ADR 0055).
+its calls are urgent work's (ADR 0056).
 """
 
 from dataclasses import dataclass, field

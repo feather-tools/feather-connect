@@ -1,7 +1,7 @@
 """Claiming a task (engine-core design decisions 2, 6 and 7): one statement, across tenants, fair between flows.
 
 Of one flow's waiting work, what a person or an event started goes first, with a place kept for it, and
-the rest gets its turn (ADR 0055).
+the rest gets its turn (ADR 0056).
 
 A worker's supervisor (#45) claims; the claim gives the task with its tenant, and every later
 statement for it runs in a context built from that tenant.
@@ -18,7 +18,7 @@ from fcon_server.engine.triggers import URGENT, Trigger
 from fcon_server.store.ids import new_id
 from fcon_server.store.transaction import Transaction
 
-TURN_AFTER = timedelta(minutes=1)  # how long a trigger goes without a claim before its turn (ADR 0055)
+TURN_AFTER = timedelta(minutes=1)  # how long a trigger goes without a claim before its turn (ADR 0056)
 
 
 @dataclass(frozen=True)
@@ -43,7 +43,7 @@ class ClaimedTask:
     tries_spent: int
     lease_ends_at: datetime
     claimed_at: datetime
-    trigger: Trigger = "poll"  # what started its work (ADR 0055)
+    trigger: Trigger = "poll"  # what started its work (ADR 0056)
     is_hosted: bool = False  # a seal of a pushed slice, run in its package's host (events-and-readiness, decision 3)
 
 
@@ -70,7 +70,7 @@ def claim(  # noqa: PLR0913  # the transaction and settings, and what the worker
     Of one flow's tasks, those a person started go first, then an event's, then the poll's, then the
     comparison's; but once a minute, a trigger with a task that waited so long gets a turn before
     them. The last two take all but one of the flow's places. With `only_urgent`, the first two are
-    claimed alone, for a worker's last free place (ADR 0055).
+    claimed alone, for a worker's last free place (ADR 0056).
     """
     params = {
         "packages": None if hosted is None else [package for package, _ in hosted],

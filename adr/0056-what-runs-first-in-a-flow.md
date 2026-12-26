@@ -1,4 +1,4 @@
-# 0055. A flow's waiting work is claimed by what started it, with room kept for urgent work and turns for the rest
+# 0056. A flow's waiting work is claimed by what started it, with room kept for urgent work and turns for the rest
 
 - Status: proposed
 - Date: 2026-12-25

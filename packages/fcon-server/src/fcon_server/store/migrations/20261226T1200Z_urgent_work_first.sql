@@ -1,4 +1,4 @@
--- What runs first in a flow (urgent-work-first; ADR 0055). Only adds: the previous release claims
+-- What runs first in a flow (urgent-work-first; ADR 0056). Only adds: the previous release claims
 -- oldest first and ignores all of it.
 
 -- What started the task's work: an operator by hand, an event, the scheduled poll or the full

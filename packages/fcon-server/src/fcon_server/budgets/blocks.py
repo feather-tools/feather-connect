@@ -44,7 +44,7 @@ logger = logging.getLogger("fcon.budgets")
 class Block:
     """Calls granted to one task at a time: how many, each window's start they were counted in, and their lifetime.
 
-    `is_urgent` says whose calls they were counted as (ADR 0055). `ends_at` is by the database's clock; `lasts_s` is how long from the take, for a host that
+    `is_urgent` says whose calls they were counted as (ADR 0056). `ends_at` is by the database's clock; `lasts_s` is how long from the take, for a host that
     counts on its own steady clock.
     """
 
@@ -206,7 +206,7 @@ def take(  # noqa: PLR0913  # the store, whose budget, its priority and sort, an
 ) -> Granted | MustWait | NeverFits:
     """Takes a block of calls of the tenant's `budget` for work of `priority`, in one short transaction.
 
-    `is_urgent` when a person or an event started the work, whose calls are counted apart (ADR 0055).
+    `is_urgent` when a person or an event started the work, whose calls are counted apart (ADR 0056).
     `want` is the calls the host asked for, `cost` what its next call counts as. Gives the whole
     block, counted in every window, or only what is left when that still pays for the call (so a
     batch that fits its window can finish); or, when a window has no room for it, the wait until the

@@ -46,7 +46,7 @@ type AcrossTenants = Literal[
 # task comes before any flow's second. The first free one is locked with SKIP LOCKED, so two
 # claims never take the same one; it is rechecked as still queued once locked.
 # Of one flow's tasks of a priority, those started by hand go first, then an event's, the poll's and
-# the comparison's (ADR 0055). Two rules keep each from shutting the others out. A turn: the task of a
+# the comparison's (ADR 0056). Two rules keep each from shutting the others out. A turn: the task of a
 # trigger that has waited longest, when that is `turn_after` or more and none of its trigger was claimed
 # since then, goes before the order. A kept place: the tasks not `urgent` (by hand or an event's) are
 # ranked among themselves, after those claimed, and take at most all but one of the flow's places (all of

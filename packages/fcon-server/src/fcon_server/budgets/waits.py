@@ -132,7 +132,7 @@ def hand_on(tx: Transaction, claimed: ClaimedTask, next_id: UUID, waited: MustWa
 def wake(tx: Transaction, budget: str, *, is_urgent: bool | None = None) -> int:
     """Queues every task of the transaction's tenant waiting for `budget`, in one statement; gives how many.
 
-    With `is_urgent`, only those a person or an event started, or only the others (ADR 0055).
+    With `is_urgent`, only those a person or an event started, or only the others (ADR 0056).
     """
     woken = wake_budget_waiters(tx, budget, is_urgent=is_urgent)
     if woken:

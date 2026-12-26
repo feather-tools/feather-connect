@@ -5,11 +5,11 @@
 
 ## Review Summary
 
-One new ADR, 0055, for the order of a flow's waiting work. The Postgres fetch needs none.
+One new ADR, 0056, for the order of a flow's waiting work. The Postgres fetch needs none.
 
 ## In-Force ADRs Reviewed
 
-- [0028 Our own engine on Postgres](../../../adr/0028-our-own-engine-on-postgres.md): the claim, which 0055 adds an order to
+- [0028 Our own engine on Postgres](../../../adr/0028-our-own-engine-on-postgres.md): the claim, which 0056 adds an order to
 - [0029 The database's clock for expiries](../../../adr/0029-database-clock-for-expiries.md): a turn's minute is on that clock
 - [0030 The engine's exceptions](../../../adr/0030-engine-exceptions-to-tenant-scope-and-audit.md): still one claim across tenants, unaudited
 - [0038 The inbox](../../../adr/0038-the-inbox.md): an event seal is what a webhook starts
@@ -17,4 +17,4 @@ One new ADR, 0055, for the order of a flow's waiting work. The Postgres fetch ne
 
 ## New Durable ADRs Created
 
-- [0055 What runs first in a flow](../../../adr/0055-what-runs-first-in-a-flow.md)
+- [0056 What runs first in a flow](../../../adr/0056-what-runs-first-in-a-flow.md)

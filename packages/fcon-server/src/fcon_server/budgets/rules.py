@@ -3,7 +3,7 @@
 What a priority may take of each limit, how big a block of calls is, which windows have no room
 for it, how long it lasts, and when one call could never fit (R6.12). In a budget with a kept share,
 urgent work (started by hand or by an event) and scheduled work each leave the other its share of
-every limit (ADR 0055): each is held to the rest, counted on its own. The budget service
+every limit (ADR 0056): each is held to the rest, counted on its own. The budget service
 (`fcon_server.budgets.blocks`) reads the rows and the database's clock and asks these.
 """
 
@@ -19,7 +19,7 @@ LENGTHS: tuple[Length, ...] = ("second", "minute", "hour", "day")  # shortest fi
 SECONDS: dict[Length, int] = {"second": 1, "minute": 60, "hour": 3600, "day": 86400}
 LONGEST_BLOCK = 50  # calls: a block is never bigger (#42 point 7)
 SHARE_OF_LIMIT = 10  # a block is at most a tenth of the smallest limit (design decision 5)
-KEPT_PERCENT = 10  # of each limit, kept by urgent and by scheduled work for the other (ADR 0055)
+KEPT_PERCENT = 10  # of each limit, kept by urgent and by scheduled work for the other (ADR 0056)
 BLOCK_LASTS_S = 10.0  # a block is short-lived, so it never holds the reserve and a new limit binds it soon
 SHORT_WAIT_S = 2.0  # a wait no longer than this is waited in place by the supervisor, not parked (convention 19)
 PARKED_LENGTHS: tuple[Length, ...] = tuple(length for length in LENGTHS if SECONDS[length] > SHORT_WAIT_S)
@@ -144,7 +144,7 @@ def block_size(limits: Limits, *, want: int, cost: int) -> int:
 
 @dataclass(frozen=True)
 class Used:
-    """The calls a window has used: in all, and by work of the asker's own sort, urgent or scheduled (ADR 0055)."""
+    """The calls a window has used: in all, and by work of the asker's own sort, urgent or scheduled (ADR 0056)."""
 
     in_all: int = 0
     by_its_sort: int = 0

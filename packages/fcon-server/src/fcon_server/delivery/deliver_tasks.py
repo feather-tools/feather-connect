@@ -7,7 +7,7 @@ The engine's unique rule (one open task per delivery) makes a second add a no-op
 back to waiting while its task is still queued keeps that task.
 It has the trigger of the read that made its version, so an event's change goes to the
 destinations as urgently as it was read; and since a route's deliveries of a slice go in order, it
-lends that trigger to the ones waiting in front of it (ADR 0055).
+lends that trigger to the ones waiting in front of it (ADR 0056).
 """
 
 from dataclasses import dataclass

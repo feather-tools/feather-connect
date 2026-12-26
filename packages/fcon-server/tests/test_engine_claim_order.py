@@ -1,4 +1,4 @@
-"""What a claim takes first of one flow's waiting work (urgent-work-first; ADR 0055).
+"""What a claim takes first of one flow's waiting work (urgent-work-first; ADR 0056).
 
 By trigger, then age: by hand, an event, the scheduled poll, the full comparison. One of the flow's
 places is kept for the first two, and a trigger none of whose tasks was claimed for a minute gets

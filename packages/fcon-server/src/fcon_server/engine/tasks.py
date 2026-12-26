@@ -30,7 +30,7 @@ class NewTask:
     its run and partition; a deliver its delivery, and its run when it has one. A seal of a pushed
     slice `is_hosted`: it runs in its package's host (events-and-readiness, decision 3). `delay`
     puts its "not before" that long after the database's clock, so a few seconds of events seal
-    together (decision 2). `trigger` is what started the work, which says when a flow runs it (ADR 0055).
+    together (decision 2). `trigger` is what started the work, which says when a flow runs it (ADR 0056).
     """
 
     kind: TaskKind

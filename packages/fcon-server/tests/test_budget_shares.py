@@ -1,4 +1,4 @@
-"""The share of a budget's calls that urgent and scheduled work each leave the other (urgent-work-first; ADR 0055).
+"""The share of a budget's calls that urgent and scheduled work each leave the other (urgent-work-first; ADR 0056).
 
 In a budget whose source can fetch by key, neither may use the last tenth of a window by itself, so a
 long comparison can't use up the calls an event needs, nor a stream of events those a poll needs. A

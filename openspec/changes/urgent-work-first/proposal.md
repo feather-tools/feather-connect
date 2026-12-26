@@ -18,7 +18,7 @@ an hour of comparison. This change (issue 205, part 1 of 4) adds both.
   of the calls of a budget whose source can fetch by key.
 - **A turn for the rest:** a waiting poll or comparison goes ahead once a minute, and a tenth of the calls
   is kept from urgent work too.
-- ADR 0055: how the order works.
+- ADR 0056: how the order works.
 
 ## Capabilities
 
@@ -44,6 +44,6 @@ None.
 - Code: `fcon_connector_postgres` (reading), `fcon_sdk.testing` (the kit's check), `fcon_server.engine` and
   `fcon_server.store` (the claim), `fcon_server.budgets`, the worker's supervisor, the deliver task.
 - Database: one migration that only adds: two columns and an index on the task, a column on the budget window.
-- Docs: `adr/0055`, `docs/architecture.md`, `docs/runbook.md`, the connector's README, `docs/requirements.md` § 7.
+- Docs: `adr/0056`, `docs/architecture.md`, `docs/runbook.md`, the connector's README, `docs/requirements.md` § 7.
 - Not in this change: an event still waits while a comparison reads *its own* slice; issue 206 lets the two
   run side by side.

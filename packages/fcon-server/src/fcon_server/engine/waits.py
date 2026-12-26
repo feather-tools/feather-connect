@@ -155,7 +155,7 @@ def wake_budget_waiters(
     """Queues every task waiting for `budget`; gives how many.
 
     With `due_only`, those whose "not before" has passed; with `only`, that one task alone; with
-    `is_urgent`, only work started by hand or by an event, or only the other work (ADR 0055).
+    `is_urgent`, only work started by hand or by an event, or only the other work (ADR 0056).
     """
     params: dict[str, object] = {"budget": budget, "due_only": due_only, "only": only}
     params |= {"is_urgent": is_urgent, "urgent": list(URGENT), "now": tx.now(), "engine": ENGINE}

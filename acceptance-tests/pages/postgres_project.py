@@ -31,6 +31,7 @@ import time
 import tomllib
 import uuid
 from datetime import timedelta
+from decimal import Decimal
 
 import psycopg
 
@@ -247,7 +248,7 @@ class PostgresProject(ConnectorProject):
         """Why the dataset's newest version of the order never had that total, if it did not."""
         def holds():
             totals = [record[db.TOTAL] for record in self.stored(ORDERS) if int(record[db.ORDER_KEY]) == order_id]
-            return bool(totals) and totals[-1] == total
+            return bool(totals) and Decimal(str(totals[-1])) == total  # stored as text, "60.00"
 
         return self.comes_to(holds, "hold order %d with the total %s" % (order_id, total))
 

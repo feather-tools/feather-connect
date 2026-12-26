@@ -1,4 +1,4 @@
-"""What started a task's work, which says when a flow runs it (urgent-work-first; ADR 0055).
+"""What started a task's work, which says when a flow runs it (urgent-work-first; ADR 0056).
 
 Kept on every task (`fcon.task.trigger`). The claim takes a flow's waiting work in the order of
 `Trigger`; a place of the flow and of a worker, and a share of the source's calls, are kept for the

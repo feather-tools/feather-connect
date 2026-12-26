@@ -64,7 +64,7 @@ class Window:
 
 
 # With whether a share is kept: a dataset in the code reads through the budget from a source that can
-# fetch by key, which urgent work needs (ADR 0055).
+# fetch by key, which urgent work needs (ADR 0056).
 _LIMITS = """
     SELECT per_second, per_minute, per_hour, per_day, reserved_percent,
         EXISTS (
