@@ -79,7 +79,7 @@ ASKS_TO_TRY_AGAIN = "the warehouse asks to be tried again"
 SOURCE_FILE = "source-orders.jsonl"  # the orders a worker's read of the orders returns
 
 IDS_GIVEN = "ids-given.jsonl"  # one line per id the warehouse gave: route, key, id
-WRITES = "writes.jsonl"  # one line per change the warehouse wrote (posted or deleted): route, key, op
+WRITES = "writes.jsonl"  # one line per change the warehouse wrote (posted or deleted): route, key, op, status
 
 _PYPROJECT = """[project]
 name = "%(package)s"
@@ -235,8 +235,10 @@ class Warehouse(fc.Destination):
         return fc.Outcome("applied", dest_id=dest_id)
 
     def _note_write(self, change):
-        """One line per change written, so a scenario can count how many times a key was written."""
-        _append("%(writes)s", json.dumps({"route": self.name, "key": change.key, "op": change.op}))
+        """One line per change written, with the record's status, so a scenario can count how many times a key was
+        written, and tell in which order its statuses were sent."""
+        status = (change.record or {}).get("status")
+        _append("%(writes)s", json.dumps({"route": self.name, "key": change.key, "op": change.op, "status": status}))
 
     def _answer(self, change, block):
         refused = _marker("%(refuse)s" %% change.key)

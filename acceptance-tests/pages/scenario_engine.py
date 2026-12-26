@@ -25,6 +25,7 @@ from pages.scheduling import ENVIRONMENT
 
 # The settings as the words name them; pages/catalog_commands.py SETTING_NAMES gives their names in `fcon settings`.
 SWITCH, ON, OFF = "switch", "on", "off"
+SCHEDULE = "schedule"
 READINESS_INTERVAL = "readiness interval"
 VALUE_OF_WORDS = {"run again": "run-again", "ignore": "ignore", "warn": "warn"}
 # The readiness interval the scenarios run with unless they set one: the catalog's 5 minutes would hold
@@ -59,6 +60,7 @@ _DELIVERED_AND_READ = """
 """
 
 _TASK_STATE = "SELECT state FROM fcon.task WHERE id = %(id)s"
+_RUN_LOG = "SELECT message FROM fcon.task_log_line WHERE run_id = %(run_id)s ORDER BY logged_at"
 
 
 class ScenarioEngine:
@@ -95,6 +97,10 @@ class ScenarioEngine:
         for local in flows:
             if local not in self.switched_off:
                 self.set(self.project.flow_name(local), SWITCH, ON)
+
+    def give_schedule(self, flow, schedule):
+        """The operator gives the flow a schedule, where its code gives none."""
+        self.set(self.project.flow_name(flow), SCHEDULE, schedule)
 
     def switch_off(self, flow):
         self.switched_off.add(flow)
@@ -174,6 +180,13 @@ class ScenarioEngine:
         raise AssertionError("no worker claimed the read of run %s within %d s; its read: %r; the worker printed:\n%s"
                              % (run_id, CLAIMED_WITHIN_S, self._rows(_READ_TASK, run_id=run_id),
                                 self.workers.output()))  # fmt: skip
+
+    def run_log_says(self, run_id, *fragments):
+        """Why no line of the run's task logs says every one of `fragments`, if none does."""
+        lines = [row[0] for row in self._rows(_RUN_LOG, run_id=run_id)]
+        if any(all(fragment in line for fragment in fragments) for line in lines):
+            return None
+        return "no line of the run's logs says %r; they say:\n%s" % (fragments, "\n".join(lines[-40:]))
 
     def task_state(self, task_id):
         return self._rows(_TASK_STATE, id=task_id)[0][0]

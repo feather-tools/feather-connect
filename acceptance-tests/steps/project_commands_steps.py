@@ -429,3 +429,19 @@ def step_nothing_built(context):
 @then('the check\'s finding is shown, saying the dataset "{dataset:Code}" has no key')
 def step_build_finding(context, dataset):
     _ok(_project(context).says(pc.NO_KEY % dataset))
+
+
+# -- newest-version-wins: a full read whose source can't fetch -------------------------------------------------
+
+
+@given("a project whose orders are polled in full from a source that can't fetch an order by its key")
+def step_polled_without_fetch(context):
+    _project(context).started_flow("shop-flows", "orders-sync")
+    _project(context).orders_listed_without_fetch(pushed=False)
+
+
+@then("the check passes with a warning that orders deleted at the source are kept, and to add a fetch by key to the "
+      "source")  # fmt: skip
+def step_passes_warning_no_fetch(context):
+    _ok(_project(context).exited(pc.FINE))
+    _ok(_project(context).says("warning: ", pc.FULL_READ_WITHOUT_FETCH, pc.FETCH))

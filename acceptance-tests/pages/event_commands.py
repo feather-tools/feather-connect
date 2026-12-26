@@ -3,7 +3,8 @@ stand-in for the webhook receiver (events-and-readiness design decision 10),
 and what the inbox holds.
 
 The file is JSON lines: `{"id": "evt-1", "record": {...}}` for a full event,
-`{"id": "evt-2", "key": "1001"}` for a trigger event, each with an optional
+`{"id": "evt-2", "key": "1001"}` for a trigger event (a full event with `"deleted": true`
+says its record was deleted), each with an optional
 `sequence` (the source's own number) and `time` (the event's own time, ISO
 8601). The command prints how many events it took and how many were repeats.
 
@@ -39,6 +40,9 @@ REPEATED = re.compile(r"(\d+) (?:events? )?repeat")
 WAITING, DONE, SET_ASIDE = "waiting", "done", "set_aside"
 # A record set aside because its fetch failed, as `fcon data set-aside <route> --json` gives its kind.
 FETCH_FAILED = "fetch_failed"
+# What a record set aside because it kept changing while it was read says (newest-version-wins, design decision 4:
+# "it kept changing while it was read: send its event again").
+KEPT_CHANGING = "kept changing"
 POLL_S = 1.0
 
 _EVENT = """
@@ -74,6 +78,11 @@ def full_event(order_id, status, event_id=None, sequence=None, time=None):
 def trigger_event(order_id, event_id=None, time=None):
     """A trigger event: it only names the order."""
     return _event({"id": event_id or new_event_id(), "key": str(order_id)}, None, time)
+
+
+def deleted_event(order_id, event_id=None):
+    """A full event that says the order was deleted: the order by its key, and `deleted`."""
+    return {"id": event_id or new_event_id(), "record": {"order_id": order_id}, "deleted": True}
 
 
 def _event(event, sequence, time):
@@ -191,4 +200,16 @@ class EventCommands:
             if time.monotonic() > deadline:
                 return "order %s was not set aside as %s within %d s; set aside: %r" % (
                     order_id, FETCH_FAILED, within_s, listed)  # fmt: skip
+            time.sleep(POLL_S)
+
+    def set_aside_kept_changing_within(self, order_id, route, within_s):
+        """Why the order is not set aside on the route, saying it kept changing while it was read, within_s, if not."""
+        deadline = time.monotonic() + within_s
+        while True:
+            listed = self.deliveries.set_aside(route)
+            if any(str(each.get("key")) == str(order_id) and KEPT_CHANGING in str(each.get("reason")) for each in listed):
+                return None
+            if time.monotonic() > deadline:
+                return "order %s was not set aside saying %r within %d s; set aside: %r" % (
+                    order_id, KEPT_CHANGING, within_s, listed)  # fmt: skip
             time.sleep(POLL_S)
