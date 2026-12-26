@@ -43,7 +43,9 @@ def without(sets: Mapping[str, Sequence[str]], entity_set: str, *members: str) -
 METADATA = metadata({**PRODUCT_READS, **PRICE_READS})
 
 
-def info(version: str = ALLOW_LIST.iflow_version, allow_list: list[str] | None = None, entry_point: str = "read") -> WebAnswer:
+def info(
+    version: str = ALLOW_LIST.iflow_version, allow_list: list[str] | None = None, entry_point: str = "read"
+) -> WebAnswer:
     """The iFlow's account of itself, as its `_info` answers it."""
     calls = list(ALLOW_LIST.read) if allow_list is None else allow_list
     return answer_of(
