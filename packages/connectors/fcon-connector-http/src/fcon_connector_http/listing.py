@@ -2,8 +2,9 @@
 
 `RecordList` is what a flow says of a list: its path, where the records are in an answer, their key
 and how pages follow. `pages_from` makes the calls. It never takes an answer it doesn't understand
-for the end, and never goes on for ever: a page asked for or given before, a page whose records
-have no key, and `PAGES_WITHOUT_NEW` pages in a row that bring nothing new each fail the read.
+for the end, and never goes on for ever: a page asked for before, a page that gives an earlier
+one's records again (even as the last, but for a counted list's last given again), a page whose
+records have no key, and `PAGES_WITHOUT_NEW` pages in a row that bring nothing new each fail the read.
 """
 
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -47,9 +48,12 @@ class RecordList:
             asked.add(request.address)
             answer = self._page(api, request, len(asked))
             given.append(self._keys_of(answer, len(asked)))
-            following = None if self._is_last_again(given) else self.pages.next(request, answer)
+            is_last_again = self._is_last_again(given)
+            following = None if is_last_again else self.pages.next(request, answer)
             without_new = 0 if given[-1] - keys else without_new + 1
             if following is None:
+                if not is_last_again:
+                    self._refuse_given_again(given, earlier)
                 self._refuse_more(answer, before)
             elif following.address in asked:
                 raise Fail(f"{self.pages.again} came back a second time, reading {self.path}")
@@ -129,13 +133,16 @@ class RecordList:
         self, given: Sequence[frozenset[str]], earlier: set[frozenset[str]], without_new: int
     ) -> None:
         """Raises `Fail` for a page that gives the records of an `earlier` one again, or the last of too many with no new one."""
-        last = given[-1]
-        if last and last in earlier:
-            raise Fail(f"page {len(given)} of {self.path} gave the same records as an earlier one")
+        self._refuse_given_again(given, earlier)
         if without_new >= PAGES_WITHOUT_NEW:
             raise Fail(
                 f"{without_new} pages of {self.path} in a row brought no record not read before, and the list goes on"
             )
+
+    def _refuse_given_again(self, given: Sequence[frozenset[str]], earlier: set[frozenset[str]]) -> None:
+        """Raises `Fail` for a page that gives the records of an `earlier` one again: the API is not moving on."""
+        if given[-1] and given[-1] in earlier:
+            raise Fail(f"page {len(given)} of {self.path} gave the same records as an earlier one")
 
     def _refuse_more(self, last: Answer, before: Answer | None) -> None:
         """Raises `Fail` when the last page the flow's way finds says there is another.

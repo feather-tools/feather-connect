@@ -299,6 +299,14 @@ def test_an_api_that_ignores_the_page_asked_for_stops_the_read(context: MakeCont
         blocks_of(orders(pages=PageNumber("page", size=2)), ctx)
 
 
+def test_a_first_page_given_again_with_no_cursor_is_not_the_end(context: MakeContext):
+    first = {"orders": [{"id": 1}, {"id": 2}], "next": "c-2"}
+    ctx = context(lambda call: answer_of(first if "cursor" not in call.query else {"orders": first["orders"]}))
+
+    with pytest.raises(Fail, match=r"^page 2 of /orders gave the same records as an earlier one$"):
+        blocks_of(orders(records="orders", pages=CursorIn("next", "cursor")), ctx)
+
+
 def test_a_last_page_given_again_is_the_end(context: MakeContext):
     ctx = context(by_page(answer_of([{"id": 1}, {"id": 2}]), answer_of([{"id": 3}])))
 
