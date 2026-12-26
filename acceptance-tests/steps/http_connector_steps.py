@@ -20,6 +20,7 @@ from behave import given, register_type, then, when
 
 from pages import connection_commands as cc
 from pages import http_project as hp
+from pages.workers import TRIES_TO_FAIL
 from support import json_shop as shop_api
 from support import stack
 
@@ -239,13 +240,14 @@ def step_third_page_broken(context, number, total):
     project = context.http_project
     project.shop.holds_orders(shop_api.order(number, total=total))
     project.shop.broken_page = BROKEN_PAGE
-    project.broken_page_gets_few_tries()
 
 
 @then("the read fails, naming the page and the shop's status")
 def step_fails_naming_page(context):
     says = hp.PAGE_ANSWERED % (BROKEN_PAGE, shop_api.ORDERS_PATH, shop_api.BROKEN_STATUS)
-    _ok(context.http_project.read_failed_saying(says))
+    _ok(context.http_project.read_failed_after_its_tries(says))
+    broken = [call for call in context.http_project.shop.list_calls() if call.status == shop_api.BROKEN_STATUS]
+    assert len(broken) == TRIES_TO_FAIL, "the broken page was asked for %d times, not %d" % (len(broken), TRIES_TO_FAIL)
 
 
 @then('the dataset "{dataset:HText}" still holds order {number:d} with the total {total:d}')
@@ -344,7 +346,10 @@ def step_event_waits(context):
 @then('the dataset "{dataset:HText}" no longer holds order {number:d}')
 def step_no_longer_holds(context, dataset, number):
     _orders(dataset)
-    _ok(context.http_project.no_longer_holds(number))
+    project = context.http_project
+    _ok(project.no_longer_holds(number))
+    deleted = [key for version in project.versions() for key, how in version.records if how == "deleted"]
+    assert deleted == [str(number)], "the dataset's versions delete the orders %r" % deleted
 
 
 @then('the dataset "{dataset:HText}" still holds order {number:d}')
@@ -385,7 +390,9 @@ def step_list_gives_only(context, number):
     project = context.http_project
     for other in [each for each in project.shop.orders if each != number]:
         del project.shop.orders[other]
+    asked = len(project.shop.list_calls())
     _ok(project.run_well())
+    assert len(project.shop.list_calls()) > asked, "the flow never asked the shop for its list again"
 
 
 @then('the dataset "{dataset:HText}" still holds the orders {first:d} and {second:d}')
@@ -583,5 +590,7 @@ def step_line_says(context, outcome):
     part = commands.side_part(hp.READ)
     if outcome == REACHED:
         _ok(commands.line_outcome(part, cc.LINE_OK))
+        got = context.http_project.shop.calls_holding(hp.SHOP_KEY)
+        assert got, "the test says it reached the shop, which got no call signed in with its key"
     else:
         _ok(commands.line_failed_saying(part, FAILS_SAYING[outcome]))

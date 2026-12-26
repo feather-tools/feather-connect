@@ -11,7 +11,8 @@ What it serves:
 - `PUT`, `POST`, `PATCH`, `DELETE` of an order, and `PUT` and `DELETE` of `/prices/<sku>`. An order
   created with `POST` gets an id of the shop's own ("S-1"), given back as "id". The shop never makes
   a second one for an `Idempotency-Key` it has seen or an `external_id` it holds; without either,
-  the same order posted twice is there twice. `GET /orders/by-reference/<number>` searches for the
+  the same order posted twice is there twice. It refuses a key it has seen sent with another order,
+  as real APIs do, and answers to its own id for an order it created, never to the number posted. `GET /orders/by-reference/<number>` searches for the
   order posted under that number: the order, or "not found".
 
 It signs a program in as `takes` says: not at all, by a key in a header, by a user and password
@@ -145,7 +146,7 @@ class JsonShop:
         self.busy_calls = 0  # how many of the next price calls are answered "busy"
         self.refuses_price = None  # a function (price, headers) -> why it is refused, or None
         self.base_answers = 200  # what the base address itself answers
-        self._created = {}  # idempotency key -> the shop's own id of the order it created
+        self._created = {}  # idempotency key -> the shop's own id of the order it created, and what was posted
         self._own_ids = itertools.count(1)
         self._calls = []
         self._lock = threading.Lock()
@@ -240,22 +241,29 @@ class JsonShop:
         return Answer(200, value, headers)
 
     def _one(self, key):
-        """The answer to a call for one order, by its number or the shop's own id."""
+        """The answer to a call for one order, by its id here."""
         if key in {str(number) for number in self.unreadable}:
             return Answer(BROKEN_STATUS, {"message": "the shop can't read the order"})
         found = self._held(key)
         return Answer(200, found) if found else Answer(404, {"message": "no such order"})
 
     def _held(self, key):
-        """The order whose id here, or whose number, is `key`, or None."""
-        return next((each for each in self.orders.values() if key in (str(each[ID]), str(each.get(NUMBER)))), None)
+        """The order whose id here is `key`, or None: an order the shop created has an id of its own, not our number."""
+        return next((each for each in self.orders.values() if str(each[ID]) == key), None)
+
+    def _search(self, number):
+        """The answer to a search for the order posted under a number."""
+        found = next((each for each in self.orders.values() if str(each.get(NUMBER, each[ID])) == number), None)
+        return Answer(200, found) if found else Answer(404, {"message": "no such order"})
 
     # -- answering: writes --------------------------------------------------------------------
 
     def _create(self, headers, body):
         """An order posted: a new one, with an id of the shop's own, unless its key or external id is known."""
         key, external = headers.get(IDEMPOTENCY_KEY), body.get(EXTERNAL_ID)
-        known = self._created.get(key) if key else None
+        known, posted = self._created.get(key, (None, body)) if key else (None, body)
+        if posted != body:
+            return Answer(REFUSED_STATUS, {"message": "this idempotency key was sent with another order"})
         if known is None and external is not None:
             known = next((each[ID] for each in self.orders.values() if each.get(EXTERNAL_ID) == external), None)
         if known is not None:
@@ -263,7 +271,7 @@ class JsonShop:
         own_id = "S-%d" % next(self._own_ids)
         self.orders[own_id] = {**body, ID: own_id, NUMBER: body.get(ID)}
         if key:
-            self._created[key] = own_id
+            self._created[key] = (own_id, body)
         return Answer(201, self.orders[own_id])
 
     def _change_order(self, method, key, body):
@@ -288,7 +296,9 @@ class JsonShop:
             return Answer(BUSY_STATUS, {"message": "the shop is busy"}, {"Retry-After": "1"})
         if method == "DELETE":
             return Answer(204 if self.prices.pop(sku, None) is not None else 404)
-        price = Decimal(str(body[PRICE]))
+        if not isinstance(body.get(PRICE), int | Decimal):
+            return Answer(REFUSED_STATUS, {"message": "price must be a number"})
+        price = Decimal(body[PRICE])
         why = self.refuses_price(price, headers) if self.refuses_price else None
         if why:
             return Answer(REFUSED_STATUS, {"message": why})
@@ -315,7 +325,7 @@ class JsonShop:
         if path == ORDERS_PATH:
             return self._list(params)
         if path.startswith(SEARCH_PATH):
-            return self._one(unquote(path.removeprefix(SEARCH_PATH)))
+            return self._search(unquote(path.removeprefix(SEARCH_PATH)))
         if path.startswith(ORDERS_PATH + "/"):
             return self._one(unquote(path.removeprefix(ORDERS_PATH + "/")))
         if path in ("", "/"):

@@ -113,7 +113,6 @@ CHECK_PASSES, CHECK_FAILS = "the check passes", "the check fails"
 
 REMOVED = "delete"  # the audit record's action for a row removed
 SET_ASIDE_FLAG, JSON_FLAG = "set-aside", "--json"
-TRIES, TRIES_OF_A_BROKEN_PAGE = "number of tries", "2"  # the hub waits up to a minute before the second
 EVENT_WAITS = "waiting"
 _EVENTS = """
     SELECT event.state, event.tries FROM fcon.inbox_event AS event
@@ -202,7 +201,9 @@ class FileSource(MemorySource):
         self.name = name
 
     def read(self, ctx, pos, partition=None):
-        """Every record of the file, as the memory source reads its own."""
+        """Every record of the file, as the memory source reads its own: none kept of an earlier read, since the
+        process that runs this code may be used again."""
+        self.records.clear()
         text = (FOLDER / self.name).read_text(encoding="utf-8")
         self.put(*(json.loads(line, parse_float=Decimal) for line in text.splitlines()))
         yield from super().read(ctx, pos, partition)
@@ -510,16 +511,16 @@ class HttpProject(FlowRuns):
         """A run of the flow, to its end, well or not: the steps after it say which was meant."""
         self.workers.run_ended(self.run_failing())
 
+    def read_failed_after_its_tries(self, *texts):
+        """Why the latest run did not fail saying every one of `texts` once the hub gave its read every try, if it did
+        not: "time passes" over the half hour of waits between them."""
+        self.workers.run_ended_waits_skipped(self.runs_of_flow[-1])
+        return self.read_failed_saying(*texts)
+
     def run_well(self):
         """A run of the flow, to its end: why it did not succeed, if it did not."""
         self.run_to_end()
         return self.workers.run_succeeded(self.runs_of_flow[-1])
-
-    def broken_page_gets_few_tries(self):
-        """The operator gives a read of the orders two tries, so a broken page fails it within the scenario's time."""
-        self.ensure_recorded()
-        result = self.workers_catalog.set(self.full_name(ORDERS), TRIES, TRIES_OF_A_BROKEN_PAGE)
-        assert result.ended_well(), "the number of tries was not set: %r" % result
 
     def deliver(self, *records):
         """The route's flow run with these records, and no other, to its deliveries' end, each applied."""
