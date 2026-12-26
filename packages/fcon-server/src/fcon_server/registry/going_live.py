@@ -8,8 +8,8 @@ for its deliver tasks, which go on with the target or end with their deliveries
 (`fcon_server.delivery.left_behind`), and it is marked as having served. A worker that lost the race finds the row changed and carries on.
 `count_failed_start` counts a start that failed, from any worker, with its error; the tenth marks
 the switch failed, and the version before it stays on. A target the catalog refuses as its entries
-move (a webhook secret another package's dataset in the code names, `SharedWebhookSecretError`)
-fails the switch at once, with why, since another try would be refused the same. Both write as the
+move (a webhook secret another package's dataset in the code names, `SharedWebhookSecretError`; a
+pushed dataset's `fetch` taken away since the switch-on check, `FetchTakenAwayError`) fails the switch at once, with why, since another try would be refused the same. Both write as the
 worker (`system:worker`), audited; neither is a person's edit, so neither is refused for a reason.
 """
 
@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
+from fcon_server.catalog.fetch_kept import FetchTakenAwayError
 from fcon_server.catalog.recording import SharedWebhookSecretError, move_entries
 from fcon_server.delivery.left_behind import Settled, settle_dropped_flows
 from fcon_server.engine.operators import cancel_task
@@ -130,7 +131,7 @@ def take_live(store: Store, context: Context, package_id: UUID, version_id: UUID
             target, settled = _went_live(tx, state, version_id)
     except ChangedBySomeoneElseError:
         return False
-    except SharedWebhookSecretError as err:
+    except (SharedWebhookSecretError, FetchTakenAwayError) as err:
         error = f"the switch could not be taken live: {err}"
         _count(store, context, package_id, version_id, error, fails=True)
         log.warning("tenant %s: %s", context.tenant_id, error)

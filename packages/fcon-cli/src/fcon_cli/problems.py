@@ -738,6 +738,11 @@ def shared_webhook_secret(reason: str) -> Problem:
     )
 
 
+def fetch_taken_away(reason: str, fix: str) -> Problem:
+    """The problem when a version's source for a pushed dataset can't fetch by key, as its last version could; `fix` is the catalog's."""
+    return Problem(Level.ERROR, f"{reason}.", (fix,))
+
+
 def bad_sign_in(reason: str, fix: str) -> Problem:
     """The problem when a connector's sign-in breaks a rule of the kit; `fix` is the kit's."""
     return Problem(Level.ERROR, f"{reason}.", (fix,))
