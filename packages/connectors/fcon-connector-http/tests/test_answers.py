@@ -72,8 +72,10 @@ def test_a_long_message_is_cut():
         ({"next_cursor": "c-2"}, {}),
         ({"has_more": True}, {}),
         ({"links": {"next": "/orders?page=2"}}, {}),
+        ({"next_cursor": 0}, {}),
+        ({"hasMore": 1}, {}),
     ],
-    ids=["link-header", "cursor", "has-more", "links"],
+    ids=["link-header", "cursor", "has-more", "links", "a-cursor-of-zero", "has-more-as-1"],
 )
 def test_an_answer_may_say_itself_that_there_is_more(body: object, headers: dict[str, str]):
     assert says_more(answer_in(answer_of(body, headers=headers), "/orders"))
@@ -86,8 +88,9 @@ def test_an_answer_may_say_itself_that_there_is_more(body: object, headers: dict
         ([], {"Link": '<https://shop.example.test/api/orders?page=1>; rel="prev"'}),
         ({"next_cursor": None, "has_more": False, "links": {"next": ""}}, {}),
         ({"orders": [{"next": "x"}]}, {}),
+        ({"has_more": 0, "next_cursor": False}, {}),
     ],
-    ids=["nothing", "only-prev", "none-left", "a-records-own-field"],
+    ids=["nothing", "only-prev", "none-left", "a-records-own-field", "no-more-as-0-and-false"],
 )
 def test_an_answer_that_names_no_next_page_says_no_more(body: object, headers: dict[str, str]):
     assert not says_more(answer_in(answer_of(body, headers=headers), "/orders"))

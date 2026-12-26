@@ -24,6 +24,7 @@ _MESSAGE_FIELDS = ("message", "detail", "title", "error_description", "error", "
 # The fields in which an answer commonly says there is another page, at its top or under one of _ABOUT_PAGES.
 _MORE_FIELDS = ("next", "next_page", "nextPage", "next_url", "nextLink", "@odata.nextLink",
                 "next_cursor", "nextCursor", "next_page_token", "nextPageToken", "has_more", "hasMore")  # fmt: skip
+_MORE_FLAGS = ("has_more", "hasMore")  # of `_MORE_FIELDS`, those that are true or false, not a cursor
 _ABOUT_PAGES = ("links", "_links", "meta", "paging", "pagination")
 _LINK = re.compile(r"<([^<>]*)>([^<]*)")  # each address a `Link` header gives, and what it says of it
 _RELATION = re.compile(r'\brel\s*=\s*"?([^";,]*)', re.IGNORECASE)  # spaces may be around "=" (RFC 8288)
@@ -138,8 +139,16 @@ def says_more(answer: Answer) -> bool:
     if next_link(answer.headers) is not None:
         return True
     about = [answer.body, *(value_at(answer.body, name) for name in _ABOUT_PAGES)]
-    said = [value_at(each, name) for each in about for name in _MORE_FIELDS]
-    return any(value is not MISSING and value for value in said)
+    return any(_is_more(name, value_at(each, name)) for each in about for name in _MORE_FIELDS)
+
+
+def _is_more(name: str, value: object) -> bool:
+    """Whether a field's value says there is another page: any but false, 0 or empty for "has more"; else a cursor or a link, 0 one too."""
+    if name in _MORE_FLAGS:
+        return value is not MISSING and bool(value)
+    if isinstance(value, bool):
+        return value
+    return isinstance(value, int | float) or (isinstance(value, str) and value != "")
 
 
 def api_message(answer: WebAnswer) -> str | None:
