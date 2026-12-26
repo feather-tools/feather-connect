@@ -5,13 +5,14 @@ secrets given placeholder values so none is read; a setting with no value anywhe
 since each environment may give it. Then what the declarations alone cannot refuse: one name
 used by two kinds, parent routes the parent dataset does not have and cycles of parents,
 personal fields against the shape, an approval rule about a number on a field that is none, a dataset two flows share, change-stamp reads, deletes a
-destination skips. Issues 50 and 51 left the parent route and personal field checks here.
+destination skips, and pushed data compared on a schedule by a source that can't fetch (`fcon_sdk.core.fetch_rules`). Issues 50 and 51 left the parent route and personal field checks here.
 """
 
 from fcon_cli.problems import Level
 from fcon_cli.project.findings import Finding
 from fcon_cli.project.layout import PROJECT_FILE, Table
 from fcon_sdk import Cursor, Dataset, Declarations, Destination, Flow, FlowCodeError, Route, Secret, Source
+from fcon_sdk.core.fetch_rules import comparisons_without_fetch
 from fcon_sdk.core.gate import Moves, OutOfBounds
 from fcon_sdk.core.gate_policy import policy_in_force
 from fcon_sdk.core.shape import FieldKind, said_kind
@@ -266,4 +267,5 @@ def declared_findings(declared: Declarations, tables: dict[str, Table]) -> list[
         *rule_findings(declared),
         *dataset_findings(declared),
         *delete_findings(declared),
+        *(Finding.of(refused) for refused in comparisons_without_fetch(declared.flows)),
     ]

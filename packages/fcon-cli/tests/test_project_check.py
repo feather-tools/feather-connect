@@ -381,3 +381,27 @@ def test_the_transforms_are_compared_with_the_newest_build(project: Path, fcon: 
     os.utime(older, (0, 0))
 
     assert _codes(fcon) == []
+
+
+_LISTING = '''"""Flows of the test: the orders of a shop that lists them all, pushed as events, compared nightly."""
+import fcon_sdk as fc
+from fcon_sdk.testing import MemoryDestination
+
+
+class ListingShop(fc.Source):
+    def read(self, ctx, pos, partition=None):
+        yield fc.Block([], last=True)
+
+    def list_all(self, ctx):
+        yield fc.Block([], last=True)
+
+
+orders = fc.Dataset("orders", source=ListingShop(), key="id", change=fc.Events())
+orders_flow = fc.Flow("orders-sync", orders, to=[MemoryDestination("warehouse")], schedule="0 3 * * *")
+'''
+
+
+def test_a_scheduled_comparison_of_pushed_data_its_source_cannot_fetch_is_an_error(project: Path, fcon: Fcon) -> None:
+    (project / FLOW_MODULE).write_text(_LISTING, encoding="utf-8")
+
+    assert _codes(fcon) == [("error", "comparison-without-fetch")]
