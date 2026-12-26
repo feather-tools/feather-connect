@@ -31,7 +31,7 @@ import threading
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from email.message import Message
 from time import monotonic, sleep
@@ -59,6 +59,7 @@ UNUSABLE_GRANTS = 3  # grants ending before they can be used that a call waits o
 class WebAnswer:
     """What the other system answered: its status, its headers (names in lower case) and its body.
 
+    A header sent several times, such as `Link`, is here once, its values joined with ", " (RFC 9110).
     `is_redirected` is true for the answer of another address than the one called, which says
     nothing of what the called address names: a "not found" there is no "not found" here.
     """
@@ -67,6 +68,12 @@ class WebAnswer:
     headers: Mapping[str, str]
     body: bytes = field(repr=False)
     is_redirected: bool = False
+
+    @property
+    def retry_after(self) -> timedelta | None:
+        """The wait its `Retry-After` header asks for, when it gives whole seconds; None otherwise."""
+        said = self.headers.get("retry-after", "").strip()
+        return timedelta(seconds=int(said)) if said.isdecimal() else None
 
 
 class PassingAnswer(Retry):
@@ -141,10 +148,13 @@ def origin_of(url: str) -> str:
     return f"{parts.scheme.lower()}://{(parts.hostname or '').lower()}{port}"
 
 
-def _retry_after(headers: Message) -> timedelta | None:
-    """The wait a `Retry-After` header asks for, when it gives whole seconds; None otherwise."""
-    said = (headers.get("Retry-After") or "").strip()
-    return timedelta(seconds=int(said)) if said.isdigit() else None
+def _headers(sent: Message) -> dict[str, str]:
+    """An answer's headers by their names in lower case, the values of one sent several times joined with ", "."""
+    joined: dict[str, str] = {}
+    for name, value in sent.items():
+        known = joined.get(name.lower())
+        joined[name.lower()] = value if known is None else f"{known}, {value}"
+    return joined
 
 
 def _body(what: str, answer: Any) -> bytes:  # Any: an answer http.client gives, open to read
@@ -162,15 +172,11 @@ def _body(what: str, answer: Any) -> bytes:  # Any: an answer http.client gives,
 
 def _answer_or_retry(method: str, url: str, err: urllib.error.HTTPError) -> WebAnswer:
     """An error status as an answer, or `Retry` for one that may change on its own."""
+    what = f"{method} {urlsplit(url).hostname}"
+    answer = WebAnswer(err.code, _headers(err.headers), b"", is_redirected=err.url != url)
     if err.code in _PASSING or err.code >= 500:
-        said = f"{method} {urlsplit(url).hostname} answered {err.code}"
-        raise PassingAnswer(err.code, _retry_after(err.headers), said) from None
-    return WebAnswer(
-        err.code,
-        {k.lower(): v for k, v in err.headers.items()},
-        _body(f"{method} {urlsplit(url).hostname}", err.fp),
-        is_redirected=err.url != url,
-    )
+        raise PassingAnswer(err.code, answer.retry_after, f"{what} answered {err.code}") from None
+    return replace(answer, body=_body(what, err.fp))
 
 
 def _elsewhere(url: str) -> str:
@@ -448,7 +454,7 @@ class WebClient:
             with open_(call, timeout=timeout_s) as answer:
                 return WebAnswer(
                     answer.status,
-                    {k.lower(): v for k, v in answer.headers.items()},
+                    _headers(answer.headers),
                     _body(f"{method} {urlsplit(url).hostname}", answer),
                     is_redirected=answer.url != url,
                 )

@@ -22,7 +22,7 @@ from fcon_sdk.boundary.delivering import CrossingOutcome, decode_outcomes, encod
 from fcon_sdk.boundary.frames import Frame, ProtocolError, read_frame, write_frame
 from fcon_sdk.boundary.host import OUT_OF_MEMORY_EXIT, serve
 from fcon_sdk.boundary.secrets import Redactor, secrets_for_task
-from fcon_sdk.boundary.web import CallMeter, WebClient
+from fcon_sdk.boundary.web import CallMeter, WebAnswer, WebClient
 from fcon_sdk.changes import Change, Retry
 from fcon_sdk.values import JsonValue
 
@@ -623,6 +623,8 @@ class _Answers(BaseHTTPRequestHandler):
         self.send_response(status)
         if status == 429:
             self.send_header("Retry-After", "7")
+        self.send_header("Link", '</orders?page=2>; rel="next"')
+        self.send_header("Link", '</help>; rel="help"')
         self.end_headers()
         self.wfile.write(b"answer")
 
@@ -654,6 +656,24 @@ class TestTheSharedWebClient:
 
     def test_a_client_error_that_wont_change_is_returned(self, web_api: str) -> None:
         assert WebClient().request("GET", f"{web_api}/status/404").status == 404
+
+    @pytest.mark.parametrize("status", [200, 404])
+    def test_a_header_sent_twice_keeps_both_its_values(self, web_api: str, status: int) -> None:
+        answer = WebClient().request("GET", f"{web_api}/status/{status}")
+
+        assert answer.headers["link"] == '</orders?page=2>; rel="next", </help>; rel="help"'
+
+    @pytest.mark.parametrize(
+        ("said", "wait"),
+        [
+            ({"retry-after": " 7 "}, timedelta(seconds=7)),
+            ({"retry-after": "Sat, 26 Dec 2026 12:00:00 GMT"}, None),
+            ({}, None),
+        ],
+        ids=["seconds", "a-date", "nothing"],
+    )
+    def test_an_answer_gives_the_wait_it_asks_for(self, said: dict[str, str], wait: timedelta | None) -> None:
+        assert WebAnswer(409, said, b"").retry_after == wait
 
     @pytest.mark.parametrize("status", [408, 425, 503])
     def test_an_answer_that_may_change_is_a_retry(self, web_api: str, status: int) -> None:
