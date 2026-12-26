@@ -309,6 +309,13 @@ _ORDERS_BY_KIND = {
 
 _ORDERS_FLOW = '\norders_flow = fc.Flow("%(orders_flow)s", orders, to=[%(routes)s]%(schedule)s)\n'
 
+# The budgeted read's warehouse, whose mass-delete limit is above its 250 deletes of 1,000: that scenario is about the
+# budget, so its deletes go without waiting for approval.
+_ROUTE_ABOVE_ITS_DELETES = (
+    'fc.Route(Warehouse("%(name)s"), name="%(name)s",'
+    ' approval=fc.Approval(mass_delete=fc.MassDelete(number=500, share="50%%")))'
+)
+
 _LINES_CODE = '''
 order_lines = fc.Dataset("%(order_lines)s", source=MemorySource(key="%(line_key)s"), key="%(line_key)s",
                          partition=[fc.ByValue("shop"), fc.ByDay("ordered_at")], change=fc.Full())
@@ -413,6 +420,8 @@ class EventsProject(dp.DeliveryProject):
         if self.orders_kind == FROM_FILE:
             module += dp._ORDERS % names  # noqa: SLF001 - the deliveries project's own orders
         else:
+            if self.orders_kind == READ_BUDGETED:
+                names = {**names, "routes": _ROUTE_ABOVE_ITS_DELETES % {"name": dp.WAREHOUSE}}
             module += "\n\n" + _ORDERS_BY_KIND[self.orders_kind] % names + "\n" + _ORDERS_FLOW % names
         if self.readiness_lines:
             module += _LINES_CODE % names

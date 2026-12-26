@@ -15,7 +15,7 @@
 - [x] 2.7 events-and-readiness: the two existing comparison scenarios pass with the shop that also fetches
 - [x] 2.8 running-work: a cancelled order is asked for and deleted; one the list left out is kept
 - [x] 2.9 running-work: an incomplete list fails the run after 100 checks
-- [ ] 2.10 running-work: checks within a budget, each order asked for once
+- [x] 2.10 running-work: checks within a budget, each order asked for once
 - [ ] 2.11 running-work and project-commands: a source that can't fetch deletes nothing, and the check warns
 - [ ] 2.12 running-work: a killed command's slice is read again
 - [x] 2.13 events-and-readiness: an event that says an order was deleted, trusted without `fetch` and checked with it
