@@ -9,7 +9,8 @@ the first whose connector has a test is the test (connection-secrets decision 6)
 A connection that an entry reaches through a connector package's stream or operation is tested
 by the package's self-check instead (connector-packages, design decision 5): the host is handed
 both sides' values, this test alone, and gives a line per side, stream and operation; a warning
-is added when both sides share their credentials. When the connection signs in, each set side is
+is added when both sides share their credentials. The host is also named the package's datasets
+that use the connection, and tries each whose source checks its own reads. When the connection signs in, each set side is
 signed in before the host starts, as a task's is (`signing_in`; an OAuth2 side leaves its token
 row), and the host is handed only what its calls send; a side not set (no value handed, none of
 its sign-in's stored) is skipped before any call, and a side whose sign-in failed or must wait is
@@ -211,11 +212,19 @@ def _sides(test: _Test, connector: Mapping[str, Any]) -> tuple[dict[str, SideVal
     return sides, _shared_warning(test, each_side) or shared
 
 
-def _self_check(test: _Test, connector: dict[str, Any], package: str) -> ConnectionTestEnding:
-    """The connector package's self-check, handed both sides' values; warned when they share credentials; logged."""
+def _self_check(
+    test: _Test, connector: dict[str, Any], package: str, datasets: tuple[str, ...]
+) -> ConnectionTestEnding:
+    """The connector package's self-check, handed both sides' values and the `datasets` that use the connection.
+
+    Warned when both sides share credentials; logged.
+    """
     context = test.caller.context
     sides, warning = _sides(test, connector)
-    request = SelfCheckRequest(test.code.hosted.package, test.code.contract, package, test.connection, sides)
+    code = test.code
+    request = SelfCheckRequest(
+        code.hosted.package, code.contract, package, test.connection, sides, (code.module,), datasets
+    )
     host = start_host(test.code, test.setup)
     try:
         ending = run_self_check(host.process, request, test.time_limit_s)
@@ -233,6 +242,12 @@ def _self_check(test: _Test, connector: dict[str, Any], package: str) -> Connect
         summary(ending.lines),
     )
     return ending
+
+
+def _datasets_of(entries: list[tuple[_Entry, Use]], code: HostedCode) -> tuple[str, ...]:
+    """The names of the entries' datasets, each once, as the package declares them: the self-check tries each."""
+    names = (entry.name.removeprefix(f"{code.hosted.package}.") for entry, _use in entries if entry.kind == "dataset")
+    return tuple(dict.fromkeys(names))
 
 
 def _packaged(entries: list[tuple[_Entry, Use]]) -> tuple[dict[str, Any], str] | None:
@@ -272,7 +287,10 @@ def run_connection_test(  # noqa: PLR0913  # the store and caller, the connectio
         raise NotUsedByPackageError(connection, code.hosted.package, code.hosted.version)
     test = _Test(store, caller, connection, code, SignInKit(key, allow_http=allow_http), time_limit_s, setup)
     packaged = _packaged(entries)
-    ending = _connectors_test(test, entries) if packaged is None else _self_check(test, *packaged)
+    if packaged is None:
+        ending = _connectors_test(test, entries)
+    else:
+        ending = _self_check(test, *packaged, _datasets_of(entries, code))
     failed = None if ending.outcome == "ok" else ending.reason or "the test failed without a reason"
     record_test(store, caller, connection, failed, ending.lines)
     return ending

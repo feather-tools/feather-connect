@@ -1247,8 +1247,9 @@ def run_test(
 
 
 _CHECK_ENDS = frozenset({"ok", "failed"})
-_HOST_PARTS: frozenset[Part] = frozenset({"side", "stream", "operation"})  # a warning is the server's own
+_HOST_PARTS: frozenset[Part] = frozenset({"side", "stream", "operation", "dataset"})  # a warning is the server's own
 _HOST_OUTCOMES: frozenset[LineOutcome] = frozenset({"ok", "failed", "not_tried", "not_configured"})
+_WARNS: frozenset[Part] = frozenset({"dataset"})  # the parts whose line the host may give as a warning
 MOST_CHECK_LINES = 500  # lines a self-check may give: a side each, and a package's streams and operations
 _LONGEST_PART_NAME = 64  # a stream's or operation's name, as the catalog checks it
 
@@ -1259,6 +1260,7 @@ class SelfCheckRequest:
 
     `connector_package` is the distribution's name as the catalog records it; `sides` maps
     "read" and "write" to what each side is given, values the server keeps for that side only.
+    `modules` are the flow package's, `datasets` its datasets that use the connection, by name.
     """
 
     package: str
@@ -1266,6 +1268,8 @@ class SelfCheckRequest:
     connector_package: str
     connection: str
     sides: Mapping[str, SideValues]
+    modules: tuple[str, ...] = ()
+    datasets: tuple[str, ...] = ()
 
     def hidden_values(self) -> list[str]:
         """Every text of both sides for the redactors: their secrets, and a password as it is sent."""
@@ -1280,7 +1284,7 @@ def _check_line(said: object, redactor: Redactor) -> CheckLine:
         not isinstance(part, str)
         or not isinstance(outcome, str)
         or part not in _HOST_PARTS
-        or outcome not in _HOST_OUTCOMES
+        or not (outcome in _HOST_OUTCOMES or (outcome == "warning" and part in _WARNS))
     ):
         # Never repeated: a secret in it, escaped by repr, would get past the redactor.
         raise ProtocolError("a self-check gave a line whose part or outcome it cannot give")
@@ -1315,6 +1319,8 @@ def run_self_check(
         "connector_package": request.connector_package,
         "connection": request.connection,
         "sides": {side: values.as_json() for side, values in request.sides.items()},
+        "modules": list(request.modules),
+        "datasets": list(request.datasets),
     }
     label = f"self-check of {request.connection}"
     return _tested(host, header, request.hidden_values(), label, _check_ended, time_limit_s)
