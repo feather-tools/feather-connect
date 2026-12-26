@@ -35,7 +35,7 @@ describes the API: the path, where the records are and their key, how pages foll
 what changed, the path of one record, and how a write sent twice does no harm. The operator gives
 each side's address and chooses how it signs in (ADR 0057). A record missing from a list is kept:
 the hub deletes one only by the mark the flow names, or when an event names it and the API answers
-its own path with "not found". Asking the API about a missing record waits for #206.
+its own path with "not found", which counts only while that path finds another record. Asking the API about a missing record waits for #206.
 
 Every call to these web APIs leaves the package host, through the kit's web client
 (`ctx.http.signed_in`), which sends what the side signs in with only to the side's own address,
@@ -731,7 +731,9 @@ starts the oldest open delivery, and holds a lease on its attempt that it renews
 A delivery behind a failed, held or applying one waits; a paused route keeps its deliveries
 waiting; a route switched off makes none.
 
-A version's records go out in blocks of the route's `batch-size`. Each block has an idempotency
+A version's records go out in blocks of the route's `batch-size`: an operator's value, else the
+one its destination asks for (`records_per_block`; the connector for JSON web APIs asks for 1, since
+it makes a call for each record), else 5000. Each block has an idempotency
 key, the delivery's id with the block's number, which the destination receives; a block done is
 recorded once (`delivery_block`), so a sender killed part-way resumes at the first block not
 done, and the destination's key makes a block sent but not recorded harmless. What the

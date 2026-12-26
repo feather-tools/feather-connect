@@ -57,13 +57,14 @@ prices_to_shop = fc.Route(
 )
 prices_out = fc.Flow("prices-out", prices, to=[prices_to_shop])
 
-# Write: POST /orders once for a new order, then PATCH /orders/<the shop's id for it>
+# Write: POST /orders once for a new order, then PATCH /orders/<the id the shop gave it>
 orders_to_shop = http.package.operation(
     "records",
     connection="shop-api",
     key="id",
     create=http.Call("POST", "/orders"),
-    update=http.Call("PATCH", "/orders/{key}"),
+    update=http.Call("PATCH", "/orders/{id}"),
+    created_id="data.id",  # where the answer to the POST holds the shop's id for the order
     repeat=http.IdempotencyKey(),
 )
 ```
@@ -77,7 +78,7 @@ read.api-key`), and tests the connection. The flow's code is the same everywhere
 
 | Option | What it says |
 |---|---|
-| `path`, `params` | the list's path under the connection's address, and its parameters |
+| `path`, `params` | the list's path under the connection's address, and its parameters; leave out one that has no value |
 | `records` | where the list is in the answer, a dotted place such as `"data.orders"`; a function `(answer) -> list` for any other shape; left out when the answer is the list |
 | `key` | the field that identifies a record |
 | `pages` | how pages follow (below); left out for a list in one answer |
@@ -88,8 +89,8 @@ read.api-key`), and tests the connection. The flow's code is the same everywhere
 
 `path` and `key` are needed. Pages follow by one of:
 
-- `PageNumber("page", size=100)`: a number, the first one `first=1`. A page of fewer records than
-  `size` is the last, so `size` is the number the API really gives; `size_param="per_page"` sends it.
+- `PageNumber("page", size=100)`: a number, the first one `first=1`. `size` is the number asked for,
+  which `size_param="per_page"` sends.
 - `Offset("offset", size=100, size_param="limit")`: how many records to pass over, likewise.
 - `CursorIn("meta.next_cursor", "cursor")`: a cursor at a place in the answer, sent in a parameter.
 - `NextLink()`: the next link of the `Link` header, or `NextLink("links.next")`, one in the answer.
@@ -101,13 +102,22 @@ def after_the_last(request: http.Request, answer: http.Answer) -> http.Request |
     return request.with_params(after=answer.records[-1]["id"]) if answer.body["more"] else None
 ```
 
+A list paged by number or offset ends with a page shorter than the one before it, or an empty one.
+An API may give fewer records than it is asked for, so a first page shorter than `size` is not taken
+for the end: the next is asked for once more, and "not found" there means there is none.
+
 An `Answer` has the `status`, the `headers` (names in lower case), the `body` (its JSON) and, for
 `pages`, the `records` found; a `Request` its `url` and `params`.
 
-A read fails, keeping none of its pages, when a page can't be read, when a cursor, a link or a
-page comes a second time, and when the answer itself says there is more than the flow's way finds:
-a next link in its `Link` header, or a field such as `next`, `next_cursor` or `has_more`. A function
-of your own decides alone which page is the last.
+Null where the records should be, and an answer with no content (204), are an empty list. A read
+fails, keeping none of its pages, when:
+
+- a page can't be read, or a cursor, a link or a page comes a second time;
+- a page has records and none has the field `key` names;
+- 20 pages in a row bring no record while the API says there are more;
+- the answer itself says there is more than the flow's way finds: a next link in its `Link` header,
+  or a field such as `next`, `next_cursor` or `has_more`. A function of your own decides alone which
+  page is the last.
 
 With `changed`, the first read asks for everything. A read's position is the latest change it saw,
 never later than its own start, and is kept only once the whole read is done. When the flow's
@@ -117,35 +127,69 @@ asks for the whole list, and the hub keeps only what differs.
 **A record missing from a list is kept.** The hub never deletes one because the list no longer
 gives it, until it can ask the API for that record first (#206); `fcon check` says so. A record is
 deleted when it carries the mark `deleted=` names, or when an event names it and the API answers
-its own path (`one=`) with "not found" (404 or 410). An error, a refusal, an answer without the
-record or a "not found" after a redirect is never taken for a delete. `fcon check` refuses such a dataset with `change=fc.Full()`: that
+its own path (`one=`) with "not found" (404 or 410), in JSON or without a body. That counts only when
+the path finds another record: one fetched at the same time, else one from the list's first page.
+A mistyped path finds none, so it deletes nothing and the fetch fails, saying so. When the list is
+empty, there is no other to find, and the "not found" stands. An error, a refusal, a web page, an
+answer without the record or a "not found" after a redirect is never taken for a delete.
+
+`change=fc.Full()` is refused for such a dataset, by `fcon check` and when a version is built: it
 would delete whatever a list leaves out.
 
 ## Writing: the operation `records`
 
-Each record is one call. `key` is the record's key field, which also holds the API's own id in its
-answers. A flow gives:
+Each record is one call. `key` is the field that holds the record's key. A flow gives:
 
 - `set=Call("PUT", "/prices/{key}")`: one call that creates or updates the record by its key; or
-- `create=Call("POST", "/orders")`, and `update=Call("PATCH", "/orders/{key}")` for a record the hub
-  created before: `{key}` is then the API's id for it, taken from the answer to its create (the
-  `key` field, else the end of its `Location` header). Without `update=`, a later change of the
-  record is set aside, except with `ExternalId`, where the create is sent again; and
-- `delete=Call("DELETE", "/orders/{key}")`, if deletes are sent; without it they are skipped.
+- `create=Call("POST", "/orders")`, and `update=Call("PATCH", "/orders/{id}")` for a record the API
+  has already. Without `update=`, a later change of the record is set aside, except with
+  `ExternalId`, where the create is sent again; and
+- `delete=Call("DELETE", "/orders/{id}")`, if deletes are sent; without it they are skipped.
 
-`{key}` is escaped whole, so a key never changes the path. `repeat` is needed: it says how a call
-sent again, after an answer that was lost, does no harm.
+A path has two places, each escaped whole, so what goes there never changes the path:
+
+| Place | What goes there |
+|---|---|
+| `{key}` | always the record's own key, as the hub has it. Use it where the API takes your key: in `set=`, or in an address such as `/orders/ref:{key}` |
+| `{id}` | the id the API gave the record when it created it, for `update=` and `delete=` |
+
+The hub keeps `{id}` from the answer to the create, at the place `created_id=` names: `"id"` unless
+given, a dotted place such as `"data.id"` for an answer that wraps the record. When the answer has none
+there, or was lost, nobody knows the id: a change that needs it is set aside, saying so, and never
+sent under the key, which may be another record's id. A path of `set=`, `update=` or `delete=`
+without either place is refused when the code is loaded.
+
+`repeat` is needed: it says how a call sent again, after an answer that was lost, does no harm.
 
 | `repeat` | When |
 |---|---|
-| `SetById()` | the call sets the whole record by its id; not for a call that creates |
-| `IdempotencyKey(header="Idempotency-Key")` | the API does the work of a key once; each change sends its own, the same on every try |
-| `ExternalId("external_id")` | the API keeps one record for each id of ours, sent in that field: the record's key, unless it holds a value there |
-| `SearchFirst("/orders?reference={key}")` | the API can be searched: each create is preceded by a search, and a record found is updated, not created. The answer must hold the key in a field of the record, or say "not found" or an empty list |
+| `SetById()` | the call sets the whole record by its key; not for a call that creates |
+| `IdempotencyKey(header="Idempotency-Key")` | the API does the work of a key once; each change sends its own, the same on every try. A 409 with `Retry-After` is tried again; another is the record's refusal |
+| `ExternalId("external_id")` | the API keeps one record for each id of ours, sent in that field: the record's key, unless it holds a value there. A 409 says it has the record already |
+| `SearchFirst("/orders?reference={key}", records="data.orders", key="reference")` | the API can be searched: each create is preceded by a search |
 
-A record the API refuses (a 4xx answer) is set aside with the API's own message, cut to 300
-characters. No access (401, 403) or a wrong path or method fails the delivery, since every record would get it. A
-busy API, an error of its own (5xx) or no answer is tried again.
+`SearchFirst` looks only at `records`, the place of what was found (left out when the answer itself
+is the list, or the one record), and only at the field `key` there (the operation's `key` unless
+given). One record with the key there is the record; its id is in the field `created_id` ends with.
+"Not found", null or an empty list means there is none, and it is created. Any other answer, such as
+records of which none has the key, or two that have it, sets the record aside and creates nothing.
+
+**A record the API has already is not a record written.** A 409 or a search may find an older version,
+sent by a try whose answer was lost. So the hub sends `update=`, or sets the record aside when the
+flow gives none, or when `update=` needs an `{id}` that was lost with the answer. Give `update=`
+beside every `create=`; with `ExternalId`, by `{key}` where the API takes our id in a path.
+
+**From the answer to the outcome.** A record the API refuses (a 4xx answer) is set aside with the
+API's own message, cut to 300 characters. No access (401, 403) or a wrong path or method fails the
+delivery, since every record would get it. A deleted record the API answers "not found" for, in JSON
+or without a body, is gone already; a web page there is a wrong path. A busy API, an error of its
+own (5xx) or no answer is tried again.
+
+**A delivery stops where the API stopped it.** What the API took is kept record by record, so the next
+try starts at the record that failed, and sends none of those before it again. This is the route's
+`batch-size`, 1 for this operation unless an operator sets another: with more, one busy answer sends
+the whole batch again. For an API that allows only so many calls a minute, name a call budget on the
+route (`budget=`): waiting for it spends none of the delivery's tries, as a "busy" answer does.
 
 ## The connection
 
@@ -162,8 +206,9 @@ Each side, read and write, is set apart. `sign_in` and `base_url` have no defaul
 The hub signs in; the package's code is given the address alone. A call, a redirect and a next
 link stay on that address's origin, over https. A write is never redirected: it fails, saying where the
 address redirects it, so that the operator sets that address. Testing the connection asks each set
-side's address: any answer says it was reached, "not found" and a redirect included; a refused
-sign-in (401, 403) or no answer fails it.
+side's address: any answer says it was reached, "not found", 403 and a redirect included, since an API may
+refuse its bare address to a side that signs in rightly; a refused sign-in (401) or no answer fails
+it.
 
 ## Testing a flow
 
@@ -182,9 +227,17 @@ token) of `fcon_sdk.boundary.signing_in`.
   already read. Nothing says so. Without `changed`, the next read gives it; with `changed`, it is
   missing until its own next change, unless `overlap` still covers it. Use a cursor or a link where
   the API has one, or order the list by something that doesn't change.
+- An API that gives its last page again for any later number fails the read of a list that fits on
+  one page, short of `size`: leave `pages=` out, or say how pages follow with a function of your own.
 - A list that no longer gives a record keeps it, until #206.
+- The keys of a whole list are held in memory while it is read.
+- `{id}` comes only from the body of the create's answer: an API that gives the new record's address in
+  a `Location` header alone needs an `update=` by `{key}`.
+- A search and the create after it are two calls: a record someone else creates between them is there
+  twice. Where the API has idempotency keys or external ids, use those.
 - `IdempotencyKey` holds as long as the API remembers a key: check how long before a failed delivery
   is retried days later.
 - A route that splits a record gives each piece a key of its own, or `SetById` and `SearchFirst` set
   the pieces after the first aside.
-- Each key fetched for an event is a call of its own.
+- Each key fetched for an event is a call of its own, and a deleted one up to two more, to show that
+  the path is right.

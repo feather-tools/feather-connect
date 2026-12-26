@@ -2,9 +2,10 @@
 
 Every call goes through the kit's signed-in client (`ctx.http.signed_in`), which keeps it, a
 redirect and a next link on the side's address and sends the side's sign-in (design decision 2).
-A key goes into a path escaped whole, so it can never name another path (`with_key`); one that
-could all the same (`..`, or none) is refused. No key, record or parameter reaches a reason: a call
-is named by its path as the flow wrote it.
+A path a flow gives has two places to fill: `{key}`, always the hub's key, and `{id}`, the id the API
+gave a record it created. What goes there is escaped whole, so it can never name another path
+(`filled`); what could all the same (`..`, or nothing) is refused. No key, record or parameter
+reaches a reason: a call is named by its path as the flow wrote it.
 """
 
 import re
@@ -15,15 +16,17 @@ from http.client import HTTPException
 from typing import Protocol, cast
 from urllib.parse import quote, urlencode
 
+from fcon_connector_http.refusals import SetAside
 from fcon_connector_http.settings import HttpSettings
-from fcon_sdk.boundary.web import WebAnswer
+from fcon_sdk.boundary.web import PassingAnswer, WebAnswer
 from fcon_sdk.changes import Record, Retry
 from fcon_sdk.connectors import Context
 from fcon_sdk.core.exact_json import exact_json
 from fcon_sdk.errors import FlowCodeError
 
 JSON = "application/json"
-KEY = "{key}"  # where a path a flow gives takes a record's key
+KEY = "{key}"  # where a path takes the hub's key for a record
+ID = "{id}"  # where a path takes the API's own id for a record it created
 _PATH = re.compile(r"/(?!/)[^\s#\x00-\x1f\x7f]*")
 _NAMES_ANOTHER_PATH = frozenset({"", ".", ".."})  # keys an address resolves away, escaped or not
 
@@ -42,14 +45,6 @@ class WebContext(Context, Protocol):
     """A connector's `ctx` with the kit's web client, as the package host and the engine hand it."""
 
     http: SignedInWeb
-
-
-class KeyNotInPath(ValueError):
-    """A record's key can't be put in a path: it is empty, only dots, or not text a path can hold."""
-
-
-class BodyNotJson(ValueError):
-    """A record holds a value JSON has no spelling for."""
 
 
 @dataclass(frozen=True)
@@ -84,36 +79,42 @@ def with_params(url: str, params: Mapping[str, object]) -> str:
     return f"{url}{'&' if '?' in url else '?'}{query}"
 
 
-def with_key(path: str, key: str) -> str:
-    """The path with `key`, escaped whole, where it says `{key}`; raises `KeyNotInPath` for one that could name another path."""
-    if key in _NAMES_ANOTHER_PATH:
-        raise KeyNotInPath
-    try:
-        return path.replace(KEY, quote(key, safe=""))
-    except UnicodeEncodeError:
-        raise KeyNotInPath from None
+def filled(path: str, place: str, value: str) -> str:
+    """The path with `value`, escaped whole, at its `place`, `{key}` or `{id}`.
 
-
-def checked_path(option: str, path: object, *, needs_key: bool = False) -> str:
-    """The path a flow gives as `option`, under the connection's address.
-
-    Raises `FlowCodeError` for one that is not such a path, or that must say `{key}` and doesn't.
+    Raises `SetAside` for a value that could name another path, or that a path can't hold.
     """
-    if not isinstance(path, str) or not _PATH.fullmatch(path):
-        raise FlowCodeError(
-            "bad-path",
-            option,
-            f"{path!r} is not a path under the connection's address",
-            'Give one that starts with "/", such as "/orders"; the operator sets the address.',
-        )
-    if needs_key and KEY not in path:
-        raise FlowCodeError(
-            "path-without-key",
-            option,
-            f"{path!r} does not say where a record's key goes",
-            'Write {key} there, such as "/orders/{key}".',
-        )
-    return path
+    try:
+        if value not in _NAMES_ANOTHER_PATH:
+            return path.replace(place, quote(value, safe=""))
+    except UnicodeEncodeError:
+        pass  # refused below, as one of dots is
+    raise SetAside(f"its {place.strip('{}')} can't be put in a path: it is empty, only dots, or not text")
+
+
+def checked_path(option: str, path: object) -> str:
+    """The path a flow gives as `option`; raises `FlowCodeError` for one that is not under the connection's address."""
+    if isinstance(path, str) and _PATH.fullmatch(path):
+        return path
+    raise FlowCodeError(
+        "bad-path",
+        option,
+        f"{path!r} is not a path under the connection's address",
+        'Give one that starts with "/", such as "/orders"; the operator sets the address.',
+    )
+
+
+def checked_key_path(option: str, path: object) -> str:
+    """The path of one record a flow gives as `option`; raises `FlowCodeError` for one that doesn't say `{key}`."""
+    checked = checked_path(option, path)
+    if KEY in checked:
+        return checked
+    raise FlowCodeError(
+        "path-without-key",
+        option,
+        f"{path!r} does not say where a record's key goes",
+        'Write {key} there, such as "/orders/{key}".',
+    )
 
 
 def _plain(value: object) -> object:
@@ -126,11 +127,11 @@ def _plain(value: object) -> object:
 
 
 def body_of(record: Record) -> bytes:
-    """The record as a call's JSON body, a decimal as the number it spells; raises `BodyNotJson` for one JSON can't spell."""
+    """The record as a call's JSON body, a decimal as the number it spells; raises `SetAside` for one JSON can't spell."""
     try:
         return exact_json(_plain(record)).encode()
     except TypeError, ValueError:
-        raise BodyNotJson from None
+        raise SetAside("it holds a value that can't be written as JSON") from None
 
 
 class Api:
@@ -147,6 +148,15 @@ class Api:
     def get(self, url: str) -> WebAnswer:
         """The answer to a GET of a whole address; raises as `send` does."""
         return self._called("GET", url, {}, None)
+
+    def read(self, url: str, what: str) -> WebAnswer:
+        """As `get`; an answer that may pass, or none, raises `Retry` naming `what` was read, and the status."""
+        try:
+            return self.get(url)
+        except PassingAnswer as err:
+            raise Retry(err.after, f"{what} answered {err.status}") from None
+        except Retry as err:
+            raise Retry(err.after, f"{what}: {err.reason}") from None
 
     def send(
         self, method: str, path: str, body: bytes | None = None, headers: Mapping[str, str] | None = None

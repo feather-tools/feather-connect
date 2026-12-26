@@ -339,7 +339,8 @@ the sign-in".
 ### A web API read stops for a page, a cursor or a link seen before
 
 - **What it means:** "the cursor came back a second time, reading <path>", "the link came back a
-  second time" or "page <n> of <path> gave the same records as an earlier one": the API sent the
+  second time" or "page <n> of <path> gave the same records as an earlier one", or "20 pages of <path> in a row brought
+  no record": the API sent the
   HTTP connector's read back to where it had been, so it would never have ended. It stopped, and
   the dataset is as it was before the read.
 - **First checks:** the message names the path as the flow wrote it. Ask the API for two pages in a
@@ -349,13 +350,34 @@ the sign-in".
   developer corrects `pages=`. When the API itself repeats a page, tell who looks after it. Then
   start the flow again.
 
+### The path for one record of a web API finds none
+
+- **What it means:** "the path for one record, <path>, finds none": an event named a record, the API
+  answered "not found", and it said the same of a record its own list gives. So the path is most
+  likely wrong, and nothing was deleted. "Answered 404 with something other than JSON" means the
+  same: a proxy's page, not the API's answer.
+- **First checks:** ask the API by hand for a record its list gives, at the side's address and the
+  flow's `one=`.
+- **What to do:** correct the address, or have the flow's developer correct `one=`. The event is tried
+  again; one set aside meanwhile is retried by hand.
+
+### A web API has a record already, and it is set aside
+
+- **What it means:** "the API has it already, perhaps an older version, and the flow gives no call to
+  update it", or "the hub doesn't know the API's id for it": an earlier try reached the API and its
+  answer was lost, so the hub can't tell which version is there. It never takes that for written.
+- **First checks:** compare the record in the API with the one set aside.
+- **What to do:** have the flow's developer give `update=` (by `{key}`, or with the right
+  `created_id=`), then retry the record. If the API's record is right already, dismiss it.
+
 ### A web API read finds no records where the flow says, or more pages than it names
 
 - **What it means:** "the answer of <path> has no list at "<place>"", or "is not a list": the
   records are not where the flow's `records=` says, often because the API changed its answer or the
   address is another version of it. "The answer of <path> has more pages, and the flow names no way
   they follow", or "the way the flow names did not find the next": the answer itself says there is
-  more than the flow would read. The read fails and keeps none of its pages, so part of a list is
+  more than the flow would read. "No record on page <n> of <path> has the field "<key>"": `key=` names
+  a field the records don't have. The read fails and keeps none of its pages, so part of a list is
   never taken for the whole.
 - **First checks:** the side's address on the connection's page, its version part above all. Ask
   the API for that path by hand and look where the list is, and for a next link in its `Link` header
@@ -371,7 +393,7 @@ the sign-in".
   hub will ask the API for the record by its id and delete one it says is not there; that is not
   built yet (#206). Until then it deletes a record when the API gives it with the mark the flow
   names (`deleted=`), or when an event names it and the API answers its own path (`one=`) with "not
-  found" (404 or 410).
+  found" (404 or 410), while that path finds another record.
 - **First checks:** `fcon check` in the flow's project warns `missing-records-kept` for the dataset,
   and says what its flow can give. Ask the API for the record by its id: is it really gone, or only
   left out of the list?

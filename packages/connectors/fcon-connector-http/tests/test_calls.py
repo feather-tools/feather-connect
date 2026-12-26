@@ -12,13 +12,13 @@ import pytest
 
 from fcon_connector_http.calls import (
     Api,
-    BodyNotJson,
-    KeyNotInPath,
     body_of,
+    checked_key_path,
     checked_path,
-    with_key,
+    filled,
     with_params,
 )
+from fcon_connector_http.refusals import SetAside
 from fcon_sdk.changes import Retry
 
 from .conftest import BASE_URL, Call, FakeContext, FakeWeb, MakeContext, answer_of, refused_as, side
@@ -26,13 +26,17 @@ from .conftest import BASE_URL, Call, FakeContext, FakeWeb, MakeContext, answer_
 
 @pytest.mark.parametrize("key", ["../admin", "a/b", "a?b=c", "a b", "å", "a%2Fb", "#1"])
 def test_a_key_goes_in_a_path_escaped_whole(key: str):
-    assert with_key("/orders/{key}/lines", key) == f"/orders/{quote(key, safe='')}/lines"
+    assert filled("/orders/{key}/lines", "{key}", key) == f"/orders/{quote(key, safe='')}/lines"
 
 
 @pytest.mark.parametrize("key", ["", ".", "..", "\ud800"], ids=["empty", "dot", "dots", "no-character"])
 def test_a_key_that_would_name_another_path_is_refused(key: str):
-    with pytest.raises(KeyNotInPath):
-        with_key("/orders/{key}", key)
+    with pytest.raises(SetAside, match=r"^its key can't be put in a path: it is empty, only dots, or not text$"):
+        filled("/orders/{key}", "{key}", key)
+
+
+def test_a_key_that_reads_as_a_place_is_not_filled_again():
+    assert filled(filled("/shops/{key}/orders/{id}", "{key}", "{id}"), "{id}", "S-1") == "/shops/%7Bid%7D/orders/S-1"
 
 
 def test_parameters_are_escaped_and_spelled_as_json_spells_them():
@@ -99,7 +103,7 @@ def test_a_body_spells_decimals_exactly_and_times_in_iso_8601():
 
 @pytest.mark.parametrize("value", [Decimal("NaN"), {1, 2}], ids=["not-a-number", "a-set"])
 def test_a_record_json_cannot_spell_is_refused(value: object):
-    with pytest.raises(BodyNotJson):
+    with pytest.raises(SetAside, match="can't be written as JSON"):
         body_of({"price": value})
 
 
@@ -113,6 +117,7 @@ def test_a_path_that_is_not_under_the_address_is_refused_at_load(path: object):
         checked_path("path", path)
 
 
-def test_a_path_for_one_record_must_say_where_the_key_goes():
+@pytest.mark.parametrize("path", ["/orders", "/orders/{id}"])
+def test_a_path_for_one_record_must_say_where_the_key_goes(path: str):
     with refused_as("path-without-key"):
-        checked_path("one", "/orders", needs_key=True)
+        checked_key_path("one", path)

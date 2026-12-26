@@ -39,7 +39,7 @@ from fcon_sdk.kit import (
 )
 
 READ_OPTIONS = ("path", "key", "records", "params", "pages", "changed", "overlap", "one", "deleted")
-WRITE_OPTIONS = ("key", "repeat", "set", "create", "update", "delete")
+WRITE_OPTIONS = ("key", "repeat", "set", "create", "update", "delete", "created_id")
 WHY_REPEAT = (
     "a call sent again after its answer was lost could write the record twice, such as create an order twice. "
     "SetById() with set=, or IdempotencyKey(), ExternalId(field) or SearchFirst(find), as the API allows, prevents it"

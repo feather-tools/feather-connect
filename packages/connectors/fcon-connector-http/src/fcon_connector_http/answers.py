@@ -18,6 +18,7 @@ from fcon_sdk.boundary.web import WebAnswer
 from fcon_sdk.changes import Fail, Record
 
 LONGEST_MESSAGE = 300  # characters of the API's own message a reason holds
+NO_CONTENT = 204  # the status of an answer that has no body
 _DEEPEST = 4  # how many objects or lists deep `holding` looks
 _MESSAGE_FIELDS = ("message", "detail", "title", "error_description", "error", "errors")
 # The fields in which an answer commonly says there is another page, at its top or under one of _ABOUT_PAGES.
@@ -63,11 +64,36 @@ def _json(body: bytes) -> object:
 
 
 def answer_in(answer: WebAnswer, path: str) -> Answer:
-    """The answer with its JSON read; raises `Fail` naming `path` for one that is not JSON."""
+    """The answer with its JSON read, null for "no content"; raises `Fail` naming `path` for one that is not JSON."""
     try:
-        return Answer(answer.status, answer.headers, _json(answer.body))
+        body = None if answer.status == NO_CONTENT else _json(answer.body)
+        return Answer(answer.status, answer.headers, body)
     except ValueError:
         raise Fail(f"the answer of {path} is not JSON") from None
+
+
+def is_json_or_empty(answer: WebAnswer) -> bool:
+    """Whether the answer's body is JSON, or nothing: another, such as a page, is hardly the API's own."""
+    if not answer.body.strip():
+        return True
+    try:
+        _json(answer.body)
+    except ValueError:
+        return False
+    return True
+
+
+def text_of(value: object) -> str | None:
+    """A key or an id as text, a number as it is written; None for null, a place that isn't there, or something else."""
+    return (
+        str(value) if isinstance(value, str | int | Decimal) and not isinstance(value, bool) and value != "" else None
+    )
+
+
+def key_in(record: Record, key: str) -> str | None:
+    """The record's key as the hub keeps it, its text; None for a record without one."""
+    value = record.get(key)
+    return None if value is None else str(value)
 
 
 def value_at(value: object, place: str) -> object:

@@ -9,7 +9,7 @@ create). Each is plain data, checked when it is made; `writing` does what it say
 from dataclasses import dataclass
 from typing import ClassVar
 
-from fcon_connector_http.calls import KEY, checked_path
+from fcon_connector_http.calls import ID, KEY, checked_key_path, checked_path
 from fcon_sdk.connectors import RepeatSafe
 from fcon_sdk.errors import FlowCodeError
 from fcon_sdk.kit.sign_in_choice import is_header_name
@@ -20,7 +20,10 @@ _CALLS_OWN_HEADERS = frozenset({"accept", "authorization", "content-type"})  # b
 
 @dataclass(frozen=True)
 class Call:
-    """A call that writes a record: its `method` and its `path`, where `{key}` is the record's key or the API's id for it."""
+    """A call that writes a record: its `method` and its `path`.
+
+    In the path `{key}` is the record's key in the hub, `{id}` the id the API gave when it created it.
+    """
 
     method: str
     path: str
@@ -35,7 +38,7 @@ class Call:
     @property
     def names_the_record(self) -> bool:
         """Whether its path says which record it writes."""
-        return KEY in self.path
+        return KEY in self.path or ID in self.path
 
     def __str__(self) -> str:
         return f"{self.method} {self.path}"
@@ -84,13 +87,27 @@ class ExternalId:
 
 @dataclass(frozen=True)
 class SearchFirst:
-    """The API is searched for the record at `find`, a path that holds `{key}`, before one is created."""
+    """The API is searched for the record at `find`, a path that holds `{key}`, before one is created.
+
+    `records` is the dotted place of what it found, None when the answer itself is the list, or the
+    one record; `key` the field of a found record that holds ours, the operation's key unless given.
+    """
 
     find: str
+    records: str | None = None
+    key: str | None = None
     way: ClassVar[RepeatSafe] = "search_first"
 
     def __post_init__(self) -> None:
-        checked_path("find", self.find, needs_key=True)
+        checked_key_path("find", self.find)
+        for option, given in (("records", self.records), ("key", self.key)):
+            if given is not None and (not isinstance(given, str) or not given):  # pyright: ignore[reportUnnecessaryIsInstance]  # flow code
+                raise FlowCodeError(
+                    "bad-search",
+                    f"SearchFirst {option}=",
+                    f"{given!r} is no place in an answer",
+                    'Give a dotted place, such as records="data.orders" and key="reference", or leave it out.',
+                )
 
 
 type Repeat = SetById | IdempotencyKey | ExternalId | SearchFirst

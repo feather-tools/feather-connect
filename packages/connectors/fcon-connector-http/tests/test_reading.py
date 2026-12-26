@@ -113,6 +113,27 @@ def test_an_answer_that_should_be_a_list_and_is_not_fails(context: MakeContext):
         blocks_of(orders(), context(lambda _: answer_of({"orders": []})))
 
 
+@pytest.mark.parametrize(
+    ("place", "answer"),
+    [
+        ("orders", answer_of({"orders": None})),
+        (None, answer_of(None)),
+        ("orders", answer_of("", 204)),
+        (under_their_numbers, answer_of("", 204)),
+    ],
+    ids=["null-at-the-place", "null", "no-content", "no-content-for-a-function"],
+)
+def test_nothing_where_the_records_are_is_an_empty_list(context: MakeContext, place: Any, answer: WebAnswer):
+    [block] = blocks_of(orders(records=place), context(lambda _: answer))
+
+    assert (block.records, block.last) == ((), True)
+
+
+def test_a_key_no_record_has_fails_the_read(context: MakeContext):
+    with pytest.raises(Fail, match=r'^no record on page 1 of /orders has the field "ID": check key=$'):
+        blocks_of(orders(key="ID"), context(lambda _: answer_of([{"id": 1001}, {"id": 1002}])))
+
+
 def test_a_record_that_is_no_object_fails_the_read(context: MakeContext):
     with pytest.raises(Fail, match=r"^the answer of /orders holds a record that is not an object$"):
         blocks_of(orders(), context(lambda _: answer_of(["1001"])))
@@ -136,6 +157,35 @@ def test_every_page_is_read(context: MakeContext):
     assert ids_of(blocks_of(orders(pages=way), context(answer))) == [1, 2, 3, 4, 5]
 
 
+@pytest.mark.parametrize("way", [PageNumber("page", size=100), Offset("offset", size=100)], ids=["number", "offset"])
+def test_an_api_that_gives_fewer_than_it_is_asked_for_is_read_to_its_end(context: MakeContext, way: Any):
+    everything = [{"id": number} for number in range(250)]
+
+    def answer(call: Call) -> WebAnswer:
+        """At most 50 orders, whatever is asked for."""
+        at = int(call.query.get("offset", 50 * (int(call.query.get("page", 1)) - 1)))
+        return answer_of(everything[at : at + 50])
+
+    assert ids_of(blocks_of(orders(pages=way), context(answer))) == list(range(250))
+
+
+@pytest.mark.parametrize("status", [404, 410])
+def test_a_second_page_not_found_after_a_first_not_full_is_the_end(context: MakeContext, status: int):
+    ctx = context(lambda call: answer_of([{"id": 1}]) if call.query["page"] == "1" else answer_of("<html>", status))
+
+    assert ids_of(blocks_of(orders(pages=PageNumber("page", size=2)), ctx)) == [1]
+
+
+@pytest.mark.parametrize("missing", ["2", "3"])
+def test_a_page_not_found_after_a_full_one_fails_the_read(context: MakeContext, missing: str):
+    def answer(call: Call) -> WebAnswer:
+        page = call.query["page"]
+        return answer_of("", 404) if page == missing else answer_of([{"id": f"{page}-{n}"} for n in range(2)])
+
+    with pytest.raises(Fail, match=f"^page {missing} of /orders answered 404$"):
+        blocks_of(orders(pages=PageNumber("page", size=2)), context(answer))
+
+
 def test_more_pages_than_the_flow_names_fail_the_read(context: MakeContext):
     link = {"Link": f'<{BASE_URL}/orders?page=2>; rel="next"'}
 
@@ -146,12 +196,13 @@ def test_more_pages_than_the_flow_names_fail_the_read(context: MakeContext):
 
 
 def test_more_pages_than_the_named_way_finds_fail_the_read(context: MakeContext):
-    way = Offset("offset", size=100)
+    def answer(call: Call) -> WebAnswer:
+        """Two orders, then one, still saying there are more."""
+        given = [{"id": 1}, {"id": 2}] if call.query["offset"] == "0" else [{"id": 3}]
+        return answer_of({"orders": given, "has_more": True})
 
     with pytest.raises(Fail) as failed:
-        blocks_of(
-            orders(records="orders", pages=way), context(lambda _: answer_of({"orders": [{"id": 1}], "has_more": True}))
-        )
+        blocks_of(orders(records="orders", pages=Offset("offset", size=100)), context(answer))
 
     assert failed.value.reason == (
         "the answer of /orders has more pages, and the way the flow names did not find the next: check its pages="
@@ -190,6 +241,33 @@ def test_an_api_that_ignores_the_page_asked_for_stops_the_read(context: MakeCont
 
     with pytest.raises(Fail, match=r"^page 2 of /orders gave the same records as an earlier one$"):
         blocks_of(orders(pages=PageNumber("page", size=2)), ctx)
+
+
+def empty_pages(count: int) -> Any:
+    """An API that gives so many empty pages, each with a new cursor, then order 1."""
+
+    def answer(call: Call) -> WebAnswer:
+        at = int(call.query.get("cursor", 0))
+        return answer_of({"orders": [] if at < count else [{"id": 1}], "next": at + 1 if at < count else None})
+
+    return answer
+
+
+def test_a_cursor_that_moves_on_for_ever_over_nothing_stops_the_read(context: MakeContext):
+    ctx = context(empty_pages(1000))
+
+    with pytest.raises(
+        Fail, match=r"^20 pages of /orders in a row brought no record, and the API says there are more$"
+    ):
+        blocks_of(orders(records="orders", pages=CursorIn("next", "cursor")), ctx)
+
+    assert len(ctx.http.calls) == 20
+
+
+def test_some_empty_pages_do_not_stop_the_read(context: MakeContext):
+    ctx = context(empty_pages(19))
+
+    assert ids_of(blocks_of(orders(records="orders", pages=CursorIn("next", "cursor")), ctx)) == [1]
 
 
 def test_a_record_moved_to_the_last_page_as_it_is_read_does_not_stop_the_read(context: MakeContext):
@@ -378,9 +456,9 @@ def test_many_deletes_come_in_several_blocks(context: MakeContext):
 
 
 def test_a_marked_record_without_its_key_is_given_to_be_set_aside(context: MakeContext):
-    [block] = blocks_of(orders(deleted=Marked("gone", True)), context(lambda _: answer_of([{"gone": True}])))
+    [block] = blocks_of(orders(deleted=Marked("gone", True)), context(lambda _: answer_of([{"gone": True}, {"id": 1}])))
 
-    assert (block.records, block.deletes) == (({"gone": True},), ())
+    assert (block.records, block.deletes) == (({"gone": True}, {"id": 1}), ())
 
 
 # -- one by its key ------------------------------------------------------------------------------------------
@@ -407,11 +485,99 @@ def test_a_record_is_found_inside_the_answer(context: MakeContext):
     assert fetched(ctx, "1002").records == ({"id": 1002, "total": 5},)
 
 
-@pytest.mark.parametrize("status", [404, 410])
-def test_only_the_apis_not_found_deletes_a_record(context: MakeContext, status: int):
-    block = fetched(context(lambda _: answer_of({"message": "no such order"}, status)), "1002")
+def shop(listed: list[dict[str, object]], *found: str, missing: WebAnswer | None = None):
+    """An API whose list gives `listed`, and which finds the orders `found` by their path; any other is `missing`."""
+
+    def answer(call: Call) -> WebAnswer:
+        if call.path == "/orders":
+            return answer_of(listed)
+        key = call.path.rpartition("/")[2]
+        if key in found:
+            return answer_of(next(each for each in listed if str(each["id"]) == key))
+        return missing or answer_of({"message": "no such order"}, 404)
+
+    return answer
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [answer_of({"message": "no such order"}, 404), answer_of("", 404), answer_of("", 410)],
+    ids=["not-found", "without-a-body", "gone"],
+)
+def test_only_the_apis_not_found_deletes_a_record(context: MakeContext, missing: WebAnswer):
+    ctx = context(shop([{"id": 1001}], "1001", missing=missing))
+
+    block = fetched(ctx, "1002")
 
     assert (block.records, block.deletes) == ((), (Deleted("1002"),))
+    assert [call.target for call in ctx.http.calls] == ["/orders/1002", "/orders", "/orders/1001"]
+
+
+def test_a_not_found_that_is_no_json_is_never_a_delete(context: MakeContext):
+    ctx = context(shop([{"id": 1001}], "1001", missing=answer_of("<html>no backend</html>", 404)))
+
+    with pytest.raises(Fail) as failed:
+        fetched(ctx, "1002")
+
+    assert failed.value.reason == (
+        "/orders/{key} answered 404 with something other than JSON: check that the API has that path"
+    )
+
+
+def test_a_path_that_finds_not_even_a_listed_record_deletes_nothing(context: MakeContext):
+    with pytest.raises(Fail) as failed:
+        fetched(context(shop([{"id": 1001}, {"id": 1003}])), "1002")
+
+    assert failed.value.reason == (
+        "the path for one record, /orders/{key}, finds none, not even one that /orders gives: check one="
+    )
+
+
+def test_a_record_the_list_still_gives_does_not_show_its_own_path_right(context: MakeContext):
+    with pytest.raises(Fail, match="finds none, not even one that /orders gives"):
+        fetched(context(shop([{"id": 1002}])), "1002")
+
+
+def test_the_path_is_shown_right_by_a_record_not_marked_as_deleted(context: MakeContext):
+    ctx = context(shop([{"id": 1001, "gone": True}, {"id": 1003}], "1003"))
+
+    assert fetched(ctx, "1002", deleted=Marked("gone", True)).deletes == (Deleted("1002"),)
+
+
+def test_a_list_that_can_not_be_read_deletes_nothing(context: MakeContext):
+    with pytest.raises(Fail) as failed:
+        fetched(context(lambda _: answer_of({"message": "no such thing"}, 404)), "1002")
+
+    assert failed.value.reason == (
+        "the path for one record, /orders/{key}, finds none, and its list can't show that the path is right: "
+        "page 1 of /orders answered 404: no such thing"
+    )
+
+
+def test_a_list_that_wants_a_sign_in_the_side_does_not_have_fails_the_whole_task(context: MakeContext):
+    ctx = context(lambda call: answer_of("", 401 if call.path == "/orders" else 404))
+
+    with pytest.raises(SignInFail):
+        fetched(ctx, "1002")
+
+
+def test_the_last_record_of_an_empty_list_is_deleted(context: MakeContext):
+    assert fetched(context(shop([])), "1002").deletes == (Deleted("1002"),)
+
+
+def test_a_record_found_by_the_same_fetch_shows_the_path_right(context: MakeContext):
+    ctx = context(shop([{"id": 1001}], "1001"))
+
+    block = fetched(ctx, "1002", "1001")
+
+    assert (ids_of([block]), block.deletes, len(ctx.http.calls)) == ([1001], (Deleted("1002"),), 2)
+
+
+def test_several_missing_ask_the_list_once(context: MakeContext):
+    ctx = context(shop([{"id": 1001}], "1001"))
+
+    assert len(fetched(ctx, "1002", "1003", "1004").deletes) == 3
+    assert [call.target for call in ctx.http.calls].count("/orders") == 1
 
 
 @pytest.mark.parametrize("status", [404, 410])

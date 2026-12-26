@@ -36,6 +36,7 @@ from fcon_sdk.testing import (
 
 PAGE = 2  # orders a page of the shop's holds
 KEY = "shop-key-0001"
+SEARCH = http.SearchFirst("/orders?number={key}", records="orders", key="number")
 
 
 class ShopApi:
@@ -178,7 +179,7 @@ def test_a_fetched_record_is_as_it_is_read(shop: tuple[ShopApi, str]):
         {"set": http.Call("PUT", "/orders/{key}"), "repeat": http.SetById()},
         {"create": http.Call("POST", "/orders"), "repeat": http.IdempotencyKey()},
         {"create": http.Call("POST", "/orders"), "repeat": http.ExternalId("ref")},
-        {"create": http.Call("POST", "/orders"), "repeat": http.SearchFirst("/orders?number={key}")},
+        {"create": http.Call("POST", "/orders"), "repeat": SEARCH},
     ],
     ids=["set-by-id", "idempotency-key", "external-id", "search-first"],
 )
@@ -189,6 +190,17 @@ def test_a_record_sent_again_is_at_the_api_once(shop: tuple[ShopApi, str], optio
     records: Sequence[dict[str, object]] = [{"id": 1003, "total": 5}, {"id": 1004, "total": 6}, {"id": 1005}]
 
     check(destination, records, api.numbers, key="id", ctx=signed_in(destination, address))
+
+
+def test_a_path_that_finds_no_order_deletes_none(shop: tuple[ShopApi, str]):
+    api, address = shop
+    api.orders = orders(1, 2)
+    source = http.package.stream(
+        "records", connection="shop-api", path="/orders", records="orders", key="id", one="/ordres/of/{key}/now"
+    )
+
+    with pytest.raises(Fail, match=r"^the path for one record, /ordres/of/\{key\}/now, finds none"):
+        list(source.fetch(signed_in(source, address), ["2"]))
 
 
 def test_every_call_carries_the_sides_key(shop: tuple[ShopApi, str]):
@@ -244,9 +256,7 @@ def test_a_missing_order_is_kept_and_a_marked_one_deleted(shop: tuple[ShopApi, s
     assert sorted(copies.records) == ["1#0", "3#0"]
 
 
-@pytest.mark.parametrize(
-    "repeat", [http.IdempotencyKey(), http.ExternalId("ref"), http.SearchFirst("/orders?number={key}")]
-)
+@pytest.mark.parametrize("repeat", [http.IdempotencyKey(), http.ExternalId("ref"), SEARCH])
 def test_an_order_whose_answer_was_lost_is_created_once_then_updated(shop: tuple[ShopApi, str], repeat: object):
     api, address = shop
     api.loses_answers = 1
@@ -255,7 +265,7 @@ def test_an_order_whose_answer_was_lost_is_created_once_then_updated(shop: tuple
         connection="shop-api",
         key="id",
         create=http.Call("POST", "/orders"),
-        update=http.Call("PUT", "/orders/{key}"),
+        update=http.Call("PUT", "/orders/{id}"),
         repeat=repeat,
     )
     held = MemorySource([{"id": 1003, "total": 50, "at": 1}], key="id", cursor="at")

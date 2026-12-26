@@ -7,6 +7,7 @@ between a refusal and another try"; design decision 6.
 
 import logging
 from collections.abc import Callable, Mapping
+from datetime import timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -18,13 +19,22 @@ from fcon_connector_http.writing import RecordDestination
 from fcon_sdk.boundary.web import WebAnswer
 from fcon_sdk.changes import Change, Fail, Outcome, Retry
 from fcon_sdk.connectors import RepeatSafe
+from fcon_sdk.errors import FlowCodeError
 
 from .conftest import Call, FakeContext, MakeContext, answer_of, busy, delete, refused_as, upsert
 
 SET, CREATE = Sent("PUT", "/orders/{key}"), Sent("POST", "/orders")
-UPDATE, DELETE = Sent("PATCH", "/orders/{key}"), Sent("DELETE", "/orders/{key}")
-FIND = SearchFirst("/orders?reference={key}")
+UPDATE, DELETE = Sent("PATCH", "/orders/{id}"), Sent("DELETE", "/orders/{key}")
+DELETE_ITS_ID = Sent("DELETE", "/orders/{id}")
+FIND = SearchFirst("/orders?reference={key}", records="orders", key="reference")
 ORDER: Mapping[str, object] = {"id": 1003, "total": Decimal("50.00")}
+HAS_IT_ALREADY = (
+    "the API has it already, perhaps an older version, and the flow gives no call to update it: give update="
+)
+NO_ID = (
+    "the hub doesn't know the API's id for it, which %s needs: "
+    'the create\'s answer gave none at "id" (created_id=), or was lost'
+)
 
 
 def orders(**options: Any) -> RecordDestination:
@@ -90,18 +100,22 @@ def test_a_record_without_the_key_field_is_written_under_the_hubs_key(context: M
 
 
 @pytest.mark.parametrize(
-    ("answer", "api_id"),
+    ("place", "answer", "api_id"),
     [
-        (answer_of({"data": {"id": "S-1"}}, 201), "S-1"),
-        (answer_of("", 201, {"Location": "https://shop.example.test/api/orders/S%2F1"}), "S/1"),
-        (answer_of("", 204), "1003"),
+        ("id", answer_of({"id": 5001}, 201), "5001"),
+        ("data.id", answer_of({"meta": {"id": "req-77"}, "data": {"id": "S-1"}}, 201), "S-1"),
+        ("id", answer_of({"meta": {"id": "req-77"}, "data": {"id": "S-1"}}, 201), None),
+        ("id", answer_of("", 204), None),
+        ("id", answer_of("<html>", 201), None),
     ],
-    ids=["in-the-answer", "in-the-location", "none"],
+    ids=["in-the-answer", "at-the-flows-place", "never-another-id", "no-content", "no-json"],
 )
-def test_a_new_record_is_created_and_the_apis_id_for_it_kept(context: MakeContext, answer: WebAnswer, api_id: str):
+def test_a_new_record_is_created_and_the_apis_id_for_it_kept(
+    context: MakeContext, place: str, answer: WebAnswer, api_id: str | None
+):
     ctx = context(lambda _: answer)
 
-    outcome = creating().write_each(ctx.ctx, upsert("1003", ORDER))
+    outcome = creating(created_id=place).write_each(ctx.ctx, upsert("1003", ORDER))
 
     assert (outcome, sent(ctx)) == (Outcome("applied", dest_id=api_id), [("POST", "/orders")])
 
@@ -114,6 +128,34 @@ def test_a_record_the_api_has_is_updated_by_the_apis_id(context: MakeContext):
     assert (outcome, sent(ctx)) == (Outcome("applied", dest_id="S-1"), [("PATCH", "/orders/S-1")])
 
 
+def test_a_created_record_can_be_updated_by_the_hubs_key(context: MakeContext):
+    ctx = context(lambda _: answer_of({}))
+    writer = creating(ExternalId("ref"), update=Sent("PATCH", "/orders/ref:{key}"))
+
+    outcome = writer.write_each(ctx.ctx, upsert("1003", ORDER, dest_ids={"1003#0": "S-1"}))
+
+    assert (outcome, sent(ctx)) == (Outcome("applied", dest_id="S-1"), [("PATCH", "/orders/ref:1003")])
+
+
+@pytest.mark.parametrize(
+    ("change", "call"),
+    [
+        (upsert("1003", ORDER, dest_ids={"1003#0": None}), "PATCH /orders/{id}"),
+        (delete("1003", dest_ids={"1003#0": None}), "DELETE /orders/{id}"),
+        (delete("1003"), "DELETE /orders/{id}"),
+    ],
+    ids=["an-update", "a-delete", "a-delete-of-one-never-created"],
+)
+def test_a_call_that_needs_an_id_nobody_knows_is_never_sent_under_the_hubs_key(
+    context: MakeContext, change: Change, call: str
+):
+    ctx = context(lambda _: answer_of({}))
+
+    outcome = creating(update=UPDATE, delete=DELETE_ITS_ID).write_each(ctx.ctx, change)
+
+    assert (outcome.status, outcome.reason, sent(ctx)) == ("refused", NO_ID % call, [])
+
+
 def test_a_change_of_a_created_record_with_no_call_to_update_it_is_refused(context: MakeContext):
     ctx = context(lambda _: answer_of({}))
 
@@ -121,7 +163,7 @@ def test_a_change_of_a_created_record_with_no_call_to_update_it_is_refused(conte
 
     assert (outcome.status, outcome.reason, sent(ctx)) == (
         "refused",
-        "the API has it already, and the flow gives no call to update it: give update=",
+        HAS_IT_ALREADY,
         [],
     )
 
@@ -134,19 +176,60 @@ def test_a_change_of_a_record_named_by_an_external_id_is_sent_to_the_same_call(c
     assert (outcome.status, sent(ctx)) == ("applied", [("POST", "/orders")])
 
 
-def test_a_deleted_record_goes_to_the_flows_call_for_it(context: MakeContext):
+@pytest.mark.parametrize(
+    ("call", "target"), [(DELETE, "/orders/1003"), (DELETE_ITS_ID, "/orders/S-1")], ids=["by-key", "by-id"]
+)
+def test_a_deleted_record_goes_to_the_flows_call_for_it(context: MakeContext, call: Sent, target: str):
     ctx = context(lambda _: answer_of("", 204))
 
-    outcome = creating(delete=DELETE).write_each(ctx.ctx, delete("1003", dest_ids={"1003#0": "S-1"}))
+    outcome = creating(delete=call).write_each(ctx.ctx, delete("1003", dest_ids={"1003#0": "S-1"}))
 
-    assert (outcome, sent(ctx), ctx.http.calls[0].body) == (Outcome("applied"), [("DELETE", "/orders/S-1")], None)
+    assert (outcome, sent(ctx), ctx.http.calls[0].body) == (Outcome("applied"), [("DELETE", target)], None)
 
 
-@pytest.mark.parametrize("status", [404, 410])
-def test_a_deleted_record_the_api_does_not_have_is_already_gone(context: MakeContext, status: int):
-    ctx = context(lambda _: answer_of({"message": "no such order"}, status))
+def test_a_deleted_piece_goes_to_the_key_it_was_set_under(context: MakeContext):
+    ctx = context(lambda _: answer_of("", 204))
+    gone = delete("1003", change_id="1003#1", dest_ids={"1003#1": "1003-1"}, record={"id": 1003})
+
+    setting(delete=DELETE).write_each(ctx.ctx, gone)
+
+    assert sent(ctx) == [("DELETE", "/orders/1003-1")]
+
+
+def test_a_deleted_piece_whose_key_is_not_known_never_deletes_another(context: MakeContext):
+    ctx = context(lambda _: answer_of("", 204))
+
+    outcome = creating(delete=DELETE).write_each(
+        ctx.ctx, delete("1003", change_id="1003#1", dest_ids={"1003#1": "S-2"})
+    )
+
+    assert (outcome.status, sent(ctx)) == ("refused", [])
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [answer_of({"message": "no such order"}, 404), answer_of("", 410)],
+    ids=["not-found", "gone"],
+)
+def test_a_deleted_record_the_api_does_not_have_is_already_gone(context: MakeContext, answer: WebAnswer):
+    ctx = context(lambda _: answer)
 
     assert setting(delete=DELETE).write_each(ctx.ctx, delete("1003")) == Outcome("already_current")
+
+
+def test_a_delete_whose_path_the_api_does_not_have_fails_the_block(context: MakeContext):
+    ctx = context(lambda _: answer_of("<html>no route</html>", 404))
+
+    with pytest.raises(Fail, match=r"^DELETE /orders/\{key\} answered 404 with something other than JSON: check"):
+        setting(delete=DELETE).write_each(ctx.ctx, delete("1003"))
+
+
+def test_a_refused_delete_is_the_records_own(context: MakeContext):
+    ctx = context(lambda _: answer_of({"message": "it is paid"}, 409))
+
+    outcome = setting(delete=DELETE).write_each(ctx.ctx, delete("1003"))
+
+    assert (outcome.status, outcome.reason) == ("refused", "the API answered 409: it is paid")
 
 
 def test_without_a_call_for_deletes_they_are_skipped(context: MakeContext):
@@ -250,11 +333,25 @@ def test_every_try_sends_the_changes_idempotency_key(context: MakeContext):
     assert [call.headers["X-Request-Id"] for call in ctx.http.calls] == ["idem-1003-0"] * 2
 
 
-def test_a_repeat_the_api_still_works_on_is_asked_again(context: MakeContext):
-    ctx = context(lambda _: answer_of({"message": "in progress"}, 409))
+@pytest.mark.parametrize(
+    ("said", "wait"), [("7", timedelta(seconds=7)), ("Sat, 26 Dec 2026 12:00:00 GMT", None)], ids=["seconds", "a-date"]
+)
+def test_a_conflict_that_says_when_to_ask_again_is_asked_again(context: MakeContext, said: str, wait: timedelta | None):
+    ctx = context(lambda _: answer_of({"message": "in progress"}, 409, {"Retry-After": said}))
 
-    with pytest.raises(Retry, match="the API still works on an earlier try"):
+    with pytest.raises(Retry, match="the API still works on an earlier try") as raised:
         creating().write_each(ctx.ctx, upsert("1003", ORDER, maybe_sent=True))
+
+    assert raised.value.after == wait
+
+
+@pytest.mark.parametrize("maybe_sent", [False, True])
+def test_a_conflict_that_does_not_is_the_records_own_refusal(context: MakeContext, maybe_sent: bool):
+    ctx = context(lambda _: answer_of({"message": "number taken"}, 409))
+
+    outcome = creating().write_each(ctx.ctx, upsert("1003", ORDER, maybe_sent=maybe_sent))
+
+    assert (outcome.status, outcome.reason) == ("refused", "the API answered 409: number taken")
 
 
 @pytest.mark.parametrize(
@@ -274,47 +371,91 @@ def test_a_record_is_named_by_an_external_id(context: MakeContext, change: Chang
     assert ctx.http.calls[0].json["ref"] == external_id
 
 
-def test_an_external_id_the_api_has_already_is_the_lost_answers(context: MakeContext):
+@pytest.mark.parametrize("maybe_sent", [False, True])
+def test_an_external_id_the_api_has_already_is_sent_the_update(context: MakeContext, maybe_sent: bool):
+    ctx = context(by_method(POST=answer_of({"message": "exists"}, 409), PATCH=answer_of({})))
+    writer = creating(ExternalId("ref"), update=Sent("PATCH", "/orders/ref:{key}"))
+
+    outcome = writer.write_each(ctx.ctx, upsert("1003", ORDER, maybe_sent=maybe_sent))
+
+    assert (outcome, sent(ctx)[-1]) == (Outcome("applied"), ("PATCH", "/orders/ref:1003"))
+    assert ctx.http.calls[-1].json == {"id": 1003, "total": 50.0, "ref": "1003"}
+
+
+@pytest.mark.parametrize(
+    ("options", "reason"),
+    [({}, HAS_IT_ALREADY), ({"update": UPDATE}, NO_ID % "PATCH /orders/{id}")],
+    ids=["no-call-to-update-it", "an-id-nobody-knows"],
+)
+def test_an_external_id_the_api_has_already_is_never_taken_for_written(
+    context: MakeContext, options: dict[str, Any], reason: str
+):
     ctx = context(lambda _: answer_of({"message": "exists"}, 409))
 
-    outcome = creating(ExternalId("ref")).write_each(ctx.ctx, upsert("1003", ORDER, maybe_sent=True))
+    outcome = creating(ExternalId("ref"), **options).write_each(ctx.ctx, upsert("1003", ORDER, maybe_sent=True))
 
-    assert outcome == Outcome("already_current", dest_id="1003")
-
-
-def test_an_external_id_another_record_has_is_refused(context: MakeContext):
-    ctx = context(lambda _: answer_of({"message": "exists"}, 409))
-
-    assert creating(ExternalId("ref")).write_each(ctx.ctx, upsert("1003", ORDER)).status == "refused"
+    assert (outcome.status, outcome.reason, len(ctx.http.calls)) == ("refused", reason, 1)
 
 
-def test_a_record_not_found_is_created(context: MakeContext):
-    ctx = context(by_method(GET=answer_of({"orders": []}), POST=answer_of({"id": "S-1"}, 201)))
+@pytest.mark.parametrize(
+    "nothing",
+    [answer_of({"orders": []}), answer_of({"orders": None}), answer_of({"message": "none"}, 404), answer_of("", 410)],
+    ids=["an-empty-list", "null", "not-found", "gone"],
+)
+def test_a_record_not_found_is_created(context: MakeContext, nothing: WebAnswer):
+    ctx = context(by_method(GET=nothing, POST=answer_of({"id": "S-1"}, 201)))
 
     outcome = creating(FIND).write_each(ctx.ctx, upsert("1003", ORDER))
 
     assert (outcome.dest_id, sent(ctx)) == ("S-1", [("GET", "/orders?reference=1003"), ("POST", "/orders")])
 
 
-def test_a_record_found_is_updated_by_the_apis_id(context: MakeContext):
-    found = {"orders": [{"id": "S-1", "reference": "1003", "lines": [{"id": 1003}]}]}
+@pytest.mark.parametrize(
+    ("find", "found"),
+    [
+        (FIND, {"orders": [{"id": "S-9", "reference": "9"}, {"id": "S-1", "reference": 1003}]}),
+        (SearchFirst("/orders/{key}", key="ref.ours"), {"id": "S-1", "ref": {"ours": "1003"}}),
+        (SearchFirst("/orders?q={key}", key="reference"), [{"id": "S-1", "reference": "1003"}]),
+    ],
+    ids=["at-a-place", "the-answer-itself", "a-list"],
+)
+def test_a_record_found_is_updated_by_the_apis_id(context: MakeContext, find: SearchFirst, found: object):
     ctx = context(by_method(GET=answer_of(found), PATCH=answer_of({})))
 
-    outcome = creating(FIND, update=UPDATE).write_each(ctx.ctx, upsert("1003", ORDER))
+    outcome = creating(find, update=UPDATE, created_id="data.id").write_each(ctx.ctx, upsert("1003", ORDER))
 
     assert (outcome.dest_id, sent(ctx)[-1]) == ("S-1", ("PATCH", "/orders/S-1"))
 
 
-def test_a_record_found_that_the_hub_never_sent_is_refused_without_a_call_to_update_it(context: MakeContext):
-    ctx = context(by_method(GET=answer_of({"id": "S-1", "reference": 1003})))
+def test_a_record_is_found_by_the_operations_key_unless_told_otherwise(context: MakeContext):
+    ctx = context(by_method(GET=answer_of({"id": 1003}), PATCH=answer_of({})))
 
-    assert creating(FIND).write_each(ctx.ctx, upsert("1003", ORDER)).status == "refused"
+    creating(SearchFirst("/orders/{key}"), update=UPDATE).write_each(ctx.ctx, upsert("1003", ORDER))
+
+    assert sent(ctx)[-1] == ("PATCH", "/orders/1003")
 
 
-def test_a_change_an_earlier_try_sent_is_found(context: MakeContext):
-    ctx = context(by_method(GET=answer_of({"id": "S-1", "reference": 1003})))
+@pytest.mark.parametrize("maybe_sent", [False, True])
+def test_a_record_found_is_never_taken_for_written(context: MakeContext, maybe_sent: bool):
+    ctx = context(by_method(GET=answer_of({"orders": [{"id": "S-1", "reference": 1003}]})))
 
-    assert creating(FIND).find(ctx.ctx, upsert("1003", ORDER, maybe_sent=True)) == Outcome("applied", dest_id="S-1")
+    outcome = creating(FIND).write_each(ctx.ctx, upsert("1003", ORDER, maybe_sent=maybe_sent))
+
+    assert (outcome.status, outcome.reason) == ("refused", HAS_IT_ALREADY)
+
+
+def test_a_piece_with_the_key_of_another_is_not_searched_for(context: MakeContext):
+    ctx = context(lambda _: answer_of({"orders": []}))
+
+    outcome = creating(FIND).write_each(ctx.ctx, upsert("1003", ORDER, piece=1, maybe_sent=True))
+
+    assert (outcome.status, ctx.http.calls) == ("refused", [])
+
+
+def test_finding_is_left_to_the_write_which_searches_before_each_create(context: MakeContext):
+    ctx = context(lambda _: answer_of({"orders": [{"id": "S-1", "reference": 1003}]}))
+
+    assert (creating(FIND).find(ctx.ctx, upsert("1003", ORDER, maybe_sent=True)), ctx.http.calls) == (None, [])
 
 
 def test_another_addresss_not_found_never_leads_to_a_second_record(context: MakeContext):
@@ -324,65 +465,68 @@ def test_another_addresss_not_found_never_leads_to_a_second_record(context: Make
         creating(FIND).write_each(ctx.ctx, upsert("1003", ORDER))
 
 
-@pytest.mark.parametrize("status", [404, 410])
-def test_a_change_not_found_was_not_sent(context: MakeContext, status: int):
-    ctx = context(lambda _: answer_of({"message": "no such order"}, status))
-
-    assert creating(FIND).find(ctx.ctx, upsert("1003", ORDER)) is None
-
-
-@pytest.mark.parametrize(
-    "change",
-    [delete("1003"), upsert("1003", ORDER, dest_ids={"1003#0": "S-1"})],
-    ids=["a-delete", "an-update"],
-)
-def test_a_change_that_creates_nothing_is_not_searched_for(context: MakeContext, change: Change):
-    ctx = context(lambda _: answer_of({}))
-
-    assert (creating(FIND, update=UPDATE, delete=DELETE).find(ctx.ctx, change), ctx.http.calls) == (None, [])
-
-
-def test_a_change_whose_key_can_not_be_searched_for_was_not_sent(context: MakeContext):
-    assert creating(FIND).find(context(lambda _: answer_of({})).ctx, upsert("..", {"id": ".."})) is None
-
-
 def test_a_conflict_after_a_search_is_the_records_own_refusal(context: MakeContext):
     ctx = context(by_method(GET=answer_of("", 404), POST=answer_of({"message": "exists"}, 409)))
 
     assert creating(FIND).write_each(ctx.ctx, upsert("1003", ORDER, maybe_sent=True)).status == "refused"
 
 
-def test_a_record_that_may_be_updated_is_left_to_the_write_to_search_for(context: MakeContext):
-    ctx = context(lambda _: answer_of({"id": "S-1", "reference": 1003}))
-
-    assert creating(FIND, update=UPDATE).find(ctx.ctx, upsert("1003", ORDER)) is None
-
-
 @pytest.mark.parametrize(
     ("answer", "reason"),
     [
-        (answer_of({"message": "no"}, 400), "GET /orders?reference={key} answered 400: no"),
-        (answer_of({"ok": True}), "the answer of /orders?reference={key} doesn't say whether the record is there"),
         (
-            answer_of({"orders": [{"id": 1}], "has_more": True}),
-            "the answer of /orders?reference={key} has more pages: give a search that finds one record",
+            {"query": "1003", "total": 0},
+            'the answer of the search GET /orders?reference={key} has no records at "orders": check records=',
         ),
         (
-            answer_of([{"id": 1, "reference": 1003}, {"id": 2, "reference": 1003}]),
-            "the answer of /orders?reference={key} holds 2 records for one key",
+            {"orders": [{"id": 7, "reference": "9", "customer_id": 1003}, "1003"]},
+            (
+                'the search GET /orders?reference={key} found no records with its key in "reference", and 2 in all, so it '
+                "is not known which is this one: check records= and key= of SearchFirst"
+            ),
+        ),
+        (
+            {"orders": [{"id": 1, "reference": 1003}, {"id": 2, "reference": 1003}]},
+            (
+                'the search GET /orders?reference={key} found 2 records with its key in "reference", and 2 in all, so it '
+                "is not known which is this one: check records= and key= of SearchFirst"
+            ),
+        ),
+        (
+            {"orders": [], "has_more": True},
+            (
+                "the search GET /orders?reference={key} gave an empty page and says there are more: "
+                "give one that finds one record"
+            ),
         ),
     ],
-    ids=["refused", "not-clear", "more-pages", "two-records"],
+    ids=["no-such-place", "only-others", "two", "more-pages"],
 )
-def test_a_search_that_does_not_say_never_leads_to_a_second_record(
-    context: MakeContext, answer: WebAnswer, reason: str
+def test_a_search_that_does_not_say_sets_the_record_aside_and_creates_none(
+    context: MakeContext, answer: object, reason: str
 ):
-    ctx = context(lambda _: answer)
+    ctx = context(lambda _: answer_of(answer))
 
-    with pytest.raises(Fail) as failed:
-        creating(FIND).write_each(ctx.ctx, upsert("1003", ORDER))
+    outcome = creating(FIND, update=UPDATE).write_each(ctx.ctx, upsert("1003", ORDER))
 
-    assert (failed.value.reason, len(ctx.http.calls)) == (reason, 1)
+    assert (outcome.status, outcome.reason, len(ctx.http.calls)) == ("refused", reason, 1)
+
+
+def test_a_refused_search_sets_the_record_aside_and_creates_none(context: MakeContext):
+    ctx = context(lambda _: answer_of({"message": "bad reference"}, 422))
+
+    outcome = creating(FIND).write_each(ctx.ctx, upsert("1003", ORDER))
+
+    assert (outcome.reason, len(ctx.http.calls)) == ("the API answered 422: bad reference", 1)
+
+
+def test_a_search_the_side_has_no_right_to_fails_the_block(context: MakeContext):
+    with pytest.raises(Fail, match=r"^GET /orders\?reference=\{key\} answered 403: no$"):
+        creating(FIND).write_each(context(lambda _: answer_of({"message": "no"}, 403)).ctx, upsert("1003", ORDER))
+
+
+def test_a_block_holds_one_record_so_what_the_api_took_is_kept_before_the_next_call():
+    assert RecordDestination.records_per_block == 1
 
 
 # -- what a flow may not say, and what is logged ------------------------------------------------------------
@@ -393,9 +537,13 @@ def test_setting_by_id_does_not_make_a_create_safe():
         orders(create=CREATE, repeat=SetById())
 
 
-def test_a_post_with_no_key_in_its_path_is_a_create():
-    with refused_as("repeat-not-safe-for-create"):
-        orders(set=CREATE, repeat=SetById())
+@pytest.mark.parametrize("repeat", [SetById(), IdempotencyKey(), ExternalId("ref")])
+def test_a_call_that_sets_without_naming_the_record_is_refused_pointing_to_create(repeat: object):
+    with pytest.raises(FlowCodeError) as refused:
+        orders(set=CREATE, repeat=repeat)
+
+    assert refused.value.code == "path-without-key"
+    assert "create=, with update= beside it" in str(refused.value)
 
 
 @pytest.mark.parametrize(
@@ -406,6 +554,11 @@ def test_a_post_with_no_key_in_its_path_is_a_create():
         ({"set": SET, "update": UPDATE}, "update-without-create"),
         ({"set": "PUT /orders"}, "bad-call"),
         ({"set": SET, "delete": Sent("DELETE", "/orders")}, "path-without-key"),
+        ({"create": CREATE, "update": Sent("PATCH", "/orders")}, "path-without-key"),
+        ({"set": Sent("PUT", "/orders/{id}")}, "id-not-known-yet"),
+        ({"set": SET, "delete": DELETE_ITS_ID}, "id-not-known-yet"),
+        ({"create": Sent("POST", "/orders/{id}")}, "id-not-known-yet"),
+        ({"create": CREATE, "created_id": ""}, "bad-created-id"),
         ({"set": SET, "repeat": "by id"}, "bad-repeat"),
         ({"set": SET, "key": ""}, "bad-key"),
         ({"set": SET, "repeat": SearchFirst("/orders/{key}")}, "search-without-create"),
@@ -416,6 +569,11 @@ def test_a_post_with_no_key_in_its_path_is_a_create():
         "update-alone",
         "not-a-call",
         "delete-of-all",
+        "update-of-all",
+        "set-by-id",
+        "delete-by-id-of-one-set",
+        "create-by-id",
+        "no-place-for-the-id",
         "no-way",
         "no-key",
         "a-search-for-a-set",
@@ -447,6 +605,12 @@ def test_an_external_id_needs_a_field(field: object):
 def test_a_search_needs_the_records_key():
     with refused_as("path-without-key"):
         SearchFirst("/orders")
+
+
+@pytest.mark.parametrize("options", [{"records": ""}, {"key": 5}], ids=["records", "key"])
+def test_a_search_needs_places_that_can_be_looked_at(options: dict[str, Any]):
+    with refused_as("bad-search"):
+        SearchFirst("/orders?reference={key}", **options)
 
 
 def test_a_write_logs_no_record_or_key(context: MakeContext, caplog: pytest.LogCaptureFixture):
