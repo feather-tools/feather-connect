@@ -98,3 +98,12 @@ def test_a_record_is_deleted_only_by_the_mark(record: dict[str, object], is_dele
 
 def test_a_mark_may_be_inside_the_record():
     assert Marked("state.gone", True).is_on({"state": {"gone": True}})
+
+
+@pytest.mark.parametrize(
+    ("mark", "value", "is_deleted"),
+    [(True, 1, False), (False, 0, False), (1, True, False), (0, False, False), (True, True, True), (1, 1.0, True)],
+    ids=["true-not-1", "false-not-0", "1-not-true", "0-not-false", "true", "a-number-as-another"],
+)
+def test_a_mark_of_true_or_false_is_never_a_number(mark: object, value: object, is_deleted: bool):
+    assert Marked("status", mark).is_on({"status": value}) is is_deleted

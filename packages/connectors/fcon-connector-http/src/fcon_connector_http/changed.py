@@ -97,5 +97,6 @@ class Marked:
     value: object
 
     def is_on(self, record: Record) -> bool:
-        """Whether the record has the mark."""
-        return value_at(record, self.field) == self.value
+        """Whether the record has the mark; true and false are never the numbers 1 and 0, as they are in Python."""
+        found = value_at(record, self.field)
+        return found == self.value and isinstance(found, bool) is isinstance(self.value, bool)
