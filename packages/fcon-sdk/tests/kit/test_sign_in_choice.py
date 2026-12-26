@@ -87,11 +87,22 @@ def test_a_package_offers_a_choice_of_sign_in():
         ({"kinds": None}, "sign-in-choice-without-kinds"),
         ({"kinds": {"api_key": "api_key"}}, "bad-sign-in-kind"),
         ({"kinds": {"client_details": by_token(base_url="shop_url")}}, "sign-in-base-address-differs"),
+        ({"kinds": {"a_key": ApiKey(), "another_key": ApiKey(key="password")}}, "sign-in-kinds-alike"),
+        ({"kinds": {"in_a_header": by_token(), "in_the_form": by_token(client_auth="body")}}, "sign-in-kinds-alike"),
     ],
-    ids=["none", "not-a-mapping", "not-a-way", "another-base-address"],
+    ids=["none", "not-a-mapping", "not-a-way", "another-base-address", "two-keys", "two-of-one-grant"],
 )
 def test_a_choice_the_hub_cannot_offer_is_refused(given: dict[str, Any], code: str):
     assert refusal(lambda: SignInChoice(**given)).code == code
+
+
+def test_two_kinds_a_page_would_show_alike_are_refused_naming_both():
+    made = refusal(lambda: choice(another_key=ApiKey(key="password")))
+
+    assert (
+        made.message
+        == "the options 'api_key' and 'another_key' both offer ApiKey, so an operator can't tell them apart"
+    )
 
 
 @pytest.mark.parametrize(

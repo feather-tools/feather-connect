@@ -97,7 +97,8 @@ class SignInChoice:
     `kind` names the connection's setting that holds the choice, a `Literal` whose options are
     exactly the keys of `kinds`; `base_url` the setting of the side's base address, the only
     origin a signed-in call may go to. Raises `FlowCodeError` when made with no way, something
-    that is no way, or an `OAuth2` naming another base address.
+    that is no way, an `OAuth2` naming another base address, or two options an operator would read
+    as the same: of one way, unless both are `OAuth2` of different grants.
     """
 
     kinds: Mapping[str, Way]
@@ -128,6 +129,7 @@ class SignInChoice:
                     f"the option {option!r} has the base address {way.base_url}, and the choice {self.base_url}",
                     "Name one field for the base address: a side has one, whichever way it signs in.",
                 )
+        _refuse_alike(self.kinds)
 
     @classmethod
     def from_json(cls, spelled: object, where: str) -> SignInChoice:
@@ -209,6 +211,21 @@ class SignInChoice:
                 f"{kind.name} offers {_listed(kind.options)}, and the choice {_listed(self.kinds)}",
                 f"Declare {kind.name} as a Literal of the options the choice gives a way for.",
             )
+
+
+def _refuse_alike(kinds: Mapping[str, Way]) -> None:
+    """Refuses two options of one way: people are shown a way by what it is, never by the option's name."""
+    seen: dict[tuple[str, str], str] = {}
+    for option, way in kinds.items():
+        what = (type(way).__name__, way.grant if isinstance(way, OAuth2) else "")
+        if what in seen:
+            raise FlowCodeError(
+                "sign-in-kinds-alike",
+                _WHERE,
+                f"the options {seen[what]!r} and {option!r} both offer {what[0]}, so an operator can't tell them apart",
+                "Offer each way once; OAuth2(...) once for each grant.",
+            )
+        seen[what] = option
 
 
 def _check_client_auth(field: ConnectionField, where: str) -> None:
