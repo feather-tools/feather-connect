@@ -16,7 +16,7 @@
 - [x] 2.9 sap-s4-cpi-connector: a token expired once is fetched again; refused twice, the posting fails
 - [x] 2.10 sap-s4-cpi-connector: CPI's allow-list refusing the posting is named
 - [x] 2.11 sap-s4-cpi-connector: ERP 1's call log shows each operation's token fetch then its post, through the write iFlow
-- [ ] 2.12 sap-s4-cpi-connector: the connection's test on the write side; the older iFlow named against 1.1.0
+- [x] 2.12 sap-s4-cpi-connector: the connection's test on the write side; the older iFlow named against 1.1.0
 - [x] 2.13 sap-s4-cpi-connector: the archive's write allow-list and its write user
 - [x] 2.14 erp-simulator: documents found by reference; item prices kept; token with a session; answer lost; token expiring once; iFlows say 1.1.0; postings meet the failure scenarios (the modified one)
 

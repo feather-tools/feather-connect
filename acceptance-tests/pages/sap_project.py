@@ -148,7 +148,6 @@ POSTED_ALREADY = "posted as sales order %s: change or cancel it in SAP"
 REFERENCE_TOO_LONG = "SAP's reference document holds at most 16 characters"  # a goods movement's reference
 TWO_FOUND = "SAP holds two sales orders for %s, %s and %s"  # a sale that may have been sent, found twice
 NO_SUCH_MATERIAL = "does not exist"  # SAP's message for a material it does not hold, beside the material
-TOKEN_FETCHED = "security token fetched"  # noqa: S105 - the write side's line of the connection's test
 # The archive's write entry point: the calls it lets through, and the users each entry point calls SAP as.
 POST_CALL = "POST %s"
 WRITE_CALLS = {erp.READ_CALL % erp.SALES_ORDERS, POST_CALL % erp.SALES_ORDERS,

@@ -652,13 +652,16 @@ def step_posting_calls(context):
 # -- the postings: the connection's test, the archive ---------------------------------------------------
 
 
-@then("the test says OK on the write side, signed in and SAP's security token fetched, and nothing posted in ERP 1")
+@then("the test says OK on the write side, signed in, ERP 1's call log shows SAP's security token fetched for the "
+      "sales orders and the goods movements through the write iFlow, and nothing is posted in ERP 1")  # fmt: skip
 def step_test_ok_write(context):
     commands = context.connections
     _ok(commands.test_said_ok_with({commands.side_part(sp.WRITE): cc.LINE_OK}))
-    lines, _warnings = commands.check_lines()
-    _outcome, detail = lines[commands.side_part(sp.WRITE)]
-    assert sp.TOKEN_FETCHED in (detail or ""), "the write side's line says %r, not that the token was fetched" % detail
+    calls = [call for call in context.erp_api.calls() if not context.erp_api.is_sign_in(call)]
+    for entity_set in (erp.SALES_ORDERS, erp.MATERIAL_DOCUMENTS):
+        fetched = [call for call in calls if context.erp_api.is_token_fetch_on(call, entity_set)]
+        assert fetched and all(context.erp_api.through_write(call) for call in fetched), (
+            "no security token fetched on %s through the write iFlow; the calls: %r" % (entity_set, calls))  # fmt: skip
     posted = context.erp_api.held(api.SALES_ORDERS) + context.erp_api.held(api.MATERIAL_DOCUMENTS)
     assert not posted, "the test posted in ERP 1: %r" % posted
 

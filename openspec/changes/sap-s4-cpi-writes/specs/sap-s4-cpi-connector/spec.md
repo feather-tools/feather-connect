@@ -205,7 +205,7 @@ Then the test says OK, with the read side signed in, the streams "products" and 
 ```gherkin
 Given the write side of "shop-erp" has been set with client details ERP 1 accepts
 When the operator tests the connection "shop-erp"
-Then the test says OK on the write side, signed in and SAP's security token fetched, and nothing posted in ERP 1
+Then the test says OK on the write side, signed in, ERP 1's call log shows SAP's security token fetched for the sales orders and the goods movements through the write iFlow, and nothing is posted in ERP 1
 ```
 
 #### Scenario: An older iFlow is named in the test
