@@ -107,18 +107,18 @@ The system SHALL trust an event that says a record was deleted when the dataset'
 #### Scenario: The shop's event says order 1001 was deleted
 
 ```gherkin
-Given a dataset of orders pushed by the shop as events, delivered to the route "warehouse"
+Given a dataset of orders pushed by the shop as events, which the shop can't fetch one by one, delivered to the route "warehouse"
 And the warehouse holds order 1001, status "paid"
 When the shop sends an event saying order 1001 was deleted
 Then within 30 seconds order 1001 is deleted at the warehouse
 ```
 
-#### Scenario: An event names order 1001, which the shop still has
+#### Scenario: An event says order 1001 was deleted, which the shop still has
 
 ```gherkin
-Given a dataset of orders whose events only name the order, delivered to the route "warehouse"
+Given a dataset of orders pushed by the shop as events, which the shop can fetch by its key, delivered to the route "warehouse"
 And the warehouse holds order 1001, status "paid", which the shop's system still has
-When the shop sends an event naming order 1001
+When the shop sends an event saying order 1001 was deleted
 Then the shop's system is asked for order 1001
 And the warehouse still holds order 1001, status "paid"
 ```

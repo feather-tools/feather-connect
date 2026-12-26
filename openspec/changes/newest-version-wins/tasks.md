@@ -17,7 +17,7 @@
 - [ ] 2.10 running-work: checks within a budget, each order asked for once
 - [ ] 2.11 running-work and project-commands: a source that can't fetch deletes nothing, and the check warns
 - [ ] 2.12 running-work: a killed command's slice is read again
-- [ ] 2.13 events-and-readiness: an event that says an order was deleted
+- [ ] 2.13 events-and-readiness: an event that says an order was deleted, trusted without `fetch` and checked with it
 - [ ] 2.14 stored-data: a read overtaken by another is refused
 - [ ] 2.15 running-work: an order the source always fails on is kept, and the rest delivered
 
@@ -41,7 +41,7 @@
 ## 4. Completion
 
 - [ ] 4.1 The end-of-change checks (outside-in-tdd § Reconcile): ruff, pyright strict, vulture, deptry per package, the tests of the files touched
-- [ ] 4.2 Docs: `docs/architecture.md`, `docs/runbook.md` (a record that kept changing, a comparison refused, an incomplete list), `docs/deploy.md` (stop the workers for this upgrade), the connector guide on `fetch`, `docs/requirements.md` § 7 (R3.2, R3.34, Q-19), and issue 202's item 2 marked done there
+- [ ] 4.2 Docs: `docs/architecture.md`, `docs/runbook.md` (a record that kept changing, one the source can no longer fetch, records a read could not check, a comparison refused, an incomplete list), `docs/deploy.md` (stop the workers for this upgrade), the connector guide on `fetch`, `docs/requirements.md` § 7 (R3.2, R3.34, Q-19), and issue 202's item 2 marked done there
 - [ ] 4.3 The security checklist and the code review (AGENTS.md § Review guidelines), its findings triaged
 - [ ] 4.4 The new and changed scenarios pass, zero pending or undefined steps; the merge queue runs the full suite
 - [ ] 4.5 The review videos recorded and copied to the demos folder for the owner

@@ -207,7 +207,7 @@ that takes one call for each, under a budget of 10,000 calls an hour, needs 5 ho
 version is sealed with every confirmed delete in it, so the mass-delete limit sees their true number. What else
 that comparison found waits until then; events don't.
 
-**No `fetch`.** The missing records are counted, logged and kept; `fcon check` warns (`full-read-without-fetch`).
+**No `fetch`.** The missing records are counted, logged and kept; `fcon check` warns of a polled dataset (`full-read-without-fetch`). A pushed one with a schedule fails the check instead (decision 6), so a flow gets one of the two, never both.
 A dataset read from a table of slices fetches through its row's source, which the host must know how to do: the
 catalog says so for a package built with this version's library, and one built earlier counts as having no fetch.
 
