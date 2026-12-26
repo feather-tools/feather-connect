@@ -34,7 +34,7 @@ class ShopConnection(fc.Settings):
     scope: str | None = None
     client_auth: Literal["basic", "body"] = "basic"
     page_size: int = 100
-    colour: Literal["red", "blue"] = "red"
+    region: Literal["eu", "in"] = "eu"
     size: Literal[1, 2] = 1
 
 
@@ -107,7 +107,7 @@ def test_a_choice_the_hub_cannot_offer_is_refused(given: dict[str, Any], code: s
         (SignInChoice(kind="how", kinds=KINDS), "sign-in-field-unknown"),
         (SignInChoice(kind="header", kinds=KINDS), "sign-in-kinds-differ"),
         (SignInChoice(kinds={"none": NoSignIn()}), "sign-in-kinds-differ"),
-        (choice(client_details=by_token(client_auth_from="colour")), "bad-client-auth"),
+        (choice(client_details=by_token(client_auth_from="region")), "bad-client-auth"),
         (choice(client_details=by_token(client_auth_from="size")), "bad-client-auth"),
         (choice(client_details=by_token(client_auth_from="how")), "sign-in-field-unknown"),
     ],
@@ -204,7 +204,7 @@ def test_every_field_the_choice_names_is_marked_in_the_connections_schema():
 
     assert [name for name, schema in properties.items() if not schema.get("x-fcon-sign-in")] == [
         "page_size",
-        "colour",
+        "region",
         "size",
     ]
 

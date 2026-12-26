@@ -221,14 +221,15 @@ class ConnectorPackage:
     def _made_general[P: (Stream, Operation)](self, part: P, given: Mapping[str, object]) -> P:
         """A general part with the key (and a stream's change) its `general` makes from `given`; any other as it is.
 
-        Refused when `given` lacks an option the part needs, naming each one.
+        Refused when `given` lacks an option the part needs, naming each one, with the package's words for why.
         """
         if missing := [option for option in part.needs if option not in given]:
             kind = "stream" if isinstance(part, Stream) else "operation"
+            why = "".join(f": {part.why_needed[option]}" for option in missing if option in part.why_needed)
             raise self._refused(
                 part,
                 "needs-option",
-                f"the {kind} {part.name} needs {_listed(missing)} from the flow",
+                f"the {kind} {part.name} needs {_listed(missing)} from the flow{why}",
                 f"Give {', '.join(f'{option}=' for option in missing)} when the flow binds the {kind} {part.name}.",
             )
         if part.general is None:

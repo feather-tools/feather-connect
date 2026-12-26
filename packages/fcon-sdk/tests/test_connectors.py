@@ -1,10 +1,11 @@
 """`Source` and `Destination`: what a connector describes itself by, the default `write`, and which optional methods it has."""
 
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
 import fcon_sdk as fc
+from fcon_sdk.connectors import RepeatSafe
 
 
 def test_a_destination_without_bulk_writes_writes_each_change_in_turn(crm: fc.Destination, ctx: fc.Context):
@@ -119,3 +120,37 @@ def test_implements_tells_a_connector_that_has_a_test():
             return None
 
     assert fc.implements(Erp(), "test")
+
+
+class EitherWay(fc.Destination):
+    """A destination whose repeats are safe the way each one is told."""
+
+    def __init__(self, name: str, repeat_safe: RepeatSafe) -> None:
+        super().__init__(name)
+        self.repeat_safe = repeat_safe
+
+    def write_each(self, ctx: fc.Context, change: fc.Change) -> fc.Outcome:
+        return fc.Outcome("applied")
+
+
+def test_each_destination_may_say_its_own_way_of_being_safe_to_repeat():
+    orders = fc.Dataset("orders", fc.Source(), key="order_id", change=fc.Full())
+    flow = fc.Flow("orders-out", orders, to=[EitherWay("by-id", "external_id"), EitherWay("by-key", "update_by_key")])
+
+    definitions = fc.catalog_definitions(
+        fc.Declarations((flow,), (orders,), tuple(flow.routes)), package="shop-flows", version="1.0"
+    )
+
+    listed = cast(list[dict[str, Any]], definitions["routes"])
+    assert {route["destination"]["repeat_safe"] for route in listed} == {"external_id", "update_by_key"}
+
+
+def test_a_source_has_no_note_for_the_check_of_its_own():
+    assert fc.Source().deletes_note is None
+
+
+def test_a_sources_note_for_the_check_is_not_part_of_what_it_describes():
+    source = fc.Source()
+    source.deletes_note = fc.CheckNote("missing-records-kept", "a record missing is kept", "Give one=.")
+
+    assert source.describe() == fc.Source().describe()
