@@ -13,6 +13,10 @@ ERP 1 alone.
 The SAP S4 CPI connector's change (openspec/changes/connector-sap-s4-cpi) adds a product read with
 its details, each price's sales area, a read after a key, an iFlow describing itself, who gave an
 answer, and the push as a signed event the hub's webhook receiver takes.
+
+Its postings (openspec/changes/sap-s4-cpi-writes) add documents found by their reference through
+the write iFlow, a sales order item's prices, the token's session, a posting's lost answer and a
+token expiring once.
 """
 
 import time
@@ -785,3 +789,108 @@ def step_test_reads_no_sales_order(context):
     assert not orders, "expected no sales order, ERP 1 holds %r" % orders
     items = context.erp_api.sent(SALES_ORDER_ITEMS)
     assert not items, "expected no sales order item, ERP 1 was sent %r" % items
+
+
+# -- postings found by their reference, priced, and the token's session (sap-s4-cpi-writes) --------
+
+
+@given('the program has posted a sales order for {lines:Lines}, ordered as "{ordered_as}", through the write iFlow')
+def step_program_has_posted_order(context, lines, ordered_as):
+    answer = context.erp_program.post_sales_order(lines, ordered_as)
+    assert answer.status == CREATED, "the sales order was not posted: %r" % answer
+
+
+@given("the program has posted a goods issue of {quantity:d} {unit} of {product:Product} with the reference document "
+       '"{reference}" through the write iFlow')  # fmt: skip
+def step_program_has_posted_goods_issue(context, quantity, unit, product, reference):
+    answer = context.erp_program.post_goods_issue(quantity, unit, product, program.DEFAULT_PLACE,
+                                                  program.DEFAULT_MOVEMENT_TYPE, reference=reference)  # fmt: skip
+    assert answer.status == CREATED, "the goods issue was not posted: %r" % answer
+
+
+@when('the program reads the sales orders ordered as "{reference}" through the write iFlow')
+def step_program_reads_orders_by_reference(context, reference):
+    context.erp_program.read_sales_orders_ordered_as(reference)
+
+
+@when('the program reads the material documents with the reference document "{reference}" through the write iFlow')
+def step_program_reads_documents_by_reference(context, reference):
+    context.erp_program.read_material_documents_with_reference(reference)
+
+
+@then("it gets sales order {number:Digits}")
+def step_gets_sales_order(context, number):
+    answer = context.erp_program.last
+    found = [one.get(SALES_ORDER) for one in answer.results()] if answer.status == OK else None
+    assert found == [number], "expected sales order %s, the program got %r" % (number, answer)
+
+
+@then("it gets material document {number:Digits} of this year")
+def step_gets_material_document(context, number):
+    answer = context.erp_program.last
+    found = [(one.get(MATERIAL_DOCUMENT), one.get(DOCUMENT_YEAR)) for one in answer.results()] if answer.status == OK else None
+    assert found == [(number, str(_today_utc().year))], "expected material document %s of this year, the program got %r" % (
+        number, answer)  # fmt: skip
+
+
+@when('the program posts a sales order for {lines:Lines} at {amount:Amount} rupees each by the condition {condition}, '
+      'ordered as "{ordered_as}", through the write iFlow, sending the token')  # fmt: skip
+def step_program_posts_priced_order(context, lines, amount, condition, ordered_as):
+    context.erp_program.post_sales_order(lines, ordered_as, price=(amount, condition))
+
+
+@then("a program reading sales order {number:Digits} with its items and their prices gets item {item:Digits} for "
+      "{quantity:d} {unit} of {product:Product}, priced {amount:Amount} rupees by the condition {condition}")  # fmt: skip
+def step_reads_priced_order(context, number, item, quantity, unit, product, amount, condition):  # noqa: PLR0913 - the words' parts
+    answer = _program_signed_in(context).read_sales_order_with_prices(number)
+    order = answer.entity() if answer.status == OK else None
+    assert order is not None, "expected sales order %s, the program got %r" % (number, answer)
+    items = [(one.get(ORDER_ITEM), amount_of(one.get(ORDERED_QUANTITY)), one.get(ORDERED_UNIT), one.get(MATERIAL),
+              program.pricing_of(one)) for one in _items_of(order, ORDER_ITEMS)]  # fmt: skip
+    wanted = [(item, Decimal(quantity), unit, product, [(condition, Decimal(amount), RUPEES)])]
+    assert items == wanted, "expected %r, sales order %s's items are %r" % (wanted, number, items)
+
+
+@when("a program signs in and fetches a security token through the write iFlow")
+def step_program_fetches_token_for_postings(context):
+    context.erp_program.sign_in()
+    context.erp_program.fetch_security_token()
+
+
+@then("it gets the security token and a session to send back with it")
+def step_gets_token_and_session(context):
+    erp = context.erp_program
+    assert erp.security_token, "the program got no security token: %r" % erp.last
+    assert erp.has_session_cookie(), "the token came with no session (%s): %r" % (program.SESSION_COOKIE, erp.last)
+
+
+@then("it is told the ERP did not answer in time")
+def step_told_timed_out(context):
+    answer = context.erp_program.last
+    assert answer.status == program.GATEWAY_TIMEOUT, "expected the integration layer's timeout (504), got %r" % answer
+
+
+@then('a test reading what ERP 1 holds gets sales order {number:Digits} for "{ordered_as}"')
+def step_test_reads_order_for(context, number, ordered_as):
+    held = context.erp_api.sales_orders_for(ordered_as)
+    assert held == [number], "expected sales order %s for %r, ERP 1 holds %r" % (number, ordered_as, held)
+
+
+@when("the program posts a sales order for {lines:Lines}, sending the token, is told the token is missing or wrong, "
+      "fetches a new one and posts again with it")  # fmt: skip
+def step_program_posts_after_new_token(context, lines):
+    erp = context.erp_program
+    refused = erp.post_sales_order(lines, DEFAULT_ORDERED_AS)
+    assert refused.status == FORBIDDEN and (refused.header(CSRF_HEADER) or "").lower() == CSRF_REQUIRED.lower(), (
+        "expected the token refused (403, %s: %s), the program got %r" % (CSRF_HEADER, CSRF_REQUIRED, refused))  # fmt: skip
+    erp.fetch_security_token()
+    assert erp.security_token, "the program could not fetch a new security token: %r" % erp.last
+    erp.post_sales_order(lines, DEFAULT_ORDERED_AS)
+
+
+@then("it is told the new sales order {number:Digits}")
+def step_told_new_order(context, number):
+    answer = context.erp_program.last
+    order = answer.entity() if answer.status == CREATED else None
+    assert order is not None and order.get(SALES_ORDER) == number, (
+        "expected the new sales order %s (201), the program got %r" % (number, answer))  # fmt: skip
