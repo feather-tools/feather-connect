@@ -106,16 +106,21 @@ def test_a_key_is_never_read_as_sql(shop: Shop, context: MakeContext):
     assert (_found(blocks), _gone(blocks)) == ([], [key])
 
 
-@pytest.mark.parametrize(("column", "row"), [("jsonb", """'"ABC"'"""), ("int[]", "'{1,2}'")])
-def test_a_key_of_a_type_whose_text_is_not_its_value_fails_the_fetch_when_it_cannot_be_cast(
-    shop: Shop, context: MakeContext, column: str, row: str
+@pytest.mark.parametrize(
+    ("column", "row", "key"),
+    [("jsonb", """'"ABC"'""", "ABC"), ("jsonb", """'"1001"'""", "1001"), ("integer[]", "'{1,2}'", "[1, 2]")],
+)
+def test_a_key_of_a_type_whose_text_is_not_its_value_fails_the_fetch(
+    shop: Shop, context: MakeContext, column: str, row: str, key: str
 ):
-    """A key read as "ABC" or [1, 2] is spelled so, and no such text casts back: the row is there all the same."""
+    """A key read as "ABC", "1001" or [1, 2] is spelled so, and no such text casts back to it: the row is there all the same."""
     shop.execute(f"CREATE TABLE orders (order_id {column}); INSERT INTO orders VALUES ({row})")  # noqa: S608  # the test's own
     source = TableSource(table=shop.table("orders"), key="order_id")
 
-    with pytest.raises(Fail):
-        _fetch(source, shop, context, "ABC" if column == "jsonb" else "[1, 2]")
+    with pytest.raises(Fail) as refused:
+        _fetch(source, shop, context, key)
+
+    assert f"a key of type {column}" in refused.value.reason
 
 
 def test_a_value_the_querys_own_code_refuses_fails_the_fetch(shop: Shop, context: MakeContext):

@@ -26,7 +26,9 @@ JSON are read as they are; any other type (a UUID, an interval, bytes) as its te
 
 Both streams can also read rows by their keys (`fetch`), for a dataset told of changes by events that
 only name the record (`change=fc.Events()`): each row comes as it is now, and a key with no row is a
-delete. An error is never taken for a missing row. An index on the key column keeps it fast.
+delete. An error is never taken for a missing row. An index on the key column keeps it fast. The key
+column holds numbers, text, a uuid, a date or a time; a key of another type, such as `jsonb` or an
+array, fails the fetch, since its text may not cast back to the same value.
 
 Operations (the write side), each general: the flow names the table and its key.
 

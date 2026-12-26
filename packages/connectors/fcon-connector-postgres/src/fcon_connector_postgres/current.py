@@ -18,6 +18,7 @@ from psycopg.types.datetime import DateLoader, TimestampLoader, TimestamptzLoade
 
 from fcon_connector_postgres.connecting import Connection, identifier
 from fcon_connector_postgres.values import kept
+from fcon_sdk.changes import Fail
 
 # The key column's type by its name, for a cast that never cuts a key short: without a length, and
 # with -1 for "none given", or `char` would be named as `character`, which a cast reads as one letter.
@@ -25,12 +26,13 @@ _KEY_TYPE = "SELECT format_type(pg_typeof((SELECT r.{key} FROM {rows} AS r LIMIT
 # The keys are cast, not the column, so the key's index is used.
 _ROWS = "SELECT asked.key, r.* FROM unnest(%s::text[]) AS asked (key) JOIN {rows} AS r ON r.{key} = asked.key::{type}"
 _HELD = "SELECT %s::text::{type}"
-# The key types whose text, as a record's key spells it, casts back to the value: a key of one that
-# won't cast is not there. Any other type's key may be spelled otherwise (a `jsonb` "ABC" as ABC, an
-# array as [1, 2]), so one that won't cast is an error, never "not there".
+# The key types whose text, as a record's key spells it, casts back to the same value: a key of one that
+# won't cast, or finds no row, is not there. Any other type's key may be spelled otherwise (a `jsonb`
+# "1001" as 1001, which casts back to a number; an array as [1, 2]), so it is never looked up.
 _TEXT_IS_VALUE = frozenset({
     "smallint", "integer", "bigint", "numeric", "real", "double precision", "boolean", "uuid", "text",
-    "character varying", "character", "date", "timestamp without time zone", "timestamp with time zone",
+    "character varying", "bpchar", "citext", "date", "time without time zone",
+    "timestamp without time zone", "timestamp with time zone",
 })  # fmt: skip
 
 type KeyedRow = tuple[
@@ -53,33 +55,29 @@ def rows_now(connection: Connection, table: str, key: str, keys: Sequence[str]) 
 def rows_by_key(connection: Connection, rows: sql.Composable, key: str, keys: Sequence[str]) -> list[KeyedRow]:
     """Every row of `rows` (a table, or a query as a subquery) whose `key` column is one of `keys`, each after the key asked for.
 
-    A key its column can't hold has no row, when the column's text is its value (`_TEXT_IS_VALUE`);
-    of another type, it is raised. Any other error is raised, a value refused by the
-    query's own code included, so a caller never takes an error for "not there".
+    A key its column can't hold has no row. A key column of a type whose text is not its value
+    (`_TEXT_IS_VALUE`) raises `Fail`, before anything is looked up. Any other error is raised, a
+    value refused by the query's own code included, so a caller never takes an error for "not there".
     """
     names = {"rows": rows, "key": sql.Identifier(key)}
     # The empty parameters are given so a `%%` in a query is read as `%`, here as in the statement below.
     found = cast(tuple[str], connection.execute(sql.SQL(_KEY_TYPE).format(**names), ()).fetchone())
     key_type = sql.SQL(cast(LiteralString, found[0]))  # Postgres's own spelling of a type, quoted where it needs to be
     statement = sql.SQL(_ROWS).format(**names, type=key_type)
-    held = sql.SQL(_HELD).format(type=key_type) if found[0] in _TEXT_IS_VALUE else None
-    return _rows(connection, statement, held, list(keys))
+    if found[0] not in _TEXT_IS_VALUE:
+        raise Fail(
+            f"a key of type {found[0]} can't be looked up by the text a record's key is kept as: "
+            "key the stream by a column of numbers, text, a uuid, a date or a time"
+        )
+    return _rows(connection, statement, sql.SQL(_HELD).format(type=key_type), list(keys))
 
 
-def _rows(
-    connection: Connection, statement: sql.Composed, held: sql.Composed | None, keys: list[str]
-) -> list[KeyedRow]:
-    """The rows `statement` finds for the keys; one key its column can't hold refuses them all, so each half is then asked alone.
-
-    `held` casts a key alone, for a type whose text is its value; None for any other, whose key
-    that won't cast is raised.
-    """
+def _rows(connection: Connection, statement: sql.Composed, held: sql.Composed, keys: list[str]) -> list[KeyedRow]:
+    """The rows `statement` finds for the keys; one key its column can't hold refuses them all, so each half is then asked alone."""
     try:
         with connection.transaction():
             cursor = connection.execute(statement, (keys,))
     except psycopg.DataError:
-        if held is None:
-            raise
         if len(keys) == 1:
             if _can_hold(connection, held, keys[0]):  # the key is fine: the rows' own code refused a value
                 raise
