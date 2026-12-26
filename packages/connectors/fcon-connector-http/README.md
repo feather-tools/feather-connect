@@ -135,8 +135,8 @@ deleted when it carries the mark `deleted=` names, or when an event names it and
 its own path (`one=`) with "not found" (404 or 410), in JSON or without a body. That counts only when
 the path finds another record: one fetched at the same time, else one from the list's first page.
 A mistyped path finds none, so it deletes nothing and the fetch fails, saying so. When the list is
-empty, there is no other to find, and the "not found" stands; an empty first page that others follow
-shows nothing, and the fetch fails. An error, a refusal, a web page, an
+empty, there is no other to find, and the "not found" stands; testing the connection shows the path
+works before that (below). An empty first page that others follow shows nothing, and the fetch fails. An error, a refusal, a web page, an
 answer without the record or a "not found" after a redirect is never taken for a delete.
 
 `change=fc.Full()` is refused for such a dataset, by `fcon check` and when a version is built: it
@@ -215,7 +215,10 @@ link stay on that address's origin, over https. A write is never redirected: it 
 address redirects it, so that the operator sets that address. Testing the connection asks each set
 side's address: any answer says it was reached, "not found", 403 and a redirect included, since an API may
 refuse its bare address to a side that signs in rightly; a refused sign-in (401) or no answer fails
-it.
+it. Each dataset of the flow that names `one=` gets a line too: its list's first record is asked
+for by that path, and a "not found" fails the test, "fetching record 1001 by its path answered not
+found: check the one= path". An empty list can show nothing: its line is a warning, and the test
+passes. Test the connection after a new version that changes `one=`.
 
 ## Testing a flow
 

@@ -116,6 +116,25 @@ class FetchingSource(RecordSource):
         gone = [key for key, each in found.items() if each is None or is_marked(self.deleted, each)]
         yield Block(records, deletes=map(Deleted, gone), last=True)
 
+    def check_read(self, ctx: Context) -> str | None:
+        """Proves the path for one record finds the list's first record, for the connection's self-check.
+
+        Raises `Fail` when the path answers "not found" for it, or as a fetch does; returns a
+        warning for an empty list, which can show nothing.
+        """
+        api = Api(ctx)
+        listed = [record for record in self.list.first_page(api, self.params) if key_in(record, self.key) is not None]
+        listed.sort(key=lambda record: is_marked(self.deleted, record))  # a deleted one's path may find nothing
+        if not listed:
+            return (
+                f"the list {self.path} is empty, so the path for one record, {self.one}, can't be shown to work: "
+                "test again once it has a record"
+            )
+        key = cast(str, key_in(listed[0], self.key))
+        if self._one(api, key) is None:
+            raise Fail(f"fetching record {key} by its path answered not found: check the one= path")
+        return None
+
     def _one(self, api: Api, key: str) -> Record | None:
         """The record of `key`, None when the API says it is not there.
 

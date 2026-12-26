@@ -18,6 +18,7 @@
 - [x] 2.10 http-connector: set, create, update, delete; every repeat way; a route that says none, or one that can't make a create safe
 - [x] 2.11 http-connector: a record set aside; a busy shop; testing the connection
 - [x] 2.12 connections: the orders read never holds the shop's key
+- [x] 2.13 http-connector: a mistyped path for one order fails the page's test (the owner, 26-Dec-2026)
 
 ## 3. What no scenario drives: each arrives with the inner test that needs it
 
@@ -29,6 +30,7 @@
 - [x] 3.6 The package: pages, records, changes, fetch, the mark, writes, its self-check, its contract tests
 - [x] 3.7 Local runs and the test kit sign in by each kind; `fcon check`'s warning
 - [ ] 3.8 If #206 is on `main` by then: a stream with `one=` read by full comparison, its scenario added to the specs first (design 4). Not on `main` on 26-Dec-2026, so nothing to do here; #206 switches it on
+- [x] 3.10 The kit's `check_read`, the self-check's dataset lines, the server naming the datasets; the package's `check_read` (design 7)
 - [x] 3.9 Docs: the package's README with the flow above, architecture, runbook, requirements § 7 (R13.3), ADR 0057 accepted
 
 ## 4. Completion

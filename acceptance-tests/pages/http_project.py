@@ -111,6 +111,7 @@ ELSEWHERE = "a signed-in call may go only to the side's base address, not %s"
 NO_LIST = 'the answer of %s has no list at "%s"'
 MORE_PAGES = "the answer of %s has more pages, and the flow names no way they follow"
 PATH_FINDS_NONE = "the path for one record, %s, finds none"
+FETCHED_NOT_FOUND = "fetching record %d by its path answered not found: check the one= path"  # a test's failed line
 PAGE_ANSWERED = "page %d of %s answered %d"
 CURSOR_TWICE = "the cursor came back a second time"
 KEY_NOT_SECRET = "the API key of the sign-in must be a secret"
@@ -509,6 +510,15 @@ class HttpProject(FlowRuns):
         """How `fcon connections show` shows the side's API key ("Set" or "Not set"), or None when it lists none."""
         row, _shown = self.connections.row(CONNECTION, self.connections.side_name(side, KEY_SECRET))
         return row.value if row else None
+
+    def worker_hosting(self):
+        """As setup: the flow package recorded, and a worker on its folder, seen live and hosting it."""
+        self.ensure_recorded()
+        version = self.recorded[-1]
+        self.workers.folders[(PACKAGE, version)] = self.folder
+        why = self.workers.running((PACKAGE, version))
+        if why is not None:
+            raise AssertionError(why)
 
     def test(self):
         """The operator tests the connection "shop-api" with the flow package's code."""

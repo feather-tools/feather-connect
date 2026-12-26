@@ -334,6 +334,26 @@ def step_holds_and_fetches_wrongly(context, dataset, first, second):
     project.record_new_version()
 
 
+@given('the dataset "{dataset:HText}" fetches one order at a path the shop\'s API doesn\'t have, and the shop\'s list '
+       "gives order {number:d}")  # fmt: skip
+def step_fetches_at_mistyped_path(context, dataset, number):
+    _orders(dataset)
+    _shop_holds(context, number)
+    context.http_project.declare_orders(one='"%s"' % hp.MISTYPED_ONE)
+
+
+@given("a worker hosts the flow package, and an operator is signed in to the dashboard")
+def step_worker_and_operator(context):
+    context.http_project.worker_hosting()
+    context.dashboard.sign_in_operator()
+
+
+@then("the page then shows the last test as failed, saying fetching record {number:d} by its path answered not found")
+def step_last_test_path_not_found(context, number):
+    words = hp.FETCHED_NOT_FOUND % number
+    _ok(context.connection_page.last_test_problem(failed_saying=words))
+
+
 @given("the shop's API answers order {number:d} with \"not found\"")
 def step_order_not_found(context, number):
     del context.http_project.shop.orders[number]

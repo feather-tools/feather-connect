@@ -132,6 +132,12 @@ the check #206 adds gets the same answer. A "not found" for one record counts on
 finds another record by the same path: a mistyped path would otherwise delete every record an
 event names. (Review round 1.)
 
+With an empty list there is no other record, so testing the connection proves the path instead
+(the owner, 26-Dec-2026): the self-check is named the flow's datasets that use the connection, and
+a source with `check_read`, the kit's read-side twin of `check_write`, reads its list's first
+record and asks for it by `one=`. "Not found" fails the test; an empty list is a warning. Rejected:
+`fcon check`, which calls no system, and failing an event's delete while the list is empty.
+
 ### 8. Tests
 
 The contract tests of the kit run against a stub web API in the package's tests. The acceptance

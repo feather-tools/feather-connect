@@ -765,6 +765,59 @@ def test_only_a_list_with_a_path_for_one_record_can_fetch():
     assert implements(orders(one="/orders/{key}"), "fetch") and not implements(orders(), "fetch")
 
 
+# -- the self-check: the path for one record proved --------------------------------------------------------
+
+
+def by_path(listed: object, one: WebAnswer) -> Any:
+    """An API answering the list with `listed`, and any record by its path with `one`."""
+
+    def answer(call: Call) -> WebAnswer:
+        return one if call.path != "/orders" else answer_of(listed)
+
+    return answer
+
+
+def test_a_path_that_finds_the_lists_first_record_passes_the_check(context: MakeContext):
+    ctx = context(by_path([{"id": 1001}, {"id": 1002}], answer_of({"id": 1001})))
+
+    assert orders(one="/orders/{key}").check_read(ctx.ctx) is None
+    assert [call.path for call in ctx.http.calls] == ["/orders", "/orders/1001"]
+
+
+def test_a_path_that_does_not_find_the_lists_first_record_fails_the_check(context: MakeContext):
+    ctx = context(by_path([{"id": 1001}], answer_of({"message": "no such order"}, 404)))
+
+    with pytest.raises(Fail) as failed:
+        orders(one="/ordres/{key}").check_read(ctx.ctx)
+
+    assert failed.value.reason == "fetching record 1001 by its path answered not found: check the one= path"
+
+
+def test_a_record_with_the_deleted_mark_is_not_the_one_checked_by(context: MakeContext):
+    listed = [{"id": 1001, "status": "archived"}, {"id": 1002, "status": "paid"}]
+    ctx = context(by_path(listed, answer_of({"id": 1002, "status": "paid"})))
+
+    orders(one="/orders/{key}", deleted=Marked("status", "archived")).check_read(ctx.ctx)
+
+    assert ctx.http.calls[-1].path == "/orders/1002"
+
+
+def test_an_empty_list_is_a_warning_that_the_path_is_not_proved(context: MakeContext):
+    ctx = context(by_path([], answer_of({}, 404)))
+
+    warning = orders(one="/orders/{key}").check_read(ctx.ctx)
+
+    assert warning == (
+        "the list /orders is empty, so the path for one record, /orders/{key}, can't be shown to work: "
+        "test again once it has a record"
+    )
+    assert len(ctx.http.calls) == 1
+
+
+def test_only_a_list_with_a_path_for_one_record_checks_its_reads():
+    assert implements(orders(one="/orders/{key}"), "check_read") and not implements(orders(), "check_read")
+
+
 def test_no_list_offers_a_full_comparison():
     assert not implements(orders(one="/orders/{key}"), "list_all")
 

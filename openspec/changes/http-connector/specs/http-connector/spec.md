@@ -182,6 +182,18 @@ When the developer checks the project
 Then the check passes with a warning that orders missing from the list are never deleted, and how to give a path for one order
 ```
 
+### Requirement: Testing the connection proves the path for one record
+The system SHALL, when a connection is tested, read the first record of each list whose flow names a path for one record, and ask for that record by the path: a "not found" fails the test, saying which record and that the path is to check; an empty list is a warning that the path can't be shown to work, and the test passes.
+
+#### Scenario: A mistyped path for one order fails the page's test
+
+```gherkin
+Given the dataset "orders" fetches one order at a path the shop's API doesn't have, and the shop's list gives order 1001
+And a worker hosts the flow package, and an operator is signed in to the dashboard
+When the operator presses Test connection on the page of "shop-api"
+Then the page then shows the last test as failed, saying fetching record 1001 by its path answered not found
+```
+
 ### Requirement: A record is written by the calls the flow gives
 The system SHALL send each record a delivery holds in one call of its own: the flow's call that sets it, or its calls that create and update it. A deleted record goes to the flow's call for deleting one, and is left alone when the flow gives none.
 
