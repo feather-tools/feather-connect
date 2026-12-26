@@ -295,7 +295,7 @@ class Read:
             for partition_id in (Counter(every_slice) - Counter(partition_ids)).elements():
                 slices[partition_id].refused += 1  # read, and refused: never kept, nor counted as read
             new_candidates = self._sort(rows, partition_ids, slices, states)
-            self._keep_read_keys(slices, read_keys)
+            self._keep_read_keys(tx, slices, read_keys)
             answered = draw_ticket(tx)
             for part in slices.values():
                 part.blocks = self._new_blocks(part, answered)
@@ -316,7 +316,8 @@ class Read:
         An event seal's read: a full event saying its record was deleted, or a key a fetch did not
         find (events-and-readiness, decision 4). Each delete goes into the version of the slice its
         record is in, as record state says; a key the dataset holds no present record of is
-        nothing to delete, counted unchanged. `fence` is as for `add_block`.
+        nothing to delete, but for a pushed dataset, whose seal notes it as "not there" in the key's
+        slice (newest-version-wins, design decision 3). `fence` is as for `add_block`.
         """
         if not keys:
             return
@@ -328,8 +329,11 @@ class Read:
             states = {state.key: state for state in self._states_of(tx, keys)}
             present = [key for key in dict.fromkeys(keys) if key in states and states[key].is_present]
             held_in = {each.id: each for each in partitions(tx, list({states[key].partition_id for key in present}))}
-            for key in present:
-                part = self._version_for(tx, held_in[states[key].partition_id].values, slices)
+            slice_of = {key: held_in[states[key].partition_id].values for key in present}
+            if self._dataset.is_pushed:
+                slice_of = {key: slice_values(self._dataset.scheme, {}, key) for key in dict.fromkeys(keys)} | slice_of
+            for key, values in slice_of.items():
+                part = self._version_for(tx, values, slices)
                 part.records_read += 1
                 part.candidates.append(BlockRecord({self._dataset.key_field: key}, is_deleted=True))
             answered = draw_ticket(tx)
@@ -337,8 +341,8 @@ class Read:
                 part.blocks = self._new_blocks(part, answered)
             write_blocks(tx, [block for part in slices.values() for block in part.blocks])
             self._renew(tx, slices.values(), None, None, None)
-        self._candidates |= set(present)
-        self._records_read += len(present)
+        self._candidates |= set(slice_of)
+        self._records_read += len(slice_of)
 
     def _still_held(self, tx: Transaction) -> list[VersionRow]:
         """The read's open versions; raises `SliceTakenOverError` when one it opened was cleaned up by another read."""
@@ -547,7 +551,7 @@ class Read:
         for index, (row, partition_id) in enumerate(zip(rows, partition_ids, strict=True)):
             part = slices[partition_id]
             part.records_read += 1
-            if part.version.kind == "complete":
+            if part.version.kind == "complete" or self._dataset.is_pushed:
                 part.keys.append((row.key, row.fingerprint))
             if last[row.key] != index:
                 continue
@@ -560,13 +564,20 @@ class Read:
             part.candidates.append(BlockRecord(dict(row.fields), moved_from=moved_from, fingerprint=row.fingerprint))
         return new_candidates
 
-    def _keep_read_keys(self, slices: dict[UUID, _SliceOfBlock], read_keys: Sequence[str]) -> None:
-        """Adds the keys read but not kept to a complete version's key list: a seal's deletes spare every key listed."""
-        complete = next((part for part in slices.values() if part.version.kind == "complete"), None)
-        if complete is None:
-            return
+    def _keep_read_keys(self, tx: Transaction, slices: dict[UUID, _SliceOfBlock], read_keys: Sequence[str]) -> None:
+        """Adds the keys read but not kept to a key list, with no fingerprint: a record set aside, never taken as different.
+
+        A complete read lists them in its version; a pushed dataset's other reads in the slice of each
+        key, so its seal notes their tickets (newest-version-wins, design decision 3).
+        """
         listed = {key for part in slices.values() for key, _ in part.keys}
-        complete.keys += [(key, _NO_FINGERPRINT) for key in sorted(set(read_keys) - listed)]
+        complete = next((part for part in slices.values() if part.version.kind == "complete"), None)
+        for key in sorted(set(read_keys) - listed):
+            if complete is not None:
+                complete.keys.append((key, _NO_FINGERPRINT))
+            elif self._dataset.is_pushed:
+                part = self._version_for(tx, slice_values(self._dataset.scheme, {}, key), slices)
+                part.keys.append((key, _NO_FINGERPRINT))
 
     def _new_blocks(self, part: _SliceOfBlock, answered: int) -> list[NewBlock]:
         """The block's blocks for one version: its candidates' records, and a complete read's keys; each with its tickets."""

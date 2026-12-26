@@ -310,17 +310,17 @@ def test_a_resumed_read_goes_on_from_its_cursor(store: Store, tenant: Context):
     assert resumed.cursor == {"line": 1}
 
 
-def test_a_resumed_complete_read_still_finds_deletes(store: Store, tenant: Context):
+def test_a_resumed_complete_read_keeps_what_it_read_before(store: Store, tenant: Context):
     dataset = orders()
     first = start_read(store, tenant, dataset)
     first.add([an_order(1001), an_order(1002)])
     first.seal()
     parked = start_read(store, tenant, dataset, [SHOP_12_ON_18_OCT], SETTINGS)
-    parked.add([an_order(1001)])
+    parked.add([an_order(1001), an_order(1002, "12.00")])
 
     [result] = parked_and_resumed(store, tenant, dataset, parked.read_id).seal()
 
-    assert result.counts == Counts(records_read=1, deleted=1, unchanged=1)
+    assert result.counts == Counts(records_read=2, changed=1, unchanged=1)
 
 
 def test_a_resumed_read_keeps_its_candidates_from_its_blocks(store: Store, tenant: Context):

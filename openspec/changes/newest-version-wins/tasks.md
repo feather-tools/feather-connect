@@ -30,8 +30,8 @@
 - [x] 3.3 The rule that orders two copies, as plain values: newer, older, not sure; no database, no clock
 - [x] 3.4 An asked ticket committed before each question, an answered one with each block
 - [x] 3.5 One open read per slice and way; a task's read takes its lock at its start; clean-ups touch only their own way; leases written from the database's clock; a killed command's slice is freed once its lease has run out, and a command that lost its slice stops
-- [ ] 3.6 The seal: each copy and each "gone" compared by the rule; a record found unchanged that changed since; a record set aside is never taken as different; no delete inferred
-- [ ] 3.7 Tickets noted for every answer (unchanged, unusable, never held) of a pushed dataset, scheduled or not, and for no other; pages show no record that was never held
+- [x] 3.6 The seal: each copy and each "gone" compared by the rule; a record found unchanged that changed since; a record set aside is never taken as different; no delete inferred
+- [x] 3.7 Tickets noted for every answer (unchanged, unusable, never held) of a pushed dataset, scheduled or not, and for no other; pages show no record that was never held
 - [ ] 3.8 Asking again: the trigger event stored in the seal, once per waiting key, its seal task added after, even when one waits already; an event seal's own "not sure" waits as a try, then is set aside with its reason, and makes no new question
 - [x] 3.9 One open seal task of each kind per slice, every look-up of the next seal naming its kind; events fetched by the definition in force; the plan's coming back and the handing on of events taken out
 - [ ] 3.10 A switch, or a switch back, that takes `fetch` away from a pushed dataset refused, at the switch-on check and at recording, against the dataset's last definition

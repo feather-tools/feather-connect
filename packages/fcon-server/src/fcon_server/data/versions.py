@@ -44,7 +44,9 @@ class Dataset:
     fingerprint covers; `allows_empty`, whether a complete read may empty a slice (R3.9);
     `package_version_id`, the package version whose code reads it, or None. `row_field`, for a
     dataset read from a table of slices, is the table's field, and `row_names` its rows: a key stays
-    the row's that holds it while that row is in the table (#94).
+    the row's that holds it while that row is in the table (#94). `is_pushed`: the dataset is fed by
+    events, so its reads may overlap and its seals note the tickets of every answer
+    (newest-version-wins, design decision 3).
     """
 
     id: UUID
@@ -55,6 +57,7 @@ class Dataset:
     package_version_id: UUID | None = None
     row_field: str | None = None
     row_names: tuple[str, ...] = ()
+    is_pushed: bool = False
 
 
 @dataclass(frozen=True)
@@ -221,7 +224,7 @@ def write_blocks(tx: Transaction, blocks: Sequence[NewBlock]) -> None:
 
 @dataclass(frozen=True)
 class StoredBlock:
-    """A block as stored: its id and day, version, number in the read, kind, left-out rows and bytes."""
+    """A block as stored: its id and day, version, number in the read, kind, left-out rows, bytes and tickets."""
 
     id: UUID
     created_at: datetime
@@ -230,10 +233,12 @@ class StoredBlock:
     kind: BlockKind
     left_out_rows: list[int]
     data: bytes
+    asked: int | None = None
+    answered: int | None = None
 
 
 _READ_BLOCKS = """
-    SELECT id, created_at, version_id, number, kind, left_out_rows, data FROM fcon.record_block
+    SELECT id, created_at, version_id, number, kind, left_out_rows, data, asked, answered FROM fcon.record_block
     WHERE tenant_id = %(tenant_id)s AND version_id = ANY(%(version_ids)s)
     ORDER BY number, version_id, kind
 """
