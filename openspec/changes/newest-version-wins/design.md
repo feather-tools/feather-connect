@@ -92,7 +92,8 @@ the hub ask for them all.
 
 ### 4. Asking again uses the inbox, and is bounded (convention 19)
 
-The seal stores a trigger event for each record it isn't sure of, in its own transaction, unless an
+An event seal stores no new question: what it isn't sure of is its own event's, which waits for its next try, as one whose
+fetch failed. Any other seal stores a trigger event for each record it isn't sure of, in its own transaction, unless an
 unclaimed one for that record waits that may be taken now; it only looks for that one, and locks no event. It takes no lock on a
 run there either: an event seal locks its run
 before the slice, so taking the two the other way round would lock both out. The slice's seal task is
@@ -128,12 +129,12 @@ seal task takes in whether the task is hosted (an event seal's); every look-up o
 kind it means, so an event seal never leaves its events to a comparison's. Two parts of the webhooks change go: the plan that came back for buckets whose events were being sealed, and the comparison's seal
 that handed waiting events on. A task's read opens its slice's version before it asks, and holds the slice until its
 last seal: one sealed in parts opens the next version in the same transaction. Today a poll opens it with its first
-record, so two polls of two flows can overlap. Clean-ups, orphans and waits look only at their own way.
+record, so two polls of two flows can overlap. Clean-ups, orphans and waits look only at the ways that hold their read back: their own, or every way without `fetch`.
 
 **A slice held by a killed read (202, 2).** A version belongs to a task, or to a command (`fcon data read`). A task's is
 freed by what happens to the task. A command's has only its lease, five minutes renewed with each block, and nothing
-looks at it today, so a killed command holds its slice for good. Now a read that finds its way taken by a version of no
-task, its lease run out, cleans that up and goes on. A read still checking deletes is a task's,
+looks at it today, so a killed command holds its slice for good. Now a read held back by a version of no
+task, its lease run out, cleans that up and goes on, whichever way that version is. A read still checking deletes is a task's,
 so it is never touched. `resume_read`, which takes over any read by its lease alone and which nothing but tests calls,
 is removed. Leases are written from the database's
 clock as well as judged by it; today they are written from the worker's. A command that was only slow finds its version gone at its next block or its seal, and stops:
@@ -147,9 +148,10 @@ lists but can't fetch (`comparison-without-fetch`). A plan of a package publishe
 schedule by an operator, fails for good with the same words, and its events go on (the owner, 25-Dec-2026).
 
 Whether an event is fetched is decided when it is sealed, by the dataset's definition in force, not by how the event
-was stored. With `fetch`, every event only names its record. It is stored so already today; one
-that arrived with the record in it, under an earlier version without `fetch`, loses that copy when its fetch fails and
-it goes back to waiting, so the old copy can't be sealed later. An event seal still pinned to an earlier version without `fetch`, when the one in force has it, takes
+was stored. With `fetch`, every event only names its record. It is stored so already today. One
+that arrived with the record in it, under an earlier version without `fetch`, loses that copy once a version with `fetch`
+is in force: the waiting ones in the transaction that puts that version in force, set-based as inbox writes are, and one
+claimed then as it goes back to waiting. So no old copy is sealed later, even after `fetch` is taken away again. An event seal still pinned to an earlier version without `fetch`, when the one in force has it, takes
 no event: it ends, and the slice's next seal, of the version in force, takes them.
 
 When a later version takes `fetch` away, an event or question that only names its record can't be answered any more. It
@@ -189,12 +191,14 @@ so checks that take hours don't outlive their token.
 **Going on.** When the list ends, the version keeps the list's asked ticket. A version with one isn't cleaned up
 when an attempt ends: the next attempt takes it over, as one that waited for its budget is today, and lists
 nothing again. What is left to check needs no cursor: the missing records are worked out again, and those already
-answered are among the version's stored keys and deletes. A try is spent unless the version holds more answers at its end than at its
+answered are among the version's stored keys and deletes. A key whose check failed for now is noted in the version as
+tried; an attempt checks the keys not yet tried first, and the tried ones only when none is left, so a batch that keeps
+failing never stands in front of the rest. Notes spare no try. A try is spent unless the version holds more answers at its end than at its
 start, the rule issue 179 set for a stored position. A list cut short is thrown away, so it spends one. Missing records are finite, so it ends. One record
 the source always fails on so holds up nothing else: the next full read asks for it again.
 
 Waiting for the budget keeps the version too, a comparison's as well once its list has ended. The end of the list and
-a turn that stored an answer count as progress, so the list's calls are never held against the first batch, and the rule that stops a task after three waits without any (`hosting/calls.py`) doesn't
+a turn that stored an answer or noted a failure count as progress, so the list's calls are never held against the first batch, and the rule that stops a task after three waits without any (`hosting/calls.py`) doesn't
 stop a long check.
 
 **An incomplete list.** The keys are checked in the order of their hash, so the first 100 answers are a fair sample of all. They are counted from the stored answers, on taking a read over too, and no fetch goes past 100 before they are
@@ -266,7 +270,8 @@ Against a real Postgres, with a source whose answers the test holds back and let
     holds what the source has.
 11. A change of a record waits for approval. A comparison, an event, a record asked for again and a checked delete each
     bring a later one: none is sent before the decision, and after it the newest goes.
-12. An incomplete list, an error, a time-out and a silent source each delete nothing. One record the source always fails
+12. An incomplete list, an error, a time-out and a silent source each delete nothing. A first batch that fails for now
+    every time, filling each budget window: the keys after it are still checked. One record the source always fails
     on is kept, and the read's other changes and deletes are sealed.
 13. A mass delete checked across six budget windows, each smaller than the dataset's fetch batch, by a source that takes a call for each key and one for each batch, a time-out and a killed worker: no key whose answer was stored is
     asked for again, and one version holds every delete. A sample of 100 cut in two, or stored just before a crash, is
@@ -275,12 +280,14 @@ Against a real Postgres, with a source whose answers the test holds back and let
 15. A route holds commit 6 of a record; a delivery of commit 5, retried or released later, leaves that record out.
 16. A poll sealed in parts, with another read of its slice waiting for the lock: it gets in only after the last part.
 17. An event stored with its record under a version without `fetch`, sealed after a switch to one with it: it is fetched.
+    One still waiting, or claimed, through a switch to `fetch` and back: its old copy is never sealed.
     A schedule cleared while its comparison is open: the older copy still doesn't win.
 18. Without `fetch`: a command's full read and an event seal of one slice at once, both ways round: one waits for the other.
     A version that takes `fetch` away while a comparison is open: its older copy isn't written. Events and questions that wait at that moment delete nothing and bring back no older
     record: each is fetched, or set aside.
 19. The hub's own question makes no readiness period, and fires none.
-20. A command killed mid-read: the next read waits out its lease, then goes on. A slow command that lost its slice writes
+20. A command killed mid-read: the next read waits out its lease, then goes on, also when, without `fetch`, the two are
+    of different ways. A slow command that lost its slice writes
     nothing more. A read checking deletes, its worker dead, is not taken for one.
 
 Parts 207 and 208 add polls, syncs by id and force pushes to the same harness.
@@ -342,7 +349,7 @@ the extra writing per full comparison of a pushed dataset; and, without `fetch`,
 of is never written. ADRs 0053, 0054 and 0055 are accepted. One more round by Codex, the sixth and last,
 reviews round 5's fixes and how the rules work together.
 
-## The adversarial review (Codex, up to 6 rounds)
+## The adversarial review (6 rounds)
 
 | Round | Level 1 | Level 2 | What came of it |
 |---|---|---|---|
@@ -351,3 +358,4 @@ reviews round 5's fixes and how the rules work together.
 | 3 | 0 | 1 | By Claude Sonnet. A check's batch is cut to what the budget's window can pay for (1). Level 3: a failed check moves no tickets; the hub asks again only with `fetch`, and holds back no event there, which replaces a condition of round 2; a changes-only read keeps the parts it had sealed. Not changed: a record on which the source hangs until the time limit keeps those after it from being checked. They are kept and counted in the log, never lost |
 | 4 | 1 | 2 | By Claude Sonnet. Without `fetch`, all reads of a slice take turns, as today, and a copy the hub isn't sure of is never written: round 3 had let the later one win (1, 4). The batch is cut only once it proved too big (2). Readiness doesn't count the hub's own questions (3). A question that waits hours for its next try no longer stands in for a new one (5) |
 | 5 | 1 | 1 | By Claude Sonnet. When `fetch` is taken away, a waiting event that only names its record is set aside, never read as a delete, and an event loses the record it carried once its fetch failed (1). A batch that doesn't fit is halved until it does (2). Level 3: a third crash of the host fails the read, as today. The rounds end here, so these fixes had no independent review. The author's own check of them took out a rule that ended older events by the time they were stored, which is a server's clock; and found that the list's calls must not count against the first check |
+| 6 | 4 | 2 | By Codex, the last round, on round 5's fixes and how the rules work together. An event's own copy goes once a version with `fetch` is in force, not when its fetch fails: one never tried could outlive a switch to `fetch` and back (1). A check that failed for now is noted as tried, and untried keys go first, so a failing batch can't keep the rest from being checked (2). An event seal's own "not sure" is its own event's try, never a new question (3). A killed command is cleaned up in whichever way holds a read back (4). The budget scenario's source answers each request in one call, so no stored answer is asked twice (5); the early stop counts answers, as the ADR says (6). None changes what the owner accepted |

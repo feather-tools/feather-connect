@@ -28,7 +28,7 @@ And the warehouse still holds orders 1001, 1002 and 1003
 ```
 
 ### Requirement: An incomplete list fails the read
-The system SHALL fail a full read, keeping nothing of it, when more than 50 of the first 100 records it lacked are still at the source, and say what to do.
+The system SHALL fail a full read, keeping nothing of it, when more than 50 of the first 100 answers about records it lacked say they are still at the source, and say what to do. A record the source gives no answer for is not counted.
 
 #### Scenario: The source gives a third of its orders
 
@@ -48,7 +48,7 @@ The system SHALL keep the checks of a full read within the source's call budget,
 #### Scenario: 250 cancelled orders and a budget of 2 calls a minute
 
 ```gherkin
-Given a dataset of orders read in full, whose source is asked for 50 orders at a time, one call each time, within a budget of 2 calls a minute
+Given a dataset of orders read in full, whose source fetches all the orders it is asked for in one call, within a budget of 2 calls a minute
 And the warehouse holds 1,000 orders, of which the source no longer has 250
 When a run of the orders ends
 Then each of the 250 orders was asked for once
