@@ -67,6 +67,16 @@ none; `Repeatability-Request-ID` is only in some newer services); a hash of the 
 could not find the sale by its number); searching before every post (a GET per document, when
 the hub already says which changes may have been sent).
 
+### 3b. From the build: the reference is the sale's key; the token comes with the first post
+
+A change's id is its key and its piece (`INV-000001#0`); SAP's users know the sale by its key. So
+the reference holds the key alone for a record that is one piece, and `<key>#<n>` for a later piece
+of a record a route split (`INV-000001#1`); the 16 and 35 characters count that text. The token is
+fetched just before a block's first post, not at the block's very start: a block whose every
+change is refused before SAP is called makes no call at all; it is still one fetch per block of an
+operation. The SAP web dispatcher must keep a session on one application server for the token to
+be accepted, which it does by SAP's session cookie (README).
+
 ### 4. The destination id is SAP's number; a known one means "posted"
 
 An outcome's `dest_id` is the sales order number, or the material document's `<year>/<number>`
