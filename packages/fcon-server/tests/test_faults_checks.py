@@ -3,7 +3,8 @@
 A comparison whose list lacks records the hub holds asks the shop for each of them by key before
 anything is deleted (design decision 7). Test 12: what the shop answers, or doesn't, deletes nothing
 but a clear "not there". Test 13: a mass delete checked across several windows of the budget of
-the `stock` dataset, whose source spends a call for each batch and one for each key.
+the `stock` dataset, whose source spends a call for each batch and one for each key, signed in: a
+worker killed, or an access token that expires every few fetches, changes nothing.
 """
 
 from collections.abc import Iterator
@@ -107,8 +108,12 @@ def a_mass_delete(hub: Hub) -> int:
     return len(hub.shop.asked("fetch"))
 
 
-def checked_window_by_window(hub: Hub, *, killed_after: int | None = None) -> None:
-    """The stock's comparison runs, a window of its budget at a time, until it is sealed; a worker killed once if asked."""
+def checked_window_by_window(hub: Hub, *, killed_after: int | None = None, token_expiring: bool = False) -> None:
+    """The stock's comparison runs, a window of its budget at a time, until it is sealed.
+
+    A worker is killed once if asked; if `token_expiring`, the access token expires every other
+    window, a fetch a window: every few fetches.
+    """
     hub.start_comparison("stock-copy")
     for window in range(12):
         worker = hub.worker()
@@ -117,27 +122,39 @@ def checked_window_by_window(hub: Hub, *, killed_after: int | None = None) -> No
         hub.run_until_quiet(worker)
         if hub.run_states("stock-copy")[-1] not in ("queued", "running"):
             return
+        if token_expiring and window % 2:
+            hub.expire_token()
         hub.take_over()
         hub.next_window()
     raise AssertionError("the comparison was never sealed")
 
 
-@pytest.mark.parametrize("killed_after", [None, 3], ids=["alive", "a-worker-killed"])
+FAULTS = pytest.mark.parametrize(
+    ("killed_after", "token_expiring"),
+    [(None, False), (3, False), (None, True)],
+    ids=["alive", "a-worker-killed", "a-token-expiring-every-few-fetches"],
+)
+
+
+@FAULTS
 def test_13_a_mass_delete_checked_across_budget_windows_asks_for_no_answered_key_again(
-    hub: Hub, killed_after: int | None
+    hub: Hub, killed_after: int | None, token_expiring: bool
 ):
     before = a_mass_delete(hub)
 
-    checked_window_by_window(hub, killed_after=killed_after)
+    checked_window_by_window(hub, killed_after=killed_after, token_expiring=token_expiring)
 
     asked = [key for keys in hub.shop.asked("fetch")[before:] for key in keys or []]
     assert sorted(asked, key=int) == [str(key) for key in STOCK[5:]]
 
 
-def test_13_a_mass_delete_checked_across_budget_windows_is_sealed_in_one_version(hub: Hub):
+@FAULTS
+def test_13_a_mass_delete_checked_across_budget_windows_is_sealed_in_one_version(
+    hub: Hub, killed_after: int | None, token_expiring: bool
+):
     a_mass_delete(hub)
 
-    checked_window_by_window(hub)
+    checked_window_by_window(hub, killed_after=killed_after, token_expiring=token_expiring)
 
     assert hub.deleted_by_version("stock") == [len(STOCK) - 5]
 

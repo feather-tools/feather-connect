@@ -140,6 +140,34 @@ class TestTheHub:
 
         assert (hub.held([ORDER], "stock"), hub.deleted_by_version("stock")) == (1, [])
 
+    def test_the_stock_is_read_signed_in_at_the_shops_token_address(self, hub: Hub):
+        hub.shop.has({str(ORDER): order(ORDER, "new")})
+        hub.push(ORDER, dataset="stock")
+
+        hub.run_until_quiet(hub.worker())
+
+        assert (hub.held([ORDER], "stock"), hub.tokens_issued()) == (1, 1)
+
+    def test_an_expired_token_is_turned_down_by_the_shops_api(self, hub: Hub):
+        hub.shop.has({str(ORDER): order(ORDER, "new")})
+        hub.push(ORDER, dataset="stock")
+        hub.run_until_quiet(hub.worker())
+
+        hub.expire_token()
+
+        assert hub.shop_api_answers(hub.token(1)) == 401
+
+    def test_an_expired_token_is_replaced_at_the_next_sign_in(self, hub: Hub):
+        hub.shop.has({str(ORDER): order(ORDER, "new")})
+        hub.push(ORDER, dataset="stock")
+        hub.run_until_quiet(hub.worker())
+        hub.expire_token()
+
+        hub.push(ORDER, dataset="stock")
+        hub.run_until_quiet(hub.worker())
+
+        assert (hub.tokens_issued(), hub.errors("seal")) == (2, [])
+
     def test_a_poll_runs_through_its_plan(self, hub: Hub):
         hub.shop.has({str(ORDER): order(ORDER, "new")})
         hub.start_poll()

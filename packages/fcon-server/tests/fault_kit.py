@@ -22,7 +22,10 @@ events stored as a webhook stores them. What the harness adds is control of ever
 
 The package's code (`CODE`) holds the datasets the tests share. `orders` is pushed, its source lists
 every order and fetches by key, and its flow has a schedule: its comparison runs beside its events.
-`stock` is the same behind a web API whose calls count against the budget "shop-api". `pages` is
+`stock` is the same behind a web API whose calls count against the budget "shop-api", read through
+the connector package "fcon-connector-shop", whose connection `shop-login` signs in with OAuth2 at the
+hub's own token address (`Login`): each token issued is new, and the test can make the one in force
+expire (`Hub.expire_token`), after which the web API turns it down. `pages` is
 polled, a page a question, for a poll sealed in parts. `notes` is read by no flow: a command's. A record the shop holds may be a
 word instead of the record, for what the shop says when asked for it (`Shop.has`).
 """
@@ -33,6 +36,8 @@ import secrets
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from collections import Counter
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
@@ -40,10 +45,12 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, LiteralString
+from typing import Any, LiteralString, cast
 from uuid import UUID
 
 import psycopg
+from connections_kit import KEY_TEXT
+from token_address_kit import StubAnswer, TokenHandler, TokenServer
 
 from fcon_sdk import import_declarations
 from fcon_sdk.catalog import catalog_definitions
@@ -52,6 +59,8 @@ from fcon_server.api.environment import Environment
 from fcon_server.budgets import NewLimits, set_limits
 from fcon_server.catalog.definitions import read_definitions
 from fcon_server.catalog.recording import record
+from fcon_server.connections.changing import Target, set_secret, set_setting
+from fcon_server.connections.sealing import EncryptionKey
 from fcon_server.data.partitions import parse_scheme
 from fcon_server.data.snapshot import last_commit, records_as_of
 from fcon_server.data.versions import Dataset
@@ -76,6 +85,7 @@ from fcon_server.worker.reads import RunningTask, run_read
 from fcon_server.worker.seals import run_seal
 
 SETTINGS = default_settings()
+KEY = EncryptionKey(KEY_TEXT)  # the workers' key, which seals and opens the connection's secrets
 TIME_LIMIT_S = 60.0  # a plan's, a seal's and an event seal's: none of the tests comes near it
 WAIT_S = 20.0  # the longest the test waits for a question to be asked, or a step to end
 STEPS = 60  # the most tasks `Hub.run_until_quiet` runs: work that goes on past it never ends (convention 19)
@@ -88,6 +98,7 @@ import pathlib
 import time
 
 import fcon_sdk as fc
+from fcon_sdk.kit import Capabilities, ConnectorPackage, OAuth2, Stream
 from fcon_sdk.testing import MemoryDestination, MemorySource
 
 HERE = pathlib.Path(__file__).parent  # where the shop's files are: beside version 1.0's code, which others name
@@ -163,10 +174,10 @@ class Shop(fc.Source):
 
 class Counted(Shop):
     # The same shop behind a web API that counts against the budget "shop-api": a call for the list,
-    # and for a fetch a call for each batch and one for each key.
+    # and for a fetch a call for each batch and one for each key; each call signed in.
 
     def _call(self, ctx, path):
-        ctx.http.request("GET", (HERE / "api.txt").read_text() + path)
+        ctx.http.signed_in("GET", ctx.settings.base_url + path)
 
     def list_all(self, ctx):
         self._call(ctx, "/orders")
@@ -177,6 +188,32 @@ class Counted(Shop):
         for key in keys:
             self._call(ctx, "/orders/" + key)
         yield from super().fetch(ctx, keys)
+
+
+class Login(fc.Settings):
+    # The connection to the shop's web API, which signs in with a refresh token.
+    token_url: str = "https://shop.example.test/oauth/token"
+    base_url: str = "https://shop.example.test/api"
+    client_id: str
+    client_secret: fc.Secret = fc.Secret("client-secret")
+    refresh_token: fc.Secret = fc.Secret("refresh-token")
+
+
+login = ConnectorPackage(
+    "fcon-connector-shop",
+    system="the shop",
+    connection=Login,
+    capabilities=Capabilities(read_modes=("events",)),
+    streams=[Stream("orders", Counted, key="id", change=fc.Events())],
+    sign_in=OAuth2(
+        grant="refresh_token",
+        token_url="token_url",
+        client_id="client_id",
+        client_secret="client_secret",
+        refresh_token="refresh_token",
+        base_url="base_url",
+    ),
+)
 
 
 class Pages(fc.Source):
@@ -209,13 +246,40 @@ def usable(change, ctx):
 
 prices = fc.Approval(rules={"price-moves": "amount moves over 30%"})
 orders_flow = fc.Flow("orders-copy", orders, to=[fc.Route(Till("till"), approval=prices)], schedule="0 2 * * *")
-stock = fc.Dataset("stock", source=Counted(), key="id", change=fc.Events(), partition=fc.ByKeyHash(1),
+stock = fc.Dataset("stock", source=login.stream("orders", connection="shop-login"), key="id", change=fc.Events(), partition=fc.ByKeyHash(1),
                    budget="shop-api")
 stock_flow = fc.Flow("stock-copy", stock, to=[MemoryDestination("stock-out")], schedule="0 3 * * *")
 notes = fc.Dataset("notes", source=MemorySource([], key="id"), key="id", change=fc.Full())  # read by no flow
 pages = fc.Dataset("pages", source=Pages(), key="id", change=fc.Cursor("id"))
 pages_flow = fc.Flow("pages-copy", pages, to=[MemoryDestination("pages-out")])
 """
+
+
+class Login:
+    """The shop's sign-in: its token address, which issues a new access token at each call, and the tokens that expired."""
+
+    def __init__(self) -> None:
+        self.issued: list[str] = []
+        self.expired: set[str] = set()
+        self.server = TokenServer(("127.0.0.1", 0), TokenHandler)
+        self.server.reset()
+        self.server.before_answer = self._issue
+
+    @property
+    def url(self) -> str:
+        """The token address."""
+        return f"http://127.0.0.1:{self.server.server_address[1]}/oauth/token"
+
+    def _issue(self) -> None:
+        """The next answer: a token never issued before, good for an hour."""
+        self.issued.append(f"access-{len(self.issued) + 1}-{secrets.token_hex(4)}")
+        body = json.dumps({"access_token": self.issued[-1], "token_type": "Bearer", "expires_in": 3600}).encode()
+        self.server.answer = StubAnswer(200, {"Content-Type": "application/json"}, body)
+
+    def accepts(self, authorization: str | None) -> bool:
+        """Whether the web API takes a call with this Authorization header: a token issued that has not expired."""
+        token = (authorization or "").removeprefix("Bearer ")
+        return token in self.issued and token not in self.expired
 
 
 class WorkerKilled(BaseException):  # a kill, not an error: nothing in the product catches it
@@ -395,9 +459,16 @@ _EVENTS_OF_KEY = """
 
 
 def record_code(store: Store, tenant: Context, folder: Path, package: str, version: str, code: str) -> HostedCode:
-    """Writes a package version's code under `folder`, records it in the tenant's catalog, and gives where it is."""
+    """Writes a package version's code under `folder`, records it in the tenant's catalog, and gives where it is.
+
+    The connector package the code declares inline is installed beside it, as its distribution's metadata.
+    """
     module = package.replace("-", "_")
     (folder / module).mkdir(parents=True)
+    (folder / "fcon_connector_shop-1.0.dist-info").mkdir()
+    (folder / "fcon_connector_shop-1.0.dist-info" / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: fcon-connector-shop\nVersion: 1.0\n", encoding="utf-8"
+    )
     (folder / module / "__init__.py").write_text('"""A test package."""\n', encoding="utf-8")
     (folder / module / "datasets.py").write_text(code, encoding="utf-8")
     sys.path.insert(0, str(folder))
@@ -448,7 +519,7 @@ class Worker:
 
         A store error gives the task up, as the supervisor's does; a kill ends the step, its claim held.
         """
-        task = RunningTask(claimed, SETTINGS)
+        task = RunningTask(claimed, SETTINGS, key=KEY, allow_http=True)
         context, version = self.hub.tenant, claimed.package_version
         try:
             if claimed.is_hosted:
@@ -481,6 +552,34 @@ class Hub:
     workers: list[Worker] = field(default_factory=list[Worker])
     steps: list[Background] = field(default_factory=list["Background"])
     pushed: Counter[int] = field(default_factory=Counter[int])  # the events the test pushed, by key
+    login: Login = field(default_factory=Login)  # the shop's sign-in, for the stock dataset
+    api: str = ""  # the shop's web API's address, once it runs
+
+    def tokens_issued(self) -> int:
+        """How many access tokens the shop's token address has issued."""
+        return len(self.login.issued)
+
+    def token(self, number: int) -> str:
+        """The `number`-th access token issued, from 1."""
+        return self.login.issued[number - 1]
+
+    def expire_token(self) -> None:
+        """The access token in force expires: the hub's copy says it ran out, and the shop's web API turns it down."""
+        self.login.expired.add(self.login.issued[-1])
+        self.execute(
+            "UPDATE fcon.connection_token SET expires_at = statement_timestamp() WHERE tenant_id = %(tenant_id)s"
+        )
+
+    def shop_api_answers(self, token: str) -> int:
+        """The status the shop's web API answers a call signed in with `token`."""
+        url, authorization = self.api + "/orders", {"Authorization": f"Bearer {token}"}
+        request = urllib.request.Request(url, headers=authorization)  # noqa: S310  # the test's own local server
+        try:
+            with urllib.request.urlopen(request, timeout=WAIT_S) as answer:  # noqa: S310  # the test's own local server
+                return answer.status
+        except urllib.error.HTTPError as refused:
+            refused.close()
+            return refused.code
 
     def record(self, version: str, code: str) -> None:
         """Records another version of the package from `code`, beside the first, as `fcon catalog record` does."""
@@ -749,11 +848,18 @@ class Hub:
         self.run_until_quiet(self.worker())
 
 
-class _Answering(BaseHTTPRequestHandler):
-    """The shop's web API: answers every call 200."""
+class _Api(ThreadingHTTPServer):
+    """The shop's web API, which takes the calls its sign-in accepts."""
 
-    def do_GET(self) -> None:
-        self.send_response(200)
+    login: Login
+
+
+class _Answering(BaseHTTPRequestHandler):
+    """The shop's web API: answers 200 a call signed in with a good token, 401 any other."""
+
+    def do_GET(self) -> None:  # noqa: V105  # http.server calls it
+        self.send_response(200 if cast(_Api, self.server).login.accepts(self.headers.get("Authorization")) else 401)
+        self.send_header("Content-Length", "0")
         self.end_headers()
 
     def log_message(self, format: str, *args: object) -> None:
@@ -761,16 +867,27 @@ class _Answering(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def _web_api(folder: Path) -> Generator[None]:
-    """The shop's web API running while the block runs, its address where the package's code reads it."""
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _Answering)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    (folder / "api.txt").write_text(f"http://127.0.0.1:{server.server_address[1]}", encoding="utf-8")
+def _web_api(login: Login) -> Generator[str]:
+    """The shop's web API and its token address running while the block runs; gives the API's address."""
+    server = _Api(("127.0.0.1", 0), _Answering)
+    server.login = login
+    for each in (server, login.server):
+        threading.Thread(target=each.serve_forever, daemon=True).start()
     try:
-        yield
+        yield f"http://127.0.0.1:{server.server_address[1]}"
     finally:
-        server.shutdown()
-        server.server_close()
+        for each in (server, login.server):
+            each.shutdown()
+            each.server_close()
+
+
+def _signs_in(store: Store, tenant: Context, login: Login, api: str) -> None:
+    """The operator points the connection `shop-login` at the shop's token address and web API, its secrets set."""
+    caller = Caller(replace(tenant, reason="the shop's test system"), Role.OPERATOR)
+    for name, value in (("token_url", login.url), ("base_url", api), ("client_id", "the-hub")):
+        set_setting(store, caller, Target("shop-login", f"read.{name}"), value)
+    for name, value in (("client-secret", "cl13nt-s3cr3t"), ("refresh-token", "r3fr3sh-t0k3n")):
+        set_secret(store, caller, Target("shop-login", f"read.{name}"), value, key=KEY)
 
 
 @contextmanager
@@ -784,7 +901,9 @@ def open_hub(  # the store's parts, the tenant, where the code goes, and the cod
     for flow in ("orders-copy", "pages-copy", "stock-copy"):
         hub.set(flow, "on", "on")
     try:
-        with _web_api(hub.shop.folder):
+        with _web_api(hub.login) as api:
+            _signs_in(store, tenant, hub.login, api)
+            hub.api = api
             yield hub
     finally:
         hub.shop.let_all_go()
