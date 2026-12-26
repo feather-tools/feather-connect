@@ -117,8 +117,8 @@ asks for the whole list, and the hub keeps only what differs.
 **A record missing from a list is kept.** The hub never deletes one because the list no longer
 gives it, until it can ask the API for that record first (#206); `fcon check` says so. A record is
 deleted when it carries the mark `deleted=` names, or when an event names it and the API answers
-its own path (`one=`) with "not found" (404 or 410). An error, a refusal or an answer without the
-record is never taken for a delete. `fcon check` refuses such a dataset with `change=fc.Full()`: that
+its own path (`one=`) with "not found" (404 or 410). An error, a refusal, an answer without the
+record or a "not found" after a redirect is never taken for a delete. `fcon check` refuses such a dataset with `change=fc.Full()`: that
 would delete whatever a list leaves out.
 
 ## Writing: the operation `records`
@@ -160,8 +160,10 @@ Each side, read and write, is set apart. `sign_in` and `base_url` have no defaul
 | `refresh_token` | OAuth2: the same, and the secret `refresh-token` |
 
 The hub signs in; the package's code is given the address alone. A call, a redirect and a next
-link stay on that address's origin, over https. Testing the connection asks each set side's address:
-any answer says it was reached, "not found" included; a refused sign-in or no answer fails it.
+link stay on that address's origin, over https. A write is never redirected: it fails, saying where the
+address redirects it, so that the operator sets that address. Testing the connection asks each set
+side's address: any answer says it was reached, "not found" and a redirect included; a refused
+sign-in (401, 403) or no answer fails it.
 
 ## Limits
 

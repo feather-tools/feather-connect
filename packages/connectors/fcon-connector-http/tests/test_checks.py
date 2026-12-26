@@ -7,19 +7,33 @@ refused key, password or token itself (`fcon_sdk.boundary.web`).
 import pytest
 
 from fcon_connector_http.checks import check_side
-from fcon_sdk.boundary.web import WebAnswer
+from fcon_sdk.boundary.web import RedirectedElsewhere, WebAnswer
 from fcon_sdk.changes import Fail, Retry
 
 from .conftest import BASE_URL, Call, MakeContext, answer_of, busy
 
 
-@pytest.mark.parametrize("status", [200, 403, 404])
+@pytest.mark.parametrize("status", [200, 302, 400, 404])
 def test_any_answer_says_the_side_was_reached(context: MakeContext, status: int):
     ctx = context(lambda _: answer_of("<html>", status))
 
     check_side(ctx.ctx)
 
     assert [(call.method, call.url) for call in ctx.http.calls] == [("GET", BASE_URL)]
+
+
+def test_a_redirect_elsewhere_says_the_side_was_reached(context: MakeContext):
+    def answer(_: Call) -> WebAnswer:
+        raise RedirectedElsewhere(
+            "a signed-in call may go only to the side's base address, not https://www.example.test"
+        )
+
+    check_side(context(answer).ctx)
+
+
+def test_a_sign_in_with_no_right_to_the_address_fails_the_side(context: MakeContext):
+    with pytest.raises(Fail, match=r"^the address answered 403: it refuses the side's sign-in$"):
+        check_side(context(lambda _: answer_of("", 403)).ctx)
 
 
 @pytest.mark.parametrize("status", [429, 503])

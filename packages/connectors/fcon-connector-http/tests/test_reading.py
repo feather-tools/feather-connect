@@ -17,7 +17,7 @@ from fcon_connector_http.changed import ChangedSince, Marked
 from fcon_connector_http.pages import CursorIn, NextLink, Offset, PageNumber
 from fcon_connector_http.reading import RecordSource
 from fcon_sdk.boundary.signing_in import SignInFail
-from fcon_sdk.boundary.web import WebAnswer
+from fcon_sdk.boundary.web import PassingAnswer, WebAnswer
 from fcon_sdk.changes import Fail, Retry
 from fcon_sdk.connectors import implements
 from fcon_sdk.values import Deleted, JsonValue
@@ -201,7 +201,7 @@ def test_a_record_moved_to_the_last_page_as_it_is_read_does_not_stop_the_read(co
 def test_a_page_that_may_pass_is_tried_again_naming_the_page_and_its_status(context: MakeContext):
     def answer(call: Call) -> WebAnswer:
         if call.query["page"] == "3":
-            raise Retry(timedelta(seconds=7), busy(call).reason)
+            raise PassingAnswer(503, timedelta(seconds=7), busy(call).reason)
         return answer_of([{"id": f"{call.query['page']}-{number}"} for number in range(2)])
 
     with pytest.raises(Retry) as raised:
@@ -412,6 +412,16 @@ def test_only_the_apis_not_found_deletes_a_record(context: MakeContext, status: 
     block = fetched(context(lambda _: answer_of({"message": "no such order"}, status)), "1002")
 
     assert (block.records, block.deletes) == ((), (Deleted("1002"),))
+
+
+@pytest.mark.parametrize("status", [404, 410])
+def test_another_addresss_not_found_is_never_a_delete(context: MakeContext, status: int):
+    ctx = context(lambda _: answer_of({"message": "no such page"}, status, is_redirected=True))
+
+    with pytest.raises(Fail) as failed:
+        fetched(ctx, "1002")
+
+    assert failed.value.reason == f"/orders/{{key}} was redirected to an address that answered {status}: no such page"
 
 
 def test_a_fetched_record_with_the_mark_is_deleted(context: MakeContext):

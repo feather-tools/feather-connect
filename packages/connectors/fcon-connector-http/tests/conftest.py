@@ -2,7 +2,7 @@
 
 `FakeWeb` stands for `ctx.http`, the system boundary: each signed-in call is recorded as a
 `Call`, and answered by the test's `answer` function, as the kit's client would: a `WebAnswer`,
-or the `Retry` the kit raises for an answer that may pass (`busy`). `context` makes a
+or the `PassingAnswer` the kit raises for an answer that may pass (`busy`). `context` makes a
 `FakeContext`; `answer_of` builds an answer. `ShopApi` is a small web API holding orders, for the
 kit's contract checks.
 """
@@ -19,8 +19,8 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 import pytest
 
 from fcon_connector_http.settings import HttpSettings
-from fcon_sdk.boundary.web import WebAnswer
-from fcon_sdk.changes import Block, Change, Retry
+from fcon_sdk.boundary.web import PassingAnswer, WebAnswer
+from fcon_sdk.changes import Block, Change
 from fcon_sdk.connectors import Context, Source
 from fcon_sdk.errors import FlowCodeError
 from fcon_sdk.settings import Settings
@@ -113,15 +113,17 @@ def context() -> MakeContext:
     return lambda answer: FakeContext(side(), FakeWeb(answer))
 
 
-def answer_of(body: object = None, status: int = 200, headers: Mapping[str, str] | None = None) -> WebAnswer:
+def answer_of(
+    body: object = None, status: int = 200, headers: Mapping[str, str] | None = None, *, is_redirected: bool = False
+) -> WebAnswer:
     """An answer with a JSON body (a text as it is), its headers in lower case as the kit gives them."""
     raw = body.encode() if isinstance(body, str) else json.dumps(body).encode()
-    return WebAnswer(status, {name.lower(): value for name, value in (headers or {}).items()}, raw)
+    return WebAnswer(status, {name.lower(): value for name, value in (headers or {}).items()}, raw, is_redirected)
 
 
-def busy(call: Call, status: int = 503) -> Retry:
+def busy(call: Call, status: int = 503) -> PassingAnswer:
     """What the kit's client raises for an answer that may pass."""
-    return Retry(None, f"{call.method} shop.example.test answered {status}")
+    return PassingAnswer(status, None, f"{call.method} shop.example.test answered {status}")
 
 
 @contextmanager

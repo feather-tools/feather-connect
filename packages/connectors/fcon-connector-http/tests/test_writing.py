@@ -317,6 +317,13 @@ def test_a_change_an_earlier_try_sent_is_found(context: MakeContext):
     assert creating(FIND).find(ctx.ctx, upsert("1003", ORDER, maybe_sent=True)) == Outcome("applied", dest_id="S-1")
 
 
+def test_another_addresss_not_found_never_leads_to_a_second_record(context: MakeContext):
+    ctx = context(by_method(GET=answer_of("", 404, is_redirected=True)))
+
+    with pytest.raises(Fail, match=r"^GET /orders\?reference=\{key\} was redirected to an address that answered 404$"):
+        creating(FIND).write_each(ctx.ctx, upsert("1003", ORDER))
+
+
 @pytest.mark.parametrize("status", [404, 410])
 def test_a_change_not_found_was_not_sent(context: MakeContext, status: int):
     ctx = context(lambda _: answer_of({"message": "no such order"}, status))

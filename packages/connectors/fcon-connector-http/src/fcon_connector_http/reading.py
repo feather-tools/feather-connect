@@ -17,11 +17,11 @@ from itertools import batched
 from typing import Any, Self, cast
 
 from fcon_connector_http.answers import Answer, answer_in, api_message, holding, says_more, value_at
-from fcon_connector_http.calls import Api, KeyNotInPath, Request, checked_path, status_in, with_key, with_params
+from fcon_connector_http.calls import Api, KeyNotInPath, Request, checked_path, with_key, with_params
 from fcon_connector_http.changed import ChangedSince, Marked, Moment, asked_since, is_older, position_at, spelled
 from fcon_connector_http.pages import NextRequest, OnePage, Pages, checked_pages
 from fcon_sdk.boundary.signing_in import SignInFail
-from fcon_sdk.boundary.web import WebAnswer
+from fcon_sdk.boundary.web import PassingAnswer, WebAnswer
 from fcon_sdk.changes import Block, Fail, Record, Retry
 from fcon_sdk.connectors import CheckNote, Context, Source
 from fcon_sdk.errors import FlowCodeError
@@ -244,7 +244,7 @@ class FetchingSource(RecordSource):
         except KeyNotInPath:
             raise Fail(f"a record's key can't be put in {path}: it is empty, only dots, or not text") from None
         answer = _got(api, url, path)
-        if answer.status in NOT_FOUND:
+        if is_not_there(answer, path):
             return None
         if not is_success(answer):
             raise refused_call(answer, path)
@@ -275,10 +275,21 @@ def _got(api: Api, url: str, what: str) -> WebAnswer:
     """The answer to a GET; one that may pass, or none, raises `Retry` naming `what` and the status."""
     try:
         return api.get(url)
+    except PassingAnswer as err:
+        raise Retry(err.after, f"{what} answered {err.status}") from None
     except Retry as err:
-        status = status_in(err)
-        said = f"{what}: {err.reason}" if status is None else f"{what} answered {status}"
-        raise Retry(err.after, said) from None
+        raise Retry(err.after, f"{what}: {err.reason}") from None
+
+
+def is_not_there(answer: WebAnswer, what: str) -> bool:
+    """Whether the API says that what the called address names is not there.
+
+    Raises `Fail`, naming `what` was called, for a "not found" of another address it was
+    redirected to: that says nothing of the record, which may still be there.
+    """
+    if answer.status in NOT_FOUND and answer.is_redirected:
+        raise refused_call(answer, f"{what} was redirected to an address that")
+    return answer.status in NOT_FOUND
 
 
 def is_success(answer: WebAnswer) -> bool:

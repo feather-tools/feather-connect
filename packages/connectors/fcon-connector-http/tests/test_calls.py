@@ -16,7 +16,6 @@ from fcon_connector_http.calls import (
     KeyNotInPath,
     body_of,
     checked_path,
-    status_in,
     with_key,
     with_params,
 )
@@ -83,15 +82,6 @@ def test_a_call_cut_off_may_be_tried_again(context: MakeContext, err: Exception)
         Api(context(cut_off).ctx).send("POST", "/orders")
 
     assert raised.value.reason == f"POST got no answer: {type(err).__name__}"
-
-
-@pytest.mark.parametrize(
-    ("reason", "status"),
-    [("GET shop.example.test answered 503", 503), ("GET shop.example.test could not be reached: refused", None)],
-    ids=["answered", "not-reached"],
-)
-def test_the_status_of_an_answer_that_may_pass_is_read_from_its_reason(reason: str, status: int | None):
-    assert status_in(Retry(None, reason)) == status
 
 
 def test_a_body_spells_decimals_exactly_and_times_in_iso_8601():

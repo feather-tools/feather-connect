@@ -15,7 +15,7 @@ from urllib.parse import unquote, urlsplit
 
 from fcon_connector_http.answers import answer_in, api_message, holding, says_more
 from fcon_connector_http.calls import Api, BodyNotJson, KeyNotInPath, body_of, checked_path, with_key
-from fcon_connector_http.reading import NOT_FOUND, UNAUTHORIZED, checked_key, is_success, refused_call
+from fcon_connector_http.reading import NOT_FOUND, UNAUTHORIZED, checked_key, is_not_there, is_success, refused_call
 from fcon_connector_http.repeats import (
     REPEATS,
     Call,
@@ -190,7 +190,7 @@ class RecordDestination(Destination):
         """
         path, key = cast(SearchFirst, self.repeat).find, self._key_of(change)
         answer = api.get(api.url(with_key(path, key)))
-        if answer.status in NOT_FOUND:
+        if is_not_there(answer, f"GET {path}"):
             return None
         if not is_success(answer):
             raise refused_call(answer, f"GET {path}")

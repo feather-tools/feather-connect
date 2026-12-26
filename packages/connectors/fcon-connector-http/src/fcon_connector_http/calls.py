@@ -3,8 +3,7 @@
 Every call goes through the kit's signed-in client (`ctx.http.signed_in`), which keeps it, a
 redirect and a next link on the side's address and sends the side's sign-in (design decision 2).
 A key goes into a path escaped whole, so it can never name another path (`with_key`); one that
-could all the same (`..`, or none) is refused. The kit raises `Retry` for an answer that may
-pass; `status_in` reads the status it names. No key, record or parameter reaches a reason: a call
+could all the same (`..`, or none) is refused. No key, record or parameter reaches a reason: a call
 is named by its path as the flow wrote it.
 """
 
@@ -26,7 +25,6 @@ from fcon_sdk.errors import FlowCodeError
 JSON = "application/json"
 KEY = "{key}"  # where a path a flow gives takes a record's key
 _PATH = re.compile(r"/(?!/)[^\s#\x00-\x1f\x7f]*")
-_ANSWERED = re.compile(r" answered (\d{3})$")  # how the kit's client words an answer that may pass
 _NAMES_ANOTHER_PATH = frozenset({"", ".", ".."})  # keys an address resolves away, escaped or not
 
 
@@ -133,12 +131,6 @@ def body_of(record: Record) -> bytes:
         return exact_json(_plain(record)).encode()
     except TypeError, ValueError:
         raise BodyNotJson from None
-
-
-def status_in(retry: Retry) -> int | None:
-    """The status of the answer the kit's client raised `retry` for; None when there was no answer."""
-    found = _ANSWERED.search(retry.reason)
-    return None if found is None else int(found.group(1))
 
 
 class Api:
