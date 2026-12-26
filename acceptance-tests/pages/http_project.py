@@ -120,6 +120,15 @@ _EVENTS = """
     WHERE dataset.name = %(dataset)s ORDER BY event.created_at
 """
 
+# "Time passes": the wait before a delivery's next try (the first is up to a minute), skipped.
+_TRY_DELIVERIES_NOW = """
+    UPDATE fcon.task AS task SET not_before = statement_timestamp()
+    FROM fcon.delivery AS delivery
+    JOIN fcon.catalog_entry AS route ON route.tenant_id = delivery.tenant_id AND route.id = delivery.route_id
+    WHERE task.tenant_id = delivery.tenant_id AND task.delivery_id = delivery.id AND route.name = %(name)s
+        AND task.state = 'queued' AND task.not_before > statement_timestamp()
+"""
+
 _FLOW_PYPROJECT = """[project]
 name = "%(package)s"
 version = "%(version)s"
@@ -527,6 +536,11 @@ class HttpProject(FlowRuns):
         lines = "".join(self._line(record) + "\n" for record in records)
         (self.scenario_folder / (RECORDS_FILE % self.route)).write_text(lines, encoding="utf-8")
         self.run()
+
+    def between_looks_at_deliveries(self):
+        """Skips the wait before a delivery's next try ("time passes"); the tries are the hub's own."""
+        with psycopg.connect(self.world.scenario_database, autocommit=True) as connection:
+            connection.execute(_TRY_DELIVERIES_NOW, {"name": self.full_name(self.route)})
 
     @staticmethod
     def _line(record):

@@ -131,9 +131,13 @@ class FlowRuns(ConnectorProject):
             made = self.deliveries()[before:]
             if made and all(delivery.state in DELIVERY_ENDED_STATES for delivery in made):
                 return made
+            self.between_looks_at_deliveries()
             time.sleep(POLL_S)
         raise AssertionError("the route %s's deliveries did not end: %r\n%s" % (self.route, self.deliveries(),
                                                                               self.workers.output()))  # fmt: skip
+
+    def between_looks_at_deliveries(self):
+        """What a project does while its deliveries are waited for: nothing, unless it skips their waits."""
 
     def latest_delivery(self):
         """The route's latest delivery."""
