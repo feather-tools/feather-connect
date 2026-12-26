@@ -100,6 +100,13 @@ class RefreshTokenInUseError(ConnectionRefusedError):
         super().__init__(f"that refresh token is already used by {used_by}: give each side a refresh token of its own")
 
 
+class CannotSignInError(ConnectionRefusedError):
+    """What was given a side whose operator chooses its sign-in is one it can't sign in with; `why` says what to give (ADR 0057)."""
+
+    def __init__(self, why: str) -> None:
+        super().__init__(why)
+
+
 class NotUsedByPackageError(ConnectionRefusedError):
     """No dataset or route of the package version tested uses the connection (decision 6)."""
 
