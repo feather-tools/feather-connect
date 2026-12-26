@@ -22,6 +22,7 @@ never is raised in that call as `BudgetWait` or `BudgetNeverFits`, which package
 catch. Without an asker no call asks anything.
 """
 
+import http.client
 import threading
 import urllib.error
 import urllib.request
@@ -398,3 +399,7 @@ class WebClient:
                 return _answer_or_retry(method, url, err)
         except (urllib.error.URLError, TimeoutError) as err:
             raise Retry(reason=f"{method} {urlsplit(url).hostname} could not be reached: {err}") from None
+        except (http.client.HTTPException, ConnectionError) as err:  # dropped or cut short after the call was sent
+            raise Retry(
+                reason=f"{method} {urlsplit(url).hostname} gave no whole answer: {type(err).__name__}"
+            ) from None
