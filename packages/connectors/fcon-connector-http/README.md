@@ -118,8 +118,8 @@ asks for the whole list, and the hub keeps only what differs.
 gives it, until it can ask the API for that record first (#206); `fcon check` says so. A record is
 deleted when it carries the mark `deleted=` names, or when an event names it and the API answers
 its own path (`one=`) with "not found" (404 or 410). An error, a refusal or an answer without the
-record is never taken for a delete. Don't give such a dataset `change=fc.Full()`: that deletes
-whatever a list leaves out.
+record is never taken for a delete. `fcon check` refuses such a dataset with `change=fc.Full()`: that
+would delete whatever a list leaves out.
 
 ## Writing: the operation `records`
 
@@ -167,9 +167,11 @@ any answer says it was reached, "not found" included; a refused sign-in or no an
 
 - JSON only, one record in a call when writing; no GraphQL, XML, files or batches of records.
 - Change times are ISO 8601 texts, a time or a day; a number of seconds since 1970 is not read.
-- A list paged by number or offset can pass over a record when another one leaves an earlier page
-  while it is read: use a cursor or a link where the API has one, or order the list by something
-  that doesn't change.
+- **A list paged by number or offset can skip a record.** When another record leaves an earlier page
+  while the list is read, every later one moves up, and one moves from the next page to a page
+  already read. Nothing says so. Without `changed`, the next read gives it; with `changed`, it is
+  missing until its own next change, unless `overlap` still covers it. Use a cursor or a link where
+  the API has one, or order the list by something that doesn't change.
 - A list that no longer gives a record keeps it, until #206.
 - `IdempotencyKey` holds as long as the API remembers a key: check how long before a failed delivery
   is retried days later.
