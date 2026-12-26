@@ -36,7 +36,7 @@ from datetime import datetime, timedelta
 from email.message import Message
 from time import monotonic, sleep
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 from fcon_sdk.boundary.frames import ProtocolError
 from fcon_sdk.boundary.signing_in import SignIn as SignIn  # noqa: PLC0414  # the command line imports it from here
@@ -78,7 +78,10 @@ class PassingAnswer(Retry):
 
 
 class RedirectedElsewhere(Fail):
-    """A signed-in call's address answered with a redirect outside the side's base address: nothing was sent there."""
+    """A call's address answered with a redirect it may not follow: nothing was sent there.
+
+    It leads outside a signed-in side's base address, or to no web address at all.
+    """
 
 
 class BudgetStop(BaseException):
@@ -184,6 +187,20 @@ def _redirected_write(call: urllib.request.Request, status: int, url: str) -> Fa
     )
 
 
+def _leads_to_a_web_address(url: str, location: str) -> bool:
+    """Whether a redirect's `location`, whole or relative to `url`, is an address a call could go to.
+
+    One with http or https, a host with no space or control character, and a real port.
+    """
+    try:
+        parts = urlsplit(urljoin(url, location))
+        _ = parts.port  # raises for one that is no number, or out of range
+    except ValueError:
+        return False
+    host = parts.hostname or ""
+    return parts.scheme in ("http", "https") and host.isprintable() and bool(host) and " " not in host
+
+
 class _CountedRedirects(urllib.request.HTTPRedirectHandler):
     """Pays for each redirect a read follows as another call (`pay`); for a signed-in call, only within its `origin`.
 
@@ -195,6 +212,21 @@ class _CountedRedirects(urllib.request.HTTPRedirectHandler):
         super().__init__()
         self._pay = pay
         self._origin = origin
+
+    def http_error_302(self, req: urllib.request.Request, fp: Any, code: int, msg: str, headers: Any) -> Any:
+        """Follows the redirect, as the base class does; raises `RedirectedElsewhere` for one to no web address.
+
+        Checked first: the base class would raise an error of its own, or call such an address, and the
+        task would try again what can't work. Any: the base class's file, headers and answer.
+        """
+        location = headers.get("Location", headers.get("URI"))  # the two headers the base class follows
+        if location is not None and not _leads_to_a_web_address(req.full_url, location):
+            fp.close()
+            said = f"{req.get_method()} {urlsplit(req.full_url).hostname} answered {code}"
+            raise RedirectedElsewhere(f"{said}: it redirects to what is no web address, so nothing was sent there")
+        return super().http_error_302(req, fp, code, msg, headers)
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
     def redirect_request(  # noqa: PLR0913  # the base class's arguments
         self, req: urllib.request.Request, fp: Any, code: int, msg: str, headers: Any, newurl: str

@@ -20,6 +20,16 @@ from fcon_sdk.changes import Fail, Retry
 from fcon_sdk.errors import FlowCodeError
 
 TOKEN = "acc3ss-t0k3n"
+# What a broken system may give as the address of a redirect.
+NOWHERE = [
+    "http://[shop/x",
+    "http://shop.test:port/x",
+    "http://shop.test:99999999/x",
+    "http://shop test/x",
+    "https:///x",
+    "mailto:shop@shop.test",
+    "ftp://shop.test/x",
+]
 
 
 class _Api(ThreadingHTTPServer):
@@ -32,15 +42,16 @@ class _Api(ThreadingHTTPServer):
 class _Answers(BaseHTTPRequestHandler):
     """`/ok` answers 200, `/status/<n>` that status, `/away` redirects to the other API, `/here` to `/ok`.
 
-    `/here/<n>` redirects to `/ok` with that status, and `/moved/<n>` to `/status/<n>`.
+    `/here/<n>` redirects to `/ok` with that status, `/moved/<n>` to `/status/<n>`, and `/to/<n>` to `NOWHERE[n]`.
     """
 
     def _answer(self) -> None:
         server = cast(_Api, self.server)
         server.asked.append((self.path, self.headers.get("Authorization")))
         place, _, number = self.path.removeprefix("/").partition("/")
-        if place in ("here", "away", "moved"):
-            to = {"here": "/ok?key=k3y", "away": f"{server.elsewhere}/ok", "moved": f"/status/{number}"}
+        if place in ("here", "away", "moved", "to"):
+            nowhere = NOWHERE[int(number)] if place == "to" else ""
+            to = {"here": "/ok?key=k3y", "away": f"{server.elsewhere}/ok", "moved": f"/status/{number}", "to": nowhere}
             self.send_response(int(number) if place == "here" and number else 302)
             self.send_header("Location", to[place])
             self.end_headers()
@@ -203,6 +214,29 @@ def test_a_redirect_to_another_address_says_that_the_side_answered(apis: tuple[A
 
     with pytest.raises(RedirectedElsewhere):
         client(side).signed_in("GET", f"{side.address}/away")
+
+
+@pytest.mark.parametrize("nowhere", range(len(NOWHERE)), ids=NOWHERE)
+@pytest.mark.parametrize("method", ["GET", "PUT"])
+@pytest.mark.parametrize("is_signed_in", [True, False], ids=["signed-in", "plain"])
+def test_a_redirect_to_no_web_address_fails_and_is_not_tried_again(
+    apis: tuple[Api, Api], *, is_signed_in: bool, method: str, nowhere: int
+):
+    side, _ = apis
+    call = client(side).signed_in if is_signed_in else client(side).request
+
+    with pytest.raises(RedirectedElsewhere) as failed:
+        call(method, f"{side.address}/to/{nowhere}")
+
+    assert failed.value.reason == (
+        f"{method} 127.0.0.1 answered 302: it redirects to what is no web address, so nothing was sent there"
+    )
+
+
+def test_a_redirect_that_names_no_address_is_an_answer(apis: tuple[Api, Api]):
+    side, _ = apis
+
+    assert client(side).signed_in("GET", f"{side.address}/status/302").status == 302
 
 
 @pytest.mark.parametrize(
