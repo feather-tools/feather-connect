@@ -690,7 +690,10 @@ def step_made_since(context, order_id):
 @given("the shop removed order {order_id:d} since, and its event deleted it at the warehouse")
 def step_removed_since(context, order_id):
     _project(context).shop_forgets(order_id)
-    _push(context, ec.trigger_event(order_id))
+    event = ec.trigger_event(order_id)
+    _push(context, event)
+    # Sealed while the comparison runs: the warehouse may never have held the order, so its absence alone says nothing.
+    _ok(context.event_commands.event_done_within(event["id"], WITHIN_A_ROUTE_S))
     _ok(_project(context).deleted_within(order_id, WITHIN_A_ROUTE_S))
 
 
@@ -731,6 +734,7 @@ def step_comparison_ends(context):
 def step_comparison_ends_delivered(context):
     _project(context).let_list_go()
     _ok(_engine(context).run_succeeded(context.comparison_run))
+    _ok(_engine(context).deliveries_settled(_project(context).full_name(dp.WAREHOUSE), WITHIN_A_ROUTE_S))
 
 
 @then('the warehouse holds order {order_id:d}, status "{status:Name}"')

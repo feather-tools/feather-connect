@@ -443,7 +443,7 @@ def _held(context, order_ids):
     _shop(context).shop_holds_orders(order_ids)
     run_id = context.scenario_engine.queue_run(dp.ORDERS_FLOW)
     _ok(context.scenario_engine.run_succeeded(run_id))
-    _ok(_shop(context).holds_keys_within(order_ids, WITHIN_A_RUN_S))
+    _ok(_shop(context).holds_keys_within(order_ids, WITHIN_A_RUN_S + len(context.orders_held) // 10))
 
 
 def _asked_since(context):
@@ -525,6 +525,7 @@ def step_run_of_orders_ends(context):
     context.asks_before = _shop(context).all_asks()
     context.orders_run = context.scenario_engine.queue_run(dp.ORDERS_FLOW)
     _workers(context).run_ended(context.orders_run)
+    _ok(context.scenario_engine.deliveries_settled(_shop(context).full_name(dp.WAREHOUSE), WITHIN_A_RUN_S))
 
 
 @then("the source was asked for order {order_id:d} by its key")

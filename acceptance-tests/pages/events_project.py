@@ -294,9 +294,10 @@ _ORDERS_BY_KIND = {
     # allow_empty: the one order of its slice the shop no longer lists empties that slice.
     LISTED: 'orders = fc.Dataset("%(orders)s", source=ListingShop(), key="order_id", change=fc.Events(), allow_empty=True)',
     CLOSING: 'orders = fc.Dataset("%(orders)s", source=ClosingShop(), key="order_id", change=fc.Events())',
+    # One bucket: one read lists the orders, so a list held part way holds one of the worker's task slots, not all.
     LISTED_FETCHING: (
         'orders = fc.Dataset("%(orders)s", source=ListingShopSystem(), key="order_id", change=fc.Events(),'
-        " allow_empty=True)"
+        " partition=fc.ByKeyHash(1), allow_empty=True)"
     ),
     LISTED_UNSCHEDULED: (
         'orders = fc.Dataset("%(orders)s", source=ListingShop(), key="order_id", change=fc.Events(), allow_empty=True)'

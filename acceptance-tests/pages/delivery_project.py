@@ -106,6 +106,7 @@ a key, fail a slice, already hold a key, or end its own process after writing a 
 before writing a second.
 """
 
+import hashlib
 import json
 import os
 import time
@@ -198,16 +199,29 @@ class Warehouse(fc.Destination):
         """Every posting of this route, by its file."""
         return {path: json.loads(path.read_text(encoding="utf-8")) for path in self._folder().glob("W-*.json")}
 
+    def _index(self, kind, name):
+        """The index entry of a key or an idempotency key, beside the postings: found without reading them all, so
+        a warehouse of a thousand orders writes and deletes as fast as one of three."""
+        folder = FOLDER / "index" / self.name / kind
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder / hashlib.sha256(name.encode("utf-8")).hexdigest()
+
     def _save(self, dest_id, change, block):
         posting = {"dest_id": dest_id, "key": change.key, "idem_key": change.idem_key,
                    "partition": json.dumps(block.partition.values, sort_keys=True, default=_plain),
                    "record": dict(change.record or {})}
         (self._folder() / (dest_id + ".json")).write_text(json.dumps(posting, default=_plain), encoding="utf-8")
+        held = self._index("keys", change.key)
+        ids = set(json.loads(held.read_text(encoding="utf-8"))) if held.exists() else set()
+        held.write_text(json.dumps(sorted(ids | {dest_id})), encoding="utf-8")
+        if change.idem_key:
+            self._index("idem", change.idem_key).write_text(dest_id, encoding="utf-8")
 
     def _remove_key(self, key):
-        for path, posting in self._postings().items():
-            if posting["key"] == key:
-                path.unlink()
+        held = self._index("keys", key)
+        for dest_id in json.loads(held.read_text(encoding="utf-8")) if held.exists() else []:
+            (self._folder() / (dest_id + ".json")).unlink(missing_ok=True)
+        held.unlink(missing_ok=True)
 
     def _replace_slice(self, block):
         """A new delivery of a slice, to a route that replaces whole slices: the slice's postings go."""
@@ -223,10 +237,12 @@ class Warehouse(fc.Destination):
 
     def _post(self, change, block):
         """Posts the change: again under its idempotency key, at the id the hub gave, or under a new id."""
-        postings = self._postings().values()
         known = change.dest_ids.get(change.change_id)
-        dest_id = next((each["dest_id"] for each in postings if each["idem_key"] == change.idem_key), None)
-        if dest_id is None and known and any(each["dest_id"] == known for each in postings):
+        sent = self._index("idem", change.idem_key) if change.idem_key else None
+        dest_id = sent.read_text(encoding="utf-8") if sent is not None and sent.exists() else None
+        if dest_id is not None and not (self._folder() / (dest_id + ".json")).exists():
+            dest_id = None  # its posting was removed since
+        if dest_id is None and known and (self._folder() / (known + ".json")).exists():
             dest_id = known
         if dest_id is None:
             dest_id = "W-" + uuid.uuid4().hex[:8]
