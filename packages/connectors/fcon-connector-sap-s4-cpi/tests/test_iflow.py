@@ -57,8 +57,8 @@ def test_the_read_entry_point_lets_through_exactly_the_packages_reads(archive: z
     assert _parameters(archive)["READ_ALLOW_LIST"].split(";") == list(ALLOW_LIST.read)
 
 
-def test_the_write_entry_point_lets_nothing_through(archive: zipfile.ZipFile):
-    assert _parameters(archive)["WRITE_ALLOW_LIST"] == ""
+def test_the_write_entry_point_lets_through_exactly_the_packages_postings(archive: zipfile.ZipFile):
+    assert _parameters(archive)["WRITE_ALLOW_LIST"].split(";") == list(ALLOW_LIST.write)
 
 
 def test_the_iflow_says_the_version_the_package_needs(archive: zipfile.ZipFile):

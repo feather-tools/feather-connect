@@ -43,7 +43,7 @@ def without(sets: Mapping[str, Sequence[str]], entity_set: str, *members: str) -
 METADATA = metadata({**PRODUCT_READS, **PRICE_READS})
 
 
-def info(version: str = "1.0.0", allow_list: list[str] | None = None, entry_point: str = "read") -> WebAnswer:
+def info(version: str = ALLOW_LIST.iflow_version, allow_list: list[str] | None = None, entry_point: str = "read") -> WebAnswer:
     """The iFlow's account of itself, as its `_info` answers it."""
     calls = list(ALLOW_LIST.read) if allow_list is None else allow_list
     return answer_of(
@@ -89,12 +89,12 @@ def test_every_call_of_a_check_carries_one_correlation_id(context: MakeContext):
     assert len({call.headers["X-Correlation-Id"] for call in ctx.http.calls}) == 1
 
 
-@pytest.mark.parametrize("version", ["1.0.0", "1.0.1", "1.2.0"], ids=["the-same", "a-later-patch", "a-later-minor"])
+@pytest.mark.parametrize("version", ["1.1.0", "1.1.1", "1.2.0"], ids=["the-same", "a-later-patch", "a-later-minor"])
 def test_an_iflow_of_the_packages_major_version_and_no_older_passes(context: MakeContext, version: str):
     _check(context(_iflow(info(version)), name="read-side"))
 
 
-@pytest.mark.parametrize("version", ["0.9.0", "2.0.0"], ids=["older", "a-later-major"])
+@pytest.mark.parametrize("version", ["0.9.0", "1.0.0", "2.0.0"], ids=["older", "an-older-minor", "a-later-major"])
 def test_an_iflow_of_another_major_version_or_older_is_named(context: MakeContext, version: str):
     ctx = context(_iflow(info(version)), name="read-side")
 
@@ -102,7 +102,7 @@ def test_an_iflow_of_another_major_version_or_older_is_named(context: MakeContex
         _check(ctx)
 
     assert failed.value.reason == (
-        f"the iFlow is version {version} and the package needs 1.0.0: import the archive of this package version"
+        f"the iFlow is version {version} and the package needs 1.1.0: import the archive of this package version"
     )
 
 
@@ -145,7 +145,7 @@ def test_saps_refusal_of_an_apis_metadata_gives_saps_message(context: MakeContex
 
 
 def test_the_write_side_reads_the_write_entry_points_account_only(context: MakeContext):
-    ctx = context(_iflow(info(allow_list=[], entry_point="write")), name="write-side")
+    ctx = context(_iflow(info(allow_list=list(ALLOW_LIST.write), entry_point="write")), name="write-side")
 
     _check(ctx)
 
