@@ -250,7 +250,7 @@ token) of `fcon_sdk.boundary.signing_in`.
   twice. Where the API has idempotency keys or external ids, use those.
 - `IdempotencyKey` holds as long as the API remembers a key: check how long before a failed delivery
   is retried days later.
-- A route that splits a record gives each piece a key of its own, or `SetById` and `SearchFirst` set
+- A route that splits a record gives each piece a key of its own, or `SetById`, `ExternalId` and `SearchFirst` set
   the pieces after the first aside.
 - Each key fetched for an event is a call of its own, and a deleted one up to two more, to show that
   the path is right.

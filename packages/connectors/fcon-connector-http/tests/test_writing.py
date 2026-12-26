@@ -369,10 +369,11 @@ def test_a_conflict_on_the_first_try_is_the_records_own_refusal(context: MakeCon
     ("change", "external_id"),
     [
         (upsert("1003", ORDER), "1003"),
-        (upsert("1003", ORDER, piece=1), "1003#1"),
+        (upsert("1003", {**ORDER, "id": "1003-1"}, piece=1), "1003-1"),
         (upsert("1003", {**ORDER, "ref": 77}), 77),
+        (upsert("1003#1", {"total": ORDER["total"]}), "1003#1"),
     ],
-    ids=["its-key", "a-piece", "its-own"],
+    ids=["its-key", "a-piece-by-its-own-key", "its-own", "a-key-like-a-piece"],
 )
 def test_a_record_is_named_by_an_external_id(context: MakeContext, change: Change, external_id: object):
     ctx = context(lambda _: answer_of({}))
@@ -380,6 +381,15 @@ def test_a_record_is_named_by_an_external_id(context: MakeContext, change: Chang
     creating(ExternalId("ref")).write_each(ctx.ctx, change)
 
     assert ctx.http.calls[0].json["ref"] == external_id
+
+
+def test_a_piece_without_a_key_of_its_own_is_never_named_by_an_external_id(context: MakeContext):
+    ctx = context(lambda _: answer_of({}))
+
+    outcome = creating(ExternalId("ref")).write_each(ctx.ctx, upsert("1003", {"total": ORDER["total"]}, piece=1))
+
+    assert (outcome.status, ctx.http.calls) == ("refused", [])
+    assert outcome.reason is not None and outcome.reason.startswith("it is a piece of a split record")
 
 
 @pytest.mark.parametrize("maybe_sent", [False, True])
