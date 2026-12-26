@@ -1,6 +1,6 @@
 ## 1. First-time setup — `acceptance-tests/` exists; only what this change adds
 
-- [ ] 1.1 ERP 1's new questions for a program and a test (page objects): fetch a token and see its session, post a sales order with item prices, post a goods issue with a reference document, read documents by their reference through the write iFlow, read what ERP 1 holds of sales orders, material documents and item prices, switch on `answer-lost` and `csrf-token-expired-once` (pages/erp_program.py, pages/erp_control_api.py)
+- [x] 1.1 ERP 1's new questions for a program and a test (page objects): fetch a token and see its session, post a sales order with item prices, post a goods issue with a reference document, read documents by their reference through the write iFlow, read what ERP 1 holds of sales orders, material documents and item prices, switch on `answer-lost` and `csrf-token-expired-once` (pages/erp_program.py, pages/erp_control_api.py)
 - [ ] 1.2 The scenario project grows a flow that posts the sales of "shop-erp": a dataset "sales" a scenario fills (the sale INV-000001 and the others it names, and a later version of one), a route transform mapping a sale to a sales order (with its PPR0 price) and to a goods movement (plant 1010, storage location 101A, movement type 251), routed to the operations "sales_orders" and "goods_movements"; the write side set as an operator sets it; what each delivery says of each change read with the delivery commands (pages/sap_project.py)
 
 ## 2. Step definitions — one task per group of pending steps; each = fails for the right reason → implement → passes → commit
@@ -18,7 +18,7 @@
 - [ ] 2.11 sap-s4-cpi-connector: ERP 1's call log shows each operation's token fetch then its post, through the write iFlow
 - [ ] 2.12 sap-s4-cpi-connector: the connection's test on the write side; the older iFlow named against 1.1.0
 - [ ] 2.13 sap-s4-cpi-connector: the archive's write allow-list and its write user
-- [ ] 2.14 erp-simulator: documents found by reference; item prices kept; token with a session; answer lost; token expiring once; iFlows say 1.1.0; postings meet the failure scenarios (the modified one)
+- [x] 2.14 erp-simulator: documents found by reference; item prices kept; token with a session; answer lost; token expiring once; iFlows say 1.1.0; postings meet the failure scenarios (the modified one)
 
 ## 3. What no scenario drives — each arrives with the inner test that needs it
 
