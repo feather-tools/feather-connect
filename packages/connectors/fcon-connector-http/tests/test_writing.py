@@ -403,6 +403,15 @@ def test_an_external_id_the_api_has_already_is_sent_the_update(context: MakeCont
     assert ctx.http.calls[-1].json == {"id": 1003, "total": 50.0, "ref": "1003"}
 
 
+def test_an_external_id_the_record_holds_is_the_one_its_update_goes_to(context: MakeContext):
+    ctx = context(by_method(POST=answer_of({"message": "exists"}, 409), PATCH=answer_of({})))
+    writer = creating(ExternalId("ref"), update=Sent("PATCH", "/orders/ref:{key}"))
+
+    writer.write_each(ctx.ctx, upsert("1003", {**ORDER, "ref": "ABC"}))
+
+    assert sent(ctx)[-1] == ("PATCH", "/orders/ref:ABC")
+
+
 @pytest.mark.parametrize(
     ("options", "reason"),
     [({}, HAS_IT_ALREADY), ({"update": UPDATE}, NO_ID % "PATCH /orders/{id}")],

@@ -150,7 +150,7 @@ class RecordDestination(Destination):
         """
         path = call.path
         if KEY in path:
-            path = filled(path, KEY, self._key_of(change))
+            path = filled(path, KEY, self._our_id(change))
         if ID not in path:
             return path
         if api_id is None:
@@ -174,6 +174,12 @@ class RecordDestination(Destination):
                 f'it is a piece of a split record with the key of another: give each piece an "{self.key}" of its own'
             )
         return key
+
+    def _our_id(self, change: Change) -> str:
+        """The key a change's record is named by in a path: the external id it holds, when that is how repeats do no harm."""
+        repeat, record = self.calls.repeat, change.record
+        held = text_of(record.get(repeat.field)) if isinstance(repeat, ExternalId) and record is not None else None
+        return held or self._key_of(change)
 
     def _with_external_id(self, change: Change, record: Record) -> Record:
         """The record as it is sent: with our id for it, unless it holds one, when the API keeps one record for each.
