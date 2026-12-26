@@ -13,7 +13,7 @@ from typing import Any, cast
 from fcon_connector_http.answers import NO_CONTENT, Answer, answer_in, key_in, says_more, value_at
 from fcon_connector_http.calls import Api, Request
 from fcon_connector_http.pages import OnePage, Pages
-from fcon_connector_http.refusals import is_not_there, is_success, refused_call
+from fcon_connector_http.refusals import NOT_FOUND, is_not_there, is_success, refused_call
 from fcon_sdk.changes import Fail, Record
 from fcon_sdk.errors import FlowCodeError
 
@@ -134,8 +134,13 @@ class RecordList:
             )
 
     def _refuse_more(self, last: Answer, before: Answer | None) -> None:
-        """Raises `Fail` when the last page the flow's way finds says there is another, or, in a counted list, the one before it."""
-        ends = (last, before) if self.pages.is_counted and before is not None else (last,)
+        """Raises `Fail` when the last page the flow's way finds says there is another.
+
+        In a counted list, the page before it may say so too, unless the last was given, empty: some
+        APIs say "more" of every full page, and their empty page is the end.
+        """
+        is_given_empty = last.status not in NOT_FOUND and not last.records
+        ends = (last, before) if self.pages.is_counted and before is not None and not is_given_empty else (last,)
         if self.pages.finds_all or not any(says_more(answer) for answer in ends):
             return
         if isinstance(self.pages, OnePage):

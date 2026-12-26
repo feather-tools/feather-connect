@@ -19,7 +19,7 @@ from typing import cast
 from fcon_connector_http.answers import answer_in, text_of, value_at
 from fcon_connector_http.calls import ID, KEY, Api, body_of, filled
 from fcon_connector_http.reading import checked_key
-from fcon_connector_http.refusals import CONFLICT, SetAside, is_not_there, is_success, refused_write
+from fcon_connector_http.refusals import CONFLICT, SetAside, is_not_there, is_success, refused_write, said
 from fcon_connector_http.repeats import Call, ExternalId, IdempotencyKey, Repeat, SearchFirst
 from fcon_connector_http.searching import found_first
 from fcon_connector_http.write_calls import WriteCalls
@@ -138,7 +138,7 @@ class RecordDestination(Destination):
             return
         is_same_key = answer.status == CONFLICT and isinstance(self.calls.repeat, IdempotencyKey)
         if is_same_key and (change.maybe_sent or "retry-after" in answer.headers):
-            raise Retry(answer.retry_after, f"{call} answered {CONFLICT}: the API may still work on an earlier try")
+            raise Retry(answer.retry_after, f"the API may still work on an earlier try: {call} answered {said(answer)}")
         raise refused_write(answer, str(call), names_the_record=call.names_the_record)
 
     # -- what a call carries -------------------------------------------------------------------------------------

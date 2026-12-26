@@ -234,8 +234,10 @@ token) of `fcon_sdk.boundary.signing_in`.
   missing until its own next change, unless `overlap` still covers it. Use a cursor or a link where
   the API has one, or order the list by something that doesn't change.
 - An API that gives its last page again for any later number fails the read of a list that fits on
-  one page, since an API that ignores the page asked for answers the same: leave `pages=` out, or say
-  how pages follow with a function of your own.
+  one page, since an API that ignores the page asked for answers the same: say how pages follow with
+  a function of your own.
+- An API that answers a page past the last with an error, such as 400, in place of an empty page or
+  "not found", fails the read of a list paged by number or offset: use `NextLink()`, or a function.
 - A page that comes again from the third on is taken for the last. So when exactly a page's worth of
   records joins the front of a list while it is read, the read ends early, as if one had been skipped.
 - One record in a delivery's block is slow in the hub too, not only at the API. Where `set=` or `update=`

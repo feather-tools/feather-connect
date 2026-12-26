@@ -53,7 +53,7 @@ def refused_call(answer: WebAnswer, what: str) -> Fail:
     An API that wants a sign-in, of a side that has none, fails the whole task, not one batch of keys.
     """
     kind = SignInFail if answer.status == UNAUTHORIZED else Fail
-    return kind(f"{what} answered {_said(answer)}")
+    return kind(f"{what} answered {said(answer)}")
 
 
 def refused_write(answer: WebAnswer, what: str, *, names_the_record: bool) -> SetAside | Fail:
@@ -64,10 +64,10 @@ def refused_write(answer: WebAnswer, what: str, *, names_the_record: bool) -> Se
     is_the_records = 400 <= answer.status < 500 and answer.status not in _ABOUT_THE_CALL
     if not is_the_records or (answer.status in NOT_FOUND and not names_the_record):
         return refused_call(answer, what)
-    return SetAside(f"the API answered {_said(answer)}")
+    return SetAside(f"the API answered {said(answer)}")
 
 
-def _said(answer: WebAnswer) -> str:
+def said(answer: WebAnswer) -> str:
     """An answer's status, with the API's own message when it gives one."""
     message = api_message(answer)
     return f"{answer.status}{'' if message is None else f': {message}'}"

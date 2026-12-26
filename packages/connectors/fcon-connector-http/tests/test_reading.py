@@ -226,14 +226,22 @@ def test_a_page_a_cursor_names_is_never_missing_at_the_end(context: MakeContext)
         blocks_of(orders(records="orders", pages=CursorIn("next", "cursor")), ctx)
 
 
-@pytest.mark.parametrize("last", [answer_of("", 404), answer_of({"orders": []})], ids=["not-found", "empty"])
-def test_no_page_ends_a_list_whose_page_before_said_there_is_more(context: MakeContext, last: WebAnswer):
-    ctx = context(by_page(answer_of({"orders": [{"id": 1}], "has_more": True}), last))
+def test_a_page_not_found_ends_no_list_whose_page_before_said_there_is_more(context: MakeContext):
+    ctx = context(by_page(answer_of({"orders": [{"id": 1}], "has_more": True}), answer_of("", 404)))
 
     with pytest.raises(Fail) as failed:
-        blocks_of(orders(records="orders", pages=NUMBERED), ctx)
+        blocks_of(orders(records="orders", pages=PageNumber("page", size=100)), ctx)
 
     assert failed.value.reason == MORE_NOT_FOUND
+
+
+def test_an_empty_page_ends_a_list_whose_full_pages_all_say_there_is_more(context: MakeContext):
+    full = answer_of({"orders": [{"id": 1}], "has_more": True})
+    ctx = context(by_page(full, answer_of({"orders": [], "has_more": False})))
+
+    blocks = blocks_of(orders(records="orders", pages=PageNumber("page", size=1)), ctx)
+
+    assert [record["id"] for block in blocks for record in block.records] == [1]
 
 
 def test_more_pages_than_the_flow_names_fail_the_read(context: MakeContext):

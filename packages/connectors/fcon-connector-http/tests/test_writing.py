@@ -351,7 +351,9 @@ def test_a_conflict_that_says_when_to_ask_again_is_asked_again(
 def test_a_conflict_with_a_try_that_may_have_been_sent_is_asked_again(context: MakeContext):
     ctx = context(lambda _: answer_of({"message": "in progress"}, 409))
 
-    with pytest.raises(Retry, match=r"^POST /orders answered 409: the API may still work on an earlier try$"):
+    with pytest.raises(
+        Retry, match=r"^the API may still work on an earlier try: POST /orders answered 409: in progress$"
+    ):
         creating().write_each(ctx.ctx, upsert("1003", ORDER, maybe_sent=True))
 
 
